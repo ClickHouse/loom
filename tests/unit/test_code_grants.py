@@ -5,10 +5,12 @@ from __future__ import annotations
 import contextlib
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from server.code.app.index import entry_lock, grants
+from tests.unit.code_fixtures import repo_config
 
 
 class _Lease:
@@ -186,3 +188,47 @@ async def test_a_lease_that_could_not_be_asked_for_is_busy(
             async with claim:
                 raise AssertionError("nothing runs without the lease")
         assert refused.value.to_detail()["code"] == "BUSY"
+
+
+async def test_a_route_is_given_up_before_the_lease_it_was_read_under(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`content_store.routed` saves and restores a map of the process, so a route that outlived
+    its lease would be restored over the one a pin took under that lease."""
+    from types import SimpleNamespace
+
+    from server.code.app.index import grants, ingest_pass, repo_registry
+    from server.code.app.index.pass_budget import CodeIngestResult, PassBudget
+    from server.code.domain.index import repos
+    from server.code.store.index import content_store
+
+    monkeypatch.setattr(repos, "content_store_of", lambda *_: "crs-x")
+    monkeypatch.setattr(repos, "still_listed", lambda *_: True)
+    monkeypatch.setattr(repo_registry, "replaced", lambda _cfg: False)
+    monkeypatch.setattr(grants, "route_decided", AsyncMock(return_value=True))
+    cfg = repo_config(org="o", namespace="n")
+    plan = SimpleNamespace(cfg=cfg, repo=None, bootstrap=False, walk=False, documents=False)
+
+    async def commit_phase(_repos, _result, _budget, _held, routes):
+        assert await routes.take(cfg)
+        return [plan]
+
+    at_release: list[str | None] = []
+
+    async def release(_lease: object) -> None:
+        at_release.append(content_store.granted_route("o", "n"))
+
+    monkeypatch.setattr(ingest_pass, "_commit_phase", commit_phase)
+    for name in ("_post_steps", "_ingest_served", "_record_tier_health"):
+        monkeypatch.setattr(ingest_pass, name, AsyncMock())
+    monkeypatch.setattr(ingest_pass.leases, "release_shielded", release)
+
+    await ingest_pass._serve(
+        CodeIngestResult(),
+        PassBudget(0.0, float("inf")),
+        [cfg],
+        {},
+        {("o", "n"): object()},
+        ingest_pass._Routes(),
+    )
+    assert at_release == [None]

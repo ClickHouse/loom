@@ -15,6 +15,7 @@ import contextlib
 import time
 from typing import Any
 
+from server.auth.context import current_caller
 from server.auth.grant_claims import account_change
 from server.code.app.index import grants, store_sweep
 from server.code.app.index import repo_registry as reg
@@ -27,6 +28,9 @@ from server.core.ch import sequential_reads
 from server.core.errors import ValidationError
 from server.core.listed_names import quoted_name
 from server.core.vectors.code_tables import mapping
+from server.core.vectors.index import domain as index_domain
+from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import CLASS_INDEXES
 
 
 class NotBuilt(Exception):
@@ -78,6 +82,17 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
             await content_store.own_tombstones(repo, org, ns)
             for label in twins:  # widths of one model may share a physical table
                 await fill_twin(ch, org, ns, label)
+            # The copy went in past the hook that keeps a class graph whole
+            # (`class_index.write_rows`): a graph of the branch's namespace lacks these rows, so
+            # it is built again. A namespace with no graph is asked for none.
+            await index_state.request_reset(
+                CLASS_INDEXES["code"],
+                org,
+                [ns],
+                index_domain.RESET_SET,
+                actor=current_caller()[0] or "process:code-repo-pin",
+                ch=ch,
+            )
             await _publish(cfg, ch, repo, store)
     return copied
 

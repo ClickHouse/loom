@@ -992,3 +992,44 @@ async def test_a_pin_that_clears_an_earlier_copy_deletes_on_its_journal_path(
     mp.setattr(governance_journal, "STRICT", True)
 
     assert await store_pin.pin(cfg) == 1
+
+
+async def test_a_pinned_branchs_search_finds_the_rows_its_pin_copied_past_the_class_graph(
+    pin_env: Any,
+) -> None:
+    """An admin may give a shared branch's namespace the method `hnsw`: the build finds no row
+    under it, so its graph is ready while the branch is shared, which its reads never ask.
+    The pin copies the rows inside ClickHouse, past the hook that keeps a graph whole
+    (`class_index.write_rows`), so it asks for the graph to be built again."""
+    from server.core.vectors.index import domain as vi
+    from server.core.vectors.index import state as index_state
+    from server.core.vectors.index.classes import CLASS_INDEXES
+    from server.memory.app import class_index_build
+    from tests.integration import _class_vectors, _vector_index
+
+    repo, cfg, _written, monkeypatch = pin_env
+    ns = cfg.namespace
+    monkeypatch.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
+    dim = await _class_vectors.width("code")
+    vector = [1.0] + [0.0] * (dim - 1)
+    row = {**_row(ns, 0, "a.py", 1, "zero"), "embedding": vector, "embedding_dim": dim}
+    await write_chunk_rows(repo, ORG, ns, new=[row])
+    await index_state.write_method(CLASS_INDEXES["code"], ORG, ns, vi.HNSW, actor="test")
+    built = await _vector_index.build_until_ready(
+        ORG, ns, model=MODEL, plane=class_index_build.PLANES["code"]
+    )
+    assert built.build == vi.READY
+    index_state.reset_cache()
+
+    assert await store_pin.pin(cfg) == 1
+
+    monkeypatch.setattr(repos, "_content_stores", {})
+    index_state.reset_cache()
+    # A later write goes through the hook, so the graph then holds a row and is loaded.
+    later = {**_row(ns, 1, "b.py", 1, "one"), "embedding": vector, "embedding_dim": dim}
+    await repo.insert_rows("code_chunks", [later])
+    for _turn in range(2):  # the build's turns load the graph, or begin it again
+        await _vector_index.turn(ORG, ns, model=MODEL, plane=class_index_build.PLANES["code"])
+    index_state.reset_cache()
+    found = await repo.vector_search_chunks(ORG, ns, MODEL, vector, pool=5)
+    assert sorted(r["path"] for r in found) == ["a.py", "b.py"]

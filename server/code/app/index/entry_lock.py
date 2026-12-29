@@ -104,6 +104,9 @@ class EntryLockLost(Exception):
     the pass held it: another host may do its work now, so this pass writes nothing
     further."""
 
+    def __init__(self, name: str) -> None:
+        super().__init__(f"lease {name} lost")
+
 
 def _held_by_blocks() -> tuple[leases.Lease, ...]:
     """Every lease of the enclosing fenced blocks, the innermost last."""

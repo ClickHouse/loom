@@ -240,8 +240,11 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
         # mirrors of the entries it serves until it ends.
         async with _refresh_leases(repos, result) as leased:
             served = [c for c in repos if (c.org, c.namespace) in leased]
-            with shards.running(served):
-                await _serve(result, budget, repos, starts, leased, routes)
+            try:
+                with shards.running(served):
+                    await _serve(result, budget, repos, starts, leased, routes)
+            finally:
+                routes.close()  # a cancelled pass too gives up each route before its lease
     finally:
         routes.close()
 
@@ -491,9 +494,8 @@ async def _serve(
             if last_leg[key] != leg:
                 return
             if key in held:
-                await _finish(plan, result, held, budget)
+                await _finish(plan, result, held, budget, routes)
                 finished.add(key)
-                routes.release(*key)  # its chunk rows are published, its post-steps run
 
         for plan in plans:
             await finish_leased(plan, "")
@@ -503,8 +505,7 @@ async def _serve(
         # The rest: every entry without a lease, and a leased one a budget cut left a leg.
         for plan in plans:
             if (plan.cfg.org, plan.cfg.namespace) not in finished:
-                await _finish(plan, result, held, budget)
-                routes.release(plan.cfg.org, plan.cfg.namespace)
+                await _finish(plan, result, held, budget, routes)
     result.elapsed_s = round(budget.elapsed(), 1)
     if result.partial:
         pass_context.set_cursor(result.resume)
@@ -515,13 +516,16 @@ async def _finish(
     result: CodeIngestResult,
     held: dict[tuple[str, str], leases.Lease],
     budget: PassBudget,
+    routes: _Routes,
 ) -> None:
-    """The entry's post-steps, then its lease, when the pass holds one, given up
+    """The entry's post-steps, then its route, then its lease, when the pass holds one, given up
     (`_give_up`)."""
     pass_context.set_namespace(plan.cfg.namespace)
     with entry_fenced(plan.cfg.org, plan.cfg.namespace):
         await _post_steps(plan, result, budget)
     await _ingest_served(plan.repo, plan.cfg, result)
+    # Before the lease: a pin that takes it next sets a route of its own (`content_store.routed`).
+    routes.release(plan.cfg.org, plan.cfg.namespace)
     await _give_up(plan.cfg.org, plan.cfg.namespace, result, held)
 
 

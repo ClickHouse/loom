@@ -26,6 +26,7 @@ from typing import Any
 
 from server.code.domain.index import content_stores, repos
 from server.code.store.index.rows import build_row
+from server.core.ch_names import split_table
 from server.core.listed_names import quoted_name
 from server.core.naming import store_name_sql
 
@@ -224,7 +225,9 @@ async def store_tables(ch: Any, *, with_text: bool = False) -> list[str]:
     )
     twins = set(twin_labels()) if with_text else set()
     named = {table for label, (table, _dim) in mapping().items() if label not in twins}
-    return sorted({f"loom.{r['table']}" for r in rows} | named | {DEFAULT_TABLE})
+    every = [*named, DEFAULT_TABLE, *(f"loom.{r['table']}" for r in rows)]
+    # One name for each table: a mapping may spell it under the configured database's name.
+    return sorted({split_table(t): t for t in every}.values())
 
 
 async def holds_own_rows(ch: Any, org: str, ns: str) -> bool:

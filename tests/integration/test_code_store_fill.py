@@ -723,7 +723,7 @@ async def test_a_batch_that_runs_out_goes_on_at_80_percent_of_what_got_done_unde
     async def out_at_the_fifth(*args: Any) -> int:
         calls["n"] += 1
         if calls["n"] == 5:  # four files are done
-            raise EntryLockLost("out of time")
+            raise EntryLockLost("code_store_copy:o/n")
         return await page(*args)
 
     monkeypatch.setattr(store_fill, "_next_batch", sized)
@@ -817,7 +817,7 @@ async def test_a_group_that_runs_out_alone_ends_the_copy_for_the_pass(
     await _files(repo, org, 2)
 
     async def never(*_: Any) -> int:
-        raise EntryLockLost("out of time")
+        raise EntryLockLost("code_store_copy:o/n")
 
     monkeypatch.setattr(store_fill, "_page", never)
 

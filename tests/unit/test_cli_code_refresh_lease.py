@@ -342,7 +342,7 @@ def test_a_command_that_loses_the_claim_of_a_shared_branch_says_so(
     @contextlib.asynccontextmanager
     async def lost(*_: Any) -> AsyncIterator[Any]:
         yield SimpleNamespace(values="", lease=leases.Lease(_NAME, ttl_s=180.0))
-        raise EntryLockLost(f"entry lease {_NAME} lost")
+        raise EntryLockLost(_NAME)
 
     if command.startswith("backfill"):
         _harness(monkeypatch, tmp_path, _PATHS)
@@ -384,10 +384,13 @@ def test_a_command_that_loses_the_claim_of_a_shared_branch_says_so(
         assert _reconcile() == 1
     else:
         assert _backfill(**({"phase": "embed"} if "embed" in command else {})) == 0
-        assert "was lost after the run's last write: its exit stands" in capsys.readouterr().err
+        assert (
+            f"lease {_NAME} lost after the run's last write: its exit stands"
+            in capsys.readouterr().err
+        )
         return
     err = capsys.readouterr().err
-    assert f"entry lease {_NAME} lost, so another process" in err
+    assert f"lease {_NAME} lost, so another process" in err
     assert "run it again to resume" in err
 
 

@@ -476,9 +476,8 @@ async def _backfill(args: argparse.Namespace) -> int:
         # Lost while the workers retired, each exiting 0 or interrupted
         # (`code_backfill_workers.opened` fails the run otherwise): the run's own writes
         # have landed, and those of each worker that exited 0.
-        print(
-            f"the lease {e} was lost after the run's last write: its exit stands", file=sys.stderr
-        )
+        lost = f"the lease {e} was lost" if isinstance(e, leases.LeaseLost) else str(e)
+        print(f"{lost} after the run's last write: its exit stands", file=sys.stderr)
         return rc
 
 
