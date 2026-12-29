@@ -106,22 +106,6 @@ _OWN_ORG = "the bots that read as you are listed and revoked in your own org"
 _CONSENT_AUDIENCE_KINDS = ("group", "everyone", "public")
 
 
-def _root_bot(auth: AuthInfo | None) -> str:
-    """The bot whose own token `auth` is, else '': no token a person or another bot minted
-    from it, no agent of a workload trust, no call acting for anyone."""
-    if (
-        auth is None
-        or not auth.is_service_account
-        or not auth.subject.startswith("sa:")
-        or auth.creator
-        or auth.parents
-        or auth.impersonated_by
-        or agents.parse(auth.subject) is not None
-    ):
-        return ""
-    return auth.subject.removeprefix("sa:")
-
-
 def _disabled() -> AuthInsufficientError:
     return AuthInsufficientError(_DISABLED, reason="delegation_disabled")
 
@@ -139,7 +123,7 @@ def _not_registered(e: Exception) -> AuthInsufficientError:
 
 async def handle_consent_link(input: DelegationConsentLinkInput) -> DelegationConsentLinkOutput:
     auth = current_auth()
-    bot = _root_bot(auth)
+    bot = agents.root_bot(auth)
     if not bot or auth is None:
         raise AuthInsufficientError(_NOT_THE_BOT)
     if (input.org or auth.org) != auth.org:
