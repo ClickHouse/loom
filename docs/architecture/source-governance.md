@@ -45,7 +45,8 @@ change of the secret and author settings, the mining options or switch, the unfu
 option, the recording links, the opt-out reaction or the disclosure option over controls
 it cannot read, and `knowledge.source.worker_assign` a mining switch sent to a source it
 holds: 409 `PRECONDITION_FAILED` with `reason` `retention_unreadable`, before anything
-is written (`source_controls.stored_for_change`). A read that failed is answered
+is written (`source_controls.stored_for_change`; the disclosure option's write raises
+the same refusal, `source_controls.unreadable_refusal`). A read that failed is answered
 `retryable: true`. A row that does not decode is rewritten by a retention save where the
 source takes retention, and waits for the build that reads it where the source takes
 none. One write is taken over such a row: `disclosure: "off"` on a mirrored source whose
