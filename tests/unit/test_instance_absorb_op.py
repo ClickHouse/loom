@@ -2418,9 +2418,12 @@ def test_rename_binds_the_two_names_and_refuses_a_different_pass(
     key = ia._pass_key(checked, ["acme"], "west")
     claims[key] = ["west"]
     assert ia._pass_key(checked, ["acme"], "west") == key
-    for source, target in [("acme", "east"), ("acme", None), ("west", None)]:
+    for target in ("east", None):
         with pytest.raises(ia.AbsorbRefused, match="--org acme --as-org west"):
-            ia._pass_key(checked, [source], target)
+            ia._pass_key(checked, ["acme"], target)
+    with pytest.raises(ia.AbsorbRefused, match="--org west --as-org <free-name>") as refusal:
+        ia._pass_key(_checked(held=("acme", "west")), ["west"], None)
+    assert "--org acme" not in str(refusal.value)
 
 
 def test_rename_requires_one_clickhouse_org_and_a_distinct_name() -> None:

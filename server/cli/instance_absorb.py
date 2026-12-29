@@ -801,9 +801,14 @@ def _check_mapping(begun: Mapping[str, list[str]], named: list[str], own: str = 
         if previous == own or not (pair := _rename(previous)):
             continue
         old, new = pair
-        if old in named or (not own and set(named).intersection(claimed)):
+        if old in named:
             raise AbsorbRefused(
                 f"{old} already has an absorb here as {new}: run it with --org {old} --as-org {new}"
+            )
+        if not own and set(named).intersection(claimed):
+            raise AbsorbRefused(
+                f"{new} here is the destination of {old}. To bring the source's own {new}, "
+                f"choose a free name with --org {new} --as-org <free-name>"
             )
 
 
