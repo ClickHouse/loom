@@ -6280,9 +6280,6 @@ class AffectedDecision(BaseModel):
     """A kept decision with a version a narrowing moves or states again, with its versions."""
 
     memory_key: str
-    # `imported` or `external` for a decision whose row or record was copied from outside
-    # Loom, whose scenario MCP fences as data; '' otherwise (`decision.read_class`).
-    source_class: str = ""
     scenario: Annotated[str, CONTENT] = Field("", description="'' for a sensitive decision.")
     moving: list[str] = Field(
         default_factory=list,

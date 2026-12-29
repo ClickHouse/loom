@@ -91,7 +91,7 @@ from server.memory.app import (
     decision_review,
     decision_versions_read,
 )
-from server.memory.app.decision import copy_version, kept_class, read_class
+from server.memory.app.decision import copy_version, kept_class
 from server.memory.app.decision_lineage import served
 from server.memory.app.decision_moves import Found, MoveCounts
 from server.memory.app.decision_scope_keys import recorded_key
@@ -157,16 +157,14 @@ _Seen = tuple[int, int]
 class Affected:
     """A kept decision a narrowing splits that has a version that moves or is stated
     again: its key, its scenario ('' for a sensitive one, whose text a list never shows),
-    the record ids of its versions that move, that stay and that are stated again from
-    the collection's other sources, and the class its scenario is read by (`read_class`),
-    by which MCP fences copied text as data."""
+    and the record ids of its versions that move, that stay and that are stated again from
+    the collection's other sources."""
 
     memory_key: str
     scenario: str
     moving: tuple[str, ...]
     staying: tuple[str, ...]
     rederive: tuple[str, ...]
-    source_class: str = ""
 
 
 @dataclass(slots=True)
@@ -247,26 +245,11 @@ async def _read(
     return out
 
 
-def _scenario(versions: Sequence[VersionRead]) -> tuple[str, str]:
-    """The scenario the active version of `versions` states and the class its record
-    stores; ('', '') for none active."""
+def _scenario(versions: Sequence[VersionRead]) -> str:
+    """The scenario the active version of `versions` states; '' for none active."""
     active = active_version(versions)
     held = next((v for v in versions if v.version_id == active), None)
-    return ("", "") if held is None else (str(held.texts.get("scenario") or ""), held.source_class)
-
-
-def _affected(k: str, r: _Read) -> Affected:
-    """`r` as a narrowing's preview lists it: a sensitive decision's scenario is '', and
-    the class is read from the active record and the served head (`read_class`)."""
-    scenario, record_class = _scenario(r.versions)
-    return Affected(
-        k,
-        "" if r.head.sensitivity == "high" else scenario,
-        r.plan.moving,
-        r.plan.staying,
-        r.plan.rederived,
-        read_class(record_class, r.head),
-    )
+    return "" if held is None else str(held.texts.get("scenario") or "")
 
 
 def _retires(found: Found, read: _Read) -> bool:
@@ -288,7 +271,13 @@ async def preview(org: str, collection: str, source_name: str) -> tuple[MoveCoun
     reads = await _read(org, collection, source_name, found) if found else {}
     retiring = sum(1 for k, r in reads.items() if _retires(found[k], r))
     affected = [
-        _affected(k, r)
+        Affected(
+            k,
+            "" if r.head.sensitivity == "high" else _scenario(r.versions),
+            r.plan.moving,
+            r.plan.staying,
+            r.plan.rederived,
+        )
         for k, r in sorted(reads.items())
         if found[k].frozen and (r.plan.moving or r.plan.rederived)
     ]
