@@ -494,6 +494,8 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/core/backup_groups.py": {("truncate_statement", "TRUNCATE TABLE", "{table}"): 1},
     "server/cli/backup.py": {
         ("_take_backup_definitions", "ALTER TABLE", "{table}"): 1,
+        # The fetch token column of the repository registry, a mirror of its Postgres head.
+        ("_take_backup_definitions", "ALTER TABLE", "{pg_code_repos.TABLE}"): 1,
         ("_take_backup_definitions", "DROP TABLE IF EXISTS", "{copy}"): 1,
         ("_read_unsure", "DROP TABLE IF EXISTS", "{copy}"): 1,
     },

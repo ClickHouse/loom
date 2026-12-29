@@ -626,13 +626,13 @@ _A_SOURCE = "a registered source's name in its namespace"
 _A_WORD = "a word from a set the handler checks: an option id, a source class, a projection"
 _A_TIME = "a date or a time"
 _ON_THE_SOURCE = (
-    "a part of the source's registration, kept on its registry row or its card, and by a"
-    " preview nowhere: the decisions a switch moves are found by the source's name and id"
-    " and take none of these texts"
+    "a part of the source's registration, which no memory row or decision record holds: the"
+    " decisions a switch moves take none of it"
 )
 # The texts an assignment of a source to a worker takes.
 _ASSIGNED = {
     "audience": _A_SCOPE,
+    "name": _A_SOURCE,
     **dict.fromkeys(
         (
             "collection_wide_ack",
@@ -643,7 +643,6 @@ _ASSIGNED = {
             "mailbox_attestations[].purpose",
             "mailboxes",
             "modes",
-            "name",
             "owner_webhook",
             "profile_digest",
             "reader",
