@@ -542,8 +542,7 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   the worker resumes the cursor a stopped sample leaves. A sample that runs to its end
   clears its cursor.
   A run of the whole tree moves a `queued` entry, or one the worker's first index left
-  `indexing`, to `embedding` before it writes the watermark (a worker slice that was
-  already under way can write `indexing` after it; the next full run settles it), then
+  `indexing`, to `embedding` before it writes the watermark, then
   to `ready` once the vectors cover the chunks, read with sequential consistency as the
   worker's pass reads them; a run that finds the entry already
   `embedding` settles it the same way, and if a run ends in between, the next worker pass

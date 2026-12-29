@@ -21,7 +21,7 @@ import time
 from typing import Any
 
 from server.code.app.index.ingest_stats import FileIngestStats
-from server.code.domain.extract.bounded_parse import ParseTimeout
+from server.code.domain.extract.bounded_parse import ParseTimeout, ran_here
 from server.code.domain.extract.edges_treesitter import HeaderDecls, remainder_ctor_sites
 from server.code.domain.extract.lane_units import ancestor_dirs
 from server.code.domain.extract.treesitter import _INCLUDE_RE, ParsedFile
@@ -217,7 +217,9 @@ async def header_context(
         stats.headers_read += int(from_db)
         if text is None:
             continue
-        cost, timed_out = await asyncio.to_thread(_add_header, hd, hp, text)
+        cost, timed_out = await asyncio.to_thread(
+            _add_header, hd, hp, text, strict=stats.edges_only
+        )
         spent += cost
         if timed_out:
             _header_cache.put((org, ns, hp), None)  # read as not indexed, not parsed again
@@ -230,14 +232,19 @@ async def header_context(
     return hd if hd.paths else None
 
 
-def _add_header(hd: HeaderDecls, path: str, text: str) -> tuple[float, bool]:
+def _add_header(
+    hd: HeaderDecls, path: str, text: str, *, strict: bool = False
+) -> tuple[float, bool]:
     """`hd.add_source` of one header: (an estimate of the CPU seconds it took, whether
     its parse ran past its limits; such a parse counts as a whole deadline). Its parse
     runs twice, in `bounded_parse`'s child and then here, and this thread's clock sees
-    one of them, so the estimate counts that clock twice."""
+    one of them, so the estimate counts that clock twice. With `strict` (an edges-only
+    file) a parse that could not run raises: a later one may answer."""
     start = time.thread_time()
     try:
         hd.add_source(path, text.encode("utf-8", "replace"))
-    except ParseTimeout:
+    except ParseTimeout as e:
+        if strict and not ran_here(e):
+            raise
         return settings.code_parse_timeout_s, True
     return 2 * (time.thread_time() - start), False

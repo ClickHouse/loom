@@ -328,7 +328,7 @@ def test_the_headers_of_one_source_stop_at_one_deadline(
         read.append(path)
         return "int f();\n", True
 
-    def costly(hd: Any, path: str, text: str) -> tuple[float, bool]:
+    def costly(hd: Any, path: str, text: str, **_: Any) -> tuple[float, bool]:
         return 0.15, False  # each header takes most of a deadline
 
     async def none(*a: Any) -> list[str]:

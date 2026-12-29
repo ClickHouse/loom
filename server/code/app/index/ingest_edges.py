@@ -32,6 +32,7 @@ from server.code.app.index.ingest_resolve import (
     _package_json_text,
     _py_roots_for,
     _resolve_lane_includes,
+    strict_reads,
 )
 from server.code.app.index.ingest_stats import FileIngestStats, error_text
 from server.code.domain.extract import py_member_reads
@@ -252,8 +253,6 @@ async def _python_read_edges(
     pf: ParsedFile,
     names: _EdgeNames,
     context: dict[str, Any] | None,
-    *,
-    edges_only: bool,
 ) -> list[Edge]:
     targets = await off_loop(
         py_member_reads.receiver_targets, pf, names.member_sites, names.reads, context
@@ -266,10 +265,7 @@ async def _python_read_edges(
     paths = sorted({path for path, _ in types.values()} - {pf.path})
     # Reconstructed chunks can contain summaries and gaps, which can change Python scope.
     texts = await asyncio.gather(
-        *(
-            _git_text(org, ns, path, settings.code_ingest_max_file_bytes, strict=edges_only)
-            for path in paths
-        )
+        *(_git_text(org, ns, path, settings.code_ingest_max_file_bytes) for path in paths)
     )
     sources = {path: text for path, text in zip(paths, texts, strict=True) if text}
     modules = await off_loop(py_member_reads.module_types, pf, sources)
@@ -281,7 +277,7 @@ async def _python_read_edges(
         modules,
         context or {},
     )
-    if known := await _git_blob_paths(unindexed, strict=edges_only):
+    if known := await _git_blob_paths(unindexed):
         context = {
             **(context or {}),
             "py_present": (context or {}).get("py_present", set()) | known,
@@ -357,11 +353,7 @@ async def _derive_edges(
         if pf.lang == "go" and lane_context:
             edges.extend(lane_context.get("go_range_reads", ()))
         if names.member_sites:
-            edges.extend(
-                await _python_read_edges(
-                    repo, org, ns, pf, names, lane_context, edges_only=stats.edges_only
-                )
-            )
+            edges.extend(await _python_read_edges(repo, org, ns, pf, names, lane_context))
         if pf.lang == "shell":
             misses = drop_program_misses(misses)  # A program is a facet
         if pf.lang in TS_LANGS:
@@ -375,7 +367,8 @@ async def _derive_edges(
         return edges, misses
 
     try:
-        return await _with_deep_recursion(_run)
+        with strict_reads(stats.edges_only):
+            return await _with_deep_recursion(_run)
     except Exception as edge_exc:  # noqa: BLE001 — chunks + symbols are already durable
         logger.warning("code ingest: edge extraction failed for %s: %s", path, edge_exc)
         stats.error = "; ".join(x for x in (stats.error, error_text("edges", edge_exc)) if x)
@@ -793,7 +786,7 @@ async def _go_rows(
             if request:
                 row, targets = request
                 cap = min(64 * 1024, settings.code_ingest_max_file_bytes or 64 * 1024)
-                text = await _git_text(org, ns, row["path"], cap, strict=edges_only)
+                text = await _git_text(org, ns, row["path"], cap)
                 if text:
                     found, reads = await off_loop(
                         range_elements, row, lookup.sites, text, table, targets, pf
@@ -1151,10 +1144,7 @@ async def _java_edges(
         if pf.includes and table:
             sites = await off_loop(static_sites, pf, edges)
             if sites:
-                methods = {
-                    owner: await _java_methods(org, ns, owner, strict=stats.edges_only)
-                    for owner in list(sites)[:3]
-                }
+                methods = {owner: await _java_methods(org, ns, owner) for owner in list(sites)[:3]}
                 edges = await off_loop(bind_static_calls, edges, sites, methods, table)
     except Exception as exc:  # spares the edges on a full ingest; fails an edges-only file
         if stats.edges_only:

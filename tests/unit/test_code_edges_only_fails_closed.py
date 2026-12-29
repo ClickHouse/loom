@@ -129,7 +129,6 @@ def _python_reads(monkeypatch: pytest.MonkeyPatch) -> Run:
         pf,
         names,
         None,
-        edges_only=edges_only,
     )
 
 
@@ -143,7 +142,10 @@ async def test_a_failed_read_fails_only_an_edges_only_file(
     monkeypatch: pytest.MonkeyPatch, case: Callable[[pytest.MonkeyPatch], Run], edges_only: bool
 ) -> None:
     run = case(monkeypatch)
-    with ingest_resolve.git_text_source("mirror", "a" * 40):
+    with (
+        ingest_resolve.git_text_source("mirror", "a" * 40),
+        ingest_resolve.strict_reads(edges_only),
+    ):
         if edges_only:
             with pytest.raises((gitrepo.GitError, RuntimeError, TimeoutError)):
                 await run(True)
@@ -160,9 +162,9 @@ async def test_a_strict_read_still_reads_an_absent_or_oversized_file(
         return None
 
     monkeypatch.setattr(gitrepo, "show_file", show_file)
-    with ingest_resolve.git_text_source("mirror", "b" * 40):
-        assert await ingest_resolve._git_text("o", "n", "gone.py", 8, strict=True) is None
-        assert await ingest_resolve._git_text("o", "n", "big.py", 8, strict=True) == ""
+    with ingest_resolve.git_text_source("mirror", "b" * 40), ingest_resolve.strict_reads(True):
+        assert await ingest_resolve._git_text("o", "n", "gone.py", 8) is None
+        assert await ingest_resolve._git_text("o", "n", "big.py", 8) == ""
 
 
 @pytest.mark.parametrize("strict", [False, True], ids=["ingest", "edges-only"])
@@ -173,9 +175,71 @@ async def test_a_failed_blob_listing_fails_only_an_edges_only_file(
         raise gitrepo.GitTimedOut("git cat-file timed out")
 
     monkeypatch.setattr(gitrepo, "blob_paths_at", blob_paths_at)
-    with ingest_resolve.git_text_source("mirror", "c" * 40):
+    with ingest_resolve.git_text_source("mirror", "c" * 40), ingest_resolve.strict_reads(strict):
         if strict:
             with pytest.raises(gitrepo.GitTimedOut):
-                await ingest_resolve._git_blob_paths({"a.py"}, strict=True)
+                await ingest_resolve._git_blob_paths({"a.py"})
         else:
             assert await ingest_resolve._git_blob_paths({"a.py"}) == set()
+
+
+async def test_a_failed_module_read_keeps_the_renamed_calls_of_every_importer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call of a renamed import binds only through the module's exact text. The index
+    phase cached the indexed text a failed read fell back to: the edge pass takes neither
+    that answer nor its own failed read, and binds the call once the mirror answers."""
+    module, text = "pkg/m.py", b"def f():\n    return 1\n"
+    table = {"f": [("idF", "pkg.m::f", "function")]}
+
+    class Repo:
+        async def name_candidates(self, _o: str, _n: str, names: Any) -> dict[str, Any]:
+            return {n: table[n] for n in names if n in table}
+
+        async def live_path_set(self, *_a: object) -> set[str]:
+            return {module, "pkg/a.py", "pkg/b.py"}
+
+        async def live_paths_present(self, _o: str, _n: str, paths: Any) -> set[str]:
+            return {p for p in paths if p == module}
+
+        async def live_text_for_path(self, *_a: object) -> str:
+            return text.decode()
+
+    async def derive(path: str, *, edges_only: bool) -> tuple[str, list[str]]:
+        pf = parse_file(path, b"from pkg.m import f as g\n\n\ndef h():\n    return g()\n")
+        stats = FileIngestStats(path=path, edges_only=edges_only)
+        edges, _ = await ingest_edges._derive_edges(Repo(), "o", "n", pf, path, stats)  # type: ignore[arg-type]
+        return stats.error, [e.to_symbol_id for e in edges if e.edge_kind == "calls"]
+
+    async def show_file(*_a: object, **_k: object) -> bytes:
+        return text
+
+    with ingest_resolve.git_text_source("mirror", "d" * 40):
+        assert (await derive("pkg/a.py", edges_only=False))[0] == ""
+        for path in ("pkg/a.py", "pkg/b.py"):
+            error, _ = await derive(path, edges_only=True)
+            assert error == "edges: GitError"
+        monkeypatch.setattr(gitrepo, "show_file", show_file)
+        assert await derive("pkg/b.py", edges_only=True) == ("", ["idF"])
+
+
+@pytest.mark.parametrize("ran", [True, False], ids=["past-its-limit", "could-not-run"])
+@pytest.mark.parametrize("edges_only", [False, True], ids=["ingest", "edges-only"])
+def test_a_header_parse_that_could_not_run_fails_only_an_edges_only_file(
+    ran: bool, edges_only: bool
+) -> None:
+    from server.code.app.index.ingest_headers import _add_header
+    from server.code.domain.extract.bounded_parse import ParseTimeout
+
+    class Decls:
+        def add_source(self, *_a: object) -> None:
+            raise ParseTimeout("killed twice", ran=ran)
+
+    def add() -> bool:
+        return _add_header(Decls(), "a.h", "", strict=edges_only)[1]  # type: ignore[arg-type]
+
+    if edges_only and not ran:
+        with pytest.raises(ParseTimeout):
+            add()
+    else:
+        assert add()

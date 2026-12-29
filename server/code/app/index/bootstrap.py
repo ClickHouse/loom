@@ -1059,8 +1059,7 @@ async def enter_embedding(repo: Any, org: str, ns: str, *, configured: bool = Fa
     from its own checkout, so no worker pass clones it or moves it on, while the worker
     clones and builds a registry entry itself and owns its `cloning` stage. An `indexing`
     stage, which only the worker's first index writes, is moved on too: the watermark
-    ends that index, and a slice a worker pass planned before the watermark landed can
-    still write it afterwards. Written BEFORE the watermark, so a run that ends after
+    ends that index. Written BEFORE the watermark, so a run that ends after
     the watermark leaves a stage
     `maybe_finish_embedding` finishes for a registry entry, and a rerun of the full
     backfill settles for a configured one; a `queued` entry with a watermark and no such

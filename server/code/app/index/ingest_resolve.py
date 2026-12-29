@@ -462,14 +462,32 @@ def _manifest_view(text: str) -> Manifest | None:
 _GIT_TEXT_SOURCE: ContextVar[tuple[str, str] | None] = ContextVar("git_text_source", default=None)
 
 
+# Set while an edges-only file resolves: a failed mirror read raises, so the file fails and
+# keeps its live edges, where a full ingest binds what it can without the text.
+_STRICT_READS: ContextVar[bool] = ContextVar("strict_git_reads", default=False)
+
+
+@contextmanager
+def strict_reads(strict: bool) -> Iterator[None]:
+    """With `strict`, a failed mirror read inside the block raises; tasks started inside
+    inherit it."""
+    token = _STRICT_READS.set(strict)
+    try:
+        yield
+    finally:
+        _STRICT_READS.reset(token)
+
+
 def _source_key(org: str, ns: str) -> tuple[str, ...]:
-    """Keep indexed text and each pinned Git revision in separate cache entries."""
-    return (org, ns, *(_GIT_TEXT_SOURCE.get() or ()))
+    """Keep indexed text and each pinned Git revision in separate cache entries, and apart
+    what a strict read answers: a lenient one may hold the text a failed read fell back to."""
+    strict = ("strict",) if _STRICT_READS.get() else ()
+    return (org, ns, *(_GIT_TEXT_SOURCE.get() or ()), *strict)
 
 
-async def _git_blob_paths(paths: set[str], *, strict: bool = False) -> set[str]:
-    """The `paths` the mirror holds at the pass's commit. `strict` (an edges-only pass): a
-    failed read raises instead of reading as none."""
+async def _git_blob_paths(paths: set[str]) -> set[str]:
+    """The `paths` the mirror holds at the pass's commit. A failed read reads as none, and
+    raises under `strict_reads`."""
     source = _GIT_TEXT_SOURCE.get()
     if source is None or not paths:
         return set()
@@ -478,7 +496,7 @@ async def _git_blob_paths(paths: set[str], *, strict: bool = False) -> set[str]:
     try:
         return await gitrepo.blob_paths_at(*source, paths)
     except gitrepo.GitError:  # fewer edges on a full ingest; fails an edges-only file
-        if strict:
+        if _STRICT_READS.get():
             raise
         return set()
 
@@ -522,11 +540,9 @@ def _over_cap(key: tuple[str, str, str, int], org: str, ns: str, why: object) ->
     return ""
 
 
-async def _git_text(
-    org: str, ns: str, path: str, max_bytes: int, *, strict: bool = False
-) -> str | None:
-    """The exact sibling source at the indexing pass's commit, when available. With
-    `strict` (an edges-only pass), a failed read raises instead of reading as absent."""
+async def _git_text(org: str, ns: str, path: str, max_bytes: int) -> str | None:
+    """The exact sibling source at the indexing pass's commit, when available. A failed
+    read reads as absent, and raises under `strict_reads`."""
     src = _GIT_TEXT_SOURCE.get()
     if src is None:
         return None
@@ -540,7 +556,7 @@ async def _git_text(
     except gitrepo.BlobTooLarge as e:
         return _over_cap(at_commit, org, ns, e)
     except Exception:  # some readers use indexed chunks; an edges-only pass fails the file
-        if strict:
+        if _STRICT_READS.get():
             raise
         return None
     if not blob and blob is not None:
@@ -558,9 +574,7 @@ _JAVA_METHODS_CACHE: TtlCache[tuple[str, ...], dict[tuple[str, int], str]] = Ttl
 _JAVA_METHODS_READS: SingleFlight[tuple[str, ...], dict[tuple[str, int], str]] = SingleFlight()
 
 
-async def _java_methods(
-    org: str, ns: str, owner: StaticOwner, *, strict: bool = False
-) -> dict[tuple[str, int], str]:
+async def _java_methods(org: str, ns: str, owner: StaticOwner) -> dict[tuple[str, int], str]:
     """Read each imported class once at a revision. Only method ids survive the parse."""
     from server.code.app.index.cpu_gate import off_loop
     from server.code.domain.extract.lang_java import static_methods
@@ -576,22 +590,21 @@ async def _java_methods(
     async def read() -> dict[tuple[str, int], str]:
         # The live path cache can predate a sibling's addition or removal. Check
         # the exact candidate names in one Git batch before reading the indexed owner.
-        present = await _git_blob_paths(set(candidates), strict=strict)
+        present = await _git_blob_paths(set(candidates))
         if path not in present:
             return {}
         if len(present) > 1:
             _JAVA_METHODS_CACHE.put(key, {})
             return {}
         # A reconstructed chunk can omit an overload, so only the exact Git blob counts.
-        text = await _git_text(org, ns, path, cap, strict=strict)
+        text = await _git_text(org, ns, path, cap)
         if not text:
             return {}
         methods = await off_loop(static_methods, path, package, text.encode())
         _JAVA_METHODS_CACHE.put(key, methods)
         return methods
 
-    # a strict read raises where a lenient one reads {}: they share no flight
-    return await _JAVA_METHODS_READS.run((*key, str(strict)), read)
+    return await _JAVA_METHODS_READS.run(key, read)
 
 
 async def _live_text(repo: CodeRepo, org: str, ns: str, path: str, max_bytes: int) -> str:
