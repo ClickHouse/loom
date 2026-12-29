@@ -6,10 +6,11 @@ from collections.abc import Mapping
 
 import pytest
 from loom import file_headers, file_passage_terms, file_passages
+from loom.file_catalog import from_files
 from loom.file_sources import _digest
 
 from tests.unit.test_sdk_file_handoffs import _catalog as _calls
-from tests.unit.test_sdk_file_sources import _COMMIT, _catalog
+from tests.unit.test_sdk_file_sources import _COMMIT, _catalog, _row
 
 _REPORT = (
     "An expired coupon on my online order still earns a loyalty credit. "
@@ -282,6 +283,7 @@ def _audio(
     publish: str = _PUBLISH,
     field: str = "recorded_samples",
     split: bool = False,
+    named: bool = False,
 ) -> tuple[str, ...]:
     text = {
         "src/main.py": (
@@ -298,6 +300,8 @@ def _audio(
             "    return publish",
             "    return session\n\ndef next_step(session):\n    return publish",
         )
+    if named:
+        text = {p: t.replace("publish", "receive_samples") for p, t in text.items()}
     catalog = _calls(
         text,
         (
@@ -310,8 +314,9 @@ def _audio(
     return source.shortlist(query, expected_commit=_COMMIT)
 
 
-def test_invoking_a_recipient_distinguishes_it_from_the_setup_call() -> None:
-    assert _audio(_CALL) == ("src/main.py", "src/result.py")
+def test_unnamed_calls_cannot_distinguish_receiving_from_setup() -> None:
+    assert not _audio()
+    assert _audio(named=True) == ("src/main.py", "src/result.py")
     setting = _DELIVERY.replace("when does the monitor receive", "where does the monitor store")
     assert _audio(_CALL, setting) == ("src/main.py", "src/setup.py")
     assert not _audio(split=True)
@@ -328,6 +333,7 @@ def test_invoking_a_recipient_distinguishes_it_from_the_setup_call() -> None:
         _CALL + "\n        session.old_monitor( session.recorded_samples )",
         _CALL + "\n        session.old_monitor(session.recorded_samples) # other",
         _CALL + "\n        session.old_monitor(\n            session.recorded_samples\n        )",
+        "def unrelated(session):\n            " + _CALL,
         '"""\n' + _CALL + '\n"""',
         "# " + _CALL + "\n        pass",
     ],
@@ -358,13 +364,27 @@ def test_the_recipient_must_be_written_on_the_object_holding_the_argument(bindin
     assert not _audio(setup=_SETUP.replace("session.audio_monitor = monitor", binding))
 
 
-def test_a_qualified_pair_requires_both_values_on_the_recipient_object() -> None:
-    query = _DELIVERY.replace("recorded samples", "raw and normalized streams")
+@pytest.mark.parametrize(
+    "inputs", ["raw and normalized streams", "encrypted and normalized customer records"]
+)
+def test_a_qualifier_on_one_argument_cannot_explain_both_inputs(inputs: str) -> None:
+    query = _DELIVERY.replace("recorded samples", inputs)
     call = "session.audio_monitor(session.audio, session.normalized_audio)"
     only_one = _SETUP.replace("recorded_samples", "normalized_audio")
     both = only_one.replace("    return session", "        session.audio = []\n    return session")
-    assert _audio(call, query, setup=both) == ("src/main.py", "src/result.py")
+    assert not _audio(call, query, setup=both)
     assert not _audio(call, query, setup=only_one)
+
+
+@pytest.mark.parametrize("gap", [0, 4, 16])
+@pytest.mark.parametrize(
+    "update", ["session.audio_monitor = None", "session . audio_monitor = None"]
+)
+def test_an_overwritten_recipient_in_any_section_keeps_the_request_open(
+    gap: int, update: str
+) -> None:
+    setup = _SETUP.replace("    return", "\n" * gap + "        " + update + "\n    return")
+    assert not _audio(setup=setup)
 
 
 @pytest.mark.parametrize("before", [False, True])
@@ -379,12 +399,15 @@ def test_an_adjacent_declaration_cannot_supply_the_read_or_write(
     assert not (_audio(publish=source) if reader else _audio(setup=source))
 
 
-@pytest.mark.parametrize("recipient", ["progressHandler", "exceptionHandler"])
-def test_a_shared_suffix_does_not_identify_the_recipient(recipient: str) -> None:
+@pytest.mark.parametrize(
+    "case", ["ambiguous", "different", "nested", "absent", "malformed", "named"]
+)
+def test_local_functions_cannot_explain_the_role_of_an_unnamed_call(case: str) -> None:
     query = (
         "I seal an archive with an attached progress handler. "
         "Where does sealing reject a corrupt archive, and how does the handler accept the summary bytes?"
     )
+    recipient = "exceptionHandler" if case == "different" else "progressHandler"
     text = {
         "src/studio.ts": (
             "function sealArchive(archive, handler) {\n"
@@ -403,9 +426,33 @@ def test_a_shared_suffix_does_not_identify_the_recipient(recipient: str) -> None
         ),
         "src/other.ts": "function clean() {\n    return false;\n}\n",
     }
-    catalog = _catalog(text, links=[[0, 1, 0, "calls"], [0, 2, 0, "calls"]])
+    if case in ("nested", "absent", "malformed"):
+        text["src/result.ts"] = text["src/result.ts"].replace(
+            "if (archive.ready) {", "function unrelated(archive) {"
+        )
+    if case == "named":
+        text = {p: t.replace("emit", "acceptSummaryBytes") for p, t in text.items()}
+    rows = [dict(_row(p, t), links=[]) for p, t in text.items()]
+    rows[0]["links"] = [[0, 1, 0, "calls"], [0, 2, 0, "calls"]]
+    if case in ("nested", "malformed"):
+        rows[2]["local_functions"] = {
+            "total": 1 if case == "nested" else 2,
+            "spans": [[0, "unrelated", 2, 4]],
+        }
+    catalog = from_files(
+        "org",
+        "code-a",
+        {
+            "files": rows,
+            "total": len(rows),
+            "truncated": False,
+            "as_of": {"commit": _COMMIT, "status": "fresh"},
+        },
+        include_links=True,
+    )
+    assert catalog
     source = catalog.defer_sources(lambda *_: text, expected_commit=_COMMIT)
-    expected = ("src/studio.ts", "src/result.ts") if recipient == "progressHandler" else ()
+    expected = ("src/studio.ts", "src/result.ts") if case == "named" else ()
     assert source and source.shortlist(query, expected_commit=_COMMIT) == expected
 
 

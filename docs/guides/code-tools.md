@@ -484,9 +484,10 @@ still earns a credit. Where does checkout validate the coupon expiration,
 and where does the wallet apply the credit to the balance?” A nearby call
 or a write and read of the same field can support a second location.
 A single file must have support in code beyond repeated words from the
-observation. If two functions called from the same passage share a field,
-a direct call that passes that field to a named recipient can distinguish
-the code that delivers the value from the code that stores it.
+observation. If the second question asks when a named recipient gets a
+value, the same passage may call one helper to store it and another to
+send it. The catalog leaves the choice open when the call names do not
+distinguish the helpers.
 This is a reading suggestion. Use a graph lookup to verify a call.
 The comparison requires at least two implementation files and supports
 Python, Java, Go, Rust, JavaScript and TypeScript. It skips incomplete

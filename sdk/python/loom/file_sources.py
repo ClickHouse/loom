@@ -195,6 +195,9 @@ _REQUEST = re.compile(r"\b(?:find|how|identify|locate|show|what|where|which|who|
 _AUXILIARY = file_passages.AUXILIARY
 _YES_NO = re.compile(rf"(?:{_AUXILIARY}|is|are|was|were|has|have|had)\b", re.I)
 _SUBJECT = file_passages.SUBJECT
+_RECIPIENT = re.compile(
+    rf"(?:when|where|how) {_SUBJECT.pattern} (?:receive|get|take|accept) (.+)", re.I
+)
 _RECORD_SUBJECT = re.compile(rf"({_AUXILIARY})\s+(?:an?|the)(?=\s+\w+\s+record\b)", re.I)
 _PRONOUN = re.compile(rf"(?i:{_AUXILIARY})\s+I(?=\s+[a-z])")
 _ARTICLE = re.compile(r"^A(?=\s+(?!(?:is|was|has)\b)[a-z])")
@@ -2641,6 +2644,11 @@ class SourceCatalog:
         first = file_passage_terms.terms(left, _digest)
         second = file_passage_terms.terms(right, _digest)
         observed = file_passage_terms.terms(context, _digest)
+        needs_recipient = False
+        if match := _RECIPIENT.fullmatch(right):
+            actor = file_passage_terms.terms(match[1], _digest)
+            inputs = file_passage_terms.terms(match[2], _digest) - observed - first
+            needs_recipient = bool(actor and actor <= observed and inputs)
         selected = file_passage_pairs.select(
             ranked(*actions),
             ranked(left),
@@ -2648,9 +2656,7 @@ class SourceCatalog:
             ranked(context) if context else [],
             (first, second),
             self._passage_links,
-            delivery=file_passage_terms.delivery(
-                self.catalog, self._passage_docs, right, observed, first, _digest
-            ),
+            needs_recipient=needs_recipient,
         )
         docs = [d for d in self._passage_docs if d.path in selected]
         # Without a link the observation cannot also supply both answers.

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from hashlib import sha256
 from types import MappingProxyType
 from typing import TYPE_CHECKING
@@ -15,7 +15,7 @@ from loom import file_passages as passages
 from loom.file_intent import coordinated_actions
 
 if TYPE_CHECKING:
-    from loom.file_catalog import FileCatalog, _Declaration
+    from loom.file_catalog import FileCatalog
 
 _STOP = frozenset(
     """a about all am an and any are as at be been but by can could did do does down each every
@@ -102,48 +102,6 @@ def terms(name: str, digest: _Digest) -> set[bytes]:
     return {digest(t) for t in _parts(name)}
 
 
-_RECEIVE = re.compile(
-    rf"(?:when|where|how) {passages.SUBJECT.pattern} (?:receive|get|take|accept) (.+)", re.I
-)
-_FIELD_CALL = re.compile(
-    r"\s*([A-Za-z_]\w{0,62})\.([A-Za-z_]\w{0,62})!?\("
-    r"(\1\.\w{1,63}!?(?:, *\1\.\w{1,63}!?){0,3})\);?\s*"
-)
-_FIELD_WRITE = re.compile(
-    r"[ \t]*([A-Za-z_]\w{0,62})\.([A-Za-z_]\w{0,62})[ \t]*=[ \t]*(?=[A-Za-z_0-9\[{(])"
-)
-_VALUE = re.compile(r"([A-Za-z_]\w{0,62});?\s*")
-
-
-@dataclass(frozen=True, slots=True)
-class Delivery:
-    writer: str
-    reader: str
-    write: bytes
-    read: bytes
-    callers: frozenset[str]
-
-
-@dataclass(frozen=True, slots=True)
-class _FieldCall:
-    link: connections.Link
-    line: int
-    receiver: bytes
-    member: bytes
-    parameter: bytes
-    spelling: bytes
-    recipient: frozenset[bytes]
-    argument: frozenset[bytes]
-    companion: bytes
-
-
-@dataclass(frozen=True, slots=True)
-class _Write:
-    line: int
-    receiver: bytes
-    value: bytes
-
-
 @dataclass(frozen=True, slots=True, repr=False)
 class Document:
     path: str
@@ -151,87 +109,6 @@ class Document:
     positions: Mapping[bytes, tuple[int, ...]]
     content_digest: bytes
     active: bytes  # per section, 0 for none, 1 for control, 2 for return or yield
-    deliveries: tuple[_FieldCall, ...]
-    writes: Mapping[bytes, _Write | None]
-
-
-def delivery(
-    catalog: FileCatalog,
-    docs: tuple[Document, ...],
-    question: str,
-    observed: set[bytes],
-    first: set[bytes],
-    digest: _Digest,
-) -> Delivery | tuple[()] | None:
-    """Require a distinct input to the recipient already named in the observation."""
-    if not (match := _RECEIVE.fullmatch(question)):
-        return None
-    actor = terms(match[1], digest)
-    requested = terms(match[2], digest)
-    inputs = requested - observed - first - actor
-    if not actor or not actor <= observed or not inputs:
-        return None
-    matches = []
-    qualified = terms(match[2].lower().partition(" and ")[2], digest)
-    for doc in docs:
-        for use in doc.deliveries:
-            if (
-                not actor <= use.recipient <= observed
-                or not inputs & use.argument
-                or not use.argument <= requested | observed
-            ):
-                continue
-            fields = [use.member, use.link.symbol]
-            if not inputs <= use.argument:
-                # A pair can use the recipient's noun followed by its qualified
-                # form. Require the distinguishing modifier in the second part.
-                if not use.companion or not use.argument - use.recipient <= qualified:
-                    continue
-                fields.append(use.companion)
-            matches.append((doc, use, fields))
-    if len(matches) != 1:
-        return ()
-    reader, use, fields = matches[0]
-    # A second reference can feed another call, even across lines.
-    if sum(reader.layout.code[i] == 1 for i in reader.positions.get(use.spelling, ())) != 1:
-        return ()
-    path = use.link.a if use.link.from_left else use.link.b
-    writer = next(doc for doc in docs if doc.path == path)
-    lines = []
-    for name in fields:
-        binding = writer.writes.get(name)
-        if not binding or binding.receiver != use.receiver:
-            return ()
-        if name == use.member and binding.value not in (digest(match[1]), use.parameter):
-            return ()
-        lines.append(binding.line)
-
-    def owner(file: str, start: int, end: int) -> _Declaration | None:
-        rows = [
-            edge.target
-            for edge in catalog._links
-            if edge.kind == "calls"
-            and edge.target.path == file
-            and edge.target.start <= start <= end <= edge.target.end
-        ]
-        if not rows or any(row is not rows[0] for row in rows):
-            return None
-        row = rows[0]
-        return row if sum(d.path == file for d in catalog._owners[row.name]) == 1 else None
-
-    write = owner(path, min(lines), max(lines))
-    read = owner(reader.path, use.line, use.line)
-    if not write or not read:
-        return ()
-    origins = {id(e.caller) for e in catalog._links if e.target is write}
-    callers = frozenset(
-        e.caller.path for e in catalog._links if e.target is read and id(e.caller) in origins
-    )
-    return (
-        Delivery(path, reader.path, digest(write.name), digest(read.name), callers)
-        if callers
-        else ()
-    )
 
 
 def build(
@@ -243,7 +120,7 @@ def build(
     )
     if len(masks) < 2 or any(passages._eligible(path) and path not in masks for path in verified):
         return (), MappingProxyType({})
-    docs = _build(verified, masks, digest, links)
+    docs = _build(verified, masks, digest)
     return docs, links if docs else MappingProxyType({})
 
 
@@ -271,107 +148,13 @@ def _control(line: str, match: re.Match[str], reserved: frozenset[str]) -> bool:
     return word in {"try", "else"} and after.startswith("{")
 
 
-def _record_call(
-    call: re.Match[str],
-    line: int,
-    states: Mapping[bytes, connections.Link],
-    deliveries: dict[bytes, _FieldCall],
-    digest: _Digest,
-) -> None:
-    args = [arg.partition(".")[2].rstrip("!") for arg in call[3].split(",")]
-    for name in args:
-        key = digest(name)
-        if not (state := states.get(key)):
-            continue
-        recipient = frozenset(terms(call[2], digest))
-        argument = frozenset(terms(name, digest))
-        companion = b""
-        if (
-            len(args) == 2
-            and name == args[1]
-            and argument & recipient
-            and terms(args[0], digest) == argument & recipient
-        ):
-            companion = digest(args[0])
-        deliveries[key] = _FieldCall(
-            state,
-            line,
-            digest(call[1]),
-            digest(call[2]),
-            digest(call[2].strip("_")),
-            digest("@" + name.lower()),
-            recipient,
-            argument,
-            companion,
-        )
-
-
-def _fields(
-    links: connections.Links,
-) -> tuple[dict[str, dict[bytes, connections.Link]], dict[str, set[int]]]:
-    readers: dict[str, dict[bytes, connections.Link]] = defaultdict(dict)
-    writers: dict[str, set[int]] = defaultdict(set)
-    for group in links.values():
-        for edge in group:
-            if edge.kind == "state" and edge.weight == 1 and len(edge.left) == len(edge.right) == 1:
-                readers[edge.b if edge.from_left else edge.a][edge.symbol] = edge
-                span = edge.left if edge.from_left else edge.right
-                writers[edge.a if edge.from_left else edge.b].add(span[0][1] - 1)
-    return readers, writers
-
-
-@dataclass(slots=True)
-class _FieldScanner:
-    states: dict[bytes, connections.Link] | None
-    blocks: set[int] | None
-    typescript: bool
-    mask: bytearray
-    digest: _Digest
-    writes: dict[bytes, _Write | None] = field(default_factory=dict)
-    deliveries: dict[bytes, _FieldCall] = field(default_factory=dict)
-
-    def scan(self, n: int, line: str, start: int, section: int) -> None:
-        # Record only writes in a section that supplied a shared field.
-        if (
-            self.blocks
-            and section in self.blocks
-            and len(line) <= _MAX_LINE
-            and (binding := _FIELD_WRITE.match(line))
-            and self.mask.count(1, start, start + binding.end()) == binding.end()
-        ):
-            field = self.digest(binding[2])
-            value = _VALUE.fullmatch(line, binding.end())
-            self.writes[field] = (
-                None
-                if field in self.writes
-                else _Write(n, self.digest(binding[1]), self.digest(value[1]) if value else b"")
-            )
-        # A truncated line could hide a second use of the argument.
-        if self.states and len(line) > _MAX_LINE:
-            self.states = None
-            self.deliveries.clear()
-        if (
-            self.states
-            and "(" in line
-            and "." in line
-            and (call := _FIELD_CALL.fullmatch(line))
-            and ("!" not in line or self.typescript)
-            and self.mask.count(1, start, start + len(line)) == len(line)
-        ):
-            _record_call(call, n, self.states, self.deliveries, self.digest)
-
-
 def _build(
-    verified: Mapping[str, str],
-    masks: dict[str, bytearray],
-    digest: _Digest,
-    links: connections.Links,
+    verified: Mapping[str, str], masks: dict[str, bytearray], digest: _Digest
 ) -> tuple[Document, ...]:
     """Discard the temporary lexicon when source indexing finishes."""
     remaining = _MAX_TOKENS
     memo: dict[str, tuple[str, ...]] = {}
     lexicon: dict[str, bytes] = {}
-    readers, writers = _fields(links)
     docs = []
     for path, text in verified.items():
         if path not in masks:
@@ -383,20 +166,10 @@ def _build(
         reserved = _ACTIVE.get(path[path.rfind(".") :], _BRACES)
         active = bytearray()
         mask = masks[path]
-        fields = _FieldScanner(
-            readers.get(path),
-            writers.get(path),
-            path.endswith((".ts", ".mts", ".cts")),
-            mask,
-            digest,
-        )
-        scanning = bool(fields.blocks or fields.states)
         start = 0
         for n, line in enumerate(text.split("\n"), 1):
             if (n - 1) % passages.SECTION_LINES == 0:
                 active.append(0)
-            if scanning:
-                fields.scan(n, line, start, len(active) - 1)
             if active[-1] < _TRANSFER or control < 3:
                 first = True
                 for match in _CONTROL.finditer(line, 0, _MAX_LINE):
@@ -430,17 +203,7 @@ def _build(
             tuple(ends), bytes(code), frozenset(terms(title, digest)), 90, 0.35 + 0.65 * control / 3
         )
         postings = MappingProxyType({k: tuple(v) for k, v in positions.items()})
-        docs.append(
-            Document(
-                path,
-                layout,
-                postings,
-                sha256(text.encode()).digest(),
-                bytes(active),
-                tuple(fields.deliveries.values()),
-                MappingProxyType(fields.writes),
-            )
-        )
+        docs.append(Document(path, layout, postings, sha256(text.encode()).digest(), bytes(active)))
     return tuple(docs)
 
 

@@ -11,7 +11,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Set
 
     from loom.file_passage_links import Link, Links
-    from loom.file_passage_terms import Delivery
     from loom.file_passages import Match
 
 
@@ -218,9 +217,34 @@ def competing_caller(edge: Link, others: Iterable[str], links: Links) -> bool:
     return False
 
 
+def _ambiguous_recipient(best: _Partner, others: list[_Partner], links: Links) -> bool:
+    """The same passage can call one helper to store a value and another to send it."""
+    edge = best.edge
+    if best.specific or not edge or edge.kind != "typed":
+        return False
+    caller = edge.a if edge.from_left else edge.b
+    start, end = (edge.left if edge.from_left else edge.right)[0]
+    for rival in others:
+        path = rival.file.whole.path
+        pair = (caller, path) if caller < path else (path, caller)
+        for call in links.get(pair, ()):
+            if call.kind == "typed" and call.from_left == (caller < path):
+                lo, hi = (call.left if call.from_left else call.right)[0]
+                if max(lo, start) < min(hi, end):
+                    return True
+    return False
+
+
 def _choose(
-    lead: _File, ranked: list[_Partner], close: bool, weak: bool, observed: bool, links: Links
+    lead: _File,
+    partners: list[_Partner],
+    close: bool,
+    weak: bool,
+    observed: bool,
+    links: Links,
+    needs_recipient: bool,
 ) -> tuple[str, ...]:
+    ranked = sorted(partners, key=lambda p: -p.rank)
     if ranked:
         best = ranked[0]
         linked = best.symbol is not None
@@ -244,6 +268,8 @@ def _choose(
                 return ()
             if _ambiguous_caller(lead, best, ranked[1:], links):
                 return ()
+            if needs_recipient and _ambiguous_recipient(best, ranked[1:], links):
+                return ()
             return lead.whole.path, best.file.whole.path
     if (
         observed
@@ -257,52 +283,6 @@ def _choose(
     return ()
 
 
-def _sibling(call: Link, other: Link) -> bool:
-    """Both typed calls must originate in the same passage."""
-    caller = call.a if call.from_left else call.b
-    if other.kind != "typed" or (other.a if other.from_left else other.b) != caller:
-        return False
-    a, b = (call.left if call.from_left else call.right)[0]
-    c, d = (other.left if other.from_left else other.right)[0]
-    return max(a, c) < min(b, d)
-
-
-def _recipient(
-    chosen: tuple[str, ...],
-    ranked: list[_Partner],
-    links: Links,
-    delivery: Delivery | tuple[()],
-) -> str:
-    """Two unnamed callees can mention the same input. Only one passes it on."""
-    call = ranked[0].edge
-    if not call or call.kind != "typed" or ranked[0].specific:
-        return chosen[1]
-    caller = call.a if call.from_left else call.b
-    if not any(
-        _sibling(call, edge)
-        for rival in ranked[1:]
-        for path in (rival.file.whole.path,)
-        for edge in links.get((min(caller, path), max(caller, path)), ())
-    ):
-        return chosen[1]
-    if not delivery or caller not in delivery.callers:
-        return ""
-    writer, target = delivery.writer, delivery.reader
-    if target in chosen:
-        return chosen[1] if call.symbol == delivery.read else ""
-    other = ranked[1].edge
-    if (
-        chosen != (caller, writer)
-        or call.symbol != delivery.write
-        or ranked[1].file.whole.path != target
-        or not other
-        or other.symbol != delivery.read
-        or not _sibling(call, other)
-    ):
-        return ""
-    return target
-
-
 def select(
     whole: list[Match],
     left: list[Match],
@@ -311,7 +291,7 @@ def select(
     terms: tuple[Set[bytes], Set[bytes]],
     links: Links,
     *,
-    delivery: Delivery | tuple[()] | None = None,
+    needs_recipient: bool = False,
 ) -> tuple[str, ...]:
     """Return an empty tuple when either action lacks evidence or the files are ambiguous."""
     if len(whole) < 2 or whole[0].score < 2.5 or not left or not right:
@@ -343,20 +323,15 @@ def select(
             if row is not lead:
                 lo, hi = sorted((lead.whole.path, path))
                 partners.append(_partner(lead, row, words, links.get((lo, hi), ())))
-        ranked = sorted(partners, key=lambda p: -p.rank)
-        close = whole[1].score >= 0.9 * whole[0].score
-        weak = min(left[0].score, right[0].score) < 0.5
-        observed = bool(context and context[0].score > 0)
-        chosen = _choose(lead, ranked, close, weak, observed, links)
-        if len(chosen) == 2 and delivery is not None:
-            target = _recipient(chosen, ranked, links, delivery)
-            if not target:
-                return ()
-            if target != chosen[1]:
-                # The receiving callee must clear the same confidence gates.
-                chosen = _choose(lead, ranked[1:], close, weak, observed, links)
-                if lead.first != 1 or target not in chosen:
-                    return ()
+        chosen = _choose(
+            lead,
+            partners,
+            whole[1].score >= 0.9 * whole[0].score,
+            min(left[0].score, right[0].score) < 0.5,
+            bool(context and context[0].score > 0),
+            links,
+            needs_recipient,
+        )
     if not chosen:
         return ()
     selected = [files[p].whole for p in chosen]
