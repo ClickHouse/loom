@@ -10,8 +10,9 @@ each look at a shard, under the shard's lease, reads the backups its service is 
 lists the shard's backups at the destination, starts the backup the schedule calls for
 (sent async: the service goes on with it after the statement returns) unless
 `content_backup_concurrency` others run on that service, and deletes those no restore in
-the window needs. It reports a shard whose newest backup on its service failed, and one
-whose newest complete backup started more than two intervals ago.
+the window needs. It reports a shard whose newest backup on its service failed, one
+whose newest complete backup started more than two intervals ago, and one whose due backup
+still waits for the others once its newest complete one is an interval and an hour old.
 
 `check_at_boot` refuses to start a deployment with such a warehouse and no destination (or
 no boto3 to list and delete with), or with a Cloud warehouse and no API key to read its
@@ -57,6 +58,11 @@ class BackupOverdue(Exception):
     """A shard's newest complete backup started more than two intervals ago."""
 
 
+class BackupLate(Exception):
+    """A shard's due backup has waited more than an hour for the others running on its
+    service: longer than the settings' check of the batch logs counts (`backups.late`)."""
+
+
 @dataclass
 class Result:
     shards: int = 0
@@ -70,6 +76,8 @@ class Result:
     failed: int = 0
     # Shards whose newest complete backup started more than two intervals ago.
     overdue: int = 0
+    # Shards not overdue whose due backup has waited more than an hour for the others.
+    late: int = 0
 
 
 def _every() -> timedelta:
@@ -81,8 +89,8 @@ def _window() -> timedelta:
 
 
 async def _registered() -> tuple[list[Shard], list[Warehouse]]:
-    """The registered warehouses by name, and the shards of those no ClickHouse Cloud
-    service backs up by id."""
+    """The shards of the warehouses no ClickHouse Cloud service backs up by id, and the
+    registered warehouses by name."""
     registry = await content_directory.registry()
     warehouses = [registry.warehouses[name] for name in sorted(registry.warehouses)]
     ours = [
@@ -120,9 +128,9 @@ async def run() -> Result:
 async def back_up(shard: Shard, dest: backups.Destination, result: Result) -> None:
     """One look at `shard`: start the backup its schedule calls for unless
     `content_backup_concurrency` others run on its service, delete the ones no restore in
-    the window needs, and report a failed or overdue backup. The backups running are read
-    before the listing, so a backup that ends in between is listed complete, never taken
-    for a failed one."""
+    the window needs, and report a failed, overdue or late backup. The backups running are
+    read before the listing, so a backup that ends in between is listed complete, never
+    taken for a failed one."""
     ch.set_query_tag("content_backups")
     c = await content_directory.writer_client(shard.shard)
     path = backups.shard_path(settings.cell_number, shard.shard)
@@ -133,7 +141,8 @@ async def back_up(shard: Shard, dest: backups.Destination, result: Result) -> No
     now = await store.now(c)
     own = {p.removeprefix(f"{path}/") for p in running if p.startswith(f"{path}/")}
     todo = backups.plan(listed, own, now, every=_every(), window=_window())
-    if todo.take is not None and len(running) - len(own) >= settings.content_backup_concurrency:
+    waits = todo.take is not None and len(running) - len(own) >= settings.content_backup_concurrency
+    if waits:
         result.waiting += 1
     elif todo.take is not None:
         base = dest.target(f"{path}/{todo.base}") if todo.base else None
@@ -150,8 +159,16 @@ async def back_up(shard: Shard, dest: backups.Destination, result: Result) -> No
     # A shard with no complete backup yet runs its first one, or reports it failed above.
     if any(b.complete for b in listed) and backups.overdue(listed, now, _every()):
         result.overdue += 1
-        hours = 2 * settings.content_backup_hours
-        _report(shard, BackupOverdue(f"no complete backup started in the last {hours} h"))
+        _report(shard, BackupOverdue(_overdue_text()))
+    elif waits and backups.late(listed, now, _every()):
+        result.late += 1
+        limit = settings.content_backup_concurrency
+        why = f"the backup due over an hour ago waits: its service runs {limit} at once"
+        _report(shard, BackupLate(why))
+
+
+def _overdue_text() -> str:
+    return f"no complete backup started in the last {2 * settings.content_backup_hours} h"
 
 
 def _report(shard: Shard, e: Exception) -> None:
@@ -222,9 +239,7 @@ async def _overdue(ours: list[Shard]) -> list[tuple[str, str]]:
             late.append(str(shard.shard))
     if not late:
         return []
-    hours = 2 * settings.content_backup_hours
-    text = f"content shards {', '.join(late)}: no complete backup started in the last {hours} h"
-    return [(FAIL, text)]
+    return [(FAIL, f"content shards {', '.join(late)}: {_overdue_text()}")]
 
 
 async def findings() -> list[tuple[str, str]]:

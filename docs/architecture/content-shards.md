@@ -1783,9 +1783,11 @@ the shard's lease (`content-backup:<shard>`):
    default. A deletion takes the `.backup` file first, so a backup whose deletion stops
    midway is never read as complete.
 4. It reports a failed leg of the pass when the shard's newest backup on the service ended
-   failed or cancelled, with the service's error, and when the shard's newest complete
-   backup started more than twice `content_backup_hours` ago. A shard whose backups keep
-   failing so fails every look, and the worker reads as degraded.
+   failed or cancelled, with the service's error, when the shard's newest complete backup
+   started more than twice `content_backup_hours` ago, and when its due backup still waits
+   for the others on the service once that newest complete one started
+   `content_backup_hours` and an hour ago. A shard whose backups keep failing or waiting so
+   fails every look, and the worker reads as degraded.
 
 The destination is an object store, not a backup disk: no ClickHouse statement lists or
 deletes a backup, so Loom lists and deletes through the S3 API, with boto3 (the `aws` extra)
@@ -1793,16 +1795,19 @@ and the credentials boto3 finds. The shard's service writes with the static keys
 configuration holds for the endpoint, or with its own credentials (environment, instance
 role) where Loom's ClickHouse user has `s3_allow_server_credentials_in_user_queries`, which
 is off by default; with neither it refuses every backup. Only AWS hosts of the form
-`<bucket>.s3.<region>.amazonaws.com` or `s3.<region>.amazonaws.com/<bucket>` are taken; the
-settings refuse another AWS host, whose bucket and endpoint would be read wrong. A
-self-managed shard's database is on one server (a `Replicated` one on more than one host is
-refused, [the schema](#the-schema)), whose `system.backups` lists every backup of the shard
-that is running. On a versioned bucket a deleted backup's objects stay as noncurrent
-versions until the bucket's lifecycle rule expires them. A deployment with such a warehouse
-and no destination, or no boto3 1.36 or later, refuses to start, and the worker fails each
-pass while a warehouse registered later has none. The doctor's line also fails on a shard
-with no complete backup started within twice `content_backup_hours`, one that has none
-included. ClickHouse-only and Loom Lite read none of these settings.
+`<bucket>.s3.<region>.amazonaws.com`, with no dot in the bucket's name, or
+`s3.<region>.amazonaws.com/<bucket>` are taken: boto3 lists and deletes at the host named,
+which the outbound host allowlist holds. The settings refuse any other AWS host, the
+region-less and `s3-<region>` forms included, at which boto3 would reach another host or
+read the bucket wrong. A self-managed shard's database is on one server (a `Replicated` one
+on more than one host is refused, [the schema](#the-schema)), whose `system.backups` lists
+every backup of the shard that is running. On a versioned bucket a deleted backup's
+objects stay as noncurrent versions until the bucket's lifecycle rule expires them. A
+deployment with such a warehouse and no destination, or no boto3 1.36 or later, refuses to
+start, and the worker fails each pass while a warehouse registered later has none. The
+doctor's line also fails on a shard with no complete backup started within twice
+`content_backup_hours`, one that has none included. ClickHouse-only and Loom Lite read none
+of these settings.
 
 A backup copies the tables one at a time while writes go on, so it has no single point in
 time, and it copies no lightweight-update patch parts: the rows the [masking
@@ -1814,9 +1819,10 @@ on ClickHouse Cloud.
 
 A restore replays the [batch logs](content-writers.md#the-batch-log) from an hour before its
 backup started. The oldest backup the window needs started up to a window, a backup interval
-and the look's hour ago, so with the defaults the replay reads logs 8 days and 2 hours old.
-The batch logs are kept 9 days, and the settings refuse a `content_backup_window_days` and
-`content_backup_hours` whose window, interval and two hours do not fit in 9 days.
+and the look's hour ago, as a look reports a backup that waits longer (step 4), so with the
+defaults the replay reads logs 8 days and 2 hours old. The batch logs are kept 9 days, and
+the settings refuse a `content_backup_window_days` and `content_backup_hours` whose window,
+interval and two hours do not fit in 9 days.
 
 ## Registries
 

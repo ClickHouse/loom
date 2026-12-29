@@ -15,7 +15,7 @@ import contextlib
 import logging
 import re
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -28,16 +28,18 @@ from server import boot
 from server.cli import doctor
 from server.clients import clickhouse_cloud
 from server.core import content_backups as backups
-from server.core import content_directory, leases, object_store, pg
+from server.core import content_directory, hosts, leases, object_store, pg
 from server.core.content_backups import Backup, Destination
 from server.core.content_directory import Shard, Warehouse
 from server.knowledge.app import content_backups as app
+from server.knowledge.app import model_switch
 from server.knowledge.store import content_backups as store
 from server.knowledge.workers import content_backups as worker
 from server.settings import settings
-from server.settings.catalog import KnowledgeSettings
+from server.settings.catalog import KnowledgeSettings, url_host
 from server.workers import pass_context
 from tests.unit.lifespan_calls import lifespan_calls
+from tests.unit.no_egress import no_sockets
 
 NOW = datetime(2026, 6, 1, 12, tzinfo=UTC)
 DAY = timedelta(days=1)
@@ -69,10 +71,14 @@ def _plan(found: list[Backup], running: tuple[str, ...] = (), now: datetime = NO
             "bkt",
             "loom/backups",
         ),
-        ("https://bkt.s3-us-west-2.amazonaws.com/p", "", "us-west-2", "bkt", "p"),
-        ("https://bkt.s3.us-gov-west-1.amazonaws.com/p", "", "us-gov-west-1", "bkt", "p"),
-        ("https://bkt.s3.amazonaws.com/", "", "", "bkt", ""),
-        ("https://s3.us-east-2.amazonaws.com/bkt/pre/fix", "", "us-east-2", "bkt", "pre/fix"),
+        ("https://bkt.s3.us-gov-west-1.amazonaws.com/", "", "us-gov-west-1", "bkt", ""),
+        (
+            "https://s3.us-east-2.amazonaws.com/bkt/pre/fix",
+            "https://s3.us-east-2.amazonaws.com",
+            "us-east-2",
+            "bkt",
+            "pre/fix",
+        ),
         ("http://store.internal:9000/bkt/a/b/", "http://store.internal:9000", "", "bkt", "a/b"),
         ("https://store.internal/bkt", "https://store.internal", "", "bkt", ""),
     ],
@@ -102,13 +108,18 @@ def test_a_destination_names_its_bucket_prefix_and_endpoint(
         "https://store.internal/bkt/it's",
         "https://store.internal/bkt//p",
         "https://user@store.internal/bkt",
-        # AWS hosts whose bucket and endpoint the destination would read wrong.
+        # AWS hosts at which boto3 would reach another host, or read the bucket wrong.
+        "https://bkt.s3.amazonaws.com/p",
+        "https://s3.amazonaws.com/bkt/p",
+        "https://bkt.s3-us-west-2.amazonaws.com/p",
+        "https://s3-us-west-2.amazonaws.com/bkt/p",
+        "https://my.bkt.s3.us-east-1.amazonaws.com/p",
         "https://bkt.s3.dualstack.us-east-1.amazonaws.com/p",
         "https://bkt.s3-fips.us-east-1.amazonaws.com/p",
         "https://bkt.s3-accelerate.amazonaws.com/p",
         "https://bkt.s3.cn-north-1.amazonaws.com.cn/p",
         "https://s3.dualstack.us-east-1.amazonaws.com/bkt/p",
-        "https://bkt.s3.amazonaws.com:8443/p",
+        "https://bkt.s3.us-east-1.amazonaws.com:8443/p",
     ],
 )
 def test_a_destination_that_is_no_bucket_url_is_refused(url: str) -> None:
@@ -123,8 +134,66 @@ def test_a_backups_target_and_key_sit_under_the_destination() -> None:
     assert DEST.target(path) == (
         "S3('https://bkt.s3.eu-west-1.amazonaws.com/loom/backups/3/17/20260601T120000Z-full/')"
     )
-    bare = backups.destination("https://bkt.s3.amazonaws.com")
+    bare = backups.destination("https://bkt.s3.eu-west-1.amazonaws.com")
     assert bare.key(path) == path
+
+
+@pytest.fixture
+def boto_clients(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Real boto3 clients with fake keys, an environment naming another region and no
+    config file, built afresh for the test."""
+    pytest.importorskip("boto3")
+    for name in ("AWS_PROFILE", "AWS_REGION", "AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "ap-south-1")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "secret")
+    monkeypatch.setenv("AWS_CONFIG_FILE", "/nonexistent/aws-config")
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent/aws-credentials")
+    object_store._client_for.cache_clear()
+    hosts._allow_cache.clear()
+    yield
+    object_store._client_for.cache_clear()
+    hosts._allow_cache.clear()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://bkt.s3.eu-west-1.amazonaws.com/loom/backups",
+        "https://s3.us-east-2.amazonaws.com/bkt/pre",
+        "http://store.internal:9000/bkt/a",
+    ],
+)
+def test_boto3_lists_and_deletes_at_the_host_the_destination_names(
+    boto_clients: None, monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    """The outbound host allowlist holds the destination's own host alone, so boto3 must
+    send there and nowhere else, whatever region its environment names."""
+    monkeypatch.setattr(settings, "content_backup_destination", url)
+    monkeypatch.setattr(settings, "outbound_hosts_allowlist", "")
+    monkeypatch.setattr(settings, "outbound_hosts_implicit", True)
+    monkeypatch.setattr(settings, "outbound_hosts_mode", "enforce")
+    dest = backups.destination(url)
+    sent: list[str] = []
+
+    class Sent(Exception):
+        pass
+
+    def would_send(request: Any, **_: Any) -> None:  # after the guard: the send it let go
+        sent.append(request.url)
+        raise Sent
+
+    client = object_store.client_at(dest.endpoint, dest.region)
+    client.meta.events.register("before-send", would_send)
+    with no_sockets():
+        with pytest.raises(Sent):
+            client.list_objects_v2(Bucket=dest.bucket, Prefix=dest.key("0/1/"))
+        with pytest.raises(Sent):
+            client.delete_objects(
+                Bucket=dest.bucket, Delete={"Objects": [{"Key": dest.key("0/1/x")}]}
+            )
+    assert {url_host(u) for u in sent} == {url_host(url)}
 
 
 @pytest.mark.parametrize(
@@ -145,17 +214,17 @@ def test_the_settings_refuse_a_destination_key_or_api_url_they_cannot_use(
 
 def test_the_settings_take_a_destination_and_a_key() -> None:
     taken = KnowledgeSettings(
-        content_backup_destination="https://bkt.s3.amazonaws.com/p",
+        content_backup_destination="https://bkt.s3.us-east-1.amazonaws.com/p",
         content_cloud_api_key="id:secret",
     )
-    assert taken.content_backup_destination == "https://bkt.s3.amazonaws.com/p"
+    assert taken.content_backup_destination == "https://bkt.s3.us-east-1.amazonaws.com/p"
     assert KnowledgeSettings().content_backup_destination == ""
 
 
 def test_the_settings_refuse_a_window_the_batch_logs_cannot_replay() -> None:
     """The oldest backup the window needs started up to a window, an interval and the
-    look's hour ago, and the replay reads from an hour before it: all within the 9 days
-    the batch logs are kept."""
+    look's hour ago (a look reports a later one), and the replay reads from an hour before
+    it: all within the 9 days the batch logs are kept."""
     assert backups.window_refusal(every=EVERY, window=WINDOW) is None
     assert backups.window_refusal(every=HOUR, window=8 * DAY) is None
     assert backups.window_refusal(every=EVERY, window=8 * DAY) == (
@@ -304,6 +373,30 @@ def test_hourly_looks_keep_every_time_in_the_window_restorable(
             assert now - needed <= window + every + HOUR
         assert now - oldest <= 2 * window + every
         now += HOUR
+
+
+@pytest.mark.parametrize(
+    ("listing", "late"),
+    [
+        ([_backup(EVERY + HOUR, full=True)], False),
+        ([_backup(EVERY + HOUR + timedelta(minutes=1), full=True)], True),
+        # A newer backup still running does not count, and no complete one is not late.
+        (
+            [
+                _backup(EVERY + 2 * HOUR, full=True),
+                _backup(HOUR, full=False, complete=False),
+            ],
+            True,
+        ),
+        ([_backup(3 * EVERY, full=True, complete=False)], False),
+        ([], False),
+    ],
+)
+def test_a_due_backup_is_late_past_an_interval_and_the_looks_hour(
+    listing: list[Backup], late: bool
+) -> None:
+    """Later than `window_refusal` counts for the backup due next."""
+    assert backups.late(listing, NOW, EVERY) is late
 
 
 def test_a_cloud_schedule_holds_the_window_or_is_refused() -> None:
@@ -775,6 +868,38 @@ async def test_a_shard_whose_newest_complete_backup_is_two_intervals_old_is_repo
     assert [s[0] for s in look.started] == ["shard_1", "shard_3"]
 
 
+@pytest.mark.parametrize(
+    ("age", "late"), [(EVERY + HOUR - timedelta(minutes=1), 0), (EVERY + 2 * HOUR, 1)]
+)
+async def test_a_due_backup_that_waits_past_the_looks_hour_is_reported(
+    look: _Look, monkeypatch: pytest.MonkeyPatch, age: timedelta, late: int
+) -> None:
+    """A backup another shard runs holds shard 3's back: within the hour after it fell due
+    it only waits; past it the wait is reported, as the settings' check of the batch logs
+    counts none longer."""
+    monkeypatch.setattr(settings, "content_backup_concurrency", 1)
+    look.running.add("0/9/20260601T110000Z-full")
+    look.listings["0/3"] = [_backup(age, full=True)]
+    result = await app.run()
+    assert (result.waiting, result.late, result.overdue) == (2, late, 0)
+    noted = [
+        ("content shard 3", "the backup due over an hour ago waits: its service runs 1 at once")
+    ]
+    assert look.failures == noted * late
+    assert look.started == []
+
+
+async def test_a_waiting_shard_two_intervals_old_is_reported_overdue_alone(
+    look: _Look, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_backup_concurrency", 1)
+    look.running.add("0/9/20260601T110000Z-full")
+    look.listings["0/3"] = [_backup(2 * EVERY + HOUR, full=True)]
+    result = await app.run()
+    assert (result.waiting, result.late, result.overdue) == (2, 0, 1)
+    assert look.failures == [("content shard 3", "no complete backup started in the last 48 h")]
+
+
 async def test_the_workers_pass_records_the_outcome_once(look: _Look) -> None:
     outcome = await worker.run_pass()
     assert outcome == asdict(app.Result(shards=2, started=2))
@@ -978,14 +1103,40 @@ async def test_clickhouse_only_checks_no_backup_and_reads_no_backup_setting(
     monkeypatch.setattr(content_directory, "registry", no_registry)
     monkeypatch.setattr(app, "check_at_boot", no_check)
     monkeypatch.setattr(app, "settings", _NoSettings())
-    await boot.require_content_backups()
+    await boot.start_content_plane()
     assert await app.findings() == []
     assert doctor._content_backups_checks() == []
 
 
+async def test_the_boot_checks_the_backups_before_it_switches_models(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    steps: list[str] = []
+    refusing = True
+
+    async def check() -> None:
+        steps.append("backups")
+        if refusing:
+            raise RuntimeError("refusing to start: content warehouses ours")
+
+    async def switch() -> list[Any]:
+        steps.append("switches")
+        return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(app, "check_at_boot", check)
+    monkeypatch.setattr(model_switch, "start_at_boot", switch)
+    with pytest.raises(RuntimeError, match="refusing to start"):
+        await boot.start_content_plane()
+    assert steps == ["backups"]
+    refusing = False
+    await boot.start_content_plane()
+    assert steps == ["backups", "backups", "switches"]
+
+
 def test_the_lifespan_checks_the_backups_before_it_enrolls() -> None:
     """A refused boot leaves no participant row behind."""
-    wanted = ["boot.start_postgres", "boot.require_content_backups", "register_process"]
+    wanted = ["boot.start_postgres", "boot.start_content_plane", "register_process"]
     assert [c for c in lifespan_calls() if c in wanted] == wanted
 
 

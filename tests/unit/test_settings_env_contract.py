@@ -136,7 +136,7 @@ _VALID = {
     # s3:<named collection> or disk:<backup disk>.
     "backup_destination": "s3:loom_backups",
     # An http(s) URL of a bucket prefix, a key `<id>:<secret>` and an http(s) URL.
-    "content_backup_destination": "https://bkt.s3.amazonaws.com/content",
+    "content_backup_destination": "https://bkt.s3.us-east-1.amazonaws.com/content",
     "content_cloud_api_key": "key-id:key-secret",
     "content_cloud_api_url": "https://api.example",
     # A window, a backup interval and two hours within the batch logs' 9 days.

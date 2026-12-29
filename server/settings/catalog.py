@@ -4116,8 +4116,9 @@ class KnowledgeSettings(BaseModel):
     content_backup_window_days: Annotated[int, LIVE] = Field(default=7, ge=1, le=8)
     # Backups of content shards one service of a warehouse Loom backs up runs at once: a
     # look starts none for a shard while this many others run there, so a warehouse's
-    # shards do not all back up in the same hour beside its inserts and merges. Read at each
-    # look; the default is an estimate.
+    # shards do not all back up in the same hour beside its inserts and merges. A shard
+    # whose due backup so waits more than an hour is reported. Read at each look; the
+    # default is an estimate.
     content_backup_concurrency: Annotated[int, LIVE] = Field(default=2, ge=1, le=64)
     # The ClickHouse Cloud API, which the backup configuration of each content warehouse's
     # Cloud service is read from.

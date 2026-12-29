@@ -31,27 +31,32 @@ _NAME: Final = re.compile(r"^(\d{8}T\d{6})Z-(full|incr)$")
 # A URL `S3()` takes, with nothing a statement would need to escape: an http(s) host, an
 # optional port and a path of plain segments.
 _URL: Final = re.compile(r"^(https?)://([A-Za-z0-9.-]+(?::\d{1,5})?)((?:/[A-Za-z0-9._~-]+)*)/?$")
-# An AWS host: `<bucket>.s3[.<region>].amazonaws.com` names its bucket, `s3[.<region>]...`
-# leaves it to the path, and `s3-<region>` is the older spelling of `s3.<region>`.
+# An AWS host boto3 lists and deletes at as named: `<bucket>.s3.<region>.amazonaws.com`
+# names its bucket, which holds no dot (boto3 takes a dotted one to the path), and
+# `s3.<region>.amazonaws.com` leaves it to the path.
 _AWS: Final = re.compile(
-    r"^(?:(?P<bucket>[a-z0-9][a-z0-9.-]*)\.)?s3"
-    r"(?:[.-](?P<region>[a-z]{2}(?:-[a-z]+)+-\d+))?\.amazonaws\.com$"
+    r"^(?:(?P<bucket>[a-z0-9][a-z0-9-]*)\.)?s3"
+    r"\.(?P<region>[a-z]{2}(?:-[a-z]+)+-\d+)\.amazonaws\.com$"
 )
-# Any other AWS host (dual-stack, FIPS, transfer acceleration, the China regions) is
-# refused: its bucket and endpoint would be read wrong.
+# Any other AWS host is refused, as boto3 would reach another host or read the bucket
+# wrong: one with no region (boto3 takes its environment's), `s3-<region>` (boto3 sends to
+# `<bucket>.s3.<region>`), dual-stack, FIPS, transfer acceleration, the China regions.
 _AWS_DOMAIN: Final = re.compile(r"(?:^|\.)amazonaws\.com(?:\.cn)?$")
 # The days a batch log row is kept at least, the TTL of `loom.content_batch_logs`.
 BATCH_LOG_DAYS: Final = 9  # not a setting: the table's schema holds it
+# What a look can start a due backup late by: the worker looks every hour. A backup that
+# waits longer for the others running on its service is reported (`late`).
+_LOOK: Final = timedelta(hours=1)
 # What a restore's replay reads past the oldest backup the window needs and its interval:
-# the hour a look can start that backup late by, and the hour before its start.
-_REPLAY_MARGIN: Final = timedelta(hours=2)
+# the look's hour, and the hour before the backup's start.
+_REPLAY_MARGIN: Final = _LOOK + timedelta(hours=1)
 
 
 @dataclass(frozen=True)
 class Destination:
     """`content_backup_destination` read two ways: `url`, the prefix ClickHouse's `S3()`
     writes under, and the bucket, key prefix, endpoint and region boto3 lists and deletes
-    with (`endpoint` and `region` '' where boto3 finds them itself)."""
+    with (`endpoint` '' where boto3 finds the bucket's own host, `region` '' off AWS)."""
 
     url: str
     endpoint: str
@@ -78,11 +83,13 @@ def destination(url: str) -> Destination:
     aws = _AWS.fullmatch(host.lower())
     if aws is None and _AWS_DOMAIN.search(host.partition(":")[0].lower()):
         raise ValueError(
-            "an AWS destination is https://<bucket>.s3.<region>.amazonaws.com/<prefix> or "
+            "an AWS destination is https://<bucket>.s3.<region>.amazonaws.com/<prefix>, with "
+            "no dot in the bucket's name, or "
             "https://s3.<region>.amazonaws.com/<bucket>/<prefix>"
         )
-    endpoint = "" if aws else f"{scheme}://{host}"
-    region = (aws["region"] or "") if aws else ""
+    # boto3 finds a bucket's own host itself, and sends to any other host as its endpoint.
+    endpoint = "" if aws and aws["bucket"] else f"{scheme}://{host}"
+    region = aws["region"] if aws else ""
     if aws and aws["bucket"]:
         bucket = aws["bucket"]
     elif segments:
@@ -194,8 +201,8 @@ def schedule_refusal(
 
 def window_refusal(*, every: timedelta, window: timedelta) -> str | None:
     """Why the batch logs cannot replay onto the oldest backup the window needs, or None:
-    that backup started up to a window, an interval and the look's hour ago, and the replay
-    reads from an hour before it."""
+    that backup started up to a window, an interval and the look's hour ago (a later one is
+    reported, `late`), and the replay reads from an hour before it."""
     reach = window + every + _REPLAY_MARGIN
     if reach <= timedelta(days=BATCH_LOG_DAYS):
         return None
@@ -204,6 +211,14 @@ def window_refusal(*, every: timedelta, window: timedelta) -> str | None:
         f"a restore from the oldest backup the window needs replays batch logs {hours:g} h "
         f"old, and they are kept {BATCH_LOG_DAYS} days"
     )
+
+
+def late(backups: Sequence[Backup], now: datetime, every: timedelta) -> bool:
+    """Whether a shard's newest complete backup started more than an interval and the look's
+    hour before `now`, so the backup due after it starts later than `window_refusal`
+    counts; False with none."""
+    done = [b.started_at for b in backups if b.complete]
+    return bool(done) and now - max(done) > every + _LOOK
 
 
 def overdue(backups: Sequence[Backup], now: datetime, every: timedelta) -> bool:
