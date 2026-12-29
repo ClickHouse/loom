@@ -697,10 +697,11 @@ is the one readers are served. For each report, in this order:
    is not the plan's own write, the line is `open` with `not_served_revision` and no
    call is made.
 7. One `knowledge.reports.update` with `action: "resolve"` and `expected_version` the
-   version read: for a report about a target, `resolution_revision` is, as decimal
-   text, the `version` of the head at the item's key while that head is the plan's own
-   write, read the same way, and the published `version` over any other head, which the
-   report record refuses.
+   version read. For a report on a procedure, `resolution_revision` is, as decimal text,
+   the version of the procedure's row read in step 5. For a report about any other
+   memory row it is the `version` of the head at the item's key while that head is the
+   plan's own write, read the same way, and the published `version` over any other head,
+   which the report record refuses.
 
 The plan's own write is a head under the item's identity that carries the item's trace
 and the hash of the item's value, as [the resume read](#the-order-of-an-accept) finds

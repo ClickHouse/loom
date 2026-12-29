@@ -1785,7 +1785,8 @@ def _accepted_again(
         "price", plan_rules.ITEM_APPLIED, memory_id=ROW_ID, version=8, content_sha256=took
     )
     row: dict[str, Any] = {"org": ORG, "namespace": NS, "correction_id": "c1", "version": 4}
-    row |= {"people": ["maria"], "plan_state": plan_rules.PARTLY_APPLIED}
+    state, _ = plan_rules.plan_state_after(1, [applied, *lines], [plan.report_id])
+    row |= {"people": ["maria"], "plan_state": state}
     row |= {"plan": json.dumps([plan.item]), "outcomes": json.dumps([applied, *lines])}
     plan.versions = []
 
@@ -1798,7 +1799,7 @@ def _accepted_again(
     monkeypatch.setattr(corrections_app, "write_version", write)
     monkeypatch.setattr("server.memory.app.write.handle_memory_set", published)
     caller = corrections_app.Caller("human:maria", "maria", True)
-    after, _ = asyncio.run(corrections_apply._accept(row, caller, 0))
+    after, _checks = asyncio.run(corrections_apply._accept(row, caller, 0))
     return plan_rules.report_lines(json.loads(after["outcomes"])), after["plan_state"]
 
 
@@ -1838,6 +1839,41 @@ def test_a_failed_read_of_the_report_phase_ends_the_accept_and_a_repeat_settles(
         ("resolved", "8"),
         ("", "", ""),
     )
+
+
+@pytest.mark.parametrize("added", [False, True], ids=["revise", "add"])
+def test_a_repeat_of_the_accept_resolves_a_line_stored_open_over_a_later_copy(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, added: bool
+) -> None:
+    """A build that names the version an item's write answered stores the line of a
+    report `open` with `not_served_revision` while the head at the item's key is a later
+    copy of the plan's own row. Fails when a repeat of the accept over that stored line
+    publishes the item a second time, leaves the report open, resolves it on another
+    version than the copy's, or leaves the plan `partly_applied`; or when a further
+    repeat reads or writes anything for a line stored `resolved`."""
+    from server.knowledge.domain import correction_plan as plan_rules
+
+    plan = _planned(store, monkeypatch, added=added)
+    plan.at["head"] = _row_at(9, "conflicted")
+    held = plan_rules.report_line(plan.report_id, "open", reason="not_served_revision")
+    lines, state = _accepted_again(plan, monkeypatch, held)
+    reference = ("memory", "pricing/refund", "claude-code") if added else ("", "", "")
+    assert [line["report_id"] for line in lines] == [plan.report_id]
+    resolved = (("resolved", "", "9"), ("resolved", "9"), reference)
+    assert _resolved_on(store, plan, lines[0]) == resolved
+    assert (state, plan.versions, plan.audited) == ("applied", [5], ["knowledge.reports.update"])
+
+    async def reports(org: str, namespace: str, ids: list[str], **_: Any) -> Any:
+        assert ids == []  # the store sends no statement for no id
+        return []
+
+    async def head(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the row of a line stored `resolved` is read a second time")
+
+    monkeypatch.setattr(reports_store, "latest_many", reports)
+    monkeypatch.setattr("server.memory.app.handlers.readable_version", head)
+    assert _accepted_again(plan, monkeypatch, *lines) == (lines, "applied")
+    assert (plan.versions, len(store.inserts), plan.served) == ([], 2, [])
 
 
 def _unread(*_a: Any, **_k: Any) -> Any:
