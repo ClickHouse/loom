@@ -12,11 +12,12 @@ role a sign-in of theirs carries. Each copy is judged with the rule a read admit
 source's freshness bound and its group evidence; an admitted copy that search and listing
 leave out for the person (`access_list.discoverable`) is named so. A copy every read leaves
 out (`copy_freshness.withheld`) admits nobody and is named so: its source went unverified
-past the bound, or a switch to mirrored access left it in the namespace to be retired; so
-does any mirrored copy while sign-in is off, and a connected or crawl source's while
-mirrored sources are off (`_stopped`). The answer never holds a title, a text, a name or a
-count, and nothing is written. A read that fails refuses 503, never a code it did not
-establish.
+past the bound, a switch to mirrored access left it in the namespace to be retired, or its
+source, read collection-wide, is past the deadline of an acknowledgement or a declaration
+it lacks; so does any mirrored copy while sign-in is off, and a connected or crawl
+source's while mirrored sources are off (`_stopped`). The answer never holds a title, a
+text, a name or a count, and nothing is written. A read that fails refuses 503, never a
+code it did not establish.
 
 An observed source's copy is judged by the person's own presenter row
 (`access_explain.presenter_code`) and the presenter set its list names; where the source
@@ -379,7 +380,8 @@ async def _live(org: str, pairs: list[Pair]) -> dict[Pair, dict[str, Any]]:
 
 async def _withheld(org: str, docs: dict[Pair, dict[str, Any]]) -> set[Pair]:
     """The pairs of `docs` every read leaves out: a copy address of a source whose stamp
-    is past the bound, or a document of a native source withheld past its deletion bound,
+    is past the bound, a document of a native source withheld past its deletion bound, and
+    either of a source past the deadline of an acknowledgement or a declaration it lacks,
     judged at the (namespace, address) that stores it as a read judges it, with one call
     for all their namespaces (`copy_freshness.kept_at`). A mirror holds no stamp and no
     native withhold, so a mirrored copy is judged by its own list alone. What decides it,

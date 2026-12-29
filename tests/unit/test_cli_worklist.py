@@ -939,6 +939,8 @@ SETTLED_BY_CALL = frozenset(
         "publication_requested",
         "publication_declined",
         "observed_waiting",
+        "acknowledgement_due",
+        "declaration_due",
         # Each row prints its own call (`ENTRY_CALLS`), and the header the call's form.
         "label_item_gone",
         "kept_person_inactive",

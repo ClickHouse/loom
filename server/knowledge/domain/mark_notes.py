@@ -899,13 +899,19 @@ REFUSALS: dict[str, str] = {
         "in the dashboard (Add a source, then a worker subject's connection, then Mailbox or "
         "list archive) for a new one. Tell the user."
     ),
-    # The same, acknowledging what a source read by its whole collection exposes, or
-    # declaring a worker source's upstream rights.
+    # The same, acknowledging what a source read by its whole collection exposes.
     "acknowledgement_person_only": (
         "Only a person admin acknowledges what a source read by its whole collection "
         "exposes, over HTTP: Renew on the source card in the dashboard (Library, Sources, "
         "the source's Access section), or `loom call knowledge.source.update` with "
         "dry_run=true, then the same call with collection_wide_ack=<ack_hash>. Tell the user."
+    ),
+    # The same, declaring a worker source's upstream rights.
+    "declaration_person_only": (
+        "Only a person admin makes this declaration of a worker source's upstream rights, "
+        "over HTTP: the source's Edit assignment in the dashboard (Library, Sources), or "
+        "`loom knowledge source update --namespace <ns> --name <source> --upstream-rights "
+        "<value>`. Tell the user."
     ),
     # The same, consolidating duplicate registrations of one upstream.
     "consolidation_person_only": (

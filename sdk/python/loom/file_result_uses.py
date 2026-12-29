@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from loom import (
     file_call_defaults,
+    file_call_values,
     file_encoded_fields,
     file_flow_roles,
     file_keyed_records,
@@ -587,9 +588,17 @@ class ResultIndex:
         self._generator = cache(_generator)
         self._formats = cache(_formats)
         self._fields = cache(file_keyed_records.fields)
+        self._key_writes = cache(file_call_values.writes)
+        self._call_names = cache(file_call_values.references)
+        self._outer_yield = cache(file_call_values.outer_yield)
         self._references = cache(file_version_aliases.referenced_members)
         self._versions: dict[ast.FunctionDef, file_version_aliases.Table | None] = {}
         self._replacements = cache(file_keyed_records.replacements)
+        # Capturing the index here would keep the checkout alive in a cycle.
+        replacements = self._replacements
+        self._changed_fields = cache(
+            lambda scope: frozenset(attr for _, attr in replacements(scope))
+        )
         self._conversion = cache(file_encoded_fields.producer)
         self._encoder = cache(file_encoded_fields.consumer)
         self._zeros = cache(_zeros)
@@ -852,7 +861,83 @@ class ResultIndex:
             return None
         return use
 
-    def _bound(self, link: Link, caller: _Function, target: _Function, module: str = "") -> bool:
+    def value_route(self, link: Link) -> file_call_values.Route | None:
+        src = self._functions.get(link.caller)
+        dst = self._functions.get(link.target)
+        if (
+            not src
+            or not dst
+            or dst[1]
+            or link.target.kind != "function"
+            or link.caller.kind not in ("method", "function")
+            or link.target.path[:-3] + "/__init__.py" in self._sources
+        ):
+            return None
+        fn, cls, tree = src
+        helper, _, module = dst
+        if any(
+            (row.start, row.end) != (node.lineno, node.end_lineno)
+            for row, node in ((link.caller, fn), (link.target, helper))
+        ):
+            return None
+        value = file_call_values.inspect(
+            fn, cls, helper, lambda f, c: self._key_writes(f, c, self._changed_fields(tree))
+        )
+        if (
+            not value
+            or self._bindings(fn)[helper.name]
+            or not (references := self._call_names(fn))
+            or references[helper.name] != 1
+            or self._call_names(helper) is None
+            or any(getattr(decl, "type_params", ()) for decl in (cls, fn, helper))
+        ):
+            return None
+        names = self._bindings(module)
+        redirected = self._scope(module).redirected
+        stubs = file_call_values.overloads(module, helper, names, redirected)
+        # Some catalogs include the signatures in addition to the implementation.
+        rows = self._catalog._owners[helper.name]
+        spans = {(row.start, row.end) for row in rows}
+        if (
+            len(spans) != len(rows)
+            or any(row != link.target for row in rows)
+            or len(rows) > stubs + 1
+            or not self._bound(link, src, dst, stubs=stubs)
+        ):
+            return None
+        if len(rows) > 1:
+            end = module.body.index(helper)
+            if not spans <= {
+                (item.lineno, item.end_lineno) for item in module.body[end - stubs : end + 1]
+            }:
+                return None
+        if self._outer_yield(fn) or (value.operation != "slice" and self._outer_yield(helper)):
+            return None
+        if cls and (fn.name in self._scope(cls).redirected or file_keyed_records.private(fn.name)):
+            return None
+        if link.caller.path[:-3] + "/__init__.py" in self._sources:
+            return None
+        if value.operation == "nested" and (
+            self._bindings(tree)["dict"]
+            or "dict" in self._scope(tree).redirected
+            or not cls
+            or self._bindings(cls)["dict"]
+        ):
+            return None
+        builtins = {"wrap": ("iter", "next"), "slice": ("len",), "nested": ("isinstance", "dict")}
+        if any(names[name] or name in redirected for name in builtins[value.operation]):
+            return None
+        if any(
+            attr in (fn.name, helper.name)
+            for scope in (module, tree)
+            for _, attr in self._replacements(scope)
+        ):
+            return None
+        return file_call_values.Route(value, link)
+
+    def _bound(
+        self, link: Link, caller: _Function, target: _Function, module: str = "", *, stubs: int = 0
+    ) -> bool:
         fn, cls, tree = caller
         if not (module or _direct_import(tree, link, self._sources)):
             return False
@@ -862,7 +947,8 @@ class ResultIndex:
             (tree, cls.name if cls else fn.name),
         ):
             writes = self._bindings(scope)
-            if writes["*"] or writes[name] != 1 or name in self._scope(scope).redirected:
+            expected = 1 + stubs if scope is target[2] else 1
+            if writes["*"] or writes[name] != expected or name in self._scope(scope).redirected:
                 return False
         if cls and self._bindings(cls)[fn.name] != 1:
             return False

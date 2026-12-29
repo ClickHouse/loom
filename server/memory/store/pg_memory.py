@@ -5209,6 +5209,38 @@ async def held_in(
     return [(key_in_namespace(r), is_namespace_definition(dict(r))) for r in rows]
 
 
+async def unpublished_comparisons(org: str, namespace: str, ids: Sequence[str]) -> set[str]:
+    """The candidates named on either side of a comparison still owed to ClickHouse.
+
+    A later revision can clear the reciprocal flags and arrive first. A merge
+    must leave both sides alone until it can read that history. Only open the
+    journal when the namespace owes memory rows, including parked ones.
+    """
+    if not ids:
+        return set()
+    pending = await barrier(org, [namespace], MEMORY_ROW, parked="history")
+    if not pending.behind and not pending.parked:
+        return set()
+    rows = await pg.fetch(
+        f"""
+        SELECT DISTINCT side.mid
+        FROM loom.memory_deliveries d JOIN loom.memory_journal j ON {_POINTED}
+        CROSS JOIN LATERAL jsonb_array_elements_text(
+            j.payload->'row'->'conflict_with'
+        ) AS pair(peer)
+        CROSS JOIN LATERAL (VALUES (j.memory_id::text), (pair.peer)) AS side(mid)
+        WHERE d.org = $1 AND d.namespace = $2 AND d.targets & $3 <> 0
+          AND (({_OWED_DELIVERY}) OR ({_PARKED_DELIVERY} AND d.last_error <> '{PAYLOAD_CLEARED}'))
+          AND side.mid = ANY($4::text[])
+        """,
+        org,
+        namespace,
+        MEMORY_ROW,
+        list(ids),
+    )
+    return {r["mid"] for r in rows}
+
+
 async def unpublished_keepers(
     org: str, namespace: str, agent: str, user_id: str, shas: Sequence[str], *, scope: Any
 ) -> list[dict[str, Any]]:

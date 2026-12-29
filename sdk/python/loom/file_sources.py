@@ -21,6 +21,7 @@ from loom import (
     file_action_details,
     file_aggregate_errors,
     file_cached_filters,
+    file_call_values,
     file_checked_arguments,
     file_class_choices,
     file_class_handlers,
@@ -872,6 +873,10 @@ def _rust_report(catalog: FileCatalog, query: str) -> file_rust_reports.Report |
 
 
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if values := file_call_values.request(query):
+        return all(p.endswith(".py") for p in paths) and any(
+            values.candidate(link) for link in catalog._links
+        )
     if (checked := file_checked_arguments.paths(catalog, query)) is not None:
         return bool(checked)
     if (component := file_optional_components.paths(catalog, query)) is not None:
@@ -2256,6 +2261,8 @@ class SourceCatalog:
 
     def _specific_paths(self, query: str) -> tuple[str, ...] | None:
         """A recognized condition, writer flag or string request requires source evidence."""
+        if values := file_call_values.request(query):
+            return file_call_values.paths(query, values, self._handoffs.routes)
         if converter := file_converters.request(self.catalog, query, _terms):
             return _locations(query, file_converters.locate(converter, self._converters))
         if (

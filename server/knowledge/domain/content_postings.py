@@ -453,21 +453,6 @@ class Hit(NamedTuple):
     score: float
 
 
-def one_per_chunk(hits: Iterable[Hit]) -> list[Hit]:
-    """The leg's rows with one per chunk version, the first of each, in order. Between a
-    permission change and the deletion of the old group's postings a chunk holds postings
-    under both indexes, and a caller who reads both groups gets its row twice with one
-    score; the page's head check then refuses a row whose group is not the head's."""
-    seen: set[tuple[int, int, int, int]] = set()
-    out: list[Hit] = []
-    for h in hits:
-        key = (h.ns_id, h.doc_key8, h.content_version, h.chunk)
-        if key not in seen:
-            seen.add(key)
-            out.append(h)
-    return out
-
-
 # -- the daily recount --------------------------------------------------------------------
 
 LAST_TERM = (1 << 64) - 1
@@ -534,7 +519,6 @@ __all__ = [
     "key_slices",
     "level",
     "merged",
-    "one_per_chunk",
     "passage_id",
     "plan",
     "postings",

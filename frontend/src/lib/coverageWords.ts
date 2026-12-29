@@ -72,6 +72,7 @@ export const REASON_WORDS: Readonly<Record<string, string>> = {
   namespace_unavailable: "namespaces being restored or erased left out",
   input_unavailable: "a part it reads from did not return",
   input_empty: "a part it reads from found nothing",
+  page_short: "page filled only in part",
   policy: "an access rule denies it",
 };
 
