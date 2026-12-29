@@ -8,8 +8,9 @@ the generator's vector, answering the same page warm, with the shards' file cach
 and fully cold, every cache-drop statement accepted by the server; each search's statements
 found in the query log under its own tag; and, the term statistics refreshed over the
 namespace-wide documents, the exact hybrid truth's top 10 met by the search. And a load over
-every namespace of the ladder, several writes in flight at the writers' default batch timer
-and the server's default pool wait, landing every document and vector."""
+every namespace of the ladder, several writes in flight at the writers' default batch timer,
+starting from the server's default pool wait, which the loader raises while it writes,
+landing every document and vector."""
 
 from __future__ import annotations
 
@@ -97,8 +98,10 @@ async def test_loaded_documents_answer_their_truth_alike_warm_and_cold(
     }
     # The test's ClickHouse keeps its parts on a local disk: no cold figure means anything.
     database = (await content_directory.get_shard(shard)).database
-    why = await load.cold_storage_refusal(await content_directory.search_client(shard), database)
-    assert why is not None and "not an object store behind a filesystem cache" in why
+    storage = await load.shard_storage(await content_directory.search_client(shard), database)
+    assert storage.stores == ("None",)
+    assert storage.refusal is not None
+    assert "not an object store behind a filesystem cache" in storage.refusal
 
     # The hour of term changes settled, as a rung waits for it, then the refresh.
     await settle_term_changes([shard])

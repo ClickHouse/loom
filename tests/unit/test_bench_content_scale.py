@@ -108,8 +108,12 @@ def test_rung_l_draws_from_the_rigs_generator_and_saves_after_each_row(tmp_path,
 
     async def rung_l(args: Any, spec: corpus.Spec, save: Any, kept: Any) -> dict[str, Any]:
         seen.append((spec, kept))
-        saved = {"rung": "L", "spec": asdict(spec), "drawn": run.drawn(args)}
-        saved["searches"] = [{"row": 1}]
+        saved = {
+            "rung": "L",
+            "spec": asdict(spec),
+            "drawn": run.drawn(args),
+            "searches": [{"row": 1}],
+        }
         save(saved)
         assert json.loads(out.read_text())["searches"] == [{"row": 1}]
         return saved | {"searches": [{"row": 1}, {"row": 2}], "documents": args.documents}
@@ -399,7 +403,7 @@ async def test_a_search_cell_times_early_and_complete_pages_in_passes_of_their_o
 async def test_the_writer_keeps_its_schedule_and_tells_each_landed_batch(monkeypatch) -> None:
     clock = [0.0]
     starts: list[tuple[float, int]] = []
-    landed: list[tuple[int, float, int]] = []
+    landed: list[run.BatchLanded] = []
 
     async def sleep(s: float) -> None:
         clock[0] += s
@@ -419,13 +423,18 @@ async def test_the_writer_keeps_its_schedule_and_tells_each_landed_batch(monkeyp
     job = run.Ingest(spec, corpus.Layout(100), 100, 2.0, 10, 1)
 
     with pytest.raises(RuntimeError, match="the shard went away"):
-        await run.ingest(SimpleNamespace(), job, lambda *told: landed.append(told))
+        await run.ingest(SimpleNamespace(), job, landed.append)
 
     # Batch k of 10 documents at 2 a second is due at 5k s, or starts as soon as the one
     # before it ends.
     assert [d for _, d in starts] == [100, 110, 120, 130, 140]
     assert [t for t, _ in starts] == [0.0, 5.0, 10.0, 17.0, 24.0]
-    assert landed == [(0, 0.0, 9), (1, 5.0, 9), (2, 10.0, 9), (3, 17.0, 9)]
+    assert landed == [
+        run.BatchLanded(0, 0.0, 9),
+        run.BatchLanded(1, 5.0, 9),
+        run.BatchLanded(2, 10.0, 9),
+        run.BatchLanded(3, 17.0, 9),
+    ]
 
 
 def test_the_writer_reaches_its_rate_only_while_its_batches_keep_their_schedule() -> None:
@@ -441,11 +450,32 @@ def test_the_writer_reaches_its_rate_only_while_its_batches_keep_their_schedule(
     assert run.reached_rate({1: (5.0, 10)}, 10, 2.0) == 0.0
 
 
+@pytest.mark.parametrize("rate", [3.0, 7.0, 12.0, 15.0, 30.0])
+def test_a_writer_on_schedule_reaches_its_rate_exactly(rate: float) -> None:
+    # Due times as `ingest` computes them: dividing the documents by the end of the last
+    # one's slot would round below the rate at dozens of these counts.
+    on_time: dict[int, tuple[float, int]] = {}
+    for k in range(300):
+        on_time[k] = (k * 200 / rate, 200)
+        assert run.reached_rate(on_time, 200, rate) == rate
+    assert run.reached_rate({0: (0.0, 200), 1: (200 / rate, 199)}, 200, rate) == pytest.approx(
+        rate * 399 / 400
+    )
+    # So the end-to-end line takes it at the reference rate.
+    results = passing_results()
+    found = {i: (i * 200 / 12.0, 200) for i in range(5)}
+    results["ingest"]["docs_per_s"] = run.reached_rate(found, 200, 12.0)
+    model = passing_model() | {"ingest_docs_per_s": 12.0}
+    line = gates.end_to_end(results, gates.Model.from_json(model))
+    checks = {c.name: c for c in line.checks}
+    assert checks["a writer ingests throughout"].verdict == "pass"
+
+
 class Events:
-    def __init__(self, *told: tuple[Any, ...]) -> None:
+    def __init__(self, *told: run.Told) -> None:
         self.told = list(told)
 
-    def get_nowait(self) -> tuple[Any, ...]:
+    def get_nowait(self) -> run.Told:
         if not self.told:
             raise run.queue.Empty
         return self.told.pop(0)
@@ -469,16 +499,20 @@ class Process:
         self.running, self.stops = False, True
 
 
-def _writer(process: Process, *told: tuple[Any, ...]) -> run.Writer:
+def _writer(process: Process, *told: run.Told) -> run.Writer:
     return run.Writer(process, Events(*told), SimpleNamespace(set=lambda: None), 2.0, 10)
 
 
 def test_the_writer_process_is_alive_until_it_tells_an_error_or_exits() -> None:
-    writer = _writer(Process(), ("landed", 0, 0.0, 10), ("landed", 1, 5.0, 10))
+    writer = _writer(Process(), run.BatchLanded(0, 0.0, 10), run.BatchLanded(1, 5.0, 10))
 
+    writer.poll()
     assert writer.alive
     assert writer.summary() == {"documents": 20, "batches": 2, "docs_per_s": 2.0, "error": ""}
-    writer.events.told.append(("error", "RuntimeError: the shard went away"))
+    writer.events.told.append(run.WriterFailed("RuntimeError: the shard went away"))
+    # What it told is read only at a poll.
+    assert writer.alive
+    writer.poll()
     assert not writer.alive
     assert writer.summary()["error"] == "RuntimeError: the shard went away"
 
@@ -540,7 +574,7 @@ def stack(monkeypatch) -> list[str]:
 
 
 async def test_the_writer_process_writes_until_stopped_then_lets_go(stack, monkeypatch) -> None:
-    told: list[tuple[Any, ...]] = []
+    told: list[run.Told] = []
 
     async def write_batch(entry, docs, layout, group_index=None) -> load.Loaded:
         assert entry.namespace == run.INGEST
@@ -553,7 +587,7 @@ async def test_the_writer_process_writes_until_stopped_then_lets_go(stack, monke
 
     await run.write_until(job, told.append, lambda: bool(told))
 
-    assert told and all(t[0] == "landed" and t[3] == 2 for t in told)
+    assert told and all(isinstance(t, run.BatchLanded) and t.documents == 2 for t in told)
     assert stack == [
         "pool",
         "connect",
@@ -566,7 +600,7 @@ async def test_the_writer_process_writes_until_stopped_then_lets_go(stack, monke
 
 
 async def test_the_writer_process_tells_the_error_that_stopped_it(stack, monkeypatch) -> None:
-    told: list[tuple[Any, ...]] = []
+    told: list[run.Told] = []
 
     async def write_batch(entry, docs, layout, group_index=None) -> load.Loaded:
         raise RuntimeError("the shard went away")
@@ -578,7 +612,7 @@ async def test_the_writer_process_tells_the_error_that_stopped_it(stack, monkeyp
 
     await run.write_until(job, told.append, lambda: False)
 
-    assert told == [("error", "RuntimeError: the shard went away")]
+    assert told == [run.WriterFailed("RuntimeError: the shard went away")]
     assert stack[-4:] == ["let go", "shards closed", "disconnect", "pool closed"]
 
 

@@ -51,6 +51,7 @@ def passing_results() -> dict[str, Any]:
     ]
     searches += [_search("one", 1.0, "warm", layout) for layout in gates.LAYOUTS[1:]]
     return {
+        "object_stores": ["S3"],
         "searches": searches,
         "ingest": {"documents": 7200, "batches": 36, "docs_per_s": 12.0, "error": ""},
         "keyed_reads": {
@@ -290,6 +291,35 @@ def test_cold_judges_each_class_and_the_whole_orgs_coverage_notes() -> None:
     assert checks["cold five"].verdict == "pass"
     assert checks["cold org"].detail == "2 answers short with no coverage note"
     assert "content_shard_target_bytes" in found.then
+
+
+@pytest.mark.parametrize(
+    ("stores", "detail"),
+    [
+        (["Local"], "not measured: the parts are on a local one"),
+        (["Local", "S3"], "not measured: the parts are on a local one"),
+        ([], "not measured"),
+    ],
+)
+def test_cold_judges_its_p99s_only_on_a_remote_object_store(stores, detail) -> None:
+    results = passing_results()
+    results["object_stores"] = stores
+    for row in results["searches"]:
+        if row["cache"] == "cold" and row["class"] == "one":
+            row["p99_ms"] = 1600.0
+
+    found = _line("cold", results)
+    checks = {c.name: c for c in found.checks}
+
+    # A local object store's files come from the page cache: its p99s are recorded, not
+    # judged either way, and the gate fails as not measured.
+    assert found.verdict == "fail"
+    assert checks["a remote object store"].detail == detail
+    assert checks["cold one"].verdict == "recorded"
+    assert checks["cold one"].detail == "p99 1600 ms against 1500"
+    assert checks["cold five"].verdict == "recorded"
+    assert checks["cold org"].verdict == "pass"  # a coverage note is not a cold read's time
+    assert found.then == "run the rung on a remote object store behind a cache disk"
 
 
 @pytest.mark.parametrize(

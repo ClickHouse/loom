@@ -2328,11 +2328,14 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   it refuses a content directory that holds another org.
 - The stack's ClickHouse keeps its parts on an object store behind a cache disk, its default
   storage policy: S3 behind a cache disk, as ClickHouse Cloud does, or the local object
-  store of `dev/clickhouse-shard/`. For the local one, mount its `storage.xml` under
-  `config.d` and its `profile.xml` under `users.d`, with a later `config.d` file that raises
-  `max_server_memory_usage` and the cache's `max_size`, which are sized for the fault gate,
-  to fit the rung. `run` refuses a shard table on any other disk: there a dropped cache
-  leaves the operating system's page cache warm, and no read goes to an object store.
+  store of `dev/clickhouse-shard/`. `run` refuses a shard table on any other disk, where no
+  cache stands between a search and its parts. A cold search fetches its parts only from a
+  remote object store such as S3: a local object store's files stay in the operating
+  system's page cache, which no dropped cache empties, so there `run` records the cold rows
+  and `judge` fails the cold gate as not measured. For the local one, mount its
+  `storage.xml` under `config.d` and its `profile.xml` under `users.d`, with a later
+  `config.d` file that raises `max_server_memory_usage` and the cache's `max_size`, which
+  are sized for the fault gate, to fit the rung.
 - `run` runs `--in-flight` writes at once, each of `--batch` documents of one namespace. The
   load is CPU-bound in the harness's one process, mostly in the writers' batch work: about
   50 ms of CPU a document, so about 14 hours for 10^6 documents. With `--resume` it

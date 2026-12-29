@@ -75,6 +75,8 @@ KEYED_CASES = ("normal", "refill", "worst")
 # Each keyed round's GETs and cold p99 on a local object store, measured before this
 # harness: what each round's figures are recorded beside.
 ROUND_BASELINES = {"vectors": (196, 825.0), "heads": (280, 446.0), "postings": (88, 354.0)}
+# The object store a cold search reads through the operating system's page cache.
+LOCAL_STORE = "Local"
 TRANSITIONS = (
     "a topic absent at training, then added",
     "a slice growing tenfold in a day",
@@ -329,8 +331,19 @@ def _layouts(results: Results) -> list[Check]:
 def cold(results: Results, model: Model) -> GateResult:
     """Each class's p99 with nothing cached against its cold target; the whole org's cold
     answers are each complete or marked incomplete: none comes back short with no coverage
-    note."""
+    note. The p99s are judged only where the shards' parts are on a remote object store
+    (`object_stores`): a cold search reads a local one's files from the operating system's
+    page cache, which no dropped cache empties, so there they are recorded and the gate
+    fails as not measured."""
+    stores = results.get("object_stores") or []
+    remote = bool(stores) and LOCAL_STORE not in stores
     checks = []
+    if not stores:
+        checks.append(_missing("a remote object store"))
+    elif not remote:
+        checks.append(
+            Check("a remote object store", "fail", "not measured: the parts are on a local one")
+        )
     for cls in CLASSES:
         rows = [r for s in SHARES for r in _rows(results, cls, s, "cold")]
         if not rows:
@@ -344,17 +357,19 @@ def cold(results: Results, model: Model) -> GateResult:
             )
             continue
         p99 = max(float(r["p99_ms"]) for r in rows)
+        detail = f"p99 {p99:.0f} ms against {target:.0f}"
         checks.append(
-            _check(f"cold {cls}", p99 <= target, f"p99 {p99:.0f} ms against {target:.0f}")
+            _check(f"cold {cls}", p99 <= target, detail)
+            if remote
+            else Check(f"cold {cls}", "recorded", detail)
         )
-    return outcome(
-        "cold",
-        checks,
-        [
-            "content_shard_target_bytes falls until one statement's cold p99 fits, "
-            "or the cold targets are restated for approval"
-        ],
+    then = (
+        "content_shard_target_bytes falls until one statement's cold p99 fits, "
+        "or the cold targets are restated for approval"
+        if remote
+        else "run the rung on a remote object store behind a cache disk"
     )
+    return outcome("cold", checks, [then])
 
 
 def keyed_bound(refill_rounds: int, extra_rounds: int) -> int:

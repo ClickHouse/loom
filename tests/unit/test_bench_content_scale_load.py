@@ -419,42 +419,45 @@ async def test_trained_waits_for_each_slice_and_names_the_path_it_takes(monkeypa
         await load.trained(3, {"ns0": _entry()}, wait_s=0)
 
 
+def _disk(table: str, disk: str, kind: str, cache: str, store: str) -> dict[str, str]:
+    return {"table": table, "disk": disk, "type": kind, "cache": cache, "store": store}
+
+
 @pytest.mark.parametrize(
-    ("rows", "why"),
+    ("rows", "stores", "why"),
     [
-        ([], "holds no MergeTree table"),
+        ([], (), "holds no MergeTree table"),
         (
             [
-                {"table": "vectors", "disk": "cached_s3", "type": "ObjectStorage", "cache": "/c/"},
-                {"table": "heads", "disk": "default", "type": "Local", "cache": ""},
+                _disk("vectors", "cached_s3", "ObjectStorage", "/c/", "S3"),
+                _disk("heads", "default", "Local", "", "None"),
             ],
+            ("None", "S3"),
             "1 tables of 'db' keep their parts on a disk that is not an object store behind a "
             "filesystem cache, such as heads on default",
         ),
-        (
-            [{"table": "vectors", "disk": "s3", "type": "ObjectStorage", "cache": ""}],
-            "such as vectors on s3",
-        ),
-        (
-            [{"table": "vectors", "disk": "cached_s3", "type": "ObjectStorage", "cache": "/c/"}],
-            None,
-        ),
-        # A local object store behind a cache, as dev/clickhouse-shard/ keeps the tables.
-        ([{"table": "vectors", "disk": "cached", "type": "ObjectStorage", "cache": "/c/"}], None),
+        ([_disk("vectors", "s3", "ObjectStorage", "", "S3")], ("S3",), "such as vectors on s3"),
+        ([_disk("vectors", "cached_s3", "ObjectStorage", "/c/", "S3")], ("S3",), None),
+        # A local object store behind a cache, as dev/clickhouse-shard/ keeps the tables:
+        # not refused, and named, since its cold reads come from the page cache.
+        ([_disk("vectors", "cached", "ObjectStorage", "/c/", "Local")], ("Local",), None),
     ],
 )
-async def test_cold_figures_need_the_tables_on_an_object_store_behind_a_cache(rows, why) -> None:
+async def test_cold_figures_need_the_tables_on_an_object_store_behind_a_cache(
+    rows, stores, why
+) -> None:
     class Shard:
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
             assert params == {"db": "db"}
             return rows
 
-    found = await load.cold_storage_refusal(Shard(), "db")
+    found = await load.shard_storage(Shard(), "db")
 
+    assert found.stores == stores
     if why is None:
-        assert found is None
+        assert found.refusal is None
     else:
-        assert found is not None and why in found
+        assert found.refusal is not None and why in found.refusal
 
 
 def _logged(statements: int, read: int, fetched: int, cached: int, cpu: float, gets: int):

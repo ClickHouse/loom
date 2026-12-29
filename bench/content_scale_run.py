@@ -4,12 +4,12 @@ computed from the same stream, then every class and readable share searched warm
 and fully cold.
 
 The stack keeps the shards' parts on an object store behind a filesystem cache, as
-ClickHouse Cloud does, and the run refuses one that does not
-(`content_scale_load.cold_storage_refusal`). Once loaded, it waits for each slice's training
-to catch up (`content_scale_load.trained`), and each row records whether each of its
-namespaces is read through its lists or whole. The first namespace holds 3 in 10 documents
-(`content_scale_load.DEAL`), so at the rung's size the one-namespace class is searched
-through its lists.
+ClickHouse Cloud does, and the run refuses one that does not and records which object store
+it is (`content_scale_load.shard_storage`): the cold gate judges only a remote one. Once
+loaded, it waits for each slice's training to catch up (`content_scale_load.trained`), and
+each row records whether each of its namespaces is read through its lists or whole. The
+first namespace holds 3 in 10 documents (`content_scale_load.DEAL`), so at the rung's size
+the one-namespace class is searched through its lists.
 
 The classes are one namespace, five, and the whole org of `NAMESPACES`. A reader of share f
 reads the namespace-wide documents and is granted whole access groups until the chunks it
@@ -46,7 +46,10 @@ import secrets
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from multiprocessing.process import BaseProcess
+from multiprocessing.queues import Queue
+from multiprocessing.synchronize import Event
+from typing import Any, NamedTuple
 
 import numpy as np
 
@@ -227,11 +230,26 @@ class Ingest:
     in_flight: int
 
 
-# Told of each landed batch: its index, its start in seconds and its documents written.
-Landed = Callable[[int, float, int], None]
+class BatchLanded(NamedTuple):
+    """A batch the writer wrote: its index, start in seconds and documents written."""
+
+    batch: int
+    started: float
+    documents: int
 
 
-async def ingest(entry: content_directory.Entry, job: Ingest, landed: Landed) -> None:
+class WriterFailed(NamedTuple):
+    """The error that stopped the writer."""
+
+    error: str
+
+
+Told = BatchLanded | WriterFailed
+
+
+async def ingest(
+    entry: content_directory.Entry, job: Ingest, landed: Callable[[BatchLanded], None]
+) -> None:
     """`job`'s documents written into `entry`'s namespace until cancelled, in a group no
     reader is granted: batch k is due k * batch / rate seconds in, at most `in_flight` at
     once, so a write's own time does not slow the schedule. A batch starts at its due time,
@@ -245,7 +263,7 @@ async def ingest(entry: content_directory.Entry, job: Ingest, landed: Landed) ->
         await asyncio.sleep(max(0.0, began + due - time.monotonic()))
         docs = list(corpus.documents(job.spec, job.start + k * job.batch, job.batch))
         got = await load.write_batch(entry, docs, job.layout, group_index=hidden)
-        landed(k, started, got.documents)
+        landed(BatchLanded(k, started, got.documents))
 
     def batches() -> Iterator[Any]:
         k = 0
@@ -260,17 +278,24 @@ def reached_rate(landed: Mapping[int, tuple[float, int]], batch: int, rate: floa
     """The documents a second the writer reached over the batches that landed in order from
     the first: their documents over the time from its start to the end of the last one's
     slot, its start plus `batch / rate`. A batch's landing lags its start by the writer's
-    batch timers, so the time it landed would hold every rate below `rate`."""
+    batch timers, so the time it landed would hold every rate below `rate`. When the last
+    one started at its due time, as `ingest` computes it, the batches kept their schedule
+    and reached `rate` exactly, less the documents refused: dividing by its start would
+    round below `rate` for most rates."""
     k = 0
     while k in landed:
         k += 1
     if not k:
         return 0.0
-    return sum(landed[i][1] for i in range(k)) / (landed[k - 1][0] + batch / rate)
+    documents = sum(landed[i][1] for i in range(k))
+    started = landed[k - 1][0]
+    if started <= (k - 1) * batch / rate:
+        return documents / (k * batch) * rate
+    return documents / (started + batch / rate)
 
 
 async def write_until(
-    job: Ingest, tell: Callable[[tuple[Any, ...]], None], stopped: Callable[[], bool]
+    job: Ingest, tell: Callable[[Told], None], stopped: Callable[[], bool]
 ) -> None:
     """The writer process's work: its own Postgres pool and ClickHouse clients, the INGEST
     namespace's writer leases taken and given up (`load.writing`), and `ingest` run until
@@ -281,23 +306,21 @@ async def write_until(
         await cell.connect()
         async with load.writing():
             entry = (await content_directory.resolve(load.ORG, [INGEST])).placed[INGEST]
-            task = asyncio.create_task(
-                ingest(entry, job, lambda k, at, n: tell(("landed", k, at, n)))
-            )
+            task = asyncio.create_task(ingest(entry, job, tell))
             while not task.done() and not stopped():
                 await asyncio.wait({task}, timeout=STOP_POLL_S)
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
     except Exception as e:  # noqa: BLE001 — a dead writer is told, and the searches go on
-        tell(("error", f"{type(e).__name__}: {e}"))
+        tell(WriterFailed(f"{type(e).__name__}: {e}"))
     finally:
         await ch.disconnect_content_shard_clients()
         await cell.disconnect()
         await pg.close_pool()
 
 
-def _writer_main(job: Ingest, events: Any, stop: Any) -> None:
+def _writer_main(job: Ingest, events: Queue[Told], stop: Event) -> None:
     parent = multiprocessing.parent_process()
 
     def stopped() -> bool:
@@ -312,32 +335,34 @@ class Writer:
     """The writer process that adds documents while the searches run, and what it told: each
     landed batch's start and documents, and the error that stopped it."""
 
-    process: Any
-    events: Any
-    stop: Any
+    process: BaseProcess
+    events: Queue[Told]
+    stop: Event
     rate: float
     batch: int
     landed: dict[int, tuple[float, int]] = field(default_factory=dict)
     error: str = ""
 
     def poll(self) -> None:
+        """Takes in what the writer told since the last poll."""
         while True:
             try:
                 event = self.events.get_nowait()
             except queue.Empty:
                 return
-            if event[0] == "landed":
-                self.landed[event[1]] = (event[2], event[3])
-            else:
-                self.error = event[1]
+            match event:
+                case BatchLanded(batch, started, documents):
+                    self.landed[batch] = (started, documents)
+                case WriterFailed(error):
+                    self.error = error
 
     @property
     def alive(self) -> bool:
-        self.poll()
+        """Whether the writer still runs, as of the last poll."""
         return self.process.is_alive() and not self.error
 
     def summary(self) -> Results:
-        self.poll()
+        """What the writer wrote and the rate it reached, as of the last poll."""
         error = self.error
         if not error and not self.process.is_alive():
             error = f"the writer process exited with code {self.process.exitcode}"
@@ -461,13 +486,18 @@ async def _on_stack(
     save: Callable[[Results], None],
     kept: Sequence[Results],
 ) -> Results:
-    why = await load.cold_storage_refusal(
-        await content_directory.search_client(shard), args.database
-    )
-    if why is not None:
-        raise SystemExit(f"refused: {why}; build the stack as docs/benchmarks/running.md says")
-    results: Results = {"rung": "L", "spec": asdict(spec), "drawn": drawn(args)}
-    results["searches"] = list(kept)
+    storage = await load.shard_storage(await content_directory.search_client(shard), args.database)
+    if storage.refusal is not None:
+        raise SystemExit(
+            f"refused: {storage.refusal}; build the stack as docs/benchmarks/running.md says"
+        )
+    results: Results = {
+        "rung": "L",
+        "spec": asdict(spec),
+        "drawn": drawn(args),
+        "object_stores": list(storage.stores),
+        "searches": list(kept),
+    }
     save(results)  # before the load, so a resumed run can check it loads the same corpus
     total = results["drawn"]["documents"]
     entries = await load.place(shard, (*load.NAMESPACES, INGEST))
@@ -502,8 +532,11 @@ async def _on_stack(
         )
     try:
         # The searches start once the writer's first batch landed, past its leases' take.
-        while writer is not None and writer.alive and not writer.landed:  # noqa: ASYNC110 — another process tells it
-            await asyncio.sleep(STOP_POLL_S)
+        if writer is not None:
+            writer.poll()
+            while writer.alive and not writer.landed:
+                await asyncio.sleep(STOP_POLL_S)
+                writer.poll()
         for cls, by_share in grants.items():
             for share, groups in by_share.items():
                 granted = range(layout.groups) if groups is None else groups
@@ -515,6 +548,8 @@ async def _on_stack(
                             cls, share, granted, cache, queries, truth[f"{cls}@{share:g}"], servers
                         )
                     row["paths"] = {n: paths[n] for n in SCOPES[cls]}
+                    if writer is not None:
+                        writer.poll()
                     row["ingesting"] = writer is not None and writer.alive
                     results["searches"].append(row)
                     results["ingest"] = None if writer is None else writer.summary()

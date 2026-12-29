@@ -20,10 +20,12 @@ left the caches; cold data, the shards' filesystem caches dropped and every proc
 kept; and fully cold, every cache dropped, ClickHouse's in-memory caches and this process's
 directory, plans and term statistics too, as a process just started finds them. The cold
 states mean something only where the shards' parts live on an object store behind a
-filesystem cache (`cold_storage_refusal`). Each search runs under a query tag of its own,
-and its statements' bytes read, the bytes the filesystem cache read from its object store
-and served itself, CPU-seconds and S3 GETs are summed from `system.query_log` on every
-server it reached. Its query's vector is the generator's, answered in this process
+filesystem cache, and a cold search fetches from that store only where it is remote: a local
+object store's files stay in the operating system's page cache, which no dropped cache
+empties (`shard_storage`). Each search runs under a query tag of its own, and its
+statements' bytes read, the bytes the filesystem cache read from its object store and served
+itself, CPU-seconds and S3 GETs are summed from `system.query_log` on every server it
+reached. Its query's vector is the generator's, answered in this process
 (`generator_embeds`): the embedder's own cost is the embedder gate's.
 """
 
@@ -466,10 +468,11 @@ async def load(
     def writes() -> Iterator[Awaitable[None]]:
         pending: dict[str, list[int]] = {}
         for d in range(total):
-            part = pending.setdefault(namespace_of(d), [])
+            name = namespace_of(d)
+            part = pending.setdefault(name, [])
             part.append(d)
             if len(part) == batch_documents:
-                yield write(namespace_of(d), pending.pop(namespace_of(d)))
+                yield write(name, pending.pop(name))
         for namespace, part in pending.items():
             yield write(namespace, part)
 
@@ -534,10 +537,12 @@ async def trained(
         await asyncio.sleep(TRAINING_POLL_S)
 
 
-# The disks under each MergeTree table of a database: an object store, S3 or a local one,
-# behind a filesystem cache shows as an object-storage disk with a cache path.
+# The disks under each MergeTree table of a database, each with its object store: an object
+# store, S3 or a local one, behind a filesystem cache shows as an object-storage disk with a
+# cache path.
 _DISKS = (
-    "SELECT t.name AS table, d.name AS disk, d.type AS type, d.cache_path AS cache "
+    "SELECT t.name AS table, d.name AS disk, d.type AS type, d.cache_path AS cache, "
+    "d.object_storage_type AS store "
     "FROM system.tables AS t "
     "INNER JOIN (SELECT policy_name, arrayJoin(disks) AS disk FROM system.storage_policies) "
     "AS p ON p.policy_name = t.storage_policy "
@@ -546,15 +551,28 @@ _DISKS = (
 )
 
 
-async def cold_storage_refusal(client: Any, database: str) -> str | None:
-    """Why a search of the shard tables in `database` cannot be measured cold: a table on a
-    disk that is not an object store behind a filesystem cache, as ClickHouse Cloud keeps
-    them on S3 and `dev/clickhouse-shard/` on a local object store. On a plain local disk a
-    dropped cache leaves the operating system's page cache warm, and no read goes to an
-    object store. None when every table's every disk is one."""
+@dataclass(frozen=True)
+class Storage:
+    """Where a database's shard tables keep their parts: the object stores under their
+    disks, as `system.disks` names them (`S3` on ClickHouse Cloud, `Local` on
+    `dev/clickhouse-shard/`), and why no cache state can be measured there, None when one
+    can."""
+
+    stores: tuple[str, ...]
+    refusal: str | None
+
+
+async def shard_storage(client: Any, database: str) -> Storage:
+    """Where the shard tables in `database` keep their parts. A table on a disk that is not
+    an object store behind a filesystem cache is refused: no filesystem cache stands between
+    a search and its parts, so a cold-data search drops nothing. A local object store is not
+    refused, but a cold search reads its files from the operating system's page cache, which
+    no dropped cache empties, so only a remote store's cold figures are judged
+    (`content_scale_gates.cold`)."""
     rows = await client.query_all(_DISKS, {"db": database})
     if not rows:
-        return f"database {database!r} holds no MergeTree table"
+        return Storage((), f"database {database!r} holds no MergeTree table")
+    stores = tuple(sorted({str(r["store"]) for r in rows}))
     bare = sorted(
         {
             f"{r['table']} on {r['disk']}"
@@ -563,11 +581,12 @@ async def cold_storage_refusal(client: Any, database: str) -> str | None:
         }
     )
     if bare:
-        return (
+        return Storage(
+            stores,
             f"{len(bare)} tables of {database!r} keep their parts on a disk that is not an "
-            f"object store behind a filesystem cache, such as {bare[0]}"
+            f"object store behind a filesystem cache, such as {bare[0]}",
         )
-    return None
+    return Storage(stores, None)
 
 
 # --- searches -----------------------------------------------------------------------------
