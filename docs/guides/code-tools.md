@@ -349,6 +349,20 @@ each file as a whole. It gives comments less weight. A suggestion points
 to a place to read. Check the source before drawing conclusions about
 runtime behavior. If the evidence is weak or tied, use the live lookup.
 
+For a report with two questions, the catalog can compare each action
+separately against the same checkout. For example, “An expired coupon
+still earns a credit. Where does checkout validate the coupon expiration,
+and where does the wallet apply the credit to the balance?” A nearby call
+or a write and read of the same field can support a second location.
+This is a reading suggestion. Use a graph lookup to verify a call.
+The comparison requires at least two implementation files and supports
+Python, Java, Go, Rust, JavaScript and TypeScript. It skips incomplete
+indexes, including a scan that exceeds 524,288 terms, 131,072 distinct
+features, 32,768 sites, 8,192 links overall or 96 links for one pair.
+The comparison stores digests and positions for words, along with the
+paths, links and scores it needs. The client can still use other checks
+when this one declines.
+
 For a Python function that caches a collection before filtering it,
 name the collection and filter. For example, “Our playlist groups tags
 of music entries during playback. Where is the complete list saved

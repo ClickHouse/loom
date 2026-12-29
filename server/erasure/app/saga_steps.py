@@ -147,6 +147,11 @@ from server.workers.registry import DEADLINE_CAP_SECONDS
 
 log = logging.getLogger(__name__)
 
+# The leases this module takes (the fault gate's census reads it): none. It waits for the
+# source claims' rows to expire (`leases.any_live`); the leases its steps hold are taken by
+# the modules that own them.
+LEASE_KINDS: tuple[str, ...] = ()
+
 _NS = str | Sequence[str]
 
 
