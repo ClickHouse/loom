@@ -1536,7 +1536,7 @@ async def _fill_declared_by(
     names no one new. One read of the namespace's audit rows, a row per source
     (`store.declarers`), none when no rule states one. A row the audit log never got or
     dropped, or a read that fails, leaves it None: who declared is shown when it can be
-    read, and list and inspect answer without it."""
+    read, and list and inspect answer without it, noting `declarers_unread`."""
     declared: dict[str, KnowledgeSourceAccessRule] = {}
     wanted: list[store.Declaration] = []
     for name, rule in named:
@@ -1549,7 +1549,7 @@ async def _fill_declared_by(
     try:
         found = await store.declarers(org, namespace, wanted, events=_DECLARING_OPS)
     except Exception as e:  # noqa: BLE001 — who declared is shown when read; the answer stands
-        log.warning("source declarations' audit rows not read: %s", type(e).__name__)
+        degradations.partial("knowledge.source.list", "declarers_unread", e)
         return
     for name, rule in declared.items():
         rule.upstream_rights_by = found.get(name)

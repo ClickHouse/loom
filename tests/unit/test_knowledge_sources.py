@@ -1057,7 +1057,7 @@ def test_a_declaration_names_who_made_it_from_its_calls_audit_row(
     source's value from a moment before its declaration's time to the call's write
     deadline after it (`store.declarers`), where a later call that sent the value again
     would stand in for a row the audit log dropped; when rules that state none read the
-    audit log, or when a failed read fails the answer."""
+    audit log, or when a failed read fails the answer or goes unnoted."""
     from server.knowledge.api.models_sources import KnowledgeSourceAccessRule
 
     at = datetime(2026, 5, 1, 12, tzinfo=UTC)
@@ -1096,8 +1096,15 @@ def test_a_declaration_names_who_made_it_from_its_calls_audit_row(
 
     monkeypatch.setattr(app.store, "declarers", failing)
     late = declared()
-    asyncio.run(app._fill_declared_by(ORG, NS, [("notes", late)]))
+
+    async def fill_failing() -> list[str]:
+        degradations.begin()
+        await app._fill_declared_by(ORG, NS, [("notes", late)])
+        return degradations.current()
+
+    notes_after = asyncio.run(fill_failing())
     assert late.upstream_rights_by is None
+    assert any("declarers_unread" in n for n in notes_after)
 
 
 def test_the_audit_row_of_an_update_that_stores_a_declaration_names_it() -> None:
