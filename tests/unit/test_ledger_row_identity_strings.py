@@ -777,7 +777,7 @@ def _is_under_no_org(op: str, body: dict[str, Any], failed: bool, **named: str) 
 @pytest.mark.parametrize("failed", [False, True])
 @pytest.mark.parametrize("op", [_DECLARES_ALL, _DECLARES_NONE])
 def test_a_row_under_no_org_names_only_what_the_token_pins(op: str, failed: bool) -> None:
-    """Fails when a row whose org stays unset (no org named, by a token of every org or
+    """Fails when a row whose org stays unset (no org named, by a plain `*` token or
     with no token) holds an `agent`, a `user_id` or a `session_id` the call sent, or is
     built from one of its arguments: the erasure of a user selects a row by its org. The
     user a token is pinned to is the token's, and the row names it."""

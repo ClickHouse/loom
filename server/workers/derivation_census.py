@@ -296,8 +296,9 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         ),
         "content_compaction": (
             "no_content",
-            "deletes masked and expired rows from content shards; it writes its run's keys and "
-            "watermarks and recomputed vector centres, no labelled table",
+            "deletes masked and expired rows and unreferenced access groups from content shards; "
+            "it writes its run's keys and watermarks, recomputed vector centres and rebuilt "
+            "access bitmaps, no labelled table",
         ),
         "content_recall": (
             "no_content",
