@@ -109,11 +109,17 @@ repository. An npm organization administrator registers the trusted publisher fo
 `@clickhouse/n8n-nodes-loom`, repository `ClickHouse/loom`, environment
 `npm-n8n`, with direct `npm publish` allowed. Register both calling workflows,
 `release.yml` for a Loom release and `n8n-publish.yml` for a standalone tag. npm requires
-the package to exist before configuring trust. For the first publication, an npm
-organization administrator downloads the `n8n-package` artifact from the checked tag
-and runs `npm publish ./package.tgz --access public` on the extracted tarball.
-Re-run the failed job to confirm the version. Later releases publish the same tarball
-that the workflow loaded in its package check.
+the package to exist before configuring trust.
+
+The package requires [npm provenance](https://docs.npmjs.com/generating-provenance-statements/#provenance-limitations)
+from its first version. Before tagging, an npm organization administrator must arrange
+a first upload from a GitHub-hosted Actions runner in this repository with
+`id-token: write` and permission to create the package on npm. On the checked tag,
+download the `n8n-package` artifact from the tag's run and run
+`npm publish ./package.tgz --provenance --access public` on the runner.
+A local dry run skips provenance generation. Once the upload succeeds, re-run the
+failed job to confirm the version and register the trusted publishers for later releases.
+
 Verify the published version and provenance before submitting it for a
 community listing. Publication does not establish n8n Cloud verification.
 
