@@ -111,7 +111,7 @@ def _best(page: _Excerpt, seen: set[str], spare: int) -> _Window | None:
     return best
 
 
-def _sizes(pages: list[_Excerpt], selected: list[tuple[int, ...]]) -> tuple[int, int, int]:
+def _sizes(pages: list[_Excerpt], selected: list[tuple[int, ...]]) -> tuple[int, int, int, int]:
     lines = [p.lines[n] for p, numbers in zip(pages, selected, strict=True) for n in numbers]
     # A caller splitting on LF alone keeps each CR but joins even
     # unterminated lines with a separator.
@@ -119,6 +119,8 @@ def _sizes(pages: list[_Excerpt], selected: list[tuple[int, ...]]) -> tuple[int,
         sum(line.size for line in lines),
         sum(line.wire_size for line in lines),
         sum(max(line.size, line.wire_size) for line in lines),
+        # A text reader can normalize CRLF and keep the missing final LF.
+        sum(min(line.size, line.wire_size) for line in lines),
     )
 
 

@@ -128,6 +128,18 @@ async def test_lending_fits_both_physical_endings_and_lf_separators(
     assert selected == (((other, (1, 2)), (_PATH, (1, 4))) if fits else ())
 
 
+async def test_normalizing_crlf_cannot_create_an_extra_byte_to_lend() -> None:
+    texts = {
+        "src/other.py": "def fetch():\n    x\n    return 11",
+        _PATH: "def run():\n    a\r\n    b\n    return route_code(parcel)\n",
+    }
+    choice = await _choice(_answer(*(_row(path, text) for path, text in texts.items())))
+    # A reader may normalize CRLF and keep the final line unterminated.
+    assert not choice.preview_lines(
+        _ASK, namespace="code-lib", sources=texts, expected_commit=_HEAD
+    )
+
+
 async def test_an_internal_crlf_and_unterminated_final_line_cannot_cancel_out() -> None:
     texts = {
         "src/other.py": "def fetch():\n    x\n    return 11111\n",
