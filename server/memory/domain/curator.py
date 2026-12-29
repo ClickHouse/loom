@@ -383,8 +383,9 @@ QUESTION_BLACKLISTED = "blacklisted"
 QUESTION_KEY_HOLDS_FACT = "key_holds_fact"
 QUESTION_PINNED_CONFLICT = "pinned_conflict"
 QUESTION_WRITE_REFUSED = "write_refused"
-# The material is a document that may be a copy of a rolling source, derived again
-# within its window: no draft derived from it is kept (`rolling.may_be_rolling`).
+# The material is a copy of a rolling source, derived again within its window, or a
+# document whose row is not read: no draft derived from it is kept
+# (`hit_documents.rolling_rows`).
 QUESTION_ROLLING_SOURCE = "rolling_source"
 # A code of the second group says why the step did not finish with the question in this
 # pass. No hash is kept with one, so the next pass takes the question up again.

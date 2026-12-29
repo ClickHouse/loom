@@ -2819,18 +2819,24 @@ entity item before it reads any item of the call. In `enforce`:
   allows a read.
 
 A `breadth_within` rule, over `loom.memory_exposures`, caps how much of a namespace one
-credential is shown per window. A call files its exposure rows under the agent of its
-validated input, whatever read its handler makes, and under the user and session of that
-read. Where the call names no agent, that agent is the op's own default or the one the
-transport fills in ([history policies](../features/tasks-and-decisions.md#history-policies)
+credential is shown per window. No exposure row names a per-item decision, which the
+namespace's admins may not read: a read that serves one still files its row of the other
+keys it served, such as a list's rows of the namespace or a search's home hits, with the
+per-item keys left out, and the call is marked as one that read a mirror, so the leaf
+reads it as it reads every marked call, below
+([per-item decisions](decision-lineage.md#per-item-decisions)). A call files its exposure
+rows under the agent of its validated input, whatever read its handler makes, and under
+the user and session of that read. Where the call names no agent, that agent is the op's
+own default or the one the transport fills in ([history policies](../features/tasks-and-decisions.md#history-policies)
 lists them). A leaf keyed by agent, user or session is therefore bound, before the handler,
 to the three of the judged call's validated input and to the user a token is pinned to, and
 in a handler's ask to the ones the call's ledger row is filed under, but for a declared
 conversation: no exposure row carries it, so the session is then `-`. For user and session
 it is bound to the label without the white space around it, `-` when nothing is left, which
-is the label the exposure rows carry; an empty agent is bound to `-` too. A marked call
-files no exposure row, so the leaf's statement also reads whether the trace holds a marked
-call in the window under either label, the one the call's exposure rows carry or the ledger
+is the label the exposure rows carry; an empty agent is bound to `-` too. A marked call's
+exposure rows name none of what it read in a mirror, and it may file none, so the leaf's
+statement also reads whether the trace holds a marked call in the window under either
+label, the one the call's exposure rows carry or the ledger
 row's, and in a handler's ask under the ledger row's and the label the leaf counts under:
 that label, without the white space around it for a leaf keyed by user or session, and `-`
 where it is empty or nothing is left; where it does the leaf is unknown, and an enforcing
