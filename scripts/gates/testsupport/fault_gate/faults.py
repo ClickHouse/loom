@@ -47,6 +47,7 @@ class Runner:
     def __init__(self, d: Deployment, wl: Workload, seed: int) -> None:
         self.d = d
         self.wl = wl
+        self.seed = seed
         self.rng = random.Random(seed)
         self.report: dict[str, Any] = {"faults": {}, "oracles": [], "overruns": [], "setup": {}}
         self.marks: list[tuple[str, str, float]] = []
@@ -541,6 +542,10 @@ class Runner:
             "-q",
             "-p",
             "tests._no_skips",
+            # The order of the cases, which this seed makes the same again.
+            "-p",
+            "randomly",
+            f"--randomly-seed={self.seed}",
             *(f"--deselect={path}::{case}" for case in left_out),
             path,
         ]
