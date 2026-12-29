@@ -202,6 +202,9 @@ async def test_a_distant_action_cannot_nominate_an_unseen_caller() -> None:
         "indexed rival",
         "shared noun",
         "helper only",
+        "wrapped rival",
+        "split rival",
+        "report noun",
         "name only",
         "comment",
         "literal",
@@ -229,6 +232,18 @@ async def test_a_previewed_operation_can_identify_its_caller_by_a_shared_operand
             "    return parcel.weight\n"
         ),
     }
+    if variant == "report noun":
+        query = "A parcel carries a handling charge. What triggers rounding, and who encrypts the charge?"
+        files[_ORIGIN] = (
+            files[_ORIGIN]
+            .replace("if parcel.charge:", "if parcel.weight:")
+            .partition("def set_precision")[0]
+            + "def inspect(self, charge): return charge\n"
+        )
+    if variant == "wrapped rival":
+        files["src/spare.py"] = "def other(box): return (round_parcel_weight)(box, 1)\n"
+    if variant == "split rival":
+        files["src/spare.py"] = "def other(box): return (round_parcel_weight\n    (box, 1))\n"
     if variant == "shared noun":
         query = "A parcel carries a handling charge. What triggers parcel rounding, and who encrypts the parcel?"
     if variant == "helper only":
