@@ -140,8 +140,8 @@ role, the same bytes in every pack of that role:
   admin's direct grant and literal claim, bot ceilings and bot keys' uses aside, which
   are listed to platform admins as the bot registry lists them."
 
-The audit file's label filter loads the items of the label sets of the namespaces its
-rows' labels name within the bounds a page of `audit.list` has
+The audit file's label filter loads the items of the label sets of each namespace that
+holds a labelled row its rows name, within the bounds a page of `audit.list` has
 ([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)),
 but its pages cannot end early: once the export has loaded 40,000 item rows for those
 namespaces' label sets, the rest load within its own bounds, and a row whose label set no
