@@ -2176,8 +2176,9 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "upstream title's words (`audit_label.item_entry`), kept with the row as its other "
         "identifiers are: `row_hash` covers the stored subject, and the row is listed only "
         "to a reader the decision is served to. A row keeps no `source_resource_id` that "
-        "cites a document (`audit_label.stored_subject`), and a write's row whose label "
-        "carries per-item items no document reference of its `derived_from` "
+        "cites a document (`audit_label.stored_subject`), and a write's row keeps a "
+        "document reference of its `derived_from` only when the write's own read found the "
+        "cited namespace's own document and its label carries no per-item item "
         "(`labels.audited_refs`): a citation can name a per-item item by its address."
     ),
     # -- counters and aggregates: ids or counts, no text -----------------------

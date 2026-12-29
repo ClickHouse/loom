@@ -372,8 +372,8 @@ async def test_an_undeclared_entry_is_counted_only_when_the_import_is_no_dry_run
 
     async def read_nothing(
         ctx: labels.WriteContext, *_: Any, **__: Any
-    ) -> tuple[Evidence, TargetFacts, ItemEvidence]:
-        return Evidence(), TargetFacts(ctx.target), ItemEvidence()
+    ) -> tuple[Evidence, TargetFacts, ItemEvidence, tuple[str, ...]]:
+        return Evidence(), TargetFacts(ctx.target), ItemEvidence(), ()
 
     missing: list[str] = []
     monkeypatch.setattr(labels.run_reads, "principal", lambda auth: BOT)

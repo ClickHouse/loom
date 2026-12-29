@@ -27610,6 +27610,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_prompt_fence.py` checks N's side; the mixed-version gate does not
       check this rule.
 
+1085. **A write's audit row keeps a document it cites only where its own read found the
+      cited namespace's own document** (no migration, no setting, no wire field;
+      `labels.audited_refs`). N's audit row of a stored write, and each entry of a bulk
+      write's `labels`, keeps every memory key the write sent and a `knowledge:`
+      reference only where the write's own read of its citations found the cited
+      namespace's own document at that address, and none when its label carries per-item
+      items (rule 1076). N-1 keeps every reference of a write whose label carries no
+      per-item item, the address of a document its read did not resolve among them: a
+      missing one, one in a namespace the writer does not read, one whose label the
+      request's scope does not admit, and the copy of an item whose list does not admit
+      the writer or that a read under an audience is not served. Both builds serve a row
+      as stored, so on either build labelled outputs list and count such a document an
+      N-1 write cited and none an N write cited, and a namespace snapshot's audit tail
+      leaves out every document reference (`audit_label.without_items`). With auth off
+      both builds keep every reference. A rollback leaves N's rows stored without the
+      references N never kept, and needs no step.
+      `tests/unit/test_audited_citations.py` checks N's side; the mixed-version gate does
+      not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
