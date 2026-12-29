@@ -109,6 +109,7 @@ from server.knowledge.domain.sources import (
     DOCUMENT_MAPS,
     DUPLICATE_REASON,
     GROUP_EVIDENCE,
+    MINING_ENABLED_AT,
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
     NO_ACCESS_KEY,
@@ -136,6 +137,7 @@ from server.knowledge.domain.sources import (
     is_worker_source,
     items_from_config,
     json_object,
+    mining_enabled_option,
     object_option,
     options_in,
     org_identity_option,
@@ -496,6 +498,7 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         worker_subject=str(row.get("worker_subject") or ""),
         # Off only where a native row's options say so: a row without the key mines.
         mine_decisions=native.get("mine_decisions") is not False,
+        mining_enabled_at=mining_enabled_option(native),
         repo=str(native.get("repo") or ""),
         kind_options=_kind_options(native),
         rate_budget=_rate_budget(row, native),
@@ -1358,6 +1361,7 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
         # mirrored, never mined, tagged or rechecked live (`takes_recheck`).
         stored = {
             **({"mine_decisions": False} if not src.mine_decisions else {}),
+            **({MINING_ENABLED_AT: src.mining_enabled_at} if src.mining_enabled_at else {}),
             **({"repo": src.repo} if src.repo else {}),
             **({"kind_options": src.kind_options} if src.kind_options else {}),
             **({"rate_budget": src.rate_budget} if src.rate_budget else {}),

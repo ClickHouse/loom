@@ -48,7 +48,7 @@ SETUP = (
     ddl("sso_links"),
     ddl("person_aliases"),
     ddl("namespace_grants"),
-    # Self-signed up under another person's address: unverified.
+    # A password account with no link: its email is stored unverified.
     _account("mallory", "bob@corp.example", "argon2-hash"),
     # An SSO account: the identity provider verified its email.
     _account("u-carol", "carol@corp.example", ""),
@@ -1165,14 +1165,14 @@ async def test_an_alias_of_a_handle_in_capitals_names_the_handle_as_stored(
 
 
 @pytest.mark.asyncio
-async def test_an_erasure_leaves_another_persons_alias_at_an_email_the_user_only_typed(
+async def test_an_erasure_leaves_another_persons_alias_at_an_email_the_users_account_stores_unverified(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """mallory's account stores bob@corp.example unverified, and dave holds it as a verified
     alias. mallory's erasure selects by her id alone, so it deletes her own alias and leaves
     dave's: neither arm takes an address her account stores unverified. erin's account
-    stores erin@corp.example unverified too, with no alias at it, and her lists hold her id
-    alone."""
+    stores erin@corp.example unverified too, with no alias at it, and the alias steps bind
+    her id alone, as the spellings and as the addresses."""
     from server.erasure.app import saga_steps
     from server.erasure.store import mutations, steps_principals
 
@@ -1205,3 +1205,43 @@ async def test_an_erasure_leaves_another_persons_alias_at_an_email_the_user_only
         ["carol@corp.example", "u-carol"],
         ["carol@corp.example", "u-carol"],
     )
+
+
+@pytest.mark.asyncio
+async def test_the_entry_list_of_a_user_erasure_holds_what_the_users_account_alone_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An account that stores its email unverified has the id alone: erin, and mallory,
+    whose alias is not proved. dave has his handle, his verified email and the address of
+    his verified alias, not his alias that is not proved nor the one that was removed. A
+    deactivated account keeps its verified email."""
+    from server.erasure.app import saga_steps
+
+    # No row stores a proof time: the local client answers one as text, which a read of
+    # alias rows does not take.
+    insert = (
+        "INSERT INTO loom.person_aliases (org, person, address, origin, state, entered_by,"
+        " proved_at, version) VALUES"
+    )
+    client = _CH(
+        *SETUP,
+        f"{insert}"
+        f" ('{ORG}', 'dave', 'bob@corp.example', 'admin', 'verified', 'admin', NULL, 1),"
+        f" ('{ORG}', 'mallory', 'm@acme.example', 'admin', 'pending', 'admin', NULL, 1),"
+        f" ('{ORG}', 'dave', 'd@wait.example', 'admin', 'pending', 'admin', NULL, 1),"
+        f" ('{ORG}', 'dave', 'd@gone.example', 'admin', 'verified', 'admin', NULL, 1)",
+        # The removal is its own statement, so the engine holds it in a second part.
+        f"{insert} ('{ORG}', 'dave', 'd@gone.example', 'admin', 'removed', 'admin', NULL, 2)",
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    lists = {
+        "erin": ["erin"],
+        "mallory": ["mallory"],
+        "dave": ["bob@corp.example", "dave", "dave@corp.example"],
+        "u-carol": ["carol@corp.example", "u-carol"],
+        "u-frank": ["frank@corp.example", "u-frank"],
+    }
+    for user, named in lists.items():
+        # As the ledger step hands the entry list the user's spellings.
+        spellings = await saga_steps.folded_spellings(ORG, user)
+        assert await saga_steps.naming_spellings(ORG, user, spellings) == named, user

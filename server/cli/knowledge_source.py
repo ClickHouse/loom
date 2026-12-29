@@ -2764,8 +2764,9 @@ def _rolling_lines(out: dict[str, Any]) -> list[str]:
     """For each listed source whose rolling window applies (`sync.rolling_since`): its
     window, how many copies were derived again and how many media copies were handed to
     transcription again, or that none is in strict mode, and once the governance pass read
-    them the age of its oldest copy and the copies removed with none derived again. An
-    answer without the fields, an older server's, names none."""
+    them the age of its oldest copy and the copies removed with none derived again; and
+    for one that mines, which an admin turned on for it, that its decisions are purged
+    with the window. An answer without the fields, an older server's, names none."""
     from server.knowledge.domain.rolling import DEFAULT_DAYS
 
     def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
@@ -2774,17 +2775,23 @@ def _rolling_lines(out: dict[str, Any]) -> list[str]:
         options = source.get("kind_options")
         options = options if isinstance(options, dict) else {}
         name = _one_line(str(source.get("name") or ""))
-        window = f"{name}: {options.get('rolling_days') or DEFAULT_DAYS}-day window"
+        days = options.get("rolling_days") or DEFAULT_DAYS
+        window = f"{name}: {days}-day window"
         age, purged = sync.get("max_derived_age_s"), sync.get("purged_unrederived")
         tail = f"; oldest copy {age_words(age)}" if isinstance(age, int) and age > 0 else ""
         tail += f"; {purged} removed unrederived" if isinstance(purged, int) and purged > 0 else ""
+        mining = (
+            [f"{name}: mining on: decisions purged with the {days}-day window"]
+            if source.get("mine_decisions") is True
+            else []
+        )
         if options.get("rolling_rederive") is False:
-            return [f"{window}: copies not re-derived{tail}"]
+            return [f"{window}: copies not re-derived{tail}", *mining]
         total, queued = sync.get("rederived_total"), sync.get("rederive_queued")
         count = f"{total if isinstance(total, int) else 0} copies re-derived"
         if isinstance(queued, int) and queued > 0:
             count += f"; {queued} handed to transcription again"
-        return [f"{window}: {count}{tail}"]
+        return [f"{window}: {count}{tail}", *mining]
 
     return _source_lines(out, lines_of)
 
@@ -3618,6 +3625,11 @@ def _cmd_rotate(args: argparse.Namespace) -> int:
 _TELL_MEMBERS = (
     "Tell each channel's members that Loom reads it (notice below), then run again with "
     "--members-notified."
+)
+# What an update that turned mining on prints for a rolling source.
+_ROLLING_MINED = (
+    "Mining is on for a rolling source: its decisions, confirmed or not, and what is "
+    "derived from them are purged with its window."
 )
 # What an update that turned mining on prints before the notice, with channels waiting.
 _TELL_MINING = (
@@ -4946,17 +4958,22 @@ def _channel_label(channel: Mapping[str, Any]) -> str:
 
 
 def _mining_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
-    """After an update that turned a Slack source's mining on while read channels wait for
-    a notice that names it (the answer's `hint`): the hint, the first CONFIRM_CHANNELS of
-    those channels and how many more, the notice and the command that confirms them,
-    pinned to that notice; `inspect` prints the command for the rest. Nothing otherwise."""
+    """After an update that turned mining on: for a source under a rolling window (the
+    answer's `kind_options.rolling_days`), that its decisions are purged with its window;
+    for a Slack source while read channels wait for a notice that names it (the answer's
+    `hint`), the hint, the first CONFIRM_CHANNELS of those channels and how many more, the
+    notice and the command that confirms them, pinned to that notice; `inspect` prints the
+    command for the rest. Nothing otherwise."""
+    options = out.get("kind_options")
+    window = isinstance(options, dict) and type(options.get("rolling_days")) is int
+    rolling = [_ROLLING_MINED] if args.mining is True and window else []
     hint = str(out.get("hint") or "")
     channels = [c for c in out.get("channels") or () if isinstance(c, dict)]
     waiting = [c for c in channels if c.get("status") == MINING_PENDING_NOTICE]
     if not hint or not waiting:
-        return []
+        return rolling
     shown = waiting[:CONFIRM_CHANNELS]
-    lines = [hint, *(_channel_label(c) for c in shown)]
+    lines = [*rolling, hint, *(_channel_label(c) for c in shown)]
     if len(waiting) > CONFIRM_CHANNELS:
         lines.append(f"and {len(waiting) - CONFIRM_CHANNELS} more: inspect prints their command")
     notice = str(out.get("notice") or "")

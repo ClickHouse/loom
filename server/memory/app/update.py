@@ -17,9 +17,16 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from fastapi import HTTPException
 
-from server.auth.machines import fleet_at
 from server.code.app.member_writes import assert_own_row
-from server.core import audit_label, idempotency, label_scope, pg, pg_lease, request_work
+from server.core import (
+    audit_label,
+    idempotency,
+    instances,
+    label_scope,
+    pg,
+    pg_lease,
+    request_work,
+)
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
@@ -31,7 +38,6 @@ from server.core.errors import (
 from server.core.hashing import served_content_sha256
 from server.core.hashing import sha256_value as _content_sha256
 from server.core.naming import is_shadow, named, target_of
-from server.core.ttl_cache import MISS, TtlCache
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
 from server.identity.app.policy_gate import gate_row
@@ -121,8 +127,6 @@ log = logging.getLogger(__name__)
 # key in the update's own shape (`idempotency._committed_hit`); an earlier one answers it
 # in memory.set's.
 KEYED_UPDATE_MIGRATION: Final = 286
-# one fleet read per minute per process, as knowledge.app.decision_gate.links_open does
-_keyed_fleet: TtlCache[str, bool] = TtlCache(60, name="memory.keyed_update_fleet", maxsize=1)
 
 
 async def _embed_value_and_key(
@@ -1372,15 +1376,11 @@ async def _commits_key(own: bool) -> bool:
     """Whether the caller's revision (`own`) commits the request's idempotency key under
     Postgres. Only once every replica runs KEYED_UPDATE_MIGRATION: an earlier build
     answers a resent memory.update_by_id from a committed key in memory.set's shape, so
-    until then the key keeps the stored answer every build reads. The fleet's answer is
-    kept a minute."""
+    until then the key keeps the stored answer every build reads. A fleet that cannot be
+    read keeps it too (`instances.fleet_at_cached`)."""
     if not own or idempotency.bound_key() is None:
         return False
-    ready = _keyed_fleet.get("fleet", MISS)
-    if ready is MISS:
-        ready = await fleet_at(get_client(), KEYED_UPDATE_MIGRATION)
-        _keyed_fleet.put("fleet", ready)
-    return bool(ready)
+    return await instances.fleet_at_cached(KEYED_UPDATE_MIGRATION)
 
 
 async def _insert_revision(

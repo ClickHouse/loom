@@ -3277,7 +3277,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme", ["ada", "ada@example.com"], c
     ),
     # The whole entry list, as the ledger step of a user erasure asks for it.
-    "erased user's entry list": _entry_list,
+    "erased user's entry list": _sequential(_entry_list),
     # The list each user step that selects by a spelling, the census and the export's
     # receipts select by.
     "erased user's spellings": _users_spellings,

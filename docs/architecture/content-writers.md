@@ -80,13 +80,14 @@ past.
   batches with `writer_starting` and keeps the lease, whose next renewal by its nonce
   either lands or finds it taken over.
 - **Release.** A holder that ran no batch under a lease for
-  `content_writer_idle_release_seconds` releases it, and a process releases every lease at
-  shutdown, all at once, within 10 seconds: no batch starts, the running one ends, every
-  unanswered send ends, a batch that did not land is closed ([epochs](#epochs)), the closing
-  record is written while the lease is held (else the next take writes it), and the row goes
-  back to the released form (`WRITER_RELEASE`), so the next take under synchronous
-  durability waits for nothing. A lease not released by then expires. A release that fails
-  stops the renewals all the same: the row expires, and its next take waits the full wait.
+  `content_writer_idle_release_seconds` releases it, unless a training check is due or runs
+  under it, and a process releases every lease at shutdown, all at once, within 10 seconds:
+  no batch starts, a training stops, the running batch ends, every unanswered send ends, a
+  batch that did not land is closed ([epochs](#epochs)), the closing record is written while
+  the lease is held (else the next take writes it), and the row goes back to the released
+  form (`WRITER_RELEASE`), so the next take under synchronous durability waits for nothing.
+  A lease not released by then expires. A release that fails stops the renewals all the
+  same: the row expires, and its next take waits the full wait.
 - **Handover.** An operation that needs a namespace's writers stopped (a move, a restore, a
   change of bucket count, a namespace erasure) asks each holder over the listener to hand
   its lease over (`take_for_operation`): the holder stops as at a release and writes the
@@ -268,6 +269,13 @@ models), is dropped, and its caller is told which. A batch of vectors alone writ
 its rows are of versions already committed, and it answers `outcome_unknown` when its lease
 re-check fails. The writer is the only process that inserts vectors, so its lease fences
 embedding as it fences every other write.
+
+The writer of a namespace's lowest bucket on a shard trains that shard's slice under its
+lease: a batch starts a check of its own, at most one every
+`content_training_check_seconds`, that trains each space that is due, beside the batches,
+with its inserts sent as theirs are ([training](content-shards.md#training)). A release, a
+handover or a lost lease stops it, and a stopped training's generation is deleted by the
+next check.
 
 ## A change of bucket count
 

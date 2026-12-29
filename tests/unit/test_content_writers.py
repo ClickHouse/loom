@@ -396,6 +396,8 @@ class _Fakes:
         self.stored: list[vector_lists.ChunkVector] = []
         self.generations: list[vector_lists.Generation] = []
         self.centres: dict[tuple[str, int], vector_lists.Centres] = {}
+        # The training checks a batch started, by the trainer's bucket.
+        self.trainings: list[Any] = []
 
 
 @pytest.fixture
@@ -481,6 +483,9 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
         f.calls.append(("newest_below", below))
         return f.newest
 
+    async def training_check(trainer: Any) -> None:
+        f.trainings.append(trainer)
+
     monkeypatch.setattr(cw, "_shard", shard)
     monkeypatch.setattr(shard_writes, "heads_of", heads_of)
     monkeypatch.setattr(source_keys, "batch_keys", batch_keys)
@@ -500,6 +505,7 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
     monkeypatch.setattr(cw.content_vectors, "reuse", reuse)
     monkeypatch.setattr(content_directory, "resolve", resolve)
     monkeypatch.setattr(ch, "get_client", lambda: "cell")
+    monkeypatch.setattr(cw.vector_training, "run", training_check)
     return f
 
 
@@ -3561,14 +3567,199 @@ async def test_code_rows_join_the_nearest_list_of_the_newest_complete_generation
 ) -> None:
     at = datetime(2026, 1, 1)
     fakes.heads = [_head(100, cb.head_version(1, 1))]
-    # Generation 2 trains: its centres are stored and its complete row is not.
-    fakes.generations = [_generation(1, at), _generation(2, at, complete=False)]
+    fakes.generations = [_generation(1, at)]
     fakes.centres = {(MODEL, 1): _two_centres(1), (MODEL, 2): _two_centres(2)}
     b = _bucket(VECTORS)
     assert await cw._batch(b, [], [_vector(100)]) == ([], [True])
     [code] = _inserted(fakes)["vector_codes"]
     assert code["list"] == vector_lists.list_id(1, 1)
     assert [v for n, v in fakes.calls if n == "centres"] == [(MODEL, 1)]
+
+
+async def test_while_a_generation_trains_a_code_row_joins_both_generations(
+    fakes: _Fakes,
+) -> None:
+    at = datetime(2026, 1, 1)
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    # Generation 2 trains: its centres are stored and its complete row is not.
+    fakes.generations = [_generation(1, at), _generation(2, at, complete=False)]
+    fakes.centres = {(MODEL, 1): _two_centres(1), (MODEL, 2): _two_centres(2)}
+    b = _bucket(VECTORS)
+    assert await cw._batch(b, [], [_vector(100)]) == ([], [True])
+    codes = _inserted(fakes)["vector_codes"]
+    assert sorted(c["list"] for c in codes) == [
+        vector_lists.list_id(1, 1),
+        vector_lists.list_id(2, 1),
+    ]
+    assert [v for n, v in fakes.calls if n == "centres"] == [(MODEL, 1), (MODEL, 2)]
+    # With no complete generation the rows go to the one list and the training one.
+    fakes.calls.clear()
+    fakes.generations = [_generation(1, at, complete=False)]
+    assert await cw._batch(b, [], [_vector(100)]) == ([], [True])
+    codes = _inserted(fakes)["vector_codes"]
+    assert sorted(c["list"] for c in codes) == [0, vector_lists.list_id(1, 1)]
+
+
+async def test_the_lowest_bucket_on_a_shard_starts_a_training_check_at_most_every_interval(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_training_check_seconds", 0.3)
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    b = _bucket(VECTORS)
+    assert await cw._batch(b, [], [_vector(100)]) == ([], [True])
+    assert b.training is not None
+    await b.training
+    [trainer] = fakes.trainings
+    assert (trainer.entry, trainer.shard_id, trainer.nonce) == (VECTORS, 1, b.lease.nonce)
+    assert trainer.held()
+    # A batch within the interval leaves one check for its end, which the batches after it
+    # share: the rows they land are checked though no batch follows.
+    await cw._batch(b, [], [_vector(100)])
+    pending = b.training
+    assert pending is not None and not pending.done() and len(fakes.trainings) == 1
+    await cw._batch(b, [], [_vector(100)])
+    assert b.training is pending
+    started = time.monotonic()
+    await pending
+    assert len(fakes.trainings) == 2 and b.training_checked >= started
+    # A stopping bucket's training stops with it.
+    b.stopping = True
+    assert not trainer.held()
+
+
+async def test_a_batch_that_lands_while_a_check_runs_is_checked_after_it(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_training_check_seconds", 0.2)
+    go = asyncio.Event()
+
+    async def training_check(trainer: Any) -> None:
+        fakes.trainings.append(trainer)
+        if len(fakes.trainings) == 1:
+            await go.wait()
+
+    monkeypatch.setattr(cw.vector_training, "run", training_check)
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    b = _bucket(VECTORS)
+    await cw._batch(b, [], [_vector(100)])
+    running = b.training
+    await asyncio.sleep(0.05)
+    assert running is not None and len(fakes.trainings) == 1
+    # The running check read the slice before this batch landed: one more follows it, at
+    # the interval's end, in the same task.
+    await cw._batch(b, [], [_vector(100)])
+    assert b.training is running
+    go.set()
+    await running
+    assert len(fakes.trainings) == 2
+
+
+async def test_two_slices_checks_run_side_by_side_in_a_process(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Only a training's sample and k-means run one at a time (`vector_training`): a check,
+    # and a training's re-lists, run beside another slice's.
+    running: list[int] = []
+    most: list[int] = []
+    go = asyncio.Event()
+
+    async def training_check(trainer: Any) -> None:
+        running.append(trainer.shard_id)
+        most.append(len(running))
+        await go.wait()
+        running.remove(trainer.shard_id)
+
+    monkeypatch.setattr(cw.vector_training, "run", training_check)
+    spread = Directory(
+        **{**DIRECTORY.__dict__, "shards": (ShardRange(0, 0, 1), ShardRange(1, 1, 2))}
+        | {"writer_buckets": 2}
+    )
+    first, second = _bucket(spread, 0), _bucket(spread, 1)
+    cw._check_training(first, "shard")  # type: ignore[arg-type]
+    cw._check_training(second, "shard")  # type: ignore[arg-type]
+    await asyncio.sleep(0.05)
+    assert sorted(running) == [1, 2]
+    go.set()
+    await asyncio.gather(first.training, second.training)  # type: ignore[arg-type]
+    assert most == [1, 2]
+
+
+async def test_a_check_waiting_for_its_window_stops_when_its_lease_is_lost(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_training_check_seconds", 0.2)
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    b = _bucket(VECTORS)
+    await cw._batch(b, [], [_vector(100)])
+    assert b.training is not None
+    await b.training
+    await cw._batch(b, [], [_vector(100)])
+    pending = b.training
+    assert pending is not None and not pending.done()
+    # The renewal found the row taken over: the bucket is forgotten, its check with it.
+    b.lease.lost = True
+    cw._forget(b)
+    await asyncio.gather(pending, return_exceptions=True)
+    await asyncio.sleep(0.3)
+    assert pending.cancelled() and len(fakes.trainings) == 1
+
+
+async def test_a_training_check_runs_in_no_requests_context(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A sync write runs its batch in the caller's task: a training it starts must not carry
+    # the request's deadline, statement timeout or other state.
+    seen: list[float] = []
+
+    async def training_check(_trainer: Any) -> None:
+        seen.append(ch.statement_timeout_var.get())
+
+    monkeypatch.setattr(cw.vector_training, "run", training_check)
+    b = _bucket()
+    with ch.statement_timeout(7.0):
+        cw._check_training(b, "shard")  # type: ignore[arg-type]
+    assert b.training is not None
+    await b.training
+    assert seen == [0.0]
+
+
+async def test_only_the_lowest_bucket_on_its_shard_checks_its_slice(fakes: _Fakes) -> None:
+    spread = Directory(
+        **{**DIRECTORY.__dict__, "shards": (ShardRange(0, 0, 1), ShardRange(1, 2, 2))}
+        | {"writer_buckets": 3}
+    )
+    for bucket, checks in ((0, True), (1, True), (2, False)):
+        b = _bucket(spread, bucket)
+        cw._check_training(b, "shard")  # type: ignore[arg-type]
+        assert (b.training is not None) is checks, bucket
+        if b.training is not None:
+            await b.training
+    assert [t.shard_id for t in fakes.trainings] == [1, 2]
+
+
+async def test_a_release_stops_its_training_and_an_idle_release_waits_for_it(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    released: list[str] = []
+
+    async def renew(held: list[leases.RowLease]) -> set[str]:
+        return {h.name for h in held}
+
+    async def release_row(lease: leases.RowLease) -> bool:
+        released.append(lease.name)
+        return True
+
+    monkeypatch.setattr(leases, "renew_writer_rows", renew)
+    monkeypatch.setattr(leases, "release_writer_row", release_row)
+    b = _bucket()
+    b.training = asyncio.create_task(asyncio.sleep(3600))
+    b.used_at = time.monotonic() - settings.content_writer_idle_release_seconds - 1
+    # Idle, but a training runs under its lease: no idle release.
+    await cw.renew_once()
+    await asyncio.gather(*cw._writers.releasing)
+    assert released == [] and not b.training.done()
+    await cw.release(b)
+    assert b.training.cancelled() and released == [b.name]
 
 
 async def test_a_bucket_loads_its_centres_again_only_when_they_change(fakes: _Fakes) -> None:
@@ -3600,4 +3791,4 @@ async def test_a_bucket_loads_its_centres_again_only_when_they_change(fakes: _Fa
     # A new complete generation replaces it.
     fakes.generations = [_generation(1, at), _generation(2, at)]
     assert await listed() == vector_lists.list_id(2, 1)
-    assert b.lists.loaded[MODEL][0].generation == 2
+    assert list(b.lists.loaded) == [(MODEL, 2)]
