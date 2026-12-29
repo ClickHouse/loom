@@ -607,8 +607,9 @@ class KnowledgeSource:
     # per reader (`UPSTREAM_RIGHTS`): {value, at}, naming no person as the acknowledgement
     # names none; {} none. Stored as the acknowledgement is.
     upstream_rights: dict[str, Any] = field(default_factory=dict)
-    # When the source fell due an acknowledgement or a declaration it lacks, ISO time; ''
-    # for none. Stored as the acknowledgement is.
+    # The deadline, ISO time, from which a source due an acknowledgement or a declaration
+    # it lacks is withheld (`exposure.ack_state`); '' while it has none yet. Stored as the
+    # acknowledgement is.
     ack_due_at: str = ""
     created_by: str = ""
     active: bool = True
@@ -2230,8 +2231,8 @@ def hidden_words(n: int) -> str:
 
 # The keys of a source's stored options that hold its collection-wide acknowledgement
 # (`KnowledgeSource.collection_wide_ack`), its upstream rights declaration
-# (`KnowledgeSource.upstream_rights`) and when it fell due either
-# (`KnowledgeSource.ack_due_at`), each written only when set. They are written before
+# (`KnowledgeSource.upstream_rights`) and the deadline from which it is withheld while it
+# lacks either (`KnowledgeSource.ack_due_at`), each written only when set. They are written before
 # every live process keeps them too (`exposure.COLLECTION_WIDE_ACK_MIGRATION`): until
 # then an add or an assignment that lacks an acknowledgement is stored due rather than
 # refused, and one a person acknowledges over HTTP stores it.

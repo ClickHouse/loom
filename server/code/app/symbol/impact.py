@@ -49,6 +49,7 @@ from server.code.app.symbol.diff import (
 from server.code.app.symbol.dispatch import PROBE_ERROR_TTL_S, _dispatch_missing, _dispatch_seeds
 from server.code.app.symbol.edges import (
     _IMPACT_READ_LIMIT,
+    CallerReads,
     _expand_impact,
     _hop_counts,
     _overlay_added_rows,
@@ -663,13 +664,16 @@ async def _test_links(
     ns: str,
     seeds: list[dict[str, Any]],
     gate_rows: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None,
+    callers: CallerReads,
 ) -> tuple[list[dict[str, Any]], Links]:
     """(the definitions the request touches as code.test_gate reads them, their test
     links). The diff shape hands over its touched definitions (`gate_rows`); the symbol
     shape touches the resolved seeds. The links are walked at code.test_gate's default
     depth whatever depth the radius is asked at, so `impacted_tests` is that answer."""
     if gate_rows is None:
-        found, _, links = await definition_links(repo, org, ns, seeds, depth=LINK_DEPTH)
+        found, _, links = await definition_links(
+            repo, org, ns, seeds, depth=LINK_DEPTH, callers=callers
+        )
         return found, links
     touched, definitions = gate_rows
     links = await link_tests(
@@ -681,6 +685,7 @@ async def _test_links(
         depth=LINK_DEPTH,
         read_limit=READ_LIMIT,
         neighbors=settings.code_test_neighbor_rows,
+        callers=callers,
     )
     return touched, links
 
@@ -722,7 +727,6 @@ async def _impact(
     co_change_missing: list[dict[str, Any]] = []
     dispatch_n = 0
     dispatch_rows: list[dict[str, Any]] = []
-    seeds: list[dict[str, Any]] = []
     symbol_rows: list[dict[str, Any]] = []
     gate_rows: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None
     placement_causes: list[str] = []
@@ -744,6 +748,7 @@ async def _impact(
     else:
         known_paths, bare_paths = list(seed_paths), []
     with code_span("impact.hop_walk", seeds=len(seed_ids), depth=input.depth) as sp:
+        callers = CallerReads(repo, org, ns)
         # Declined calls, compiler coverage, pending repairs and test links can all
         # be read alongside the walk for either request shape.
         (
@@ -755,9 +760,7 @@ async def _impact(
             (linked_rows, links),
         ) = await asyncio.gather(
             _expand_impact(
-                repo,
-                org,
-                ns,
+                callers,
                 seed_ids,
                 input.depth,
                 # a page larger than the read cap needs a larger read
@@ -772,7 +775,7 @@ async def _impact(
             _dispatch_missing(repo, org, ns, seeds, dispatch_rows, attempted=True)
             if not diff_shaped
             else _false(),
-            _test_links(repo, org, ns, seeds, gate_rows),
+            _test_links(repo, org, ns, seeds, gate_rows, callers),
         )
         span_attrs(sp, results=len(impacted))
     by_hop_counts = _hop_counts(impacted)

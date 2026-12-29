@@ -313,8 +313,12 @@ def _drop_read_caches() -> None:
     to minutes) answer from the cache when anything earlier in the same
     process filled it (a previous case, a second render, unit tests
     collected into the same run), and the statement behind them would drop
-    out of the corpus as "gone". Every combo starts from empty caches."""
+    out of the corpus as "gone". Every combo starts from empty caches. The
+    grant cache is one of them: it keeps an org's value for
+    `grant_cache_ttl_seconds`, so a read an earlier case filled would send
+    its statement only in a render slow enough for the value to lapse."""
     from server.auth import aliases
+    from server.core import grant_cache
     from server.identity.app import namespace_classification, namespace_kinds, namespace_visibility
     from server.insights.app import agents
     from server.knowledge.app import copy_freshness
@@ -339,6 +343,7 @@ def _drop_read_caches() -> None:
     key_axis._KEY_AXIS_AUTO.clear()
     copy_freshness.reset()
     scan_ceiling.reset()
+    grant_cache.clear()
 
 
 async def run_case(case: Case) -> CaseRun:

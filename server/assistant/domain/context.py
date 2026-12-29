@@ -131,7 +131,7 @@ _CHAIN_READ = (
 # One sentence, by the rule above `DESCRIPTIONS`.
 _SQL_READ = (
     "Run a report SELECT over one catalog table or docs_<name>; use AND between "
-    "WHERE comparisons and selected names or AS aliases in GROUP BY and ORDER BY; "
+    "WHERE comparisons; group and order by selected names or AS aliases; "
     "compare doc_sets with SELECT (SELECT count() FROM docs_a), "
     "(SELECT count() FROM docs_b); count each document of docs_all once, under the first "
     "set that holds it, with SELECT multiIf(source_uri IN docs_a, 'a', 'other') AS c, "
@@ -150,11 +150,14 @@ _DOCUMENT_COUNT = (
     "at most) or source_uri with starts_with; cite receipt.sql in a fenced sql block"
 )
 DOCUMENT_COUNT = f"{_DOCUMENT_COUNT}."
-# What the model reads about each tool it is offered, by op: one sentence that names no
-# other tool, since that tool may not be offered (a deployment where insights.query does
+# What the model reads about each operation it is offered, by op: one sentence that names
+# no other tool, since that tool may not be offered (a deployment where insights.query does
 # not run, `settings.analysis_runs`, is not offered the SQL tool, and `agent._arguments`
 # refuses a call to it). The sentence over a set (`_OVER_A_SET`), the document count's and
-# `live.query`'s (`live_description`) keep the same rule.
+# `live.query`'s (`live_description`) keep the same rule. The rule covers operations
+# only: `loom_chart` and `loom_clarify`, the declarations the host runs itself, carry
+# texts of their own (`charts.chart_descriptor`, `clarify.DESCRIPTION`); the chart's says
+# which receipt each query operation's result carries, so it names them.
 DESCRIPTIONS = {
     "memory.search": (
         "Search this namespace's memories by meaning and keywords; each hit carries "
@@ -299,10 +302,10 @@ LIVE_SQL_DESCRIPTION: Final = (
     f"{_LIVE_CALLS}, or one read-only SQL statement, `sql`, on a live source, `source` "
     f"named <namespace>/<live source>, where its admin turned ad hoc SQL on{_LIVE_PER_CALL}"
 )
-# What `live.query`'s description adds when the answer's catalogue holds approved
-# composite reads: how one is called and how its parts are cited
+# The clause `live.query`'s description ends with when the answer's catalogue holds
+# approved composite reads: how one is called and how its parts are cited
 # (`server.assistant.domain.composite_parts`).
-COMPOSITE_DESCRIPTION: Final = (
+_LIVE_COMPOSITES: Final = (
     "a call of an approved composite read listed under Live operations, named "
     "<namespace>/composite/<name> with its `params`, answers each of its parts in "
     "`parts`: cite a search or fetch part's hits and documents by their doc or memory "
@@ -314,12 +317,12 @@ COMPOSITE_DESCRIPTION: Final = (
 def live_description(*, sql: bool, composites: bool) -> str:
     """What the model reads about `live.query`, in one sentence: `LIVE_SQL_DESCRIPTION`
     where a live source of the answer's set runs ad hoc SQL (`sql`), else
-    `LIVE_DESCRIPTION`, with `COMPOSITE_DESCRIPTION` as its last clause when the answer's
+    `LIVE_DESCRIPTION`, with `_LIVE_COMPOSITES` as its last clause when the answer's
     catalogue holds approved composite reads (`composites`)."""
     described = LIVE_SQL_DESCRIPTION if sql else LIVE_DESCRIPTION
     if not composites:
         return described
-    return f"{described.removesuffix('.')}; {COMPOSITE_DESCRIPTION}."
+    return f"{described.removesuffix('.')}; {_LIVE_COMPOSITES}."
 
 
 # An admin wrote each title and parameter in the live source's approved spec, so the

@@ -64,6 +64,7 @@ def write_config(backend: Backend, fake_loom: FakeLoom, tmp_path: Path) -> Path:
             "org": "acme",
             "namespace": "handbook",
             "token_file": str(tmp_path / "token"),
+            "session_protection_dir": str(tmp_path / "session-protection"),
         },
         "platform": {
             "adapter": pg_platform.NAME,

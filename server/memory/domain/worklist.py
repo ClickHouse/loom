@@ -88,6 +88,12 @@ OBSERVED_WAITING = "observed_waiting"
 # The kind of the audience bindings of a source whose accountable person is no active
 # person of the org, listed by the knowledge plane: one entry a source, bot and group.
 ACCOUNTABLE_PERSON_NEEDED = "accountable_person_needed"
+# The kinds of the sources every reader of their namespace reads that are due an
+# acknowledgement of what they expose (`acknowledgement_due`), or a declaration of their
+# upstream's rights (`declaration_due`), or withheld past the deadline of one, listed by
+# the knowledge plane: one entry a source.
+ACKNOWLEDGEMENT_DUE = "acknowledgement_due"
+DECLARATION_DUE = "declaration_due"
 # The kind of the source extractor versions whose links serve as leads until their audit
 # passes, listed by the knowledge plane: one entry a version.
 EXTRACTOR_AUDIT_DUE = "extractor_audit_due"
@@ -528,6 +534,37 @@ KINDS: tuple[Kind, ...] = (
             "source's items under that audience. A namespace admin names a new accountable "
             "person for the binding with knowledge.source.update audience_admission, after "
             "its dry run, or removes the binding."
+        ),
+        settle_op="knowledge.source.update",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
+        kind=ACKNOWLEDGEMENT_DUE,
+        reason=(
+            "A source every reader of the namespace reads needs a person's acknowledgement "
+            "of what it exposes and holds none that covers it now. It serves until the "
+            "deadline the entry names and is then withheld: it serves, syncs and mines "
+            "nothing new until a person admin of the namespace acknowledges it over HTTP, "
+            "with knowledge.source.update dry_run and then collection_wide_ack, or Renew on "
+            "its card. The entry's waiting_since is when the source was registered, not "
+            "when it fell due."
+        ),
+        settle_op="knowledge.source.update",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
+        kind=DECLARATION_DUE,
+        reason=(
+            "A source assigned to a worker that every reader of the namespace reads has not "
+            "declared whether its upstream restricts items per reader. It serves until the "
+            "deadline the entry names and is then withheld: it serves, syncs and mines "
+            "nothing new until a person admin of the namespace declares upstream_rights "
+            "over HTTP, with knowledge.source.update or in its Edit assignment. The entry's "
+            "waiting_since is when the source was registered, not when it fell due."
         ),
         settle_op="knowledge.source.update",
         settle_role="admin",

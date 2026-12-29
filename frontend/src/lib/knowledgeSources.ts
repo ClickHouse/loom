@@ -459,9 +459,20 @@ export interface AccessRule {
   reader_count?: number | null;
   /** A collection-wide source that takes an acknowledgement: `ok` while it holds a current
    *  one, `ack_due` while it lacks one or a grant widened it since, `declaration_due` while
-   *  a worker source has not declared its upstream's rights. Null or absent for a source
-   *  that takes none, and from an older server. */
-  acknowledgement?: "ok" | "ack_due" | "declaration_due" | null;
+   *  a worker source has not declared its upstream's rights, `withheld` once either is past
+   *  its deadline, when the source serves nothing. Null or absent for a source that takes
+   *  none, and from an older server. */
+  acknowledgement?: "ok" | "ack_due" | "declaration_due" | "withheld" | null;
+  /** Of a source whose acknowledgement is not `ok`: the deadline it is withheld from; null
+   *  while it has none yet. */
+  acknowledgement_due_at?: string | null;
+  /** Of a collection-wide worker source: its declaration of its upstream's rights, and
+   *  when it was made; null while it has none. */
+  upstream_rights?: "per_item" | "none" | null;
+  upstream_rights_at?: string | null;
+  /** On list and inspect, of a declared source: who declared it, the token subject the
+   *  audit row of the call that stored it names; null when that row cannot be read. */
+  upstream_rights_by?: string | null;
   /** On list and inspect, of a source that takes an acknowledgement: a `public` grant
    *  opens its collection past any reader count. */
   public_grant?: boolean;
@@ -989,8 +1000,8 @@ export interface KnowledgeSource {
    *  absent otherwise. */
   exclude_authors?: string[] | null;
   /** Who may publish rows drawn from the source's items; `off` for a mirrored source whose
-   *  controls could not be read, which `degraded` names (`disclosure_unread`); absent from
-   *  an older server. */
+   *  controls could not be read or store a value this build does not write, which
+   *  `degraded` names (`disclosure_unread`); absent from an older server. */
   disclosure?: "declassify_role" | "off";
   created_by: string;
   created_at: string;

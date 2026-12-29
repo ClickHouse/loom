@@ -31,10 +31,8 @@ AUDIENCE_ADMISSION: Final = "audience_admission"
 # schemas/migrations/517_audience_admission_gate.sql: a source's enrolments are stored only
 # once every live process runs it (`machines.fleet_at`).
 AUDIENCE_ADMISSION_MIGRATION: Final = 517
-# not a setting: the update op's wire contract, the bots one source enrols and the
-# bindings one bot holds on it
-MAX_BOTS: Final = 20
-MAX_BINDINGS: Final = 50
+MAX_BOTS: Final = 20  # not a setting: the update op's wire contract, a source's bots
+MAX_BINDINGS: Final = 50  # not a setting: the same contract, one bot's bindings on a source
 # not a setting: a conversation's id as a chat source names it
 CONVERSATION_RE: Final = r"^[A-Za-z0-9_-]{0,64}$"
 # What a user erasure writes in place of a binding's accountable person, the word it writes

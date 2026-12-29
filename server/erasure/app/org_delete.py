@@ -558,8 +558,8 @@ async def _count(work: _Pass) -> None:
     left: dict[str, dict[str, int]] = {org: {} for org in orgs}
     logs = _Logs({})
     with decision_reads():  # a short count closes a deletion with rows live
-        tables = [*await org_scope.org_tables(), "loom.instance_transfer_orgs"]
-        for table in tables:
+        for table in await org_scope.deletion_tables():
+            # Not `org_scope.count_left`: the pass's time bounds the batch logs' count.
             if table == org_scope.BATCH_LOGS:
                 logs = await _logs_held(work, orgs)
                 held = logs.held

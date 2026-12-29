@@ -530,13 +530,18 @@ A caller who can read a share of the scope below
 many, at most `knowledge_content_lexical_widen_max` times; a share not estimated reads the
 most.
 
-The statement keeps each posting whose access-group index is among the caller's readable
-groups of its namespace, sums its BM25 terms per chunk version and group index, and keeps
-the best `knowledge_content_lexical_candidates`. After a permission change a chunk can sit
-under two group indexes until the old group's postings are deleted: a caller who reads both
-gets it twice with one score, and the coordinator keeps one
-(`content_postings.one_per_chunk`). Postings are not masked: the page's head check refuses a
-row whose version ended or whose group is not its head's.
+The leg is an arm of the shard's candidate statement ([a content search](#a-content-search),
+`content_search.lexical_sql`), which reads each term's range of the plan in every namespace
+of the scope the shard holds, and a term read to the target its best postings there. It
+keeps each posting whose access-group index the caller's readable bitmap of its namespace
+holds, the bitmap the statement computes once for both legs
+([the vector leg](#the-vector-leg)), sums its BM25 terms per chunk version and group index,
+and keeps the best C: `knowledge_content_lexical_completion_one_namespace` for a search of
+one namespace, `knowledge_content_lexical_completion_more_namespaces` for one of more. After
+a permission change a chunk can sit under two group indexes until the old group's postings
+are deleted: a caller who reads both gets it twice with one score, and the search keeps one.
+Postings are not masked: the page's head check refuses a row whose version ended or whose
+group is not its head's.
 
 ## Term statistics
 
@@ -653,38 +658,51 @@ settle time after its end.
 A namespace's sweep walks its steps in term order and may span passes. A walk that held
 steps is followed by one through the term ranges of the steps it held, adjacent ones joined;
 past a few separate ranges they are joined into one from the first held term to the last.
-The sweep ends with a walk that holds nothing: the pass clears the mark with a row of the
-same key and `ins_time`, which hides the mark it read and leaves a later mark standing. The
-pass's cursor keeps each unfinished sweep's mark, its ranges still to read and the ranges
-its walk held, or only the mark for a walk through held steps over the whole term space; a
-mark written since starts the sweep over. A full cursor drops the walks through held steps
-first and the namespace the pass ended on last, and a dropped sweep starts over as a first
-walk. A pass killed between its last insert and the clear leaves the mark, and the next
-sweep finds nothing to correct. While writes land in every step's window, the namespace
-keeps its mark, each walk reads the steps again, and a key a written document holds stays
-uncorrected until the writes stop; the other keys' corrections are written at every walk.
+The sweep ends with a walk that holds nothing: the check of its last step clears the mark
+with a row of the same key and `ins_time`, which hides the mark it read and leaves a later
+mark standing. The pass's cursor keeps each unfinished sweep's mark, its ranges still to
+read and the ranges its walk held, or only the mark for a walk through held steps over the
+whole term space; a mark written since starts the sweep over. A full cursor drops the walks
+through held steps first and the namespace the pass ended on last, and a dropped sweep
+starts over as a first walk. A pass killed between its last insert and the clear leaves the
+mark, and the next sweep finds nothing to correct. While writes land in every step's window,
+the namespace keeps its mark, each walk reads the steps again, and a key a written document
+holds stays uncorrected until the writes stop; the other keys' corrections are written at
+every walk.
 
 Each pass starts after the namespace the previous pass ended on, so a namespace too large
 for one pass does not keep the others waiting. A step starts only while the time left after
-the settle wait covers twice the longest step so far, and its statements end within half of
-that time; a heavy term is read within its step, so the pass's length bounds the largest
-one. A namespace's plan, the read of its `term_df` sums and corpus postings that cuts its
-ranges, is sent under the same rule and gets the same half, and each statement of a step's
-check gets half of what the pass has left when it is sent; neither gets less than the read
-class's `ch_timeout_read_s`, which they keep outside a supervised pass. So a read that grows
-with a namespace is not cut at that bound in every pass, one that overruns its half fails
-its namespace and leaves the pass time for the others, and one sent late in a pass ends no
-sooner than it would outside one. A statement that fails stops that namespace's sweep for
-the pass, and the pass goes on with the next namespace. A pass that runs out of time in a
-first walk is followed by the next no later than
-`knowledge_content_recount_behind_interval_seconds` after it, even when a statement in it
-failed, as long as it moved a walk past a step. A walk through held steps does not bring the
-next pass sooner, and a pass reads such walks only after every first walk, since under
-steady writes a sooner read would hold their steps again. Any other pass with a failed
-statement, such as one whose every read or insert failed, is retried after
-`worker_partial_retry_s`, doubled for each further failing pass in a row, up to the
-interval. Each pass reports the corrections it held back (`held`), the steps it held
-(`held_steps`) and the oldest standing mark's age (`oldest_mark_s`).
+the settle wait and the checks still to run covers twice the longest step so far, and twice
+the read class's `ch_timeout_read_s`, and its statements end within half of that time; a
+heavy term is read within its step, so the pass's length bounds the largest one. A
+namespace's plan, the read of its `term_df` sums and corpus postings that cuts its ranges,
+is sent under the same rule and gets the same half, and each statement of a step's check
+gets half of what the pass has left when it is sent; neither gets less than the read class's
+`ch_timeout_read_s`, which they keep outside a supervised pass. So a read that grows with a
+namespace is not cut at that bound in every pass, one that overruns its half fails its
+namespace and leaves the pass time for the others, and one sent late in a pass ends no
+sooner than it would outside one. The checks still to run are those of the steps waiting for
+theirs in a namespace that goes on and of the step about to start, each counted as long as
+the longest check the pass has run, its clear included; until the pass has run one, they
+count as nothing. A check starts only while the pass has as much time left as that longest
+check: one it has no time for is not run, its namespace stops, and a later pass reads that
+step again. Before a namespace's plan, the pass runs the checks that are due. So no step or
+plan is sent with less time than it has outside a supervised pass, a pass that runs out of
+time after it has run a check stops reading with time left for its checks and clears, only a
+check that runs longer than every check before it ends past the pass, and a namespace the
+pass stops at before its first step keeps its turn: the next pass starts at it. A pass with
+no time for its first namespace's first step, under twice `ch_timeout_read_s` after the
+settle wait, reads nothing and notes a failure. A statement that fails stops that
+namespace's sweep for the pass, and the pass goes on with the next namespace. A pass that
+runs out of time in a first walk, before one of its steps or one of their checks, is
+followed by the next no later than `knowledge_content_recount_behind_interval_seconds` after
+it, even when a statement in it failed, as long as it moved a walk past a step. A walk
+through held steps does not bring the next pass sooner, and a pass reads such walks only
+after every first walk, since under steady writes a sooner read would hold their steps
+again. Any other pass that notes a failure, such as one whose every read or insert failed,
+is retried after `worker_partial_retry_s`, doubled for each further failing pass in a row,
+up to the interval. Each pass reports the corrections it held back (`held`), the steps it
+held (`held_steps`) and the oldest standing mark's age (`oldest_mark_s`).
 
 The corrections' deduplication token names the namespace, its mark's `ins_time`, the step's
 first read and the corrections, so a retried insert adds them once and no later read's
@@ -906,10 +924,12 @@ search reads the rows they remove.
 
 ## The vector leg
 
-A search's vector leg runs one statement on each shard in scope over every slice of the
-scope the shard holds, on the warehouse's search service (`vector_codes.leg_sql`,
+A search's vector leg runs on each shard in scope over every slice of the scope the shard
+holds, on the warehouse's search service, as an arm of the shard's one candidate statement
+([a content search](#a-content-search), `vector_codes.leg_parts`,
 `server/knowledge/app/vector_leg.py`). It reads `vector_codes`, `vector_centres` and
-`access_principal_groups`, and no table by key, so it keeps the default read settings.
+`access_principal_groups`, and no table by key, so its code scan sets the server's default
+read settings again in its own `SETTINGS` (`ch.SHARD_SCAN_READ`).
 
 The statement finds each slice's newest complete generation from the complete rows of
 `vector_centres`. A slice with no complete generation scores every code row of list 0, and
@@ -967,7 +987,13 @@ deviation. Rescoring stops once that estimate is below the 10th rescored score
 (`vector_lists.rescoring_done`), or at `content_rescore_limit` candidates. The best
 unrescored code score is the union's next one, or the bound of a shard whose returned
 candidates are all rescored, where that is higher. The margin is in deviations, so a code
-score is never compared with an int8 score.
+score is never compared with an int8 score. A shard's bound counts every row its statement
+returned, those of a namespace the search does not serve too, though only the served ones
+are candidates. Before a round, a shard whose returned candidates are all rescored and whose
+bound reaches the code score of the last candidate the round would take is asked once for
+its rows below the last one it returned, a candidate statement of the vector leg alone
+(`vector_leg.rescore_rounds`). Past the stage's cut-off no round starts and no shard is
+asked for more.
 
 The leg and the rescoring carry the query's vector and words in their text, so both run with
 `LOG_TEXT_CUT`: the query log keeps neither.
@@ -986,6 +1012,115 @@ next due partition; as many or more mean the merge may be in flight, and the run
 merges of every replica are read through `clusterAllReplicas('default', …)`, those of the
 answering server alone only where it has no `default` cluster; any other failure, such as a
 replica that does not answer, ends the run with no merge.
+
+## A content search
+
+A search of content namespaces (`server/knowledge/app/content_search.py`) runs under the
+Postgres authority alone; ClickHouse-only and Loom Lite keep the cell's search, and no
+namespace is served from content shards until the content tier's cutover routes
+`knowledge.search` to it. It resolves its namespaces through the directory and the caller's
+access scope (`access_scope.shard_scope`), and takes its scope class from the namespaces it
+resolved: one, more, or the whole org. The class sets the search's deadline, its budget in
+`OP_SHAPE_BUDGETS_P99_MS`, and C. The search embeds its query once for each serving model,
+and beside the embeds plans each shard's statement from this process's caches: each slice's
+plan (`vector_codes.slice_stats`, refreshed by the bitmaps' counts each candidate statement
+returns, and read again `knowledge_bm25_corpus_ttl_s` after its last read, so a raised probe
+count or a new generation reaches a caller however often it searches), a statement a shard
+for what the cache misses, and the lexical leg's plan of the whole scope ([the lexical
+leg](#the-lexical-leg)), for the caller's readable share of the scope's code rows as the
+bitmaps count them.
+
+Each shard planned gets one candidate statement, whatever its slice count, all sent at once
+to the warehouse's search service (`content_search.candidate_sql`). It computes the caller's
+readable bitmap of each namespace once, runs the vector leg and the lexical leg under those
+bitmaps, and returns each namespace's `placement` row and the bitmaps' counts of its code
+rows. It reads no table by key but its postings ranges: it runs with the keyed-read settings
+(`ch.SHARD_KEYED_READ`), `content_candidate_threads` threads, `LOG_TEXT_CUT` and a query id,
+and its code scan's subquery sets the server's defaults again. A namespace its `placement`
+row does not serve is dropped from the answer as `content_placement.verdict` decides: a
+`restoring` one is left out and named, and a moved one reads the directory again once, then
+refuses.
+
+The shards' vector candidates are rescored in rounds ([the vector leg](#the-vector-leg)),
+and beside the rounds the best C lexical candidates of all the shards, by their scores over
+the ranges read, are completed from `chunk_terms`: one keyed statement a shard holding one
+scores each over every query term. A content version names one version of one document, so
+the statement reads by the key's lead, each candidate's content version, the rows of each
+candidate's document, and keeps its chunk's by namespace, chunk and posting key. The two
+legs are fused by reciprocal rank over each one's best `knowledge_content_fusion_depth`,
+with the cell's weights and `search_fusion_rrf_k`, equal scores by key: another rescoring
+round never lengthens the fused list.
+
+The page is the fused order's first passing candidates. One round sends a statement to each
+shard holding one of the fused top `limit` or of the `content_page_margin` after them: it
+reads each one's newest head row by key and passes it when its state is `live`, its group
+passes the caller's access, no withholding term of the request matches it, its chunk is not
+hidden or its passage is one the head shows (any, for a person's `include_hidden` over
+HTTP), the cell's label scope reads it, and, for a shared-only read, it is shared; in the
+same statement it reads the segments of the passing page candidates. It reads each table
+once: the heads in a scalar subquery, which runs once where a `WITH` subquery runs at each
+reference, and the segments of the page candidates by their document versions, which the
+check's result then joins. A mirrored copy also passes the cell's check of its stored list
+(`access_scope.mirror_admitted`). The margin replaces what the check refused, in order, and
+one more statement a shard reads their segments; only when the margin runs out does a refill
+round check the next `content_refill_heads`, at most `content_refill_rounds` of them. One
+Postgres statement reads the page's source keys, and each document key is unwrapped and its
+segments opened.
+
+The search answers by its deadline. Its stages run in turn: the query's embeds beside the
+scope's term statistics and each shard's plan; the candidate statements; rescoring, its
+follow-ups and completion; and the page, its refill rounds, its segments and the source
+keys. Each stage waits until its own cut-off, set as it starts: the deadline less the p99 of
+each later stage's whole time over this process's searches of the scope's class, the last
+`content_hedge_window` of them once it has timed `content_hedge_min_samples`
+(`content_search.cut_off`). A stage is several statements in turn, and a round of them waits
+for its slowest shard, so a stage's time, not one statement's, is what the stages before it
+set aside. The page waits until the deadline. A stage keeps at least
+`content_stage_floor_share` of the time left whatever the later stages set aside: their
+times come only from stages that ran, so without it a slow spell would leave a stage no
+time, no later stage would run, and their times would never fall. While a later stage is
+timed fewer than `content_hedge_min_samples` times, as on a process that just started, it
+may need any of the time left, and the stage keeps that share alone. A stage that sent no
+statement before its cut-off is not timed, as it ran nothing. A statement a stage's cut-off
+passes is cancelled, and one that fails loses only its shard's part of that stage: a shard's
+plan, its candidate statement, completion, rescoring, a follow-up, the page's check of its
+candidates, their segments and a mirrored copy's stored lists. A shard whose plan failed or
+was not read by its cut-off is sent no candidate statement, and a model whose embed did not
+answer by then loses its slices' vector leg, while their lexical leg still runs. Term
+statistics that failed or were not read by then leave the lexical leg no plan, and each
+shard is sent its vector leg alone. The searches of a process that miss the same term
+statistics, or the same slices' plans for the same caller, share one read while it runs. The
+cut-off stops only a search's wait for that read: the read runs on and fills its cache, so
+the next search of the scope finds the term statistics, and the caller's next search the
+plans. A read older than `content_shared_read_budgets` of the search's budgets outlived the
+searches that started it and may have stalled, so a search then sends its own, which the
+later ones share, while the old one runs on. A search whose plan is late ends at about half
+its budget, so at one budget a caller searching back to back over a stalled read would send
+a read every second search; the default of four sends at most one new read in place of a
+stalled one every four budgets, an estimate. A shared read counts on no search's scan slots
+([search cost per tenant](failure-and-recovery.md#search-cost-per-tenant)), so one search's
+refusal fails no other. A query with no term long enough to index reads no term statistics,
+as its lexical leg has nothing to read. An answer the deadline cut, a shard or the term
+statistics that failed or a lost vector leg, an early page a caller asked for, and a page
+still short after its last refill round each say so in the knowledge entry of its coverage,
+which names readable namespaces only and never a shard. A namespace a follow-up's
+`placement` row no longer serves is left out and named, as the search reads the directory no
+more.
+
+### Hedging
+
+A process keeps the recent answer times of each shard and statement kind (candidate,
+follow-up, rescoring, completion, page, segments), the last `content_hedge_window`, and
+nothing replica-wide, so each build of a rolling upgrade hedges on what it saw. Once it has
+timed `content_hedge_min_samples` of a kind from a shard, a statement of that kind the shard
+has not answered by their p95 is sent again on a new connection to the same search service,
+which its balancer may send to another replica. The first answer wins; the other statement
+is cancelled, and killed by its query id, the request's
+(`ch_request_cost.request_query_id`), on every replica of the cluster `ch_cluster` names
+after the answer (`content_search.hedged`). A server with no cluster of that name, or with
+no Keeper for a statement across it, is one server and kills it itself, as it does with a
+`ch_cluster` of '', and a statement it finds already ended needs no kill. A hedge never goes
+to the writer service.
 
 ## The recall check
 

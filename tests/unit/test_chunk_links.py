@@ -109,18 +109,22 @@ def test_retry_builds_what_the_write_path_would_have() -> None:
 def test_a_chunk_retry_links_its_chunks_to_the_turns_it_writes_them_from(monkeypatch) -> None:
     """The retry of a failed chunk write reads the request's turns from their evidence
     rows and hands the chunk writer each turn's evidence id, so the links it writes name
-    the turns each chunk copies, as the first write's do: memory.ask's probation reads a
-    chunk with no live parent through them. A turn with no text is no message and gives no
-    id. Fails when the retry hands over no ids, and its links name no turn."""
+    the turns each chunk copies, as the first write's do, and the class those turns
+    store, which its chunk rows take: memory.ask's probation reads a chunk by it. A turn
+    with no text is no message and gives no id or class. Fails when the retry hands over
+    no ids, and its links name no turn."""
     from types import SimpleNamespace
 
     from server.memory.app import chunk_projection, projection_failures
 
     ch = _CH(
         [
-            {"role": "user", "content": "first", "user_id": "u1", "evidence_id": "e1"},
-            {"role": "user", "content": "  ", "user_id": "u1", "evidence_id": "e2"},
-            {"role": "assistant", "content": "second", "user_id": "u1", "evidence_id": "e3"},
+            {**turn, "user_id": "u1", "evidence_id": evidence_id, "source_class": stored}
+            for turn, evidence_id, stored in [
+                ({"role": "user", "content": "first"}, "e1", "extracted"),
+                ({"role": "user", "content": "  "}, "e2", "external"),
+                ({"role": "assistant", "content": "second"}, "e3", "derived"),
+            ]
         ]
     )
     written: dict[str, Any] = {}
@@ -140,6 +144,7 @@ def test_a_chunk_retry_links_its_chunks_to_the_turns_it_writes_them_from(monkeyp
     asyncio.run(projection_failures._retry_memory_chunks(failure, ch=ch))
     assert [m["content"] for m in written["msgs"]] == ["first", "second"]
     assert written["evidence_ids"] == ["e1", "e3"]
+    assert written["source_class"] == "derived"
     refs = chunk_projection.message_line_evidence_refs(written["msgs"], written["evidence_ids"])
     assert refs == [(1, 1, "e1"), (2, 2, "e3")]
     assert "toString(evidence_id) AS evidence_id" in ch.calls[0][0]
