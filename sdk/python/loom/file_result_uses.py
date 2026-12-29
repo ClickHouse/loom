@@ -589,6 +589,8 @@ class ResultIndex:
         self._formats = cache(_formats)
         self._fields = cache(file_keyed_records.fields)
         self._key_writes = cache(file_call_values.writes)
+        self._call_names = cache(file_call_values.references)
+        self._outer_yield = cache(file_call_values.outer_yield)
         self._references = cache(file_version_aliases.referenced_members)
         self._versions: dict[ast.FunctionDef, file_version_aliases.Table | None] = {}
         self._replacements = cache(file_keyed_records.replacements)
@@ -877,7 +879,9 @@ class ResultIndex:
         if (
             not value
             or self._bindings(fn)[helper.name]
-            or not file_call_values.stable(fn, helper)
+            or not (references := self._call_names(fn))
+            or references[helper.name] != 1
+            or self._call_names(helper) is None
             or any(getattr(decl, "type_params", ()) for decl in (cls, fn, helper))
         ):
             return None
@@ -900,13 +904,18 @@ class ResultIndex:
                 (item.lineno, item.end_lineno) for item in module.body[end - stubs : end + 1]
             }:
                 return None
-        if file_call_values.outer_yield(fn) or (
-            value.operation != "slice" and file_call_values.outer_yield(helper)
-        ):
+        if self._outer_yield(fn) or (value.operation != "slice" and self._outer_yield(helper)):
             return None
         if cls and (fn.name in self._scope(cls).redirected or file_keyed_records.private(fn.name)):
             return None
         if link.caller.path[:-3] + "/__init__.py" in self._sources:
+            return None
+        if value.operation == "nested" and (
+            self._bindings(tree)["dict"]
+            or "dict" in self._scope(tree).redirected
+            or not cls
+            or self._bindings(cls)["dict"]
+        ):
             return None
         builtins = {"wrap": ("iter", "next"), "slice": ("len",), "nested": ("isinstance", "dict")}
         if any(names[name] or name in redirected for name in builtins[value.operation]):

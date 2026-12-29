@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -29,10 +30,8 @@ class Route(NamedTuple):
 
 
 class Request(NamedTuple):
-    operation: str
-    words: frozenset[bytes]
-    owners: frozenset[str]
-    delimiter: str = ""
+    value: Value
+    owner: str = ""
 
     def candidate(self, link: Link) -> bool:
         caller, target = link.caller, link.target
@@ -44,18 +43,10 @@ class Request(NamedTuple):
             or caller.kind not in ("function", "method")
         ):
             return False
-        if self.operation == "wrap":
+        if self.value.operation == "wrap":
             return caller.qualified.count("::") == 1 and "context" in target.name.split("_")
         parts = caller.qualified.split("::")
-        return len(parts) == 3 and parts[-2] in self.owners
-
-    def agrees(self, item: Value) -> bool:
-        return (
-            self.operation == item.operation
-            and item.subject in self.words
-            and item.detail in self.words
-            and item.delimiter == self.delimiter
-        )
+        return len(parts) == 3 and parts[-2] == self.owner
 
 
 def _report(text: str) -> bool:
@@ -112,7 +103,7 @@ def request(query: str) -> Request | None:
         )
         and (not pair.report or wrapper[1] in pair.report.lower().split())
     ):
-        return Request("wrap", frozenset({_digest(wrapper[1]), _digest("context")}), frozenset())
+        return Request(Value("wrap", _digest(wrapper[1]), _digest("context")))
     # An explicit subject takes precedence over an incidental mention in the report.
     subjects = set(re.findall(r"\b[A-Z][A-Za-z]{2,}\b", pair.first.partition(" ")[2]))
     reported = set(re.findall(r"\b[A-Z][A-Za-z]{2,}\b", pair.report))
@@ -121,28 +112,31 @@ def request(query: str) -> Request | None:
         r"\b[A-Z][A-Za-z]{2,}\b", pair.second.partition(" ")[2]
     ):
         return None
-    owners = frozenset(subjects or reported)
-    words = frozenset(
-        _digest(word.lower()) for word in re.findall(r"[a-zA-Z]+", pair.report + " " + pair.first)
+    owner = next(iter(subjects or reported))
+    widths = re.findall(
+        r"\b([a-z]+) (?:size|length|width) (?:of|is|equals) (?:zero|0)(?![\w.-])",
+        pair.report.lower(),
     )
     if (
-        re.search(
-            r"\b(?:switch(?:es)?|selects?|chooses?|uses?) (?:to )?(?:the"
-            r" )?(?:cached|reused|saved|buffered)\b",
+        len(widths) == 1
+        and re.fullmatch(
+            r"(?:where|how) does (?:the reader|iteration|" + re.escape(owner.lower()) + r") "
+            r"(?:switch to|select|choose|use) (?:the )?(?:cached|reused|saved|buffered) "
+            r"(?:slices?|chunks?)",
             left,
         )
-        and re.search(r"\b(?:slices?|chunks?)\b", left)
         and re.fullmatch(
-            r"(?:what|which (?:function|helper|method)) (?:sets|chooses|determines) (?:the"
-            r" )?(?:(?:slice|chunk|block) )?(?:length|size|width)(?: in this case)?",
+            r"(?:what|which (?:function|helper|method)) (?:sets|chooses|determines) "
+            r"(?:the )?(?:(?:slice|chunk|block) )?(?:length|size|width)(?: in this case)?",
             right,
         )
-        and re.search(r"\b(?:zero|0)\b", query, re.I)
-        and not re.search(r"\b(?:[1-9]\d*|negative|positive|nonzero)\b", query, re.I)
+        and not re.search(r"\b(?:[1-9]\d*|negative|positive|non-?zero)\b", query, re.I)
     ):
-        return Request("slice", words, owners)
+        return Request(Value("slice", _digest(owner.lower()), _digest(widths[0])), owner)
+    fields = re.findall(r"\b(?:has|with|using) (?:an? |the )?([a-z]+)\b", pair.report.lower())
     if (
         subjects
+        and len(fields) == 1
         and re.fullmatch(
             r"(?:where|how) does [a-z]+ (?:choose|pick|select|determine) (?:the |its"
             r" )?(?:output )?key",
@@ -162,7 +156,9 @@ def request(query: str) -> Request | None:
             if re.search(rf"\b{noun}(?:es|s)?\b", right)
         }
         if len(marks) == 1:
-            return Request("nested", words, owners, marks.pop())
+            return Request(
+                Value("nested", _digest(owner.lower()), _digest(fields[0]), marks.pop()), owner
+            )
     return None
 
 
@@ -170,7 +166,7 @@ def paths(query: str, req: Request, routes: tuple[Route, ...]) -> tuple[str, ...
     selected = [
         (r.link.caller.path, r.link.target.path)
         for r in routes
-        if req.candidate(r.link) and req.agrees(r.value)
+        if req.candidate(r.link) and req.value == r.value
     ]
     return _locations(query, selected[0]) if len(selected) == 1 else ()
 
@@ -365,6 +361,21 @@ def _width(helper: ast.FunctionDef) -> bool:
     return False
 
 
+def _fresh(fn: ast.FunctionDef, receiver: str, field: str, locals_: set[str]) -> bool:
+    independent = False
+    for step in ast.walk(fn):
+        match step:
+            case ast.Name(name) if name in locals_:
+                return False
+            case ast.Attribute(ast.Name(obj), attr) if obj == receiver and attr == field:
+                return False
+            case ast.Call(ast.Attribute(obj, "read" | "stream" | "readinto" | "receive")):
+                while isinstance(obj, ast.Attribute):
+                    obj = obj.value
+                independent |= isinstance(obj, ast.Name) and obj.id == receiver
+    return independent
+
+
 def _reused(fn: ast.FunctionDef, helper: ast.FunctionDef, owner: str) -> Value | None:
     if not _width(helper) or not fn.args.args:
         return None
@@ -407,6 +418,7 @@ def _reused(fn: ast.FunctionDef, helper: ast.FunctionDef, owner: str) -> Value |
         and not n.args.posonlyargs
         and not n.args.kwonlyargs
         and outer_yield(n)
+        and _fresh(n, obj, attr, {cached, live, dest})
         for n in fn.body[: fn.body.index(load)]
     ):
         return None
@@ -508,20 +520,42 @@ def _blocks(fn: ast.FunctionDef) -> Iterator[list[ast.stmt]]:
                 pending.extend([step.body, step.orelse])
 
 
-def writes(fn: ast.FunctionDef) -> dict[str, str]:
+def _mapping(fn: ast.FunctionDef, cls: ast.ClassDef, output: str) -> int:
+    """An empty dictionary or a class attribute bound to the dictionary type."""
+    for step in fn.body:
+        target, expr = _assigned(step)
+        if target != output:
+            continue
+        match expr:
+            case ast.Dict([], []):
+                return step.lineno
+            case ast.Call(ast.Attribute(ast.Name(obj), field), [], []) if (
+                fn.args.args and obj == fn.args.args[0].arg and _bindings(cls)[field] == 1
+            ):
+                for declaration in cls.body:
+                    name, value = _assigned(declaration)
+                    if name == field and isinstance(value, ast.Name) and value.id == "dict":
+                        return step.lineno
+    return 0
+
+
+def writes(fn: ast.FunctionDef, cls: ast.ClassDef) -> dict[str, str]:
     """Index adjacent key assignments once for all callees of this function."""
     match fn.body[-1]:
         case ast.Return(ast.Name(output)):
             pass
         case _:
             return {}
+    start = _mapping(fn, cls, output)
+    if not start:
+        return {}
     seen: dict[str, str] = {}
     for group in _blocks(fn):
         for prior, stmt in zip(group, group[1:], strict=False):
             match stmt:
                 case ast.Expr(
                     ast.Call(ast.Name(name), [ast.Name(dst), ast.Name(key), ast.Name()], [])
-                ) if dst == output:
+                ) if dst == output and prior.lineno > start:
                     target, expr = _assigned(prior)
                     match expr:
                         case ast.BoolOp(
@@ -533,16 +567,15 @@ def writes(fn: ast.FunctionDef) -> dict[str, str]:
     return seen
 
 
-def stable(fn: ast.FunctionDef, helper: ast.FunctionDef) -> bool:
-    references = 0
+def references(fn: ast.FunctionDef) -> Counter[str] | None:
+    """Reject a nested function that can redirect a write to its caller."""
+    refs: Counter[str] = Counter()
     for n in ast.walk(fn):
         if isinstance(n, (ast.Nonlocal, ast.Global)):
-            return False
-        if isinstance(n, ast.Name) and n.id == helper.name:
-            references += 1
-    return references == 1 and not any(
-        isinstance(n, (ast.Nonlocal, ast.Global)) for n in ast.walk(helper)
-    )
+            return None
+        if isinstance(n, ast.Name):
+            refs[n.id] += 1
+    return refs
 
 
 def outer_yield(fn: ast.FunctionDef) -> bool:
@@ -568,7 +601,7 @@ def inspect(
     fn: ast.FunctionDef,
     cls: ast.ClassDef | None,
     helper: ast.FunctionDef,
-    keys: Callable[[ast.FunctionDef], dict[str, str]],
+    keys: Callable[[ast.FunctionDef, ast.ClassDef], dict[str, str]],
 ) -> Value | None:
     if (
         fn.decorator_list
@@ -588,7 +621,7 @@ def inspect(
     if (
         len(helper.args.args) == 3
         and (mark := _delimiter(helper))
-        and (field := keys(fn).get(helper.name))
+        and (field := keys(fn, cls).get(helper.name))
     ):
         return Value("nested", _digest(cls.name.lower()), _digest(field), mark)
     return None

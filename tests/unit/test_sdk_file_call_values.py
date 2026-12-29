@@ -283,3 +283,48 @@ def test_generator_defaults_and_context_setup_can_suspend_the_caller() -> None:
     _check({**_NESTED, _A: changed}, _STORE, (), links=_MEMBER)
     setup = _WRAP_SOURCE[_B].replace("session = current()", "session = current((yield None))")
     _check({**_WRAP_SOURCE, _B: setup}, _WRAP, (), links=_LINK)
+
+
+def test_the_width_and_the_read_have_to_describe_the_same_choice() -> None:
+    for query in (
+        _READ.replace("block size of zero", "non-zero block size"),
+        _READ.replace("of zero", "above zero"),
+        _READ.replace("switch", "refuse to switch"),
+        _READ.replace("block size", "payload size"),
+    ):
+        _check(_SLICES, query, (), links=_MEMBER)
+    for text in ("yield from cached", "yield from self._payload"):
+        _check(
+            {**_SLICES, _A: _SLICES[_A].replace("yield self.read()", text)},
+            _READ,
+            (),
+            links=_MEMBER,
+        )
+
+
+def test_incidental_words_cannot_replace_the_attribute_or_the_dictionary() -> None:
+    for other in ("key", "column", "record", "mapper"):
+        _check(
+            {**_NESTED, _A: _NESTED[_A].replace("entry.alias", "entry." + other)},
+            _STORE,
+            (),
+            links=_MEMBER,
+        )
+    _check(
+        {**_NESTED, _A: _NESTED[_A].replace("result = {}", "result = []")},
+        _STORE,
+        (),
+        links=_MEMBER,
+    )
+    constructed = (
+        _NESTED[_A]
+        .replace("class Mapper:", "class Mapper:\n    maker = dict")
+        .replace("result = {}", "result = self.maker()")
+    )
+    _check({**_NESTED, _A: constructed}, _STORE, _PAIR, links=_MEMBER)
+    _check(
+        {**_NESTED, _A: constructed.replace("maker = dict", "maker = list")},
+        _STORE,
+        (),
+        links=_MEMBER,
+    )
