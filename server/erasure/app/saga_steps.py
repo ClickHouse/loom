@@ -35,7 +35,7 @@ from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BackendUnavailableError, caller_text
-from server.core.listed_names import quoted_name, quoted_scope
+from server.core.listed_names import leading_names, quoted_name, quoted_scope
 from server.core.naming import (
     every_key_name,
     is_mirror_name,
@@ -1459,18 +1459,46 @@ async def _step_forget_accountable_by_user(org: str, user_id: str) -> int:
     then each older ClickHouse version that still names them deleted. The bindings stay
     and admit nothing. A row whose audience admission does not read (a newer build's, or
     a corrupt one) may name them too: the step rewrites and deletes all it reads, then
-    fails naming each such source, so a run on a build that reads it reaches the rest.
+    fails counting such sources (`_admissions_unread`), so a run on a build that reads
+    it reaches the rest.
     Under the Postgres authority the registry is a head, which a Postgres restore takes
     back: the step marks nothing in the ledger row, so it runs whenever the erasure does."""
     spellings = await folded_spellings(org, user_id)
     rewritten, unread = await forget_accountable(org, spellings)
     deleted = await source_version_steps.delete_replaced_accountable(org, spellings)
     if unread:
-        named = ", ".join(
-            f"{quoted_name(namespace)}/{quoted_name(name)}" for namespace, name in unread
-        )
-        raise ValueError(f"the audience admissions of {named} did not read")
+        raise _admissions_unread(org, unread)
     return rewritten + deleted
+
+
+def _admissions_unread(org: str, unread: Sequence[tuple[str, str]]) -> BackendUnavailableError:
+    """What the accountable step fails with once it left the sources `unread`, each a
+    (namespace, name), as they are: a text that says how many they are and names none,
+    as a Loom error, whose text the ledger keeps. The ledger row and the `erasure.failed`
+    audit row carry it to every reader of a user erasure, an admin of the org among them
+    (`authz.org_wide_admin`), from whom an org-wide read hides some namespaces
+    (`context.org_wide_read_hidden`), and the step reads the sources of every namespace.
+    So the server log alone names them, in one warning written here: the erasure, the
+    org and each source as `<namespace>/<name>`, both quoted, the leading ones within the
+    bound on listed names and the count of the rest (`leading_names`)."""
+    listed, more = leading_names(
+        f"{quoted_name(namespace)}/{quoted_name(name)}" for namespace, name in unread
+    )
+    one = len(unread) == 1
+    held = "1 source holds" if one else f"{len(unread)} sources hold"
+    log.warning(
+        "erasure %s: in org %s %s an audience admission that did not read: %s%s",
+        current_saga()[0],
+        quoted_name(org),
+        held,
+        listed,
+        f" and {more} more" if more else "",
+    )
+    where = "it" if one else "as many of them as one line holds"
+    return BackendUnavailableError(
+        f"{held} an audience admission that did not read and may name the user; "
+        f"the server log names {where}"
+    )
 
 
 async def _step_rewrite_org_identity_members_by_user(org: str, user_id: str) -> int:
