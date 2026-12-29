@@ -5652,7 +5652,7 @@
         "knowledge_source_sync_enabled": {
           "default": false,
           "type": "boolean",
-          "description": "The knowledge_source_sync worker: pulls each registered document source's changed files into its namespace's documents. Off by default: it needs each source's credential and spends embedding calls on every changed document. It also switches on the decision_mining worker, which spends model calls mining those documents for decisions."
+          "description": "The knowledge_source_sync worker: pulls each registered document source's changed files into its namespace's documents. Off by default: it needs each source's credential and spends embedding calls on every changed document. The setting also switches on the decision_mining worker, which spends model calls mining the synced documents, and the uploads of each namespace whose mine_uploads is on, for decisions."
         },
         "knowledge_source_sync_full_interval_seconds": {
           "default": 86400,
