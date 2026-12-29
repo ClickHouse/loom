@@ -943,8 +943,8 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
                 "its copy where the copy lacks them (EXCHANGE TABLES <table> AND <copy>), give "
                 "each other table whose TTL the retention settings set the TTL its copy "
                 "carries (ALTER TABLE <table> MODIFY TTL <ttl>), give each table of "
-                "sequential quorum inserts its copy's remove_empty_parts (ALTER TABLE "
-                "<table> MODIFY SETTING or RESET SETTING), "
+                "sequential quorum inserts its copy's remove_empty_parts and the order of the "
+                "settings after it (ALTER TABLE <table> MODIFY SETTING or RESET SETTING), "
                 "then send DROP TABLE IF EXISTS <copy> SYNC for each copy"
             )
         restore_id = f"loom-restore-{group}-<id>"
@@ -1260,8 +1260,8 @@ async def _take_backup_definitions(
     without the block-number columns, which the restore's migrate created with them, is
     exchanged for its copy, and the restored deployment rewrites its parts on a restamp as
     the source did (`retention_state.restamp_patches`). Every other table of `ttls` takes its
-    copy's TTL, and one of `quorum` what its copy says of empty parts
-    (`quorum_parts.take_from`). The copies are dropped."""
+    copy's TTL, and one of `quorum` what its copy says of empty parts, with the order of the
+    settings after it (`quorum_parts.take_from`). The copies are dropped."""
     from server.core.schema import quorum_parts
     from server.core.schema.block_columns import LACKING_SQL
     from server.storage import retention_overrides

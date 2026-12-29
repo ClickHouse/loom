@@ -1,7 +1,8 @@
 """The migration runner's step that turns `remove_empty_parts` off on the replicated tables
 that take sequential quorum inserts (`server.core.schema.quorum_parts`): which tables it
 names, the statements it sends, the runs that reach it, and that a backup taken with or
-without the setting restores. What the setting changes on two replicas is tests/integration/test_quorum_parts_replicas.py."""
+without the setting restores. What the setting changes on two replicas is
+tests/integration/test_quorum_parts_replicas.py."""
 
 from __future__ import annotations
 
@@ -18,10 +19,15 @@ from server.core.schema.partition_layout import TENANT_PARTITIONED
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 SERVER = Path(step.__file__).parents[2]
-_KEPT = "ReplicatedMergeTree ORDER BY x SETTINGS remove_empty_parts = 0, index_granularity = 8192"
-_BARE = "ReplicatedMergeTree ORDER BY x SETTINGS index_granularity = 8192"
-_LAST = "ReplicatedMergeTree ORDER BY x SETTINGS index_granularity = 8192, remove_empty_parts = 0"
-_ON = "ReplicatedMergeTree ORDER BY x SETTINGS remove_empty_parts = 1"
+KEPT, LATER = "remove_empty_parts = 0", "min_bytes_for_wide_part = 0"
+ENGINE_KEPT_FIRST = (
+    "ReplicatedMergeTree ORDER BY x SETTINGS remove_empty_parts = 0, index_granularity = 8192"
+)
+ENGINE_BARE = "ReplicatedMergeTree ORDER BY x SETTINGS index_granularity = 8192"
+ENGINE_KEPT_LAST = (
+    "ReplicatedMergeTree ORDER BY x SETTINGS index_granularity = 8192, remove_empty_parts = 0"
+)
+ENGINE_ON = "ReplicatedMergeTree ORDER BY x SETTINGS remove_empty_parts = 1"
 # Each module that sends such an insert, and the tables it sends it to, kept by hand.
 WRITERS = {
     "core/audit_keys.py": {"audit_keys"},
@@ -100,12 +106,19 @@ class _CH:
 
 def test_only_a_table_that_removes_empty_parts_gets_the_statement() -> None:
     """And one with another setting after it, which a restore target would have before it."""
-    ch = _CH({"code_repos": _LAST, "label_sets": _KEPT, "namespaces": _BARE, "run_reads": _ON})
+    ch = _CH(
+        {
+            "code_repos": ENGINE_KEPT_LAST,
+            "label_sets": ENGINE_KEPT_FIRST,
+            "namespaces": ENGINE_BARE,
+            "run_reads": ENGINE_ON,
+        }
+    )
     assert step.apply(ch, lambda stmt: {"alter_sync": 3}) == 0
     moved = "(RESET SETTING remove_empty_parts), (MODIFY SETTING remove_empty_parts = 0)"
     assert ch.commands == [
         (f"ALTER TABLE loom.label_sets {moved}", {"alter_sync": 3}),
-        ("ALTER TABLE loom.namespaces MODIFY SETTING remove_empty_parts = 0", {"alter_sync": 3}),
+        ("ALTER TABLE loom.namespaces (MODIFY SETTING remove_empty_parts = 0)", {"alter_sync": 3}),
         (f"ALTER TABLE loom.run_reads {moved}", {"alter_sync": 3}),
     ]
 
@@ -114,7 +127,8 @@ def test_only_a_table_that_removes_empty_parts_gets_the_statement() -> None:
 def test_the_statement_leaves_the_setting_last_and_a_rerun_sends_nothing() -> None:
     """On a table a later file gave another setting: `RESTORE` compares their order."""
     later = "ALTER TABLE loom.audit_keys MODIFY SETTING min_bytes_for_wide_part = 0"
-    before = [ddl("audit_keys"), step.statement("audit_keys"), later]
+    first = f"ALTER TABLE loom.audit_keys MODIFY SETTING {KEPT}"
+    before = [ddl("audit_keys"), first, later]
     read = "SELECT engine_full FROM system.tables WHERE name = 'audit_keys'"
     (row,) = run(before, read)
     (sent,) = step.pending(_CH({"audit_keys": row["engine_full"]}))
@@ -164,13 +178,26 @@ def test_only_a_replicated_table_not_partitioned_by_org_is_asked_about() -> None
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-@pytest.mark.parametrize("backed_up", [None, "0"], ids=["taken before the step", "taken after"])
-@pytest.mark.parametrize("migrated", [None, "0"], ids=["migrated without", "migrated with"])
+@pytest.mark.parametrize(
+    ("backed_up", "migrated"),
+    [
+        ((), ()),
+        ((), (KEPT,)),
+        ((KEPT,), ()),
+        ((KEPT,), (KEPT,)),
+        ((LATER,), (LATER, KEPT)),
+        ((LATER, KEPT), (LATER,)),
+        # A source that took a file's setting after this one, and did not run the step since.
+        ((KEPT, LATER), (LATER, KEPT)),
+        ((KEPT, LATER), (LATER,)),
+    ],
+)
 async def test_a_backup_restores_over_a_table_that_took_its_setting(
-    tmp_path: Path, backed_up: str | None, migrated: str | None
+    tmp_path: Path, backed_up: tuple[str, ...], migrated: tuple[str, ...]
 ) -> None:
     """ClickHouse's own `RESTORE` of `loom.audit_keys` into a table a migrate made, after
-    the restore's step. Without the step it refuses the two that differ."""
+    the restore's step. Without the step it refuses each that differs, in the order of the
+    settings alone too. Another setting is a migration's, so both have it or neither."""
     config, backup = tmp_path / "config.xml", f"File('{tmp_path}/backups/1')"
     config.write_text(
         f"<clickhouse><backups><allowed_path>{tmp_path}/backups</allowed_path></backups>"
@@ -181,9 +208,8 @@ async def test_a_backup_restores_over_a_table_that_took_its_setting(
     def sent(setup: list[str], sql: str, params: Any = None) -> list[dict[str, Any]]:
         return run(["USE loom", *setup], sql, params, path=tmp_path / "data", config=config)
 
-    def table(name: str, kept: str | None) -> list[str]:
-        alter = f"ALTER TABLE loom.{name} MODIFY SETTING remove_empty_parts = {kept}"
-        return [ddl(name), *([alter] if kept else [])]
+    def table(name: str, settings: tuple[str, ...]) -> list[str]:
+        return [ddl(name), *(f"ALTER TABLE loom.{name} MODIFY SETTING {s}" for s in settings)]
 
     class _Local:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
@@ -213,16 +239,16 @@ def test_the_only_table_that_can_be_partitioned_by_org_is_the_registrys_mirror()
 def test_a_dry_run_prints_the_statement_and_sends_nothing(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    ch = _CH({"namespaces": _BARE})
+    ch = _CH({"namespaces": ENGINE_BARE})
     assert step.apply(ch, lambda stmt: {}, dry=True) == 0
     assert ch.commands == []
-    assert step.statement("namespaces") in capsys.readouterr().out
+    assert f"ALTER TABLE loom.namespaces (MODIFY SETTING {KEPT})" in capsys.readouterr().out
 
 
 def test_a_refused_statement_fails_the_run_and_names_the_setting(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    ch = _CH({"namespaces": _BARE})
+    ch = _CH({"namespaces": ENGINE_BARE})
     ch.fail = RuntimeError("refused")
     monkeypatch.setattr(_migrate, "FAILED_MIGRATION", "")
     monkeypatch.setattr(_migrate.chunks_text_index_merges, "pending", lambda ch: None)

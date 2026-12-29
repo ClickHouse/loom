@@ -374,11 +374,10 @@ With `--apply` it:
    deployment rewrites its parts on a retention restamp, as the source did. A table that
    takes sequential quorum inserts takes its copy's `remove_empty_parts`, which `loom
    migrate` turns off on self-hosted replicas and a backup taken before that lacks; step 7
-   turns it off again. `RESTORE` compares the settings in their order too, so a backup of a
-   source whose last boot stopped at `setting:remove_empty_parts` can be refused: run `loom
-   migrate` on the source before the backup. `RESTORE`
-   then refuses any other difference between a table's definition in the backup and the
-   one the migration gave it, such as a vector index of another width. The retention
+   turns it off again. `RESTORE` compares the settings in their order too, so the table also
+   takes the copy's order of the settings after this one. Any other difference between a
+   table's definition in the backup and the one the migration gave it, such as a vector
+   index of another width, still makes `RESTORE` refuse. The retention
    ledgers (`loom.retention_restamps`, `loom.retention_backfills`,
    `loom.retention_tables`) come back with the content group but describe the rows of
    every group, whose points may be older: each ledger entry written after the point of

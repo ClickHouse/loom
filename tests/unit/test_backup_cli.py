@@ -1749,7 +1749,7 @@ def test_a_table_of_quorum_inserts_takes_what_its_backup_says_of_empty_parts(
     )
     shown = _shown(ch.sent)
     alters = [s for s in shown if "remove_empty_parts" in s]
-    assert alters == [f"ALTER TABLE loom.audit_keys {change}"]
+    assert alters == [f"ALTER TABLE loom.audit_keys ({change})"]
     assert not [s for s in shown if " MODIFY TTL " in s]
     restores = [i for i, s in enumerate(shown) if s.startswith("RESTORE ")]
     assert restores[0] < shown.index(alters[0]) < restores[1]
@@ -1805,8 +1805,9 @@ def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
             "copy where the copy lacks them (EXCHANGE TABLES <table> AND <copy>), give each "
             "other table whose TTL the retention settings set the TTL its copy carries (ALTER "
             "TABLE <table> MODIFY TTL <ttl>), give "
-            "each table of sequential quorum inserts its copy's remove_empty_parts (ALTER TABLE "
-            "<table> MODIFY SETTING or RESET SETTING), then send DROP TABLE IF EXISTS <copy> SYNC for each copy",
+            "each table of sequential quorum inserts its copy's remove_empty_parts and the order "
+            "of the settings after it (ALTER TABLE <table> MODIFY SETTING or RESET SETTING), then "
+            "send DROP TABLE IF EXISTS <copy> SYNC for each copy",
             f"would send: RESTORE {', '.join(f'TABLE {t}' for t in tables)} FROM "
             f"Disk('backups', '{path}/') SETTINGS id = 'loom-restore-{group}-<id>' ASYNC, {coded}",
         ]
