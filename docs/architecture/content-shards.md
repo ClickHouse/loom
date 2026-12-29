@@ -1503,8 +1503,9 @@ namespace's writer then runs, ahead of its queued batches:
 
 A version whose newest head is `erased` or scrubbed is not read again, so a run that
 completes leaves none to find. A writer's refusal fails the step, which runs again. The
-earlier head rows that still name the user, and an erased version's segments, vectors and
-code rows, stay on the shard, refused by the head check, until a pass removes them.
+earlier head rows that still name the user, the batch's row of an erased `withdrawn`
+version among them, and an erased version's segments, vectors and code rows, stay on the
+shard, refused by the head check, until a pass removes them.
 
 `content_shards.drop`, a namespace erasure's step after `pg_knowledge.delete`, runs for
 each namespace of the scope that has a directory row, its shadow and mirrors among them:
@@ -1536,8 +1537,9 @@ Until the hold reads on content shards exist, a step that would change a namespa
 active hold fails with `HOLDS_UNREADABLE` before it rewrites a head or deletes a key, and
 the saga runs it again without counting the attempt. A namespace step that fails after it
 set `key_step`, under a hold or not, clears it in a transaction of its own under the same
-claim, and a first hold read that refuses clears one a stopped attempt left, so a hold can
-be placed while the step waits or once the saga gives it up.
+claim. A first hold read that finds a hold also clears a `key_step` left by an earlier
+attempt that stopped. So a hold can be placed while the step waits or after the saga stops
+retrying.
 
 ## Registries
 

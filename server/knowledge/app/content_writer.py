@@ -1644,9 +1644,11 @@ def _head_change(
     if e.sealed and (key := _document_key(b, h, keys)) is not None:
         # Step 2 refused a head change whose key was not read.
         extra["enc"] = _sealed_head(b, e, key, e.content_version)
+    state = cb.STATE_OF[e.op] or h.state
     # Only an erasure step acts on a withdrawn version, and it stays withdrawn: an `erased`
     # row of it would sort above the head its batch left in place.
-    state = h.state if h.state == cb.WITHDRAWN else cb.STATE_OF[e.op] or h.state
+    if h.state == cb.WITHDRAWN:
+        state = cb.WITHDRAWN
     built.rows["heads"].append(_moved(b, h, version, state, extra))
     if h.state == "live" and state != "live":
         built.recount = True

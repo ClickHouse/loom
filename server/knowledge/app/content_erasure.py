@@ -182,9 +182,9 @@ async def _drop(entry: Entry, *, mark: Mark | None, saga: str) -> None:
     A namespace with an active hold, being moved or restored, refuses before step 3, and
     one whose hold the second read finds refuses before any key goes. A step that fails
     after it marked the key step, under a hold or not, clears it in a transaction of its
-    own under the claim, and a first read that finds a hold clears one an attempt that
-    stopped left: a placement is taken again while the step waits, or once the saga gives
-    it up."""
+    own under the claim. A first hold read that finds a hold also clears a key step left
+    by an earlier attempt that stopped. So a placement is taken again while the step
+    waits, or once the saga gives it up."""
     org, namespace = entry.org, entry.namespace
     if entry.state != "active":
         raise BackendUnavailableError(
