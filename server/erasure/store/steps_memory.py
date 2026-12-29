@@ -492,22 +492,30 @@ async def _delete_spend(ch: _CHClient, where: str, params: dict[str, Any]) -> in
         )
 
 
+# The newest-call rows of the subjects that name a user: the end user's `user:<user_id>`,
+# and each spelling that names the user and nobody else (`naming`), in any letter case,
+# by the term the ledger step rewrites a `subject` by.
+_LAST_SEEN_USER = f"org = {{org:String}} AND (subject = {{p:String}} OR {EVENT_SUBJECT_USER})"
+
+
 async def delete_last_seen_by_user(
     org: str,
     user_id: str,
+    naming: Sequence[str],
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """The newest-call row of an end user (`user:<user_id>`). Its
-    refresh reads only ledger rows newer than its mark, which the scrub has
-    already taken the subject off, so the row is not written back."""
-    where = "org = {org:String} AND subject = {p:String}"
+    """The newest-call rows of the subjects that name the user: `user:<user_id>`, and
+    each of `naming` (the spellings that name the user and nobody else, lower-cased) in
+    any letter case. The refresh reads only ledger rows newer than its mark, whose
+    `subject` the scrub has already rewritten by the same terms, so no row is written
+    back."""
     return await count_then_mutate(
         "loom.subject_last_seen",
-        count_where=where,
+        count_where=_LAST_SEEN_USER,
         mutation="DELETE",
-        mutation_where=where,
-        params={"org": org, "p": "user:" + user_id},
+        mutation_where=_LAST_SEEN_USER,
+        params={"org": org, "p": "user:" + user_id, "naming": list(naming)},
         final=False,
         ch=ch,
     )

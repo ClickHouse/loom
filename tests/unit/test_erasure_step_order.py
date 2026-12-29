@@ -833,6 +833,8 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     # The user's name blanked on the evidence pack exports they made: no live row names
     # them here, so no older version is deleted.
     ("compliance_exports.scrub", (("OTHER", "INSERT"),)),
+    # The newest-call rows of the subjects that name the user, before the alias steps.
+    ("subject_last_seen.delete", ((D, "loom.subject_last_seen"),)),
     # The user as a binding's accountable person: the stub holds no source with a binding.
     ("knowledge_sources.forget_accountable", ()),
     # The user's addresses held out of the org identity source's turns, then the org's
@@ -909,7 +911,6 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("namespaces.forget_optout_adder", ()),
-    ("subject_last_seen.delete", ((D, "loom.subject_last_seen"),)),
     # The conversation index's reset request, while the turns still name its namespaces.
     ("class_vectors.mark_conversations", (("OTHER", "INSERT"),)),
     (
