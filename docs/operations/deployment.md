@@ -949,6 +949,13 @@ The bundled ClickHouse and the Helm chart's dev ClickHouse keep 30 days of each 
 logs, and `system.text_log` from Information up, from
 `deploy/clickhouse-config/system_logs.xml`. The server's log file still keeps every
 level, and `send_logs_level = 'trace'` returns one statement's lines to the client.
+`system.trace_log` keeps each stack as addresses. By default ClickHouse resolves them to
+function names as it writes the log, which can take a CPU core. With
+`<symbolize>false</symbolize>` the log's `symbols` and `lines` columns stay empty, and
+`arrayMap(a -> demangle(addressToSymbol(a)), trace)` with
+`SETTINGS allow_introspection_functions = 1` names a row's functions, and
+`addressToLine(a)` in the same place gives each source line, on the server and build that
+wrote it.
 ClickHouse reads the file when it starts. A `helm upgrade` that changes it rolls the dev
 ClickHouse, but an installer upgrade that keeps the ClickHouse image does not restart it:
 after one that changes the file, run
@@ -971,6 +978,7 @@ server, put the same file in `/etc/clickhouse-server/config.d/` and restart the 
         <ttl>event_date + INTERVAL 30 DAY DELETE</ttl>
     </text_log>
     <trace_log>
+        <symbolize>false</symbolize>
         <ttl>event_date + INTERVAL 30 DAY DELETE</ttl>
     </trace_log>
     <part_log>
