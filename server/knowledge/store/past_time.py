@@ -15,7 +15,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from server.core import label_scope
+from server.core import audit_label, label_scope
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.live_chunks import SUPERSESSIONS_TABLE, live_chunk_at_sql
 from server.knowledge.store import lexical
@@ -44,17 +44,22 @@ REVISIONS_LISTED = 50  # not a setting: a bound on one report's rows, flagged wh
 async def restores_after(
     org: str, namespace: str, k: int, k_s: datetime, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The restores recorded at or after the second `k_s`, one row a document: `absent`
-    when one of them undid a delete made by `k_s` with a version written after the stamp
-    `k`, so the document was deleted at `k`; `in_second` when that delete was made in
-    the second `k_s` itself, where the restore left no retirement row to count;
-    `unrecorded` when one names no delete time and is no refusal, as a build that keeps
-    none writes it. `records` is the number of rows read, the same on every row; above
-    `RESTORES_BOUND` the read was cut. The table is ordered by
+    """The restores recorded at or after the second `k_s`, one row a document and a
+    label its restore records carry (`audit_label.LABELS_SQL`): `absent` when one of them
+    undid a delete made by `k_s` with a version written after the stamp `k`, so the
+    document was deleted at `k`; `in_second` when that delete was made in the second
+    `k_s` itself, where the restore left no retirement row to count; `unrecorded` when
+    one names no delete time and is no refusal, as a build that keeps none writes it.
+    `in_second` is counted across the namespace, so it holds only for a record the
+    request is served (`audit_label.served_labels`): a restore of a document stored with
+    a label counts for a reader whose label scope admits it. `absent` and `unrecorded`
+    hold whatever the label: each is read for a document the request serves, which it
+    leaves out or marks. `records` is the number of rows read, the same on every row;
+    above `RESTORES_BOUND` the read was cut. The table is ordered by
     (org, namespace, event_type, ts)."""
-    return await (ch or _default_client()).query_all(
+    rows = await (ch or _default_client()).query_all(
         """
-        SELECT JSONExtractString(subject, 'source_uri') AS source_uri,
+        SELECT JSONExtractString(subject, 'source_uri') AS source_uri, labels,
                max(JSONHas(subject, 'deleted_at')
                    AND parseDateTimeBestEffortOrZero(JSONExtractString(subject, 'deleted_at'))
                        <= {k_s:DateTime}
@@ -68,16 +73,24 @@ async def restores_after(
                             AND NOT JSONExtractBool(subject, 'restored'))) AS unrecorded,
                sum(count()) OVER () AS records
         FROM (
-            SELECT subject FROM loom.audit_log
+            SELECT subject, """
+        + audit_label.LABELS_SQL
+        + """ AS labels FROM loom.audit_log
             WHERE org = {org:String} AND namespace = {ns:String}
               AND event_type = 'knowledge.restore' AND ts >= {k_s:DateTime}
             ORDER BY ts
             LIMIT {cap:UInt32}
         )
-        GROUP BY source_uri
+        GROUP BY source_uri, labels
         """,
         params={"org": org, "ns": namespace, "k": k, "k_s": k_s, "cap": RESTORES_BOUND + 1},
     )
+    shown = await audit_label.served_labels(
+        org, (str(r["labels"]) for r in rows if int(r["in_second"]))
+    )
+    return [
+        {**r, "in_second": int(int(r["in_second"]) > 0 and str(r["labels"]) in shown)} for r in rows
+    ]
 
 
 async def passages_at(
@@ -302,21 +315,34 @@ async def retired_in_second(
     ch: _CHClient | None = None,
 ) -> int:
     """How many documents of the namespace (or whether `source_uri`) have an ingestion
-    retired in the second `k_s`: a retirement is recorded to the second, so one made
-    later in that second than the time asked counts as made by it. The documents in
-    `besides` are left out: the caller counted them."""
+    retired in the second `k_s` that the request is served: a retirement is recorded to
+    the second, so one made later in that second than the time asked counts as made by
+    it. The retirements are read under the names the request reads (the namespace and
+    the shadows it may read), and one counts only when the first chunk of the ingestion
+    it retired, which carries the document's label columns as every chunk of it does,
+    passes the request's label condition, the one the document reads take
+    (`passages_at`); one whose chunks are gone or stamped by an erasure has no label to
+    judge and counts for none. The condition is in the statement, so the statement sent
+    is the same whatever rows it finds. The chunks are read by the retired ingestions'
+    range of the table's key, the first chunk of each. The documents in `besides` are
+    left out: the caller counted them."""
     one = " AND source_uri = {uri:String}" if source_uri else ""
     rest = " AND source_uri NOT IN {besides:Array(String)}" if besides else ""
+    params: dict[str, Any] = {"org": org, "uri": source_uri, "besides": besides or [], "k_s": k_s}
+    admitted, names = await label_scope.terms(params, org=org, targets=[namespace])
     row = await (ch or _default_client()).query_one(
-        f"SELECT uniqExact(source_uri) AS n FROM {SUPERSESSIONS_TABLE}"
-        f" WHERE {_NS}{one}{rest} AND superseded_at = {{k_s:DateTime}}",
-        params={
-            "org": org,
-            "ns": namespace,
-            "uri": source_uri,
-            "besides": besides or [],
-            "k_s": k_s,
-        },
+        f"""
+        SELECT uniqExact(source_uri) AS n FROM loom.chunks
+        WHERE org = {{org:String}} AND {admitted}{one}{rest}
+          AND chunk_idx = 0 AND doc_superseded_at IS NULL
+          AND (namespace, embedding_model, source_uri, doc_version) IN (
+              SELECT namespace, embedding_model, source_uri, doc_version
+              FROM {SUPERSESSIONS_TABLE}
+              WHERE org = {{org:String}} AND {names}{one}{rest}
+                AND superseded_at = {{k_s:DateTime}}
+          )
+        """,
+        params=params,
     )
     return int(row["n"]) if row else 0
 

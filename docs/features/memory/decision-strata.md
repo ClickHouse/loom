@@ -52,7 +52,33 @@ list leaves out under its label
 withhold while its [assigned source](../knowledge.md#a-source-assigned-to-a-worker-subject)
 goes unverified, is not drawn, and neither is a mined decision first said in such a
 document; each origin's share is taken from the rest. A mined decision whose record the
-caller cannot read is left out after its share is taken, and its origin reads short.
+caller cannot read is left out after its share is taken, and its origin reads short. The
+precision sample also draws the decisions mined from the namespace's per-item documents,
+which its one live mirror holds
+([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)): one is
+drawn only when the current access list of the item it governs from admits the caller,
+and one the list refuses is left out after its share is taken. A drawn per-item decision
+is reviewed with `decision.review`, which stores the review in the mirror beside the
+decision, by a person its item's list admits who writes the namespace or took part in
+that item
+([reviewing per-item decisions](../tasks-and-decisions.md#reviewing-per-item-decisions)).
+Its standing review counts, in `precision_reviewed` and in a report's answer, only for a
+caller the current lists of the item it governs from and of the copy it was first said in
+both admit, and is read only for such a caller; the stored report counts no per-item item
+([per-item items](#per-item-items)). A decision moved from the mirror into the namespace
+([path changes](../../architecture/decision-lineage.md#path-changes)) is drawn and
+reviewed as the namespace's, and a standing review of it counts in `precision_reviewed`
+for every admin whose label admits its row; while the move holds it in both, it is drawn
+once, as the namespace's. Its item still names the per-item copy it was first said in,
+which no reader is admitted to once its source is collection-wide, so it is listed to no
+one, counted in `hidden_items`, not claimed, and, as a per-item item, counted in no
+figure, the stored report's or any caller's. A decision of the namespace's own item that
+a narrowing moved whole into the mirror
+([narrowing a source](../../architecture/decision-lineage.md#narrowing-a-source)) keeps
+its id and key there and is now a per-item decision: its review is read there and counts,
+in `precision_reviewed` and in a report's answer, only for a caller the list of the item
+it now governs from admits, never in the stored report. Its item is listed to no one,
+counted in `hidden_items`, and not claimed, since the namespace no longer serves its row.
 
 A precision item is a mined decision, named by the document it was first said in and that
 document's revision. A labelling item is a document pinned at the revision live at the
@@ -89,8 +115,9 @@ and its state, never an item.
 - `draw` draws a new task by the rule. It is refused with 409 `task_open`, naming the
   open task, until that task is closed. A window that is empty or wider than 366 days is
   422 `window`; a source the namespace does not hold is 422 `unknown_source`. While
-  another draw of the namespace runs, a draw answers 503 `draw_busy`: retry after
-  `retry_after_s`.
+  another draw of the namespace runs, a draw answers 503 `draw_busy`, and while the access
+  lists that decide which per-item decisions the caller reads cannot be read, 503
+  `mirror_unread`, rather than a sample drawn without them: retry after `retry_after_s`.
 - `get` reads a task: the latest when `task_id` is `''` (the open one, else the newest
   closed one), with its stored [report](#the-report). With `include_items` it lists the
   sampled items, a page at a time. A namespace that never drew answers `state: "none"`.
@@ -102,8 +129,15 @@ and its state, never an item.
 - `close` closes the task and keeps its rule, expiry and report. Closing a closed task
   answers it unchanged.
 
-Each origin's progress reads the decisions drawn and those a person's review stands on
-(`precision_reviewed`), the documents drawn, the linked documents joined to sets,
+Each origin's progress reads the decisions drawn and those a person's review stands on as
+the caller reads them (`precision_reviewed`): a review of a decision the namespace stores
+counts while the caller's label admits its row, and one of a decision its mirror stores
+only while the lists that admit the decision admit the caller, so an admin those lists
+refuse reads the count as with no review, as an admin whose label leaves a decision out
+does. A check of the lists that cannot read them answers 503 rather than count, and a
+draw, which reads its answer's progress before it stores the task, answers 503
+`mirror_unread` then and stores nothing.
+Progress also reads the documents drawn, the linked documents joined to sets,
 `short`, and `left`: the items of the namespace whose address holds no live document the
 caller's own read serves now, so a document the caller's label leaves out, or a copy the
 reads withhold, counts as left. A per-item item never counts as left, for any caller:
@@ -128,7 +162,9 @@ memory id, the caller's label admits that row, and it is not a `high` row past i
 retention. Its item is hidden once that decision is purged or deleted, whichever writer's
 record holds the key, once the miner holds the key under a new memory id, whose review
 never counts for the item, while the row carries a removal the caller does not hold, and
-once a `high` row's retention has passed. The page's items the caller's read does not
+once a `high` row's retention has passed. A per-item decision is listed only while its
+mirror is still the namespace's live one and the current access list of the item it
+governs from admits the caller. The page's items the caller's read does not
 admit are counted in `hidden_items`.
 
 ## Labelling
@@ -247,12 +283,17 @@ every figure with its counts (`hits` of `n`), its value, its Wilson 95% interval
 
 Precision comes from the precision sample alone: the mined decisions of a labelled
 document are not a random sample of mined decisions. A review stands on the decision, not
-on the document it was first said in, so decision precision counts every decision
-`precision_reviewed` counts, one whose document is gone included. A people figure counts
-each kept decision whose mined version stated the field, and counts it as a miss when a
-standing correction (`decision.review`) changed that field on the way to the decision's
-current content. A field a correction set that the mined version did not state counts
-nothing. Recall counts the documents with settled gold, live and not drifted; the
+on the document it was first said in, so the stored decision precision counts every
+decision of the namespace's own items that `precision_reviewed` counts, one whose
+document is gone included. The review of a per-item item's decision, read where the
+decision is stored, in the namespace or in the item's mirror, counts only in a report's
+answer to a caller its item's list admits ([per-item items](#per-item-items)), and so
+does the review of a decision of the namespace's own item that a narrowing moved into the
+mirror. A people
+figure counts each kept decision whose mined version stated the field, and counts it as a
+miss when a standing correction (`decision.review`) changed that field on the way to the
+decision's current content. A field a correction set that the mined version did not state
+counts nothing. Recall counts the documents with settled gold, live and not drifted; the
 lineage figures count only the sets whose every document, counted or not, has it. A
 document whose pinned revision holds a passage reads leave out
 ([hidden text](../knowledge.md#hidden-text)) counts in no figure either, even once a
@@ -354,19 +395,20 @@ count nothing an admin's access list could refuse.
 
 A per-item item still takes its place in its origin's share: a draw takes each origin's
 first `documents_per_origin` documents of the namespace and its live mirrors alike, and
-its first `precision_per_origin` decisions whatever document each was first said in, in
-one hash order. So the stored figures measure fewer items than `rule_text` states, by the
-per-item items drawn, and an origin whose drawn items are all per-item has no item in
-them and reads `too_few` there. Only a report's answer to an admin the items' lists admit
-measures them.
+its first `precision_per_origin` decisions whatever document each was first said in, the
+per-item decisions its live mirror holds included, in one hash order. So the stored
+figures measure fewer items than `rule_text` states, by the per-item items drawn, and an
+origin whose drawn items are all per-item has no item in them and reads `too_few` there.
+Only a report's answer to an admin the items' lists admit measures them.
 
 The answer to `report` adds, for its caller alone, the per-item items whose copy the
 caller's access list admits now, by the check a get of the copy runs, and the per-item
 decisions the list of the item each governs from admits the caller to
 ([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)). It
 names in `caller_counted` how many of those items and decisions enter a figure: a
-precision item a review stands on, a labelling item with a settled gold decision recall
-counts, and a per-item decision that pairs with one. A labelling item whose settled gold
+precision item a review stands on, an item of the namespace's own whose decision a
+narrowing moved into the mirror included, a labelling item with a settled gold decision
+recall counts, and a per-item decision that pairs with one. A labelling item whose settled gold
 is empty, or a decision that pairs with no gold, moves no figure and is not counted.
 While `caller_counted` is above 0, the answer's figures, `by_source` and `below_gate`
 count them and differ from the stored report's; at 0 they are the stored report's.

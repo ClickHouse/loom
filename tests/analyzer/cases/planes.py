@@ -3844,6 +3844,30 @@ _DECISION_EDGE_ROWS = rows_by_substring(
 )
 
 
+async def _decision_sample_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements a decision sample's precision stratum draws and scores by
+    (`server.memory.store.decision_sample`): the candidates of the namespace and of its
+    live mirror, with and without the withhold term a draw passes (`withheld`), and the
+    edges on the labelled documents."""
+    from server.memory.store import decision_sample as store
+
+    await store.mined_candidates(
+        ORG,
+        NS,
+        [_ACL_MIRROR],
+        item_mirror=_ACL_MIRROR,
+        origins=["meeting", "chat"],
+        per_origin=5,
+        seed=7,
+        since=_dt.datetime(2027, 1, 1),
+        until=_dt.datetime(2027, 3, 31),
+        sources=["wiki"],
+        exclude=_WITHHELD.sql if c["withheld"] else None,
+        ch=ch,
+    )
+    await store.edges_on_items(ORG, [NS, _ACL_MIRROR], [(NS, "a.md", 3)], ch=ch)
+
+
 async def _decision_proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements on the proposals a source stated
     (`server.memory.store.decision_proposals`): a key's pending ones, every one it stores
@@ -5641,6 +5665,14 @@ def cases() -> list[Case]:
     )
     out.append(
         Case("decision_orphans", "server.memory.store.decision_orphans", _decision_orphans, {})
+    )
+    out.append(
+        Case(
+            "decision_sample_reads",
+            "server.memory.store.decision_sample",
+            _decision_sample_reads,
+            {"withheld": (False, True)},
+        )
     )
     out.append(
         Case(
