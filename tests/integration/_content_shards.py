@@ -1,6 +1,6 @@
 """Content shards of a test's own: databases of the test ClickHouse (LOOM_CH_*) registered
-as shards in the content directory, with the content migrations applied, then closed and
-dropped afterwards. The pooled shards' warehouse has a writer and a search service, the test
+as shards in the content directory, with the content migrations applied, then marked
+replaced and dropped afterwards. The pooled shards' warehouse has a writer and a search service, the test
 ClickHouse under its two loopback names (`127.0.0.1` and `localhost`), as a warehouse's
 services share its storage; on any other host, which has no second name, and for the
 dedicated shard, the warehouse has one service in both roles. The pooled warehouse's search
@@ -107,9 +107,10 @@ async def shards(dsn: str) -> AsyncIterator[Shards]:
         yield found
     finally:
         if found is not None:
-            # A shared database keeps the rows: closed, no later placement picks them.
+            # A shared database keeps the rows: replaced, no later placement picks them, and no
+            # pass, backup or boot looks for their dropped databases.
             await found.fetch(
-                "UPDATE loom.content_shards SET state = 'closed' WHERE shard = ANY($1::bigint[])",
+                "UPDATE loom.content_shards SET state = 'replaced' WHERE shard = ANY($1::bigint[])",
                 registered,
             )
         host, _, port = writer.rpartition(":")
