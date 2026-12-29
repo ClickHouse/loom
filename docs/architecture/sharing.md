@@ -246,22 +246,23 @@ public's grant there too: `readers.people_holding` and `readers.holding`, which 
 publication requests and the outcome checks read, `collection_readers.widened_in`, whose
 `public` a collection-wide source's acknowledgement and a consolidation's reach read, and
 `collection_readers.opened_publicly`, which a source's card reads, and
-`grants.collections_without_reader`, which a user erasure's status reads. Each process keeps the switch as a grant-cache org
-value of its own kind (`PUBLIC_GRANTS`), dropped where it changes and within
-`LOOM_ACL_WATERMARK_POLL_SECONDS` elsewhere, as a grant change is, and under the Postgres
-authority a change bumps the org's policy as a grant does, since a write's labels read the
-public's grants. The read is a decision read of the stored row; one that fails counts as
-off, is not kept, and is noted as a failed read of the access check running
-(`request_work.note_unreadable`, which `fail_closed` reads), as a grant that cannot be read
-is, so a refusal it causes is the server's rather than a verified one. The gate reads each
-principal's grant map in a task of its own and carries such a note back to the check
-(`fail_closed.gather_noted`). A label removal rule decides nothing on it: the org facts it
-reads refuse with `LabelStateUnavailable` (`namespace_labels._grant_primitives`), so a read
-whose label scope holds removal entries, a write whose label is derived from its evidence, a
-declassify by lapsed entries, a label listing and a dry run answer 503. Taken as off, the switch would lapse every removal entry under `public` while
-the stored grants may still serve, and keep an `everyone` or `org_readable` entry on a
-place those grants reach, which is not the narrower answer for a read the gate admitted
-while the switch read as on.
+`grants.collections_without_reader`, which a user erasure's status reads. Each process
+keeps the switch as a grant-cache org value of its own kind (`PUBLIC_GRANTS`), dropped
+where it changes and within `LOOM_ACL_WATERMARK_POLL_SECONDS` elsewhere, as a grant change
+is, and under the Postgres authority a change bumps the org's policy as a grant does,
+since a write's labels read the public's grants. The read is a decision read of the stored
+row; one that fails counts as off, is not kept, and is noted as a failed read of the
+access check running (`request_work.note_unreadable`, which `fail_closed` reads), as a
+grant that cannot be read is, so a refusal it causes is the server's rather than a
+verified one. The gate reads each principal's grant map in a task of its own and carries
+such a note back to the check (`fail_closed.gather_noted`). A label removal rule decides
+nothing on it: the org facts it reads refuse with `LabelStateUnavailable`
+(`namespace_labels._grant_primitives`), so a read whose label scope holds removal entries,
+a write whose label is derived from its evidence, a declassify by lapsed entries, a label
+listing and a dry run answer 503. Taken as off, the switch would lapse every removal entry
+under `public` while the stored grants may still serve, and keep an `everyone` or
+`org_readable` entry on a place those grants reach, which is not the narrower answer for a
+read the gate admitted while the switch read as on.
 
 The switch stays a ClickHouse table under the Postgres authority, as the repositories'
 audience grants do. `grant_map` reads it only once the public principal holds a live grant
@@ -359,15 +360,15 @@ so a reply posted to a channel draws on nothing a member of the channel could no
 | `everyone`                      | The collections `everyone` and `public` read, the org-readable repositories, and the repositories whose audience grants name `public`                                                                                      |
 | `public`                        | The collections `public` reads, and the repositories whose audience grants name `public`, while the org's public grants are on; nothing while they are off                                                                 |
 
-Every row counts a grant to `public` only while the org's public grants are on
-([public grants](#public-grants)). An org-readable repository counts for an audience only
-while neither its entry nor its directory row restricts it, as the gate decides. A
-restricted one reaches a person audience through that person's direct grant on it, or
-through its audience grants naming one of their groups, and a group audience through its
-audience grants naming that group; it never reaches `public`. A repository branch that takes its trunk's readers is
-read by every audience that reads the trunk. A narrowed read whose directory, or whose
-repositories' audience grants, cannot be read answers 503 `audience_directory_unread`, a
-retryable refusal, and serves nothing.
+Every row counts a grant to `public` only while the org's public grants are on ([public
+grants](#public-grants)). An org-readable repository counts for an audience only while
+neither its entry nor its directory row restricts it, as the gate decides. A restricted
+one reaches a person audience through that person's direct grant on it, or through its
+audience grants naming one of their groups, and a group audience through its audience
+grants naming that group; it never reaches `public`. A repository branch that takes its
+trunk's readers is read by every audience that reads the trunk. A narrowed read whose
+directory, or whose repositories' audience grants, cannot be read answers 503
+`audience_directory_unread`, a retryable refusal, and serves nothing.
 
 A request names the audience in the op's `audience` field or, over HTTP, the
 `X-Loom-Audience` header; a token can be bound to one by its `aud_principal` claim, and

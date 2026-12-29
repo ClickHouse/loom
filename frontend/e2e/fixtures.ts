@@ -2772,6 +2772,18 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         return json({ policy: "", updated_by: "", updated_at: null });
       case "/v1/org.model_calls":
         return json({ enabled: true, reason: "", updated_by: "", updated_at: null, locked: false, locked_by: "" });
+      // The org's public grants are on, so the Share dialog and a repository's card offer a
+      // grant readable outside the org; a spec of the off case answers this itself.
+      case "/v1/org.public_grants":
+        return json({
+          org: String(body.org ?? ""),
+          enabled: true,
+          reason: "",
+          updated_by: "",
+          updated_at: null,
+          collections: 0,
+          repositories: 0,
+        });
       case "/v1/webhook.list":
         return json({ webhooks: [] });
       case "/v1/facts.traverse":

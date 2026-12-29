@@ -73,9 +73,10 @@ export async function setOrgModelCalls(org: string, enabled: boolean, reason: st
 
 // ===== The org's public grants (org admin) =====
 
-/** The fields of `server/identity/api/models_public_grants.py::OrgPublicGrantsOutput` the dashboard reads. Off
- *  when never set. `collections` and `repositories`: how many of the org's collections and repositories hold a
- *  grant to `public`, which anyone a reply goes to reads while the switch is on; null when they were not counted. */
+/** The fields of `server/identity/api/models_public_grants.py::OrgPublicGrantsOutput` the dashboard reads.
+ *  Off when never set. `collections` and `repositories`: how many of the org's collections and repositories
+ *  hold a grant to `public`, which anyone a reply goes to reads while the switch is on; null when they were
+ *  not counted. */
 export interface OrgPublicGrants {
   enabled: boolean;
   reason: string;

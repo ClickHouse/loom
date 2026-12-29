@@ -553,6 +553,17 @@ async def test_turning_it_on_takes_the_org_wide_view_and_off_any_org_admin(
     assert [r["enabled"] for r in switches.rows] == [0, 1]
 
 
+async def test_an_operator_from_another_org_is_recorded_as_the_platform_s(
+    switches: _Switches, signed_out: None
+) -> None:
+    """Fails when a platform admin of another org who sets the switch is recorded under
+    their bare subject, which could name a member of this org (`subject_in`)."""
+    _as("ops@vendor.example", Role.PLATFORM_ADMIN, org="vendor")
+    out = await _set(True, "partner handbook")
+    (row,) = switches.rows
+    assert row["updated_by"] == out.updated_by == "platform:ops@vendor.example"
+
+
 @pytest.mark.parametrize("org", ["", "-", "*", " acme"])
 async def test_a_value_that_names_no_org_is_refused(org: str, switches: _Switches) -> None:
     from server.core.errors import ValidationError

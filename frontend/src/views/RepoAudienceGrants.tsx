@@ -7,10 +7,10 @@
  * admin grant on the trunk adds a group, and none is public. Adding `public` is a dry run on
  * the list stored now, which counts what opens and names each place whose rows stay withheld
  * from readers outside the org, then its confirm with the dry run's hash, offered by
- * `publicGrantAllowed`, and to a caller who reads the org's public grants switch, only while it
- * is not off, which also notes a stored `public` as serving nothing. A save or a confirm that another change had moved the list under
- * names what it put back or took away. A list the deployment's repository configuration sets
- * is read-only.
+ * `publicGrantAllowed`, and to a caller who reads the org's public grants switch, only while
+ * it is not off, which also notes a stored `public` as serving nothing. A save or a confirm
+ * that another change had moved the list under names what it put back or took away. A list
+ * the deployment's repository configuration sets is read-only.
  * A server a release behind refuses the call, and the card says it was not applied. After
  * any refusal, a confirm's and its dry run's included, the card reads the repositories
  * again, as one can rest on a list another change moved.
