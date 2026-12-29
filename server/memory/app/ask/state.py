@@ -31,7 +31,8 @@ _SYNTH_CALLS: contextvars.ContextVar[int] = contextvars.ContextVar(
 )
 
 # Whether a synthesis call of the current ask sent a prompt that held text no memory key
-# names (`synthesis._holds_unkeyed_text` lists the kinds). ask() clears it, `_synthesize`
+# names (`synthesis._holds_unkeyed_text` lists the kinds), or printed memory rows while
+# the ask had published no key (`synthesis._unpublished`). ask() clears it, `_synthesize`
 # sets it, the judge of the ask's answer reads it.
 _UNKEYED_PROMPT: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "memory_ask_unkeyed_prompt", default=False

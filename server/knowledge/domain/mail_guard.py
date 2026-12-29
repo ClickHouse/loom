@@ -184,16 +184,18 @@ class MailboxEvidence:
 
 @dataclass(frozen=True, slots=True)
 class MemberReport:
-    """A mailbox's latest complete member report, as its sync-state entry keeps it: the
-    hash of the list (`members_sha256`) and its size. Never an address."""
+    """A mailbox's latest member report, when that listing was complete, as its sync-state
+    entry keeps it: the hash of the list (`members_sha256`) and its size. Never an
+    address."""
 
     sha256: str
     count: int
 
 
 def member_report(entry: Mapping[str, Any] | None) -> MemberReport | None:
-    """The latest complete member report a mailbox's sync-state entry holds; None before
-    one, and after a listing that did not finish."""
+    """The latest member report a mailbox's sync-state entry holds, when that listing was
+    complete; None before any report, and after one whose listing did not finish, which
+    replaced the earlier report."""
     entry = entry or {}
     sha, count = entry.get("members_sha256"), entry.get("members_n")
     if entry.get("complete") is not True or not isinstance(sha, str) or not sha:

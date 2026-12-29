@@ -79,6 +79,7 @@ _CADENCE_SETTINGS = {
     "conflict_resolver": "memory_conflict_resolver_interval_seconds",
     "content_recount": "knowledge_content_recount_interval_seconds",
     "content_term_stats": "knowledge_content_term_stats_interval_seconds",
+    "content_embed_drain": "content_embed_drain_interval_seconds",
     "oauth_signin_state_sweep": "oauth_signin_state_sweep_interval_seconds",
     "mcp_session_run_sweep": "mcp_session_run_sweep_interval_seconds",
     "pg_delivery": "pg_delivery_interval_seconds",

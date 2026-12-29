@@ -1008,6 +1008,29 @@ describe("assigning a source to a worker subject from Add a source", () => {
       await waitFor(() => expect(reviewButton()).toBeEnabled());
     });
 
+    // Fails when a source running a mapped spec, which takes no declaration (the server
+    // ignores one), is asked for one, waits for one before Review, or sends one.
+    it("a mapped spec read by everyone declares nothing and is acknowledged", async () => {
+      serve({ preview: () => asked(), assign: () => assigned() });
+      const { onOpenChange } = open();
+      await choose();
+      type(nameField(), "notes");
+      type(text("Worker subject"), "sa:fleet:scout");
+      type(text("Reader"), "mcp_mapped");
+      type(text("Connection reference"), "conn-7");
+      type(number("Generation"), "3");
+      type(text("Profile digest"), DIGEST);
+      type(text("Items"), "page-1\npage-2");
+      expect(screen.queryByRole("radiogroup", { name: "The provider's item permissions" })).toBeNull();
+      await review();
+      expect(sent(PREVIEW)).toEqual([{ ...BASE, reader: "mcp_mapped" }]);
+      fireEvent.click(screen.getByRole("checkbox", { name: ACK }));
+      await waitFor(() => expect(saveButton()).toBeEnabled());
+      fireEvent.click(saveButton());
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      expect(sent(ASSIGN)).toEqual([{ ...BASE, reader: "mcp_mapped", collection_wide_ack: ACK_HASH }]);
+    });
+
     // Fails when a review that asks for the acknowledgement lets Save go before the box is
     // ticked, the save leaves out the review's hash, or a change after the review keeps
     // the box ticked for the new one.

@@ -1429,18 +1429,26 @@ class KnowledgeSourceTranscription(BaseModel):
     cost_usd_per_window: float | None = Field(
         default=None,
         description="USD the window's hours cost on a priced remote transcriber "
-        "(knowledge_stt_price_per_minute_usd); null for a local one or no price.",
+        "(knowledge_stt_price_per_minute_usd), only those it takes when partly_local is set; "
+        "null for a local one or no price.",
     )
     backfill_cost_usd: float | None = Field(
         default=None,
         description="USD the first sync or backfill costs on a priced remote transcriber; "
         "null as for cost_usd_per_window.",
     )
+    partly_local: bool = Field(
+        default=False,
+        description="On route remote, a local transcriber takes some of the hours counted, "
+        "which cost nothing: cost_usd_per_window and backfill_cost_usd price only the hours "
+        "the remote one takes.",
+    )
     route: Literal["local", "remote", "none", "unpriced", "unread"] = Field(
         description="The transcriber the source's audio and video would go to: local or "
         "remote; none when nothing is transcribed, as this deployment has no transcriber for "
         "them, so each item is counted no_extractor, or not every process transcribes a "
-        "source's media yet, so each is counted skipped; unpriced when a remote one without "
+        "source's media yet, so a turn counts an item a transcriber takes skipped, and one "
+        "no transcriber takes no_extractor; unpriced when a remote one without "
         "knowledge_stt_price_per_minute_usd takes some of them, whose jobs end stt_unpriced, "
         "so those files are neither transcribed nor counted; unread when its capabilities, "
         "or the deployment's processes, could not be read."
@@ -2756,6 +2764,15 @@ class KnowledgeSourceAccessRule(BaseModel):
     # from, or was; None while it has none yet, which the next retirement pass stamps once
     # every live process keeps acknowledgements, and for any other source.
     acknowledgement_due_at: datetime | None = None
+    # Of a source with an `acknowledgement`: whether it needs one as it stands, by its kind
+    # and options, a declaration of `per_item`, a mapped spec or what its card says (mail,
+    # ignored access columns). False only for a source assigned to a worker that needs it
+    # for none of these: one that lacks nothing but its declaration, or holds only an
+    # acknowledgement or a due stamp nothing needs now, which no acknowledgement ends and a
+    # person's declaration of `none` does. None for any other source, for a source
+    # assigned to a worker whose card could not be read, and from a build that does not
+    # state it.
+    acknowledgement_needed: bool | None = None
     # Of a `collection_wide` source assigned to a worker: whether its upstream restricts
     # items per reader, as a person declared it, and when (UTC); None while it declares
     # neither, and for any other source.
@@ -4035,7 +4052,8 @@ _UPSTREAM_RIGHTS = (
     "Of a worker, push or table source read by every reader of the namespace: whether its "
     "upstream restricts items per reader (`per_item`, which then needs collection_wide_ack) "
     "or not (`none`). A person's assignment without one is refused (422 "
-    "upstream_rights_missing) once every live process keeps declarations."
+    "upstream_rights_missing) once every live process keeps declarations. A source running "
+    "a mapped spec takes none: it needs collection_wide_ack."
 )
 
 
@@ -4844,7 +4862,10 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         "to 200 stored items; "
         "alone, on a source read by every reader of its collection that needs an "
         "acknowledgement: answer its exposure, reader count and the ack_hash that renews "
-        "it as collection_wide_ack. Each writes nothing.",
+        "it as collection_wide_ack; with a github source's private_repositories_attested "
+        "and its item changes alone: answer the probe and, when the attestation makes the "
+        "source need an acknowledgement, the exposure, reader count and ack_hash its "
+        "confirm sends. Each writes nothing.",
     )
     collection_wide_ack: str | None = Field(
         default=None,
@@ -4852,7 +4873,10 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         description="Namespace admins only, sent with no other change: "
         + _ACK_HASH
         + " It acknowledges or renews the source as it stands, at the reader count its "
-        "collection has now.",
+        "collection has now. Beside a github source's private_repositories_attested and its "
+        "item changes alone, it acknowledges the source as that update leaves it, which a "
+        "source that read public repositories alone needs; such an update from anyone else "
+        "stores the source withheld.",
     )
     upstream_rights: Literal["per_item", "none"] | None = Field(
         default=None,
@@ -5122,11 +5146,12 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         default_factory=list,
         description="What the call stored that it did not ask for: an acknowledgement left "
         "due, `collection_wide_ack` with reason acknowledgement_due, when a card edit names "
-        "a mailbox the mail source's acknowledgement does not cover, which withholds the "
-        "source from every reader until a person renews it, or before every live process "
-        "keeps acknowledgements leaves it due with no deadline. Only a card edit's stamp is "
-        "named: an item update that adds a root to an acknowledged source is not. [] when a "
-        "card edit stamped nothing.",
+        "a mailbox the mail source's acknowledgement does not cover, or an attestation of a "
+        "github source's private repositories from a bot or a service token makes the "
+        "source need one, either of which withholds the source from every reader until a "
+        "person acknowledges it, or before every live process keeps acknowledgements leaves "
+        "it due with no deadline. Only these stamps are named: an item update that adds a "
+        "root to an acknowledged source is not. [] when the call stamped nothing.",
     )
     profile: ProfileAnswer | None = Field(
         default=None,

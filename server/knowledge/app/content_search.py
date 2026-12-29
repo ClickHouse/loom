@@ -75,6 +75,7 @@ from server.knowledge.app import (
     content_glossary,
     document_rules,
     glossary_search,
+    org_lists,
     recall_check,
     vector_leg,
 )
@@ -254,9 +255,13 @@ async def _cancel[T](running: _Running[T], fresh: ch.ContentShardClient | None) 
 
 
 async def hedged[T](
-    shard: int, kind: str, run: Callable[[ch.ContentShardClient, str], Awaitable[T]]
+    shard: int,
+    kind: str,
+    run: Callable[[ch.ContentShardClient, str], Awaitable[T]],
+    ns_ids: Collection[int],
 ) -> T:
-    """`run(client, query_id)` on the shard's search service. Once this process has timed
+    """`run(client, query_id)` on the shard's search service, its statements tagged with the
+    namespaces `ns_ids` they read (`ch.namespaces_tag`). Once this process has timed
     `content_hedge_min_samples` answers of `kind` from the shard, a statement not answered
     by their p95 is sent again on a new connection, the first answer wins, and the other is
     cancelled by its query id after the answer. The winner's time joins the shard's
@@ -265,7 +270,8 @@ async def hedged[T](
     client = await content_directory.search_client(shard)
     started = time.monotonic()
     first_id = _query_id()
-    first = asyncio.ensure_future(run(client, first_id))
+    with ch.namespaces_tag(ns_ids):
+        first = asyncio.ensure_future(run(client, first_id))
     running: _Running[T] = {first: (client, first_id)}
     fresh: ch.ContentShardClient | None = None
     try:
@@ -278,7 +284,9 @@ async def hedged[T](
                     log.info("content search: no hedge connection; the first statement runs on")
                 else:
                     second_id = _query_id()
-                    running[asyncio.ensure_future(run(fresh, second_id))] = (fresh, second_id)
+                    with ch.namespaces_tag(ns_ids):
+                        second = asyncio.ensure_future(run(fresh, second_id))
+                    running[second] = (fresh, second_id)
         failure: BaseException | None = None
         while running:
             done, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
@@ -460,7 +468,8 @@ async def _read_plans(
     generation, caller = _slice_stats.generation, _caller(scope)
     started = time.monotonic()
     client = await content_directory.search_client(shard)
-    read = await vector_codes.slice_stats(client, org_id, models, scope, shown=shown)
+    with ch.namespaces_tag(models.keys()):
+        read = await vector_codes.slice_stats(client, org_id, models, scope, shown=shown)
     for ns, stats in read.items():
         key = (shard, org_id, ns, stats.model, caller, shown)
         _slice_stats.put(key, (started, stats), started=started, generation=generation)
@@ -493,6 +502,41 @@ def _readable_shares(plans: Iterable[Mapping[int, SliceStats]]) -> dict[int, flo
             rows[ns] += st.rows
             readable[ns] += st.readable
     return {ns: min(1.0, readable[ns] / n) for ns, n in rows.items() if n}
+
+
+async def _org_arm(
+    org_id: int, shards: Mapping[int, _Shard], vectors: Mapping[str, LegQuery], until: float
+) -> None:
+    """A whole-org search whose slices serve one model reads the org's lists on each shard
+    where the org's set covers every namespace it reads (`org_lists.search_lists`): one
+    scan of the lists it picks, in the same candidate statement. Every other shard, and
+    every shard when no set serves the search, reads its slices' own lists."""
+    stats = [st for s in shards.values() for st in s.stats.values()]
+    models = {st.model for st in stats}
+    if len(models) != 1:
+        return
+    (model,) = models
+    rows, readable = sum(st.rows for st in stats), sum(st.readable for st in stats)
+    try:
+        found = await asyncio.wait_for(
+            org_lists.search_lists(
+                org_id,
+                model,
+                vectors[model].vector,
+                readable_rows=readable,
+                share=min(1.0, readable / rows) if rows else 1.0,
+            ),
+            max(0.0, until - time.monotonic()),
+        )
+    except Exception as e:  # noqa: BLE001 — the slices' own lists answer without the org's
+        log.info("content search: the org's lists were not read (%s)", type(e).__name__)
+        return
+    if found is None:
+        return
+    lists, covered = found
+    for shard, s in shards.items():
+        if s.stats and all((shard, ns_id) in covered for ns_id in s.stats):
+            s.planned = dataclasses.replace(s.planned, org_lists=lists)
 
 
 # -- the candidate statements -------------------------------------------------------------
@@ -576,6 +620,7 @@ def _send(
         after=after,
         synonyms=synonyms,
         room=room,
+        org_lists=s.planned.org_lists,
     )
 
     def run(client: ch.ContentShardClient, query_id: str) -> Awaitable[ShardAnswer]:
@@ -587,7 +632,7 @@ def _send(
         statement_settings.update(run_with)
         return store.candidates(client, s.shard, org_id, sql, params, statement_settings)
 
-    return hedged(s.shard, kind, run)
+    return hedged(s.shard, kind, run, [e.ns_id for e in s.entries])
 
 
 @dataclass
@@ -807,6 +852,8 @@ async def _candidates(
     slice_count = sum(len(s.stats) for s in shards.values())
     for s in shards.values():
         s.planned = vector_leg.plan(s.stats, slice_count=slice_count)
+    if whole_org:
+        await _org_arm(org_id, shards, vectors, ready)
     keep, lexical = vector_leg.keep(len(shards)), completion_count(entries)
     stage_started = time.monotonic()
     sends = {
@@ -867,7 +914,10 @@ async def _complete(
 
     async def one(shard: int, part: list[Hit]) -> list[domain.Completed]:
         rows = await hedged(
-            shard, COMPLETION, lambda client, qid: store.completion(client, org_id, part, qid)
+            shard,
+            COMPLETION,
+            lambda client, qid: store.completion(client, org_id, part, qid),
+            {h.ns_id for h in part},
         )
         found: dict[tuple[int, int, int, int], tuple[bytes, dict[str, Any]]] = {}
         for row in rows:
@@ -952,7 +1002,8 @@ async def _admitted(
         entry = by_ns[ns_id]
         client = await content_directory.search_client(shard)
         groups = [bytes(c.head["access_group"]) for c in held.values()]
-        lists = await access_scope.group_lists(client, entry.org_id, ns_id, groups)
+        with ch.namespaces_tag([ns_id]):
+            lists = await access_scope.group_lists(client, entry.org_id, ns_id, groups)
         names = {k: str(i).encode() for i, k in enumerate(held)}
         found = {
             names[k]: MirroredCopy(bytes(c.head["access_group"]), str(c.head["access_checked_at"]))
@@ -986,7 +1037,12 @@ async def _check(
 
     async def one(shard: int, keys: list[PageKey]) -> dict[ChunkKey, _Checked]:
         sql, params = store.page_sql(org_id, keys, scope, check, shown=shown)
-        rows = await hedged(shard, PAGE, lambda client, qid: store.page(client, sql, params, qid))
+        rows = await hedged(
+            shard,
+            PAGE,
+            lambda client, qid: store.page(client, sql, params, qid),
+            {k.key[0] for k in keys},
+        )
         return {_key_of(r): _Checked(shard, r, list(r["segments"] or ())) for r in rows}
 
     by_shard = sorted(_page_keys(batch, wanted).items())
@@ -1011,7 +1067,10 @@ async def _read_segments(
     async def one(shard: int, keys: list[PageKey]) -> None:
         sql, params = store.segments_sql(org_id, keys)
         rows = await hedged(
-            shard, SEGMENTS, lambda client, qid: store.page(client, sql, params, qid)
+            shard,
+            SEGMENTS,
+            lambda client, qid: store.page(client, sql, params, qid),
+            {k.key[0] for k in keys},
         )
         for r in rows:
             checked[_key_of(r)].segments = list(r["segments"] or ())
@@ -1401,6 +1460,7 @@ async def search(
                 lambda client, qid: vector_codes.rescore(
                     client, org_id, part, vectors, query_id=qid
                 ),
+                {c.ns_id for c in part},
             )
             return (await lost.wait({shard: sent}, until)).get(shard, [])
 
@@ -1428,11 +1488,15 @@ async def search(
         )
         _timed(scope.shape, Stage.RESCORING, stage_started, sent=lost.sent or completing.sent)
         # Only a rescoring nothing cut short or lost a part of is a sample of the leg's
-        # recall.
+        # recall, and only of the shards that read their slices' own lists.
         if not (
             rescoring.cut or found.late or found.failed or found.cut or lost.failed or lost.cut
         ):
-            slices = {shard: scope.shards[shard].planned.slices for shard in found.answers}
+            slices = {
+                shard: s.planned.slices
+                for shard, s in scope.shards.items()
+                if shard in found.answers and s.planned.org_lists is None
+            }
             names = {e.ns_id: e.namespace for e in scope.entries}
             recall_check.offer(
                 org, org_id, slices, names, vectors, scope.access, rescoring.rescored, shown=shown

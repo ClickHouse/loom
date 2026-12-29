@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import functools
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -41,6 +42,7 @@ class Store:
     def __init__(self) -> None:
         self.statements: list[str] = []
         self.credential = "shared"
+        self.generation = ""  # a crawl source's listing's generation
         self.listed_at = datetime.now(UTC)
         self.access = {
             _uri(1): AccessList(domains=("example.com",)),
@@ -73,7 +75,12 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Store:
     ) -> list[dict[str, Any]]:
         note("active_sources")
         access = "observed" if s.observed else "mirrored"
-        row = {"namespace": "drive", "source_id": SID, "credential_mode": s.credential}
+        row = {
+            "namespace": "drive",
+            "name": "files",
+            "source_id": SID,
+            "credential_mode": s.credential,
+        }
         return (
             [{**row, "access": access}] if s.source_active and (observed or not s.observed) else []
         )
@@ -82,7 +89,15 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Store:
         note("listings")
         if s.observed:
             return []
-        return [{"namespace": m, "source_id": sid, "started_at": s.listed_at} for m, sid in pairs]
+        return [
+            {
+                "namespace": m,
+                "source_id": sid,
+                "started_at": s.listed_at,
+                "crawl_generation": s.generation,
+            }
+            for m, sid in pairs
+        ]
 
     async def metadata(org: str, pairs: Any) -> list[dict[str, Any]]:
         note("metadata")
@@ -157,6 +172,116 @@ async def test_no_items_or_no_people_read_nothing(store: Store) -> None:
     assert await item_check.check_for_readers(ORG, (), ["ada@example.com"]) == {"ada@example.com"}
     assert await item_check.check_for_readers(ORG, ITEMS, []) == frozenset()
     assert store.statements == []
+
+
+async def test_each_item_answers_the_people_its_own_list_admits(store: Store) -> None:
+    """Fails when an item is judged by another item's list, or when the statements grow
+    with the items: each item's people are judged by that item's list alone, in one read."""
+    asked = {
+        ITEMS[0]: ["ada@example.com", "dee@other.example"],
+        ITEMS[1]: ["bo@example.com", "cy@example.com"],
+    }
+    got = await item_check.readers_by_item(ORG, asked)
+    assert got == {ITEMS[0]: ({"ada@example.com"}, set()), ITEMS[1]: ({"bo@example.com"}, set())}
+    assert store.statements.count("metadata") == 1
+
+
+async def test_first_only_stops_at_the_first_admitted_person(store: Store) -> None:
+    asked = {ITEMS[1]: ["cy@example.com", "ada@example.com", "bo@example.com"]}
+    got = await item_check.readers_by_item(ORG, asked, first_only=True)
+    assert got == {ITEMS[1]: ({"ada@example.com"}, set())}
+
+
+async def test_an_item_that_cannot_be_judged_is_left_out_and_one_that_refuses_is_empty(
+    store: Store,
+) -> None:
+    """Fails when an item the check cannot judge reads as a list that refuses everyone,
+    which would name a decision unreviewed or an owner refused on a guess."""
+    asked = {ITEMS[0]: ["dee@other.example"], ITEMS[1]: ["cy@example.com"]}
+    nobody = item_check.ItemReaders(frozenset())
+    assert await item_check.readers_by_item(ORG, asked) == dict.fromkeys(ITEMS, nobody)
+    store.credential = "connected"
+    assert await item_check.readers_by_item(ORG, asked) == {}
+    store.credential = "shared"
+    store.fail = True
+    assert await item_check.readers_by_item(ORG, asked) is None
+    assert await item_check.readers_by_item(ORG, {}) == {}
+
+
+async def test_a_refused_person_whose_identity_is_unresolved_is_named_apart(store: Store) -> None:
+    """Fails when a person whose identity could not be resolved (`handle` here, which the
+    stub resolves to none) reads as refused, which would name a decision unreviewed or an
+    owner refused because one identity read reached its bound, or when that person drops
+    the item's verdict on everyone else asked; a `first_only` check stops at the first
+    admitted person."""
+    asked = {ITEMS[0]: ["ada@example.com", "handle"], ITEMS[1]: ["handle", "cy@example.com"]}
+    assert await item_check.readers_by_item(ORG, asked) == {
+        ITEMS[0]: ({"ada@example.com"}, {"handle"}),
+        ITEMS[1]: (set(), {"handle"}),
+    }
+    got = await item_check.readers_by_item(ORG, asked, first_only=True)
+    assert got == {ITEMS[0]: ({"ada@example.com"}, set()), ITEMS[1]: (set(), {"handle"})}
+
+
+async def test_a_crawl_item_is_judged_by_its_listing_of_the_current_generation(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an item of a crawl-credential source whose approval a read honours is
+    left unjudged, when one listed under another generation or whose approval fails is
+    judged, or when a write's check for readers judges one."""
+    from server.knowledge.app import crawl_authority
+    from server.knowledge.store import sources as source_store
+
+    approved = [True]
+
+    async def latest_source(org: str, namespace: str, name: str) -> Any:
+        assert (namespace, name) == ("drive", "files")
+        return SimpleNamespace(source_id=SID, crawl_generation="g2")
+
+    async def validate_indexed(source: Any) -> None:
+        if not approved[0]:
+            raise RuntimeError("the approval expired")
+
+    monkeypatch.setattr(source_store, "latest_source", latest_source)
+    monkeypatch.setattr(crawl_authority, "validate_indexed", validate_indexed)
+    store.credential, store.generation = "crawl", "g2"
+    asked = {ITEMS[1]: ["ada@example.com", "cy@example.com"]}
+    assert await item_check.readers_by_item(ORG, asked) == {ITEMS[1]: ({"ada@example.com"}, set())}
+    store.generation = "g1"
+    assert await item_check.readers_by_item(ORG, asked) == {}
+    store.generation, approved[0] = "g2", False
+    assert await item_check.readers_by_item(ORG, asked) == {}
+    approved[0] = True
+    assert await item_check.check_for_readers(ORG, [ITEMS[1]], ["ada@example.com"]) == set()
+
+
+async def test_a_write_check_reads_no_listing_once_an_item_cannot_be_judged(store: Store) -> None:
+    """Fails when a check for readers, which needs every item judged, reads the listings
+    after an item's source turned out to read under a credential it does not judge."""
+    store.credential = "connected"
+    assert await item_check.check_for_readers(ORG, ITEMS, ["ada@example.com"]) == set()
+    assert "listings" not in store.statements
+
+
+async def test_items_sharing_a_list_judge_each_person_once(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when each of many items with one list judges every person again, which grows
+    the work with the items times the people."""
+    judged: list[str] = []
+    real = item_check._admits_all
+
+    def counting(evidence: Any, reader: Any, held: Any, owners: Any) -> bool:
+        judged.append(reader.subject if reader is not None else "")
+        return real(evidence, reader, held, owners)
+
+    monkeypatch.setattr(item_check, "_admits_all", counting)
+    store.access[_uri(3)] = store.access[_uri(2)]
+    shared = (ITEMS[1], ItemRef(MIRROR, _uri(3)))
+    people = ["cy@example.com", "ada@example.com"]
+    got = await item_check.readers_by_item(ORG, dict.fromkeys(shared, people))
+    assert got == dict.fromkeys(shared, ({"ada@example.com"}, set()))
+    assert sorted(judged) == ["ada@example.com", "cy@example.com"]
 
 
 async def test_group_members_are_judged_under_each_items_own_source(

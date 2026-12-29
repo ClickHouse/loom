@@ -46,7 +46,6 @@ from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.knowledge.app.readable import readable_namespaces
 from server.memory.app import (
-    decision_mirror,
     key_holders,
     private_echo,
     private_notes,
@@ -56,6 +55,7 @@ from server.memory.app import (
 )
 from server.memory.app.labels import NO_LINE, Line, WriteContext, line_label, one_call
 from server.memory.domain import labels
+from server.memory.domain.decision_schema import is_item_key
 from server.memory.domain.read_receipts import MEMORY
 from server.memory.domain.run_reads import PARENT_CHAIN_MAX
 from server.memory.domain.trust import subject_of
@@ -507,12 +507,12 @@ async def _recalled_keys(ch: Any, org: str, ns: str, run_id: str) -> list[str] |
 
 async def _hide_item_keys(runs: list[RunRow], org: str, namespace: str) -> None:
     """Drop from the recalled keys each of `runs` stores every per-item decision's key
-    (`decision_mirror.is_item_key`) at which the namespace holds no row the caller reads:
+    (`decision_schema.is_item_key`) at which the namespace holds no row the caller reads:
     such a decision is in the namespace's mirror, served only to the people its item's list
     admits. A begin and a close leave such a key out (`private_notes.split_keys`); a read
     holds to the same rule whatever a row holds. No such key, no read."""
     stored = [_key_list(run.metadata, RECALLED) for run in runs]
-    items = {k for keys in stored for k in keys if decision_mirror.is_item_key(k)}
+    items = {k for keys in stored for k in keys if is_item_key(k)}
     if not items:
         return
     hidden = items - await key_holders.keys_held(org, namespace, list(items))

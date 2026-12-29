@@ -72,7 +72,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 from itertools import islice
-from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast, overload
+from typing import TYPE_CHECKING, Any, Final, Literal, NoReturn, Protocol, cast, overload
 from urllib.parse import urlencode
 
 from server.auth import aliases, machines, namespace_labels, own_namespace, reach
@@ -214,6 +214,15 @@ DECISION_FROM_ITEMS_TEXT: Final = (
     "was written. Save it with memory.set, which serves it only to readers those documents "
     "admit, or send it from a run that read none once this writer's reads of them have left "
     "labels_token_run_window_s."
+)
+# The same for a decision stored in an access mirror (`refuse_drawn_from_other_items`),
+# read through its own document's list alone: refused for text drawn from any other.
+DECISION_FROM_OTHER_ITEMS_TEXT: Final = (
+    "This text draws on restricted documents this writer read besides the one the decision "
+    "is read through, and the decision and its reviews are served by that document's list "
+    "alone; nothing was written. Save it with memory.set, which serves it only to readers "
+    "those documents admit, or send it from a run that read none once this writer's reads "
+    "of them have left labels_token_run_window_s."
 )
 LABEL_TOO_WIDE_TEXT: Final = (
     "This write's label names {n} namespaces after removals, past "
@@ -929,12 +938,47 @@ async def _hold(ctx: WriteContext, ev: rules.ItemEvidence) -> None:
 async def refuse_drawn_from_items(ctx: WriteContext, text: str = DECISION_FROM_ITEMS_TEXT) -> None:
     """Refuse a decision's, a review's or a typed record's text, served across its
     namespace with no item, when per-item reads attribute it (`item_reads_for_write`, whose
-    own refusals pass through): 422 `derived_from_mirror` with `text`, counted as a refused
-    write drawn from a mirror. Nothing with no writer."""
-    if not (await item_reads_for_write(ctx)).entries:
+    own refusals pass through): 422 `derived_from_mirror` with `text` (`_refuse_drawn`).
+    Nothing with no writer."""
+    if (await item_reads_for_write(ctx)).entries:
+        _refuse_drawn(ctx, text)
+
+
+async def refuse_drawn_from_other_items(
+    ctx: WriteContext, own: Callable[[], Awaitable[ItemRef | None]]
+) -> None:
+    """Refuse the text of a review of a decision stored in an access mirror when per-item
+    reads attribute it (`item_reads_for_write`, whose own refusals pass through) to any
+    item but the one the decision is read through (`own`, asked only once the reads hold
+    an item; None leaves every item another): 422 `derived_from_mirror` with
+    `DECISION_FROM_OTHER_ITEMS_TEXT` (`_refuse_drawn`), naming at most
+    `write_label_max_items` of those items and counting them all only to a caller every
+    one of their lists admits. Each read of the decision checks the list of
+    its own item as it stands, and neither the decision nor its review records keep any
+    other item, so text drawn from one is refused whatever its list admits now. Nothing
+    with no writer."""
+    found = await item_reads_for_write(ctx)
+    if not found.entries:
         return
-    metrics.count_write_derived_from_mirror("refused", cast(Principal, ctx.principal).kind)
-    raise DerivedFromMirrorError(text, namespaces=())
+    read_through = await own()
+    others = sorted({e.item for e in found.entries if e.item != read_through})
+    if not others:
+        return
+    if not await _caller_admitted(ctx.org, others):
+        _refuse_drawn(ctx, DECISION_FROM_OTHER_ITEMS_TEXT)
+    named = [_item_ref(i) for i in others[: int(settings.write_label_max_items)]]
+    _refuse_drawn(ctx, DECISION_FROM_OTHER_ITEMS_TEXT, items=(named, len(others)))
+
+
+def _refuse_drawn(
+    ctx: WriteContext, text: str, *, items: tuple[Sequence[str], int] | None = None
+) -> NoReturn:
+    """422 `derived_from_mirror` with `text` and, for a caller who may be told, `items`:
+    the items named and the count of them all. Counted as a refused write drawn from a
+    mirror unless it is a dry run, which stores nothing."""
+    if not ctx.dry_run:
+        metrics.count_write_derived_from_mirror("refused", cast(Principal, ctx.principal).kind)
+    raise DerivedFromMirrorError(text, namespaces=(), items=items)
 
 
 async def _identity_held_s(ctx: WriteContext, ev: rules.ItemEvidence) -> int:

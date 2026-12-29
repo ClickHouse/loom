@@ -36,7 +36,8 @@ export function NamesReplaced({
             <p key={JSON.stringify([m.memory_id, m.name])} className="m-0">
               Names <code className="font-mono">{m.name}</code>. A {U.aboutChanged(m)}:{" "}
               <Link component="button" type="button" size="sm" onClick={() => onOpen(m)}>
-                {m.namespace === namespace ? m.memory_key : `${m.namespace}/${m.memory_key}`}
+                {m.namespace === namespace ? "" : `${m.namespace}/`}
+                {U.memoryLabel(m.memory_key, m.memory_id)}
               </Link>
               . {U.CHECK_FIRST}
             </p>

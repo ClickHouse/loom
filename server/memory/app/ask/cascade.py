@@ -707,8 +707,10 @@ async def _run_deep_pass(
     """The deep-evidence selection over the ranked pool —
     shared by the serial call and the pre-started task. When `held_out` (the ask's pool
     holds probationary rows out), the turns it opens leave out what probation holds.
-    The selector's prompt lists each candidate's excerpt, so when a candidate is a raw
-    session turn or a fact shown as its source passage its call skips the response cache
+    The selector's prompt lists each candidate's excerpt, the ranked rows past the window
+    too: its cache row lists them by the keys the ask published for its pool and its
+    ranked rows (`synthesis._publish_window_keys`), and when a candidate is a raw session
+    turn or a fact shown as its source passage its call skips the response cache
     (`synthesis._uncached_when`)."""
     from server.memory.app.deep_evidence import deep_evidence_pass
 

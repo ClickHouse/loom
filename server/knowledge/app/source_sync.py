@@ -140,6 +140,7 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import AbstractAsyncContextManager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum, StrEnum
@@ -323,6 +324,11 @@ log = logging.getLogger("loom.knowledge.source_sync")
 PENDING_OLDEST = "follow_pending_oldest"
 
 WORKER = "knowledge_source_sync"
+# True through the turn of a source in a content namespace, set once by `_sync_one`, which
+# knows the pass's content namespaces: `_source_full` reads it, so such a source holds any
+# number of documents, its org's quotas holding them
+# (docs/architecture/content-shards.md#quotas).
+_in_content_namespace: ContextVar[bool] = ContextVar("source_sync_in_content", default=False)
 # The worker whose turns start from a request marker; a prompt turn is recorded under it.
 REQUEST_WORKER = "knowledge_source_requests"
 # The share of the pass deadline after which no new source is started.
@@ -1670,9 +1676,11 @@ async def _sync_one(
     if src.org not in run.slots_full:
         async with gate.turn_slot(src.org) as held:
             if held:
+                token = _in_content_namespace.set(True)
                 try:
                     return await _sync_kind(src, run, result, lease_wait_s=lease_wait_s)
                 finally:
+                    _in_content_namespace.reset(token)
                     run.slots_full.discard(src.org)
         run.slots_full.add(src.org)
     if run.prompt:
@@ -3080,7 +3088,11 @@ def index_with_room(turn: TurnResult, copies: list[dict[str, str]]) -> dict[str,
 
 async def _source_full(src: KnowledgeSource, turn: TurnResult) -> bool:
     """Whether the source holds its bound, so a new item is held back unfetched: from
-    the turn's read of every copy, else from one count a turn."""
+    the turn's read of every copy, else from one count a turn; never in a content
+    namespace, where a sync reads its stored copies by key and the writer's batch checks
+    its org's quotas, so nothing is counted."""
+    if _in_content_namespace.get():
+        return False
     if turn.room is _Unread.UNREAD:
         turn.room = max(0, turn.bound - await store.count_documents(src.org, *home(src)))
     return turn.room <= 0

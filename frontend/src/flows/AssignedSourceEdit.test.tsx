@@ -1061,5 +1061,60 @@ describe("AssignedSourceEditDialog", () => {
         { ...(sent(PREVIEW)[1] as Record<string, unknown>), collection_wide_ack: ACK_HASH },
       ]);
     });
+
+    // Fails when a source running a mapped spec, which takes no declaration (the server
+    // ignores or refuses one), is offered the declaration, cannot switch to everyone
+    // without it, or saves the switch without the acknowledgement its review asks for.
+    it("a mapped spec switches to everyone with no declaration, acknowledged", async () => {
+      serve({
+        inspect: () => ({ ...MIRRORED_DETAIL, reader: "mcp_mapped" }),
+        preview: () => widened({ ack_hash: ACK_HASH, reader_count: 12 }),
+        assign: () => ({ name: "notes", source_id: "s", created: false, changed: true, switch: "widen" }),
+      });
+      const { onOpenChange } = open();
+      await documents();
+      fireEvent.click(screen.getByRole("radio", { name: EVERYONE_RADIO }));
+      expect(screen.queryByRole("radio", { name: PER_ITEM })).toBeNull();
+      expect(button("Review")).not.toBeDisabled();
+      fireEvent.click(button("Review"));
+      await waitFor(() => expect(sent(PREVIEW)).toHaveLength(1));
+      expect(sent(PREVIEW)[0]).toMatchObject({ access: "namespace", reader: "mcp_mapped" });
+      expect(sent(PREVIEW)[0]).not.toHaveProperty("upstream_rights");
+      fireEvent.click(await screen.findByRole("checkbox", { name: ACK }));
+      await waitFor(() => expect(button("Confirm")).not.toBeDisabled());
+      fireEvent.click(button("Confirm"));
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      expect(sent(ASSIGN)).toEqual([
+        {
+          ...(sent(PREVIEW)[0] as Record<string, unknown>),
+          preview_sha256: "c3".repeat(32),
+          collection_wide_ack: ACK_HASH,
+        },
+      ]);
+    });
+
+    // Fails when an edit that adds a document to a namespace source, which the server asks
+    // to acknowledge again, saves without the hash its review answered because the edit
+    // neither switches nor declares.
+    it("an added document of a namespace source is acknowledged when its review asks", async () => {
+      serve({
+        inspect: () => ({ ...DETAIL, reader: "http_mapped" }),
+        preview: () => previewed({ ack_hash: ACK_HASH, reader_count: 3, item_count: 3 }),
+        assign: () => ({ name: "notes", source_id: "s", created: false, changed: true }),
+      });
+      const { onOpenChange } = open();
+      await documents();
+      expect(screen.queryByRole("radio", { name: PER_ITEM })).toBeNull();
+      await review("page-1\npage-2\npage-3");
+      expect(sent(PREVIEW)[0]).not.toHaveProperty("upstream_rights");
+      expect(button("Save")).toBeDisabled();
+      fireEvent.click(await screen.findByRole("checkbox", { name: ACK }));
+      await waitFor(() => expect(button("Save")).not.toBeDisabled());
+      fireEvent.click(button("Save"));
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      expect(sent(ASSIGN)).toEqual([
+        { ...(sent(PREVIEW)[0] as Record<string, unknown>), collection_wide_ack: ACK_HASH },
+      ]);
+    });
   });
 });

@@ -2577,6 +2577,12 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
             "the epoch before its own: no reply carries one, and its rows are served only from "
             "the shard, through heads that carry their label sets"
         ),
+        "loom.content_org_lists": (
+            "an org's IVF lists over its content namespaces: each list's sums of its members' "
+            "vectors and the tree above them, which a whole-org search routes a query by; a "
+            "read takes list ids from them and serves none, and its rows are served only from "
+            "the shards, through heads that carry their label sets"
+        ),
         "loom.memory_ivf": _CLUSTERED_COPY,
         "loom.memory_chunk_ivf": _CLUSTERED_COPY,
         "loom.vector_centroids": (
@@ -2858,6 +2864,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "content.chunk_terms",
                 "content.vectors",
                 "content.vector_codes",
+                "content.vector_codes_org",
                 "content.access_groups",
                 "content.access_members",
                 "content.sync_entries",

@@ -1274,6 +1274,7 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
             "delete_namespaces": _none,
             "source_link_hosts": _no_rows,
             "read_mail": _no_map,
+            "read_ack_fields": _no_map,
         },
         unread: {
             "insert": _none,
@@ -2934,6 +2935,19 @@ def _double_bound_at_import(modules_before: set[str]) -> bool:
         for name in _source_modules_since(modules_before)
         for value in vars(sys.modules[name]).values()
     )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _op_registry_imported() -> None:
+    """Import the op registry, and with it the module of every op's handler, before the
+    first test, as a server imports it before it serves (`server.main`). A handler imports
+    the registry inside a function (`labels.WriteContext.current`), so a run of files that
+    do not import it would first import those modules inside a test: inside the test's time
+    bounds and under its doubles, and `_test_double_bound_at_import_dropped` would drop them
+    all after it, for the next test to import again. A session-scoped setup is outside that
+    window.
+    """
+    import server.operations.registry  # noqa: F401 — imported for the modules it loads
 
 
 @pytest.fixture(autouse=True)

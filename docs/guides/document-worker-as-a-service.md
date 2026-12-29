@@ -1261,7 +1261,7 @@ role cannot be checked, so it is refused too.
 | `access`                | `namespace` or `per_document`: who reads the copies. Required.                                                                                                                          |
 | `deletion_mode`         | `column` or `snapshot`: how a document leaves the table. Required.                                                                                                                      |
 | `permission_lag_s`      | With `access: per_document` alone: the seconds a row is sent after its list was read, 60 to 604,800, and no less than the bound's floor. Required.                                      |
-| `acl_columns`           | With `access: namespace` alone: `ignore` to map access columns the reader reads none of. Default `use`.                                                                                 |
+| `acl_columns`           | With `access: namespace` alone: `ignore` maps access columns the reader reads none of, and its source needs an acknowledgement ([table contract 1](#table-contract-1)). Default `use`.  |
 | `origin`                | The HTTP interface of the ClickHouse, `https://host[:port]`. Required. A profile with a `credential_file` is refused.                                                                   |
 | `database`, `table`     | The table or view to read. Required.                                                                                                                                                    |
 | `final`                 | Read the table with `FINAL`. Default `false`.                                                                                                                                           |
@@ -1309,7 +1309,25 @@ the administrator who approves the profile approves them too.
 **Who reads the copies (`access`).**
 
 - `namespace`: every reader of the source's namespace reads every copy. The profile maps
-  no access column, or sets `acl_columns: ignore`, and then no statement reads one.
+  no access column, or sets `acl_columns: ignore`, and then no statement reads one. Each
+  commit of a turn tells the server what the profile does with the access columns, and a
+  turn whose profile sets `ignore` sends a commit before its first upload. A source whose
+  profile sets `ignore` needs a person's acknowledgement whatever it declares in
+  `upstream_rights`, as the table's rows keep access the copies do not: from that first
+  commit, one no person acknowledged is withheld from every reader, with no grace
+  period, before any copy of the turn lands, until a person acknowledges it
+  ([acknowledging a collection-wide source](../features/knowledge.md#acknowledging-a-collection-wide-source)).
+  A source that declares `none` takes no acknowledgement before that first report, so once
+  its worker runs a build that sends it, a person with the admin role acknowledges the
+  withheld source with **Renew** on its card. Declaring `per_item` beforehand stores the
+  acknowledgement with the declaration instead, and nothing is withheld: a person with the
+  admin role runs
+  `loom knowledge source update --namespace <ns> --name <source> --upstream-rights per_item --dry-run`,
+  then the same command without `--dry-run` and with `--collection-wide-ack` and the
+  printed hash (a service account's token is refused 403 `person_only`), or a person who
+  assigned the source declares it in its **Edit assignment**, whose review asks for the
+  acknowledgement. A server of an older build ignores the report, and the declaration
+  decides.
 - `per_document`: each row says who reads its copy, in `acl_emails`, `acl_groups`,
   `acl_domains` and `acl_anyone`, and when that list was read upstream, in
   `acl_checked_at`. The profile maps all five and sets `permission_lag_s`. Such a source
