@@ -146,7 +146,7 @@ class Settle:
     ended moves, at this cell, given the points of the stores the restore restored.
     `held` names every org it settled held, `moved` every org it settled moved away, and
     `emptied_again` those whose removal deletes it ran again. They are sets: a restore that
-    restarts on placement growth settles every row again."""
+    restarts on placement growth settles again every row a move left."""
 
     def __init__(
         self,

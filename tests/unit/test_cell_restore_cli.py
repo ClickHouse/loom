@@ -409,8 +409,8 @@ def test_a_configuration_change_on_restart_reports_partly_restored(monkeypatch, 
 
 
 def test_a_restart_on_placement_growth_names_each_settled_org_once(monkeypatch, capsys):
-    """A restart settles every row again: the answer names each org once, and still names
-    one whose deletes ran only before the restart."""
+    """A restart settles again every row a move left: the answer names each org once, and
+    still names one whose deletes ran only before the restart."""
     from server.cli import cell_move, cell_restore_triggers
     from server.cli import cell_restore_moves as restore_moves
     from tests.unit.test_cell_move_remove import HOUR, FakeConn, FakeDirectory, T, _row
