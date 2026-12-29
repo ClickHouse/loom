@@ -228,6 +228,14 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         "loom.namespace_policies",
         frozenset({"version"}),
     ),
+    # The columns a replacing chunk row takes from the row it replaces; its builder sets
+    # the row's place and its two stamps itself (`set_chunks._chunk_state_row`).
+    (
+        "server.memory.app.set_chunks",
+        "_CHUNK_COLUMNS",
+        "loom.memory_chunks",
+        frozenset({"org", "namespace", "created_at", "tombstoned_at"}),
+    ),
 ]
 
 

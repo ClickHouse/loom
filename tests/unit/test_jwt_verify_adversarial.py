@@ -291,6 +291,38 @@ def test_a_working_claim_is_absent_null_or_an_object_of_role_names() -> None:
         assert _refused(_hs(_claims(ns_working=value))) == refused
 
 
+def test_only_an_answer_token_made_for_its_subject_names_the_bot_it_acts_through() -> None:
+    """`impersonated_by` on a token is an assistant answer's: the bot whose call for the
+    subject it serves. On any other token, or naming anything but a bot, it would make a
+    bot's reach read as acting for the subject, so the token is refused."""
+    answer = _claims(jti="assistant-answer-1", creator="alice")
+    assert verify_token(_hs(answer)).impersonated_by == ""
+    assert verify_token(_hs({**answer, "impersonated_by": "sa:desk"})).impersonated_by == "sa:desk"
+    refused = "claim 'impersonated_by' is carried only by an answer for a bot's call"
+    for claims in (
+        {**answer, "impersonated_by": "desk"},
+        {**answer, "impersonated_by": "sa:"},
+        {**answer, "impersonated_by": ["sa:desk"]},
+        {**_claims(jti="t-1", creator="alice"), "impersonated_by": "sa:desk"},
+        {**_claims(jti="assistant-answer-1"), "impersonated_by": "sa:desk"},
+    ):
+        assert _refused(_hs(claims)) == refused, claims
+    # A delegation token's answer keeps its bot in `act`: that bot reads as the person and
+    # never acts for them.
+    consent = "c" * 32
+    delegated = {
+        **answer,
+        "act": {"sub": "sa:desk"},
+        "delegation_id": consent,
+        "parents": [consent],
+        "parent_subjects": ["sa:desk"],
+        "parent_iats": [answer["iat"]],
+        "ceiling_bound": True,
+    }
+    assert verify_token(_hs(delegated)).act == "sa:desk"
+    assert _refused(_hs({**delegated, "impersonated_by": "sa:desk"})) == refused
+
+
 @pytest.mark.parametrize("claim", _NOT_FOR_END_USERS)
 def test_an_end_user_token_carries_no_claim_of_another_principal(
     monkeypatch: pytest.MonkeyPatch, claim: str

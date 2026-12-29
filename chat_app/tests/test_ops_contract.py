@@ -1,5 +1,6 @@
 """The commands, the Home and the welcome call Loom only through stable ops that read:
-none asks a model, and none writes."""
+none asks a model, and none writes. A direct message under consented delegation calls
+stable ops besides its answer, and writes only through the ops `WRITES_ALLOWED` names."""
 
 from __future__ import annotations
 
@@ -8,11 +9,11 @@ from collections.abc import Callable
 import pytest
 from conftest import T0
 from core.catalogs import answer, card, conversation_started, home_opened, waiting
-from core.turns import both_passes, put
+from core.turns import both_passes, consented, put
 from fake_loom import FakeLoom
 from loom.ops import spec
 from loom_chat_app import commands
-from loom_chat_app.adapters.testing import MemoryPlatform
+from loom_chat_app.adapters.testing import MemoryPlatform, member
 from loom_chat_app.config import CommandWords
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.store.base import Store
@@ -43,6 +44,36 @@ async def test_every_op_the_commands_home_and_welcome_call_is_stable_and_reads(
     assert "assistant.ask" not in fake_loom.ops and fake_loom.requests == []
     for op in set(fake_loom.ops):
         assert (spec(op).maturity, spec(op).read_only) == ("stable", True), op
+
+
+# The ops a direct-message turn under consented delegation may call that write, and why.
+WRITES_ALLOWED = {
+    # The SDK's `token_for` asks Loom to sign a consent link for a person with no grant,
+    # and Loom records each link it signs.
+    "delegation.consent_link": "token_for signs a consent link",
+}
+
+
+@pytest.mark.parametrize("backend", ["embedded"], indirect=True)
+async def test_a_delegated_direct_message_calls_stable_ops_and_writes_only_where_allowed(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_delegating: Callable[..., Runner],
+) -> None:
+    platform.people["member-1"] = member("member-1")
+    # One answer acting for an asker with no consent, who gets the link; one under the
+    # token their consent gives.
+    await put(store, platform, "m1", thread_key="m1")
+    await both_passes(store, make_delegating())
+    await consented(store, platform, fake_loom)
+    await put(store, platform, "m2", thread_key="m2")
+    await both_passes(store, make_delegating())
+    assert [p.payload.entry for p in platform.posts] == ["answer", "consent_line", "answer"]
+    assert fake_loom.ops == ["delegation.consent_link", "assistant.ask", "assistant.ask"]
+    for op in set(fake_loom.ops) - {"assistant.ask"}:
+        assert spec(op).maturity == "stable", op
+        assert spec(op).read_only or op in WRITES_ALLOWED, op
 
 
 def test_the_commands_are_the_three_reads_and_match_only_a_whole_message() -> None:

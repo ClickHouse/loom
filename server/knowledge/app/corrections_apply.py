@@ -7,8 +7,8 @@ they read. Under the correction's claim each item is published through its recor
 own path as the reviewer's own write, under the target row's identity, with the
 correction and the item as its trace, and its outcome is stored before the next item
 begins: a memory item through `memory.set`; a definition item through `memory.set` and
-then the promotion that names the written hash; a procedure item through
-`procedure.revise`.
+then the promotion that names the hash a read of the written row serves; a procedure
+item through `procedure.revise`.
 
 Nothing is published twice. Before any judgment the head of every item that has no
 `applied` outcome is read: one that carries the item's trace and the hash of its value
@@ -76,8 +76,9 @@ log = logging.getLogger(__name__)
 
 # One accept holds the correction's claim for the resume read, the recheck, every item's
 # write and outcome and the reports' lines: ten items, each one memory write and one row
-# version, with one promotion for a definition; then ten reports, each one read of what
-# its item published and one report write, and one row version for their lines.
+# version, with a read of the written row and one promotion for a definition; then ten
+# reports, each one read of what its item published and one report write, and one row
+# version for their lines.
 CLAIM_TTL_S = 120.0  # not a setting: one accept's bound, not a capacity
 CLAIM_WAIT_S = 5.0  # not a setting: how long a second reviewer waits their turn
 
@@ -193,7 +194,7 @@ async def _found_again(
     from server.memory.app.procedure import served_revision
     from server.memory.app.procedure_evolve import pending_revision
 
-    if head is None or not plans.own_write(row["correction_id"], item, head):
+    if head is None or not await plans.own_row(row, item, head):
         return None, False
     if item["action"] == plan_rules.PROCEDURE:
         value: dict[str, Any] = dict(head.value)  # type: ignore[arg-type]
@@ -321,8 +322,8 @@ def _refusals(item: dict[str, Any]) -> Iterator[None]:
 
 
 async def _promote(row: dict[str, Any], item: dict[str, Any], written: Any) -> dict[str, Any]:
-    """Promote the definition row `written` for `item`, naming the hash of the written
-    content, as the review of a definition draft promotes one, and answer the item's
+    """Promote the definition row `written` for `item`, naming the hash `written`
+    carries, as the review of a definition draft promotes one, and answer the item's
     outcome: `applied` once the promotion answered, `refused` with its code when it
     refused. The row stays either way, carrying the trace: the next accept promotes it."""
     from server.memory.app import promote
@@ -411,9 +412,24 @@ async def _publish(
             await definition_review.preflight(
                 row["org"], row["namespace"], item["target"]["memory_key"], item["value"]
             )
-        return await _promote(row, item, await _write(row, item, head))
+        written = await _write(row, item, head)
+        return await _promote(row, item, await _as_served(row, item, written))
     except _Refused as refused:
         return refused.outcome
+
+
+async def _as_served(row: dict[str, Any], item: dict[str, Any], written: Any) -> Any:
+    """The definition row `written`, the answer of its `memory.set`, as a read serves
+    it. The promotion compares the hash it approves with the hash of the value its own
+    read serves, and a ClickHouse read serves an object as its JSON column renders it:
+    a value with a null member, an empty object, a whole float or a dotted key is
+    served under another hash than the write answered. A head that is not this plan's
+    own write (`plans.own_row`) leaves `written`, so the promotion refuses the text
+    another writer left at the key."""
+    head = await plans.exact_row(row, item["target"])
+    if head is not None and await plans.own_row(row, item, head):
+        return head
+    return written
 
 
 async def _write(row: dict[str, Any], item: dict[str, Any], head: MemoryGetOutput | None) -> Any:

@@ -410,7 +410,8 @@ _DISCLOSURE = (
     "Whether a row drawn from the source's items may be published to readers an item's "
     "list leaves out: declassify_role (by a person who holds the declassify role on the "
     "collection and is on every item's list) or off. A mirrored source also answers off "
-    "when its controls could not be read (`degraded` names disclosure_unread)."
+    "when its controls could not be read or store a value this build does not write "
+    "(`degraded` names disclosure_unread)."
 )
 # A source read's counts of an assigned source's access lists, answered only to a namespace
 # admin and dropped when None, and what each says.
