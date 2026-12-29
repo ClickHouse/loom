@@ -26217,10 +26217,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       people N-1 counted, since a shape is proposed once, and an operation approved from
       it carries them in its description until an admin edits the spec. N's first pass
       over the source proposes a shape N-1 left, among the 20 with the most runs of the
-      shapes past the thresholds that have no draft and no operation. No stored row
-      changes, so a rollback needs no step: N-1's pass counts the newest versions'
-      writers. `tests/unit/test_live_promotion_pass.py` checks N's side, and the
-      mixed-version gate does not check this rule.
+      shapes past the thresholds that hold a record a spec may copy and have no draft and
+      no operation. No stored row changes, so a rollback needs no step: N-1's pass counts
+      the newest versions' writers. `tests/unit/test_live_promotion_pass.py` checks N's
+      side, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

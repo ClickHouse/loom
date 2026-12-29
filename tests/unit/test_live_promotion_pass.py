@@ -504,11 +504,11 @@ def _head(
     age_days: int = 0,
     sensitivity: str = "",
     label_set_id: int = 0,
-    removed: str = "",
+    reach_removed: str = "",
 ) -> tuple[str, ...]:
-    """The values of `_HEAD_COLUMNS`: the record `_version` writes at version 10, deleted,
-    in another status, created `age_days` ago, classed `sensitivity`, under the label set
-    `label_set_id` or with the removal `removed`."""
+    """The values of `_HEAD_COLUMNS`: the record `_version` writes at version 10,
+    deleted, in another status, created `age_days` ago, classed `sensitivity`, under the
+    label set `label_set_id` or with the removal `reach_removed`."""
     return (
         *_version(shape12, run, 10, actor),
         "now()" if tombstoned else "NULL",
@@ -516,7 +516,7 @@ def _head(
         f"now() - toIntervalDay({age_days})",
         f"'{sensitivity}'",
         str(label_set_id),
-        f"['{removed}']" if removed else "[]",
+        f"['{reach_removed}']" if reach_removed else "[]",
     )
 
 
@@ -552,8 +552,8 @@ async def test_a_shape_counts_each_record_for_the_person_whose_answer_kept_it() 
     removed = _version(SHAPE, 9, 10, BEN, source_id="src-old")
     kept = [
         # An earlier version of a record under no trace of the live plane names nobody,
-        # and neither does one of the same key that another tenant or agent holds, or one
-        # of another type.
+        # and neither does one of the same key that another tenant, agent, user or session
+        # holds, or one of another type.
         _version(SHAPE, 1, 5, DEE, trace="import:batch"),
         _version(SHAPE, 1, 4, DEE, org="other"),
         _version(SHAPE, 1, 4, DEE, namespace="other"),
@@ -614,7 +614,7 @@ async def test_a_shape_counts_each_record_for_the_person_whose_answer_kept_it() 
         _head(GRADED, 13, BEN, sensitivity="high"),
         _head(MIXED, 16, ANA, sensitivity="high"),
         _head(LABELLED, 18, ANA, label_set_id=7),
-        _head(LABELLED, 19, BEN, removed="group:left"),
+        _head(LABELLED, 19, BEN, reach_removed="group:left"),
     ]
     history = [*kept, *since, _version(CASED, 8, 10, "human:Ana@Example.com")]
     local = LocalCH(
@@ -648,8 +648,9 @@ async def test_a_shape_counts_each_record_for_the_person_whose_answer_kept_it() 
         ShapeCount(MIXED, 2, 1),
     ]
     assert await past(2) == [ShapeCount(PINNED, 2, 2), ShapeCount(LOST, 2, 2)]
-    # A shape left out is not answered.
+    # A shape left out is not answered, and the heads of `LOST` name two people.
     assert await past(2, skip=[PINNED]) == [ShapeCount(LOST, 2, 2)]
+    assert await past(2, skip=[LOST]) == [ShapeCount(PINNED, 2, 2)]
 
 
 async def test_the_newest_keys_of_each_shape_are_read_in_one_statement() -> None:
