@@ -279,6 +279,14 @@ or pass a converted value to a form encoder. The check uses the checkout
 you supplied and adds no links to the catalog. An explicit empty list,
 partial link data or a directory filter disables this check.
 
+Ask about the result directly, for example “Where does the thumbnail
+calculate the scale, and where does it use that scale to resize the image?”
+The Python client follows a helper call passed directly to a method or
+through a single local variable. The helper and the method must act on the
+same input. For a live suggestion with local sources, the first two hits
+must also identify the checked declarations by path, name and line range.
+The search preview stays available when the argument differs.
+
 These are static locations. The client does not run the package. It
 checks direct imports and visible base classes, including simple aliases.
 A class decorator or an explicit metaclass on the class or a visible base
@@ -550,6 +558,14 @@ optional root and a fallback directory. The caller must join the root
 with the queue label when the root is present and use the fallback
 when it is `None`. The check skips helpers with more than 128 statements,
 direct aliases or repeated tests on the same expression.
+
+For an incremental decoder, ask “Where is the decoder's final output
+added to the label, and where is its error policy chosen?” In a Python
+catalog with `include_links=True`, the client checks that the property
+combines the decoded value and final output from the same instance.
+It follows the import to the class that sets the error policy. If you
+report a replacement character, the encoding and policy must support
+that example. Competing matches leave the choice to live search.
 
 In a Python-only catalog with `include_links=True`, describe the trailing
 delimiter and whether the query or fragment is missing or empty.

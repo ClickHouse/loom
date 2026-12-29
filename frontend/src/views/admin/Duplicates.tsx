@@ -42,13 +42,13 @@ import { MemoryKey, useMemoryLookup } from "./ReviewMemoryKey";
  */
 export function DuplicatesPanel({
   onDecided,
-  wholeNamespace = true,
+  view = "all",
 }: {
   onDecided?: () => void;
-  wholeNamespace?: boolean;
+  view?: "all" | "documents" | "merges";
 }) {
   const identity = useIdentity();
-  const beginLookup = useMemoryLookup(wholeNamespace);
+  const beginLookup = useMemoryLookup(view !== "documents");
   const scope = { org: identity.org, namespace: identity.namespace };
   const [reload, setReload] = useState(0);
   // Each decision and repair reads the lists again, and the page's counts.
@@ -62,14 +62,21 @@ export function DuplicatesPanel({
         Duplicates repeat the same information. A group can contain several copies. Conflicts are memories that may
         disagree.
       </p>
-      {wholeNamespace && (
+      {view === "all" && (
         <>
           <MemoryDuplicates beginLookup={beginLookup} scope={scope} reload={reload} onDone={refresh} />
           <Repairs scope={scope} onDone={refresh} />
-          <NearDuplicateMerges beginLookup={beginLookup} scope={scope} onDone={refresh} />
         </>
       )}
-      <DocumentDuplicates scope={scope} reload={reload} onDone={refresh} />
+      {view !== "documents" && (
+        <NearDuplicateMerges
+          key={`${scope.org}/${scope.namespace}`}
+          beginLookup={beginLookup}
+          scope={scope}
+          onDone={refresh}
+        />
+      )}
+      {view !== "merges" && <DocumentDuplicates scope={scope} reload={reload} onDone={refresh} />}
     </div>
   );
 }
@@ -152,6 +159,7 @@ function MemoryDuplicates({
               canonical memory when available.
             </p>
           )}
+          <CapNote shown={list.rows.length} />
           <DuplicateReview scope={scope} groups={list.rows} held={list.busy} onDone={settled} />
           <ul className="space-y-3">
             {list.rows.slice(0, visible).map((c) => (
@@ -177,7 +185,6 @@ function MemoryDuplicates({
               Show more groups ({visible} of {list.rows.length})
             </Button>
           )}
-          <CapNote shown={list.rows.length} />
         </>
       )}
     </section>

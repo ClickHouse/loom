@@ -10,7 +10,11 @@ from pydantic import BaseModel, Field, PrivateAttr, model_validator
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.api.models_common import _Identity
-from server.memory.api.models_context_offload import DEFAULT_TTL_SECONDS
+from server.memory.api.models_context_offload import (
+    DEFAULT_TTL_SECONDS,
+    MAX_TTL_SECONDS,
+    MIN_TTL_SECONDS,
+)
 from server.memory.api.models_labels import (
     LabelFields,
     LabelReply,
@@ -48,9 +52,9 @@ class WorkingMemoryAppendInput(_Identity, LabelFields, PerItemOutcomeField):
     on_overflow: Literal["error", "compact"] = Field(
         default="error",
         description=(
-            "What an append that would pass the block's `char_limit` does: `error` (the "
-            "default) refuses it with 422; `compact` archives the block's oldest text, "
-            "leaves a pointer to it in the block and appends."
+            "What an append past `char_limit` does: `compact` archives the block's oldest "
+            "text, leaves a pointer to it and appends; `error` (the default) refuses it "
+            "with 422 `WORKING_MEMORY_LIMIT_EXCEEDED`."
         ),
     )
     compact_summary: str = Field(
@@ -64,12 +68,13 @@ class WorkingMemoryAppendInput(_Identity, LabelFields, PerItemOutcomeField):
     )
     ttl_seconds: int = Field(
         default=DEFAULT_TTL_SECONDS,
-        ge=60,
-        le=90 * 86_400,
+        ge=MIN_TTL_SECONDS,
+        le=MAX_TTL_SECONDS,
         description=(
             "How long the text an overflowing append archives under `on_overflow: compact` "
-            "stays fetchable, in seconds: 60 to 7,776,000 (90 days), 604,800 (7 days) by "
-            "default."
+            f"stays fetchable, in seconds: {MIN_TTL_SECONDS} to {MAX_TTL_SECONDS:,} "
+            f"({MAX_TTL_SECONDS // 86_400} days), {DEFAULT_TTL_SECONDS:,} "
+            f"({DEFAULT_TTL_SECONDS // 86_400} days) by default."
         ),
     )
 
@@ -102,7 +107,7 @@ class WorkingMemoryCompactInput(_Identity, LabelFields):
     # text. No LLM call is made.
     summary: str = Field(default="", max_length=2000)
     # How long the archived blob stays fetchable, in seconds (1 minute to 90 days).
-    ttl_seconds: int = Field(default=DEFAULT_TTL_SECONDS, ge=60, le=90 * 86_400)
+    ttl_seconds: int = Field(default=DEFAULT_TTL_SECONDS, ge=MIN_TTL_SECONDS, le=MAX_TTL_SECONDS)
 
     @model_validator(mode="after")
     def _check_slice_selector(self) -> WorkingMemoryCompactInput:

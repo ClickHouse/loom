@@ -2139,7 +2139,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `reads_as_person` | `list[str] \| None` | The `user:` targets of `reads_as` Loom now knows as a person, which admit no bot: a person is read as only through their own consented delegation. |
 | `reads_as_unchecked` | `list[str] \| None` | The `user:` targets of `reads_as` whose lookup failed, which admit no bot until a lookup answers; none of them is known as a person. |
 | `group_evidence` | `KnowledgeSourceGroupEvidenceShown \| None` | Where the source's group entries find their members, with the org's identity source and its freshness when they read its; null for a source whose copies carry no access list. |
-| `audience_admission` | `list[KnowledgeSourceAudienceEnrolmentStored] \| None` | To a namespace admin, with sign-in on: the bots enrolled on the source and the group audiences each reads its per-item copies under, [] for none. |
+| `audience_admission` | `list[KnowledgeSourceAudienceEnrolmentStored] \| None` | Null unless a namespace admin asks with sign-in on: the bots enrolled on the source and the group audiences each reads its copies under, [] for none; null too on a source that takes no enrolment and holds none. |
 | `identity_stream` | `bool` | Whether the worker of a source assigned to a worker subject also reads its users and groups in identity turns (`identity_stream`, set by `worker_assign`); false for every other source. |
 | `identity_kind` | `str` | With `identity_stream`: the entity kind the source's users are recorded as; '' otherwise. |
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |
