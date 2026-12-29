@@ -14,8 +14,8 @@ refusal after the router's flip exiting as unfinished; a re-run past the router'
 skipping the copy's checks; a flip that writes nothing at C2 unless C1 is sealed; C1's row
 `moved` checked after the flip; the seq lock before C2's row lock; database names quoted;
 the write pause, stopped at C2's switch; a read of C1's row whose reply is lost lifting the
-run, before the drain as before the seal; and the command's limits, exit codes and lift
-advice."""
+run, before the drain as before the seal; a lift that fails exiting 4, not 3; and the
+command's limits, exit codes and lift advice."""
 
 from __future__ import annotations
 
@@ -505,7 +505,7 @@ class _Router:
             # `Directory.cell` passes a timeout or a 503 on as the plain `cell_ch.Refused`.
             raise cell_control.refused("router reply unknown (ReadTimeout): stop and rerun")
         if 0 < self.refused <= self.reads:
-            # As `Directory.cell` passes on a router refusal; a 503 stays `cell_ch.Refused`.
+            # As `Directory.cell` passes on a router refusal.
             raise cell_move.Refused(
                 f"cell control: router refused the read (404 NO_SUCH_CELL): cell {name!r} is not "
                 "in the directory"
@@ -653,15 +653,17 @@ async def test_what_keeps_the_org_at_c1_refuses_the_drain_or_lifts_at_the_seal(
     said = {
         "configured": "run `loom cell update --cell eu-1 --config`",
         "unread": "cell control: router refused the read",
-        "lost": "cell control: router reply unknown",
+        "lost": r"the router did not answer the read of C1's row \(router reply unknown \(",
         "issuer": "end-user issuer",
     }[cause]
     if from_check == 2:
         said = f"before the seal: {said}"
     elif cause == "lost":
         said = f"before the drain: {said}"
-    with pytest.raises(error, match=said):
+    with pytest.raises(error, match=said) as raised:
         await apply.apply(run.cells, router, "x", run.limits, threads=1)  # type: ignore[arg-type]
+    # Cell control's "stop and rerun" is not the move's next step.
+    assert "stop and rerun" not in str(raised.value)
     assert ("drain" in done) is (from_check == 2)
     assert "seal" not in done and done[-1] == "lift"
     assert checks == ["x"]
@@ -1145,23 +1147,47 @@ def test_a_lift_prints_the_next_step_its_cause_names(
     assert capsys.readouterr().err == f"loom cell move apply: {said}"
 
 
-def test_a_lost_read_before_the_flip_exits_as_a_lift(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("lifts", [True, False])
+@pytest.mark.parametrize(
+    ("lost", "cause"),
+    [
+        (2, "before the seal: the router did not answer the read of C1's row"),
+        (0, "the flip was refused: org 'x' is suspended"),
+    ],
+)
+def test_a_run_exits_as_lifted_only_when_its_lift_held(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    lost: int,
+    cause: str,
+    lifts: bool,
 ) -> None:
-    # The run lifted and C1 serves the org: exit 3, not an unknown outcome's 4.
+    """A lift exits 3: C1 serves the org again. A lift that fails leaves C1's row under the
+    move, so the same stop exits 4, and the re-run lifts first."""
     _wire(monkeypatch)
     done: list[str] = []
     run = _run()
-    run.directory = router = _Router(lost=1)  # type: ignore[assignment]
+    run.directory = router = _Router(lost=lost)  # type: ignore[assignment]
     run.cells = _cells_of(source_pg=_Source([]), target_pg=None)
     _steps_to_the_flip(monkeypatch, run, done)
+
+    async def _unlifted(*args: Any) -> None:
+        raise OSError("C1's Postgres is unreachable")
+
+    if not lifts:
+        monkeypatch.setattr(apply, "lift", _unlifted)
 
     async def _apply(cells: Any, directory: Any) -> dict[str, Any]:
         return await apply.apply(run.cells, router, "x", run.limits, threads=1)  # type: ignore[arg-type]
 
     args = argparse.Namespace(move_cmd="apply", source_env="s.env", org="x", to="eu-2")
-    assert cell_move._run(args, _apply) == 3
+    assert cell_move._run(args, _apply) == (3 if lifts else 4)
     err = capsys.readouterr().err
-    assert err.startswith("loom cell move apply: lifted: before the drain: cell control: ")
-    assert err.endswith("stop and rerun; run it again\n")
-    assert done[-1] == "lift"
+    assert "stop and rerun" not in err
+    if lifts:
+        assert err.startswith(f"loom cell move apply: lifted: {cause}")
+        assert err.endswith("; run it again\n")
+    else:
+        assert "lifting failed too (C1's Postgres is unreachable)" in err
+        assert f"stopped (RuntimeError: lifting failed after: {cause}" in err
+        assert err.endswith("; run the same command again\n")

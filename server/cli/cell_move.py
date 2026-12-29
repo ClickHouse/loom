@@ -79,10 +79,11 @@ class Refused(Exception):
 class Lifted(Exception):
     """`apply` lifted its window before the flip: the source serves the org again, the
     target keeps its verified units (exit 3). The text ends with what the operator does
-    next."""
+    next; `reason` is the text before it."""
 
     def __init__(self, reason: str, then: str = "run it again") -> None:
         super().__init__(f"{reason}; {then}")
+        self.reason = reason
 
 
 class Unfinished(Exception):
