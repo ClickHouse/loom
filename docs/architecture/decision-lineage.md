@@ -1967,6 +1967,9 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   before it stores anything. No progress count tells whether a per-item item's document
   was removed: `left` counts the namespace's own items alone
   ([decision strata](../features/memory/decision-strata.md#per-item-items)).
+  A decision a move holds in both stores ([path changes](#path-changes)) counts once, as
+  the namespace's: the answer adds no per-item decision that the namespace's read holds
+  under its key and memory id.
 - **Item gone.** When the item a decision governs from leaves every read (its head in the
   mirror is deleted, a worker's copy included), the cascade hands the decision to the
   newest live item of its lineage with the same list origin, by said time, and rewrites
