@@ -1060,6 +1060,12 @@ The other labelled tables follow the same placement:
   an older, readable version. A statement that only names keys or versions, or reads a
   fact of a key's whole history (its newest version, whether any version is `high`), reads
   the names alone, and the text of a version is read again under the whole condition.
+  The upstream notes and the marks of a replaced decision read a served shadow row under
+  the shadow's target (`upstream.RowRef.under_target`): a condition whose target is the
+  shadow holds none of its label sets and reads every row of it, and the row's edges are
+  stored under the target. The list of replaced decisions a process keeps for every reader
+  of a namespace holds the target's decisions alone, so a decision stored in the shadow
+  marks no memory.
 - A Postgres document head (`knowledge_heads`) serves text only through a keyed read that
   applies `admits` to the head it fetched (`section_slice`) or that pairs it with the
   `documents` rows the caller then filters. The head lists, revisions, hashes and serving

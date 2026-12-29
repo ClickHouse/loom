@@ -1155,6 +1155,9 @@ Not found:
 - "gone" said in another language than English;
 - a memory imported after the replacement: it counts as written at its import;
 - a decision that was moved to another key, or deleted with nothing in its place;
+- a labelled decision (one written from reads of other namespaces): the list is kept for
+  every reader of the namespace, so it holds none. A labelled memory is marked by the
+  namespace's decisions as any memory is;
 - a replaced decision past the newest 4,000 of a namespace, or past the newest 2,000 that
   dropped a name (`loom.memory.names_replaced.cut`, in
   [telemetry](../observability/telemetry.md#retrieval-quality));

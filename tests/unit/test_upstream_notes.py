@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.core import naming
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import upstream
 from server.memory.domain import code_change
@@ -163,6 +164,50 @@ async def test_a_row_read_alone_serves_its_changes_with_the_state_its_guidance_r
         0,
         "not_applicable",
     )
+
+
+async def test_a_labelled_rows_notes_are_read_under_its_target(
+    store: Store, monkeypatch: pytest.MonkeyPatch, degraded: list[tuple[str, str, str]]
+) -> None:
+    """A row stored in its target's derived shadow, as a labelled write stores it, at a key
+    with a watched edge. Fails when its notes are read under the shadow: an edge is stored
+    under the namespace its call names, the target, so the row reads as having none, and
+    its versions would be read under a label scope whose target is the shadow, which holds
+    none of the shadow's label sets and reads every row of it. The row's notes are read
+    under the target, answered under the row as the caller named it, and memory.get's keep
+    call names the target, where the edge is."""
+    named: list[str] = []
+    edges, ladder = store.counted_edges, store.ladder_versions
+
+    async def counted_edges(org: str, namespace: str, keys: list[str], **_: Any) -> Any:
+        named.append(namespace)
+        return await edges(org, namespace, keys) if namespace == NS else []
+
+    async def ladder_versions(org: str, namespace: str, keys: list[str], **kw: Any) -> Any:
+        named.append(namespace)
+        return await ladder(org, namespace, keys, **kw)
+
+    monkeypatch.setattr(operator_edges, "counted_edges", counted_edges)
+    monkeypatch.setattr(upstream_reads, "ladder_versions", ladder_versions)
+    labelled = DEP._replace(namespace=naming.shadow_of(NS))
+    found = await upstream.notes_for_rows("o", [labelled], scope=WHOLE_NAMESPACE)
+    assert found[labelled].state == "changed"
+    row = MemoryRow(
+        memory_id="dep",
+        org="o",
+        **labelled._asdict(),
+        memory_type="decision",
+        value="pick a store => ClickHouse",
+        confidence=1.0,
+        version=1,
+        pinned=False,
+        created_at=T0,
+        expires_at=None,
+    )
+    read = await upstream.upstream_changes("o", row, scope=WHOLE_NAMESPACE, op="memory.get")
+    (change,) = read.changes
+    assert change.keep_call is not None and change.keep_call.arguments.namespace == NS
+    assert set(named) == {NS} and degraded == []
 
 
 async def test_a_whitespace_edit_reads_the_texts_and_settles(store: Store) -> None:

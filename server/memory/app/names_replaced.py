@@ -51,7 +51,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_replaced import NamesReplaced
 from server.memory.app import past_time, private_notes, upstream
-from server.memory.app.upstream import Answer, Ask, RowRef
+from server.memory.app.upstream import Answer, Ask, RowRef, by_target
 from server.memory.domain.decision_schema import CONSTRAINT_TAG
 from server.memory.domain.fact_scope import REPO_PREFIX, is_scoped, private_to, same_repository
 from server.memory.domain.memory_stage import RULE_TYPES, row_stage, stage_of
@@ -595,11 +595,16 @@ async def marks(
     decision that dropped several names a row uses marks it once. `short`, for a row among
     others: its newest mark alone, in the form its line opens with. A private note is marked
     by the decisions of the team it is about, never by those of the namespace that holds it.
+    A row stored in a derived shadow is marked as a row of the shadow's target
+    (`RowRef.under_target`): by the target's list, confirmed under the target's label scope.
+    No list is built for a shadow, which would hold its decisions of every label set.
     Never raises: what cannot be read marks nothing and is named in `op`'s `degraded`."""
+    served_as = by_target(row.ref for row in rows)
     judged_by: dict[tuple[str, str], list[Noted]] = {}
     for row in filter(_can_be_marked, rows):
-        home = row.ref.namespace
-        judged_by.setdefault((home, private_to(row.tags) or home), []).append(row)
+        judged = row._replace(ref=row.ref.under_target())
+        home = judged.ref.namespace
+        judged_by.setdefault((home, private_to(row.tags) or home), []).append(judged)
     form, shown = (SHORT, 1) if short else (NOTE, SHOWN_MAX)
 
     async def marked(decided_in: str, page: Sequence[Noted]) -> dict[RowRef, RowMarks]:
@@ -621,7 +626,12 @@ async def marks(
     parts = await asyncio.gather(
         *(marked(decided_in, page) for (_, decided_in), page in judged_by.items())
     )
-    return {ref: served for part in parts for ref, served in part.items()}
+    return {
+        ref: served
+        for part in parts
+        for target, served in part.items()
+        for ref in served_as[target]
+    }
 
 
 async def _page_marks(
