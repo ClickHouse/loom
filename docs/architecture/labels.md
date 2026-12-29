@@ -3208,6 +3208,24 @@ own words. The decisions Loom records itself take their own paths: `question.ans
 records one only for an answer that carries no item, and keeps one that does on its
 question's line, and a mined decision is labelled from its document.
 
+A per-item decision, stored in its collection's access mirror and read only by the
+people the list of its own item admits, takes its reviews' text by another check
+(`labels.refuse_drawn_from_other_items`). The reads that attribute the text are the same.
+An entry of the decision's own item is dropped, since every read of the decision checks
+that item's list as it stands; the item is read from the decision's active record only
+once the reads hold an entry. The text is stored in place when no entry is left. An
+entry of any other item refuses it 422 `derived_from_mirror`, whatever that item's list
+admits now: neither the decision nor its review records keep the item, so no later read
+would check its list again, and no removal of it would find the text. The refusal says
+the decision is served by its own item's list alone, and `items` names the first
+`write_label_max_items` of the other items, with `items_total` counting them all, only to
+a caller every one of their lists admits (`labels._caller_admitted`). Nothing is kept or
+labelled: the decision has one row, read by one list. A correction's `dry_run`
+runs this check and what the correction changes (`decision_review._dry_correct`: no
+change, a key change, the people-field rollout gate) without the review lease, the
+served-row note or any write; the blacklist and the version's other checks run on the
+save alone. Neither text check counts a dry run's refusal.
+
 A user correction (`loom.memory_user_corrections`, [user
 corrections](../features/memory/user-corrections.md)) is recorded by the session capture,
 which stores what it extracts with no computed label (`memory.set_from_messages` in the

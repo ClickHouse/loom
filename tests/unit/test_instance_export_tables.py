@@ -62,6 +62,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.chunks",
             "loom.code_hnsw",
             "loom.code_hnsw_staging",
+            "loom.content_org_lists",
             "loom.content_term_stats",
             "loom.conversation_embeddings",
             "loom.conversations_hnsw",

@@ -184,6 +184,60 @@ test("the Decisions tab's edit, accept and decline dialogs", async ({ page }) =>
   expect(await violations(page)).toEqual([]);
 });
 
+// Edit and confirm… once its dry run answers that the text may draw on restricted documents:
+// the notice before the save, with the documents it names.
+for (const width of [1400, 375]) {
+  test(`the Decisions tab's editor with its drawn-from notice at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    await page.route("**/v1/decision.review_queue", (r) =>
+      r.fulfill({ json: queuePage([queueRow("decision-rollout", { review_actions: ["confirm", "correct"] })]) }),
+    );
+    await page.route("**/v1/memory.chain", (r) =>
+      r.fulfill({
+        json: {
+          seed_decision: {
+            memory_key: "decision-rollout",
+            scenario: "payments",
+            outcome: "Roll out payments in Rusk at 18%",
+            reasoning: "The market is ready",
+            alternatives: [],
+            made_at: "2026-12-10T14:20:00Z",
+          },
+          nodes: [],
+          edges: [],
+        },
+      }),
+    );
+    const sent: Record<string, unknown>[] = [];
+    await page.route("**/v1/decision.review", (r) => {
+      sent.push(r.request().postDataJSON());
+      return r.fulfill({
+        status: 422,
+        json: {
+          detail: {
+            code: "VALIDATION_FAILED",
+            message: "This text draws on restricted documents.",
+            reason: "derived_from_mirror",
+            namespaces: [],
+            items: ["knowledge:acl-0123456789abcdef01234567/https://docs.example.com/pricing-plan"],
+          },
+        },
+      });
+    });
+    await page.goto("/admin/review_queue?tab=meetings_chat");
+    const item = page.getByRole("listitem").filter({ hasText: "Roll out payments in Rusk at 18%" });
+    await item.getByRole("button", { name: "Edit and confirm…" }).click();
+    const edit = page.getByRole("dialog", { name: "Edit and confirm" });
+    await edit.getByLabel("Outcome").fill("Roll out payments in Rusk at 20%");
+    await expect(edit.getByRole("status")).toContainText("Saving will be refused");
+    await expect(edit.getByText(/^Drawn from: knowledge:acl-/)).toBeVisible();
+    expect(sent).toEqual([expect.objectContaining({ action: "correct", dry_run: true })]);
+    expect(await violations(page)).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+}
+
 // The Decisions tab's Delete dialog for a collection's orphaned decisions, after its count.
 test("the Decisions tab's Delete dialog for orphaned decisions", async ({ page }) => {
   await page.setViewportSize({ width: 1400, height: 900 });

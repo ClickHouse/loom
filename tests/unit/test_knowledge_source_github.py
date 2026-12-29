@@ -272,6 +272,91 @@ def test_an_update_that_adds_a_private_repository_needs_the_attestation(
     assert "acme" not in str(subject["private_repositories_attestation"])
 
 
+def _acknowledging(monkeypatch: pytest.MonkeyPatch, *, person: bool) -> None:
+    """A collection of three readers, every live process keeping acknowledgements, and a
+    caller who is a person over HTTP (`person`) or a bot."""
+    from server.identity.app.collection_readers import Readers
+    from server.knowledge.app import collection_wide_ack as cwa
+
+    async def readers(org: str, namespace: str) -> Readers:
+        return Readers(frozenset({"ada@example.com", "bo@example.com", "cy@example.com"}))
+
+    async def kept() -> bool:
+        return True
+
+    monkeypatch.setattr(cwa.collection_readers, "readers", readers)
+    monkeypatch.setattr(cwa, "keeping", kept)
+    monkeypatch.setattr(cwa.document_rules, "person_over_http", lambda **_: person)
+
+
+def test_an_add_dry_run_answers_its_rule_as_the_attested_add_stores_it(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an add's dry run whose probe found a private repository, which the add
+    must attest and then needs the acknowledgement for, answers a rule that needs none
+    beside offers and a hash that need one; or when one of public repositories alone
+    answers that it needs one."""
+    _acknowledging(monkeypatch, person=True)
+    dry = asyncio.run(app.handle_knowledge_source_add(_add(key, API, SECRET, dry_run=True)))
+    assert dry.ack_hash and dry.reader_count == 3
+    assert dry.access_rule is not None and dry.access_rule.acknowledgement == "ack_due"
+    assert [p.needs_ack for p in dry.paths or [] if p.access == "namespace"] in ([], [True])
+    public = asyncio.run(app.handle_knowledge_source_add(_add(key, API, WEB, dry_run=True)))
+    assert not public.ack_hash
+    assert public.access_rule is not None and public.access_rule.acknowledgement is None
+    assert world.store.rows == {}
+
+
+def test_an_update_attesting_private_repositories_takes_its_acknowledgement_in_its_call(
+    world: _World, hub: FakeGitHub, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the update op, attesting the private repositories of a source that read
+    public ones alone, which every reader of its collection then reads, lands without the
+    acknowledgement: a person's call without its hash is refused 422
+    acknowledgement_required with nothing stored; its dry run answers the hash, stores
+    nothing and audits as a dry run; its confirm with that hash stores the attestation
+    and the acknowledgement; a bot's call is stored withheld at once, named in
+    `applied`."""
+    from server.knowledge.app import collection_wide_ack as cwa
+
+    asyncio.run(app.handle_knowledge_source_add(_add(key)))
+    held = _stored(world)
+    assert cwa.state(held) is None
+    attest: dict[str, Any] = {"add_items": [_repo(SECRET)], "kind_options": ATTESTED}
+    _acknowledging(monkeypatch, person=True)
+    refused = _refusal(app.handle_knowledge_source_update(_update(**attest)))
+    assert refused["reason"] == "acknowledgement_required"
+    assert _stored(world) == held
+    dry = _update(**attest, dry_run=True)
+    preview = asyncio.run(app.handle_knowledge_source_update(dry))
+    assert preview.reader_count == 3 and preview.ack_hash
+    assert preview.exposure is not None
+    assert [r.id for r in preview.exposure.roots] == [API, SECRET]
+    assert _stored(world) == held
+    audited = app.source_update_audit_subject(dry, preview.model_dump())
+    assert audited["dry_run"] is True and "private_repositories_attestation" in audited
+    # Only the attestation's dry run reaches that row: a stored update's names none.
+    plain = app.source_update_audit_subject(_update(**attest), preview.model_dump())
+    assert "dry_run" not in plain
+    confirm = _update(**attest, collection_wide_ack=preview.ack_hash)
+    out = asyncio.run(app.handle_knowledge_source_update(confirm))
+    src = _stored(world)
+    assert [i["id"] for i in src.items] == [API, SECRET] and not out.applied
+    assert src.kind_options["private_repositories_attested"]["repository_ids"] == [1002]
+    assert cwa.state(src) == "ok" and src.collection_wide_ack["reader_count"] == 3
+    assert src.collection_wide_ack["preview_sha256"] == preview.ack_hash
+    # A bot's attestation, of a source that again reads public repositories alone.
+    world.store.rows[(ORG, NS, "issues")] = held
+    _acknowledging(monkeypatch, person=False)
+    out = asyncio.run(app.handle_knowledge_source_update(_update(**attest)))
+    src = _stored(world)
+    assert [i["id"] for i in src.items] == [API, SECRET] and not src.collection_wide_ack
+    assert cwa.withheld(src)
+    assert [(a.field, a.reason) for a in out.applied] == [
+        ("collection_wide_ack", "acknowledgement_due")
+    ]
+
+
 def test_an_update_of_a_covered_private_repository_needs_no_new_attestation(
     world: _World, hub: FakeGitHub, key: tuple[str, Any]
 ) -> None:

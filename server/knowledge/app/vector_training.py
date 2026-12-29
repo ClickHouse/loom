@@ -16,7 +16,7 @@ trains generation g+1 under that bucket's lease (`train`):
    watermark in it, and stops if the namespace's directory row, read from Postgres, is not
    `active`. It deletes what a stopped training left: every generation but g.
 2. Spherical k-means on a sample of the slice's vectors, one sample at a time across the
-   server's processes (`_training_lock`), its small lists merged, inserted in one insert;
+   server's processes (`training_lock`), its small lists merged, inserted in one insert;
    then it waits the send bound, so every batch that read the generations before g+1's
    centres were visible has landed. Every later batch codes into both.
 3. The re-list: each chunk whose newest generation-g row has no g+1 row at the same or a
@@ -215,7 +215,7 @@ async def _build(
         list_rows=settings.content_list_rows,
         sample_rows=settings.content_training_sample_rows,
     )
-    lock = await _training_lock()
+    lock = await training_lock()
     try:
         drawn = await store.sample(
             t.shard,
@@ -264,7 +264,7 @@ async def _build(
     await _keep_only(t, model, target, centres=done is not None, codes=True)
 
 
-async def _training_lock() -> int:
+async def training_lock() -> int:
     """The server's training lock, held until the descriptor returned is closed: one
     sample and k-means at a time across the server's processes, since each holds its
     sample and about half as much again, by a lock on a file they share
@@ -733,4 +733,5 @@ __all__ = [
     "relist",
     "run",
     "train",
+    "training_lock",
 ]

@@ -8512,6 +8512,9 @@ fn default_decision_review_output_review_rule() -> DecisionReviewOutputReviewRul
 fn default_decision_review_output_stored_people() -> Option<DecisionPeopleOut> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_decision_review_output_dry_run() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_decision_review_queue_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -12800,6 +12803,9 @@ fn default_knowledge_source_access_rule_acknowledgement(
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_access_rule_acknowledgement_due_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_access_rule_acknowledgement_needed() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_access_rule_upstream_rights(

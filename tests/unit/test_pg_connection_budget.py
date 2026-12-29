@@ -16,6 +16,7 @@ import asyncpg
 import pytest
 from pydantic import ValidationError
 
+from server.cli import cell_move_copy
 from server.core import background, pg, request_work, retirement
 from server.erasure.app import saga
 from server.erasure.app.saga_steps import ErasureStepError
@@ -500,9 +501,32 @@ async def test_every_session_sends_the_dead_client_checks(monkeypatch, sent) -> 
 
 
 @pytest.mark.asyncio
+async def test_every_session_counts_and_renders_time_in_utc(monkeypatch, sent) -> None:
+    """The pool, a dedicated session and the retirement proof each start with `TimeZone`
+    set to `UTC`, so a day of an interval is 24 hours whatever zone the server, the
+    database or the role names; a cell's pool sends the tenancy marker beside it, and
+    a move's copy sessions add text format settings that name the same zone."""
+    monkeypatch.setattr(settings, "pg_dsn", "postgres://u@h/d")
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(pg, "_pools", weakref.WeakKeyDictionary())
+    await pg.open_pool()
+    with pytest.raises(_Stop):
+        await pg.connect_dedicated()
+    recorded = {"deployment_id": "d", "epoch": 1}
+    end = time.monotonic() + 1
+    assert not await pg.retirement_settled(pg.UUID(int=1), recorded, legacy=False, end=end)
+    assert len(sent) == 3
+    for startup in sent:
+        assert startup["TimeZone"] == "UTC", startup
+    assert sent[0][pg.TENANCY_MARKER] == "on"
+    assert cell_move_copy.TEXT_SETTINGS["TimeZone"] == pg.UTC_SESSION["TimeZone"]
+
+
+@pytest.mark.asyncio
 async def test_the_router_directory_sessions_send_the_dead_client_checks(monkeypatch, sent) -> None:
     """The router's pool and its `loom router migrate` session end with a killed or
-    vanished process too, so a stopped index build frees its lock for the next run."""
+    vanished process too, so a stopped index build frees its lock for the next run, and
+    both count and render time in UTC."""
     from server.router import directory
 
     monkeypatch.setattr(settings, "router_pg_dsn", "postgres://u@h/router")
@@ -515,6 +539,7 @@ async def test_the_router_directory_sessions_send_the_dead_client_checks(monkeyp
     for startup in sent:
         assert pg.DEAD_CLIENT_CHECKS.items() <= startup.items(), startup
         assert startup["application_name"] == "loom-router"
+        assert startup["TimeZone"] == "UTC"
 
 
 @pytest.mark.parametrize(
