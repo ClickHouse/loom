@@ -469,7 +469,7 @@ def invariant_1(
         extracted = snapshot.extracted.get(ident, {})
         _memory_key(ident, ws, readback, heads.get(ident), extracted, erasures, deleted, report)
     _elsewhere(writes, readback, heads, by_ident, erasures, deleted, report)
-    _unknown_requests(writes, readback, by_ident, erasures, deleted, report)
+    _unknown_requests(writes, readback, heads, by_ident, erasures, deleted, report)
     _documents(writes, docs, erasures, deleted, report)
     for w in writes:
         if w.op != "conversation.append" or not w.acknowledged():
@@ -592,13 +592,15 @@ def _elsewhere(
 def _unknown_requests(
     writes: Sequence[Write],
     readback: Mapping[Ident, ReadBack],
+    heads: Mapping[Ident, tuple[str, int, bool]],
     by_ident: Mapping[Ident, list[Write]],
     erasures: Sequence[Erasure],
     deleted: set[str],
     report: Report,
 ) -> None:
     """A memory.bulk_set request of unknown outcome is wholly present or wholly absent,
-    judged on the entries whose key no later write or erasure changed."""
+    judged on the entries whose key no later write, write that landed later or erasure
+    changed."""
     requests: dict[int, list[Write]] = defaultdict(list)
     for w in writes:
         if w.op == "memory.bulk_set" and w.unknown() and w.request:
@@ -608,7 +610,10 @@ def _unknown_requests(
         for w in entries:
             if _shielded(w, erasures, deleted) or _overwritten(w.ident(), w, writes):
                 continue
-            rb = readback.get(w.ident(), ReadBack(False))
+            ident = w.ident()
+            rb = readback.get(ident, ReadBack(False))
+            if _landed_over(rb, heads.get(ident), open_after(by_ident[ident], w), w):
+                continue
             seen.append(rb.found and w.sentinel in rb.sentinels)
         if any(seen) and not all(seen):
             report.add(

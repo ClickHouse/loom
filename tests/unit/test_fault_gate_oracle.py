@@ -473,6 +473,19 @@ def test_an_unknown_outcome_half_present_fails_and_wholly_either_way_passes() ->
     _fails(world, "I1", "request 7")
 
 
+def test_a_write_given_up_on_may_land_over_an_entry_of_unknown_outcome() -> None:
+    world = _world()
+    slow = _set(3, "k-5", at=0.0, answered=60.0, status=0, version=0, memory_id="")
+    world.writes.append(slow)
+    entries = _bulk(world, 7, ["k-5", "k-6"], status=0, version=0, memory_id="")
+    world.stored(entries[1], version=31_000_000_000)
+    world.stored(slow, version=90_000_000_000)
+    slow.given_up = True
+    _passes(world)
+    world.stored(slow, version=20_000_000_000)  # it landed before the request
+    _fails(world, "I1", "request 7")
+
+
 def test_an_acknowledged_bulk_entry_missing_at_its_key_fails() -> None:
     world = _world()
     (entry,) = _bulk(world, 8, ["k-7"])
