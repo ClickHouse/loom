@@ -902,16 +902,15 @@ The field names any other extension it holds
 Check and Add stay off until it names only these. **All file types** writes the pattern
 of each type in the table by name, audio and video included, in the server's order, so a
 type a later server reads is pulled only once an admin names it; unticked, it puts back
-what the field held before it was ticked, or the four default patterns. On a deployment
-with no transcriber it can run or pay for, Check's transcription lines say that nothing
-is transcribed, and while a server does not yet read every type, the add is refused
-until it does. Under the field, a chip per type adds its pattern and hands the focus to
-the field, and **Use the default file types** puts the four default patterns back. Once
-the field names an audio or video pattern, a line under it says that every file of that
-kind is pulled, whatever its extension, and transcribed where the deployment has a
-speech-to-text service it can run or pay for, and that Check warns when it has none, for
-a source of a shared credential or a connected account alike. The form sends the same
-`include` keys in the server's order, whatever order the patterns were typed in. A
+what the field held before it was ticked, or the four default patterns. Under the field,
+a chip per type adds its pattern and hands the focus to the field, and **Use the default
+file types** puts the four default patterns back. Once the field names an audio or video
+pattern, a line under it says that every file of that kind is pulled, whatever its
+extension, and transcribed where the deployment has a speech-to-text service it can run
+or pay for and a daily allowance for it, and that Check warns when it has none, for a
+source of a shared credential or a connected account alike. While a server does not yet
+read every type the field names, the add is refused until it does. The form sends the
+same `include` keys in the server's order, whatever order the patterns were typed in. A
 source's details list its `include` under **File types**, and a filter item's `kinds`,
 as these patterns.
 
