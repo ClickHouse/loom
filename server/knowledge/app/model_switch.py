@@ -9,7 +9,9 @@ time:
   and while the namespace switches the model it switches to. The writer queues each chunk
   it writes under both (`queued_models`), and `advance` queues every live chunk that has
   a vector under the first, or is queued for one, and has none under the second: a chunk
-  outside its org's embedding cap, which has neither, is never queued.
+  outside its org's embedding cap, which has neither, is never queued. A chunk queued under
+  the first is queued beside that row, so the drain reads them together, or at the step's
+  time while this process cannot embed the first, whose rows the drain never takes.
 - `retired` names the models whose space is being deleted: the old serving model after a
   flip, or a model a boot abandoned. `advance` deletes them once a read of the row confirms
   it still retires them, then clears them.
@@ -18,15 +20,16 @@ time:
   space.
 
 A boot decides, under the switches' lock (`start_at_boot`): every switching row is pointed
-at the configured content model, the model it switched to retired, and the rows that are
-not switching start, while at most `content_model_switches` rows switch. A step that
-leaves a row serving one model and retiring none starts the next row, toward the model
-that row now serves, which is the one the last boot configured. Each directory write
-compares the row it read and the queue and the deletes are idempotent, so a step is safe
-to repeat or to run twice at once. The `metering` counts of chunks without a vector it
-writes are approximate: the next exact read narrows a drift, and at the flip only the step
-whose compare-and-set wins writes the new model's count. ClickHouse-only and Lite have no
-content namespace and read nothing here.
+at the configured content model, the model it switched to retired, and the rows that are not
+switching start, while at most `content_model_switches` rows switch. A step that leaves a
+row serving one model and retiring none starts the next row, toward the model that row now
+serves, which is the one the last boot configured. Each directory write compares the row it
+read, and the queue and the deletes are idempotent, so a step is safe to repeat; two steps
+at once may each queue a chunk at their own time while this process cannot embed the serving
+model, and the drain may then embed it twice. The `metering` counts of chunks without a
+vector it writes are approximate: the next exact read narrows a drift, and at the flip only
+the step whose compare-and-set wins writes the new model's count. ClickHouse-only and Lite
+have no content namespace and read nothing here.
 
 Each pass of the embedding drain steps every switching row of the cell (`step_all`), under
 one lease, so a namespace with no writes still takes its steps: its backfill is queued,
@@ -112,11 +115,14 @@ async def _covered(entry: Entry) -> tuple[bool, list[_Delta]]:
     for client in clients:
         if await store.queued_alone(client, entry.org_id, entry.ns_id, serving, model):
             return False, []
+    # The drain never takes a row under a serving model this process cannot embed, so a
+    # chunk queued there is queued under the new model at the requeue's time, not beside it.
+    beside = settings.content_model_refusal(serving) is None
     covered, deltas = True, []
     for client in clients:
         found = await store.backfill(client, entry.org_id, entry.ns_id, serving, model)
         if found.unqueued:
-            await store.requeue(client, entry.org_id, entry.ns_id, serving, model)
+            await store.requeue(client, entry.org_id, entry.ns_id, serving, model, beside=beside)
         deltas += [
             (client, serving, found.unserved - found.counted_unserved),
             (client, model, found.unembedded - found.counted_unembedded),

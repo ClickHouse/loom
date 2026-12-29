@@ -780,19 +780,29 @@ one. **Reconnect** and **Disconnect** each ask for confirmation: both stop your 
 sources that use that connection and retire their imported copies, so add the sources
 again after reconnecting. A connection that is stored but cannot be used now shows as Not
 usable and offers Disconnect, and Reconnect where the provider is configured, since
-connecting again replaces it the same way. Connections belong to your signed-in account
-in the current organization, independently of the namespace selected in the dashboard.
-The deployment must have that provider's OAuth application configured. Only a single
-sign-on sign-in can connect accounts: a connection holds a credential to another service, a
-password sign-in is a one-year token with no revocable sign-in session, and a minted token
-is no sign-in at all. With either, the page says to sign out and sign in with single
-sign-on, or, where the sign-in page offers none, to ask an admin to set it up as [single
-sign-on](../operations/sso.md) describes.
+connecting again replaces it the same way. When the provider refuses the consent (you or
+an admin declined, the app is not allowed in your workspace, or the provider does not
+allow the access Loom asks for), the page returns to that provider's row and says
+`<Provider> refused the connection: <reason>`: the provider's own description, when it
+gave one, with its OAuth error code when it is a registered one, and a short hint for the
+common codes. The reason shows once, on that return, until you leave the page or a refresh
+finds the provider newly connected (a refused reconnect keeps it beside the Connected
+status): Loom does not store it, so a reload no longer shows it. Connections belong to
+your signed-in account in the current organization, independently of the namespace
+selected in the dashboard. The deployment must have that provider's OAuth application
+configured. Only a single sign-on sign-in can connect accounts: a connection holds a
+credential to another service, a password sign-in is a one-year token with no revocable
+sign-in session, and a minted token is no sign-in at all. With either, the page says to
+sign out and sign in with single sign-on, or, where the sign-in page offers none, to ask
+an admin to set it up as [single sign-on](../operations/sso.md) describes.
 
 [`connection.list`](../reference/operations/connection.md#connectionlist) returns a
 `connect_url` that opens this page on the named provider. Browser consent returns to the
 page without OAuth parameters. API clients receive the JSON callback result unless
-their HTTP `Accept` header prefers `text/html` over `application/json`.
+their HTTP `Accept` header prefers `text/html` over `application/json`. A consent the
+provider refused answers them 422 `CONNECTION_UNAVAILABLE` with
+`reason: provider_refused` and the provider's reason
+([errors](../reference/errors.md#common-errors-and-what-to-do)).
 
 `loom connect google`, `loom connect notion` and `loom connect linear` print the
 server's dashboard link for your account. They use the session from `loom login`;

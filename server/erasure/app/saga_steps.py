@@ -1742,7 +1742,7 @@ async def _scrub_document_people(org: str, spellings: Sequence[str], sleep: _Sle
         len(named),
         _PEOPLE_PASSES,
         scopes,
-        f" and {more} more namespaces" if more else "",
+        f" and {more} more" if more else "",
     )
     raise StepClaimBusy(
         f"documents still name the user after {_PEOPLE_PASSES} rewrites: writes in flight"

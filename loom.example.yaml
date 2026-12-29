@@ -4757,7 +4757,8 @@ settings:
   # content_embed_drain_interval_seconds: 10
 
   # Seconds one embedding drain pass may run: each shard's turn takes an even share of
-  # what is left. [restart]
+  # what is left. A sync turn's backpressure leaves out an org's backlog on a shard read
+  # over less (docs/architecture/content-shards.md#backpressure). [restart]
   # content_embed_drain_pass_seconds: 300
 
   # Seconds a shard's embedding drain lease, and the lease of the model switches' steps,
@@ -4783,6 +4784,30 @@ settings:
   # org's shards may send what was left at its read, so P of them may pass the budget by
   # P - 1 times that, plus a batch each. [live]
   # content_embed_budget_read_seconds: 60.0
+
+  # Hours of its drain share an org's queued chunks may hold before a sync turn of its
+  # sources in content namespaces pauses
+  # (docs/architecture/content-shards.md#backpressure). [live]
+  # content_embed_backlog_pause_hours: 6.0
+
+  # Hours an org's oldest open extraction job (an upload or a transcription) may wait
+  # before a sync turn of its sources in content namespaces pauses. [live]
+  # content_extract_backlog_pause_hours: 1.0
+
+  # Sync turns of one org's sources in content namespaces that the cell runs at once;
+  # `knowledge_source_sync_concurrency` stays the cap of one process. [live]
+  # content_sync_org_turns: 4
+
+  # Files past which one query of a reconciliation turn of a Drive source in a content
+  # namespace is cut, at the first page whose files then hold more than one stamp; the
+  # next turn lists on from where it stopped
+  # (docs/architecture/content-shards.md#change-feeds). [live]
+  # content_source_reconcile_query_files: 5000
+
+  # Changes one turn of a Drive source in a content namespace reads from its change
+  # list, up to the page that passes it; the next turn reads on from where it stopped.
+  # [live]
+  # content_source_feed_changes_per_turn: 10000
 
   # --- outbound screen (answers bound for an audience wider than the asker) ---
 
