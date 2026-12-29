@@ -254,6 +254,7 @@ def _drill_passes(production: Production, org: str, tmp_path: Path) -> dict[str,
     changes = [r.record_id for r in records if r.kind not in EVIDENCE_KINDS]
     evidence = Counter(r.kind for r in records if r.kind in EVIDENCE_KINDS)
     assert changes, "the erasure wrote no restrictive record"
+    assert evidence["erasure.receipt"], "the erasure wrote no receipt"
     journal.wait_held(env, [r.record_id for r in records])
 
     report_path = tmp_path / "drill.json"
