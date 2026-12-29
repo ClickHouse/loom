@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import pytest
 
+from server.core import errors
 from server.core.errors import (
     AuthInsufficientError,
     ClaimLostError,
@@ -175,13 +176,21 @@ def test_a_split_answers_no_class() -> None:
     assert (split.category, split.retryable) == ("", False)
 
 
-def test_an_error_class_that_inherits_its_code_does_not_set_the_codes_status() -> None:
+def test_an_error_class_that_inherits_its_code_does_not_set_the_codes_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Fails when a loaded class that inherits its code and answers another status changes
     the class an entry refused under that code answers."""
 
-    class _Inherits(LoomServerError):
+    # Keep test subclasses out of the SDK's inventory of server errors.
+    class _BaseError(Exception):
+        code = LoomServerError.code
+        status_code = LoomServerError.status_code
+
+    class _Inherits(_BaseError):
         status_code = 403
 
+    monkeypatch.setattr(errors, "LoomServerError", _BaseError)
     assert _Inherits.code == LoomServerError.code
     assert ingest_lane._refused(LoomServerError.code, "why").category == "internal"
 
