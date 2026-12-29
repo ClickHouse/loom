@@ -28,12 +28,12 @@ CASES = (
 )
 
 # Each profile's job timeout in .github/workflows/fault-gate.yml, past its budget.
-JOB_TIMEOUT_MIN = {"postgres": 260, "clickhouse": 225, "lite": 80, "content": 155}
+JOB_TIMEOUT_MIN = {"postgres": 265, "clickhouse": 225, "lite": 80, "content": 160}
 # The preload's minutes for 100,000 memories and 20,000 chunks on a runner's four CPUs, under
 # ClickHouse alone, where it took 21, and under the Postgres authority, where the calls are
-# smaller and it took 27.
+# smaller and it took 27, and 32 beside the content shards.
 PRELOAD_MIN = 25
-PRELOAD_PG_MIN = 35
+PRELOAD_PG_MIN = 40
 
 
 class Preload(NamedTuple):
