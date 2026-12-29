@@ -5330,7 +5330,11 @@ periodic one, or `sync_now` with `full`). The count is of the new files the turn
 try, so it includes any that might never be written (a format no extractor reads), and
 only a turn that lists them notes it, so a clean status between full listings does not
 mean every file is in. The turn reads the stored copies in pages by address, so a source
-over the bound (a lowered setting) still compares every file and retires as usual.
+over the bound (a lowered setting) still compares every file and retires as usual. In a
+content namespace a source's documents have no such bound, its org's quotas holding them
+([content shards](../architecture/content-shards.md#quotas)), though a Notion workspace
+source still records at most that many page ids in its sync state, and a Slack source keeps
+at most that many of the bot threads it left out.
 
 Trouble with one file is that file's:
 
@@ -7482,11 +7486,11 @@ asks Zoom about each stored transcript and removes those Zoom deleted
 ([below](#following-zooms-deletions)). Zoom lists only recent meetings, so absence from a
 listing is not deletion. Without it, a recording's document goes with
 `remove(delete_documents=true)` or `knowledge.delete`; while the store still lists it, a
-full listing writes it again. At `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` a source holds
-back every new recording until the setting is raised or some of its documents are
-deleted. A recording source's [retention](#retention-of-a-source) counts from each
-meeting's start: a transcript past it is deleted for good, and a listing that still has
-the recording never fetches it again.
+full listing writes it again. Outside a content namespace, at
+`LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` a source holds back every new recording until the
+setting is raised or some of its documents are deleted. A recording source's
+[retention](#retention-of-a-source) counts from each meeting's start: a transcript past it
+is deleted for good, and a listing that still has the recording never fetches it again.
 
 Speaker names are text of the transcript like any other, under the same rules as every
 document: the document is written as the sync worker with `user_id` `-`, so a

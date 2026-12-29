@@ -112,9 +112,10 @@ class _Mailbox(_Upstream):
 
 
 class _Checking(_Server):
-    """A mirrored mail source's server: it stores a thread only when its list hashes as
-    the mailbox's last complete member report, which `reported` holds (None for none
-    yet), and each done commit's report replaces it."""
+    """A mirrored mail source's server: it stores a thread only when its list hashes to
+    `reported`, the hash of the mailbox's latest member report when that listing was
+    complete (None for no report or an incomplete one); each done commit's report
+    replaces it."""
 
     def __init__(self, reported: str | None, features: list[str] | None = None) -> None:
         super().__init__()

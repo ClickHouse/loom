@@ -179,6 +179,7 @@ ENDS_SEARCH = frozenset(
         "file_annotations",
         "file_callback_recovery",
         "file_class_questions",
+        "file_collection_errors",
         "file_composition",
         "file_decoder_pairs",
         "file_dispatch",

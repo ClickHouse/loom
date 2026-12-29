@@ -238,6 +238,7 @@ CACHE_NAMES = frozenset(
         "knowledge.catalog_tags",
         "knowledge.cluster_skips",
         "knowledge.content_embed_spend",
+        "knowledge.content_quota_usage",
         "knowledge.content_scope_stats",
         "knowledge.content_slice_stats",
         "knowledge.conversation_members",

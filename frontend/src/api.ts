@@ -1211,6 +1211,8 @@ export interface MemoryDetail extends FactScopeFields, DecisionTrustFields {
    *  hash-collapsed duplicate, or the destination of a `memory.move` redirect). Absent
    *  otherwise. */
   canonical_key?: string;
+  /** ID of the original memory when status is duplicate. */
+  duplicate_of?: string;
   /** Only on a `follow: true` read — the key that was asked for when the canonical was
    *  served instead. */
   resolved_from?: string;
@@ -1354,7 +1356,21 @@ export interface EventRef {
 /** One memory by its org-wide id (`memory.get_by_id`), the shape a conflict's
  *  `conflict_with` names its peer by. `found` is false when no live row carries the id
  *  or the caller cannot read its namespace. */
-export interface MemoryById extends DecisionTrustFields {
+export interface MemoryById
+  extends DecisionTrustFields,
+    Pick<
+      MemoryDetail,
+      | "verdict"
+      | "coverage"
+      | "since"
+      | "recorded_at"
+      | "valid_from"
+      | "valid_to"
+      | "valid_basis"
+      | "actor"
+      | "redaction_reason"
+      | "withheld"
+    > {
   found: boolean;
   content_sha256?: string;
   memory_id: string;
