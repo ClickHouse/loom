@@ -118,7 +118,9 @@ def _setter(fn: ast.FunctionDef, key: str, query: str) -> tuple[str, tuple[int, 
         return None
     # A symptom cannot override a question about a different option.
     name = options[0][0]
-    if any(p.arg != name and not request.isdisjoint(_parts(p.arg)) for p in fn.args.kwonlyargs):
+    names = {p.arg for p in ast.iter_child_nodes(fn.args) if isinstance(p, ast.arg)}
+    names.update(kw.arg for kw in call.keywords if kw.arg)
+    if any(not request.isdisjoint(_parts(arg)) for arg in names - {name}):
         return None
     return options[0]
 

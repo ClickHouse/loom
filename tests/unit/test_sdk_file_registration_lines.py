@@ -211,9 +211,19 @@ async def test_visible_reader_cannot_choose_between_a_module_and_a_package() -> 
     assert not choice.candidate_lines(_QUERY, sources=local, texts=files, expected_commit=_REV)
 
 
-async def test_an_explicit_request_for_a_different_parameter_wins_over_the_symptom() -> None:
+@pytest.mark.parametrize(
+    "params",
+    [
+        "task, *, strict=False,",
+        "task, strict=False, *,",
+        "task, strict=False, /, *,",
+    ],
+)
+async def test_an_explicit_request_for_a_different_parameter_wins_over_the_symptom(
+    params: str,
+) -> None:
     query = _QUERY.replace("decorator register", "decorator register for strict mode")
-    text = _SET.replace("skip_expired=True", "strict=False, skip_expired=True").replace(
+    text = _SET.replace("task, *,", params).replace(
         "skip_expired=skip_expired", "strict=strict, skip_expired=skip_expired"
     )
     files = _FILES | {_OPTIONS: text}
