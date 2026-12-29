@@ -29,7 +29,7 @@ from server.insights.store.provider_publish import publication_started, publish_
 from server.insights.store.provider_staging import SourceSchema, StagingNames, source_schema
 from server.insights.store.provider_verify import verify_reembedded_target
 from server.insights.store.provider_views import capture_rebuild_views, rebind_rebuild_views
-from server.knowledge.app import shadow_copy, vector_copy_state
+from server.knowledge.app import chunk_writes, shadow_copy, vector_copy_state
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_INDEX
 
@@ -174,9 +174,21 @@ class ClickHouseRebuildBackend:
         return replace(manifest, tables=tuple(prepared))
 
     async def publish(self, config_id: UUID, manifest: RebuildManifest) -> None:
+        """Rename every prepared table in, then reset what the old vectors derived.
+
+        Before the first rename, every retirement of a document version is written again
+        under the target's label: the chunk rows renamed in carry that label, and a
+        reader matches a retirement by the label of the chunk rows it reads. No version
+        is retired in between: the runner confirms the drain before this effect as before
+        every other (`provider_rebuild_runner._advance`), and a drained process admits no
+        request that writes and no worker pass. A publish that fails after the insert
+        leaves retirement rows under a label no chunk row carries, which no reader
+        matches; a resumed publish sends the insert again, which leaves one row a version
+        and label."""
         self._require_job(config_id, manifest)
         manifest.require_prepared()
         await self._require_unchanged_live(config_id, manifest)
+        await chunk_writes.carry_retirements(self.target.model_name, ch=self.ch)
         for table in manifest.tables:
             assert table.prepared_uuid is not None
             await publish_prepared_table(

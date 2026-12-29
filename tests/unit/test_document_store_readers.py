@@ -281,6 +281,7 @@ NOT_READS: dict[str, frozenset[str]] = {
     "knowledge.store.chunks": frozenset(
         {
             "build_chunk_rows",
+            "carry_retirements",  # a rebuild's retirement rows under its label: a write
             "column_file",  # an external table's file, no statement
             "copy_revision",
             "copy_revisions",
