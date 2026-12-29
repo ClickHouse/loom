@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.code.app.index import gitrepo, ingest_edges, ingest_resolve, pr_overlay
+from server.code.app.index import dependent_pages, gitrepo, ingest_edges, ingest_resolve, pr_overlay
 from server.code.app.index.dependents import CommitDelta
 from server.code.app.index.ingest_reconcile import write_edge_diff
 from server.code.app.index.ingest_stats import FileIngestStats
@@ -146,6 +146,9 @@ async def test_bare_calls_are_distinct_from_a_method_on_a_library_type(index: _I
         _IMPORT + _BODY.replace("accepted(1)", "declare!(); accepted(1)"),
         _IMPORT + "mod nested { " + _BODY + " }",
         _IMPORT + "fn run() { fn place() { accepted(1); } }",
+        _IMPORT + "fn place() -> bool { #![cfg(any())] accepted(1) }",
+        _IMPORT + _BODY.replace("{ pub", "{ #![cfg(any())] pub"),
+        _IMPORT + _BODY.replace("{ accepted", "{ #![cfg_attr(all(), cfg(any()))] accepted"),
         _IMPORT + "#[cfg(test)]\n" + _BODY,
         _IMPORT + "#[derive(Clone)]\n" + _BODY,
         _IMPORT + _BODY + " broken",
@@ -188,6 +191,8 @@ async def test_imports_require_plain_unique_modules_in_the_crate(index: _Index, 
         _DEF.replace("accepted", "other"),
         _DEF + "\n" + _DEF,
         "#[cfg(debug_assertions)] " + _DEF,
+        _DEF.replace("{ value", "{ #![cfg(any())] value")
+        + " pub use crate::other::passes as accepted;",
         "impl Check { " + _DEF + " }",
         "mod nested { " + _DEF + " }",
         "broken " + _DEF,
@@ -228,23 +233,62 @@ async def test_an_absent_revision_or_unindexed_owner_never_promotes(index: _Inde
     assert not index.metadata
 
 
-@pytest.mark.parametrize("alternate", ["src/check/mod.rs", "src/orders/mod.rs", "src/main.rs"])
-async def test_a_competing_module_invalidates_untouched_callers(
-    index: _Index, alternate: str
+async def _repair(index: _Index, previous: list[Edge], changed: str, revision: str) -> list[Edge]:
+    # Each commit can only find callers through the preceding commit's edges.
+    async def reverse(
+        org: str, ns: str, keys: list[str], *, edge_kinds: list[str], **kwargs: Any
+    ) -> list[dict[str, str]]:
+        return [
+            {"path": e.path}
+            for e in previous
+            if e.edge_kind in edge_kinds and e.to_symbol_id in keys
+        ]
+
+    repo = AsyncMock()
+    repo.live_edges_to_symbols.side_effect = reverse
+    pages = await dependent_pages.first_pages(
+        repo,
+        "o",
+        "rust",
+        modules=CommitDelta(touched_paths={changed}).binding_paths,
+        tomb_ids=[],
+        ambiguous_ids=[],
+        names=[],
+        miss_paths=[],
+        misses_full=False,
+        stop_after=None,
+    )
+    assert {p for page in pages for p in page.paths} == {_CHILD}
+    return await _edges(index, revision=revision)
+
+
+@pytest.mark.parametrize(
+    ("changed", "content"),
+    [
+        ("src/check/mod.rs", ""),
+        ("src/orders/mod.rs", ""),
+        ("src/main.rs", ""),
+        (_ROOT, "mod orders; #[cfg(any())] mod check;"),
+        (_TARGET, "#[cfg(any())] " + _DEF),
+    ],
+)
+async def test_module_changes_repair_untouched_callers_in_both_directions(
+    index: _Index, changed: str, content: str
 ) -> None:
     edges = await _edges(index)
     dependencies = {e.to_symbol_id for e in edges if e.edge_kind == "includes"}
     assert dependencies == {file_symbol_id(_ROOT), file_symbol_id(_TARGET)}
     assert [e.confidence for e in edges if e.edge_kind == "calls"] == [0.9]
-    for path in (_TARGET, _ROOT, alternate):
-        changed = CommitDelta(touched_paths={path}).binding_paths
-        assert dependencies.intersection(map(file_symbol_id, changed))
-    index.files[alternate] = ""
-    assert await _grades(index, "b" * 40) == [0.6]
-    del index.files[alternate]
-    assert await _grades(index, "c" * 40) == [0.9]
+    original = index.files.copy()
+    index.files[changed] = content
+    weak = await _repair(index, edges, changed, "b" * 40)
+    assert [e.confidence for e in weak if e.edge_kind == "calls"] == [0.6]
+    index.files = original
+    restored = await _repair(index, weak, changed, "c" * 40)
+    assert [e.confidence for e in restored if e.edge_kind == "calls"] == [0.9]
+    assert {e.to_symbol_id for e in weak if e.edge_kind == "includes"} == dependencies
     assert len(index.metadata) == 3
-    assert len(index.reads) == 4
+    assert len(index.reads) == 4 + {_ROOT: 1, _TARGET: 2}.get(changed, 0)
 
 
 async def test_both_module_layouts_trigger_repair_of_a_library_caller(index: _Index) -> None:

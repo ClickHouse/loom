@@ -419,7 +419,11 @@ async def _rust_edges(
     peers = {p[:-3] + "/mod.rs" for p in required if p != root}
     if pf.path != root:
         peers.add("src/main.rs")
-    if await _git_blob_paths(required | peers) != required:
+    present = await _git_blob_paths(required | peers)
+    if pf.path != root and root not in pf.includes and {pf.path, root} <= present:
+        # The next root or layout edit must also revisit a caller that lost its proof.
+        edges.append(rust_calls.root_dependency(pf.path))
+    if present != required:
         return edges
     cap = min(64 * 1024, settings.code_ingest_max_file_bytes or 64 * 1024)
     source = pf.source
@@ -447,7 +451,7 @@ async def _rust_edges(
     if not keys:
         return edges
     rows = await repo.symbols_by_keys(org, ns, sorted(keys))
-    return rust_calls.promote(pf, edges, checked, rows)
+    return rust_calls.promote(edges, checked, rows)
 
 
 def _angular_relevant(pf: ParsedFile) -> bool:

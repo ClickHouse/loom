@@ -716,7 +716,8 @@ the same function. The check requires one call site, plain module declarations
 in the library root and a matching public free function in `src/checks.rs`.
 The function's argument count, symbol id, path and span must agree with
 the syntax and the live parser row. A possible shadow, conditional declaration,
-competing module layout or missing Git revision leaves the call at 0.6.
+inner attribute on the caller, implementation or target, competing module layout
+or missing Git revision leaves the call at 0.6.
 Pull request overlays lack this pinned sibling proof.
 
 Each caller up to 128 KiB checks at most 64 candidate sites and three target
@@ -747,8 +748,10 @@ Loom follows live `includes` edges back to importers of each changed file. This 
 an importer after a body-only edit. A changed JVM source also triggers one lookup for
 the Java file of the same name in the corresponding source root. Java calls keep their
 original grade when the possible owners would require different reverse lookups.
-An imported Rust call verified through `crate::` also records an `includes` edge to
-`src/lib.rs`. This lets a change to a module declaration invalidate the call.
+A Rust call checked through a named `crate::` import records an `includes` edge
+to `src/lib.rs` when the pinned tree contains the caller and the indexed root.
+That dependency survives a failed binding check so a later module edit can
+restore the call's grade.
 A change to `src/checks/mod.rs` checks importers of both `src/checks.rs` and the
 library root. A change to `src/main.rs` also checks importers of the library root.
 With dependent repair on, unresolved calls in Java and eligible Rust files go

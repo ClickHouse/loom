@@ -60,6 +60,12 @@ def _plain(parent: Any, source: bytes) -> Iterator[Any]:
         if node.type == "attribute_item":
             marked |= node_text(node, source) != "#[inline]"
             continue
+        # An inner attribute can disable the enclosing function or impl.
+        if node.type in ("function_item", "impl_item"):
+            body = node.child_by_field_name("body")
+            marked |= body is None or any(
+                n.type == "inner_attribute_item" for n in body.named_children
+            )
         if not marked:
             yield node
         marked = False
@@ -147,6 +153,7 @@ def _calls(pf: ParsedFile) -> Iterator[tuple[Any, str]]:
                 "function_item",
                 "macro_invocation",
                 "attribute_item",
+                "inner_attribute_item",
                 "closure_expression",
             ):
                 break
@@ -264,8 +271,12 @@ def definitions(path: str, source: bytes) -> dict[tuple[str, int], tuple[str, in
     return out
 
 
+def root_dependency(path: str) -> Edge:
+    """A crate import depends on the root's module declarations even at 0.6."""
+    return Edge("includes", file_symbol_id(path), file_symbol_id(ROOT), path, ROOT, path, 0, 1.0)
+
+
 def promote(
-    pf: ParsedFile,
     edges: list[Edge],
     checked: dict[int, tuple[str, int, int]],
     rows: list[dict[str, Any]],
@@ -282,18 +293,4 @@ def promote(
         e = edges[i]
         if owners.get((e.to_qualified_name, e.to_symbol_id)) == owner:
             result[i] = replace(e, confidence=TYPED_RECEIVER_CONFIDENCE)
-    if pf.path != ROOT and result != edges and ROOT not in pf.includes:
-        # A crate import depends on the root's module declaration too.
-        result.append(
-            Edge(
-                "includes",
-                file_symbol_id(pf.path),
-                file_symbol_id(ROOT),
-                pf.path,
-                ROOT,
-                pf.path,
-                0,
-                1.0,
-            )
-        )
     return result
