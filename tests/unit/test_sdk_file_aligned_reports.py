@@ -416,6 +416,8 @@ def test_a_repeated_return_needs_evidence_beyond_the_subject_and_object(
     [
         'After a network interruption a broken frame on the stream prints "Please retry".',
         "A network stream resumes strictly after a broken frame.",
+        "Within seconds of a network interruption the stream resumes with a broken frame.",
+        "The stream used to work under load before the network interruption broke a frame.",
     ],
 )
 @pytest.mark.parametrize("ask", [_STEP, _ASK])
@@ -495,3 +497,29 @@ def test_repeated_operands_are_checked_after_the_first_conditional(transfer: str
     )
     question = "Where does the decoder handle the segments?"
     assert _path({**_TEXT, _OWNER: body}, question, _OBS) == _OWNER
+
+
+@pytest.mark.parametrize("end", ["return", "return None", "return False", "return 0"])
+def test_a_noop_return_does_not_confirm_the_processing_step(end: str) -> None:
+    files = {
+        **_TEXT,
+        _OWNER: (
+            "def audit(network_stream, decoder):\n"
+            "    for event in network_stream.resume_after_interruption():\n"
+            "        if event.broken and event.badge:\n"
+            "            decoder.log(event.badge)\n"
+            f"    {end}\n"
+        ),
+        "src/process.py": (
+            "def route(event, decoder):\n"
+            "    if event.broken:\n"
+            "        return\n"
+            "    decoder.process_badge(event.badge)\n"
+        ),
+    }
+    query = _OBS + " Where does the decoder skip badge processing?"
+    catalog = _catalog(files)
+    eager = catalog.with_sources(files, expected_commit=_COMMIT)
+    deferred = catalog.defer_sources(lambda *_: files, expected_commit=_COMMIT)
+    assert eager and not eager.shortlist(query, expected_commit=_COMMIT)
+    assert deferred and not deferred.shortlist(query, expected_commit=_COMMIT)

@@ -156,15 +156,16 @@ _LIMITED = re.compile(
 _SEARCH_SCOPE = re.compile(
     r"\b(?:(?:keep|limit|restrict|narrow|confine|focus|scope) (?:\w+ ){0,3}"
     r"(?:search(?:es)?|answers?|scope|results?|reviews?|investigations?|files?|code|work)\b|"
-    r"(?:stay|work|look|search|inspect|check|read|consider|use|stick|focus|(?:i|we) (?:want|need))"
+    r"(?:stay|look|search|inspect|check|read|consider|use|stick|focus|(?:i|we) (?:want|need))"
     r" (?:within|under|inside|solely|exclusively|only|just)\b|"
     r"nowhere else\b)|"
     r"(?:^|[.,;!] +|\b(?:and|but|then) )"
     r"(?:(?:please|kindly) (?:open|inspect|read|look|search|consider|focus|keep|leave out)\b|"
-    r"(?:(?:please|kindly) )?(?:keep|restrict|limit|narrow|confine|focus|stick|stay) "
+    r"(?:(?:please|kindly) )?(?:keep|restrict|limit|narrow|confine|focus|stick|stay|work) "
     r"(?:[\w-]+ ){0,4}(?:to|within|in|on|inside|under|outside|solely|only|just)\b|"
     r"(?:using|considering) (?:only|just|solely|exclusively)\b|"
-    r"(?:within|outside|limited to) |"
+    r"(?:outside|limited to) |"
+    r"within (?!(?:[\w-]+ ){0,2}(?:(?:nano|micro|milli)?seconds?|minutes?|hours?|days?|weeks?)\b)|"
     r"(?:only|just|strictly|exclusively|solely|entirely) "
     r"(?:within|outside|inside|under|in|on|from) )",
     re.I,

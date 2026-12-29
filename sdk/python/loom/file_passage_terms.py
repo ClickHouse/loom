@@ -42,6 +42,8 @@ _ACTIVE = {".py": _PYTHON, ".go": _GO, ".rs": _RUST, ".java": _JAVA}
 
 
 _TRANSFER = 2
+# A bare return or a constant status does not establish data flow.
+_RESULT = re.compile(r"[ \t]+(?!(?:None|True|False|null|nil|true|false|undefined)\b)[A-Za-z_]\w*")
 _MAX_TOKENS = 524_288
 _MAX_FEATURES = 131_072
 _MAX_LINE = 2048
@@ -174,12 +176,9 @@ def _build(
                         control = min(3, control + 1)
                         first = False
                     if _control(line, match, reserved):
-                        # Distinguish value transfers. A
-                        # conditional alone might just guard a log.
-                        active[-1] = max(
-                            active[-1], _TRANSFER if match[0] in {"yield", "return"} else 1
-                        )
-                        if active[-1] == _TRANSFER:
+                        active[-1] = max(active[-1], 1)
+                        if match[0] in {"yield", "return"} and _RESULT.match(line, match.end()):
+                            active[-1] = _TRANSFER
                             break
             for term, i in _tokens(line, memo):
                 if remaining <= 0:
