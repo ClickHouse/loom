@@ -480,6 +480,13 @@ into a context manager or a cached buffer into a loop that sets the
 slice width for a zero size. These checks need the call link and both
 Python sources. If two calls fit, use live search.
 
+A formatting question can name the class that holds the value.
+For example, “A service normalizes the number string 1.0.0 to 1. Where
+does the formatter decide whether to remove trailing zeros, and how
+does Number keep one series component?” The client checks that the
+example matches the operation, follows the imported class and verifies
+that the loop preserves the first component of the requested field.
+
 A literal in a report can identify a default and its use. For example,
 “I set `ORDER_TRACE=1`. Where is the environment setting read, and how
 does the caller use the result when the audit flag is omitted?” With

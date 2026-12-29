@@ -20,7 +20,7 @@ from loom import (
 )
 from loom.file_intent import paired_locations
 from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _locations, _ordered_anchors
-from loom.file_tail import TailIndex, tail_request
+from loom.file_tail import Retained, TailIndex, tail_request
 
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog
@@ -131,13 +131,8 @@ def can_pair(catalog: FileCatalog, query: str, terms: _Terms) -> bool:
     if catalog._links and file_conflicts.matches(catalog, query):
         return True
     if catalog._links and (choice := tail_request(query)):
-        name = choice[0]
-        return len(catalog._owners.get(name, ())) == 1 and any(
-            link.kind == "calls"
-            and link.caller.name == name
-            and link.target.kind in ("function", "method")
-            and link.target.path != link.caller.path
-            for link in catalog._links
+        return len(catalog._owners.get(choice.caller or choice.owner, ())) == 1 and any(
+            choice.candidate(link) for link in catalog._links
         )
     if (catalog._links or catalog._links_omitted) and (
         flow := file_result_uses.request(query, terms)
@@ -197,7 +192,7 @@ class _Span(NamedTuple):
 class Handoff(NamedTuple):
     caller: _Span
     target: _Span
-    retained: bytes = b""
+    retained: Retained | None = None
     conflicts: tuple[bytes, ...] = ()
 
 
@@ -401,12 +396,12 @@ def pair_paths(query: str, evidence: Calls, terms: _Terms) -> tuple[str, ...]:
         pair = order.pop()
         return _locations(query, pair[::-1] if example.reverse else pair)
     if links and (trail := tail_request(query)):
-        choices = {
+        matched = [
             (e.caller.path, e.target.path)
             for e in links
-            if e.retained == trail[1] and e.caller.declaration == trail[0]
-        }
-        return _locations(query, choices.pop()) if len(choices) == 1 else ()
+            if trail.matches(e.caller.declaration, e.retained)
+        ]
+        return _locations(query, matched[0]) if len(matched) == 1 else ()
     if (links or evidence.verified) and (flow := file_result_uses.request(query, terms)):
         if isinstance(flow, file_encoded_fields.Field):
             choices = {(e.target.path, e.caller.path) for e in evidence.verified if e.use is flow}
