@@ -101,7 +101,9 @@ function DetailSection({ id, section, children }: { id: string; section: SourceS
  *  without a second read. A read of the details in flight when the server takes a change
  *  shown in place (an exclusion, a channel removed or read again, the recheck age, the
  *  disclosure choice, a backfill cancelled or resumed) answers what was stored before it:
- *  its answer is dropped and the details are read again. */
+ *  its answer is dropped and the details are read again. A change of the channels reads
+ *  the list for them, and an answer to a read that a later such change overtook is
+ *  dropped too. */
 export function SourceDetailsDialog({
   org,
   namespace,
@@ -148,7 +150,7 @@ export function SourceDetailsDialog({
   const [detail, setDetail] = useState<KnowledgeSourceDetail | null>(null);
   // How many changes the server took are shown in place: a read of the details that
   // started under an earlier count answers what was stored before the last of them.
-  const shownInPlace = useRef(0);
+  const inPlaceChanges = useRef(0);
   // How many reads of the details have answered: Access gives a disclosure choice saved
   // there up to a later one.
   const [reads, setReads] = useState(0);
@@ -175,11 +177,11 @@ export function SourceDetailsDialog({
   const [privacyAt, setPrivacyAt] = useState<{ rule: string } | { setting: "optout_reaction" } | undefined>(undefined);
   useAbortableEffect(
     (signal, live) => {
-      const before = shownInPlace.current;
+      const before = inPlaceChanges.current;
       inspectKnowledgeSource({ org, namespace }, name, { signal })
         .then((d) => {
           if (!live()) return;
-          if (shownInPlace.current !== before) {
+          if (inPlaceChanges.current !== before) {
             // Its answer would undo a change shown in place: the details are read again.
             setNonce((n) => n + 1);
             return;
@@ -194,7 +196,7 @@ export function SourceDetailsDialog({
   );
   /** Shows a change the server took in place, with no read of the details. */
   const showInPlace = (change: (d: KnowledgeSourceDetail) => KnowledgeSourceDetail) => {
-    shownInPlace.current += 1;
+    inPlaceChanges.current += 1;
     setDetail((d) => (d ? change(d) : d));
   };
   const expired = useStore((s) => s.sessionExpired);
@@ -242,12 +244,20 @@ export function SourceDetailsDialog({
     target.focus();
     setChannelFocus(null);
   }, [channelFocus, channelsId, detail]);
+  // How many list reads a change of the channels started: the last one answers every
+  // change before it.
+  const channelReads = useRef(0);
   // The channels as the list answers them now: one list call, in place. The list leaves out
   // the channels waiting for their notice, which neither change touches: the details keep
   // theirs. It holds the read ones waiting for the mining notice.
   const reloadChannels = async (focus: string | null) => {
+    channelReads.current += 1;
+    const read = channelReads.current;
     try {
       const listed = await listKnowledgeSources({ org, namespace });
+      // It started before a later change of the channels, whose own read shows both: its
+      // answer would undo that change.
+      if (read !== channelReads.current) return;
       const fresh = listed.sources.find((src) => src.name === name);
       if (fresh) {
         const answered = fresh.channels ?? [];
