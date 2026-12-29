@@ -21,6 +21,11 @@ lengths estimated from file size are, and never `cut`, whatever stopped the list
 people not read may hold more or less than those read, so a scaled figure is an estimate.
 Any other failed read answers None, and the probe's own answer stands: the projection
 never fails the dry run or the check.
+
+A connected source's probe lists as its owner and answers no count of what it lists
+(docs/architecture/document-sources.md#access-follows-the-source), so its media are never
+counted: it is told only the route, when this deployment transcribes none of them
+(`unserved`).
 """
 
 from __future__ import annotations
@@ -165,6 +170,24 @@ async def project(
     if rs is None:
         return _drive_answer(src, read, route, backend)
     return _recording_answer(rs, probe, read, route, backend)
+
+
+async def unserved(
+    src: KnowledgeSource, probe: source_probes.Probe
+) -> KnowledgeSourceTranscription | None:
+    """What a source that transcribes (`media_sources.transcribes`) and whose probe answers
+    no count, a connected source's, is told of its media: the route, read as `project`
+    reads it within what is left of the probe's bound, when this deployment transcribes
+    none of them (`none`, `unpriced`), with no file counted and no hours; None for a route
+    that transcribes, whose hours only a count could say, and past the bound."""
+    try:
+        async with asyncio.timeout_at(probe.deadline):
+            route = (await _route(src))[0]
+    except TimeoutError:
+        return None
+    if route not in ("none", "unpriced"):
+        return None
+    return _answer(_Read(), route, "", backfill_s=0.0, fits=True)
 
 
 def _drive_answer(
@@ -552,4 +575,5 @@ __all__ = [
     "PROJECTION_FILES",
     "Route",
     "project",
+    "unserved",
 ]
