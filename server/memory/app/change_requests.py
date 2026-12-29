@@ -591,11 +591,12 @@ async def decide(input: ChangeRequestDecideInput) -> ChangeRequestDecideOutput:
             raise _moved(head)
     if input.decision == "reject":
         # Rejects of one change record one at a time: the one that waited reads the change
-        # again, and answers the state the other left. An accept takes no claim: the
-        # revision it writes is serialised by the key's write lock.
-        async with leases.holding(_reject_claim(input), ttl_s=30, wait_s=5) as held:
+        # again, and answers the state the other left. An accept takes no claim: the key's
+        # write lock serialises the revision it writes with another accept's, and with
+        # nothing of a reject, so one in flight beside a reject can record with it.
+        async with leases.holding(_reject_claim(input, group), ttl_s=30, wait_s=5) as held:
             if not held:
-                raise OverloadedError(_REJECT_BUSY)
+                raise OverloadedError(_REJECT_BUSY, retry_after_s=1, reason="change_request_busy")
             with sequential_reads():
                 group, _ = await _asked_change(input)
                 if group is None:
@@ -628,13 +629,14 @@ async def decide(input: ChangeRequestDecideInput) -> ChangeRequestDecideOutput:
     )
 
 
-_REJECT_BUSY = "another reject of this change is being recorded; retry shortly"
+_REJECT_BUSY: Final = "another reject of this change is being recorded; retry shortly"
 
 
-def _reject_claim(input: ChangeRequestDecideInput) -> str:
+def _reject_claim(input: ChangeRequestDecideInput, group: Group) -> str:
     """The claim a reject of a waiting change holds while it reads the change again and
-    records."""
-    change = f"{input.memory_id}/{input.fingerprint}"
+    records. It names the memory as the stored change does, so rejects that spell the
+    memory's id in two ways take one claim."""
+    change = f"{group.memory_id}/{group.fingerprint}"
     return f"memory.change_request/{input.org}/{input.namespace}/{change}"
 
 
