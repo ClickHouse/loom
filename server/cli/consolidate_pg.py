@@ -179,6 +179,8 @@ LEFT_BEHIND: Mapping[str, str] = {
     "which the copy does not read",
     "content_speaker_keys": "the key of the speaker HMACs on the source's content shards, "
     "which the copy does not read",
+    "permission_feeds": "the permission feeds of the source's mirrored sources in content "
+    "namespaces, which the copy does not read",
 }
 # Derived here from the copied rows.
 REBUILT: Mapping[str, str] = {
