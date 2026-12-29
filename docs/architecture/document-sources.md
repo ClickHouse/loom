@@ -3950,18 +3950,17 @@ the public fallback. No reranking provider receives the provisional pools.
   tell existence. A count of the copies a call's per-item scope leaves out reads the
   mirror and is no mirror leg: it serves no copy, counts only copies the caller's own
   check admits, runs as private work, and its number reaches the answer's `applied`
-  entry alone, so it leaves the request unmarked whatever the mirror holds ([which reads
-  serve per-item
-  content](access-lists.md#which-reads-serve-per-item-content)). Nor is the check of a
-  row's per-item entries for a request that answers with no row another writer drew from
-  a copy (`include_per_item: "own"` or `false`, the scope a read that counts binds
-  included, `PerItemScope.checks_rows`): it serves no copy, runs as private work, and
-  decides only which rows the caller wrote are served and which rows are counted, so it
-  leaves the request unmarked too. A plan for that check that cannot be prepared marks
-  the request all the same, and a check whose read fails admits nothing. A call
-  addressed by a row's id that answers as for an id no namespace holds serves no row, so
-  the marks set since its lookup by the id began are dropped and its answer carries the
-  flag only for a mark set before that lookup
+  entry alone, so it leaves the request unmarked whatever the mirror holds
+  ([which reads serve per-item content](access-lists.md#which-reads-serve-per-item-content)).
+  Nor is the check of a row's per-item entries for a request that answers with no row
+  another writer drew from a copy (`include_per_item: "own"` or `false`, the scope a
+  read that counts binds included, `PerItemScope.checks_rows`): it serves no copy, runs
+  as private work, and decides only which rows the caller wrote are served and which
+  rows are counted, so it leaves the request unmarked too. A plan for that check that
+  cannot be prepared marks the request all the same, and a check whose read fails admits
+  nothing. A call addressed by a row's id that answers as for an id no namespace holds
+  serves no row, so the marks set since its lookup by the id began are dropped and its
+  answer carries the flag only for a mark set before that lookup
   ([which reads](access-lists.md#which-reads-serve-per-item-content)). The costs are
   accepted:
   - `knowledge.reads` names no address a marked request read, a namespace document's

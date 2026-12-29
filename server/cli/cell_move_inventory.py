@@ -151,7 +151,9 @@ POSTGRES: Mapping[str, Table] = {
     **_all("fenced", "code_repos knowledge_sources knowledge_source_push", rule="reseal"),
     **_all("fenced", "content_keys content_key_retirements", rule="reseal"),
     "content_key_wraps": Table("fenced", rule="reseal", parent="content_key_retirements"),
-    # Rows naming objects in the cell's bucket, whose locations the copy rewrites.
+    # Rows naming objects in the cell's bucket, whose locations the copy rewrites. An
+    # expired context offload head may name an object already deleted, so the copy takes
+    # only the objects of unexpired heads.
     **_all("fenced", "document_catalog context_offloads knowledge_uploads", rule="objects"),
     # Partitioned by hour: the target must hold each hour's partition first.
     "memory_journal": Table("fenced", rule="journal"),
