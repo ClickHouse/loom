@@ -285,11 +285,15 @@ def actors(question: str) -> list[str]:
 # In a report, "show" can connect a plural subject to a measured value.
 # Only mask the verb during the request check. Rank the original observation.
 _MEASUREMENT = re.compile(
-    r"^(?!(?:in|at|on|by|for|to|from|about|with|under|please|kindly|always|"
-    r"only|just|now|first|then|can|could|may|should|would|must|also)\b)"
-    rf"((?:(?!(?:{_NOT_A_SYMPTOM})\b)[a-z][\w-]* ){{0,2}}"
-    rf"(?!(?:{_NOT_A_SYMPTOM})\b)[a-z][\w-]+s )show "
-    r"(?=(?:\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten)\b)",
+    r"(?:(?:our|my|these|the) )?(?:[a-z][\w-]* )?[a-z][\w-]+s (?P<verb>show) "
+    r"(?:\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten) [a-z][\w-]*"
+    r"(?: (?:after|before|despite|during|for|on|per|with)(?: [a-z][\w-]*){1,4})?",
+    re.I,
+)
+_INSTRUCTION = re.compile(
+    r"^(?:in|at|on|by|for|to|from|about|with|as|under|when|if|only|just|first|then)\b|"
+    rf"\b(?:{_NOT_A_SYMPTOM}|please|kindly|always|could|may|should|would|must|"
+    r"hide|nothing|apart|outside|within|from|lines?|symbols?|methods?|matches|modules?)\b",
     re.I,
 )
 
@@ -322,8 +326,13 @@ def actions(query: str) -> tuple[str, str, str] | None:
     right = query[second.start(1) : -1].strip()
     if not _observed(context):
         return None
-    request = _MEASUREMENT.sub(r"\1", context) + " " + query[first.start(1) :]
-    if _DIFFERENT_REQUEST.search(request):
+    if (measured := _MEASUREMENT.fullmatch(context)) and not _INSTRUCTION.search(context):
+        context_check = context[: measured.start("verb")] + context[measured.end("verb") :]
+    else:
+        context_check = context
+    if _DIFFERENT_REQUEST.search(context_check) or _DIFFERENT_REQUEST.search(
+        query[first.start(1) :]
+    ):
         return None
     if not re.search(
         r"\b(?:and|plus|also|then)\b|[?;]", query[second.start() : second.start(1)], re.I

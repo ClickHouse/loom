@@ -377,6 +377,13 @@ def test_a_measured_value_can_precede_two_questions(report: str) -> None:
         "For refunds show two methods.",
         "In reports show 19 results.",
         "Always show two results.",
+        "As always show two refund methods.",
+        "Apart from payments show two refund matches.",
+        "Credit balances show zero change. Hide the payments module.",
+        "Credit balances show zero change. Nothing from payments.",
+        "For refunds show two matches.",
+        "Credit balances show zero change, hide payments.",
+        "My balances show two changes outside payments.",
         "Your replies show two results.",
         "The search results show two matches.",
         "Our receipts show two refunds, then show the ledger.",
@@ -411,3 +418,18 @@ def test_a_reported_count_still_needs_evidence_for_both_actions() -> None:
     }
     weaker = _catalog(changed).with_sources(changed, expected_commit=_COMMIT)
     assert weaker and not weaker.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "Apart from payments show two refund matches",
+        "Credit balances show zero change. Hide the payments module",
+    ],
+)
+def test_a_restriction_around_a_count_cannot_start_a_checkout_read(prefix: str) -> None:
+    def unexpected(commit: str, paths: tuple[str, ...]) -> Mapping[str, str]:
+        raise AssertionError("a restricted query read the checkout")
+
+    source = _catalog(_SOURCES).defer_sources(unexpected, expected_commit=_COMMIT)
+    assert source and not source.shortlist(f"{prefix}. {_FIRST} {_SECOND}", expected_commit=_COMMIT)
