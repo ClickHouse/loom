@@ -502,7 +502,7 @@ async def item_texts(org: str, items: Iterable[Mapping[str, Any]]) -> dict[ds.Ad
 
 # What a report reads of a labelling item's head beside the heads: its revision, its
 # hidden-passage list and the label columns the label condition tests it by.
-_HEAD_COLUMNS: Final = ("revision", "hidden_json", *label_scope.DEPENDENT_COLUMNS)
+_LABELLING_HEAD_COLUMNS: Final = ("revision", "hidden_json", *label_scope.DEPENDENT_COLUMNS)
 
 
 async def heads_and_hidden(
@@ -529,7 +529,7 @@ async def heads_and_hidden(
     served = await copy_freshness.kept_at(org, sorted(at))
 
     async def columns(ns: str, uris: list[str]) -> dict[str, dict[str, Any]]:
-        found = await documents.head_columns(org, ns, uris, _HEAD_COLUMNS, deleted=False)
+        found = await documents.head_columns(org, ns, uris, _LABELLING_HEAD_COLUMNS, deleted=False)
         return {u: {**h, "namespace": ns} for u, h in found.items()}
 
     heads, read = await asyncio.gather(
@@ -877,11 +877,11 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
     per-item decisions the caller is admitted to (`_caller_items`), and the items and
     decisions that carry a label the caller's label condition admits, and says how many in
     `caller_counted`. Those checks count and serve nothing, and one whose read failed, the
-    label condition's included (`_label_state_read`), raises before anything is stored."""
+    label condition's included (`_require_label_state`), raises before anything is stored."""
     await require_fleet()
     org, namespace, task_id = input.org, input.namespace, str(row["task_id"])
     rule = rule_from_json(row["body"])
-    await _label_state_read(org, namespace)
+    await _require_label_state(org, namespace)
     rows = await store.task_sets(org, namespace, task_id)
     items = [r for r in rows if r["row_kind"] == "item"]
     precision = [r for r in items if r["item_kind"] == "precision"]
@@ -936,24 +936,20 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
     return out
 
 
-async def _label_state_read(org: str, namespace: str) -> None:
+async def _require_label_state(org: str, namespace: str) -> None:
     """Refuse a report (503 `label_state_unavailable`) whose caller's label condition over
     the namespace rests on state it could not read: the org's removals (`summary_unread`
-    after a failed read), a shadow's label sets (`shadows_unread`), an item's list of a set
-    that carries items (`items_unchecked`), or a grant it needed (`fail_closed`). Under it
-    the answer would leave out items and decisions that carry a label the caller reads,
-    and read their gold as missed: a count it did not take. An org past
-    `label_removals_max`, whose every read leaves out each row carrying a removal, is
-    answered under that condition."""
+    after a failed read) or a grant it needed (`fail_closed`). Under it the answer would
+    leave out items and decisions that carry a label the caller reads, and read their gold
+    as missed: a count it did not take. A report reads the namespace's own rows alone,
+    never its derived shadow's: documents and memory heads by the namespace's name, and
+    decision records, which are kept only beside their writer's row in the namespace
+    itself. The condition judges those by their removals, so the shadows' label sets and
+    their items' lists decide nothing it reads. An org past `label_removals_max`, whose
+    every read leaves out each row carrying a removal, is answered under that condition."""
     scope, unverified = await fail_closed.noting_unverified(label_scope.scope(org, [namespace]))
     removals = scope.summary_unread and namespace_labels.removals_unread(org)
-    if (
-        unverified
-        or fail_closed.answered_unverified()
-        or removals
-        or scope.shadows_unread
-        or scope.items_unchecked
-    ):
+    if unverified or fail_closed.answered_unverified() or removals:
         raise namespace_labels.LabelStateUnavailable(
             "The label state of the namespace could not be read; no report was stored."
         )
@@ -1197,7 +1193,7 @@ async def _scored(
     org: str,
     namespace: str,
     rows: Sequence[dict[str, Any]],
-    heads: Mapping[ds.Address, documents.RevisionHead],
+    caller_heads: Mapping[ds.Address, documents.RevisionHead],
     hidden: Collection[ds.Address],
     carrying: Collection[ds.Address],
     adding: _Adding,
@@ -1235,11 +1231,14 @@ async def _scored(
     caller's list refuses, or an item whose label the caller's condition leaves out, has
     no head here, so neither its turn map nor its text is read."""
     per_item_at = {ds.item_address(r) for r in rows if r["per_item"]}
-    everyone = {a: h for a, h in heads.items() if a not in carrying and a not in per_item_at}
-    shared, scoring = _scored_sets(rows, everyone, hidden), _scored_sets(rows, heads, hidden)
-    sets = scoring.sets
+    stored_heads = {
+        a: h for a, h in caller_heads.items() if a not in carrying and a not in per_item_at
+    }
+    stored_sets = _scored_sets(rows, stored_heads, hidden)
+    caller_sets = _scored_sets(rows, caller_heads, hidden)
+    sets = caller_sets.sets
     by_item = {i: r for s in sets.values() for i, r in s.items.items()}
-    settling = scoring.read & set().union(
+    settling = caller_sets.read & set().union(
         *(ds.settling_items(s.claims, s.labels, s.adjudications) for s in sets.values())
     )
     keys = {i: (*ds.item_address(by_item[i]), int(by_item[i]["revision"])) for i in settling}
@@ -1247,11 +1246,12 @@ async def _scored(
     maps = await turn_maps_many(org, list(keys.values()))
     names = _Names(
         org,
-        {i: by_item[i] for i in scoring.read},
+        {i: by_item[i] for i in caller_sets.read},
         {i: maps[k] for i, k in keys.items() if k in maps},
     )
     await names.read(set().union(*(ds.settling_people(s.claims, s.labels) for s in sets.values())))
-    stored, caller = _settled(sets, shared, names), _settled(sets, scoring, names)
+    stored_settled = _settled(sets, stored_sets, names)
+    caller_settled = _settled(sets, caller_sets, names)
     labelled = {
         i: ds.label_item(
             i,
@@ -1261,18 +1261,16 @@ async def _scored(
             turns=names.turns(i),
             text_chars=0,  # `match` and `figures` never read `turn_chars`
         )
-        for i in stored.scored | caller.scored
+        for i in stored_settled.scored | caller_settled.scored
     }
-    own = {i: labelled[i] for i in stored.scored}
-    counted_items = {
+    stored_items = {i: labelled[i] for i in stored_settled.scored}
+    caller_items = {
         i: labelled[i]
-        for i in caller.scored
+        for i in caller_settled.scored
         if not by_item[i]["per_item"] or ds.item_address(by_item[i]) in adding.admitted
     }
-    added = {
-        i
-        for i in counted_items
-        if by_item[i]["per_item"] or ds.item_address(by_item[i]) in carrying
+    added_items = {
+        i for i in caller_items if by_item[i]["per_item"] or ds.item_address(by_item[i]) in carrying
     }
 
     def pinned(chosen: Iterable[str]) -> list[tuple[str, str, int]]:
@@ -1316,18 +1314,21 @@ async def _scored(
                 unchecked=settled.unknown,
             ),
             recalled=[(str(by_item[g.item]["source_name"]), g.ref not in missed) for g in counted],
-            added=len({g.item for g in counted if g.item in added}) + len(paired & set(added_ids)),
+            added=len({g.item for g in counted if g.item in added_items})
+            + len(paired & set(added_ids)),
         )
 
     found = await decision_sample.mined_on_items(
-        org, namespace, pinned(own.keys() | counted_items.keys())
+        org, namespace, pinned(stored_items.keys() | caller_items.keys())
     )
-    everyones = [d for d in found if not d.carries_label]
-    first = await half(stored, own, _placed(everyones, by_item, own, names))
-    labelled_decisions = [d for d in found if d.carries_label]
-    if everyone.keys() == heads.keys() and not labelled_decisions:
-        return first, first
-    per_item = [i for i in counted_items if by_item[i]["per_item"]]
+    stored_found = [d for d in found if not d.carries_label]
+    stored_half = await half(
+        stored_settled, stored_items, _placed(stored_found, by_item, stored_items, names)
+    )
+    labelled_found = [d for d in found if d.carries_label]
+    if stored_heads.keys() == caller_heads.keys() and not labelled_found:
+        return stored_half, stored_half
+    per_item = [i for i in caller_items if by_item[i]["per_item"]]
     mirrored = (
         await decision_sample.per_item_on_items(
             org, namespace, adding.mirror, pinned(per_item), adding.plan
@@ -1335,17 +1336,17 @@ async def _scored(
         if per_item
         else []
     )
-    more = [
-        *_placed(labelled_decisions, by_item, counted_items, names),
-        *_placed(mirrored, by_item, counted_items, names),
+    added_found = [
+        *_placed(labelled_found, by_item, caller_items, names),
+        *_placed(mirrored, by_item, caller_items, names),
     ]
-    second = await half(
-        caller,
-        counted_items,
-        [*_placed(everyones, by_item, counted_items, names), *more],
-        {d.id for d in more},
+    caller_half = await half(
+        caller_settled,
+        caller_items,
+        [*_placed(stored_found, by_item, caller_items, names), *added_found],
+        {d.id for d in added_found},
     )
-    return first, second
+    return stored_half, caller_half
 
 
 def _placed(

@@ -1561,15 +1561,71 @@ async def test_an_answer_adds_what_carries_a_label_only_for_an_admin_whose_condi
     assert "doc://a1" not in [u for uris in world.texts_read[read:] for u in uris]
 
 
+async def test_the_stored_report_judges_a_decision_by_the_extractors_record_of_its_key(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a report judges a mined decision by whichever active record of its key
+    the read returns last. The extractor's record carries no label and another writer's at
+    the key carries a removal: an admin who holds it reads both records, one who does not
+    reads the extractor's alone, and the stored report would count the decision for the
+    second and leave it out for the first."""
+    m9 = _row("item", "m9")
+    world.add(m9)
+    world.rows += _labelled(m9, dict.fromkeys((ANA, BO), [_gold("d9", "m9", ds.Span(0, 0, 9))]))
+    monkeypatch.setattr(decision_sample, "mined_on_items", MINED_ON_ITEMS)
+    quote = json.dumps([{"text": "ship", "char_start": 2, "char_end": 6}])
+
+    async def edges_on_items(
+        org: str, namespaces: Sequence[str], items: Sequence[Any]
+    ) -> list[dict[str, Any]]:
+        return [
+            {"namespace": NS, "memory_key": "decision:k9", "doc_namespace": NS,
+             "source_uri": "doc://m9", "quotes": quote},
+        ]  # fmt: skip
+
+    def record(identity: tuple[str, str, str], carries: bool) -> Any:
+        return SimpleNamespace(
+            memory_key="decision:k9",
+            record_json="{}",
+            identity=identity,
+            version=1,
+            record_id=f"r-{identity[0]}",
+            carries_label=carries,
+        )
+
+    async def active_decision_records(
+        org: str, ns: str, keys: list[str], *, labels: bool = False
+    ) -> list[Any]:
+        extractor = record((EXTRACTOR_AGENT, "-", "-"), False)
+        if ENTRY in world.unheld:
+            return [extractor]
+        return [extractor, record(("reviewer", "bo", "-"), True)]
+
+    monkeypatch.setattr(decision_sample, "edges_on_items", edges_on_items)
+    monkeypatch.setattr(decision_sample.records, "active_decision_records", active_decision_records)
+
+    world.unheld = {ENTRY}
+    await app.handle_decision_sample(_input("report"))
+    refused = _stored(world)
+    world.unheld = set()
+    out = await app.handle_decision_sample(_input("report"))
+    assert _stored(world) == refused
+    assert _recall(refused["figures"], "meeting") == (1, 1)
+    assert out.caller_counted == 0
+
+
 @pytest.mark.parametrize("unread", ["removals", "shadow sets", "items", "grant", "past the bound"])
 async def test_a_report_whose_label_state_could_not_be_read_refuses_and_stores_nothing(
     world: World, monkeypatch: pytest.MonkeyPatch, unread: str
 ) -> None:
-    """Fails when a report answers, or stores a report, while the caller's label condition
-    rests on a read that failed (the org's removals, a shadow's label sets, an item's list,
-    a grant): its answer would leave out what carries a label the caller reads, and read
-    their gold as missed. An org past the removals bound reads every row carrying one as
-    left out whatever is read, and is answered under that condition."""
+    """Fails when a report answers, or stores a report, or reads the task's rows, while the
+    caller's label condition over the rows it reads rests on a read that failed (the org's
+    removals, a grant): its answer would leave out what carries a label the caller reads,
+    and read their gold as missed. Fails too when it refuses for state no read of it
+    depends on: a report reads no derived shadow, so neither unread label sets nor an
+    unchecked item list changes what it counts. An org past the removals bound reads every
+    row carrying one as left out whatever is read, and is answered under that
+    condition."""
     from server.auth import fail_closed
     from server.auth.namespace_labels import LabelStateUnavailable
     from server.core.label_scope import LabelScope
@@ -1589,13 +1645,13 @@ async def test_a_report_whose_label_state_could_not_be_read_refuses_and_stores_n
 
     monkeypatch.setattr(app.label_scope, "scope", scope)
     monkeypatch.setattr(app.namespace_labels, "removals_unread", lambda org: unread == "removals")
-    if unread == "past the bound":
+    if unread not in ("removals", "grant"):
         out = await app.handle_decision_sample(_input("report"))
         assert out.reported_at is not None and len(world.inserted) == 1
         return
     with pytest.raises(LabelStateUnavailable):
         await app.handle_decision_sample(_input("report"))
-    assert world.inserted == []
+    assert (world.inserted, world.sets_read) == ([], 0), "refused before the task's rows"
 
 
 async def test_an_item_carries_no_label_only_when_its_head_read_at_its_revision_carries_none(

@@ -89,15 +89,26 @@ async def _active(
 ) -> dict[_Ref, records.DecisionRecord]:
     """The active record of each `(namespace, memory_key)` of `refs` that the request
     reads, each saying whether it carries a label with `labels`; a key with no active
-    record the request's label condition keeps is absent."""
+    record the request's label condition keeps is absent. Of a key's several writers'
+    records, the extractor's, else the first by writer (`_preferred`), so the record a
+    decision is judged by, and whether it carries a label, does not depend on the order
+    the read returns them in."""
     by_namespace: dict[str, list[str]] = defaultdict(list)
     for namespace, key in refs:
         by_namespace[namespace].append(key)
     out: dict[_Ref, records.DecisionRecord] = {}
     for namespace, keys in by_namespace.items():
         for r in await records.active_decision_records(org, namespace, keys, labels=labels):
-            out[(namespace, r.memory_key)] = r
+            ref = (namespace, r.memory_key)
+            if ref not in out or _preferred(r) < _preferred(out[ref]):
+                out[ref] = r
     return out
+
+
+def _preferred(r: records.DecisionRecord) -> tuple[bool, tuple[str, str, str], int, str]:
+    """The order `_active` takes a key's record in: the extractor's first, then by writer,
+    and of one writer's racing records the newest version."""
+    return (r.identity != EXTRACTOR_WRITER, r.identity, -r.version, r.record_id)
 
 
 async def _people(org: str, refs: Iterable[_Ref]) -> dict[_Ref, People]:
