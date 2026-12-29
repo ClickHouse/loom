@@ -1,0 +1,169 @@
+"""Rank the source near a reported behavior after more specific checks abstain."""
+
+from __future__ import annotations
+
+import re
+from bisect import bisect_right
+from collections import Counter, defaultdict
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from math import log1p
+from typing import TYPE_CHECKING
+
+from loom.file_selection import _EXCLUSION, _context_only, _requested_count
+
+if TYPE_CHECKING:
+    from loom.file_sources import _Document
+
+SECTION_LINES = 8  # Compare overlapping pairs of eight-line sections.
+_ASK = re.compile(
+    r"(?:^|[.!?,;]|\b(?:and|also|plus|then)\b)\s*(?:and\s+)?"
+    r"(where|which|how|what|why|who|when\s+(?:do|does|will|is|are))\b",
+    re.I,
+)
+_UNSUPPORTED = re.compile(
+    r"\b(?:defin(?:e[ds]?|itions?)|declar(?:e[ds]?|ations?)|implementations?|"
+    r"follow|walk|functions?|methods?|tests?|fixtures?|examples?|docs?|documentation|readme|trac(?:e|ing)|"
+    r"callers?|callees?|dependenc(?:y|ies)|files?|paths?|except|exclude|"
+    r"ignore|avoid|compare|versus|instead|unless|where\s+in|at\s+what\s+point)\b",
+    re.I,
+)
+_NON_SOURCE = frozenset(
+    "demo demos sample samples example examples tutorial tutorials docs website "
+    "test tests __tests__ testutils bench benchmark benchmarks perf build vendor".split()
+)
+
+
+def report(query: str) -> bool:
+    """Require an observation and a single question about it."""
+    if not 1 <= len(query) <= 256 or len(query.split()) < 16 or query.count("?") != 1:
+        return False
+    if (
+        _UNSUPPORTED.search(query)
+        or _EXCLUSION.search(query)
+        or _context_only(query)
+        or _requested_count(query)
+    ):
+        return False
+    # Identifier words alone cannot distinguish two status codes or bounds.
+    if len(set(re.findall(r"\b\d+\b", query))) > 1:
+        return False
+    asks = list(_ASK.finditer(query))
+    if len(asks) != 1 or asks[0].start(1) > query.index("?"):
+        return False
+    return len(query[: asks[0].start(1)].split()) >= 4 or len(query.partition("?")[2].split()) >= 4
+
+
+def sections(text: str, python: bool) -> Iterator[tuple[str, int]]:
+    """Estimate body coverage. Comments still contribute to relevance."""
+    close = ""
+    for line in text.split("\n"):
+        first = line.lstrip()
+        if close:
+            if close in line:
+                close = ""
+            yield line, 0
+            continue
+        start = first[:3] if python else first[:2]
+        if (python and start in ('"""', "'''")) or (not python and start == "/*"):
+            mark = start if python else "*/"
+            if mark not in first[len(start) :]:
+                close = mark
+            yield line, 0
+            continue
+        cut = line.find("#" if python else "//")
+        yield line, len(line) if cut < 0 else cut
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Layout:
+    ends: tuple[int, ...]
+    code: bytes
+    title: frozenset[bytes]
+
+
+@dataclass(frozen=True, slots=True)
+class Match:
+    path: str
+    score: float
+    local: int
+
+
+def _eligible(path: str) -> bool:
+    *dirs, leaf = path.lower().split("/")
+    return (
+        _NON_SOURCE.isdisjoint(dirs)
+        and leaf not in ("build.rs", "package-info.java", "module-info.java", "doc.go")
+        and not leaf.endswith((".d.ts", ".test.ts", ".spec.ts", "_test.go"))
+    )
+
+
+def _score(doc: _Document, weights: Mapping[bytes, float]) -> Match:
+    # Visit the postings for words in the request only. A word can contribute to two windows.
+    ends, code = doc.layout.ends, doc.layout.code
+    counts: dict[int, Counter[bytes]] = defaultdict(Counter)
+    body: dict[int, Counter[bytes]] = defaultdict(Counter)
+    for word in weights:
+        for i in doc.positions.get(word, ()):
+            block = bisect_right(ends, i)
+            for j in (block - 1, block):
+                if j >= 0:
+                    counts[j][word] += 1
+                    if code[i]:
+                        body[j][word] += 1
+    # Saturate repeats inside the window. Discount text outside the body.
+    best, local = 0.0, 0
+    peaks: dict[bytes, float] = {}
+    for start, words in counts.items():
+        left = ends[start - 1] if start else 0
+        right = ends[min(start + 1, len(ends) - 1)]
+        all_norm = 0.65 + 0.35 * (right - left) / 50
+        code_norm = 0.65 + 0.35 * code.count(1, left, right) / 50
+        score = 0.0
+        for k, n in words.items():
+            m = body[start][k]
+            value = weights[k] * (0.75 * m / (m + code_norm) + 0.25 * n / (n + all_norm))
+            peaks[k] = max(value, peaks.get(k, 0.0))
+            score += value
+        if score > best:
+            best, local = score, len(body[start])
+    title = sum(w for k, w in weights.items() if k in doc.layout.title)
+    # A coherent passage carries most of the weight. Give a repeated term
+    # elsewhere in the file no more credit than its strongest occurrence.
+    value = 0.85 * best + 0.15 * (sum(peaks.values()) + title)
+    return Match(doc.path, value, local)
+
+
+def ranked(documents: tuple[_Document, ...], words: set[bytes], literal: set[bytes]) -> list[Match]:
+    docs = [d for d in documents if _eligible(d.path)]
+    freq = {
+        w: sum(w in d.positions or w in d.layout.title for d in docs)
+        for w in sorted(words | literal)
+    }
+    weights = {
+        w: log1p((len(docs) + 0.5) / (n + 0.5)) * (1.5 if w in literal else 1.0)
+        for w, n in freq.items()
+        if n
+    }
+    # Avoid materializing thousands of windows for a common word in generated code.
+    if sum(len(d.positions.get(w, ())) for d in docs for w in weights) > 32768:
+        return []
+    return sorted((_score(d, weights) for d in docs), key=lambda m: (-m.score, m.path))
+
+
+def single(matches: list[Match], overall: Mapping[str, float]) -> tuple[str, ...]:
+    """A passage and the document must independently favor the same file."""
+    if len(matches) < 2:
+        return ()
+    top, second = matches[:2]
+    if top.local < 2 or top.score < 2.5:
+        return ()
+    wide = overall[top.path]
+    rival = max(overall[m.path] for m in matches[1:])
+    # Both scores must lead by 20% and at least one by 50%.
+    # A shared vocabulary often identifies the subsystem alone.
+    if wide <= 1.2 * rival or top.score <= 1.2 * second.score:
+        return ()
+    if wide <= 1.5 * rival and top.score <= 1.5 * second.score:
+        return ()
+    return (top.path,)

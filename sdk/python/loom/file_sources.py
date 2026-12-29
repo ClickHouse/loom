@@ -37,6 +37,7 @@ from loom import (
     file_optional_components,
     file_paired_columns,
     file_paired_inputs,
+    file_passages,
     file_path_builders,
     file_result_uses,
     file_rust_conditions,
@@ -949,6 +950,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
             and bool(_locations(query, paths[:2]))
         )
         or (all(p.endswith(".py") for p in paths) and can_pair(catalog, query, _terms))
+        or (len(paths) >= 2 and file_passages.report(query))
     )
 
 
@@ -983,6 +985,7 @@ class _Document:
     length: int
     positions: Mapping[bytes, tuple[int, ...]]
     names: frozenset[bytes]
+    layout: file_passages.Layout
 
 
 def _cached_terms(text: str, memo: dict[str, _Spelling]) -> Iterator[bytes]:
@@ -1010,31 +1013,43 @@ def _document(
         return None
     positions: dict[bytes, list[int]] = defaultdict(list)
     length = 0
-    for token in _IDENTIFIER.finditer(text):
-        start = length
-        word = token[0]
-        entry = memo.get(word)
-        # Stream large identifiers and new spellings once the table fills.
-        if entry is None and len(memo) < _MEMO_WORDS and len(word) <= _MEMO_CHARACTERS:
-            terms = tuple(_terms(word))
-            entry = terms, _literal(word) if terms else None
-            if len(terms) <= _MEMO_TERMS:
-                memo[word] = entry
-        for term in entry[0] if entry is not None else _terms(word):
-            if length >= remaining or length >= _FILE_TERMS:
-                return None
-            positions[term].append(length)
-            length += 1
-        # Keep exact spellings out of the word counts. They can veto a match.
-        if start < length:
-            literal = entry[1] if entry is not None else _literal(word)
-            if literal is not None:
-                positions[literal].append(start)
+    code = bytearray()
+    ends = []
+    for i, (line, body_end) in enumerate(
+        file_passages.sections(text, module.path.endswith(".py")), 1
+    ):
+        for token in _IDENTIFIER.finditer(line):
+            start = length
+            word = token[0]
+            entry = memo.get(word)
+            # Stream large identifiers and new spellings once the table fills.
+            if entry is None and len(memo) < _MEMO_WORDS and len(word) <= _MEMO_CHARACTERS:
+                terms = tuple(_terms(word))
+                entry = terms, _literal(word) if terms else None
+                if len(terms) <= _MEMO_TERMS:
+                    memo[word] = entry
+            for term in entry[0] if entry is not None else _terms(word):
+                if length >= remaining or length >= _FILE_TERMS:
+                    return None
+                positions[term].append(length)
+                code.append(token.start() < body_end)
+                length += 1
+            # Keep exact spellings out of the word counts. They can veto a match.
+            if start < length:
+                literal = entry[1] if entry is not None else _literal(word)
+                if literal is not None:
+                    positions[literal].append(start)
+        if i % file_passages.SECTION_LINES == 0:
+            ends.append(length)
+    if not ends or ends[-1] != length:
+        ends.append(length)
+    title = module.path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
     return _Document(
         module.path,
         length,
         MappingProxyType({key: tuple(indices) for key, indices in positions.items()}),
         frozenset(term for name in names for term in _terms(name) if term in positions),
+        file_passages.Layout(tuple(ends), bytes(code), frozenset(_terms(title))),
     )
 
 
@@ -2466,7 +2481,28 @@ class SourceCatalog:
             ):
                 return ()
             return _locations(query, (chosen,))
-        return self._rank_sources(query)
+        return self._report_paths(query)
+
+    def _report_paths(self, query: str) -> tuple[str, ...]:
+        """Try source-specific evidence before ranking a behavior report."""
+        paths = self._rank_sources(query)
+        if not file_passages.report(query):
+            return paths
+        if paths:
+            if len(paths) == 1 and _source_query(query, self.catalog):
+                # A comment can repeat a report verbatim. Require a match in the body.
+                doc = next(d for d in self._documents if d.path == paths[0])
+                if not any(
+                    doc.layout.code[i] for w in _terms(query) for i in doc.positions.get(w, ())
+                ):
+                    return ()
+            return paths
+        literal = {key for word in _IDENTIFIER.findall(query) if (key := _literal(word))}
+        ranked = file_passages.ranked(self._documents, set(_terms(query)), literal)
+        if not ranked:
+            return ()
+        overall = {m.doc.path: m.score for m in self._ranked(query)}
+        return _locations(query, file_passages.single(ranked, overall))
 
     def _reported_action(self, query: str, request: file_rust_reports.Report) -> tuple[str, ...]:
         if not request.supports(self._report_sites):
