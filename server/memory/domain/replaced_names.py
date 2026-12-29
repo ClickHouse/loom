@@ -414,6 +414,12 @@ def mentions(text: str, name: Name, *, any_case: bool = False) -> bool:
     return any(True for _ in _mentions(text, name, any_case=any_case))
 
 
+def written(text: str, name: Name) -> list[str]:
+    """Each way `text` itself writes `name`, which may be the tail of a path."""
+    flat = " ".join(text.split()).lower()
+    return [run for run, _ in _mentions(text, name) if run.lower() in flat]
+
+
 def keeps(text: str, name: Name) -> bool:
     """Whether the decision `text` uses `name` as in force somewhere, in any case."""
     return any(not gone for _, gone in _mentions(text, name, any_case=True))

@@ -22,18 +22,28 @@ from server.core.vectors.private_first import each
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.retrieval.label import labelled
+from server.memory.app.search import date_window, review_filter, type_check
 from server.memory.app.search.context import SearchContext, reached_namespaces
 from server.memory.app.search.knobs import tag_demoted
 from server.memory.app.search.replaced import _clears_chosen_floor, _is_fact, _replaced_hit
 from server.memory.app.search.sql import superseded_naming_sql
+from server.memory.app.search.tiers import _apply_min_body_chars
 from server.memory.app.search.vector_legs import _search_query_for
 from server.memory.app.served_duplicates import _canonicals, _matching_canonicals, _substitute
 from server.memory.app.served_superseded import hide_superseded, speaks_for
 from server.memory.domain.context_block import PROMOTED_MAX, is_tier0
-from server.memory.domain.replaced_names import TEXT_MAX, Name, mentions, names, tokens_of
+from server.memory.domain.replaced_names import (
+    TEXT_MAX,
+    Name,
+    mentions,
+    names,
+    tokens_of,
+    written,
+)
 from server.memory.domain.search_sql import _build_where, names_key_sql
 from server.memory.domain.search_types import (
     RowKey,
+    SupersededMatch,
     hit_row_key,
     is_replaced,
     names_row,
@@ -56,7 +66,7 @@ _rank = attrgetter("rank_score")
 
 
 class _Match(NamedTuple):
-    """A replaced row that uses a name of the query, and the names it uses."""
+    """A replaced row that uses a name of the query, and how its text writes the names."""
 
     hit: _MemorySearchHit
     names: tuple[str, ...]
@@ -113,21 +123,38 @@ async def _matches(ctx: SearchContext, asked: list[Name]) -> list[_Match]:
         found = []
         for row in rows:
             hit = _replaced_hit(ns, row)
-            used = tuple(n.shown for n in asked if mentions(hit.content_excerpt, n))
+            text = hit.content_excerpt
+            used = [n for n in asked if mentions(text, n)]
             if used and _clears_chosen_floor(ctx.input, hit):
-                found.append(_Match(hit, used))
+                shown = dict.fromkeys(run for n in used for run in written(text, n))
+                found.append(_Match(hit, tuple(shown)))
         return found
 
     per_ns = await each(read)(reached_namespaces(ctx))
-    return sorted((m for found in per_ns for m in found), key=lambda m: m.hit.distance)
+    matches = sorted((m for found in per_ns for m in found), key=lambda m: m.hit.distance)
+    return await _admitted(ctx, matches)
+
+
+async def _admitted(ctx: SearchContext, matches: list[_Match]) -> list[_Match]:
+    """The matches the search's window, entity type and `reviewed_only` keep. The statement
+    narrows by the search copy, a superset of those rows; these checks decide by the heads,
+    as they do for the pool. What they drop is no hit, so the counts leave it out."""
+    input, hits = ctx.input, [m.hit for m in matches]
+    if hits and date_window.asked(input):
+        hits = await date_window.enforce_date_window(hits, input, {})
+    if hits and type_check.asked(input):
+        hits = await type_check.enforce_entity_type(replace(ctx, actual_work={}), hits)
+    if hits and input.reviewed_only:
+        hits = await review_filter.reviewed_when_replaced(hits, input)
+    kept = {id(h) for h in hits}
+    return [m for m in matches if id(m.hit) in kept]
 
 
 async def _current(ctx: SearchContext, matches: list[_Match]) -> list[_Found]:
     """Each match whose chain ends at a live active fact this request may read, and that
-    fact. The memory authority confirms the first link and the last row, both inside the
-    read scope and the label scope; a chain that leaves them ends there."""
+    fact. The memory authority names every link and the last row, all inside the read
+    scope and the label scope; a chain that leaves them ends there."""
     import server.memory.store as memory_repo
-    from server.memory.store.reads import statuses_by_ids
 
     input, scope, home = ctx.input, request_scope(), str(ctx.input.namespace)
     links = await memory_repo.superseded_successors(
@@ -145,13 +172,10 @@ async def _current(ctx: SearchContext, matches: list[_Match]) -> list[_Found]:
         at = {i: mid for i, mid in at.items() if i not in ends}
         if not at or hop == HOPS_MAX - 1:
             break
-        for ns in {space[i] for i in at}:
-            here = [i for i in at if space[i] == ns]
-            states = await statuses_by_ids(input.org, ns, [at[i] for i in here], scope=scope)
-            by = {s["memory_id"]: s["superseded_by"] for s in states if s["status"] == "superseded"}
-            for i in here:
-                if following := by.get(at.pop(i)):
-                    at[i] = following
+        following = await memory_repo.successor_ids(
+            input.org, sorted({space[i] for i in at}), [*at.values()], scope=scope
+        )
+        at = {i: by for i, mid in at.items() if (by := following.get((space[i], mid)))}
         if not at:
             break
     current = {i: r for i, r in ends.items() if not past_end(r.expires_at, r.valid_to)}
@@ -173,10 +197,11 @@ def _seated(found: _Found, home: str) -> _MemorySearchHit:
     return out
 
 
-def _join(ctx: SearchContext, found: list[_Found]) -> None:
-    """Name the replaced key on each live fact the pool holds, and add at most `PROMOTED_MAX`
-    others behind every row. The page keeps places for them where it is cut
-    (`seat_promoted`), since the trims in between score the pool again."""
+def _join(ctx: SearchContext, found: list[_Found]) -> list[_MemorySearchHit]:
+    """Name the replaced key on each live fact the pool holds, add the others behind every
+    row and return those. The trims can drop some, so `cap_promoted` bounds them later; the
+    page keeps places for them where it is cut (`seat_promoted`), since the trims in between
+    score the pool again."""
     input, home = ctx.input, str(ctx.input.namespace)
     # Every copy of a row: `collapse_rows` keeps the best one, whichever leg brought it.
     pooled: dict[RowKey, list[_MemorySearchHit]] = {}
@@ -199,8 +224,6 @@ def _join(ctx: SearchContext, found: list[_Found]) -> None:
         if any(not speaks_for(h, old) or tag_demoted(input, h) for h in copies):
             continue
         if not held:
-            if len(added) == PROMOTED_MAX:
-                continue
             hit = copies[0]
             score = math.nextafter(score, -math.inf) if last else hit.similarity
             hit.rank_score = score
@@ -208,29 +231,78 @@ def _join(ctx: SearchContext, found: list[_Found]) -> None:
             hit.score_components |= {"rank_score": score, "rank_score_raw": raw}
             added.append(hit)
         for hit in copies:
+            own = hit.similarity if held else None
+            hit._superseded_match = SupersededMatch(hit_row_key(old, home), own)
             if old.similarity > hit.similarity:
                 hit.similarity, hit.distance = old.similarity, old.distance
             hit.matched_via_superseded = old.memory_key
             hit._superseded_names = f.match.names
         pooled[key] = copies
     ctx.all_hits += added
+    return added
 
 
-async def promote_successors(ctx: SearchContext) -> None:
+def cap_promoted(ctx: SearchContext, added: list[_MemorySearchHit]) -> None:
+    """Keep the best `PROMOTED_MAX` of the `added` facts the trims left in the pool."""
+    ids = {id(h) for h in added}
+    left = sorted((h for h in ctx.all_hits if id(h) in ids), key=_rank, reverse=True)
+    if over := {id(h) for h in left[PROMOTED_MAX:]}:
+        ctx.all_hits = [h for h in ctx.all_hits if id(h) not in over]
+
+
+async def recheck_promoted(input: MemorySearchInput, hits: Sequence[_MemorySearchHit]) -> None:
+    """Withhold from the hits of a parked page what came from a replaced row this reader may
+    not read: its key, and the similarity it lent. Another reader's search can have parked
+    the page, and the hit's own identity says nothing of the row it was found through. A
+    match that is not confirmed, by a failed read too, is withheld."""
+    import server.memory.store as memory_repo
+
+    promoted = [h for h in hits if h.matched_via_superseded]
+    if not promoted:
+        return
+    readable: set[RowKey] = set()
+    try:
+        links = await memory_repo.superseded_successors(
+            input.org,
+            [h._superseded_match.row for h in promoted if h._superseded_match],
+            scope=request_scope(),
+        )
+        readable = {record_row_key(r) for r in links}
+    except Exception as e:  # noqa: BLE001 — a match left unread is withheld, the page is served
+        degradations.partial("memory.search", "successors_unread", e)
+        log.warning("memory.search: the match of a parked hit was not read: %s", e)
+    for h in promoted:
+        match = h._superseded_match
+        if match and match.row in readable:
+            continue
+        h.matched_via_superseded = h._superseded_match = None
+        h.similarity = (match and match.similarity) or 0.0
+        h.distance = 1.0 - h.similarity
+        h.below_threshold = True if match is None or match.weak else None
+        if match is None or match.similarity is None:
+            # Brought by the match alone: in an empty pool its rank is the match's too.
+            h.rank_score, h.score_components = 0.0, {}
+
+
+async def promote_successors(ctx: SearchContext) -> list[_MemorySearchHit]:
     """Bring to the pool the live facts whose replaced versions use a name of the query that
-    no fact of the pool mentions. A query with no such name costs no statement. A failed read
-    leaves the pool as it was and says so in `degraded`."""
-    if not _asked(ctx.input):
-        return
-    asked = unmentioned(ctx.input.query, ctx.all_hits)
+    no fact of the pool mentions, and return the ones the pool did not hold. A row the
+    caller excludes or the body filter drops answers for no name. A query with no such name
+    costs no statement. A failed read leaves the pool as it was and says so in `degraded`."""
+    input = ctx.input
+    if not _asked(input):
+        return []
+    excluded = set(input.exclude_keys)
+    served = [h for h in ctx.all_hits if h.memory_key not in excluded]
+    asked = unmentioned(input.query, _apply_min_body_chars(served, input))
     if not asked:
-        return
+        return []
     try:
         matches = await _matches(ctx, asked)
         found = await _current(ctx, matches) if matches else []
     except Exception as e:  # noqa: BLE001 — the pool answers without the promoted facts
         degradations.partial("memory.search", "successors_unread", e)
         log.warning("memory.search: the read of replaced facts by name failed: %s", e)
-        return
+        return []
     ctx.actual_work["successors_promoted"] = 0  # counted once the page is cut
-    _join(ctx, found)
+    return _join(ctx, found)

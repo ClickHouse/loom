@@ -5,7 +5,10 @@ A defect these fail on: the replaced row is served, a query whose names the pool
 costs a read, a search that asked for the replaced rows is changed, a successor outside the
 caller's scope, filters or user is served, a chain is dropped at its first link or followed
 without end, a promoted fact takes a better place than the last ones, a failed read fails
-the search, or the verdict still says the name is absent."""
+the search, the verdict still says the name is absent, or says it is present when no fact
+wrote it, a later page names the replaced key to a reader who may not read that row, a link
+is read outside the memory authority, a replaced row outside the window or the review rule
+leads to its successor, or a row that a trim drops keeps the live fact off the page."""
 
 from __future__ import annotations
 
@@ -17,18 +20,30 @@ import pytest
 
 from server.core import label_scope
 from server.core.label_scope import LabelScope
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.memory import store as memory_repo
-from server.memory.api.models_search import _MemorySearchHit
-from server.memory.app.search import promoted
+from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.app import search as search_app
+from server.memory.app import search_pages
+from server.memory.app.search import (
+    date_window,
+    guidance,
+    output,
+    promoted,
+    review_filter,
+    type_check,
+)
 from server.memory.app.search.assemble import _drop_excluded_and_duplicates
 from server.memory.app.search.context import SearchContext
-from server.memory.app.search.verdict import _finalize_abstain
+from server.memory.app.search.verdict import _finalize_abstain, _flag_below_threshold
 from server.memory.domain.context_block import assemble_context_block, seat_promoted
-from server.memory.domain.replaced_names import names
-from server.memory.domain.search_types import RowKey, hit_sort_key
-from server.memory.store import reads
+from server.memory.domain.replaced_names import names, written
+from server.memory.domain.search_types import RowKey, SupersededMatch, hit_sort_key
 from server.memory.store.dedup import CanonicalRow, SupersededSuccessor
+from server.memory.store.rows import IdentityKey
 from server.observability import degradations
+from tests.unit._memory_search_pkg import patch_handler_name
+from tests.unit._search_pages_fakes import BlobClient
 from tests.unit.clickhouse_local import CLICKHOUSE, RecordedCH
 from tests.unit.test_search_replaced_follow import _TABLES, HOME, _ctx, _hit, _stored
 
@@ -42,6 +57,7 @@ class _Store:
         self.rows: dict[str, dict[str, Any]] = {}
         self.probes: list[dict[str, Any]] = []
         self.hops = 0
+        self.scopes: list[Any] = []
 
     def add(self, key: str, text: str, *, by: str = "", user: str = "-", **fields: Any) -> None:
         self.rows[key] = {
@@ -63,6 +79,7 @@ class _Store:
             {
                 **RowKey(params["ns"], "a", r["user"], "-", key)._asdict(),
                 "memory_type": "decision",
+                "version": 1,
                 "status": "superseded",
                 "content_excerpt": r["text"],
                 "similarity": r["similarity"],
@@ -74,8 +91,11 @@ class _Store:
     async def superseded_successors(
         self, _org: str, rows: list[RowKey], *, scope: Any
     ) -> list[SupersededSuccessor]:
+        self.scopes.append(scope)
         out = []
         for r in rows:
+            if not row_in_read_scope(scope, r.user_id, r.session_id):
+                continue
             by = self.rows[r.memory_key]["by"]
             link = {"superseded_by": by, "successor_key": by if by in self.rows else ""}
             out.append(SupersededSuccessor.from_row(r._asdict() | link))
@@ -90,6 +110,7 @@ class _Store:
                     **RowKey(namespaces[0], "a", r["user"], "-", key)._asdict(),
                     "canonical_id": key,
                     "memory_type": "decision",
+                    "version": 1,
                     "value": r["text"],
                     "sensitivity": r.get("sensitivity", ""),
                     "expires_at": r.get("expires_at"),
@@ -100,15 +121,15 @@ class _Store:
             if key in ids and r["status"] == "active"
         ]
 
-    async def statuses_by_ids(
-        self, _org: str, _ns: str, ids: list[str], *, scope: Any
-    ) -> list[dict[str, Any]]:
+    async def successor_ids(
+        self, _org: str, namespaces: list[str], ids: list[str], *, scope: Any
+    ) -> dict[tuple[str, str], str]:
         self.hops += 1
-        return [
-            {"memory_id": i, "status": self.rows[i]["status"], "superseded_by": self.rows[i]["by"]}
+        return {
+            (namespaces[0], i): self.rows[i]["by"]
             for i in ids
-            if i in self.rows
-        ]
+            if i in self.rows and self.rows[i]["status"] == "superseded"
+        }
 
     async def no_duplicates(self, *_: Any, **__: Any) -> list[Any]:
         return []
@@ -121,7 +142,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     monkeypatch.setattr(memory_repo, "superseded_successors", s.superseded_successors)
     monkeypatch.setattr(memory_repo, "canonical_rows_by_ids", s.canonical_rows_by_ids)
     monkeypatch.setattr(memory_repo, "status_by_rows", s.no_duplicates)
-    monkeypatch.setattr(reads, "statuses_by_ids", s.statuses_by_ids)
+    monkeypatch.setattr(memory_repo, "successor_ids", s.successor_ids)
     s.add("old", "Sessions use REDIS_URL", by="new")
     s.add("new", "Sessions live in Valkey")
     return s
@@ -323,6 +344,180 @@ def test_the_verdict_counts_the_names_of_the_replaced_fact_as_present() -> None:
     assert "entity_absent" in code()
     hit._superseded_names = ("PR 113594",)
     assert "entity_absent" not in code()
+
+
+async def test_only_what_the_replaced_text_writes_grounds_the_verdict(store: _Store) -> None:
+    query = "docs/113594/src/config.py"
+    store.add("old", "Settings live in src/config.py", by="new")
+    ctx = _search(_hit("x", 0.9), query=query)
+    assert await _served(ctx) == ["x", "new"]
+    assert ctx.all_hits[-1]._superseded_names == ("src/config.py",)
+    verdict = _finalize_abstain(
+        ctx.all_hits, calibration=None, abstain_threshold=0.1, query_text=query
+    )
+    assert "entity_absent:113594" in verdict[2]
+
+
+@pytest.mark.parametrize(
+    ("text", "ways"),
+    [
+        ("Settings live in src/config.py", ["src/config.py"]),
+        ("See docs/113594/src/config.py", ["docs/113594/src/config.py"]),
+        ("See lib@2/src/config.py", []),
+    ],
+)
+def test_a_name_is_written_as_the_text_has_it(text: str, ways: list[str]) -> None:
+    query = "docs/113594/lib@2/src/config.py" if "@" in text else "docs/113594/src/config.py"
+    (name,) = names(query)
+    assert written(text, name) == ways
+
+
+@pytest.mark.parametrize("dropped", ["excluded", "short"])
+async def test_a_row_that_leaves_the_pool_does_not_answer_for_the_name(
+    store: _Store, dropped: str
+) -> None:
+    hit = _hit("REDIS_URL", 0.9).model_copy(update={"content_excerpt": "REDIS_URL"})
+    fields = {"exclude_keys": ["REDIS_URL"]} if dropped == "excluded" else {"min_body_chars": 20}
+    assert await _served(_search(hit, **fields)) == ["new"]
+
+
+async def test_a_successor_a_trim_drops_gives_its_place_to_the_next(store: _Store) -> None:
+    for n in range(3):
+        store.add(f"old{n}", "REDIS_URL", by=f"short{n}", similarity=0.9 - n / 10)
+        store.add(f"short{n}", "x")
+    assert await _served(_search(min_body_chars=20)) == ["new"]
+    for n in range(3):
+        store.add(f"short{n}", "Sessions live in Valkey now")
+    assert await _served(_search(min_body_chars=20)) == ["short0", "short1", "short2"]
+
+
+@pytest.mark.parametrize("old_day", [1, 20])
+async def test_the_replaced_row_is_dated_inside_the_window_too(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, old_day: int
+) -> None:
+    async def dates(keys: list[IdentityKey]) -> dict[IdentityKey, Any]:
+        return {k: (None, datetime(2026, 3, old_day if k[5] == "old" else 2)) for k in keys}
+
+    monkeypatch.setattr(date_window, "row_dates", dates)
+    ctx = _search(_hit("x", 0.9), until="2026-03-10T00:00:00Z")
+    assert await _served(ctx) == ["x", *["new"][: int(old_day == 1)]]
+    assert ctx.actual_work["date_window_dropped"] == 0
+
+
+@pytest.mark.parametrize(
+    ("reviewer", "sha", "served"),
+    [
+        ("human:ann", "a" * 64, True),
+        ("human:writer", "a" * 64, False),
+        ("human:ann", "b" * 64, False),
+        ("", "", False),
+    ],
+    ids=["another person", "its writer", "an earlier text", "nobody"],
+)
+async def test_the_replaced_row_passes_the_review_rule_too(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, reviewer: str, sha: str, served: bool
+) -> None:
+    async def heads(keys: list[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
+        good = {"actor": "human:writer", "verified_by": "human:ann", "verified_sha256": "a" * 64}
+        old = good | {"verified_by": reviewer, "verified_sha256": sha, "status": "superseded"}
+        row = {"status": "active", "content_sha256": "a" * 64, "version": 1}
+        return {k: row | (old if k[5] == "old" else good) for k in keys}
+
+    monkeypatch.setattr(review_filter, "guidance_heads", heads)
+    ctx = _search(_hit("x", 0.9, version=1), reviewed_only=True)
+    assert await _served(ctx) == ["x", *["new"][: int(served)]]
+
+
+async def test_the_replaced_row_passes_the_entity_type_check_too(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def typed(ctx: SearchContext, hits: list[_MemorySearchHit]) -> list[_MemorySearchHit]:
+        return [h for h in hits if h.memory_key != "old"]
+
+    monkeypatch.setattr(type_check, "enforce_entity_type", typed)
+    assert await _served(_search(_hit("x", 0.9), entity_type="service")) == ["x"]
+
+
+# ---------------------------------------------------------------- a later page
+
+
+async def _resumed(
+    monkeypatch: pytest.MonkeyPatch, tail: list[_MemorySearchHit], scope: ReadFilters
+) -> _MemorySearchHit:
+    """The one hit of the page that parks `tail`, as a reader under `scope` reads it."""
+    for parked in tail:
+        parked.version = 1
+    content = search_pages.encode_page(
+        query=QUERY,
+        top_k=1,
+        candidates_total=2,
+        tail=tail,
+        namespaces_searched=[HOME],
+        namespaces_skipped=[],
+    )
+
+    async def heads(keys: list[IdentityKey]) -> dict[IdentityKey, dict[str, Any]]:
+        return {k: {"version": 1, "status": "active"} for k in keys}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    for module in (output, guidance, promoted):
+        monkeypatch.setattr(module, "request_scope", lambda: scope)
+    patch_handler_name(monkeypatch, "get_client", lambda: BlobClient(content))
+    handle = search_pages.make_handle(search_pages.page_blob_key(content), 0)
+    page = MemorySearchInput(
+        org="o", namespace=HOME, agent="*", query=QUERY, top_k=1, page=handle, explain=True
+    )
+    (hit,) = (await search_app.handle_memory_search(page)).results
+    return hit
+
+
+OWN_U1 = ReadFilters("own_user", "u1", None)
+
+
+@pytest.mark.parametrize("held", [False, True])
+async def test_a_later_page_names_the_replaced_key_only_to_a_reader_of_its_row(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    store.add("new", "Sessions live in Valkey", user="u1")
+    pool = [_hit("x", 0.9), *([_hit("new", 0.1, user="u1", similarity=0.2)] if held else [])]
+    ctx = _search(*pool, top_k=1, paging=True)
+    assert await _served(ctx) == ["x"]
+    tail = ctx.all_hits[1:]
+
+    whole = await _resumed(monkeypatch, tail, WHOLE_NAMESPACE)
+    assert (whole.matched_via_superseded, whole.similarity) == ("old", 0.6)
+
+    narrow = await _resumed(monkeypatch, tail, OWN_U1)
+    assert narrow.memory_key == "new" and store.scopes[-1] == OWN_U1
+    assert "old" not in narrow.model_dump_json()
+    assert narrow.matched_via_superseded is None
+    assert narrow.similarity == pytest.approx(0.2 if held else 0.0)
+    assert narrow.distance == pytest.approx(1 - narrow.similarity)
+
+
+@pytest.mark.parametrize("cause", ["failed read", "no parked row"])
+async def test_a_match_a_later_page_cannot_verify_is_withheld(
+    store: _Store, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    ctx = _search(_hit("x", 0.9), top_k=1)
+    await _served(ctx)
+    if cause == "failed read":
+
+        async def fail(*_: Any, **__: Any) -> list[Any]:
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(memory_repo, "superseded_successors", fail)
+    else:
+        ctx.all_hits[1]._superseded_match = None
+    hit = await _resumed(monkeypatch, ctx.all_hits[1:], WHOLE_NAMESPACE)
+    assert (hit.memory_key, hit.matched_via_superseded, hit.similarity) == ("new", None, 0.0)
+
+
+def test_a_withheld_match_keeps_the_warning_of_the_hits_own_similarity() -> None:
+    hit = _hit("new", 0.1, similarity=0.6)
+    hit._superseded_match = SupersededMatch(RowKey(HOME, "a", "-", "-", "old"), 0.2)
+    _flag_below_threshold([hit], 0.4)
+    assert hit.below_threshold is None and hit._superseded_match.weak
 
 
 # ---------------------------------------------------------------- the statement

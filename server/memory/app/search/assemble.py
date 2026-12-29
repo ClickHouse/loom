@@ -17,7 +17,7 @@ from server.memory.app.search.digest_descent import (
     digest_descent_enabled,
 )
 from server.memory.app.search.evidence import keep_one_hint
-from server.memory.app.search.promoted import promote_successors
+from server.memory.app.search.promoted import cap_promoted, promote_successors
 from server.memory.app.search.replaced import bring_replaced, place_replaced
 from server.memory.app.search.review_filter import enforce_reviewed_only
 from server.memory.app.search.scoring import rows_per_key
@@ -86,7 +86,7 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     take their places once their successors are named (`replaced`); when not, the live fact
     behind a replaced one that the query names joins it (`promoted`) and has its place kept
     where the window is cut (`seat_promoted`)."""
-    await promote_successors(ctx)  # with the next, before every trim
+    promoted = await promote_successors(ctx)  # with the next, before every trim
     brought = await bring_replaced(ctx)  # first, so every trim below judges these rows too
     _drop_excluded_keys(ctx)
     pooled = len(ctx.all_hits)
@@ -135,6 +135,7 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
         ctx.actual_work["code_removed_dropped"] = pooled - len(ctx.all_hits)
     if getattr(ctx.input, "quality_filter", False):
         ctx.all_hits = keep_one_hint(ctx.all_hits, ctx.actual_work)
+    cap_promoted(ctx, promoted)  # after every trim, so a dropped one gives its place to the next
 
 
 def _ledger_key_axis(ctx: Any, input: Any, settings_obj: Any) -> None:

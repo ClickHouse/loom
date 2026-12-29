@@ -51,7 +51,13 @@ from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.past_time import StartBasis
 from server.memory.domain.provenance import copied_with
 from server.memory.domain.rerank_names import RerankName
-from server.memory.domain.search_types import ChunkRef, Looked, PageFilters, RecordParent
+from server.memory.domain.search_types import (
+    ChunkRef,
+    Looked,
+    PageFilters,
+    RecordParent,
+    SupersededMatch,
+)
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
@@ -814,9 +820,12 @@ class _MemorySearchHit(
     # The fact or exact key read can be newer than the published entities.
     # None means unread. An empty tuple means this version has no entities.
     _row_entities: tuple[str, ...] | None = None
-    # The names of the query that the replaced memory of `matched_via_superseded` uses,
+    # How the replaced memory of `matched_via_superseded` writes the names of the query,
     # private: the identifier check of the verdict reads them beside this hit's text.
     _superseded_names: tuple[str, ...] = ()
+    # That memory's row and this hit's own similarity, private: a later page serves the key
+    # and the raised similarity only to a reader of the row.
+    _superseded_match: SupersededMatch | None = None
     # The namespace the stored memory is in as the leg read it, private and never on the
     # wire: a labelled row's derived shadow, which `namespace` names by its target. Every
     # read of the row by its key (its head, its receipt, the run's record) takes it. '' =

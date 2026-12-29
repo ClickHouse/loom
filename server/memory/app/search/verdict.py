@@ -99,6 +99,9 @@ def _flag_below_threshold(hits: list[Any], abstain_threshold: float) -> int:
             sim = 1.0 - float(getattr(h, "distance", 1.0))
         except (TypeError, ValueError):
             continue
+        match = getattr(h, "_superseded_match", None)
+        if match and (match.similarity or 0.0) < abstain_threshold:
+            h._superseded_match = match._replace(weak=True)
         if sim < abstain_threshold:
             try:
                 h.below_threshold = True
