@@ -1578,9 +1578,10 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput, Decis
     # — a poll that learns "nothing moved" reads the namespace's newest version and
     # loads the request's label scope, and reads once more for a request that reads
     # rows of the namespace's derived shadow. A `kept_only` poll loads the person's
-    # kept sets first and is refused where a `kept_only` list is. A full answer
-    # reads the version twice, before its rows and after them. A first page
-    # still carries the caller's private notes, which the version leaves out.
+    # kept sets in place of the namespace's newest version and is refused where a
+    # `kept_only` list is. A full answer reads the version twice, before its rows
+    # and after them. A first page still carries the caller's private notes, which
+    # the version leaves out.
     # Omit it (agents, first loads) for the full answer.
     # A decimal STRING on the wire: the version is a nanosecond timestamp
     # above 2^53, which a JavaScript client rounds when it is a number.
