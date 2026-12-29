@@ -24147,19 +24147,8 @@ async def test_a_not_linked_filter_counts_a_mirrored_copy_for_the_reader_its_lis
             public_uri="doc://made-up/one",
         )
 
-    def person(subject: str) -> str:
-        return str(
-            mint_test_token(
-                org=org,
-                namespaces=[ns],
-                roles=["viewer"],
-                subject=subject,
-                is_service_account=False,
-                session_id=str(uuid.uuid4()),
-            )
-        )
-
-    owner, outsider = person("source-owner"), person("outsider")
+    owner = _signed_in(mint_test_token, org, [ns], "source-owner")
+    outsider = _signed_in(mint_test_token, org, [ns], "outsider")
     closed = {"tags": ["state:closed"]}
     no_fix = {**closed, "not_linked": _NO_FIX}
 
