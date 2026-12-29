@@ -2,14 +2,14 @@
 test's own (LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/content-shards.md#erasure): a
 namespace step leaves the old id `dropping` on its shard, an `active` re-insert at its old
 generation included, gives the name a fresh id that takes writes at once, and deletes its
-source keys; a hold placement's check refuses while the namespace is in its key step; a
-user step ends the user's versions with an erased head that keeps no key, group or person,
-scrubs the user's name, under any principal kind and case, from other writers' versions,
-a withdrawn one included, and a second run finds nothing; the user's own withdrawn version
-stays withdrawn under another writer's head, which reads still serve; a write of an erased
-revision is refused, a new one that read no head lands; an active hold leaves the namespace
-and its documents as they were, its key step cleared; and so does a step that fails after
-its key step."""
+source keys; a hold placement's check refuses while the namespace, its derived shadow or one
+of its mirrors is in its key step, in its own org only; a user step ends the user's versions
+with an erased head that keeps no key, group or person, scrubs the user's name, under any
+principal kind and case, from other writers' versions, a withdrawn one included, and a
+second run finds nothing; the user's own withdrawn version stays withdrawn under another
+writer's head, which reads still serve; a write of an erased revision is refused, a new one
+that read no head lands; an active hold leaves the namespace and its documents as they were,
+its key step cleared; and so does a step that fails after its key step."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from scripts.gates.testsupport.fault_gate import directory_cases
 from server.core import content_directory, content_placement, leases, pg
 from server.core.content_directory import ShardRefused
 from server.core.errors import BackendUnavailableError, ErasureRunningError, HoldsUnreadableError
+from server.core.naming import new_mirror_name, shadow_of
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.app import content_erasure, legal_holds, shard_reads, writer_client
 from server.knowledge.app import content_writer as cw
@@ -168,6 +169,34 @@ async def test_a_placements_check_refuses_from_the_key_step_until_the_renumber(
     with pytest.raises(ShardRefused):
         async with content_directory.writing() as w:
             await content_directory.begin_key_step(w, entry)
+
+
+async def _in_key_step(org: str, namespace: str) -> None:
+    """`namespace` of `org` placed and marked in a namespace erasure's key step."""
+    entry = await directory_cases.place(org, namespace, None)
+    async with content_directory.writing() as w:
+        await content_directory.begin_key_step(w, entry)
+
+
+async def test_a_placements_check_refuses_while_a_shadow_or_mirror_is_in_its_key_step(
+    shards: Shards,
+) -> None:
+    shadowed, mirrored, other = (unique_org(f"ce-{k}") for k in ("shadow", "mirror", "other"))
+    mirror = new_mirror_name()
+    await pg.execute(
+        "INSERT INTO loom.knowledge_mirrors (org, namespace, mirror) VALUES ($1, 'docs', $2)",
+        mirrored,
+        mirror,
+    )
+    await _in_key_step(shadowed, shadow_of("docs"))
+    await _in_key_step(mirrored, mirror)
+    # A namespace of the mirror's name in another org, which has no mirror row of its own.
+    await _in_key_step(other, mirror)
+    for org in (shadowed, mirrored):
+        with pytest.raises(ErasureRunningError):
+            await legal_holds._refuse_key_step(org, "docs")
+        await legal_holds._refuse_key_step(org, "other")
+    await legal_holds._refuse_key_step(other, "docs")
 
 
 async def test_a_user_step_ends_the_users_versions_and_scrubs_the_name_on_others(
