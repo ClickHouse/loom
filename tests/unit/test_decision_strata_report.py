@@ -1279,12 +1279,13 @@ async def test_a_decision_a_move_holds_in_both_stores_counts_once_as_the_namespa
     world.rows += _labelled(copy, {ANA: golds, BO: golds})
     world.texts[(MIRROR, COPY)] = text
     world.copies = {(MIRROR, COPY)}
-    # The move keeps the key, and the copied edge keeps the mirror's document. Each copy
-    # states another owner here, so the owner figure shows which one counts.
-    quotes = ((MIRROR, COPY, 2, 6),)
+    # The move keeps the key and memory id, and the copied edge keeps the mirror's
+    # document. Each copy states another owner here, so the owner figure shows which one
+    # counts.
+    key, quotes = "decision:k1~0123456789abcdef", ((MIRROR, COPY, 2, 6),)
     world.mined += [
-        MinedOn(NS, "decision:k1~0123456789abcdef", quotes, owner="Bo"),
-        MinedOn(MIRROR, "decision:k1~0123456789abcdef", quotes, owner="Cy"),
+        MinedOn(NS, key, quotes, owner="Bo", memory_id="m-k1"),
+        MinedOn(MIRROR, key, quotes, owner="Cy", memory_id="m-k1"),
     ]
 
     out = await app.handle_decision_sample(_input("report"))
@@ -1377,8 +1378,8 @@ def _real_checks(
         uri = COPY if ns == MIRROR else "doc://m1"
         key = "decision:k1" if ns == MIRROR else "decision:own"
         return [
-            {"namespace": ns, "memory_key": key, "doc_namespace": doc, "source_uri": uri,
-             "quotes": quote},
+            {"namespace": ns, "memory_key": key, "memory_id": f"id-{key}", "version": 1,
+             "doc_namespace": doc, "source_uri": uri, "quotes": quote},
         ]  # fmt: skip
 
     def record(key: str, body: dict[str, str]) -> Any:
@@ -1734,11 +1735,15 @@ async def test_mined_decisions_on_items_keep_located_quotes_and_stated_people(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     quotes = [{"text": "we ship", "char_start": 4, "char_end": 11}, {"text": "later"}]
+    no_offsets = json.dumps([{"text": "no offsets"}])
+    # An edge an earlier row of k1 left, under another id: the newest edge's id is k1's.
     edges = [
-        {"namespace": NS, "memory_key": "decision:k1", "doc_namespace": NS,
-         "source_uri": "doc://m1", "quotes": json.dumps(quotes)},
-        {"namespace": NS, "memory_key": "decision:k2", "doc_namespace": NS,
-         "source_uri": "doc://m1", "quotes": json.dumps([{"text": "no offsets"}])},
+        {"namespace": NS, "memory_key": "decision:k1", "memory_id": "m-k1", "version": 5,
+         "doc_namespace": NS, "source_uri": "doc://m1", "quotes": json.dumps(quotes)},
+        {"namespace": NS, "memory_key": "decision:k1", "memory_id": "m-old", "version": 2,
+         "doc_namespace": NS, "source_uri": "doc://m0", "quotes": no_offsets},
+        {"namespace": NS, "memory_key": "decision:k2", "memory_id": "m-k2", "version": 5,
+         "doc_namespace": NS, "source_uri": "doc://m1", "quotes": no_offsets},
     ]  # fmt: skip
     record = {"owner": "Bo", "owner_basis": "stated", "decision_maker": "Ana",
               "decision_maker_basis": "asserted", "due": "2027-05-01", "due_basis": "field"}  # fmt: skip
@@ -1763,10 +1768,11 @@ async def test_mined_decisions_on_items_keep_located_quotes_and_stated_people(
     found = await decision_sample.mined_on_items(ORG, NS, [(NS, "doc://m1", 3)])
     assert asked == [([NS], [(NS, "doc://m1", 3)])]
     [k1] = found
-    assert (k1.namespace, k1.memory_key, k1.quotes) == (
+    assert (k1.namespace, k1.memory_key, k1.quotes, k1.memory_id) == (
         NS,
         "decision:k1",
         ((NS, "doc://m1", 4, 11),),
+        "m-k1",
     )
     # Asserted is not stated: the maker is left out.
     assert (k1.maker, k1.owner, str(k1.due)) == ("", "Bo", "2027-05-01")

@@ -1114,11 +1114,12 @@ async def _scored(
     second, which the report answers its caller with, adds the per-item items whose copies
     the caller's list admits (`adding`), and the per-item decisions of its mirror that
     quote them and that the caller is admitted to (`decision_sample.per_item_on_items`),
-    but none at a key the namespace's own read holds: a decision a move holds in both
-    counts once, as the namespace's (`_not_held`). It is the first when it adds no item.
-    A per-item item is a set of its own and the scope of its own gold, so adding it
-    changes no other item's pairs. A per-item item the caller's list refuses has no head
-    here (`_live_and_scored`), so neither its turn map nor its text is read."""
+    but none the namespace's own read holds under its key and memory id: a decision a
+    move holds in both counts once, as the namespace's, as a draw takes it
+    (`decision_sample.not_held`). It is the first when it adds no item. A per-item item is
+    a set of its own and the scope of its own gold, so adding it changes no other item's
+    pairs. A per-item item the caller's list refuses has no head here
+    (`_live_and_scored`), so neither its turn map nor its text is read."""
     scoring = _scored_sets(rows, heads, hidden)
     sets = scoring.sets
     by_item = {i: r for s in sets.values() for i, r in s.items.items()}
@@ -1211,25 +1212,13 @@ async def _scored(
     mirrored = await decision_sample.per_item_on_items(
         org, namespace, adding.mirror, pinned(added), adding.plan
     )
-    per_item = _placed(_not_held(found, mirrored), by_item, added, names)
+    per_item = _placed(decision_sample.not_held(found, mirrored), by_item, added, names)
     caller = await half(
         counted_items,
         [*_placed(found, by_item, counted_items, names), *per_item],
         {d.id for d in per_item},
     )
     return stored, caller
-
-
-def _not_held(
-    found: Sequence[decision_sample.MinedOn], mirrored: Sequence[decision_sample.MinedOn]
-) -> list[decision_sample.MinedOn]:
-    """The decisions of `mirrored`, read from the mirror, at a key no decision of `found`,
-    the namespace's own, holds. A move holds a decision in both stores, under one key and
-    id, from its copy into the namespace until the mirror's purge, and no other decision
-    of the mirror shares a key with one of the namespace (`~s` keys), so the decision
-    counts once, as the namespace's, as a draw takes it."""
-    held = {d.memory_key for d in found}
-    return [d for d in mirrored if d.memory_key not in held]
 
 
 def _placed(

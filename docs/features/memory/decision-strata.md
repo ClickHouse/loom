@@ -281,12 +281,12 @@ is read from the item's text as two labels' names are, so none is read from a hi
 passage.
 
 A decision a widening moves from the namespace's mirror into the namespace is held in
-both, under one key, from its copy until the mirror's copy is purged
+both, under one key and memory id, from its copy until the mirror's copy is purged
 ([path changes](../../architecture/decision-lineage.md#path-changes)). It is matched once,
 as the namespace's decision, as a draw takes it: the stored report reads the namespace's
 decisions alone, and a report's answer adds no per-item decision
-([per-item items](#per-item-items)) at a key the namespace's read holds, so
-`per_item_counted` does not count it.
+([per-item items](#per-item-items)) that the namespace's read holds under its key and
+memory id, so `per_item_counted` does not count it.
 
 A figure is `pass`, `fail` (below the gate) or `too_few`. A figure over fewer than 30
 items, none included, reads `too_few` and never fails, so a fresh task, or an origin with
