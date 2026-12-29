@@ -294,9 +294,9 @@ async def test_a_rewrite_holds_the_version_handed_for_a_record_and_carries_the_o
     kept: KeptCH,
 ) -> None:
     """A rewrite handed the version of the head read at one record's address writes it on
-    that record alone and carries that record's other columns. Fails when a handed
-    version lands on every record of the call or on none, or when the record it names
-    loses a column."""
+    that record alone, which keeps the rule, change and document id it stored. Fails when
+    a handed version lands on every record of the call or on none, or when the record it
+    names loses its rule, change or document id."""
     await _versions(
         kept,
         _row("doc://made-up/one", "deferred", rule_id="r1", change_id="c1"),
