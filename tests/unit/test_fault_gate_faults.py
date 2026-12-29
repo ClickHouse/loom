@@ -158,6 +158,7 @@ async def test_the_leakage_restarts_publish_the_embedder_while_no_server_runs() 
     ]
     servers.calls.clear()
     await runner.restart_after_leakage()
+    assert servers.plan_env == {}
     assert servers.calls == [
         *stops,
         (*publish, "stub"),

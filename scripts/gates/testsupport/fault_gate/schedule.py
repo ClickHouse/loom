@@ -80,6 +80,15 @@ JWT_SECRET = "ci-only-fault-gate-jwt-secret-0123456789abcdef"
 
 # Every server's settings in every profile, beside the store addresses (deployment.py): the
 # tenant-isolation job's (ci.yml, `tenant-isolation`), with the gate's changes.
+# The settings the servers take for the leakage file alone: its cases on mirrored sources, on
+# a page a loopback host serves and on a delegated read skip or fail without theirs, and the
+# assistant's cost budget refuses a call to the stub embedder, a provider with no price.
+LEAKAGE_ENV = {
+    "LOOM_EMBEDDING_PROVIDER": "fake",
+    "LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED": "true",
+    "LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS": "127.0.0.1",
+    "LOOM_AUTH_DELEGATION_ENABLED": "true",
+}
 _COMMON_ENV: dict[str, str] = {
     "LOOM_ENV_FILE": "",
     "LOOM_SETTINGS_FILE": "",
@@ -93,11 +102,6 @@ _COMMON_ENV: dict[str, str] = {
     "LOOM_LATENCY_BUDGET_MULTIPLIER": "10",
     "LOOM_ASSISTANT_ENABLED": "true",
     "LOOM_ASSISTANT_PROVIDER": "fake",
-    # The leakage file's cases on mirrored sources, on a page a loopback host serves and on a
-    # delegated read skip or fail without these.
-    "LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED": "true",
-    "LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS": "127.0.0.1",
-    "LOOM_AUTH_DELEGATION_ENABLED": "true",
     "LOOM_CODE_ORG": "ci",
     "LOOM_CODE_NAMESPACE": "code-ci",
     "LOOM_CODE_REPO": "example/ci",

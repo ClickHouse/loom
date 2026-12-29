@@ -107,7 +107,12 @@ class Client:
         # Every connection kept open between requests, so a rung's rate is not spent on
         # handshakes.
         limits = httpx.Limits(max_connections=connections, max_keepalive_connections=connections)
-        self.http = httpx.AsyncClient(timeout=TIMEOUT_S, limits=limits, trust_env=False)
+        # The leakage phase turns mirrored sources on, and the deployment then refuses session
+        # content from a client that does not declare this, also once they are off again.
+        declared = {"X-Loom-Session-Protection": "v1"}
+        self.http = httpx.AsyncClient(
+            timeout=TIMEOUT_S, limits=limits, trust_env=False, headers=declared
+        )
 
     async def call(
         self, url: str, op: str, body: Mapping[str, Any], *, org: str, admin: bool = False

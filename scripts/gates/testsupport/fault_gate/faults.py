@@ -499,17 +499,17 @@ class Runner:
 
     async def restart_for_leakage(self) -> None:
         """The servers restarted as the tenant-isolation job runs its own: with no workers,
-        so the mirror sender holds the security mirrors' senders, and with the fake embedder
-        in the process: the assistant's cost budget refuses a call to the stub, a provider at
-        an address with no price."""
+        so the mirror sender holds the security mirrors' senders, and with the settings its
+        cases need (schedule.LEAKAGE_ENV)."""
+        self.d.plan_env.update(schedule.LEAKAGE_ENV)
         self.sender = self.d.start_mirror_sender()
-        self.d.plan_env["LOOM_EMBEDDING_PROVIDER"] = "fake"
         await self._restart_all(dict.fromkeys(self.d.servers, "off"))
 
     async def restart_after_leakage(self) -> None:
         """The servers as they were, for the steps after: B and C with workers, and the stub,
         which alone embeds a sentinel as the stored rows' vectors have it."""
-        del self.d.plan_env["LOOM_EMBEDDING_PROVIDER"]
+        for name in schedule.LEAKAGE_ENV:
+            del self.d.plan_env[name]
         await self._restart_all({n: "off" if n == "A" else "auto" for n in self.d.servers})
         if self.sender is not None:
             await self.blocking(self.sender.stop)

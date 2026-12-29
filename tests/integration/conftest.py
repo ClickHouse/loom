@@ -454,13 +454,16 @@ async def _cell_rows_read(_store_state_on_the_shared_loop: None) -> None:
     runs in this process needs what a server reads at boot and then on a timer
     (`boot.start_cell_gate`): the deployment's id, without which the router places no org,
     and the cell's rows, without which every route answers 503. The pool the read opened is
-    closed, since a test may run its op on a loop of its own (`_in_process.run`)."""
+    closed, since a test may run its op on a loop of its own (`_in_process.run`). No timer
+    reads the rows again here, so this process alone takes them for an hour: a test may run
+    an op later after its start than a server lets them age."""
     from server import boot
     from server.core import cell, pg, pg_profile
     from server.settings import settings
 
     if not (settings.cell and pg.enabled()):
         return
+    settings.jwt_revocation_max_stale_seconds = 3600.0
     cell.set_operator_orgs(boot.operator_orgs)
     try:
         if not cell.deployment_id():
