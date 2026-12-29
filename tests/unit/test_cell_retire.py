@@ -191,12 +191,13 @@ async def test_deleted_rows_count_each_table_once_a_batch_as_decision_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """As the deletion's count step: one statement a table for each batch of orgs, with
-    the query condition cache off, then each org's Postgres batch tables."""
+    the query condition cache off and under retire's own tag, then each org's Postgres
+    batch tables."""
     left = {("loom.agent_events", "b"): 2, ("loom.instance_transfer_orgs", "c"): 1}
-    decision: list[bool] = []
+    decision: list[tuple[bool, str]] = []
 
     def counts(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        decision.append(ch.decision_reads_var.get())
+        decision.append((ch.decision_reads_var.get(), ch.current_query_tag()))
         table = sql.split(" FROM ", 1)[1].split()[0]
         return [{"org": o, "n": left[(table, o)]} for o in params["orgs"] if (table, o) in left]
 
@@ -220,7 +221,7 @@ async def test_deleted_rows_count_each_table_once_a_batch_as_decision_reads(
     }
     counted = fake.statements("SELECT org, count() AS n FROM")
     assert [s.params["orgs"] for s in counted] == [["a", "b"], ["a", "b"], ["c"], ["c"]]
-    assert decision == [True] * len(counted)
+    assert decision == [(True, cell_retire.TAG)] * len(counted)
 
 
 async def test_deleted_rows_count_the_batch_logs_by_content_directory_id(
