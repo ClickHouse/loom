@@ -1230,17 +1230,25 @@ First step: `/v1/health` (`memory_links_behind`) names the cause, and the
 
 ## LoomCodeContentDrift
 
-More entries than the chart's floor and share of the ingest tier's entries have more
-stale paths than one reconcile pass heals (`LOOM_CODE_RECONCILE_HEAL_PER_PASS`), for 3
-hours: content drifts faster than the hourly reconcile repairs it, or the heal fails, so
-positional answers (`code.symbol` lines, `code.enclosing`) are wrong for those files.
-Every tier lag can read 0 meanwhile, since a watermark counts commits walked, not rows
-refreshed.
+More entries than the chart's floor and share of the ingest tier's entries have more stale
+paths left after their last reconcile than one reconcile ingests
+(`LOOM_CODE_RECONCILE_HEAL_PER_PASS`), for 3 hours: content drifts faster than the hourly
+reconcile repairs it, the heal fails, or files missing from the index take the reconcile's
+budget first, so positional answers (`code.symbol` lines, `code.enclosing`) are wrong for
+those files. Every tier lag can read 0 meanwhile, since a watermark counts commits walked,
+not rows refreshed.
 
-First step: the `code_ingest` worker's log for a failing heal.
-`loom code reconcile --namespace NS` lists an entry's stale paths and `--heal`
-re-ingests them ([repairs](code-index-operations.md#repairs)). Heals that succeed and
-still fall behind need a larger `LOOM_CODE_RECONCILE_HEAL_PER_PASS`.
+First step: the `code_ingest` worker's reconcile line for the entry, which gives the paths
+it healed, backfilled, refused and left missing, and its log for a failing heal.
+`loom code reconcile --namespace NS` lists an entry's stale paths and `--heal` re-ingests
+them ([repairs](code-index-operations.md#repairs)). When the paths healed, backfilled and
+refused reach `LOOM_CODE_RECONCILE_HEAL_PER_PASS` and the entry still falls behind, raise
+that setting. When they stop short of it, and the `code_ingest` row in `loom.worker_status`
+for the pass that ran the reconcile has a `heal@` cut for the entry in the `resume` of its
+`detail`, the pass ran out of time first: `LOOM_CODE_INGEST_MAX_PASS_SECONDS` and
+`LOOM_CODE_INGEST_PASS_BUDGET_FRACTION` give it more. While commits wait, so does a larger
+`LOOM_CODE_INGEST_WALK_BUDGET_SHARE`, the share of the pass the commit phase leaves to the
+steps after it, the reconcile among them.
 
 ## LoomVectorIndexBudget
 
@@ -1481,6 +1489,23 @@ their parts are unread (a graph alone), or the graph or the `ivf` router past th
 budget or the org's share of it beside the graphs already held. The method is
 recommended again once the refusal clears. A scope with no recommendation otherwise
 needs fewer rows.
+
+## LoomCapacityClassNearBound
+
+The deployment has been past 0.8 of the bound of its admitted capacity class for 30
+minutes: the largest of its vectors, documents and namespaces against the class's bounds
+(`loom.capacity.class_share`, [capacity class](monitoring.md#capacity-class)). The class's
+published SLOs still read `admitted` up to the bound and `not_admitted` past it. A
+deployment with no class admitted reports no share and never fires.
+
+First step: `loom doctor --capacity` names the class, the bound used and the class runs
+the next class needs, one per memory authority. Run them on the reference shape, each
+against a deployment of its authority
+([class run](../benchmarks/running.md#documents-class-run)), and set `capacity_class` to
+the next class only after the second run's report, which reads the first's, reads
+admissible. A class that is not built, `1b` or larger, has no class run yet. No class
+admits more namespaces than `10m`: when the doctor says none is defined, or that the
+next class does not raise the namespaces bound, keep the namespaces under that bound.
 
 ## LoomVectorMethodNotHelping
 
@@ -2750,11 +2775,12 @@ A source's last successful turn is older than its freshness bound: the sync inte
 the time its copies may go unverified. A source that never succeeded counts from when it
 was added. Every turn stamps `last_synced_at`, a failed or held one too, so the time a
 source last succeeded is kept apart (`last_ok_at` in its sync state). A source that reads
-channels, projects or repositories is no later than the earliest of them that still reads
-([a source's containers](../architecture/document-sources.md#a-sources-containers)), so it
-is behind once one of them passes the bound, though its turns end `ok`. The sync pass
-publishes the count per kind from the states it reads; sources an admin paused are left
-out. The alert's label names the kind alone, never a source, a container or an org.
+channels, projects, repositories or boards is no later than the earliest of them that
+still reads, so it is behind once one of them passes the bound, though its turns end `ok`
+([a source's containers](../architecture/document-sources.md#a-sources-containers)). The
+sync pass publishes the count per kind from the states it reads; sources an admin paused
+are left out. The alert's label names the kind alone, never a source, a container or an
+org.
 
 First step: Health → Sources, as an org admin, lists every source with its state, the last
 turn's status and error, and for a status that names its remedy what to do. A source
@@ -2776,6 +2802,51 @@ Causes and remedies:
   the key's or the installation's reach, or remove the item from the source. A channel or
   repository that is `stopped` (archived, private, withdrawn from the installation) never
   holds the source behind.
+- Behind through a GitHub board (`Behind: <owner>/projects/<number>`): its entry in
+  `sync.containers` carries the board's status as its code, and `knowledge.source.inspect`
+  answers each selected board's status and error in `boards`
+  ([boards](../features/knowledge.md#boards)). A board's listing writes no document, so
+  the source's status stays `ok` for every code but `rate_limited`. `failed`: the listing
+  failed, and the next listing retries it, or the link writer refused its links, which the
+  board's error names; for `attribute_unknown`, declare `status` and `field.*` on the
+  namespace's own `member_of`. `too_large`: the board holds more than 10,000 items; remove
+  it from its item's `boards`. `no_access`: the installation cannot see the board; check
+  its owner and number, or remove it from its item's `boards`. `no_permission`: the GitHub
+  App lacks `organization_projects: read`, which the turn's `sync.error` also notes; grant
+  it. `rate_limited`: the installation's GraphQL budget ran out, which board listings
+  share with comment and pull request reads, and the turn ends `rate_limited`
+  ([LoomUpstreamThrottled](#loomupstreamthrottled)); if it recurs, select fewer boards
+  across the installation's sources, or raise `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`
+  and `LOOM_KNOWLEDGE_SOURCE_SYNC_REQUEST_GAP_SECONDS`. A board is listed at each pass
+  turn of its source, as the repositories are read, plus at most once a sync interval by
+  turns a hint or a sync request starts, which the request gap spaces and which read the
+  repositories' comments and pull requests too. With several workers pods, each pod's
+  pass can turn a source, half an interval after its last turn or at once after a request
+  turn, so pass turns come more often than once a sync interval.
+- Behind through a GitHub board with no code (health `ok`): no turn recorded the board
+  since its last `ok` listing, or since it was selected, and its entry in `boards` keeps
+  its last status with an old `listed_at`. A pass bound stopped the board step before the
+  board's listing ended: the step records nothing for the board and marks no
+  `pass bound reached` on the turn. A board's listing writes no document, so the turn's
+  document bound can only be spent by the repositories before the board step: raise
+  `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN`, or wait for the repositories' backlog
+  to drain. The pass's time (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`) can run out
+  before or during a listing. A board the pass did not reach keeps its `tried_at` and is
+  listed first at the next turn; one whose listing the pass cut has its `tried_at` moved
+  to that listing's start and is listed last at the next turn, so a board whose listing
+  alone outlasts what the pass leaves it is cut at every turn. Raise
+  `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, or remove the board from its item's
+  `boards`. `knowledge.source.inspect` answers a board `pending` in `boards` while the
+  link writers' gate stays closed: a live replica does not run migration 324 yet, or the
+  replicas' heartbeats cannot be read, which reads closed
+  ([links](../architecture/links.md#rolling-upgrade)). Each process logs
+  `github boards: links are not written until every replica runs their writers` once. The
+  listing then writes no link and records no container; finish the rolling upgrade, and
+  the next turn writes the board. A board step that raises on every turn records none of
+  the boards it did not reach before it raised: the turn's status stays `ok`, its
+  `sync.error` names `boards: <error type>`, and the server logs
+  `github source <namespace>/<name>: board step failed: <error type>`. Fix what the error
+  names, such as a ClickHouse error; the next turn lists each board.
 - `upstream_disabled`: the upstream's admin turned its API off. No turn runs until a
   namespace admin updates the source or asks for a sync, or a check of the source that
   reads the upstream API passes (`loom knowledge source check`). Ask an admin of the
@@ -2795,6 +2866,48 @@ Causes and remedies:
   this alert. Raise `LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY`, add a workers pod, raise
   `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, or split a source that takes most of the
   pass.
+
+## LoomObservedListingStale
+
+For an hour, more than a fifth of one observed source's presenting people held no complete
+listing within `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`
+([observed access](../architecture/document-sources.md#observed-access)). A presenter
+counts as a reader of an observed item only while their own last complete listing is
+within that bound, so those presenters count for none of its items until their next
+complete listing; the copies answer no read in this build.
+The sync pass publishes `loom.knowledge.observed_stale`, by kind, the largest such share
+among the sources whose turns run in that process; the label names the kind alone, never a
+source, an org or a person. A paused source, and one whose turns another process now runs,
+drop out of the share of the process that turned them, at that process's next pass. A
+source whose turns are held keeps its last share for three times the sum of
+`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` and
+`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, 75 minutes at the defaults, so this alert
+can still fire for it; then it publishes none, and
+[LoomSourceSyncBehind](#loomsourcesyncbehind) covers it.
+
+First step: `loom knowledge source inspect`, as an administrator of the source's namespace,
+answers `observed` with its `presenters`, `stale`, `waiting` and `in_progress` counts, its
+`cadence_s` and `smallest_cadence_s`. Each person sees their own listing's progress in
+Settings → Connected accounts.
+
+Causes and remedies:
+
+- The listings fail: a presenter's connected account was disconnected or revoked
+  upstream, or the upstream refuses or rate-limits their requests. Each listing runs on the
+  presenter's own credential's budget; the person reconnects, or presents again through a
+  new connection.
+- The sync interval is above half the bound: the cadence used (`cadence_s`) is at most
+  half of `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` but never below
+  `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`, since a listing runs in a sync pass, so
+  where the interval is above that half a presenter's listings can start more than the
+  bound apart. Lower the interval or raise the bound; `kind_options.listing_cadence_s`
+  changes nothing here.
+- Many first listings at once: presenters wait for their first complete listing
+  (`in_progress`) after a source was added; the share falls as those listings complete.
+- Other mirrored sources take the pass's mirrored phase: the rate check takes the phase to
+  be the observed source's own, so where other mirrored turns fill it, its listings fall
+  behind the cadence. Raise `kind_options.listing_cadence_s`, or
+  `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, whose first quarter is the phase.
 
 ## LoomAccessListStale
 
@@ -2969,6 +3082,42 @@ Then, for that source:
   read the whole directory in one turn.
 - Designate another source with `org.set_identity_source` only if this one no longer
   reads the directory; the new source's first complete turn replaces the evidence.
+
+## LoomCollectionWideAckDue
+
+For 15 minutes, a source that every reader of its namespace reads was due an
+acknowledgement or an `upstream_rights` declaration within
+`knowledge_collection_wide_ack_alert_days` of its deadline. From the deadline the source
+is withheld: searches leave it out and name it in a `source_withheld` coverage note, its
+sync stores nothing new and decisions are no longer mined from it, while deletions still
+apply. A source stored before the upgrade got its deadline, now plus
+`knowledge_collection_wide_ack_grace_days`, from the first `knowledge_source_retire` pass
+after every live process kept acknowledgements. The counter
+`loom.knowledge.collection_wide_ack.due` says so: each pass adds the sources it found,
+by `state`, with no org, namespace or source. The alert reads `due_soon` alone. A
+`withheld` source does not fire it, since an admin may leave a source withheld on
+purpose; `loom doctor` and the worklist still name it.
+
+First step: as a namespace admin, `loom worklist --kind acknowledgement_due` and
+`loom worklist --kind declaration_due` name each due source, its state and its deadline;
+a source assigned to a worker that has not declared its upstream's rights is listed under
+`declaration_due` alone. Library → Sources shows the same banner on the source's card.
+
+Then, for each source, a person who administers its namespace, signed in over HTTP:
+
+- Acknowledges who reads it: Renew on the source's Acknowledgement row previews the
+  readers and stores the acknowledgement, as `knowledge.source.update` with `dry_run`
+  answers the `ack_hash` that, sent back as `collection_wide_ack`, stores it.
+- Declares, for a source assigned to a worker, whether its upstream restricts items per
+  reader (`upstream_rights` `per_item` or `none`) in its assigner's Edit assignment.
+  Declaring `none` is a person's act; an MCP call is refused.
+- Or narrows who reads it: a mirrored or per-item path, when the source offers one, needs
+  no acknowledgement.
+
+A source acknowledged or declared before its deadline keeps serving. One past it serves
+again within 30 seconds, as each process keeps what it read of a namespace's sources that
+long. The write that ends the withhold asks for a full sync, which takes what changed
+upstream while the source was withheld.
 
 ## LoomAnswerQualityShift
 

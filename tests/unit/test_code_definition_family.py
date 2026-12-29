@@ -175,7 +175,7 @@ def test_a_member_is_walked_once(monkeypatch: Any) -> None:
             "a.py",
             "import sys\nif sys.version_info > (3,):\n    def fetch_rows():\n        return 1\n"
             "else:\n    def fetch_rows():\n        return 2\n",
-            "a::fetch_rows",
+            "/a.py::fetch_rows",
         ),
         (
             "a.cpp",
@@ -351,7 +351,7 @@ _PY_SELECTED = (
         ("a.cpp", _SELECTED, "value", "#if 1", "#if 0"),
         ("b.cpp", _NESTED, "value", "#if B", "#if C"),
         ("c.cpp", _NESTED, "value", "#ifdef A", "#ifndef A"),
-        ("d.py", _PY_SELECTED, "d::value", "if True", "if False"),
+        ("d.py", _PY_SELECTED, "/d.py::value", "if True", "if False"),
     ],
 )
 def test_a_condition_selecting_the_definition_changes_its_fingerprints(
@@ -467,8 +467,8 @@ def test_the_handler_a_definition_is_in_is_its_guard() -> None:
 
 
 def test_another_handler_type_changes_the_fingerprints() -> None:
-    before = _defs("a.py", _HANDLED, "a::value")[0]
-    after = _defs("a.py", _HANDLED.replace("ValueError", "KeyError"), "a::value")[0]
+    before = _defs("a.py", _HANDLED, "/a.py::value")[0]
+    after = _defs("a.py", _HANDLED.replace("ValueError", "KeyError"), "/a.py::value")[0]
     assert before.body_hash != after.body_hash
     assert before.shape[1:] != after.shape[1:]
 
@@ -476,7 +476,10 @@ def test_another_handler_type_changes_the_fingerprints() -> None:
 def test_the_name_a_handler_binds_is_no_part_of_its_guard() -> None:
     bound = _HANDLED.replace("except ValueError:", "except (ValueError, OSError) as e:")
     renamed = bound.replace("as e:", "as err:")
-    first, second = _defs("a.py", bound, "a::value")[0], _defs("a.py", renamed, "a::value")[0]
+    first, second = (
+        _defs("a.py", bound, "/a.py::value")[0],
+        _defs("a.py", renamed, "/a.py::value")[0],
+    )
     assert _guard("a.py", bound) == "except ( ValueError , OSError )"
     assert (first.body_hash, first.shape[1:]) == (second.body_hash, second.shape[1:])
 
@@ -586,7 +589,7 @@ def test_what_the_judge_reads_is_what_the_fingerprint_covers() -> None:
 
 
 def test_a_method_is_shown_as_written() -> None:
-    (d,) = _defs("a.py", "class C:\n    def value(self):\n        return 3\n", "a::C::value")
+    (d,) = _defs("a.py", "class C:\n    def value(self):\n        return 3\n", "/a.py::C::value")
     assert d.shown == "    def value(self):\n        return 3"
 
 
@@ -595,8 +598,8 @@ def test_a_reindented_literal_is_shown_as_changed() -> None:
     def program(pad: str) -> str:
         return f'class C:\n{pad}def value(self):\n{pad}    return """\n{pad}    x"""\n'
 
-    (four,) = _defs("a.py", program("    "), "a::C::value")
-    (eight,) = _defs("a.py", program("        "), "a::C::value")
+    (four,) = _defs("a.py", program("    "), "/a.py::C::value")
+    (eight,) = _defs("a.py", program("        "), "/a.py::C::value")
     assert four.body_hash != eight.body_hash
     assert four.shown != eight.shown
 

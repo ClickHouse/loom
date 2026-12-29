@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 
 from server.auth import local_orgs, tenancy
-from server.core import authority_copy, instances, org_registry, pg
+from server.core import authority_copy, instances, org_registry, pg, rmt_carry
 from server.core.errors import (
     BackendUnavailableError,
     OrgDeleteGraceError,
@@ -43,6 +43,7 @@ from server.operations.base import Role
 from server.router.org_routes import OrgRoutes
 from server.settings import settings
 from tests.unit._pg_tables import migrated_sql
+from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.principals import acting_as, principal
 from tests.unit.schema_ddl import columns, tables
 from tests.unit.test_org_suspension import _Reads, _Suspending, _Table
@@ -1523,6 +1524,368 @@ async def test_on_a_cell_an_org_that_finishes_its_batches_keeps_a_share_for_its_
     assert steps == [("acme", "count", 0), ("beta", "pg", 0)]
 
 
+# The module's own functions, which the `job` fixture replaces.
+_DELETE_RUNNING = org_scope.delete_running
+_DELETE_ORGS = org_scope.delete_orgs
+
+
+class _BatchLogs:
+    """`loom.content_batch_logs` by org id, on the cell's ClickHouse, whose deletes run
+    until `finish`."""
+
+    def __init__(self, engine: str = "SharedMergeTree") -> None:
+        self.engine = engine
+        self.held = {7: 3, 8: 2}
+        self.running: list[int] = []
+        self.sent: list[str] = []
+        self.waits: list[float | None] = []
+
+    async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any]:
+        if "system.mutations" in sql:
+            return {"n": len(self.running), "reason": ""}
+        assert "FROM system.tables" in sql
+        return {"engine": self.engine}
+
+    async def query_all(
+        self, sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        self.sent.append(f"count {settings}")
+        ids = params["org_ids"]
+        return [{"org_id": i, "n": self.held[i]} for i in ids if i in self.held]
+
+    async def execute(self, sql: str, **_: Any) -> None:
+        self.sent.append(sql)
+
+    async def delete(
+        self, table: str, *, where: str, params: dict[str, Any], ch: Any, wait_s: float | None
+    ) -> None:
+        assert org_scope._MARK in where  # what `delete_running` and an operator find it by
+        self.sent.append(f"delete {table} {params['org_ids']}")
+        self.waits.append(wait_s)
+        self.running = list(params["org_ids"])
+        raise MutationStillRunning(table)
+
+    def finish(self) -> None:
+        for i in self.running:
+            self.held.pop(i)
+        self.running = []
+
+
+def _content_ids(monkeypatch: pytest.MonkeyPatch, logs: _BatchLogs) -> None:
+    async def _ids(sql: str, orgs: list[str]) -> list[dict[str, Any]]:
+        assert "FROM loom.content_orgs WHERE org = ANY($1::text[])" in sql
+        ids = {"acme": 7, "beta": 8}
+        return [{"org": o, "org_id": ids[o]} for o in orgs if o in ids]
+
+    monkeypatch.setattr(pg, "fetch", _ids)
+    monkeypatch.setattr(org_scope, "_default_client", lambda: logs)
+    monkeypatch.setattr(org_scope, "run_lightweight_delete", logs.delete)
+
+
+@pytest.mark.parametrize("engine", ["SharedMergeTree", "ReplicatedMergeTree"])
+async def test_batch_logs_are_counted_by_directory_id_once_every_acknowledged_row_shows(
+    monkeypatch: pytest.MonkeyPatch, engine: str
+) -> None:
+    """Fails when a count reads another org's rows, or a replica that has not fetched an
+    acknowledged row."""
+    logs = _BatchLogs(engine)
+    _content_ids(monkeypatch, logs)
+    ids = await org_scope.content_org_ids(["acme", "unplaced"])
+    assert await org_scope.count_batch_logs(ids) == {"acme": 3}
+    if engine == "ReplicatedMergeTree":
+        sync = "SYSTEM SYNC REPLICA loom.content_batch_logs LIGHTWEIGHT"
+        assert logs.sent == [sync, "count None"]
+    else:
+        assert logs.sent == ["count {'select_sequential_consistency': 1}"]
+
+
+async def test_the_job_reaches_the_batch_logs_under_the_postgres_authority_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Ch:
+        async def query_all(self, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+            return []
+
+    ch: Any = _Ch()
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert org_scope.BATCH_LOGS not in await org_scope.org_tables(ch=ch)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    assert org_scope.BATCH_LOGS in await org_scope.org_tables(ch=ch)
+
+
+async def test_a_batch_log_delete_that_outlasts_its_pass_is_waited_for_and_sent_once(
+    job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the delete waits past the pass, a later pass sends it again while it runs,
+    a round is counted for it, or another org's rows go."""
+    store, _chs = job
+    logs = _BatchLogs()
+    _content_ids(monkeypatch, logs)
+
+    async def _only() -> dict[str, str]:
+        return {org_scope.BATCH_LOGS: "MergeTree"}
+
+    monkeypatch.setattr(org_scope, "org_tables", _only)
+    monkeypatch.setattr(org_scope, "delete_running", _DELETE_RUNNING)
+    monkeypatch.setattr(org_scope, "delete_orgs", _DELETE_ORGS)
+    store.states = {"acme": "deleting"}
+    await _passes(store, 0, 4200, 4300)
+    assert (store.records["acme"].step, store.records["acme"].rounds) == ("delete", 0)
+    deletes = [s for s in logs.sent if s.startswith("delete")]
+    assert deletes == ["delete loom.content_batch_logs [7]"]
+    (wait,) = logs.waits
+    assert wait is not None and 0 < wait <= 600  # the pass's budget
+    logs.finish()
+    await _passes(store, 4400, 4500)
+    assert store.records["acme"].step == "done" and logs.held == {8: 2}
+
+
+class _Unread:
+    """Batch logs at the job's delete and count steps: acme holds an id in the content
+    directory and beta holds none; what `fault` names fails."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, chs: _Tables) -> None:
+        self.fault = ""
+        self.counts = 0
+        self.statement_s = 0.0  # of a count that hangs
+
+        async def _with_logs() -> dict[str, str]:
+            return {**await chs.org_tables(), org_scope.BATCH_LOGS: "MergeTree"}
+
+        monkeypatch.setattr(org_scope, "org_tables", _with_logs)
+        monkeypatch.setattr(org_scope, "content_org_ids", self.ids)
+        monkeypatch.setattr(org_scope, "count_batch_logs", self.count)
+
+    async def ids(self, orgs: list[str]) -> dict[int, str]:
+        if self.fault == "directory":
+            raise RuntimeError("the directory is away")
+        return {7: "acme"} if "acme" in orgs else {}
+
+    async def count(self, ids: dict[int, str]) -> dict[str, int]:
+        self.counts += 1
+        if self.fault == "count":
+            raise RuntimeError("the replica did not sync")
+        if self.fault == "hang":
+            for _ in range(3):  # three statements, each shorter than the pass's time left
+                await asyncio.sleep(self.statement_s)
+        return {}
+
+
+def _at(store: _Store, step: str, *orgs: str) -> None:
+    store.states = dict.fromkeys(orgs, "deleting")
+    store.records = {o: Deletion(org=o, stop_from=NOW, d_s=0.0, step=step) for o in orgs}
+
+
+@pytest.mark.parametrize("step", ["delete", "count"])
+async def test_batch_logs_that_cannot_be_counted_hold_only_the_orgs_that_may_have_some(
+    job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """Fails when a failed replica sync or count closes the org, counts it no round, or
+    holds or charges an org with no content namespace."""
+    store, chs = job
+    logs = _Unread(monkeypatch, chs)
+    _at(store, step, "acme", "beta")
+    logs.fault = "count"
+    await org_delete.run(600)
+    acme, beta = store.records["acme"], store.records["beta"]
+    assert (acme.step, acme.rounds) == (step, 1)
+    assert (beta.step, beta.rounds) == ("count" if step == "delete" else "done", 0)
+    logs.fault = ""
+    await _passes(store, 100, 200)
+    assert store.records["acme"].step == store.records["beta"].step == "done"
+
+
+@pytest.mark.parametrize("step", ["delete", "count"])
+async def test_an_unread_content_directory_costs_every_org_of_the_step_a_round(
+    job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    store, chs = job
+    _Unread(monkeypatch, chs).fault = "directory"
+    _at(store, step, "acme", "beta")
+    await org_delete.run(600)
+    assert [(r.step, r.rounds) for r in store.records.values()] == [(step, 1), (step, 1)]
+
+
+async def test_a_directory_read_that_fails_at_the_delete_holds_only_the_orgs_with_batch_logs(
+    job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the delete's own read of the directory ends the pass."""
+    store, chs = job
+    _Unread(monkeypatch, chs)
+
+    async def held(_ids: dict[int, str]) -> dict[str, int]:
+        return {"acme": 2}
+
+    async def away(*_a: Any, **_kw: Any) -> None:
+        raise RuntimeError("the directory is away")
+
+    monkeypatch.setattr(org_scope, "count_batch_logs", held)
+    monkeypatch.setattr(org_scope, "delete_orgs", away)
+    _at(store, "delete", "acme", "beta")
+    await org_delete.run(600)
+    acme, beta = store.records["acme"], store.records["beta"]
+    assert (acme.step, acme.rounds, beta.step, beta.rounds) == ("delete", 1, "count", 0)
+
+
+async def test_batch_logs_uncounted_for_want_of_time_cost_no_round(
+    job: tuple[_Store, _Tables],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Fails when a pass with no time left starts the count, charges an org for it, or holds
+    an org that has no batch logs."""
+    store, chs = job
+    logs = _Unread(monkeypatch, chs)
+    _at(store, "count", "acme", "beta")
+    with caplog.at_level("INFO"):
+        await org_delete.run(0)  # the pass's time is spent
+    assert logs.counts == 0 and "wait for the next pass: 'acme'" in caplog.text
+    assert (store.records["acme"].step, store.records["acme"].rounds) == ("count", 0)
+    assert store.records["beta"].step == "done"  # it holds no batch logs to count
+
+
+@pytest.fixture
+async def clock(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ManualClock]:
+    """The job and the running loop on one manual clock."""
+    manual = ManualClock(t=1000.0)
+    monkeypatch.setattr(org_delete, "time", manual)
+    with idle_time(asyncio.get_running_loop(), manual):
+        yield manual
+
+
+@pytest.mark.parametrize("step", ["delete", "count"])
+async def test_a_batch_log_count_that_hangs_for_most_of_a_pass_costs_a_round(
+    job: tuple[_Store, _Tables],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    clock: ManualClock,
+    step: str,
+) -> None:
+    """Fails when a sync whose own limit is past the pass keeps its org at the step for good, runs
+    past the pass, or charges an org with no batch logs."""
+    store, chs = job
+    logs = _Unread(monkeypatch, chs)
+    logs.fault, logs.statement_s = "hang", 250.0
+    _at(store, step, "acme", "beta")
+    for done in range(1, org_delete.ROUNDS + 1):
+        started = clock.t
+        await org_delete.run(600)
+        assert clock.t - started == pytest.approx(600)
+        assert store.records["acme"].rounds == done
+    acme, beta = store.records["acme"], store.records["beta"]
+    assert acme.step == "stuck" and acme.cursor is not None
+    assert acme.cursor["failed"] == f"the count of {org_scope.BATCH_LOGS} failed: TimeoutError"
+    assert "it did not end in the 600 s the pass had left" in caplog.text
+    assert "failing or hanging replica sync" in caplog.text
+    assert beta.rounds == 0 and beta.step != step
+
+
+@pytest.mark.parametrize("step", ["delete", "count"])
+async def test_a_batch_log_count_other_work_left_little_time_costs_no_round(
+    job: tuple[_Store, _Tables],
+    monkeypatch: pytest.MonkeyPatch,
+    clock: ManualClock,
+    step: str,
+) -> None:
+    """Fails when an org is charged for time other work took, however many passes do it, or
+    the count's statements, each within the time left, together run past it."""
+    store, chs = job
+    logs = _Unread(monkeypatch, chs)
+    logs.fault, logs.statement_s = "hang", 150.0
+
+    async def _slow(table: str, orgs: list[str]) -> dict[str, int]:
+        clock.advance(200)  # each of the two tables before the batch logs
+        return {}
+
+    monkeypatch.setattr(org_scope, "count_orgs", _slow)
+    _at(store, step, "acme")
+    for passes in range(1, org_delete.ROUNDS + 2):
+        await org_delete.run(600)
+        assert logs.counts == passes
+        assert (store.records["acme"].step, store.records["acme"].rounds) == (step, 0)
+
+
+@pytest.mark.parametrize(("left_s", "rounds"), [(299, 0), (300, 0), (301, 1)])
+async def test_a_cut_batch_log_count_costs_a_round_past_half_the_passs_budget(
+    job: tuple[_Store, _Tables],
+    monkeypatch: pytest.MonkeyPatch,
+    clock: ManualClock,
+    left_s: int,
+    rounds: int,
+) -> None:
+    store, chs = job
+    logs = _Unread(monkeypatch, chs)
+    logs.fault, logs.statement_s = "hang", 250.0
+
+    async def _slow(table: str, orgs: list[str]) -> dict[str, int]:
+        if table == "loom.memory":
+            clock.advance(600 - left_s)
+        return {}
+
+    monkeypatch.setattr(org_scope, "count_orgs", _slow)
+    _at(store, "count", "acme")
+    await org_delete.run(600)
+    assert logs.counts == 1
+    assert (store.records["acme"].step, store.records["acme"].rounds) == ("count", rounds)
+
+
+@pytest.mark.parametrize("refusal", [RuntimeError("Code: 497"), TimeoutError()])
+async def test_a_batch_log_delete_clickhouse_refuses_holds_and_names_its_orgs_alone(
+    job: tuple[_Store, _Tables],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    refusal: Exception,
+) -> None:
+    """Fails when a DELETE that is refused, or not answered in time, ends the pass, holds an
+    org with no batch logs, or leaves the stuck org's advice without the delete."""
+    store, chs = job
+    _Unread(monkeypatch, chs)
+    sent: list[str] = []
+
+    async def _held(_ids: dict[int, str]) -> dict[str, int]:
+        return {"acme": 2}
+
+    async def _refused(table: str, **_kw: Any) -> None:
+        sent.append(table)
+        raise refusal
+
+    monkeypatch.setattr(org_scope, "count_batch_logs", _held)
+    monkeypatch.setattr(org_scope, "delete_orgs", _DELETE_ORGS)
+    monkeypatch.setattr(org_scope, "_default_client", lambda: None)
+    monkeypatch.setattr(org_scope, "run_lightweight_delete", _refused)
+    _at(store, "delete", "acme", "beta")
+    store.records["acme"].rounds = org_delete.ROUNDS - 1
+    await org_delete.run(600)
+    acme, beta = store.records["acme"], store.records["beta"]
+    assert sent == [org_scope.BATCH_LOGS]
+    assert acme.step == "stuck" and acme.cursor is not None
+    why = f"the delete of {org_scope.BATCH_LOGS} failed: {type(refusal).__name__}"
+    assert acme.cursor["failed"] == why
+    assert f"count or delete of {org_scope.BATCH_LOGS}" in caplog.text
+    assert (beta.step, beta.rounds) == ("count", 0)
+
+
+async def test_a_stuck_org_names_the_failed_delete_and_the_unread_batch_logs(
+    job: tuple[_Store, _Tables],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    store, chs = job
+    _Unread(monkeypatch, chs).fault = "count"
+    _at(store, "delete", "acme")
+    store.records["acme"].rounds = org_delete.ROUNDS - 1
+    chs.rows["loom.memory"] = {"acme": 1}
+    chs.failing = {"loom.memory"}
+    await org_delete.run(600)
+    acme = store.records["acme"]
+    assert acme.step == "stuck" and acme.cursor is not None
+    why = acme.cursor["failed"]
+    assert "the delete on loom.memory failed" in why
+    assert "the count of loom.content_batch_logs failed" in why
+    assert "fix the failing or hanging replica sync" in caplog.text
+    assert "clear that delete first" in caplog.text
+
+
 async def test_one_orgs_failed_erase_stops_no_other_org(
     job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1639,6 +2002,12 @@ async def test_the_stop_bound_is_the_largest_deadline_of_the_enabled_workers(
 
     monkeypatch.setattr(status_store, "latest_rows", _rows)
     assert await org_delete.stop_bound_s() == 1800.0
+    # A content writer appends its closing record at its idle release, after the last write.
+    monkeypatch.setattr(settings, "content_writer_idle_release_seconds", 7200)
+    assert await org_delete.stop_bound_s() == 1800.0  # no writer listener, no writer
+    monkeypatch.setattr(settings, "content_writer_port", 7800)
+    bound = await org_delete.stop_bound_s()
+    assert bound > 1800 + 7200 + settings.content_writer_batch_seconds + rmt_carry.send_bound_s()
 
 
 def test_the_job_runs_hourly_and_never_more_often_than_every_ten_minutes() -> None:

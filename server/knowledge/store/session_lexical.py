@@ -21,7 +21,7 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from server.core import bm25, label_scope, naming, pg
 from server.core.ch import caller_shaped
@@ -103,7 +103,7 @@ class TurnFilter:
     repo: str | None = None
     # Only the turns a user saved through conversation.save_message (conversations only).
     saved_only: bool = False
-    # The token's read ceiling.
+    # The request's read scope (`request_scope`).
     scope: ReadFilters = WHOLE_NAMESPACE
     # The oldest partition id read; '' reads every one. Set past the candidate cap.
     partition_floor: str = ""
@@ -572,9 +572,18 @@ def _evidence_turns(sessions: str, carried: str) -> str:
         )"""
 
 
+class SessionWriters(NamedTuple):
+    """The writers of each session's rows by (namespace, session id) (`session_writers`):
+    `writers` those the verdict counts for every caller, `apart` those of its evidence turns
+    in the namespace's derived shadow, which it counts only for their writer and an admin."""
+
+    writers: dict[tuple[str, str], set[str]]
+    apart: dict[tuple[str, str], set[str]]
+
+
 async def session_writers(
     org: str, pairs: list[tuple[str, str]], *, ch: _CHClient | None = None
-) -> dict[tuple[str, str], set[str]]:
+) -> SessionWriters:
     """S11: (namespace, session id) -> the writers of every row of that session, recorded,
     embedded or kept for extraction, live or deleted: who may delete it (`delete_verdict`).
     The embeddings count on their own: retention expires a turn's row but not its embedding,
@@ -582,37 +591,41 @@ async def session_writers(
     rows is left out. A session's rows in its namespace's derived shadow, its turns drawn
     from per-item reads, count with it where the request's label condition admits them: a
     turn another reader holds there counts for nobody else, so whether the caller may
-    delete the session tells them nothing of a turn they cannot read."""
+    delete the session tells them nothing of a turn they cannot read. The shadow's evidence
+    turns, those a capture stored with its facts, carry no label to judge them by, so their
+    writers are answered apart (`SessionWriters.apart`): the verdict counts one only for its
+    writer and an admin (`delete_verdict`)."""
+    found = SessionWriters({}, {})
     if not pairs:
-        return {}
+        return found
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "pairs": naming.under_every_key_name(pairs)}
     names = await label_scope.where(params, org=org, targets={ns for ns, _ in pairs})
     held = f"(NOT {naming.shadow_name_sql()} OR {names})"
     rows = await ch.query_all(
         f"""
-        SELECT DISTINCT namespace, thread_id AS session_id, writer
+        SELECT DISTINCT namespace, thread_id AS session_id, writer, 0 AS apart
         FROM loom.conversations
         WHERE org = {{org:String}}
           AND (namespace, thread_id) IN {{pairs:Array(Tuple(String, String))}} AND {held}
         UNION ALL
-        SELECT DISTINCT namespace, thread_id AS session_id, writer
+        SELECT DISTINCT namespace, thread_id AS session_id, writer, 0 AS apart
         FROM loom.conversation_embeddings FINAL
         WHERE org = {{org:String}}
           AND (namespace, thread_id) IN {{pairs:Array(Tuple(String, String))}} AND {held}
         UNION ALL
-        SELECT DISTINCT namespace, session_id, writer
+        SELECT DISTINCT namespace, session_id, writer, {naming.shadow_name_sql()} AS apart
         FROM loom.memory_evidence
         WHERE org = {{org:String}}
           AND (namespace, session_id) IN {{pairs:Array(Tuple(String, String))}}
         """,
         params=params,
     )
-    writers: dict[tuple[str, str], set[str]] = {}
     for r in rows:
         session = (naming.target_of(str(r["namespace"])), str(r["session_id"]))
-        writers.setdefault(session, set()).add(str(r["writer"]))
-    return writers
+        side = found.apart if r["apart"] else found.writers
+        side.setdefault(session, set()).add(str(r["writer"]))
+    return found
 
 
 async def conversation_turn_numbers(
@@ -682,12 +695,14 @@ async def session_source(
 ) -> set[tuple[str, str]]:
     """S8: (namespace, source) for each of `namespaces` that holds session `session_id`:
     `conversation` when it has recorded rows, live or deleted (the rule search serves a
-    session by), and `evidence` when it has kept user or assistant turns. A presence
+    session by), and `evidence` when it has user or assistant evidence turns. A presence
     check that serves no row, so it names the namespaces alone (`key_sql`); the window
     read applies the whole label condition. A row of a namespace's derived shadow counts
     only where that condition admits it, as `sessions_with_conversations` counts it: a
     session whose recorded rows are all another reader's turns there is served from its
-    kept turns."""
+    evidence turns. Evidence turns count in the namespace alone: those of its shadow, a
+    capture's stored with its facts, carry no label to judge them by, and the window read
+    serves none of them."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "sid": session_id}
     label = await label_scope.scope(org, namespaces)
@@ -702,7 +717,7 @@ async def session_source(
         UNION ALL
         SELECT DISTINCT namespace, 'evidence' AS source
         FROM loom.memory_evidence
-        WHERE org = {{org:String}} AND {key}
+        WHERE org = {{org:String}} AND {key} AND NOT {naming.shadow_name_sql()}
           AND session_id = {{sid:String}}
           AND source_type = 'message' AND role IN ('user', 'assistant')
         """,

@@ -253,7 +253,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `stated_dates_only` | `bool` | `False` | With a time field: leave out a memory whose world start was not stated by its writer (the coverage counts it). |
 | `include_superseded` | `bool` | `False` | Forwarded to the retrieval leg; the retired rows then stay in the synthesis window, each line labelled `[superseded <date>; replaced by <key>]`, so the answer can say what a value was before and what replaced it. |
 | `precedents` | `bool \| None` | `None` | Precedent reuse: serve the earlier synthesized answer to this question+shape when the synthesis window is byte-identical (same keys, same content hashes) to the one it was written from; no LLM call. |
-| `llm_cache` | `bool \| None` | `None` | Exact-prompt LLM response cache: every synthesis-path call is read from loom.llm_response_cache by the sha256 of its full prompt before the provider is called. |
+| `llm_cache` | `bool \| None` | `None` | Exact-prompt LLM response cache for the synthesis-path calls, except a call whose prompt holds a raw session turn, a source passage (`bodies: "source"`), `recent_messages` or a run's notes, and the consistency judge of an ask that sent one. |
 | `depth` | `Literal['auto', 'excerpt', 'raw']` | `'auto'` | Reading depth. "excerpt" answers from fact excerpts only (the default behaviour). "raw" also opens the source turns behind the most relevant facts (one selection call, a bounded evidence read, one more synthesis) on every call. "auto"… |
 | `deep_select` | `Literal['llm', 'top'] \| None` | `None` | How the raw read chooses what to open: "llm" (one selection call over the pool) or "top" (the top-ranked memories, no LLM — a deterministic descent from the ranked facts to their source turns). |
 | `deep_first` | `bool \| None` | `None` | When the deep pass is known upfront, synthesize once with the raw turns (None/True) or run the excerpt synthesis beside the selector, then the deep one (False). |
@@ -296,8 +296,8 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `synth_model` | `str` | Synthesis routing (two-tier cascade, LOOM_MEMORY_ASK_SYNTH_MODEL_CHEAP). |
 | `route_tier` | `Literal['', 'cheap', 'mid', 'strong']` | The synthesis tier that answered: cheap, mid or strong; empty when nothing was synthesized. |
 | `route_reason` | `str` | The routing rule that chose `route_tier` ("single_tier" when the cascade is off); empty when nothing was synthesized. |
-| `llm_cache_hits` | `int` | How many of this ask's LLM calls the exact-prompt response cache served (no provider call, nothing spent) and how many went to the provider. |
-| `llm_cache_misses` | `int` | LLM calls this ask sent to the provider past the response cache. |
+| `llm_cache_hits` | `int` | How many of this ask's LLM calls the exact-prompt response cache served (no provider call, nothing spent); a call kept out of the cache goes to the provider and counts as neither a hit nor a miss. |
+| `llm_cache_misses` | `int` | LLM calls of this ask that read the response cache, found no row and went to the provider; a call kept out of the cache is not counted. |
 | `llm_cache` | `bool` | Whether the cache wrapped this ask at all — the request pin, the traffic class's policy or the deployment default, whichever applied — and the dollars the hits did not spend at the price table (the stored token counts of the served rows). |
 | `llm_cache_saved_usd` | `float` | Dollars the cache hits did not spend, at the price table. |
 | `temporal_consistency` | `float \| None` | What the answer cited, scored without a model call (`cited_sessions` above is the list these are computed on). temporal_consistency: mean window score of the cited rows' dates against the question's bounded window (None = no window / no… |
@@ -333,7 +333,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `grounding` | `Literal['', 'memory', 'mixed']` | "memory": every sentence came from the memories; "mixed": the answer bridged with general knowledge under world_knowledge="allow" and marked those sentences; "": no synthesis ran. |
 | `deep_reason` | `str` | Why the raw read ran: "requested" (depth="raw") or "temporal"; empty when it did not. |
 | `deep_keys` | `list[str]` | The memory keys whose source turns the raw read opened. |
-| `deep_chars` | `int` | Characters of source text the raw read handed the synthesizer. |
+| `deep_chars` | `int` | Characters of the source-turn block the raw read handed the synthesizer: each turn's text with its date, keys, role and fence markers. |
 | `code_hits` | `int` | Code-plane grounding rows the synthesizer saw. |
 | `pool_facts` | `int` | Fact rows and verbatim chunk rows the synthesizer saw. |
 | `pool_chunks` | `int` | Verbatim chunk rows the synthesizer saw. |
@@ -579,7 +579,7 @@ The rows a memory rests on and the evidence about it, or the rows resting on it.
 
 Accept or reject what an agent asked for.
 
-`POST /v1/memory.change_request_decide` · not served over MCP · role `writer` · idempotent · audited · experimental
+`POST /v1/memory.change_request_decide` · not served over MCP · role `writer` · idempotent, no replay · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1500,7 +1500,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `temporal_confidence` | `float` | How precisely the source pinned `temporal_anchor`, 0..1; 0 = unscored. |
 | `pinned` | `bool` | True when the row was saved pinned (`pinned=true` or `memory.pin`): a write that does not pin never replaces it (409 PINNED_CONFLICT). |
 | `actor` | `str` | Who wrote the live version (`human:<subject>` / `process:<subject>`) and how the content entered memory (asserted \| extracted \| observed \| derived \| imported \| external). |
-| `source_class` | `str` | How the content entered memory: asserted \| extracted \| observed \| derived \| imported \| external; `imported` for a row that stores none or an unknown one; for a `chunk:` key its copied class, '' for Loom's own text; '' when not found. |
+| `source_class` | `str` | The class the row is read by: asserted \| extracted \| observed \| derived \| imported \| external, on a decision served with a copied record's people the copied class of the row and that record; '' for a `chunk:` of Loom's own text or no row. |
 | `evidence_class` | `str` | How the writer knows the fact: firsthand \| reported \| inferred; left out when the writer stated none. |
 | `label` | `LabelView \| None` | The row's label, to a reader of the row: the namespaces it is hidden from readers without, and the removals that lapsed. |
 | `source_trace` | `str` | The writer's provenance pointer, e.g. "conversation:&lt;thread_id>"; '' when none. |
@@ -1638,7 +1638,7 @@ Fetch a memory by its UUID (not memory_key).
 | `verification` | `str` | human \| process: attested and unchanged since; stale: the content changed after the attestation; none. |
 | `sensitivity` | `str` | '' \| low \| medium \| high. |
 | `actor` | `str` | Who wrote the live version and how it entered memory. |
-| `source_class` | `str` | How the content entered memory: asserted \| extracted \| observed \| derived \| imported \| external; `imported` for a row that stores no class or an unknown one (`provenance.fenced_class`); '' when not found. |
+| `source_class` | `str` | The class the row is read by: asserted \| extracted \| observed \| derived \| imported \| external; `imported` if it stores none; on a decision served with a copied record's people the copied class of the row and that record; '' when not found. |
 | `label` | `LabelView \| None` | The row's label, to a reader of the row: the namespaces it is hidden from readers without, and the removals that lapsed. |
 | `lock_mode` | `str` | Lock in force and expiry post-action. |
 | `lock_reason` | `str` | Why the lock was set; '' when unlocked or lapsed. |

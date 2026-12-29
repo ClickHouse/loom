@@ -167,10 +167,12 @@ def _row(
     kind: str = "semantic",
     peers: str = "[]",
     user: str = "-",
+    agent: str = "a",
+    version: int = 1,
 ) -> str:
     return (
-        f"('o', 'n', 'a', '{user}', '-', '{mid}', '{key}', '{kind}', '{value}', '{status}', "
-        f"'{sensitivity}', 1, {peers})"
+        f"('o', 'n', '{agent}', '{user}', '-', '{mid}', '{key}', '{kind}', '{value}', '{status}', "
+        f"'{sensitivity}', {version}, {peers})"
     )
 
 
@@ -188,6 +190,89 @@ async def test_the_conflicts_queue_lists_a_high_row_without_its_value() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("new_agent", ["a", "z"])
+async def test_revision_advice_selects_one_visible_version_per_restored_id(new_agent: str) -> None:
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import conflicts
+
+    # A restore under another agent keeps the id and creation time.
+    ch = _memory(
+        _row(_A, "limit", "3", agent="m"),
+        _row(_B, "other", "4", agent="m"),
+        _row(_A, "limit", "5", status="conflicted", peers=f"['{_B}']", agent=new_agent, version=2),
+        _row(_B, "other", "6", status="conflicted", peers=f"['{_A}']", agent=new_agent, version=2),
+        _row(_A, "limit", "7", agent="x", version=3, sensitivity="high"),
+    )
+    result = await conflicts.revision_rows("o", "n", _A, peer_id=_B, scope=WHOLE_NAMESPACE, ch=ch)
+    assert [(r["mid"], r["value"], r["status"]) for r in result] == [
+        (_A, "5", "conflicted"),
+        (_B, "6", "conflicted"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_revision_advice_can_read_the_last_of_many_peers() -> None:
+    from server.core import ch_params
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import conflicts
+
+    class Bounded(_LocalCH):
+        async def query_all(self, sql, params=None):
+            assert all(
+                ch_params.fits(ids) for name, ids in params.items() if name.startswith("ids")
+            )
+            return await super().query_all(sql, params)
+
+    # The last named peer can be the only one that still flags this memory.
+    peers = (
+        "arrayConcat(arrayMap(i -> toUUID(concat('11111111-1111-1111-1111-', "
+        "leftPad(toString(i), 12, '0'))), range(3499)), [toUUID('" + _B + "')])"
+    )
+    ch = _memory(
+        _row(_A, "limit", "5", status="conflicted", peers=peers),
+        _row(_B, "after", "8", status="conflicted", peers=f"['{_A}']"),
+    )
+    result = await conflicts.revision_rows(
+        "o", "n", _A, peer_id=None, scope=WHOLE_NAMESPACE, ch=Bounded(*ch.setup)
+    )
+    assert [r["mid"] for r in result] == [_A, _B]
+
+
+@pytest.mark.asyncio
+async def test_conflict_advice_uses_only_an_open_pair(monkeypatch) -> None:
+    from server.memory.api.models_conflicts import ConflictsProposeRevisionInput
+    from server.memory.app import conflicts_ops
+
+    ch = _memory(
+        _row(_A, "limit", "5", status="conflicted", peers=f"['{_B}', '{_C}', '{_D}']"),
+        _row(_B, "before", "6", peers=f"['{_A}']"),
+        _row(_C, "other", "7", status="conflicted", peers=f"['{_D}']"),
+        _row(_D, "after", "8", status="conflicted", peers=f"['{_A}', '{_C}']"),
+    )
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    monkeypatch.setattr("server.memory.store.conflicts._default_client", lambda: ch)
+
+    async def advice(mid: str, peer: str | None = None):
+        return await conflicts_ops.handle_conflicts_propose_revision(
+            ConflictsProposeRevisionInput(org="o", namespace="n", memory_id=mid, peer_id=peer)
+        )
+
+    result = await advice(_A)
+    ids = {m.local_id: m.memory_id for m in result.memories}
+    assert set(ids.values()) == {_A, _B, _C, _D}
+    (suggestion,) = result.suggestions
+    assert [ids[p] for p in suggestion.peer_local_ids] == [_D]
+    for peer in (_B, _C):
+        linked = await advice(_A, peer)
+        assert {m.memory_id for m in linked.memories} == {_A, peer}
+        assert not linked.suggestions
+        assert "No open pair" in linked.note
+    settled = await advice(_B)
+    assert settled.found and not settled.suggestions
+    assert "no longer" in settled.note
+
+
+@pytest.mark.asyncio
 async def test_a_revision_proposal_never_shows_a_high_peer(monkeypatch) -> None:
     from server.memory.api.models_conflicts import ConflictsProposeRevisionInput
     from server.memory.app import conflicts_ops
@@ -202,6 +287,8 @@ async def test_a_revision_proposal_never_shows_a_high_peer(monkeypatch) -> None:
         ConflictsProposeRevisionInput(org="o", namespace="n", memory_id=_A)
     )
     assert [m.memory_key for m in out.memories] == ["note"]
+    assert not out.suggestions
+    assert "still flagged" in out.note and "unavailable to you" in out.note
 
 
 @pytest.mark.asyncio

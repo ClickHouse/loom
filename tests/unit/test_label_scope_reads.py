@@ -80,8 +80,8 @@ _KEPT_KEYS = (
 _OPERATOR = "called only by the CLI, an operator's tool"
 _PERSON_ERASURE = (
     "a person erasure's or an attribution opt-out's read of the documents it previews, "
-    "rewrites or deletes, or of the decisions it judges: it covers every row of its scope, "
-    "whatever a reader may see"
+    "rewrites or deletes, of the turns it deletes beside an erased fact, or of the decisions "
+    "it judges: it covers every row of its scope, whatever a reader may see"
 )
 _REDACTION = (
     "a redaction's read of the version it scrubs and of the key's copies and derived rows: "
@@ -89,9 +89,10 @@ _REDACTION = (
     "before the caller is authorized on the key's namespace"
 )
 _RESOLVER = (
-    "the conflict resolver's reads of the pairs it judges and settles, and the assertion "
-    "order a reviewed accept checks with it: each decides an action and serves no row, and "
-    "each settle it writes carries the row's label columns"
+    "the conflict resolver's reads of the pairs it judges and settles, the assertion order "
+    "a reviewed accept checks with it, and the settled comparisons that keep a "
+    "consolidation's candidates out of its merge: each decides an action and serves no "
+    "row, and each settle it writes carries the row's label columns"
 )
 _GUARD = (
     "a guard that withholds, such as a 'high' version that keeps an item back or audits a "
@@ -233,7 +234,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.thread_turns:live_threads",
             "server.knowledge.store.vector_copy:_chunk_vectors_sql",
             "server.knowledge.store.vector_copy:_copy_vectors_sql",
-            "server.knowledge.store.vector_copy:_revision_copy",
+            "server.knowledge.store.vector_copy:_revision_pick",
             "server.knowledge.store.vector_index:_copy_revision",
             "server.knowledge.store.vector_index:_copy_revisions",
             "server.memory.app.edge_links:_restore_kept_links",
@@ -412,6 +413,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.document_parses:_current_of_live",
             "server.knowledge.store.document_parses:_links_of_live",
             "server.knowledge.store.facet_query:compile_facet_plan",
+            "server.knowledge.store.facet_query:document_count",
+            "server.knowledge.store.lexical:copy_sql",
             "server.knowledge.store.lexical:keys_ranked",
             "server.knowledge.store.lexical:keys_tie_group",
             "server.knowledge.store.lexical:nearest",
@@ -576,9 +579,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.retired_purge:delete_chunks",
             "server.knowledge.store.retired_purge:delete_copies",
             "server.knowledge.store.retired_purge:purgeable_documents",
+            "server.knowledge.store.vector_copy:_delete_gone",
             "server.knowledge.store.vector_copy:_means",
             "server.knowledge.store.vector_copy:chunk_rows",
             "server.knowledge.store.vector_copy:cluster_sizes",
+            "server.knowledge.store.vector_copy:clustered_models",
             "server.knowledge.store.vector_copy:copy_namespaces",
             "server.knowledge.store.vector_copy:copy_side_b",
             "server.knowledge.store.vector_copy:delete_copies",
@@ -586,14 +591,21 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_copy:delete_rewritten",
             "server.knowledge.store.vector_copy:erased_namespaces",
             "server.knowledge.store.vector_copy:exact_copy_neighbours",
+            "server.knowledge.store.vector_copy:fill_shadow",
             "server.knowledge.store.vector_copy:held_keys",
             "server.knowledge.store.vector_copy:moved_keys",
             "server.knowledge.store.vector_copy:recall_sample",
             "server.knowledge.store.vector_copy:recall_vectors",
+            "server.knowledge.store.vector_copy:restamp_shadow",
             "server.knowledge.store.vector_copy:rewrite_rows",
             "server.knowledge.store.vector_copy:rewritten_keys",
             "server.knowledge.store.vector_copy:sample_clusters",
+            "server.knowledge.store.vector_copy:sample_set",
             "server.knowledge.store.vector_copy:sample_vectors",
+            "server.knowledge.store.vector_copy:set_recall_sample",
+            "server.knowledge.store.vector_copy:set_recall_vectors",
+            "server.knowledge.store.vector_copy:set_sizes",
+            "server.knowledge.store.vector_copy:shadow_nearest",
             "server.knowledge.store.vector_copy:split_sample",
             "server.knowledge.store.vector_copy:touched_clusters",
             "server.knowledge.store.vector_copy:unheld_copies",
@@ -685,6 +697,9 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.vector_copy:fill",
             "server.memory.store.vector_copy:missing",
             "server.memory.store.vector_copy:recall_sample",
+            "server.memory.store.vector_copy:set_recall_sample",
+            "server.memory.store.vector_copy:set_recall_vectors",
+            "server.memory.store.vector_copy:set_source_rows",
             "server.memory.store.vector_index:_missing_rows",
             "server.memory.store.vector_index:batch_end",
             "server.memory.store.webhooks:keys_with_history",
@@ -752,12 +767,34 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "a sync turn's count of the items two registrations of one upstream both hold: it "
         "serves no row, `knowledge.source.inspect` names the other registration only where "
         "the caller reads its namespace, and a count against copies read per item goes only "
-        "to a caller shown mirror figures"
+        "to a caller shown mirror figures; a consolidation answers it to an org admin who "
+        "administers each collection named"
+    ),
+    "server.knowledge.store.documents:held_items": (
+        "a consolidation's count of the items a registration holds, or another source an "
+        "offered grant opens at or under the survivor's collection: it serves no row, and "
+        "it answers an org admin who administers each collection named"
+    ),
+    "server.knowledge.store.documents:item_addresses": (
+        "a consolidation's map of one registration's copies to another's, for an org admin "
+        "who administers both collections: it names an address of a copy read per item only "
+        "where the item check admits the caller, and of one read collection-wide only where "
+        "the label condition keeps its row (`label_hidden`)"
     ),
     "server.knowledge.store.sources:source_documents": (
         "a source's sync and retirement read every copy the source wrote, which they keep or "
         "delete whatever a reader may see; inspect, which names them to every reader of the "
         "namespace, applies the label test (`documents.label_hidden`) to the rows it returns"
+    ),
+    "server.knowledge.store.source_access:distinct_lists": (
+        "the distinct access lists of a source's copies read per item and how many copies "
+        "hold each, for an audience binding's dry run by an administrator of the source's "
+        "collection: only counts leave the dry run, never a list, an address or a row"
+    ),
+    "server.knowledge.store.source_access:conversation_lists": (
+        "the member list of the conversation an audience binding names, which decides whether "
+        "the read is admitted: its addresses are kept in the process while the members read is "
+        "current, and neither they nor a row is served"
     ),
     **dict.fromkeys(
         (
@@ -843,6 +880,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.conflict_resolver:cluster_peers",
             "server.memory.store.conflict_resolver:dead_flags",
             "server.memory.store.conflict_resolver:event_flags",
+            "server.memory.store.conflict_resolver:kept_session_ids",
             "server.memory.store.conflict_resolver:protected_ids",
         ),
         _RESOLVER,
@@ -1168,6 +1206,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.speaker_matches:top_labels",
             "server.knowledge.store.speaker_matches:unchecked_counts",
             "server.knowledge.store.speaker_matches:versions_naming",
+            "server.memory.store.apart_turns:linked",
+            "server.memory.store.apart_turns:scrubs",
             "server.memory.store.decision_purge:holding_of",
             "server.memory.store.decision_purge:keys_holding",
             "server.memory.store.decision_purge:people_left",
@@ -1263,7 +1303,9 @@ PLAIN_SCOPE: dict[str, str] = {
     "server.memory.store.records:scoped_record_rows": (
         "with `for_write` alone: a finding's record write decides on the namespace's own "
         "record whatever its writer may read, so a hidden one still moves the link and "
-        "retracts the stale confirmations, the link carrying its removals; the links read "
+        "retracts the stale confirmations, the link carrying its removals, and the decision "
+        "extractor finds the key a decision of its scope stands at as the record write that "
+        "revises it does, so a hidden one is never met by a second decision; the links read "
         "and the confirmation take the request's scope"
     ),
     "server.memory.store.records:held_decision_record_history": (

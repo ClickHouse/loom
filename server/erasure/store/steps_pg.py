@@ -2648,12 +2648,13 @@ _MIRRORS = "loom.knowledge_mirrors"
 _RETIREMENTS = "loom.knowledge_source_retirements"
 _EXCLUSIONS = "loom.knowledge_source_exclusions"
 _CRAWL = "credential_mode = 'crawl'"
-# A row's options that hold a reads_as mapping, whose principals a retired row keeps not.
+# A row's options that hold a reads_as mapping, whose principals a retired row keeps not,
+# or an audience admission, whose bindings name their accountable people.
 # CASE, not AND, guards the cast: Postgres does not promise the order AND evaluates in.
 _MAPS = (
     "COALESCE(CASE WHEN pg_input_is_valid(options_json, 'jsonb') "
-    "THEN jsonb_typeof(options_json::jsonb) = 'object' AND options_json::jsonb ? 'reads_as' "
-    "END, false)"
+    "THEN jsonb_typeof(options_json::jsonb) = 'object' "
+    "AND options_json::jsonb ?| array['reads_as', 'audience_admission'] END, false)"
 )
 # A registry row a retirement still changes: active, holding a credential, a mapping or a
 # tier override.
@@ -2666,11 +2667,11 @@ _UNRETIRED = (
 async def retire_pg_sources_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
     """After `retire_sources_of` retired the namespaces' sources under their leases, each
     registry row of theirs that is still active or holds a credential, a reads_as
-    mapping or a tier override retired as a retirement leaves it (`domain.retired`), the
-    retirement entries filed under the namespaces and their exclusion lists deleted, as
-    `code_index.purge` deletes their ClickHouse rows, and the step marked in the same
-    transaction. A Postgres restore's replay runs this alone, on the rows the restore
-    brought back. The rows changed."""
+    mapping, an audience admission or a tier override retired as a retirement leaves it
+    (`domain.retired`), the retirement entries filed under the namespaces and their
+    exclusion lists deleted, as `code_index.purge` deletes their ClickHouse rows, and the
+    step marked in the same transaction. A Postgres restore's replay runs this alone, on
+    the rows the restore brought back. The rows changed."""
     names = _storable(namespace)
     if pg.unstorable(org) or not names:
         return 0
@@ -2681,7 +2682,8 @@ async def retire_pg_sources_by_namespace(org: str, namespace: str | Sequence[str
             f"approval_enc = CASE WHEN {_CRAWL} THEN '' ELSE approval_enc END, "
             f"registrant_subject = CASE WHEN {_CRAWL} THEN '' ELSE registrant_subject END, "
             f"options_json = CASE WHEN {_CRAWL} THEN '{{}}' "
-            f"WHEN {_MAPS} THEN (options_json::jsonb - 'reads_as')::text ELSE options_json END, "
+            f"WHEN {_MAPS} THEN (options_json::jsonb - 'reads_as' - 'audience_admission')::text "
+            "ELSE options_json END, "
             "updated_at = now(), version = version + 1 "
             f"WHERE org = $1 AND namespace = ANY($2::text[]) AND {_UNRETIRED}",
             org,
@@ -4492,18 +4494,23 @@ def _kept_needles(spellings: Sequence[str]) -> list[str]:
     return [f'"kept_person": {json.dumps(s)}' for s in spellings]
 
 
-async def _count_kept_tasks(conn: Any, org: str, spellings: Sequence[str]) -> int:
-    """The tasks that hold a line kept for one of the user's `spellings`, updated up to the
-    second the erasure was recorded in (`predicates.TASK_KEPT_LINE_UP_TO`), and the events
-    kept for one of them that the outbox has not sent yet."""
+async def _count_kept_tasks(
+    conn: Any, org: str, spellings: Sequence[str], besides: Sequence[UUID]
+) -> int:
+    """The tasks but `besides` that hold a line kept for one of the user's `spellings`,
+    updated up to the second the erasure was recorded in
+    (`predicates.TASK_KEPT_LINE_UP_TO`), and the events kept for one of them that the outbox
+    has not sent yet."""
     from server.erasure.store import mutations
 
     names = [s for s in spellings if not pg.unstorable(s)]
     tasks = await conn.fetchval(
-        f"SELECT count(*) FROM loom.tasks WHERE {_KEPT_TASK} AND updated_at < $3",
+        f"SELECT count(*) FROM loom.tasks WHERE {_KEPT_TASK} AND updated_at < $3 "
+        "AND task_id <> ALL($4::uuid[])",
         org,
         names,
         mutations.recorded() + timedelta(seconds=1),
+        list(besides),
     )
     unsent = await conn.fetchval(_KEPT_UNSENT, org, _kept_needles(names))
     return int(tasks or 0) + int(unsent or 0)
@@ -5532,7 +5539,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.content_namespaces": (
         "the content directory: a namespace's name, its numeric id, the content shards that "
-        "hold it, its placement state and generation; no content."
+        "hold it, its placement state and generation, and whether an erasure is in its key "
+        "step; no content."
     ),
     "loom.content_orgs": "an org's name and the numeric id its content shard rows lead with.",
     "loom.content_source_keys": (
@@ -5549,7 +5557,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "dedicated shard its one org's name; no content."
     ),
     "loom.content_warehouses": (
-        "a content warehouse's writer and search service endpoints; no tenant data."
+        "a content warehouse's writer and search service endpoints and its search "
+        "service's replica bounds; no tenant data."
     ),
     "loom.content_seal": "whether a boot sealed the rows stored plain; no tenant data.",
     "loom.pg_migrations": "the migration ledger; no tenant data.",
@@ -5633,10 +5642,14 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     _SOURCES: (
         "the document-source registry: names, ids, upstream item ids, options (a reads_as "
-        "mapping among them, which names emails and groups), the admin and owner subjects "
-        "and sealed credentials; no memory or document content; retired with its "
-        "credentials and mapping cleared by the namespace erasure "
-        "(`pg_knowledge_sources.retire`), deleted by an owner's deletion and with the org."
+        "mapping among them, which names emails and groups, and an audience admission, "
+        "which names bots, groups, conversation ids and accountable people's login "
+        "handles), the admin and owner subjects and sealed credentials; no memory or "
+        "document content; retired with its credentials, mapping and audience admission "
+        "cleared by the namespace erasure (`pg_knowledge_sources.retire`), a binding's "
+        "accountable person written `<erased>` by a user erasure "
+        "(`knowledge_sources.forget_accountable`), deleted by an owner's deletion and with "
+        "the org."
     ),
     _MIRRORS: (
         "which `acl-` namespaces hold a namespace's mirrored documents: names only, no "
@@ -6252,7 +6265,8 @@ async def _scope_tasks(
         # kept line does (`_count_kept_tasks`).
         before = mutations.recorded() + timedelta(seconds=1)
         blanks = sum(r["updated_at"] < before for r in answered)
-        kept = await _count_kept_tasks(conn, org, spellings)
+        # A question kept for them is one of `named`, which the step deletes whole.
+        kept = await _count_kept_tasks(conn, org, spellings, named)
         return {"pg:loom.tasks": len(named) + blanks + kept}
     tasks = await conn.fetchval(
         "SELECT count(*) FROM loom.tasks WHERE org = $1 AND namespace = ANY($2::text[])",

@@ -178,6 +178,17 @@ async def test_a_correction_keeps_the_class_its_capture_declared(
     assert len(rec.kind("correction")) == 1
 
 
+async def test_a_capture_per_item_reads_attribute_records_no_correction(rec: _Recorder) -> None:
+    """Fails when a capture whose facts per-item reads store apart is asked for its user's
+    corrections: the table has no label, the namespace's admins read every author's events
+    and an accepted offer stores its text for every reader, so text drawn from items their
+    lists leave out would reach them. The call says it skipped them."""
+    state = _state(attributed=True)
+    await _record(state)
+    assert not state.ask_user_corrections and rec.rows == []
+    assert rec.partials == ["projection_skipped"]
+
+
 async def _fake_items(msgs: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
     """What the corrections call, answered by the fake model, lists for `msgs`."""
     return (await app.find_corrections(_state(messages=msgs, ask_user_corrections=True))).items

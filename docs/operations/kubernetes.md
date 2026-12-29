@@ -992,9 +992,12 @@ embeddings wire format, as a Deployment, a Service and a NetworkPolicy named
 `<release>-content-embedder`. It is off by default, and content then embeds with the
 embedding provider's 1,024-dimension prefix; it becomes the default at scale only once the
 answer-quality gate and the cost gate pass ([the cost
-check](../benchmarks/running.md#self-hosted-embedder-cost)). It needs `postgres.host`:
-content embeds only under the Postgres authority, so the render refuses the embedder without
-it.
+check](../benchmarks/running.md#self-hosted-embedder-cost)). It needs the Postgres
+authority: `postgres.host`, or `LOOM_STORAGE_AUTHORITY=postgres` in `env`, `extraEnv`,
+`settingsFile` or, without `secrets.existingSecret`, `secrets.extra`. Content embeds only
+under it, so the render refuses the embedder otherwise. The render cannot read
+`secrets.existingSecret`, `envFrom` or an `extraEnv` `valueFrom`, so a release setting the
+authority only there sets it in `env` too.
 
 ```yaml
 contentEmbedder:

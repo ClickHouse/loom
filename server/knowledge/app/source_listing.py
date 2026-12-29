@@ -220,7 +220,9 @@ class _Selection:
         # Set on every pass: each batch's check tags the task `knowledge.mirror.check`.
         set_query_tag("knowledge.mirror.select")
         try:
-            async with store.list_candidates(self.plan.org, self.sources, coarse) as stream:
+            async with store.list_candidates(
+                self.plan.org, self.sources, coarse, self.plan.discovery_tags()
+            ) as stream:
                 batch = []
                 async for row in stream:
                     batch.append(row)

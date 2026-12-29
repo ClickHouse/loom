@@ -998,10 +998,10 @@ minus a declared set: the identity and caller fields the server or the client fi
 hidden, the fields only the dashboard sends, the options the hand-written `loom_search`
 schema leaves out, the options `coding`, `tasks` and `atomic` cut to keep under their
 ceilings (more `loom_search` options, and on `coding` the `labels` of `memory.set` and
-`working_memory.set` and three options of `decision.record`), the fixed sets of
-`context` and `recall`, the `include_superseded` of the other roster's `loom_search` on a union
-with `context` (`core+context`, `coding+context`), and the arguments `assistant` sets or
-drops itself. Each omitted field keeps its own rules. On authenticated calls, the
+`working_memory.set` and three options of `decision.record`), the fixed sets of `context`
+and `recall`, the `include_superseded` of the other roster's `loom_search` on a union with
+`context` (`core+context`, `coding+context`), and the arguments `assistant` sets or drops
+itself. Each omitted field keeps its own rules. On authenticated calls, the
 server refuses an `org` the token cannot act in, and `loom_search` drops a `namespace`
 and names it in `ignored_args`. MCP refuses `include_hidden`. For each op with a contract,
 its page in the [operations reference](operations.md) prints the set per toolset.
@@ -1147,7 +1147,7 @@ every other field the other roster's `loom_search` lists. Both route writes by r
 | `audience`            | hidden | Who will read the answer; serves only what both you and they may read.                            |
 | `expand`              | hidden | `links` adds each document hit's readable links under `linked`; the ranking holds.                |
 | `facet_values`        | hidden | Values listed per counted field; at most `knowledge_facet_count_max_values`.                      |
-| `citation_prior`      | hidden | Reorder the knowledge hits served by how many distinct callers cited each document, 0 to 1.       |
+| `citation_prior`      | hidden | A weight from 0 to 1 that reorders the knowledge hits served by their documents' distinct citers. |
 
 #### `loom_fetch` on `context`
 
@@ -1330,12 +1330,12 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `coding`, `plugin`, `mode=memory` | 7 | 10,607 | 10.6 | 2,651 |
 | `coding`, `plugin`, `mode=code` | 14 | 16,066 | 16.1 | 4,016 |
 | `recall`, `standard` | 2 | 1,236 | 1.2 | 309 |
-| `atomic`, `standard` | 11 | 25,631 | 25.6 | 6,407 |
+| `atomic`, `standard` | 11 | 25,918 | 25.9 | 6,479 |
 | `tasks`, `standard` | 16 | 19,047 | 19.0 | 4,761 |
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
-| `readonly`, `standard` | 54 | 74,317 | 74.3 | 18,579 |
-| `assistant`, `standard` | 39 | 73,563 | 73.6 | 18,390 |
-| `all`, `standard` | 89 | 150,552 | 150.6 | 37,638 |
+| `readonly`, `standard` | 54 | 74,606 | 74.6 | 18,651 |
+| `assistant`, `standard` | 39 | 73,880 | 73.9 | 18,470 |
+| `all`, `standard` | 89 | 152,212 | 152.2 | 38,053 |
 | `context`, `standard` | 4 | 12,813 | 12.8 | 3,203 |
 | `core+context`, `standard` | 11 | 30,476 | 30.5 | 7,619 |
 | `coding+context`, `standard` | 26 | 51,593 | 51.6 | 12,898 |
@@ -1344,21 +1344,21 @@ Other combinations of the selectors:
 
 | Listing | Tools | Bytes | KB | Tokens |
 | --- | ---: | ---: | ---: | ---: |
-| `atomic`, `compact` | 11 | 20,360 | 20.4 | 5,090 |
+| `atomic`, `compact` | 11 | 20,571 | 20.6 | 5,142 |
 | `tasks`, `compact` | 16 | 14,421 | 14.4 | 3,605 |
 | `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
-| `readonly`, `compact` | 54 | 57,539 | 57.5 | 14,384 |
-| `assistant`, `compact` | 39 | 58,728 | 58.7 | 14,682 |
-| `all`, `compact` | 89 | 112,054 | 112.1 | 28,013 |
+| `readonly`, `compact` | 54 | 57,562 | 57.6 | 14,390 |
+| `assistant`, `compact` | 39 | 58,737 | 58.7 | 14,684 |
+| `all`, `compact` | 89 | 112,520 | 112.5 | 28,130 |
 | `context`, `compact` | 4 | 10,944 | 10.9 | 2,736 |
 | `core+context`, `compact` | 11 | 22,034 | 22.0 | 5,508 |
 | `coding+context`, `compact` | 26 | 39,545 | 39.5 | 9,886 |
-| `all`, `full` | 89 | 734,390 | 734.4 | 183,597 |
+| `all`, `full` | 89 | 737,046 | 737.0 | 184,261 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 173,407 | 173.4 | 43,351 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,172 | 97.2 | 24,293 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 175,067 | 175.1 | 43,766 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,461 | 97.5 | 24,365 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,323 | 44.3 | 11,080 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 174,442 | 174.4 | 43,610 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 176,102 | 176.1 | 44,025 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,692 | 26.7 | 6,673 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
 
@@ -1641,17 +1641,19 @@ so during a rolling upgrade only the token limits the connection: point a client
   with `explain: false`, so its hits carry no per-hit score breakdown. A
   `namespace.worklist` runs with `limit: 5`, whatever the call sends, and lists one kind
   a call: its listing offers no `limit` and shows `kinds` as an array of at most one name.
-  A call that names no kind answers every kind whole (its `total`, `reason` and settling
-  role) and no rows. A call that names one kind lists up to five of its rows, as many as
-  fit `LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS` (rows dropped to fit mark the kind
-  `truncated`). An answer that lists rows keeps the listed kind whole and every other kind
-  as its counts: `kind`, `total`, `truncated`, `capped`, and `groups_total`,
-  `open_conflicts` or `paused_reason` where set, without `reason`, `settle_op`,
-  `settle_role` and `listing_role`, which leaves the bound to the rows. A call that names
-  two kinds is refused with
-  `VALIDATION_FAILED`, where the op over HTTP lists up to 100 rows of every kind. A
-  `knowledge.query` runs with `limit: 50`, whatever the call sends: its listing offers no
-  `limit`, and `truncated` says when more groups matched than it returned.
+  A call that names no kind answers every kind's `total`, `reason` and settling role,
+  without the counts that are null, and no rows. A call that names one kind lists up to
+  five of its rows, as many as fit `LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS` (rows dropped to
+  fit mark the kind `truncated`). An answer that lists rows keeps the listed kind whole
+  and every other kind as its counts: `kind`, `total`, `truncated`, `capped`, and
+  `groups_total`, `open_conflicts`, `open_total` or `paused_reason` where set, without
+  `reason`, `settle_op`, `settle_role` and `listing_role`, which leaves the bound to the
+  rows. An answer with no rows that is over the bound, or over the `reply_chars` of its
+  call, carries kinds as those counts until it fits, the kinds with nothing waiting first.
+  A call that names two kinds is refused with `VALIDATION_FAILED`, where the op over HTTP
+  lists up to 100 rows of every kind. A `knowledge.query` runs with `limit: 50`, whatever
+  the call sends: its listing offers no `limit`, and `truncated` says when more groups
+  matched than it returned.
   `memory.search`, which the other listings leave to `loom_search`, and
   `knowledge.search`, which `all` and `readonly` list and a `core` connection calls
   through `loom_op`, are listed here so an answer can come from one plane

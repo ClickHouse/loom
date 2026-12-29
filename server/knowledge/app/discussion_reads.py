@@ -19,7 +19,6 @@ from server.core import label_scope
 from server.knowledge.app import copy_freshness, discussion_hits, document_state
 from server.knowledge.domain import hidden_text, source_fields
 from server.knowledge.domain.discussion import TurnMap, link_source_of
-from server.knowledge.domain.sources import json_object
 from server.knowledge.store import discussion_turns
 from server.knowledge.store import documents as documents_repo
 from server.memory.domain.lineage import item_time_of, item_type_of, origin_of, source_name_of
@@ -56,13 +55,8 @@ class ItemFacts:
     participant_keys: frozenset[str] = frozenset()
 
 
-def _metadata(head: dict[str, Any]) -> dict[str, Any]:
-    raw = head.get("metadata")
-    return raw if isinstance(raw, dict) else json_object(str(raw or ""))
-
-
 def _facts(uri: str, head: dict[str, Any], turn: dict[str, Any] | None) -> ItemFacts:
-    metadata = _metadata(head)
+    metadata = documents_repo.head_metadata(head)
     link, _date = source_fields.served(metadata.get(source_fields.LINK_KEY), None)
     turn = turn or {}
     return ItemFacts(
@@ -98,7 +92,8 @@ async def item_facts(org: str, namespace: str, uris: Sequence[str]) -> dict[str,
         uri: source
         for uri, f in facts.items()
         if f.recording_link
-        and (source := link_source_of(namespace, _metadata(heads[uri]))) is not None
+        and (source := link_source_of(namespace, documents_repo.head_metadata(heads[uri])))
+        is not None
     }
     allowed = await discussion_hits.links_allowed(org, gated.values()) if gated else frozenset()
     for uri, source in gated.items():

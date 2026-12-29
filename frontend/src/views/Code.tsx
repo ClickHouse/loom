@@ -70,6 +70,7 @@ import { BusyButton } from "../components/ui/BusyButton";
 import { stageFlips, stageLabel } from "../lib/codeStage";
 import { confirmAction } from "../components/ConfirmDialog";
 import { ConnectAgentButton } from "../components/ConnectAgentButton";
+import { refusedFor, renewReaders } from "../flows/renewReaders";
 import { CopyButton } from "../components/CopyButton";
 import {
   codeRepos,
@@ -4094,7 +4095,13 @@ export function AccessTab({
   const decide = async (g: GrantEntry, decision: "approve" | "reject", as?: RepoRole) => {
     setBusy(g.subject);
     try {
-      await approveGrant(id, g.subject, decision, as);
+      // An approval that adds a reader past a source's acknowledgement renews it in its
+      // confirm; a reject adds none.
+      const out =
+        decision === "approve"
+          ? await renewReaders((renew) => approveGrant(id, g.subject, decision, as, renew), "Renew and approve")
+          : await approveGrant(id, g.subject, decision, as);
+      if (out === null) return;
       const granted = as ?? askedFor(g);
       toast(
         decision === "approve"
@@ -4119,7 +4126,17 @@ export function AccessTab({
       try {
         await approveGrant(id, g.subject, "approve");
         ok++;
-      } catch {
+      } catch (err) {
+        // One confirm cannot acknowledge several grants: the person approves this one alone.
+        if (refusedFor(err, "acknowledgement_stale")) {
+          toast(
+            `Approved ${ok} of ${waiting.length}. ${g.subject}'s approval needs a renewed acknowledgement: approve them on their own`,
+            "error",
+          );
+          setBusy(null);
+          load();
+          return;
+        }
         /* keep going */
       }
     }
@@ -4139,7 +4156,9 @@ export function AccessTab({
       let granted = s;
       let told = "";
       if (isPersonSpelling(s)) {
-        const out = await invite(id, s, role);
+        // A grant that adds a reader past a source's acknowledgement renews it in its confirm.
+        const out = await renewReaders((renew) => invite(id, s, role, renew), "Renew and add");
+        if (out === null) return;
         if (out.outcome === "invited") {
           setSent((x) => [{ email: s, result: out }, ...x]);
           setInvited((n) => n + 1);
@@ -4148,7 +4167,7 @@ export function AccessTab({
         }
         granted = out.subject; // the handle the server granted, which may differ from what was typed
         if (out.emailed) told = ", and was emailed";
-      } else await createGrant(id, s, role);
+      } else if ((await renewReaders((renew) => createGrant(id, s, role, renew), "Renew and grant")) === null) return;
       toast(`${granted} is now a ${repoRoleWord(role)}${told}`, "ok");
       setSubject("");
       load();
@@ -4222,8 +4241,12 @@ export function AccessTab({
     let ok = 0;
     for (const t of targets) {
       try {
-        await approveGrant(t, g.subject, "approve");
-        ok++;
+        // A branch answered 409 is renewed in its own confirm, then the rest go on.
+        const out = await renewReaders(
+          (renew) => approveGrant(t, g.subject, "approve", undefined, renew),
+          "Renew and approve",
+        );
+        if (out !== null) ok++;
       } catch {
         /* keep going */
       }

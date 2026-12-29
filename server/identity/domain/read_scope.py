@@ -681,6 +681,10 @@ NARROW_REFUSED_OPS = frozenset(
         # A finding belongs to the record's user; a token bounded to one user confirms no
         # other's.
         "knowledge.links.confirm",
+        # A present or a stop is a person's own act, taken only from their primary sign-in
+        # session (`sessions.is_primary_session`); no sign-in session is minted with a read
+        # scope or a user pin.
+        "knowledge.source.presenter_set",
     }
 )
 

@@ -33,10 +33,11 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, Literal, get_args
 
-from server.core import label_scope
+from server.core import ch_names, label_scope
 from server.core.datetimes import as_aware_utc
 from server.core.vectors import code_tables
 from server.core.vectors.index.domain import IndexSpec
+from server.core.vectors.prefix import parse_prefix_label
 from server.settings import settings
 
 VectorClass = Literal[
@@ -66,8 +67,9 @@ class ClassTables:
     # The graph index tables built from the base table, read by a scope on `hnsw`.
     graph: tuple[str, ...] = ()
     # The narrow coded copy of the base table's vectors, one row per base row version;
-    # '' for a class with none. The documents' copy holds the rows of every namespace but
-    # a derived shadow (`WHOLE_COPY_CLASSES`); memory's only those of its `ivf` scopes.
+    # '' for a class with none. The documents' copy holds the rows of every namespace, a
+    # derived shadow's whole once filled (`WHOLE_COPY_CLASSES`); memory's only those of its
+    # `ivf` scopes.
     copy: str = ""
 
 
@@ -75,8 +77,8 @@ class ClassTables:
 # with no graph slot row is in it.
 _DOCUMENT_GRAPHS: Final = ("chunk_vectors", "chunk_vectors_2", "chunk_vectors_3", "chunk_vectors_4")
 
-# The classes whose copy holds the vectors of every namespace but those it leaves out (a
-# derived shadow), which their scans read.
+# The classes whose copy holds the vectors of every namespace, which their scans read: a
+# derived shadow's whole only once filled, until which its scan reads the base table.
 WHOLE_COPY_CLASSES: Final[frozenset[VectorClass]] = frozenset({"documents"})
 
 
@@ -182,6 +184,54 @@ VECTOR_COLUMNS: Final[Mapping[tuple[str, str], VectorClass | Excluded]] = Mappin
         ),
     }
 )
+
+# The tables of the classes' columns whose rows count toward a deployment's size against
+# its capacity class (`server/core/capacity_class.py`): each row is one item of the corpus
+# a search ranks, and no other counted table holds it again. Every other such table is in
+# `UNSIZED` with the reason it does not count; tests/unit/test_capacity_class.py fails on a
+# table in neither, so a new table states whether it counts. `sized_tables` adds the code
+# labels' own tables. Only Loom's own database is read: a content shard's tables, in a
+# database of its own, are not counted. The count, from the parts' row counts, is an
+# estimate: unmerged versions and rows a lightweight delete masks overstate it, and a
+# `memory_embeddings` row counts once though a memory with a key holds its key's vector in
+# it too, which understates it.
+SIZED_TABLES: Final[tuple[str, ...]] = (
+    "chunks",
+    "memory_embeddings",
+    "memory_chunks",
+    "code_chunks",
+    "code_summaries",
+    "code_answers",
+    "conversation_embeddings",
+    "session_summaries",
+    "entity_vectors",
+    "entity_summaries",
+    "qa_item_embeddings",
+    "categories",
+)
+UNSIZED: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "chunk_ivf": "the coded copy of chunks.embedding: the same chunks again",
+        "memory_ivf": "the coded copy of memory_embeddings: the same memories again",
+        "memory_chunk_ivf": "the coded copy of memory_chunks.embedding: the same chunks again",
+        "code_chunks_prefix": "a cut of code_chunks.embedding: the same chunks again",
+        "query_nodes": "a rollup of query vectors, not a corpus",
+    }
+)
+
+
+def sized_tables() -> tuple[str, ...]:
+    """The tables a deployment's size counts, without their database: `SIZED_TABLES`, and
+    each code label's own table in Loom's database (`LOOM_CODE_VECTOR_TABLES`, by its
+    alias or its configured name), whose chunks no other counted table holds. A `prefix:`
+    label's table is a twin of its served label's rows, so it does not count."""
+    own: list[str] = []
+    for label, (table, _dim) in code_tables.mapping().items():
+        db, name = ch_names.split_table(table)
+        if db == ch_names.database() and parse_prefix_label(label) is None:
+            own.append(name)
+    return tuple(dict.fromkeys((*SIZED_TABLES, *own)))
+
 
 VersionUnit = Literal["", "ms", "s"]
 # How `item_key` writes a key column of each type, in ClickHouse: in an order-preserving

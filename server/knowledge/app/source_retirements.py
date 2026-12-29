@@ -17,6 +17,12 @@ Each pass first retires the evidence of an org identity source that was removed
 (`org_identity.retire_orphaned`): a removal only writes the inactive row, and the org's
 memberships, people and directory aliases serve until a pass retires them, within
 `ORPHAN_SECONDS` of each pass.
+
+Then, once every live process keeps acknowledgements, it stamps the grace deadline on
+each source read collection-wide that is due an acknowledgement or a declaration with
+none yet (`collection_wide_ack.stamp_due`), within `STAMP_SECONDS`, from where the last
+pass's stamps stopped, and counts the sources due soon and those withheld, within a share
+of its own, on every pass.
 """
 
 from __future__ import annotations
@@ -31,14 +37,16 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+from server.auth import machines
 from server.code.app.index.pass_budget import PassBudget
 from server.core import ch_params, governance_journal, leases, pg
-from server.core.ch import query_tag, sequential_reads
+from server.core.ch import get_client, query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import HoldsUnreadableError, LegalHoldError
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
 from server.knowledge.app import (
+    collection_wide_ack,
     document_removals,
     document_state,
     legal_holds,
@@ -60,6 +68,7 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
     stated_bound_s,
 )
+from server.knowledge.domain.exposure import COLLECTION_WIDE_ACK_MIGRATION
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.removals import (
     RETIREMENT_QUEUE,
@@ -88,6 +97,7 @@ from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import source_retirements as queue
 from server.knowledge.store import sources as store
 from server.knowledge.store.document_removals import WHERE_MAX
+from server.knowledge.store.sources import PAGE_START as _STAMP_START
 from server.llm import customer
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import pipeline_actor
@@ -106,6 +116,8 @@ CLEAR_MARGIN_SECONDS = 60.0  # not a setting: one statement's bound past a sync 
 SCAN_SECONDS = 15.0  # not a setting: the copy age scan's share of the pass, a quarter
 # not a setting: the share of the pass that retires a removed org identity source's evidence
 ORPHAN_SECONDS = 10.0
+# not a setting: the share of the pass that stamps grace deadlines; one stamp is one write
+STAMP_SECONDS = 5.0
 _SCAN_START = ("", "", "")
 
 
@@ -128,39 +140,53 @@ class Expired:
     stale_lists: int = 0
     # Org identity sources with no complete identity turn within their bound.
     org_identity_stale: int = 0
+    # Sources read collection-wide due an acknowledgement or a declaration within the
+    # alert window of their deadline, and those past it, which serve nothing.
+    ack_due_soon: int = 0
+    ack_withheld: int = 0
 
 
-def _after() -> tuple[tuple[str, str], tuple[str, str, str]]:
-    """The queue's position and the copy age scan's, as `_cursor` wrote them. A cursor
-    that names no scan position, or one that does not parse, starts the scan over."""
+_Place = tuple[str, str, str]
+
+
+def _after() -> tuple[tuple[str, str], _Place, _Place]:
+    """The queue's position, the copy age scan's and the grace deadline stamps', as
+    `_cursor` wrote them. A cursor that names the scan's position alone, as a build that
+    keeps no stamp position writes it, starts the stamps over; one that names neither, or
+    does not parse, starts both over."""
     raw = pass_context.resume_cursor()
     if not raw:
-        return ("", ""), _SCAN_START
+        return ("", ""), _SCAN_START, _STAMP_START
     value = json.loads(raw)
     if not isinstance(value, list) or len(value) != 2 or not all(isinstance(v, str) for v in value):
         raise ValueError("SYNC_FAILED")
     org_cursor, mark, rest = value[1].partition("[")
-    scan_at = _SCAN_START
+    scan_at, stamp_at = _SCAN_START, _STAMP_START
     try:
         named = json.loads(mark + rest) if mark else None
     except ValueError:
         named = None
-    if isinstance(named, list) and len(named) == 3 and all(isinstance(v, str) for v in named):
+    if isinstance(named, list) and len(named) in (3, 6) and all(isinstance(v, str) for v in named):
         scan_at = (named[0], named[1], named[2])
-    return (value[0], org_cursor), scan_at
+        if len(named) == 6:
+            stamp_at = (named[3], named[4], named[5])
+    return (value[0], org_cursor), scan_at, stamp_at
 
 
-def _cursor(queue_at: tuple[str, str], scan_at: tuple[str, str, str]) -> str:
-    """The resume cursor: [state key, org hash], the queue's position, with the scan's
-    position appended to the hash as a JSON list. A build without the scan reads the two
-    strings as the queue's position: it compares the second with org hashes, among which
-    a longer string sorts where its hash does, so its page is the same; it writes the
-    cursor back without the scan's position."""
-    scan = "" if scan_at == _SCAN_START else json.dumps(list(scan_at), separators=(",", ":"))
-    whole = json.dumps([queue_at[0], queue_at[1] + scan])
+def _cursor(queue_at: tuple[str, str], scan_at: _Place, stamp_at: _Place) -> str:
+    """The resume cursor: [state key, org hash], the queue's position, with the scan's and
+    the stamps' positions appended to the hash as one JSON list of six strings. A build
+    that keeps fewer positions reads the two strings as the queue's position: it compares
+    the second with org hashes, among which a longer string sorts where its hash does,
+    so its page is the same; it starts over each position it cannot read there and writes
+    the cursor back without the ones it does not keep."""
+    places = [*scan_at, *stamp_at]
+    tail = json.dumps(places, separators=(",", ":")) if any(places) else ""
+    whole = json.dumps([queue_at[0], queue_at[1] + tail])
     if len(whole) > pass_context.MAX_CURSOR:
         # Names are bounded where they are created. A cursor cut at the store's bound
-        # would not parse, so the scan starts over and the queue keeps its place.
+        # would not parse, so the scan and the stamps start over and the queue keeps its
+        # place.
         return json.dumps(list(queue_at))
     return whole
 
@@ -186,6 +212,9 @@ async def run_once() -> None:
         )
         metrics.record_access_stale_sources(found.stale_lists)
         metrics.record_org_identity_stale(found.org_identity_stale)
+        metrics.record_collection_wide_ack_due(
+            due_soon=found.ack_due_soon, withheld=found.ack_withheld
+        )
         if found.silent or found.waiting or found.silent_over_day:
             log.info(
                 "%s: expired_silent=%d expired_waiting=%d silent_over_day=%d",
@@ -223,6 +252,35 @@ async def _retire_orphaned(started: float, found: Expired) -> bool:
     return finished
 
 
+async def _stamp_due(found: Expired, after: _Place) -> tuple[bool, _Place]:
+    """Stamp the grace deadline on the sources due with none, within `STAMP_SECONDS`, from
+    `after`, once every live process keeps acknowledgements, and count the sources due
+    soon and those withheld into `found` within the count's own share
+    (`collection_wide_ack.COUNT_SECONDS`), however far the stamps went. Answers whether
+    the stamps ran to the end, False when the budget cut them, so the pass is not idle,
+    and where the next pass's stamps read on. Before the mark, and while the fleet cannot
+    be read, it stamps and counts nothing: every due source then serves. A failed read is
+    noted and the rest of the pass runs."""
+    try:
+        with query_tag(collection_wide_ack.STAMP_TAG):
+            if not await machines.fleet_at(get_client(), COLLECTION_WIDE_ACK_MIGRATION):
+                return True, after
+            start = time.monotonic()
+            done = await collection_wide_ack.stamp_due(
+                PassBudget(start, start + STAMP_SECONDS),
+                after=after,
+                worker=WORKER,
+                actor=SYNC_WORKER_ACTOR,
+            )
+    except Exception:  # noqa: BLE001 — a failed read stamps nothing; the scan and queue run
+        _failure()
+        return True, after
+    for _ in range(done.failed):
+        _failure()
+    found.ack_due_soon, found.ack_withheld = done.due_soon, done.withheld
+    return not done.cut, done.after
+
+
 async def _run_once(found: Expired) -> None:
     started = time.monotonic()
     run = source_sync.Pass(
@@ -230,13 +288,16 @@ async def _run_once(found: Expired) -> None:
         int(settings.knowledge_source_retire_documents_per_pass),
     )
     finished = await _retire_orphaned(started, found)
-    queue_at, scan_at = _after()
+    queue_at, scan_at, stamp_at = _after()
+    stamped, stamp_at = await _stamp_due(found, stamp_at)
+    finished = stamped and finished
     scan_at = await _expire_unverified(scan_at, PassBudget(started, started + SCAN_SECONDS), found)
-    # Left before the queue is read, so a queue that cannot be read keeps the scan's place.
-    pass_context.set_cursor(_cursor(queue_at, scan_at))
+    # Left before the queue is read, so a queue that cannot be read keeps the scan's and the
+    # stamps' places.
+    pass_context.set_cursor(_cursor(queue_at, scan_at, stamp_at))
     page = await queue.page(queue_at)
     if not page:
-        pass_context.set_cursor(_cursor(("", ""), scan_at))
+        pass_context.set_cursor(_cursor(("", ""), scan_at, stamp_at))
         # A scan with sources left, or one that queued an entry, is not put off.
         if finished and scan_at == _SCAN_START and not (found.silent or found.waiting):
             pass_context.mark_idle()
@@ -245,7 +306,7 @@ async def _run_once(found: Expired) -> None:
         if run.spent():
             break
         # Registration metadata only: no mirror name goes into worker status.
-        pass_context.set_cursor(_cursor((row["state_key"], row["org_cursor"]), scan_at))
+        pass_context.set_cursor(_cursor((row["state_key"], row["org_cursor"]), scan_at, stamp_at))
         try:
             item = queue.from_row(row)
             async with leases.cluster_lease(
@@ -263,7 +324,7 @@ async def _run_once(found: Expired) -> None:
             _failure()
     else:
         if len(page) < queue.PAGE_SIZE:
-            pass_context.set_cursor(_cursor(("", ""), scan_at))
+            pass_context.set_cursor(_cursor(("", ""), scan_at, stamp_at))
 
 
 async def _expire_unverified(

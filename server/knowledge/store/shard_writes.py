@@ -4,20 +4,26 @@ the inserts of a batch's rows and the reads its closing record makes.
 
 Each statement goes through the shard's client (`ch.ContentShardClient`), which sends it
 with the decision settings and under sequential consistency, so a read sees every row an
-acknowledged batch inserted. The inserts are sent by the writer inside its lease
-(`rmt_carry.under_lease`); no insert names `ins_time`, which the server sets. Binary columns
-are read as hex or base64, which every client hands back alike, each under a name of its
-own: an alias that took the column's name would stand for it in the WHERE clause too.
+acknowledged batch inserted. The writer sends its inserts inside its lease
+(`rmt_carry.under_lease`); the recount sends its `term_df` corrections through `insert`
+too, under its own attempt check (`ch.checked_attempts`), so both `term_df` writers send
+the same settings. No insert names `ins_time`, which the server sets. Binary columns are
+read as hex or base64, which every client hands back alike, each under a name of its own:
+an alias that took the column's name would stand for it in the WHERE clause too.
 """
 
 from __future__ import annotations
 
 import base64
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from server.core import ch, ch_params
+from server.core.ch_writes import mirrored_insert_settings
 from server.knowledge.domain.content_batch import StoredHead, stored_head
+
+# The shard tables a materialized view reads at insert: `term_changes_mv` reads `term_df`.
+VIEW_SOURCES: Final = frozenset({"term_df"})
 
 # Every `heads` column a metadata change copies, as a statement reads it; `ins_time` is the
 # server's.
@@ -77,10 +83,12 @@ _HEADS = (
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
     "AND doc_key IN {doc_keys:Array(FixedString(16))}"
 )
-# The bucket's highest epoch, 0 for none.
-_LAST_EPOCH = (
-    "/* content:writer_epoch */ SELECT max(epoch) AS epoch, count() AS n FROM writer_epochs "
-    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND writer_bucket = {bucket:UInt16}"
+# The bucket's highest epoch and the highest of every bucket of the namespace on the shard,
+# each 0 for none.
+_EPOCHS = (
+    "/* content:writer_epoch */ SELECT maxIf(epoch, writer_bucket = {bucket:UInt16}) AS own, "
+    "max(epoch) AS top FROM writer_epochs "
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"
 )
 # Of the versions given, those with any head row, each with its newest head version.
 _VERSIONS_HELD = (
@@ -114,10 +122,20 @@ async def heads_of(
     return found
 
 
-async def last_epoch(c: ch.ContentShardClient, org_id: int, ns_id: int, bucket: int) -> int:
-    """The bucket's highest epoch, 0 when none was taken."""
-    rows = await c.query_all(_LAST_EPOCH, {"org_id": org_id, "ns_id": ns_id, "bucket": bucket})
-    return int(rows[0]["epoch"]) if rows and int(rows[0]["n"]) else 0
+class Epochs(NamedTuple):
+    """A bucket's highest epoch, and the highest of every bucket of its namespace on the
+    shard: 0 for none."""
+
+    own: int
+    top: int
+
+
+async def epochs(c: ch.ContentShardClient, org_id: int, ns_id: int, bucket: int) -> Epochs:
+    """The bucket's highest epoch and its namespace's on the shard, in one statement. A
+    namespace's buckets on one shard share their documents across a change of bucket count,
+    so a new holder starts above `top`."""
+    rows = await c.query_all(_EPOCHS, {"org_id": org_id, "ns_id": ns_id, "bucket": bucket})
+    return Epochs(int(rows[0]["own"]), int(rows[0]["top"])) if rows else Epochs(0, 0)
 
 
 async def versions_held(
@@ -144,11 +162,14 @@ async def insert(
     token: str = "",
 ) -> None:
     """One table's rows of a batch, under `token` when given: a retry within the table's
-    deduplication window adds nothing."""
+    deduplication window adds nothing. A table in `VIEW_SOURCES` is sent with
+    `mirrored_insert_settings`: a retried block the table drops still reaches the view, and
+    the view's target drops it when the retry lands in the same hour, whatever the server's
+    profile or `compatibility` level says; a retry in a later hour adds that hour's row
+    (docs/architecture/content-shards.md#term-statistics)."""
     if not rows:
         return
-    await c.insert(
-        table,
-        [dict(r) for r in rows],
-        settings={"insert_deduplication_token": token} if token else None,
-    )
+    settings = mirrored_insert_settings() if table in VIEW_SOURCES else {}
+    if token:
+        settings["insert_deduplication_token"] = token
+    await c.insert(table, [dict(r) for r in rows], settings=settings or None)

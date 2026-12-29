@@ -228,7 +228,7 @@ async def test_resolve_tolerant_leaves_bare_names_and_hubs_alone() -> None:
 
 @pytest.mark.asyncio
 async def test_resolve_symbols_marks_rows_and_the_callers_payload_discloses(monkeypatch) -> None:
-    from server.code.app.symbol import graph, resolve
+    from server.code.app.symbol import coverage, graph, resolve
 
     class Repo(_Repo):
         async def symbols_by_ids(self, org, ns, ids):
@@ -272,7 +272,7 @@ async def test_resolve_symbols_marks_rows_and_the_callers_payload_discloses(monk
 
     monkeypatch.setattr(graph, "_dispatch_seeds", none_rows)
     monkeypatch.setattr(graph, "_declined_safe", zero_pair)
-    monkeypatch.setattr(graph, "_scip_coverage", empty_set)
+    monkeypatch.setattr(coverage, "_scip_coverage", empty_set)
     monkeypatch.setattr(graph, "_dispatch_missing", false)
     monkeypatch.setattr(graph, "_candidate_block", none)
     monkeypatch.setattr(graph, "_ctor_edges_absent", false)

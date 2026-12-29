@@ -1,13 +1,17 @@
 """The session a key's `memory.set` chunks are written under (`loom.memory_chunks`). It
 derives from the key alone, so a later write for the same key finds them by primary key
-and a reader can tell a memory.set chunk from a conversation one. Also what a write's
-chunk step does with the value it stores (`SetChunks`)."""
+and a reader can tell a memory.set chunk from a conversation one, whose source is a
+capture's (`CAPTURE_SOURCE`). Also what a write's chunk step does with the value it stores
+(`SetChunks`)."""
 
 from __future__ import annotations
 
 from typing import NamedTuple
 
 SESSION_PREFIX = "memory.set:"
+# The `source_url` of a capture's raw-turn chunks, then `:<session id>`
+# (`chunk_projection.write_memory_chunks`); a key's chunks carry its session instead.
+CAPTURE_SOURCE = "memory.set_from_messages"
 
 
 class SetChunks(NamedTuple):

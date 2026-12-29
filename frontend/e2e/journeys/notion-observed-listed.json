@@ -1,0 +1,48 @@
+{
+  "op": "knowledge.source.list",
+  "answer": {
+    "enabled": true,
+    "accepts_sources": true,
+    "self_service": true,
+    "slack_private_channels": true,
+    "slack_private_channel_members": false,
+    "linear_private_team_members": false,
+    "sources": [
+      {
+        "name": "acme-wiki",
+        "kind": "notion",
+        "credential_mode": "shared",
+        "access": "observed",
+        "config": {},
+        "items": [
+          {
+            "type": "workspace"
+          }
+        ],
+        "include": [],
+        "created_by": "e2e@example.com",
+        "created_at": "2026-12-01T08:00:00Z",
+        "sync": {
+          "requested_at": "",
+          "last_synced_at": "2026-12-01T09:00:00Z",
+          "status": "ok",
+          "documents_seen": 12,
+          "changed": 12,
+          "removed": 0,
+          "unconverted": 0,
+          "unconverted_reasons": {},
+          "skipped": 0,
+          "error": "",
+          "first_full_at": "2026-12-01T08:30:00Z"
+        },
+        "access_rule": {
+          "reader_policy": "presenters_listed",
+          "reason": "",
+          "stores_copy": true,
+          "later_matches": true,
+          "limits": ["enumeration_incomplete", "single_presenter_items_held"]
+        }
+      }
+    ]
+  }
+}

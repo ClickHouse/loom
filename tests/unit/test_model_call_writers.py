@@ -59,6 +59,14 @@ def test_a_pipelines_own_actor_names_no_principal() -> None:
     assert trust.subject_of("sa:cell-t1:agent-8") == ""  # no kind: not an actor string
 
 
+def test_repointing_items_keeps_the_worker_distinct_from_a_service_account() -> None:
+    from server.memory.app.labels import REPOINT_ACTOR
+
+    actor = trust.actor_for("items-repoint", is_service_account=True)
+    assert trust.subject_of(REPOINT_ACTOR) == ""
+    assert trust.subject_of(actor) == "items-repoint"
+
+
 def test_a_question_stamp_leaves_a_service_account_of_its_name_its_writer() -> None:
     """The question task's stamps are no token's actor, so a service account whose
     subject spells one's name is still its rows' writer, and no pipeline that
@@ -474,6 +482,8 @@ def test_code_refresh_runs_the_ingest_pass_as_its_caller(monkeypatch) -> None:
     from server.auth.context import current_auth_var
     from server.auth.jwt import AuthInfo
     from server.code.app.index import ingest_pass as ip
+    from server.code.app.index.pass_budget import RepoPass
+    from tests.unit.claims_fake import held_leases
 
     seen: list[tuple[str, str]] = []
 
@@ -483,7 +493,7 @@ def test_code_refresh_runs_the_ingest_pass_as_its_caller(monkeypatch) -> None:
 
     async def run_repo(cfg: Any, result: Any, budget: Any) -> Any:
         record()
-        return SimpleNamespace(cfg=cfg, bootstrap=True, walk=False, documents=False)
+        return RepoPass(cfg, None, "", "", False, bootstrap=True)
 
     async def leg(plan: Any, result: Any, budget: Any) -> None:
         record()
@@ -501,6 +511,7 @@ def test_code_refresh_runs_the_ingest_pass_as_its_caller(monkeypatch) -> None:
     monkeypatch.setattr(ip, "_run_repo", run_repo)
     monkeypatch.setattr(ip, "_bootstrap_leg", leg)
     monkeypatch.setattr(ip, "_post_steps", nothing)
+    held_leases(monkeypatch)  # the poller holds the entry's refresh lease
     switch_off()
     asyncio.run(ip._run(ip.CodeIngestResult()))  # the poller: no caller
     caller = AuthInfo(

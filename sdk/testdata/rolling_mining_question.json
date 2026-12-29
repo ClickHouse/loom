@@ -1,0 +1,4 @@
+{
+  "warning": "Decisions from this source are deleted when its window ends, confirmed or not, unless an org admin attests the terms.",
+  "question": "Turn on decision mining?"
+}

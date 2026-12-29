@@ -48,6 +48,7 @@ from server.cli.knowledge_source import (
     _principal,
     no_route,
 )
+from server.core.numbers import percent
 from server.core.vectors.index.classes import DERIVED_SCOPE, VECTOR_CLASSES
 from server.knowledge.api.models_vector_search import VectorSearchReportInput
 from server.knowledge.domain.vector_search_option import (
@@ -58,7 +59,6 @@ from server.knowledge.domain.vector_search_option import (
     binding_text,
     duration_text,
     no_recommendation,
-    percent,
     size,
     whole,
 )
@@ -151,9 +151,8 @@ def register_knowledge_vector_search_cli(ksub: Any) -> None:
         default="",
         help="The scope: '' for the whole namespace (default), private or shared for "
         "memory, agent:<agent> for one agent's conversations, derived for the namespace's "
-        "derived shadow (exact or codes_first for documents and conversations; memory's "
-        "follows the memory scan), mirror for the namespace's mirrored sources, which "
-        "take no method",
+        "derived shadow (exact or codes_first, and ivf for documents and memory), mirror "
+        "for the namespace's mirrored sources, which take no method",
     )
     p_set.add_argument("--apply", action="store_true", help="Set the method after the dry run")
     p_set.add_argument("--json", action="store_true", help="Print the op's answer as JSON")

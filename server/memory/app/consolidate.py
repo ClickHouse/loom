@@ -21,7 +21,7 @@ from fastapi import HTTPException
 
 import server.memory.store as memory_repo
 from server.core import governance_journal, label_scope, org_quota, pg
-from server.core.ch import statement_timeout
+from server.core.ch import decision_reads, sequential_reads, statement_timeout
 from server.core.ch_params import fits
 from server.core.datetimes import to_naive_utc_second
 from server.core.error_summary import error_summary
@@ -33,7 +33,7 @@ from server.core.errors import (
     ValidationError,
     stored_caller_text,
 )
-from server.core.hashing import hash_text, sha256_value
+from server.core.hashing import hash_text, sha256_value, sha256_value_json
 from server.core.naming import named
 from server.core.per_item_scope import Rows
 from server.embedding.documents import document_vector
@@ -70,7 +70,14 @@ from server.memory.domain.sensitivity import (
     sensitivity_tags,
     value_reads_high,
 )
-from server.memory.store import consolidation_runs, protection_gate
+from server.memory.store import (
+    conflict_resolver,
+    conflicts,
+    consolidation_runs,
+    pg_memory,
+    protection_gate,
+    write_fence,
+)
 from server.memory.store import vector_index as memory_vector_index
 from server.memory.store.pg_memory import AdmissionContendedError, MemoryErased
 from server.memory.store.rows import next_version
@@ -154,10 +161,13 @@ def _parse_merge_response(text: str) -> tuple[str, str]:
 
 def _quotes_fence(nonce: str, *texts: str) -> bool:
     """Whether a merge reply quotes a marker of the fence its prompt wrapped each member
-    in, which carries the prompt's `nonce`: a summary is stored as the model wrote it.
-    Marker syntax under another nonce, which a member's own text may hold, is text."""
+    in, which carries the prompt's `nonce`, or holds any text shaped like a fence marker
+    (`prompt_fence.marker_shaped`). A summary is stored as the model wrote it, and a fence
+    around it writes such text another way, so the summary a reply served in a fence
+    would not be the one `memory.consolidate_apply` verifies. The prompt shows a member's
+    own marker-shaped text with its code written `_`, which is not such text."""
     mark = re.compile(rf"<</?memory (?:[^\n]* )?{re.escape(nonce)}>>")
-    return any(mark.search(text) for text in texts)
+    return any(mark.search(text) or prompt_fence.marker_shaped(text) for text in texts)
 
 
 def _cluster_cohesion(
@@ -234,6 +244,8 @@ def _consolidation_canonical_row(
     """
     from server.memory.store import MEMORY_PERSISTED_COLS
 
+    # Guard the summary at the second precision both stores keep.
+    now = to_naive_utc_second(now)
     stored_in = input.namespace if label is None else labels.store_namespace(input.namespace, label)
     same_key = _canonical_member(cluster, canonical_key, stored_in)
     tags = _union_preserving_order(cluster, "tags")
@@ -425,7 +437,8 @@ WHERE m.org = {org:String}
   AND m.user_id = {uid:String}
   AND m.tombstoned_at IS NULL
   AND m.redacted_at IS NULL
-  AND m.status IN ('active', 'duplicate', 'conflicted')
+  -- A summary cannot settle a dispute for the reviewer.
+  AND m.status IN ('active', 'duplicate')
   AND m.requires_review = 0
   AND m.created_at <= {age_cutoff:DateTime}
   -- an apply reads its cluster's members only; a preview names none and reads them all
@@ -440,13 +453,14 @@ WHERE m.org = {org:String}
   -- So does an external row, attested or not: its summary would be an external row nobody
   -- attested, which memory.ask holds out of its pool.
   AND m.source_class != 'external'
-  -- a row judged alone (a definition, requirement, hypothesis or experiment) under
-  -- another key is another row, never a revision to merge
+  -- a row judged alone (JUDGED_ALONE_TYPES, bound as `unmerged`) under another key is
+  -- another row, never a revision to merge
   AND m.memory_type NOT IN {unmerged:Array(String)}
   -- nor is a row with a reserved tag (kind status, set-aside, people, the team of a
-  -- private note, or the mark of the automatic clean-up) or a decision with an active
-  -- record: a merge would carry its tags to the summary and leave its record and edges on a
-  -- deleted row. A captured decision without either is a fact like any other.
+  -- private note, the mark of the automatic clean-up or a mined decision's window) or a
+  -- decision with an active record: a merge would carry its tags to the summary and leave
+  -- its record and edges on a deleted row. A captured decision without either is a fact
+  -- like any other.
   AND NOT """
     + reserved_sql("m")
     + """
@@ -560,7 +574,9 @@ async def candidates(
     }
     label = await label_scope.scope(identity.org, [identity.namespace])
     sql = label_scope.fill(_CONSOLIDATION_CANDIDATES_SQL, label, params, per_item=Rows.NONE)
-    rows = await ch.query_all(sql, params=params)
+    # A replica behind a new conflict could still offer its members to the model.
+    with sequential_reads(), decision_reads():
+        rows = await ch.query_all(sql, params=params)
     left = 0
     if params["guarded"]:
         protected = label_scope.fill(
@@ -573,7 +589,34 @@ async def candidates(
     # Under Postgres, only the rows the authority still serves: a delete, a rewrite or a
     # redaction ClickHouse has not published is never merged back in.
     served: list[dict[str, Any]] = await memory_repo.served_rows(rows)
-    return served, left
+    kept = await _allowed_members(ch, identity, served)
+    return [r for r in served if str(r["memory_id"]) not in kept], left
+
+
+async def _allowed_members(ch: Any, identity: _Identity, rows: list[dict[str, Any]]) -> set[str]:
+    """Leave each accepted value at its own key. An exception does not cover a new summary."""
+    allowed = await conflicts.allowlisted_values(
+        identity.org, identity.namespace, sorted({str(r["memory_key"]) for r in rows}), ch=ch
+    )
+    # The conflict check hashes the stored text. A prior summary may store another hash.
+    keys = {k for k, _ in allowed}
+    hashes = {str(r["memory_id"]): hash_text(r["content_sha256"]) for r in rows}
+    # Read what is still owed before consulting the history it feeds.
+    kept = (
+        await pg_memory.unpublished_comparisons(identity.org, identity.namespace, list(hashes))
+        if pg.enabled()
+        else set()
+    )
+    kept.update(
+        await conflict_resolver.kept_session_ids(identity.org, identity.namespace, hashes, ch=ch)
+    )
+    for row in rows:
+        key = str(row["memory_key"])
+        if key in keys and (
+            (key, "") in allowed or (key, sha256_value_json(str(row["value"]))) in allowed
+        ):
+            kept.add(str(row["memory_id"]))
+    return kept
 
 
 async def _left_out(ch: Any, sql: str, params: dict[str, Any]) -> int:
@@ -914,11 +957,14 @@ def _merged_label(cluster: list[dict[str, Any]]) -> LabelSet | None:
 
 
 def _held_since(row: memory_repo.MemoryRow, member: Mapping[str, Any]) -> bool:
-    """A member can change files or repository tags without changing its text hash.
-    Neither overwriting its key nor retiring it may discard that change."""
+    """The same text can come under review or change scope, and two concurrent
+    writes can share a version. Check all members before saving
+    the summary and before retiring a member."""
     return (
         hash_text(row.content_sha256) != hash_text(member.get("content_sha256"))
         or _merge_scope({"files": row.files, "tags": row.tags}) != _merge_scope(member)
+        or row.status not in ("active", "duplicate")
+        or bool(row.requires_review)
         or row.redacted_at is not None
         or bool(row.pinned)
         or refuses_cross_key_retirement(row)
@@ -978,6 +1024,7 @@ async def _summary_target(
             head is None
             or head.tombstoned_at is not None
             or str(head.memory_id) != str(over["memory_id"])
+            or int(head.version) != int(over["version"])
             or _held_since(head, over)
         ):
             raise _HeldSince(key)
@@ -1007,6 +1054,22 @@ async def _summary_policy(input: _Identity, canonical_value: str) -> dict[tuple[
         raise _Blacklisted() from error
 
 
+async def _write_summary_vector(ch: Any, row: dict[str, Any]) -> None:
+    try:
+        # The vector copy first, as every insert into loom.memory_embeddings sends it.
+        targets = await memory_vector_index.read_targets([row])
+        await memory_vector_index.write_index_rows([row], targets, ch=ch)
+        await ch.insert(
+            "loom.memory_embeddings",
+            [row],
+            settings={"async_insert": 0, "wait_for_async_insert": 1},
+        )
+    except Exception as e:  # the row is in: raised on ClickHouse, owed under Postgres
+        if not pg.enabled():
+            raise
+        raise _VectorOwed(error_summary(e)) from e
+
+
 async def _write_canonical(
     ch: Any,
     input: _Identity,
@@ -1022,11 +1085,10 @@ async def _write_canonical(
     key `_summary_target` picks; the vector under the commit's lease. A text that cannot be
     embedded raises `_EmbedFailed`, a label wider than the write limit `_LabelTooWide`,
     and a label whose state cannot be stored `_LabelPending`, before any key is claimed or
-    anything written. A merged row at the key changed since the read raises `_HeldSince`;
-    under Postgres, a merged row deleted, rewritten, redacted or erased before the commit
-    raises it too. A summary that repeats a value a forget or an erasure refused raises
-    `_Forgotten`, though an erased merged row at the summary's key still raises
-    `_HeldSince`."""
+    anything written. A change to any merged row before the commit raises
+    `_HeldSince`, even when the summary uses a different key. A summary that repeats
+    a value a forget or an erasure refused raises `_Forgotten`, though an erased
+    merged row at the summary's key still raises `_HeldSince`."""
     policy = await _summary_policy(input, canonical_value)
     sensitivity = _summary_sensitivity(cluster, canonical_value)
     high = sensitivity == "high"
@@ -1069,27 +1131,23 @@ async def _write_canonical(
         if embedding is None:
             return
         row = _canonical_embedding_row(input, embedder, canonical_row, embedding)
-        try:
-            # The vector copy first, as every insert into loom.memory_embeddings sends it.
-            targets = await memory_vector_index.read_targets([row])
-            await memory_vector_index.write_index_rows([row], targets, ch=ch)
-            await ch.insert(
-                "loom.memory_embeddings",
-                [row],
-                settings={"async_insert": 0, "wait_for_async_insert": 1},
-            )
-        except Exception as e:  # the row is in: raised on ClickHouse, owed under Postgres
-            if not pg.enabled():
-                raise
-            raise _VectorOwed(error_summary(e)) from e
+        await _write_summary_vector(ch, row)
 
     async def _landed() -> None:
         if fence and not pg.enabled():  # under Postgres `fenced_once_committed` fences it
             await fence_committed(fence, op="consolidate.merge", ch=ch)
         await _link_lineage(ch, input, cluster, canonical_row)
 
+    members = {str(r["memory_id"]): r for r in cluster}
+    keys = [str(row["memory_key"]) for row in cluster]
     try:
-        async with fenced_once_committed(lambda: fence, op="consolidate.merge", ch=ch) as answer:
+        async with (
+            write_fence.merge_keys(input.org, input.namespace, keys, ch=ch) as held,
+            fenced_once_committed(lambda: fence, op="consolidate.merge", ch=ch) as answer,
+        ):
+            if not held or await _allowed_members(ch, input, cluster):
+                claimed.discard(canonical_key)
+                raise _HeldSince(canonical_key)
             await memory_repo.insert_versions_over_heads(
                 [canonical_row],
                 [head],
@@ -1097,8 +1155,9 @@ async def _write_canonical(
                 then=_vector,
                 landed=_landed,
                 documented=[embedding is not None],
-                sources=[(str(r["memory_id"]), int(r["version"])) for r in cluster],
-                live_sources=True,  # a merged row deleted or rewritten since refuses it too
+                exact=True,
+                sources=[(mid, int(r["version"])) for mid, r in members.items()],
+                live_source_matches=lambda row: not _held_since(row, members[str(row.memory_id)]),
                 policy=policy,
                 on_commit=answer.mark_committed,
             )
@@ -1192,26 +1251,96 @@ class _Retired(NamedTuple):
     left_live: list[str]
 
 
+class _RetiredBatch(NamedTuple):
+    versions: dict[str, int]
+    held: set[str]
+
+
+async def _retire_batch(
+    ch: Any,
+    input: _Identity,
+    namespace: str,
+    members: list[dict[str, Any]],
+    *,
+    checked: list[dict[str, Any]],
+    summary: memory_repo.MemoryRow,
+    now_naive: datetime,
+) -> _RetiredBatch | None:
+    """Retire the members stored together, or return None if every attempt contended."""
+    merged = {str(r["memory_id"]): r for r in members}
+    ids = list(merged)
+    versions: dict[str, int] = {}
+    held_ids: set[str] = set()  # a row deleted since is not held: it is gone
+
+    def _skip_held(row: memory_repo.MemoryRow) -> bool:
+        mid = str(row.memory_id)
+        member = merged[mid]
+        if int(row.version) != int(member["version"]) or _held_since(row, member) or leaves(row):
+            held_ids.add(str(row.memory_id))
+            return True
+        return False
+
+    def _tombstone(existing: memory_repo.MemoryRow, _ts: datetime = now_naive) -> dict[str, Any]:
+        versions[str(existing.memory_id)] = version = memory_repo.version_over(existing)
+        return {"tombstoned_at": _ts, "expires_at": None, "version": version}
+
+    summary_id = str(summary.memory_id)
+    # A decision can land while a retry waits. Check the whole group,
+    # even when its members are stored under different names.
+    keys = [str(row["memory_key"]) for row in checked]
+    for _ in range(settings.pg_admission_rounds):
+        try:
+            async with write_fence.merge_keys(input.org, input.namespace, keys, ch=ch) as held:
+                if not held:
+                    return None
+                if await _allowed_members(ch, input, checked):
+                    return _RetiredBatch({}, set(ids))
+                leaves = await protection_gate.skipper(input.org, namespace, "delete", ch=ch)
+                await memory_repo.write_versions_by_ids(
+                    input.org,
+                    ids,
+                    _tombstone,
+                    namespace=namespace,
+                    ch=ch,
+                    skip=_skip_held,
+                    guard_row=summary,
+                    strong=True,
+                    exact=True,
+                )
+                return _RetiredBatch(versions, held_ids)
+        except (AdmissionContendedError, MemoryErased, MemoryProtectedError) as e:
+            # A disputed or replaced summary cannot justify further retirements.
+            current = await memory_repo.heads_by_ids_for_write(
+                input.org, summary.namespace, [summary_id], strong=True
+            )
+            if summary_id not in current or current[summary_id].version != summary.version:
+                return _RetiredBatch({}, set(ids))
+            log.info("memory.consolidate: merged rows moved; read again: %s", error_summary(e))
+            versions.clear()
+            held_ids.clear()
+    return None
+
+
 async def _retire_merged(
     ch: Any,
     input: _Identity,
     cluster: list[dict[str, Any]],
     *,
-    canonical_key: str,
+    summary: memory_repo.MemoryRow,
     now_naive: datetime,
-    namespace: str,
 ) -> _Retired:
     """Tombstone the merged-from rows (except the canonical itself) and answer the ids
     tombstoned, with the keys of those left live beside the summary: held since the
     read, or moving through every admission round under Postgres (which tombstones
     none of its name's rows). Each row is retired under the name it is stored under: a
     cluster holds the caller's readable derived shadow rows beside the namespace's own.
-    `namespace`: the name the summary is stored under. The tombstone is a NEW RMT
+    Each batch depends on the same summary, including on a retry. The tombstone is a NEW RMT
     version, so it must mirror EVERY persisted column: an omitted column would be zeroed
     under FINAL (memory_id/tags/entities/created_at/pinned/content_sha256) and leave
     memory.restore nothing to restore."""
     from server.memory.app.set_chunks import tombstone_set_chunks_fail_open
 
+    namespace, canonical_key = summary.namespace, summary.memory_key
     kept = _canonical_member(cluster, canonical_key, namespace)
     if kept is not None:
         # The summary wrote over it and has no verbatim chunks: the old value's go.
@@ -1223,51 +1352,25 @@ async def _retire_merged(
             ch=ch,
         )
     merged_rows = [r for r in cluster if r is not kept]
-    by_name: dict[str, list[str]] = {}
+    saved = summary.model_dump(include={"memory_id", "memory_key", "content_sha256"})
+    saved["value"] = memory_repo.stored_value_text(summary)
+    checked = [saved, *merged_rows]
+    by_name: dict[str, list[dict[str, Any]]] = {}
     for r in merged_rows:
-        # Each row is retired under the name it is stored under.
-        by_name.setdefault(str(r["namespace"]), []).append(str(r["memory_id"]))
-
-    # Compare each fresh head with the member the merge checked, even on a retry.
-    merged = {str(r["memory_id"]): r for r in merged_rows}
+        by_name.setdefault(str(r["namespace"]), []).append(r)
 
     versions: dict[str, int] = {}
-    held_ids: set[str] = set()  # a row deleted since is not held: it is gone
-
-    def _skip_held(row: memory_repo.MemoryRow) -> bool:
-        if _held_since(row, merged[str(row.memory_id)]) or leaves(row):
-            held_ids.add(str(row.memory_id))
-            return True
-        return False
-
-    def _tombstone(existing: memory_repo.MemoryRow, _ts: datetime = now_naive) -> dict[str, Any]:
-        versions[str(existing.memory_id)] = version = memory_repo.version_over(existing)
-        return {"tombstoned_at": _ts, "expires_at": None, "version": version}
-
+    held_ids: set[str] = set()
     contended: set[str] = set()
-    for name, ids in sorted(by_name.items()):
-        # Under Postgres one moved head refuses the batch: read again, it is skipped as
-        # held. On ClickHouse only a row protected since refuses it.
-        for _ in range(settings.pg_admission_rounds):
-            leaves = await protection_gate.skipper(input.org, name, "delete", ch=ch)
-            try:
-                await memory_repo.write_versions_by_ids(
-                    input.org,
-                    ids,
-                    _tombstone,
-                    namespace=name,
-                    ch=ch,
-                    skip=_skip_held,
-                    strong=True,
-                )
-                break
-            except (AdmissionContendedError, MemoryErased, MemoryProtectedError) as e:
-                for mid in ids:
-                    versions.pop(mid, None)
-                    held_ids.discard(mid)
-                log.info("memory.consolidate: merged rows moved; read again: %s", error_summary(e))
+    for name, members in sorted(by_name.items()):
+        batch = await _retire_batch(
+            ch, input, name, members, checked=checked, summary=summary, now_naive=now_naive
+        )
+        if batch is None:
+            contended.update(str(r["memory_id"]) for r in members)
         else:
-            contended.update(ids)
+            versions.update(batch.versions)
+            held_ids.update(batch.held)
     if contended:
         log.warning("memory.consolidate: merged rows kept changing; left live beside the summary")
         record_drop(
@@ -1563,9 +1666,8 @@ async def handle_memory_consolidate(
                     ch,
                     input,
                     cluster,
-                    canonical_key=canonical_key,
+                    summary=memory_repo._hydrate(canonical_row),
                     now_naive=now_naive,
-                    namespace=canonical_row["namespace"],
                 )
             await _record_consolidation_run(
                 ch,

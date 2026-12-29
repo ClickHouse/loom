@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
-from server.core import governance_journal, jobs, org_registry, pg, pg_lease
+from server.core import governance_journal, jobs, label_scope, org_registry, pg, pg_lease
 from server.core.ch import get_client, sequential_reads
 from server.core.ch_writes import async_insert_settings
 from server.core.datetimes import (
@@ -33,6 +33,7 @@ from server.core.datetimes import (
     to_naive_utc,
 )
 from server.core.errors import caller_text
+from server.core.hashing import hash_text
 from server.core.key_range import after_key_params, after_key_sql
 from server.identity.domain.read_scope import (
     READ_SCOPE_KEY,
@@ -59,6 +60,7 @@ from server.memory.app.projection_errors import (
     repair_failure_payload,
     restated_repair_payload,
 )
+from server.memory.domain import probation
 from server.memory.domain.graph_quality import IntervalRepair
 from server.memory.domain.trust import subject_of
 from server.memory.store import pg_projection_repairs as pg_repairs
@@ -147,6 +149,14 @@ EXPIRY_MIRROR = "memory_expiry_mirror"
 # name: an older build replays `memory_belief_sources` by linking every live row of the
 # failure's keys, another user's row of the same key included.
 BELIEF_SOURCES_APART = "memory_belief_sources_apart"
+# The raw-turn chunks of a capture that stores its turns apart for their label, under the
+# derived shadow and the user its evidence rows are stored under: payload the label columns
+# the chunks carry (`label_scope.DEPENDENT_COLUMNS`) and the call's evidence ids, the only
+# turns of the session the retry chunks. Its own name: an older build replays
+# `memory_chunks` with no label, which in the shadow no read serves.
+CHUNKS_APART = "memory_chunks_apart"
+# The failures replayed by writing a capture's raw-turn chunks again.
+_CHUNKS = ("memory_chunks", CHUNKS_APART)
 # Intents written (a waited async insert) right before the commit their writer then
 # settles itself: the repair leaves one this long, so the two never settle it side by side.
 _GRACED = (FOLLOW_OWED, SENSITIVITY_FACTS)
@@ -745,7 +755,7 @@ async def sweep_repairs() -> int:
 async def _writer(failure: ProjectionFailureRow, *, ch: Any | None = None) -> str:
     """The principal whose memories a model-bearing projection replays."""
     if (
-        failure.projection not in {"memory_chunks", "entity_vectors"}
+        failure.projection not in {*_CHUNKS, "entity_vectors"}
         or not failure.memory_keys
         or not reads_writer()
     ):
@@ -755,7 +765,7 @@ async def _writer(failure: ProjectionFailureRow, *, ch: Any | None = None) -> st
     keys = [(failure.namespace, str(k)) for k in failure.memory_keys]
     found = await memory_repo.actors_by_key(failure.org, keys, scope=WHOLE_NAMESPACE, ch=ch)
     wanted = {c: str(failure.payload.get(c) or "-") for c in ("user_id", "session_id")}
-    if failure.projection == "memory_chunks":
+    if failure.projection in _CHUNKS:
         wanted["session_id"] = _session_from_source_resource_id(failure.source_resource_id)
         wanted.pop("user_id")
     subjects = set()
@@ -835,7 +845,7 @@ async def _retry(failure: ProjectionFailureRow, *, ch: Any) -> ProjectionFailure
             return _pending(failure)
         if failure.projection in ("memory_belief_sources", BELIEF_SOURCES_APART):
             await _retry_belief_sources(failure, ch=ch)
-        elif failure.projection == "memory_chunks":
+        elif failure.projection in _CHUNKS:
             await _retry_memory_chunks(failure, ch=ch)
         elif failure.projection == "memory_chunk_sources":
             await _retry_memory_chunk_sources(failure, ch=ch)
@@ -1373,28 +1383,42 @@ async def _retry_memory_chunks(
     *,
     ch: Any,
 ) -> None:
+    """Cut the source's live turns into chunks again, from their evidence rows, with the
+    links that name each turn a chunk copies. The chunks store the class of those turns
+    (`probation.class_of_turns`): `external` when one of them stores it, so a source whose
+    requests declared different classes is held whole by its chunks' rows."""
+    params: dict[str, Any] = {
+        "org": failure.org,
+        "ns": failure.namespace,
+        "agent": failure.agent,
+        "source": failure.source_resource_id,
+    }
+    # Chunks stored apart: the shadow holds every attributed capture's turns of the session,
+    # each capture's under its own label, so the retry reads the failed call's turns alone.
+    apart = failure.projection == CHUNKS_APART
+    if apart:
+        params["ids"] = [str(i) for i in failure.payload.get("evidence_ids") or ()]
+        if not params["ids"]:
+            raise ValueError("memory_chunks_apart retry requires the call's evidence ids")
     rows = await ch.query_all(
-        """
-        SELECT role, content, user_id, toString(evidence_id) AS evidence_id
+        f"""
+        SELECT role, content, user_id, toString(evidence_id) AS evidence_id, source_class
         FROM (
-            SELECT role, content, user_id, observed_at, evidence_id, tombstoned_at
+            SELECT role, content, user_id, observed_at, evidence_id, tombstoned_at,
+                   source_class
             FROM loom.memory_evidence
-            WHERE org = {org:String}
-              AND namespace = {ns:String}
-              AND agent = {agent:String}
-              AND source_resource_id = {source:String}
+            WHERE org = {{org:String}}
+              AND namespace = {{ns:String}}
+              AND agent = {{agent:String}}
+              AND source_resource_id = {{source:String}}
+              {"AND evidence_id IN {ids:Array(UUID)}" if apart else ""}
             ORDER BY evidence_id, created_at DESC
             LIMIT 1 BY evidence_id
         )
         WHERE tombstoned_at IS NULL
         ORDER BY observed_at ASC, evidence_id ASC
         """,
-        params={
-            "org": failure.org,
-            "ns": failure.namespace,
-            "agent": failure.agent,
-            "source": failure.source_resource_id,
-        },
+        params=params,
     )
     turns = [row for row in rows if str(row.get("content") or "").strip()]
     if not turns:
@@ -1403,11 +1427,14 @@ async def _retry_memory_chunks(
         {"role": str(row.get("role") or "user"), "content": str(row.get("content") or "")}
         for row in turns
     ]
-    # The chunks belong to the end user the source turns were written under;
-    # turns of one source under several users leave the sentinel (a
-    # user-bounded read then excludes the chunks rather than guess).
-    users = {str(row.get("user_id") or "-") for row in rows}
-    user_id = users.pop() if len(users) == 1 else "-"
+    # The chunks belong to the end user the source turns were written under, for chunks
+    # stored apart the one the failure names; turns of one source under several users leave
+    # the sentinel (a user-bounded read then excludes the chunks rather than guess).
+    if apart:
+        user_id = str(failure.payload.get("user_id") or "-")
+    else:
+        users = {str(row.get("user_id") or "-") for row in rows}
+        user_id = users.pop() if len(users) == 1 else "-"
 
     from server.memory.app.chunk_projection import write_memory_chunks
 
@@ -1422,6 +1449,8 @@ async def _retry_memory_chunks(
             "session_id": _session_from_source_resource_id(failure.source_resource_id),
         },
     )()
+    # Chunks stored apart carry the label their failure names, stored before them.
+    label = label_scope.carried(failure.payload, label_scope.DEPENDENT_COLUMNS) if apart else None
     with customer.attributed(replace(customer.attribution(), user_id=user_id)):
         # Each message's evidence row, so the links name the turns a chunk copies, as the
         # first write's do.
@@ -1430,6 +1459,10 @@ async def _retry_memory_chunks(
             msgs,
             parent_memory_keys=failure.memory_keys,
             evidence_ids=[str(row.get("evidence_id") or "") for row in turns],
+            label=label,
+            source_class=probation.class_of_turns(
+                *(str(row.get("source_class") or "") for row in turns)
+            ),
         )
 
 
@@ -1438,6 +1471,14 @@ async def _retry_memory_chunk_sources(
     *,
     ch: Any,
 ) -> None:
+    """Write again the links a request's failed link insert lost: its live chunks, each
+    under the failure's memory keys and the live turns it copies. The failure names the
+    request's chunks and the lines each of its turns holds in them (`chunks`,
+    `evidence_refs`), as `write_memory_chunks` recorded them: every request of a session
+    numbers its chunks and their lines from its own first message, so lines counted over
+    every turn of the source would name another request's turns. A failure that names
+    neither (a build that recorded none wrote it) links every live chunk of the session
+    to the memory keys and to no turn."""
     source = str(failure.payload.get("source_resource_id") or failure.source_resource_id)
     session_id = str(failure.payload.get("session_id") or _session_from_source_resource_id(source))
     chunk_rows = await ch.query_all(
@@ -1462,40 +1503,9 @@ async def _retry_memory_chunk_sources(
             "sid": session_id,
         },
     )
-    if not chunk_rows:
+    spans = _failed_spans(failure, chunk_rows)
+    if not spans:
         raise ValueError("memory_chunk_sources retry requires chunk rows")
-    evidence_rows = await ch.query_all(
-        """
-        SELECT toString(evidence_id) AS evidence_id, role, content
-        FROM (
-            SELECT evidence_id, role, content, observed_at, tombstoned_at
-            FROM loom.memory_evidence
-            WHERE org = {org:String}
-              AND namespace = {ns:String}
-              AND agent = {agent:String}
-              AND source_resource_id = {source:String}
-            ORDER BY evidence_id, created_at DESC
-            LIMIT 1 BY evidence_id
-        )
-        WHERE tombstoned_at IS NULL
-        ORDER BY observed_at ASC, evidence_id ASC
-        """,
-        params={
-            "org": failure.org,
-            "ns": failure.namespace,
-            "agent": failure.agent,
-            "source": source,
-        },
-    )
-    msgs = [
-        {"role": str(row.get("role") or "user"), "content": str(row.get("content") or "")}
-        for row in evidence_rows
-    ]
-    evidence_ids = [str(row.get("evidence_id") or "") for row in evidence_rows]
-    from server.memory.app.chunk_projection import message_line_evidence_refs
-
-    refs = message_line_evidence_refs(msgs, evidence_ids)
-    now = naive_utc_now()
     # The same builder as the write path.
     from server.memory.app.chunk_links import SOURCES_TABLE
     from server.memory.app.chunk_links import provenance_rows as _provenance_rows
@@ -1505,18 +1515,10 @@ async def _retry_memory_chunk_sources(
         namespace=failure.namespace,
         agent=failure.agent,
         session_id=session_id,
-        chunks=[
-            (
-                int(chunk.get("chunk_index") or 0),
-                str(chunk.get("content_sha256") or ""),
-                int(chunk.get("line_start") or 0),
-                int(chunk.get("line_end") or 0),
-            )
-            for chunk in chunk_rows
-        ],
+        chunks=spans,
         parent_keys=list(failure.memory_keys or []),
-        evidence_refs=[(int(a), int(b), str(e)) for a, b, e in refs],
-        now=now,
+        evidence_refs=await _live_refs(failure, ch=ch),
+        now=naive_utc_now(),
     )
     if not rows:
         raise ValueError("memory_chunk_sources retry produced no rows")
@@ -1525,6 +1527,70 @@ async def _retry_memory_chunk_sources(
         rows,
         settings={"async_insert": 1, "wait_for_async_insert": 0},
     )
+
+
+def _failed_spans(
+    failure: ProjectionFailureRow, chunk_rows: Sequence[Mapping[str, Any]]
+) -> list[tuple[int, str, int, int]]:
+    """The live chunks a link failure names (`chunks`, each led by its index and content
+    hash), as `chunk_rows` store them with their lines; every one of `chunk_rows` for a
+    failure that names none."""
+    named = failure.payload.get("chunks")
+    own = (
+        {(int(c[0]), str(c[1])) for c in named if isinstance(c, list) and len(c) >= 2}
+        if isinstance(named, list)
+        else None
+    )
+    spans = [
+        (
+            int(chunk.get("chunk_index") or 0),
+            hash_text(chunk.get("content_sha256")),
+            int(chunk.get("line_start") or 0),
+            int(chunk.get("line_end") or 0),
+        )
+        for chunk in chunk_rows
+    ]
+    return [span for span in spans if own is None or span[:2] in own]
+
+
+async def _live_refs(failure: ProjectionFailureRow, *, ch: Any) -> list[tuple[int, int, str]]:
+    """The line ranges a link failure names for its request's turns (`evidence_refs`),
+    less those of a turn whose evidence row is gone or tombstoned in its latest version;
+    none, with no read, for a failure that names none. The turns are read by their ids:
+    the failure of a retried chunk write is recorded under a source name with no run, which
+    no evidence row stores."""
+    named = failure.payload.get("evidence_refs")
+    refs = [
+        (int(r[0]), int(r[1]), str(r[2]))
+        for r in (named if isinstance(named, list) else [])
+        if isinstance(r, list) and len(r) == 3
+    ]
+    if not refs:
+        return []
+    live = await ch.query_all(
+        """
+        SELECT toString(evidence_id) AS evidence_id
+        FROM (
+            SELECT evidence_id, tombstoned_at
+            FROM loom.memory_evidence
+            WHERE org = {org:String}
+              AND namespace = {ns:String}
+              AND agent = {agent:String}
+              AND evidence_id IN {ids:Array(UUID)}
+            ORDER BY evidence_id, created_at DESC
+            LIMIT 1 BY evidence_id
+        )
+        WHERE tombstoned_at IS NULL
+        """,
+        params={
+            "org": failure.org,
+            "ns": failure.namespace,
+            "agent": failure.agent,
+            "ids": sorted({evidence_id for _a, _b, evidence_id in refs}),
+        },
+    )
+    kept = {str(row.get("evidence_id") or "") for row in live}
+    return [ref for ref in refs if ref[2] in kept]
 
 
 def _session_from_source_resource_id(source_resource_id: str) -> str:

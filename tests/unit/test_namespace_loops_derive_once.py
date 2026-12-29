@@ -575,7 +575,8 @@ async def _gap_pass(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int, str
         )
 
     monkeypatch.setattr(settings, "tracker_code_namespace_bindings_json", BOUND)
-    monkeypatch.setattr(binding, "refresh_overrides", AsyncMock())  # no maintainer's link
+    # a held read of the links with no maintainer's link: the pass asks the store check
+    monkeypatch.setattr(binding, "refresh_overrides", AsyncMock(return_value=True))
     monkeypatch.setattr(settings, "code_backport_gaps_pace_s", 0.0)
     written = gap_fixtures._GapsRepo()
     result = backport_gaps.BackportGapsResult()

@@ -194,8 +194,8 @@ def test_the_erasure_writes_retired_an_inactive_row_that_kept_its_mapping() -> N
     assert kept.worker_history is not None
     row = store._row(kept, store._history_columns(kept, kept.worker_history))
     for retire, clause in (
-        (store.retire_mapped, "NOT active AND JSONHas(options_json, 'reads_as')"),
-        (store.retire_frozen, "OR JSONHas(options_json, 'reads_as'))"),
+        (store.retire_mapped, f"NOT active AND {store._NAMES_PEOPLE}"),
+        (store.retire_frozen, f"OR {store._NAMES_PEOPLE})"),
     ):
         ch = RecordingCH().on("FROM loom.knowledge_sources FINAL", [row])
         assert asyncio.run(retire("acme", ["docs"], ch=ch)) == 1

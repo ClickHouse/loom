@@ -7,8 +7,9 @@ earlier-said decision of another scope. Pure: no I/O."""
 from __future__ import annotations
 
 import itertools
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Final, Literal
 
 from server.knowledge.domain.addresses import canonical, decision_address, parse_decision_address
@@ -28,6 +29,8 @@ SCOPE_RELATIONS: Final[tuple[ScopeRelation, ...]] = ("restates", "revises")
 # one said earlier: `restates` and `revises` between the decisions of two scopes,
 # `supersedes` between two versions of one decision.
 CHAIN_RELATIONS: Final = (*SCOPE_RELATIONS, "supersedes")
+# The `moved` of a call that moves no decision.
+NONE_MOVED: Final[Mapping[str, str]] = MappingProxyType({})
 
 
 @dataclass(frozen=True, slots=True, order=True)
@@ -68,11 +71,19 @@ def keeps(edge: LineageEdge, versions: Collection[str], *, active_id: str | None
 
 
 def merged(
-    stored: Iterable[ScopeLink], add: Iterable[ScopeLink] = (), drop: Collection[str] = ()
+    stored: Iterable[ScopeLink],
+    add: Iterable[ScopeLink] = (),
+    drop: Collection[str] = (),
+    moved: Mapping[str, str] = NONE_MOVED,
 ) -> list[ScopeLink]:
-    """The scope links a decision keeps: those it holds, with `add` replacing a held link
-    to the same decision, less those to a decision of `drop`; one per decision."""
-    by_end = {link.to_address: link for link in (*stored, *add)}
+    """The scope links a decision keeps: those it holds, a link to a decision of `moved`
+    (the address it had -> the one it has now) naming its new address by the same
+    relation, with `add` replacing a held link to the same decision, less those to a
+    decision of `drop`; one per decision."""
+    held = (
+        ScopeLink(link.relation, moved.get(link.to_address, link.to_address)) for link in stored
+    )
+    by_end = {link.to_address: link for link in (*held, *add)}
     return sorted(link for end, link in by_end.items() if end not in drop)
 
 
@@ -110,6 +121,7 @@ def link_set(
 __all__ = [
     "CHAIN_RELATIONS",
     "DECISION_LINKS_MIGRATION",
+    "NONE_MOVED",
     "SCOPE_RELATIONS",
     "ScopeLink",
     "ScopeRelation",

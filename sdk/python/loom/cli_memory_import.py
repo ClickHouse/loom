@@ -30,9 +30,9 @@ writes nothing, then prints the rows, the duplicates (repeats in the file, and i
 memory already holds), the secret holds with their lines, and the rows that would be
 written, left as stored and refused, by reason; then, when there are any, the rows to be
 written that would also be cut into chunks (a row whose stored JSON, each non-ASCII
-character a six-character escape, runs past the 1,200 characters of the excerpt it is
-embedded by), and those of them past the chunk cap, whose tail no search finds. It
-writes no checkpoint. A real import prints no chunk count, since a checkpoint keeps
+character a six-character escape, runs past 1,200 characters, the most its excerpt
+holds), and those of them past the chunk cap, whose tail no search finds. It writes no
+checkpoint. A real import prints no chunk count, since a checkpoint keeps
 none: a row whose chunks failed to embed is counted written, and only the `chunked`
 count of memory.import's own answer leaves it out.
 

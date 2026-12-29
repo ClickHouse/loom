@@ -300,14 +300,21 @@ def defaults(kind: str, source_id: str) -> Controls:
     return Controls(source_id=source_id, retention_scope=resolve_scope(kind, ""))
 
 
-def disclosure_of(row: Mapping[str, Any] | None, source_id: str) -> str:
+def stored_disclosure(row: Mapping[str, Any] | None, source_id: str) -> str | None:
     """The disclosure option a controls row stores for the source `source_id`: the default
-    with no row or a row of another source id, and `off` for a value this build does not
-    write, so an unreadable option discloses nothing."""
+    with no row or a row of another source id, and None for a value this build does not
+    write."""
     if row is None or str(row.get("source_id") or "") != source_id:
         return "declassify_role"
     value = str(row.get("disclosure") or "") or "declassify_role"
-    return value if value in DISCLOSURE_OPTIONS else "off"
+    return value if value in DISCLOSURE_OPTIONS else None
+
+
+def disclosure_of(row: Mapping[str, Any] | None, source_id: str) -> str:
+    """The disclosure option in force for the source `source_id`: the one its controls row
+    stores (`stored_disclosure`), and `off` for a value this build does not write, so an
+    unreadable option discloses nothing."""
+    return stored_disclosure(row, source_id) or "off"
 
 
 class StoredControls(NamedTuple):

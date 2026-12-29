@@ -262,11 +262,11 @@ another cell or importing it does not carry its cap: set it again there.
 ### Size a cell's search scan slots
 
 Under the Postgres authority every ClickHouse read of an org's memory, document and
-conversation searches runs under one of its scan slots, counted across the cell in
-`loom.org_scan_slots` ([search cost per
-tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)). The cell overlay
-(`deploy/helm/loom/values-cell.yaml`) sets them for a cell under that authority; all are
-live.
+conversation searches but a streamed one runs under one of its scan slots, counted across
+the cell in `loom.org_scan_slots`
+([search cost per tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)).
+The cell overlay (`deploy/helm/loom/values-cell.yaml`) sets them for a cell under that
+authority; all are live.
 
 | Setting                               | Cell value | Why                                                                                                                                  |
 | ------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------ |
@@ -278,12 +278,14 @@ live.
 
 A slot then runs at most 2 statements of 2 threads, so one org runs at most (8 + 30) × 4 =
 152 ClickHouse threads, whatever the size of the namespaces it searches, and every org past
-its own slots at most the pool's 30 × 4 = 120 together. Size the cell's ClickHouse for its
-peak plus those 120 threads, at the busy share its peak is sized at, until a load test with
-the pool held shows that a quiet org's searches keep their latency without the headroom.
-Pinned this way, a search runs longer than an unpinned one and no longer fits the 200 ms
-budget of a full-precision search at any namespace size, so measure its latency on the cell
-with these values.
+its own slots at most the pool's 30 × 4 = 120 together. A search's streamed reads run
+outside the slots, at most four a process ([search cost per
+tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)). Size the cell's
+ClickHouse for its peak plus those 120 threads, at the busy share its peak is sized at,
+until a load test with the pool held shows that a quiet org's searches keep their latency
+without the headroom. Pinned this way, a search runs longer than an unpinned one and no
+longer fits the 200 ms budget of a full-precision search at any namespace size, so measure
+its latency on the cell with these values.
 
 ### Check a cell's scan slots under load
 
@@ -428,6 +430,21 @@ read-only service loads a new part when a query first reads it, so the first sea
 a write read the new part from object storage. Searches scale by the search service's
 replicas; while the whole service is down, the warehouse's searches fail, and none goes to
 the writer.
+
+Set the search service's autoscaling bounds on the service itself. The warehouse's row in
+the content directory records the same bounds when the warehouse is registered, as a record
+beside its endpoints: no Loom process reads them, and Loom runs no scaler of its own. A
+replica that scaling adds answers from object storage until its cache fills, slower and with
+the same answers, so nothing needs warming first.
+
+Each content service needs two settings that Loom's statements do not send:
+
+- `enable_filesystem_cache_on_write_operations = 1` in the service's default profile, so the
+  writer service's merges, which take the server's settings rather than an insert's, write
+  their parts through its cache.
+- ClickHouse Cloud's distributed cache off (`enable_read_through_distributed_cache` and
+  `enable_write_through_distributed_cache`, set by support): it can be cleared only whole,
+  so an erasure could not clear an erased document's parts from it.
 
 A small deployment, or a self-managed shard on one server, may run one service in both
 roles: the content directory names its one endpoint as the writer and the search service,

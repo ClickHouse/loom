@@ -127,6 +127,9 @@ PER_ITEM_DEFAULT_SETTINGS = ("knowledge_recall_per_item_default", "knowledge_bul
 # `loom doctor`'s count of the sources read at the cap name.
 PERMISSION_LAG_CAP_SETTING = "knowledge_source_permission_lag_max_seconds"
 
+# The days before an acknowledgement deadline that `loom doctor` counts a source due soon.
+ACK_ALERT_DAYS_SETTING = "knowledge_collection_wide_ack_alert_days"
+
 # The bound on one person's email aliases, which a refusal past it names
 # (`server.auth.alias_rows.refusal`).
 ALIAS_MAX_SETTING = "knowledge_identity_alias_max_per_person"
@@ -138,6 +141,10 @@ LINK_NODES_MAX_SETTING = "knowledge_links_traverse_max_nodes"
 # The bound on the attributes a link carries, which a `linked_to` naming more names
 # (`server.knowledge.app.link_filters`).
 RELATION_ATTRIBUTES_MAX_SETTING = "knowledge_relation_attributes_max"
+
+# The capacity class a deployment was admitted to, which `loom doctor --capacity` judges
+# from the stored overrides (`server.cli.doctor_capacity`).
+CAPACITY_CLASS_SETTING = "capacity_class"
 
 # The settings that name a destination a checked sender calls: while
 # `outbound_hosts_implicit` is true the outbound host check lists the host of every URL
@@ -621,10 +628,12 @@ def log_unknown_env_keys() -> None:
 
 
 __all__ = [
+    "ACK_ALERT_DAYS_SETTING",
     "ALIAS_MAX_SETTING",
     "AUDIT_READS_REQUIRED_SETTING",
     "BUILTIN_COHERE",
     "BUILTIN_LOCAL",
+    "CAPACITY_CLASS_SETTING",
     "COPY_MAX_AGE_SETTING",
     "COPY_WITHHOLD_SETTING",
     "DEV_JWT_SECRET",

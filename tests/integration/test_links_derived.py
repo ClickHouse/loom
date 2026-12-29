@@ -440,9 +440,14 @@ async def test_loom_fetch_answers_the_derived_links_knowledge_get_does(
     result = mcp.json()["result"]
     assert result["isError"] is False, result
 
+    # An MCP reply leaves out empty values.
+    def projected(edge: dict[str, Any]) -> str:
+        held = {k: v for k, v in (edge.get("projected") or {}).items() if v}
+        return json.dumps(held, sort_keys=True)
+
     def derived(graph: dict[str, Any]) -> list[tuple[Any, ...]]:
         return sorted(
-            (e["to"], e["relation"], e["hop"], e["via"], e["projected"])
+            (e["to"], e["relation"], e["hop"], e.get("via") or "", projected(e))
             for e in graph["edges"]
             if e.get("derived")
         )

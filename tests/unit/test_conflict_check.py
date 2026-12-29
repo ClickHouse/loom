@@ -3828,7 +3828,7 @@ async def test_checks_against_bound_pairs_make_the_same_number_of_statements(
             assert "loom.conflict_allowlist" in sql, "the peers were passed in"
             if hashes is None:
                 return []
-            pair = {"memory_key_a": "city", "memory_key_b": (params or {})["k"]}
+            pair = {"memory_key_a": "city", "memory_key_b": (params or {})["keys"][0]}
             return [{**pair, "content_sha256_a": hashes[0], "content_sha256_b": hashes[1]}]
 
         ch.query_all = query_all  # type: ignore[method-assign]

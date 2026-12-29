@@ -129,7 +129,7 @@ def test_input_schema_keeps_every_argument_and_field_description():
         if isinstance(node, dict):
             return any(
                 (k == "title" and not in_props and isinstance(v, str))
-                or _title_metadata(v, k == "properties")
+                or _title_metadata(v, k == "properties" and not in_props)
                 for k, v in node.items()
             )
         return isinstance(node, list) and any(_title_metadata(v) for v in node)
@@ -929,7 +929,7 @@ def test_listing_budget_chars_over_four():
     # one: "what did we decide last week" selects decisions by when they were said. `since`
     # names the offset a bare date lacks, which both fields refuse, and `until` refers to
     # it. The coding listing, at its end-state ceiling, leaves them out.
-    # The sentence that has an agent present an unconfirmed meeting or chat decision as a
+    # The sentence that has an agent present an unconfirmed discussion decision as a
     # lead and name where the person confirms it ends `loom_search` and
     # `loom_context_pack` (59 tokens each). Every listing here has both, except the
     # atomic one, which has `loom_search` but not `loom_context_pack`. No person stands
@@ -1047,11 +1047,11 @@ def test_listing_budget_chars_over_four():
     # `per_item_outcome` on run.complete (57 tokens): a final response or summary drawn
     # from restricted items is kept in the writer's own scope or stored for the items'
     # readers.
-    # `on_overflow`, `compact_summary` and `ttl_seconds` on working_memory.append (56
-    # tokens): an append that would overflow its block archives the block's oldest prefix
-    # in place of failing, with a summary line for the archive and how long it stays
-    # fetchable.
-    assert _tok({"tools": _listing("atomic", False)}) <= 6_476
+    # `on_overflow` on working_memory.append (71 tokens): an agent has an append that would
+    # overflow its block archive the block's oldest prefix in place of failing. The summary
+    # line for the archive and how long it stays fetchable take their defaults, so
+    # `compact_summary` and `ttl_seconds` are left out.
+    assert _tok({"tools": _listing("atomic", False)}) <= 6_492
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.
@@ -1631,6 +1631,64 @@ def test_marked_fields_are_unlisted_but_still_accepted():
     for op_name, names in keep.items():
         props = set(listed[OPS[op_name].mcp_tool_name]["inputSchema"]["properties"])
         assert names <= props, (op_name, names - props)
+
+
+def test_the_atomic_listing_offers_an_append_its_overflow_option_alone():
+    """Fails when the atomic listing's `loom_working_memory_append` does not list
+    `on_overflow`, lists it with no description, or lists the summary and lifetime of the
+    archive it makes, which take their defaults there; or when the `all` listing, which
+    lists the three, leaves one undescribed; or when either listing under
+    `?schema_profile=compact`, which cuts a field's description to its first 120
+    characters, cuts what `compact` does."""
+    atomic = {t["name"]: t for t in _listing("atomic", False)}["loom_working_memory_append"]
+    listed = atomic["inputSchema"]["properties"]
+    assert not {"compact_summary", "ttl_seconds"} & set(listed)
+    assert listed["on_overflow"]["enum"] == ["error", "compact"]
+    assert listed["on_overflow"]["default"] == "error"
+    assert "`compact` archives the block's oldest text" in listed["on_overflow"]["description"]
+    every = {t["name"]: t for t in _listing("all", False)}["loom_working_memory_append"]
+    described = every["inputSchema"]["properties"]
+    for name in ("on_overflow", "compact_summary", "ttl_seconds"):
+        assert described[name]["description"].endswith("."), name
+    # Not the note's lifetime: the archive's.
+    assert "archives" in described["ttl_seconds"]["description"]
+    for toolset in ("atomic", "all"):
+        cut = {t["name"]: t for t in _listing(toolset, False, "compact")}
+        told = cut["loom_working_memory_append"]["inputSchema"]["properties"]["on_overflow"]
+        assert "`compact` archives the block's oldest text" in told["description"], toolset
+
+
+@pytest.mark.parametrize("toolset", ["atomic", "all"])
+def test_an_append_that_sends_its_archive_options_reaches_the_handler_with_them(
+    monkeypatch: pytest.MonkeyPatch, toolset: str
+):
+    """Fails when a `tools/call` of `loom_working_memory_append` that sends `on_overflow`,
+    `compact_summary` and `ttl_seconds` does not reach the handler with the three as sent:
+    on `?toolset=atomic`, whose listing leaves the last two out, and on `?toolset=all`,
+    which lists them."""
+    import dataclasses
+
+    from server.transport import mcp_call
+    from tests.unit.ch_fake import RecordingCH
+
+    tool = "loom_working_memory_append"
+    reached: list[tuple[str, str, int]] = []
+
+    async def handler(sent) -> None:
+        reached.append((sent.on_overflow, sent.compact_summary, sent.ttl_seconds))
+        raise RuntimeError("recorded")
+
+    monkeypatch.setitem(
+        mcp_call.TOOLS_BY_NAME,
+        tool,
+        dataclasses.replace(mcp_call.TOOLS_BY_NAME[tool], handler=handler),
+    )
+    RecordingCH(strict=False).install(monkeypatch)
+    arguments = {"org": "o", "namespace": "n", "agent": "a", "addition": "x"}
+    options = {"on_overflow": "compact", "compact_summary": "older notes", "ttl_seconds": 60}
+    params = {"name": tool, "arguments": {**arguments, **options}}
+    asyncio.run(mcp_call._call_tool(1, params, auth=None, toolset=toolset))
+    assert reached == [("compact", "older notes", 60)]
 
 
 def test_a_nested_models_marked_fields_are_unlisted_too():

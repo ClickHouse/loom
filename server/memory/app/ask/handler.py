@@ -196,7 +196,10 @@ async def _ask_clients(
         llm_mid = None
 
     # Exact-prompt response cache: wrap the routed clients so every synthesis-path call —
-    # cheap, strong, deep selector, judges — is a point read before it is a provider call.
+    # cheap, strong, deep selector, judges — is a point read before it is a provider call,
+    # except a call whose prompt holds text no memory key names
+    # (`synthesis._holds_unkeyed_text` lists the kinds) and the consistency judge of an ask
+    # that sent such a prompt (`synthesis._uncached_when`).
     # Per request: the wrapper's counters are this ask's and ride the output.
     llm_cached = None
     if llm is not None and _llm_cache_on(input, settings):
@@ -214,8 +217,15 @@ async def _ask_clients(
 
 def _precedents_on(input: MemoryAskInput, settings: Any) -> bool:
     """Whether a stored answer may serve this ask: the per-request switch, else the server
-    flag for the namespace; only an ask that would synthesize. A namespace whose cost cap
-    leaves no model still counts, as only a budget read would show it."""
+    flag for the namespace; only an ask that would synthesize, and none for an audience
+    that narrows the read, however it is named: a stored answer names no audience, and
+    one named by the header or by the token is no field of the shape, so the caller's
+    answer would be served for it and its answer to the caller. A namespace whose cost
+    cap leaves no model still counts, as only a budget read would show it."""
+    from server.auth import reach as auth_reach
+
+    if auth_reach.narrowed():
+        return False
     on = input.precedents
     if on is None:
         on = bool(settings.memory_ask_precedents) and _precedents_namespace_allowed(
@@ -228,8 +238,8 @@ async def _ask_precedent(
     input: MemoryAskInput, llm: Any, settings: Any, *, held_out: bool
 ) -> tuple[str, str, dict[str, LabelScope] | None]:
     """(precedent key, request-shape digest, the label scopes the shape was hashed from);
-    '', '' and None when precedent reuse is off. `held_out` is the probation hold the ask
-    read (`ask_shape_sha256`)."""
+    '', '' and None when precedent reuse is off (`_precedents_on`). `held_out` is the
+    probation hold the ask read (`ask_shape_sha256`)."""
     if not (_precedents_on(input, settings) and llm is not None):
         return "", "", None
     from server.memory.domain.precedents import precedent_key

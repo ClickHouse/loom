@@ -7,21 +7,19 @@ decision settings and under sequential consistency."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
 
-from server.core import bm25, ch, ch_params
+from server.core import ch
 from server.knowledge.domain.content_postings import (
     CORPUS_TERM,
     LAST_TERM,
-    Hit,
     Posting,
     TermCount,
-    TermRange,
     full_keys,
 )
+from server.knowledge.store import shard_writes
 
 # The `pass_marks` pass of the daily recount's mark.
 RECOUNT = "recount"
@@ -35,10 +33,9 @@ async def insert_term_counts(
     c: ch.ContentShardClient, rows: Sequence[TermCount], token: str
 ) -> None:
     """One `term_df` delta under its deduplication token (`content_postings.dedup_token`): a
-    retry within the table's deduplication window adds nothing."""
-    await c.insert(
-        "term_df", [r._asdict() for r in rows], settings={"insert_deduplication_token": token}
-    )
+    retry within the table's deduplication window adds nothing to `term_df`, nor to the
+    `term_changes` its view fills when it lands in the same hour (`shard_writes.insert`)."""
+    await shard_writes.insert(c, "term_df", [r._asdict() for r in rows], token)
 
 
 async def mark_recount(
@@ -362,141 +359,44 @@ async def touched(
     keys: Sequence[tuple[int, int]],
     since_ms: int,
 ) -> set[tuple[int, int]]:
-    """The (term, level) keys of `keys` held by a document whose head changed after
-    `since_ms` (epoch milliseconds, the shard's clock)."""
-    out: set[tuple[int, int]] = set()
-    for part in ch_params.chunks(list(keys)):
-        rows = await c.query_all(
-            TOUCHED_SQL, {"org_id": org_id, "ns_id": ns_id, "keys": part, "since": since_ms}
-        )
-        out.update((int(r["term"]), int(r["level"])) for r in rows)
-    return out
+    """The (term, level) keys of `keys`, one parameter's worth (`ch_params.chunks`), held by a
+    document whose head changed after `since_ms` (epoch milliseconds, the shard's clock). The
+    caller sends one statement for each chunk, so each can get a bound of its own."""
+    rows = await c.query_all(
+        TOUCHED_SQL, {"org_id": org_id, "ns_id": ns_id, "keys": list(keys), "since": since_ms}
+    )
+    return {(int(r["term"]), int(r["level"])) for r in rows}
 
 
 # -- statistics ---------------------------------------------------------------------------
 
-# Each (namespace, term)'s chunks, postings and crossings (`content_postings.TermStats`),
-# from its counts by level. A level's postings `n` take the running count past a power of
-# two when they set a bit higher than any the count before them, `before`, holds: when
-# `before < bitXor(before, before + n)`.
-STATS_SQL = """
-SELECT ns_id, term, chunks, postings,
+
+def stats_sql(where: str) -> str:
+    """Each (namespace, term)'s chunks, postings and crossings
+    (`content_postings.TermStats`) from its counts by level, of the `term_df` rows `where`
+    takes. A level's postings `n` take the running count past a power of two when they set
+    a bit higher than any the count before them, `before`, holds: when
+    `before < bitXor(before, before + n)`."""
+    return f"""
+SELECT org_id, ns_id, term, chunks, postings,
     arrayFilter(
         (p, i) -> p.2 < bitXor(p.2, p.2 + p.3) OR i = length(points),
         points,
         arrayEnumerate(points)
     ) AS crossings
 FROM (
-    SELECT ns_id, term, sum(level_chunks) AS chunks, sum(level_postings) AS postings,
+    SELECT org_id, ns_id, term, sum(level_chunks) AS chunks, sum(level_postings) AS postings,
         arraySort(groupArrayIf((level, level_postings), level_postings > 0)) AS levels,
         arrayMap(
             (l, upto) -> (l.1, upto - l.2, l.2), levels, arrayCumSum(arrayMap(l -> l.2, levels))
         ) AS points
     FROM (
-        SELECT ns_id, term, level,
+        SELECT org_id, ns_id, term, level,
             sum(chunks) AS level_chunks, sum(postings) AS level_postings
         FROM term_df
-        WHERE org_id = {org_id:UInt64} AND ns_id IN {ns_ids:Array(UInt64)}
-          AND term IN {terms:Array(UInt64)}
-        GROUP BY ns_id, term, level
+        WHERE {where}
+        GROUP BY org_id, ns_id, term, level
     )
-    GROUP BY ns_id, term
+    GROUP BY org_id, ns_id, term
 )
 """
-
-
-async def term_rows(
-    c: ch.ContentShardClient, org_id: int, ns_ids: Sequence[int], terms: Sequence[int]
-) -> list[dict[str, Any]]:
-    """`term_df`'s rows of `terms` (the corpus term among them) in `ns_ids`, summed a
-    (namespace, term) (`STATS_SQL`): one statement on the shard for every namespace it
-    holds."""
-    return await c.query_all(
-        STATS_SQL, {"org_id": org_id, "ns_ids": list(ns_ids), "terms": list(terms)}
-    )
-
-
-# -- the lexical leg ----------------------------------------------------------------------
-
-
-def readable_groups(groups: Mapping[int, Sequence[int]]) -> tuple[str, dict[str, Any]]:
-    """The leg's test of a posting's group index against the caller's readable group indexes
-    of each namespace, as a bitmap: SQL over `ns_id` and `group_index`, and its parameters.
-    A namespace not in `groups` reads nothing."""
-    arms: list[str] = []
-    params: dict[str, Any] = {}
-    for i, (ns, indexes) in enumerate(sorted(groups.items())):
-        params[f"rn{i}"], params[f"rg{i}"] = ns, sorted(indexes)
-        arms.append(
-            f"ns_id = {{rn{i}:UInt64}}, "
-            f"bitmapContains(bitmapBuild({{rg{i}:Array(UInt32)}}), group_index)"
-        )
-    if not arms:
-        return "0", params
-    return f"multiIf({', '.join(arms)}, 0)", params
-
-
-def leg_sql(
-    org_id: int,
-    ranges: Sequence[TermRange],
-    idfs: Mapping[int, float],
-    avgdl: float,
-    readable: tuple[str, Mapping[str, Any]],
-    keep: int,
-) -> tuple[str, dict[str, Any]]:
-    """The lexical leg's statement: one key range a (namespace, term) (`TermRange`), each
-    posting kept only when `readable` (SQL over `ns_id` and `group_index`, with its
-    parameters) admits its group, scored by BM25 with the summed statistics, the best `keep`
-    chunk versions a group index. A chunk under two group indexes after a permission change
-    is two rows with one score."""
-    test, test_params = readable
-    params: dict[str, Any] = {
-        "org_id": org_id,
-        "terms": list(idfs),
-        "idfs": [float(v) for v in idfs.values()],
-        "avgdl": float(avgdl) or 1.0,
-        "keep": keep,
-        **test_params,
-    }
-    clauses: list[str] = []
-    for i, r in enumerate(ranges):
-        params[f"n{i}"], params[f"t{i}"], params[f"l{i}"] = r.ns_id, r.term, r.last_level
-        head = f"ns_id = {{n{i}:UInt64}} AND term = {{t{i}:UInt64}}"
-        if r.cutoff is None:
-            clauses.append(f"({head} AND level <= {{l{i}:UInt16}})")
-        else:
-            params[f"k{i}"] = r.cutoff
-            clauses.append(
-                f"({head} AND (level < {{l{i}:UInt16}} OR (level = {{l{i}:UInt16}} "
-                f"AND doc_key8 <= {{k{i}:UInt64}})))"
-            )
-    idf = "transform(term, {terms:Array(UInt64)}, {idfs:Array(Float64)}, toFloat64(0))"
-    score = bm25.bm25_term_sql("term_count", idf, dl="chunk_length", avgdl="{avgdl:Float64}")
-    sql = f"""
-SELECT ns_id, doc_key8, content_version, chunk, group_index,
-    any(hidden) AS hidden, any(hidden_passage) AS hidden_passage, sum({score}) AS score
-FROM postings
-WHERE org_id = {{org_id:UInt64}} AND ({" OR ".join(clauses) or "0"}) AND {test}
-GROUP BY ns_id, doc_key8, content_version, chunk, group_index
-ORDER BY score DESC, ns_id, doc_key8, content_version, chunk, group_index
-LIMIT {{keep:UInt32}}
-"""
-    return sql, params
-
-
-async def leg(c: ch.ContentShardClient, sql: str, params: Mapping[str, Any]) -> list[Hit]:
-    """Run a leg statement `leg_sql` built."""
-    rows = await c.query_all(sql, dict(params))
-    return [
-        Hit(
-            int(r["ns_id"]),
-            int(r["doc_key8"]),
-            int(r["content_version"]),
-            int(r["chunk"]),
-            int(r["group_index"]),
-            int(r["hidden"]),
-            int(r["hidden_passage"]),
-            float(r["score"]),
-        )
-        for r in rows
-    ]

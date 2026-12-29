@@ -1124,6 +1124,34 @@ async def test_an_ask_that_shows_source_passages_keeps_no_precedent(
 
 
 @pytest.mark.asyncio
+async def test_an_ask_for_an_audience_that_narrows_neither_reuses_nor_stores_a_precedent(
+    fast_env,
+) -> None:
+    """A stored answer names no audience, and one named by the header or by the token is
+    no field of the request's shape. An audience that is the person read as narrows
+    nothing, so its ask shares the caller's precedent. The namespace stays unmoved, so
+    the read before retrieval would decide, and the request's own `precedents: true`
+    changes nothing. Fails when an ask for a narrowing audience is served a stored answer,
+    before retrieval or after it, or stores one."""
+    from server.auth import reach
+
+    group = reach.Reach(org="o", audience=reach.Audience("group", "eng", "group:eng"))
+    own = reach.Reach(org="o", person="ana", audience=reach.Audience("user", "ana", "user:ana"))
+    with reach.bound(group):
+        narrowed = await _ask()
+    assert narrowed.source == "synthesized" and fast_env.inserts == []
+    alone = await _ask()
+    assert alone.source == "synthesized" and len(fast_env.inserts) == 1
+    with reach.bound(group):
+        again = await _ask(precedents=True)
+    assert again.source == "synthesized" and len(fast_env.inserts) == 1
+    assert fast_env.searches == 3
+    with reach.bound(own):
+        served = await _ask()
+    assert served.route_reason == "precedent:unmoved:reused=1" and fast_env.searches == 3
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("hold", [True, False], ids=["hold_on", "hold_off"])
 async def test_two_asks_that_show_source_passages_are_both_synthesized_and_store_nothing(
     fast_env, settings_override, hold: bool
@@ -1134,6 +1162,23 @@ async def test_two_asks_that_show_source_passages_are_both_synthesized_and_store
     settings_override(memory_ask_exclude_unverified_external=hold)
     first = await _ask(bodies="source")
     second = await _ask(bodies="source")
+    assert first.source == "synthesized" and second.source == "synthesized"
+    assert (fast_env.searches, len(fast_env.llm.calls)) == (2, 2)
+    assert fast_env.inserts == []
+
+
+@pytest.mark.asyncio
+async def test_two_asks_that_send_recent_turns_are_both_synthesized_and_store_nothing(
+    fast_env,
+) -> None:
+    """Two identical asks that send the same recent turns (`recent_messages`) each
+    retrieve and each make their LLM call, and neither stores a precedent: the turns are
+    part of the ask's key and of no stored window, so a delete by key would not find an
+    answer written from them. Fails when the second is served a stored answer or either
+    ask stores one."""
+    turns = [{"role": "user", "content": "we were talking about the teal room"}]
+    first = await _ask(recent_messages=turns)
+    second = await _ask(recent_messages=turns)
     assert first.source == "synthesized" and second.source == "synthesized"
     assert (fast_env.searches, len(fast_env.llm.calls)) == (2, 2)
     assert fast_env.inserts == []

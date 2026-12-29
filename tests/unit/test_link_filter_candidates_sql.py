@@ -2,12 +2,14 @@
 documents table: the live documents of its namespaces in key order past a position, under
 each filter a document row answers, a document whose source records no date passing a
 date filter, none of the copies the request withholds, and, over a mirror, the copies of
-the sources it names whose stored keys may admit the reader."""
+the sources it names whose stored keys may admit the reader or whose observed source the
+reader presents to."""
 
 from __future__ import annotations
 
 import json
 from collections.abc import Iterable
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -20,6 +22,7 @@ from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.date_range import DateRange
+from server.knowledge.domain.observed import presenter_set_id
 from server.knowledge.domain.source_fields import CREATED_KEY, DATE_KEY
 from server.knowledge.domain.sources import mirror_uri, source_id_tag
 from server.knowledge.store.item_links import CandidateFilter, witness_candidates
@@ -36,6 +39,10 @@ MIRROR = "acl-" + "1" * 24
 PLANS = "11111111-1111-4111-8111-111111111111"
 OTHER = "22222222-2222-4222-8222-222222222222"
 ONE, TWO, THREE = (f"doc://made-up/{name}" for name in ("one", "two", "three"))
+# The mirror of an observed source, whose copy's list names a presenter set and stores no
+# key.
+SEEN_MIRROR = "acl-" + "2" * 24
+OBSERVED = "33333333-3333-4333-8333-333333333333"
 
 
 def _doc(
@@ -89,6 +96,12 @@ SETUP = [
     _copy(TWO, PLANS, AccessList(anyone=True)),
     _copy(THREE, PLANS, AccessList(emails=("u2@org-a.example",))),
     _copy(ONE, OTHER, AccessList(emails=("u1@org-a.example",))),
+    _doc(
+        mirror_uri(ONE, OBSERVED),
+        ns=SEEN_MIRROR,
+        tags=(source_id_tag(OBSERVED),),
+        access=AccessList(presenters=presenter_set_id(["u1@org-a.example"])),
+    ),
 ]
 
 
@@ -195,3 +208,18 @@ async def test_a_mirror_read_keeps_the_copies_of_its_sources_whose_keys_may_admi
     assert await read(
         CandidateFilter((MIRROR,), source_tags=(plans,), access_keys=keys, uri_prefixes=(TWO,))
     ) == copies((TWO, PLANS))
+
+
+async def test_a_mirror_read_by_keys_keeps_the_copies_of_the_observed_sources_it_names() -> None:
+    """Fails when a mirror read by the reader's keys leaves out the copy of an observed
+    source it names, whose list stores no key, or keeps such a copy by no tag."""
+    plans, seen = source_id_tag(PLANS), source_id_tag(OBSERVED)
+    both = CandidateFilter(
+        (MIRROR, SEEN_MIRROR), source_tags=(plans, seen), access_keys=("anyone",)
+    )
+    two = (MIRROR, mirror_uri(TWO, PLANS))
+    observed = (SEEN_MIRROR, mirror_uri(ONE, OBSERVED))
+    assert await read(both) == [two]
+    assert await read(replace(both, observed_tags=(seen,))) == [two, observed]
+    # the tag keeps the copy where no stored key admits the reader
+    assert await read(replace(both, access_keys=(), observed_tags=(seen,))) == [observed]

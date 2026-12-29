@@ -6,8 +6,9 @@ import ast
 import re
 from typing import TYPE_CHECKING, NamedTuple
 
+from loom import file_stream_sizes
 from loom.file_intent import LocationPair, simple_report
-from loom.file_lookups import _body
+from loom.file_lookups import _assigned, _body
 from loom.file_selection import _EXCLUSION
 from loom.file_validators import _bindings, _digest, _name
 
@@ -26,6 +27,21 @@ _QUOTED_VALUE = re.compile(
 _FORWARD = re.compile(
     r"[Ww]here does (?:the )?([a-z]+) constructor (?:pass|forward) "
     r"(?:that|this|the) (?:value|result) (?:as an argument )?to (?:the )?([a-z]+)"
+)
+_PARAMETER = re.compile(
+    r"[Ww]here is (?:the )?([a-z]+) (?:parameter|field) (?:read|extracted|parsed) "
+    r"from (?:the )?([a-z]+) bytes"
+)
+_KEYWORD = re.compile(
+    r"[Ww]here does (?:the )?([a-z]+) (?:constructor|initialization) "
+    r"(?:feed|pass|forward) (?:the|that|this) (?:result|value) (?:directly )?"
+    r"(?:as|into) (?:an? |the )?(?:keyword|named) argument (?:for|to) "
+    r"(?:the )?([a-z]+) (encoding|decoding|encoder|decoder)"
+)
+_LOOKUP = re.compile(
+    r"(?:[Aa]n?|[Tt]he|[Mm]y|[Oo]ur) (?:[a-z]+ ){1,2}(?:(?:must|should|can) )?"
+    r"(?:reuses?|keeps?|preserves?|uses?) (?:a|the) ([a-z]+) "
+    r"(?:supplied|provided|specified|set) in ([A-Za-z]+(?:-[A-Za-z]+)+)"
 )
 _SUM = re.compile(
     r"[Ww]here are (?:the )?([a-z]+(?:, [a-z]+){0,4},? and [a-z]+) "
@@ -62,6 +78,7 @@ class Use(NamedTuple):
     member: bytes = b""
     media: frozenset[bytes] = frozenset()
     qualifiers: frozenset[bytes] = frozenset()
+    lookups: frozenset[bytes] = frozenset()
 
 
 class Request(NamedTuple):
@@ -72,6 +89,7 @@ class Request(NamedTuple):
     member: bytes = b""
     media: bytes = b""
     qualifier: bytes = b""
+    lookup: bytes = b""
 
     def candidate(self, link: Link) -> bool:
         return (
@@ -90,14 +108,45 @@ class Request(NamedTuple):
             and self.action == use.action
             and self.member == use.member
             and (not self.media or self.media in use.media)
+            and (not self.lookup or self.lookup in use.lookups)
             and (not self.qualifier or self.qualifier in use.qualifiers)
         )
 
 
 def request(query: str, pair: LocationPair) -> Request | None:
+    if size := file_stream_sizes.request(pair):
+        field, rendered = size
+        return Request("measure", frozenset({_digest(field)}), _digest(field), _digest(rendered))
     report = pair.report
     if not report or _EXCLUSION.search(query) or _RESTRICTED.search(report):
         return None
+    if parameter := _PARAMETER.fullmatch(pair.first):
+        key = _LOOKUP.fullmatch(report)
+        target = _KEYWORD.fullmatch(pair.second)
+        if (
+            not key
+            or not target
+            or not simple_report(report)
+            or re.search(
+                r"\b(?:in|on|from|via|by|of|for|per|and|or|with|as|using|except)\b",
+                report[: key.start(1)],
+                re.I,
+            )
+            or (
+                key[1] not in {parameter[1], "parameter", "field", "value"}
+                and (key[1], parameter[1]) != ("delimiter", "boundary")
+            )
+            or any(_RESTRICTED.search(role) for role in (*parameter.groups(), *target.groups()))
+        ):
+            return None
+        action = "encoder" if target[3].startswith("encod") else "decoder"
+        return Request(
+            "forward",
+            frozenset({_digest(parameter[1])}),
+            _digest(target[1]),
+            _digest(action),
+            lookup=_digest(f"{parameter[2]}:{key[2].lower()}:{target[2]}"),
+        )
     if _QUOTES.fullmatch(pair.first) and (target := _FORWARD.fullmatch(pair.second)):
         # A media type can be part of the report. Require the helper to
         # check it, leaving any other slash for the location parser.
@@ -216,13 +265,6 @@ def _integer_inputs(expr: ast.expr, param: str) -> frozenset[bytes]:
             case _:
                 return frozenset()
     return frozenset(map(_digest, fields))
-
-
-def _assigned(node: ast.stmt) -> tuple[str, ast.expr | None]:
-    match node:
-        case ast.AnnAssign(ast.Name(key), _, expr) | ast.Assign([ast.Name(key)], expr):
-            return key, expr
-    return "", None
 
 
 def _scale(
@@ -561,6 +603,7 @@ def _invalidated(
 
 class _Lookup(NamedTuple):
     name: str = ""
+    source: str = ""
     key: str = ""
 
 
@@ -594,14 +637,16 @@ def _assigned_calls(
                     cleared.get(location, step.lineno + 1) <= step.lineno
                     for location in (("", ""), (source, ""), (source, field))
                 )
-                lookup = _Lookup() if unavailable else _Lookup(dest, field)
+                lookup = _Lookup() if unavailable else _Lookup(dest, source, field)
             case _:
                 lookup = _Lookup()
 
 
 class Frame(NamedTuple):
+    function: ast.FunctionDef
+    initializers: dict[ast.Attribute, ast.Name]
     calls: dict[tuple[str, str], ast.Call | None]
-    forwarded: dict[ast.Call, tuple[str, str, str, _Lookup]]
+    forwarded: dict[ast.Call, tuple[ast.Call, str, str, _Lookup]]
     parameters: frozenset[str]
     attribute_writes: dict[str, int]
 
@@ -666,11 +711,39 @@ def frame(fn: ast.FunctionDef) -> Frame | None:
                 key = target.attr, ""
                 cleared[key] = min(cleared.get(key, target.lineno), target.lineno)
         for call, missing, lookup in _assigned_calls(_body(fn), cleared):
-            if receiver := _name(call.func):
+            if _name(call.func):
                 for kw in call.keywords:
                     if kw.arg and isinstance(kw.value, ast.Call):
-                        forwarded[kw.value] = (receiver, kw.arg, missing, lookup)
-    return Frame(calls, forwarded, parameters, attribute_writes)
+                        forwarded[kw.value] = (call, kw.arg, missing, lookup)
+    return Frame(fn, initializers, calls, forwarded, parameters, attribute_writes)
+
+
+def _lookup_input(caller: Frame, missing: str, call: ast.Call, source: str) -> bool:
+    """Require a single initialization on the path to the lookup."""
+    targets = [t for t in caller.initializers if t.attr == source and t.lineno <= call.lineno]
+    if len(targets) != 1 or caller.initializers[targets[0]].id == missing:
+        return False
+    body = caller.function.body
+    for index, step in enumerate(body):
+        if not step.lineno <= call.lineno <= (step.end_lineno or step.lineno):
+            continue
+        prefix = body[:index]
+        if missing:
+            # A local guard can alias the body. Count only bindings that
+            # precede the guard, not writes to the result afterwards.
+            if not isinstance(step, ast.If) or missing not in caller.parameters:
+                return False
+            scope = ast.Module(body=prefix, type_ignores=[])
+            if _bindings(scope, namespace_only=True)[missing]:
+                return False
+            prefix.extend(item for item in step.body if item.lineno < call.lineno)
+        for stmt in prefix:
+            match stmt:
+                case ast.Assign([target], _) | ast.AnnAssign(target, _):
+                    if target is targets[0]:
+                        return True
+        return False
+    return False
 
 
 def _input(expr: ast.expr, caller: Frame, bindings: Mapping[str, int], lookup: str) -> bool:
@@ -687,6 +760,65 @@ def _input(expr: ast.expr, caller: Frame, bindings: Mapping[str, int], lookup: s
         ):
             return checked == value and bindings.get(value) == 1 and lookup == value
     return False
+
+
+def _lookup_terms(
+    missing: str,
+    lookup: _Lookup,
+    expr: ast.expr,
+    call: ast.Call,
+    owner: frozenset[bytes],
+    caller: Frame,
+    bindings: Mapping[str, int],
+) -> frozenset[bytes]:
+    """The named input and the destination must belong to the same nested call."""
+    if not lookup.source or not isinstance(expr, ast.IfExp):
+        return frozenset()
+    if not _lookup_input(caller, missing, call, lookup.source):
+        return frozenset()
+    # The prior input check ties the encoding to the lookup. Exclude an
+    # expression that can change the input before its bytes reach the helper.
+    match expr.body:
+        case ast.Call(_, [], []):
+            pass
+        case ast.Call(_, [ast.Attribute(ast.Attribute(ast.Name("self"), src), "encoding")], []) if (
+            src == lookup.source
+        ):
+            pass
+        case _:
+            return frozenset()
+    receiver = _name(call.func)
+    _, separator, obj = receiver.partition("_")
+    if not separator or not obj.isalpha():
+        return frozenset()
+
+    # An explicit argument takes precedence over a role inferred from
+    # the function name. A separate body and content can differ.
+    def available(kw: ast.keyword) -> bool:
+        return (
+            kw.arg != missing
+            and _name(kw.value) == kw.arg
+            and _input(kw.value, caller, bindings, "")
+        )
+
+    # Positional inputs and expansions cannot be bound without a signature.
+    if call.args or any(
+        kw.arg is None or (kw.arg == obj and not available(kw)) for kw in call.keywords
+    ):
+        return frozenset()
+    if (
+        _digest(obj) not in owner
+        and obj != "body"
+        and not any(kw.arg == obj for kw in call.keywords)
+    ):
+        return frozenset()
+    destinations = {obj} - {"body"}
+    if obj == "body" or _digest(obj) in owner:
+        body = [kw for kw in call.keywords if kw.arg in ("body", "content")]
+        if len(body) == 1 and available(body[0]):
+            destinations.add("body")
+    source = lookup.source.removesuffix("s")
+    return frozenset(_digest(f"{source}:{lookup.key}:{d}") for d in destinations)
 
 
 def _forward(
@@ -709,7 +841,8 @@ def _forward(
     if call.keywords and call.keywords[0].arg != param:
         return None
     source = call.args[0] if call.args else call.keywords[0].value
-    receiver, field, missing, lookup = caller.forwarded[call]
+    parent, field, missing, lookup = caller.forwarded[call]
+    receiver = _name(parent.func)
     if not _input(source, caller, bindings, lookup.name):
         return None
     if (
@@ -751,6 +884,7 @@ def _forward(
         owner,
         _digest(verb.removesuffix("e") + "er"),
         media=media,
+        lookups=_lookup_terms(missing, lookup, source, parent, owner, caller, bindings),
         qualifiers=frozenset(map(_digest, qualifiers)),
     )
 
@@ -974,6 +1108,8 @@ def candidate(fn: ast.FunctionDef, helper: ast.FunctionDef, link: Link) -> bool:
     """Discard unrelated calls before walking the caller or searching imports."""
     if link.caller.path == link.target.path or link.target.kind != "function":
         return False
+    if file_stream_sizes.candidate(fn, helper):
+        return True
     final = helper.body[-1]
     return isinstance(final, ast.Return) and (
         (fn.name == "__init__" and len(helper.args.args) == 1)
@@ -1006,6 +1142,7 @@ def inspect_call(
     bindings: Mapping[str, int],
     caller: Frame | None,
     *,
+    measures: Callable[[], bool],
     builtin_len: bool,
 ) -> Use | None:
     """Keep a compact use record only for a single verified import call."""
@@ -1029,6 +1166,12 @@ def inspect_call(
     for base in cls.bases:
         names.update(_owner_words(_name(base.value if isinstance(base, ast.Subscript) else base)))
     owner = frozenset(map(_digest, names))
+
+    if size := file_stream_sizes.measurement(
+        fn, helper, call, writes, redirected, bindings, measures
+    ):
+        field, rendered = size
+        return Use("measure", frozenset({_digest(field)}), owner, _digest(rendered))
 
     def ordinary(name: str) -> bool:
         return name not in redirected and _ordinary(tree, name, writes.get(name, 0))

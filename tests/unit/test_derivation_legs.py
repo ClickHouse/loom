@@ -4,7 +4,7 @@ through the server functions it calls, at most `DEPTH` calls deep, must reach wh
 rule names (`MARKS`) before any write into a labelled or dependent table: a statement that
 inserts into one (`_insert_sites`), in the function, in a function nested in it or held in
 a module constant it names, or a call of a write entry (`WRITES`): the label computation
-for `labels`, after the mirror guard for `skips_mirror_documents`; a carry of the stored
+for `labels`; a carry of the stored
 label columns for `carries`; the filter that leaves labelled rows out for `skips_shadow`;
 and a `no_content` leg reaches no write. A mark or a write entry is a function where it is
 defined, which a call matches once resolved through its module's imports, never by its
@@ -64,7 +64,6 @@ _LABELS: Final = "server.memory.app.labels"
 COMPUTATION: Final[frozenset[Fn]] = frozenset(
     {(_LABELS, "label_for_write"), (_LABELS, "label_for_copy"), (_LABELS, "derive_label")}
 )
-MIRROR_GUARD: Final[Fn] = ("server.core.naming", "is_mirror_name")
 # The entries a write of a content row goes through, each storing what its caller gives
 # it with the label its caller computed or carried: a call of one is a write where it is
 # made, so a leg's write is seen within `DEPTH`.
@@ -83,7 +82,6 @@ _WRITE_NAMES: Final = frozenset(name for _, name in WRITES)
 # What a leg reaches before any write, by its rule: functions, each where it is defined.
 MARKS: Final[Mapping[LegRule, frozenset[Fn]]] = {
     "labels": COMPUTATION,
-    "skips_mirror_documents": COMPUTATION,
     # The removals (`removals_of`) or the whole label (`joined`) of the rows it was built
     # from.
     "carries": frozenset(
@@ -374,13 +372,8 @@ def problems(graph: CallGraph, leg: DerivationLeg) -> list[str]:
     if marks and reach.reached(marks) is None:
         out.append(f"{leg.name}: reaches none of {_names(marks)}")
     computed = reach.reached(COMPUTATION)
-    if computed is not None and leg.rule not in ("labels", "skips_mirror_documents"):
+    if computed is not None and leg.rule != "labels":
         out.append(f"{leg.name}: reaches the label computation, so its rule is labels")
-    guard = reach.first.get(MIRROR_GUARD)
-    if leg.rule == "skips_mirror_documents" and (
-        guard is None or (computed is not None and guard > computed)
-    ):
-        out.append(f"{leg.name}: leaves no mirror's document out before its label")
     # A function entered again records its writes again.
     out += [
         f"{leg.name}: {rel} {fn} writes a content row before {leg.rule} holds"
@@ -448,7 +441,7 @@ def test_a_worker_whose_pass_writes_content_rows_is_not_no_content(graph: CallGr
 def test_the_mining_leg_labels_each_decision() -> None:
     [leg] = [leg for leg in DERIVATION_LEGS if leg.function == "extract_document"]
     assert leg.module == "server.memory.app.decision_extract"
-    assert leg.rule in {"labels", "skips_mirror_documents"}
+    assert leg.rule == "labels"
 
 
 @pytest.mark.slow
@@ -485,7 +478,6 @@ def derive_from(worker, rows, *, gated): ...
 """,
     "memory/domain/labels.py": "def removals_of(rows): ...\ndef joined(*labels): ...\n",
     "memory/app/write.py": "async def handle_memory_set(write, *, dry_run=False): ...\n",
-    "core/naming.py": "def is_mirror_name(namespace): ...\n",
     # A function that bears a mark's name and carries no label column.
     "knowledge/domain/hidden_text.py": "def removals_of(prior, content): ...\n",
 }
@@ -623,24 +615,6 @@ async def derive(ch, org, target, rows):
     await helper.label_of(org, target, rows)
 """
     assert problems(_synthetic(tmp_path, source), _leg("labels")) == [_unmarked("labels")]
-
-
-def test_a_mirror_skip_needs_its_guard_before_the_label(tmp_path: Path) -> None:
-    labelled = """
-from server.core import naming
-from server.synthetic.helper import label_of
-
-
-async def derive(org, namespace, rows):
-    {guard}
-    return await label_of(org, namespace, rows)
-"""
-    unguarded = _synthetic(tmp_path, labelled.format(guard="pass"))
-    assert problems(unguarded, _leg("skips_mirror_documents")) == [
-        "synthetic: leaves no mirror's document out before its label"
-    ]
-    guarded = labelled.format(guard="if naming.is_mirror_name(namespace): return None")
-    assert problems(_synthetic(tmp_path / "g", guarded), _leg("skips_mirror_documents")) == []
 
 
 @pytest.mark.parametrize("rule", ["carries", "skips_shadow", "no_content"])

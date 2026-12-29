@@ -1,8 +1,8 @@
 """A shared source's `mine_decisions` switch: what add and update store and what list and
 inspect answer, over the in-memory registries of the source ops' tests. A plain Drive
-source is rolling and never mined, so the Drive sources whose mining a case asserts hold
-a terms attestation (`rolling.rolling_of`): their switch alone decides it. Which documents
-the decision mining worker mines: test_decision_mining_pass.py."""
+source is rolling and mined only once an admin turns mining on, so the Drive sources whose
+mining a case asserts hold a terms attestation (`rolling.rolling_of`): their switch alone
+decides it. Which documents the decision mining worker mines: test_decision_mining_pass.py."""
 
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ from server.knowledge.domain import mining
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as store
+from server.memory.domain.decision_scope import DECISION_SCOPE_MIGRATION
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_knowledge_sources import ATTESTED, FOLDER, NS, ORG, _add, _Governed, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
@@ -64,8 +65,8 @@ def test_a_row_without_the_key_reads_as_on_for_every_kind(
     """A row written before the key existed mines: a read that takes a missing key for off
     fails here. An add without the field sends none, and the server takes the default for
     the source's origin (`test_mining_defaults`). A plain Drive source is the exception: it
-    is rolling, and a decision would outlive its copies, so its row is not mined (an add
-    storing it off: `test_knowledge_sources.test_a_rolling_drive_source_is_never_mined`);
+    is rolling, mined only once an admin turns mining on (an add storing it unmined:
+    `test_knowledge_sources.test_a_rolling_drive_source_is_mined_only_once_an_admin_turns_it_on`);
     one holding a terms attestation is not rolling, so it mines."""
     body = {"org": ORG, "namespace": NS, "name": "d", "kind": kind, "credential": "c"}
     added = KnowledgeSourceAddInput(**body)
@@ -149,8 +150,7 @@ def test_an_assigned_source_s_switch_lives_in_its_controls(
     written anywhere but its controls row's mining options (every assignment rewrites its
     registration row's options) or without the reason that an admin set it, when a switch
     the source holds is written again over the reason it holds by, when it is written
-    before every process runs the table's migration, or when a mirrored source may turn
-    mining on."""
+    before every process runs the table's migration."""
     src = _assigned()
     fake.rows[(src.org, src.namespace, src.name)] = src
     assert not mining.mines(src, "")
@@ -185,15 +185,38 @@ def test_an_assigned_source_s_switch_lives_in_its_controls(
     with pytest.raises(OverloadedError):
         turn(True)
     assert json.loads(governed.controls[src.name]["mining_json"]) == off
-    # A mirrored source is not mined, and says why.
+
+
+def test_a_mirrored_source_s_switch_lives_in_its_controls(
+    fake: _Store, governed: _Governed
+) -> None:
+    """Fails when a mirrored source reads on by the switch its row holds, which every one
+    added before it could mine holds on, when turning it on writes anywhere but its
+    controls row's mining options, or before every process reads a decision of an item's
+    list origin through the item's list."""
     mirrored = dataclasses.replace(
         _stored_native(), access=domain.MIRRORED_ACCESS, mine_decisions=True
     )
     fake.rows[(ORG, NS, mirrored.name)] = mirrored
     assert _listed()[mirrored.name].mine_decisions is False
-    with pytest.raises(BadConfigError) as refused:
+    governed.below = {DECISION_SCOPE_MIGRATION}
+    with pytest.raises(OverloadedError):
         asyncio.run(app.handle_knowledge_source_update(_update(mine_decisions=True)))
-    assert str(refused.value) == mining.NOT_SHOWN_TO_ALL
+    assert governed.count_of("insert controls") == 0
+    governed.below = set()
+    asyncio.run(app.handle_knowledge_source_update(_update(mine_decisions=True)))
+    assert fake.rows[(ORG, NS, mirrored.name)] is mirrored
+    assert json.loads(governed.controls[mirrored.name]["mining_json"]) == {
+        "default_reason": "set_by_admin",
+        "mine_decisions": True,
+    }
+    assert _listed()[mirrored.name].mine_decisions is True
+    # Sent beside another change, it is refused as a switch set alone.
+    with pytest.raises(ValidationError) as refused:
+        asyncio.run(
+            app.handle_knowledge_source_update(_update(mine_decisions=False, repo="acme/widgets"))
+        )
+    assert refused.value.to_detail()["reason"] == "mining_alone"
 
 
 @pytest.mark.parametrize("mirrored", [False, True], ids=["namespace", "mirrored"])
@@ -226,12 +249,14 @@ def test_a_writer_is_refused_before_the_answer_says_whether_the_source_may_mine(
     assert governed.count_of("insert controls") == 0
 
 
+@pytest.mark.parametrize("access", [domain.NAMESPACE_ACCESS, domain.MIRRORED_ACCESS])
 def test_the_switch_beside_another_change_of_an_assigned_source_is_the_worker_s(
-    fake: _Store, governed: _Governed
+    fake: _Store, governed: _Governed, access: str
 ) -> None:
     """Fails when `mine_decisions` sent with another field an assigned source does not
-    take is stored, rather than refused as any such change is (SOURCE_WORKER_OWNED)."""
-    src = _assigned()
+    take is stored, rather than refused as any such change is (SOURCE_WORKER_OWNED),
+    whether its copies live in the namespace or in its mirror."""
+    src = dataclasses.replace(_assigned(), access=access)
     fake.rows[(src.org, src.namespace, src.name)] = src
     body = KnowledgeSourceUpdateInput(
         org=src.org,
@@ -247,18 +272,17 @@ def test_the_switch_beside_another_change_of_an_assigned_source_is_the_worker_s(
     assert fake.rows[(src.org, src.namespace, src.name)] is src
 
 
-@pytest.mark.parametrize("mode", ["connected", "crawl"])
-def test_a_connected_or_crawl_source_is_never_mined(
-    fake: _Store, governed: _Governed, mode: str
-) -> None:
-    """Fails when mining may be turned on for a source whose copies are mirrored, each
-    read by the readers its list admits."""
-    src = dataclasses.replace(_stored_native(), credential_mode=mode, access=domain.MIRRORED_ACCESS)
+def test_a_connected_account_is_never_mined(fake: _Store, governed: _Governed) -> None:
+    """Fails when mining may be turned on for a person's connected account, which its
+    person connected for their own reads."""
+    src = dataclasses.replace(
+        _stored_native(), credential_mode="connected", access=domain.MIRRORED_ACCESS
+    )
     fake.rows[(ORG, NS, src.name)] = src
     assert not mining.mines(src, '{"mine_decisions": true}')
     with pytest.raises(BadConfigError) as refused:
         asyncio.run(app.handle_knowledge_source_update(_update(mine_decisions=True)))
-    assert str(refused.value) == mining.NOT_SHOWN_TO_ALL
+    assert str(refused.value) == mining.CONNECTED_NOT_MINED
     assert fake.rows[(ORG, NS, src.name)] is src
 
 

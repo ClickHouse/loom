@@ -10,8 +10,9 @@ every caller (`ch.decision_reads`). A statement that carries the held-documents 
 its own text is a decision statement at sequential consistency where a purge or a hold
 release picks its rows by it (`held_originals` here, and in the modules that send them
 `retired_purge.purgeable_documents`, `document_purge.purge_page`,
-`document_removals.free_deferred` and `hold_waits.free_waiting_rows`), and keeps the
-scope of the path that sends it where it fills an answer."""
+`document_removals.free_deferred` and `hold_waits.free_waiting_rows`) or a hold update or
+release counts what it lets run by it (`would_run_counts` and `would_run_erasures` here),
+and keeps the scope of the path that sends it where it fills an answer."""
 
 from __future__ import annotations
 
@@ -733,8 +734,10 @@ async def would_run_counts(
 ) -> list[tuple[str, str, str, int, int]]:
     """Per (source, cause, kind) the deferred records the removal of the targets `gone`
     lets run, with the XOR of their record hashes: exact, whatever their number. A record
-    deferred, cancelled or swapped since moves its group's count or XOR."""
-    with sequential_reads():
+    deferred, cancelled or swapped since moves its group's count or XOR. A decision
+    statement, read at sequential consistency as the holds are: its groups say whether
+    the change needs its confirm."""
+    with sequential_reads(), decision_reads():
         rows = await _ch(ch).query_all(
             "SELECT source_name, cause, kind, count() AS n, "
             "groupBitXor(cityHash64(source_uri, cause, removal_id)) AS x "
@@ -814,8 +817,10 @@ async def would_run_erasures(
     """Per erasure, (erasure_id, reference, documents, XOR of their address hashes) of the
     waiting documents, the namespace's and its derived shadow's, the removal of the targets
     `gone` lets finish: exact, whatever their number. A shadow document's hash takes its
-    namespace too, so it never cancels the namespace's document at the same address."""
-    with sequential_reads():
+    namespace too, so it never cancels the namespace's document at the same address. A
+    decision statement, read at sequential consistency as the holds are: its erasures say
+    whether the change needs its confirm."""
+    with sequential_reads(), decision_reads():
         rows = await _ch(ch).query_all(
             "SELECT toString(erasure_id) AS eid, any(reference) AS reference, "
             "uniqExact(namespace, source_uri) AS documents, groupBitXor(if(namespace = "

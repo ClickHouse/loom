@@ -861,6 +861,7 @@ async def test_shipped_statuses_share_the_status_bound(monkeypatch: pytest.Monke
     import asyncio
 
     from server.code.app import index_status
+    from server.core.tenant_pool import TenantPool
 
     _shipped(monkeypatch, "code-a", "code-b", "code-c")
     running, most = 0, 0
@@ -873,7 +874,7 @@ async def test_shipped_statuses_share_the_status_bound(monkeypatch: pytest.Monke
         running -= 1
         return cfg.namespace
 
-    monkeypatch.setattr(index_status, "_status_sem", asyncio.Semaphore(1))
+    monkeypatch.setattr(index_status, "_status_slots", TenantPool(lambda: 1))
     monkeypatch.setattr(index_status, "_repo_status", status)
     entries = [entry(namespace=ns, repo=f"acme/{ns}") for ns in ("code-a", "code-b", "code-c")]
     out = await asyncio.gather(*(index_status._repo_status_cached(e) for e in entries))

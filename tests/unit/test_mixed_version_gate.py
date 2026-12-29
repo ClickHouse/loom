@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import subprocess
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -49,32 +50,43 @@ def test_the_next_tree_carries_one_migration_more(tmp_path) -> None:
     assert (migrations / "031_mixed_version_gate.sql").read_text().endswith("SELECT 1;\n")
 
 
+DOCKER_SAYS = (
+    "Error response from daemon: Bind for 127.0.0.1:18123 failed: port is already allocated"
+)
+
+
+def _docker(
+    calls: list[list[str]], failing: str = "", stderr: str | None = DOCKER_SAYS + "\n"
+) -> Callable[..., subprocess.CompletedProcess[str]]:
+    """A `subprocess.run` that keeps every command and fails `docker <failing>` as docker does."""
+
+    def run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        if cmd[:2] == ["docker", failing]:
+            raise subprocess.CalledProcessError(125, cmd, stderr=stderr)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    return run
+
+
 @pytest.mark.parametrize("failing", ["", "create", "start"])
 def test_an_isolated_container_name_is_removed_only_once_this_run_created_it(
     monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
-    import subprocess
-    from types import SimpleNamespace
-
-    calls = []
+    calls: list[list[str]] = []
     monkeypatch.setenv("LOOM_CH_CONTAINER", "test-mixed-isolated")
     monkeypatch.setattr(mixed_version, "_free_port", lambda: 18123)
     monkeypatch.setattr(
         mixed_version.httpx, "get", lambda *a, **k: SimpleNamespace(status_code=200)
     )
-
-    def run(cmd, **kwargs):
-        calls.append(cmd)
-        if cmd[:2] == ["docker", failing]:
-            raise subprocess.CalledProcessError(125, cmd)
-        return subprocess.CompletedProcess(cmd, 0)
-
-    monkeypatch.setattr(mixed_version.subprocess, "run", run)
+    monkeypatch.setattr(mixed_version.subprocess, "run", _docker(calls, failing))
     remove = ["docker", "rm", "-f", "-v", "test-mixed-isolated"]
     if failing:
-        with pytest.raises(subprocess.CalledProcessError):
+        with pytest.raises(subprocess.CalledProcessError) as raised:
             with mixed_version.clickhouse(False):
                 pytest.fail("a failed container start must not yield a store")
+        # `CalledProcessError` names the command and its status alone; the note carries why.
+        assert raised.value.__notes__ == [DOCKER_SAYS]
     else:
         with mixed_version.clickhouse(False) as port:
             assert port == 18123
@@ -82,11 +94,46 @@ def test_an_isolated_container_name_is_removed_only_once_this_run_created_it(
     assert calls[0][calls[0].index("--name") + 1] == "test-mixed-isolated"
     if failing == "create":
         # The name is another container's: it is left alone.
-        assert calls == [calls[0]]
+        assert len(calls) == 1
     else:
-        # A start that fails, such as on a port taken since `_free_port`, leaves this run's
-        # container, removed with it. `-v`: the image keeps its data in an anonymous volume.
+        # A start that fails, such as on a port taken since `_free_port`, removes this run's
+        # container at once. `-v`: the image keeps its data in an anonymous volume.
         assert calls[1:] == [["docker", "start", "test-mixed-isolated"], remove]
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_a_container_goes_by_its_name_however_its_body_ends(
+    monkeypatch: pytest.MonkeyPatch, keep: bool
+) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(mixed_version.subprocess, "run", _docker(calls))
+    with mixed_version.container("c", ["--name", "c", "img"], keep):
+        pass
+    failed = ValueError("the body's own error")
+    with pytest.raises(ValueError) as raised, mixed_version.container("c", ["--name", "c"], keep):
+        raise failed
+    assert raised.value is failed and not hasattr(failed, "__notes__")
+    removed = [] if keep else [["docker", "rm", "-f", "-v", "c"]]
+    assert calls == [
+        ["docker", "create", "--name", "c", "img"],
+        ["docker", "start", "c"],
+        *removed,
+        ["docker", "create", "--name", "c"],
+        ["docker", "start", "c"],
+        *removed,
+    ]
+
+
+@pytest.mark.parametrize("stderr", [None, ""])
+def test_a_docker_failure_that_says_nothing_adds_no_note(
+    monkeypatch: pytest.MonkeyPatch, stderr: str | None
+) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(mixed_version.subprocess, "run", _docker(calls, "start", stderr))
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        mixed_version.run_docker("start", "c")
+    assert not hasattr(raised.value, "__notes__")
+    assert calls == [["docker", "start", "c"]]
 
 
 class _Build:
@@ -6583,7 +6630,7 @@ class _MethodBuild:
         *,
         carries: bool,
         clusters: bool,
-        lag: float | None = 0.0,
+        lag: float | None = None,
         blocks: bool = True,
         stray: bool = False,
     ) -> None:
@@ -6631,31 +6678,47 @@ class _MethodBuild:
 _N_1_CLUSTERS: Final = "N-1 searches a namespace whose stored method is ivf through its clusters"
 _N_1_SCAN: Final = "N-1 searches a namespace whose stored method is ivf by the scan"
 _N_CLUSTERS: Final = "N searches a namespace whose stored method is ivf through its clusters"
-_N_1_AFTER: Final = "N-1 searches by the scan after N's brute_force set"
+_N_AFTER: Final = "N searches through the clusters until its brute_force set is checked"
+_N_1_AFTER: Final = "N-1 searches as before N's brute_force set until the set is checked"
 
 
 @pytest.mark.parametrize(
     ("base", "head", "failures"),
     [
-        # Both builds serve `ivf`: clusters before the set, the scan once N-1's cache ages.
-        pytest.param({"carries": True, "clusters": True, "lag": 30.0}, {}, [], id="both-ivf"),
+        # Both builds serve `ivf`: clusters before the set, and after it until it is checked.
+        pytest.param({"carries": True, "clusters": True}, {}, [], id="both-ivf"),
         pytest.param(
             {"carries": False, "clusters": False, "blocks": False}, {}, [], id="base-scans"
         ),
         pytest.param({"carries": False, "clusters": False}, {}, [], id="base-blocks-scans"),
         pytest.param(
-            {"carries": True, "clusters": False}, {}, [_N_1_CLUSTERS], id="base-scans-ivf"
-        ),
-        pytest.param({"carries": False, "clusters": True}, {}, [_N_1_SCAN], id="base-ivf-unserved"),
-        pytest.param(
-            {"carries": True, "clusters": True}, {"clusters": False}, [_N_CLUSTERS], id="n-scans"
-        ),
-        pytest.param(
-            {"carries": True, "clusters": True}, {"stray": True}, [_N_CLUSTERS], id="n-other-rows"
+            {"carries": True, "clusters": False},
+            {},
+            [_N_1_CLUSTERS, _N_1_AFTER],
+            id="base-scans-ivf",
         ),
         pytest.param(
-            {"carries": True, "clusters": True, "lag": None}, {}, [_N_1_AFTER], id="base-stays"
+            {"carries": False, "clusters": True},
+            {},
+            [_N_1_SCAN, _N_1_AFTER],
+            id="base-ivf-unserved",
         ),
+        pytest.param(
+            {"carries": True, "clusters": True},
+            {"clusters": False},
+            [_N_CLUSTERS, _N_AFTER],
+            id="n-scans",
+        ),
+        pytest.param(
+            {"carries": True, "clusters": True},
+            {"stray": True},
+            [_N_CLUSTERS, _N_AFTER],
+            id="n-other-rows",
+        ),
+        pytest.param(
+            {"carries": True, "clusters": True, "lag": 30.0}, {}, [_N_1_AFTER], id="base-moves"
+        ),
+        pytest.param({"carries": True, "clusters": True}, {"lag": 30.0}, [_N_AFTER], id="n-moves"),
     ],
 )
 def test_each_build_searches_a_stored_ivf_method_as_its_tree_serves_it(
@@ -6668,8 +6731,8 @@ def test_each_build_searches_a_stored_ivf_method_as_its_tree_serves_it(
     """Fails when a build whose tree carries the migration that lets a write store chunk
     vectors in the copy alone searches a stored `ivf` namespace other than through its
     clusters, when an earlier build does not scan it, when either ranks other rows than a
-    brute force search, or when N-1 still reads the clusters one state cache period after
-    N's `brute_force` set. N-1 is searched again until its cache ages out."""
+    brute force search, or when either leaves the clusters for N's `brute_force` set, which
+    no worker has checked, once the state cache has aged out."""
     from server.core.vectors.index.domain import STATE_CACHE_SECONDS
 
     clock = ManualClock()
@@ -6688,11 +6751,8 @@ def test_each_build_searches_a_stored_ivf_method_as_its_tree_serves_it(
     scenario = mixed_version.Scenario(old, new, new, 0)  # type: ignore[arg-type]
     scenario.vector_methods_across()
     assert scenario.failures == failures
-    # The poll sleeps 2 s after a deadline check that passed.
-    assert clock.t <= STATE_CACHE_SECONDS + 5 + 2
-    if base.get("lag"):
-        # N-1 is searched again until it names the scan, and no more.
-        assert old.searched_at[-1] == sets[0] + base["lag"]
+    # Each is asked once the state it read before the set has aged out of its cache.
+    assert min(old.searched_at[-1], new.searched_at[-1]) > sets[0] + STATE_CACHE_SECONDS
 
 
 _TOOLS = [{"name": "loom_memory_get"}]

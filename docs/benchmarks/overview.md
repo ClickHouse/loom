@@ -88,7 +88,31 @@ that would cross its bar before 10^10 documents shows at sizes a host can load
 `documents_scale_class.py` measures, per vector class, the value each vector search
 method's setting takes at a capacity class (`10m` or `100m`) on a listed corpus, and
 stores the measured values as those settings with `--apply-settings`
-([class run](./results.md#class-run)).
+([class run](./results.md#class-run)). Three more of its legs run only when named, each
+beside the load mix with one verdict: `failover` stops a server, a source worker, a
+replica and a zone of the deployment its shape file describes, `labelled` adds
+derived-shadow rows and revokes a grant behind them, and `governance` runs the erasures,
+exports, evidence pack and audit chain at the class's size
+([failover, labelled and governance legs](./running.md#class-run-failover-labelled-and-governance-legs)).
+With `--admission` its report carries an `admission` block: the class, the reference
+shape it ran on ([documents class run](./running.md#documents-class-run)), each target
+the class publishes with the figure that measured it, a leg's row or the load mix's worst
+over the legs it ran beside but the failover leg, and whether it meets the target, the
+verdict of each leg that runs at the class (`ivf-vs-scan` runs at `100m` only, and the
+three legs above at every class), the memory authorities a passing failover row proved,
+the run's verdict, and the restore drill the run takes with `--drill-report`: its
+recovery time against the class's bound, its reset count and its rebuild per vector class
+([a class run's restore drill](./running.md#a-class-runs-restore-drill)). A target
+nothing measured reads `measured: null` and is not met. Some targets are read from
+nothing yet ([the list](./running.md#documents-class-run)), so no class run reads
+admissible until legs measure them. The block is `admissible` only when every leg that
+runs at the class passed, every target was measured and met, a failover row of any shape
+kind passed on each memory authority (this run's and, through
+`--other-authority-report`, an admission run of the same class and build against the
+other, with a drill other than this run's), the run's verdict is `pass` and the drill
+passed; the run then prints the `capacity_class` value a platform admin sets
+([capacity class](../operations/monitoring.md#capacity-class)), and otherwise exits with
+status 3. The bench never sets it.
 
 [`bench/memoryarena/`](../../bench/memoryarena/README.md) (an agent gym that scores later
 sessions of dependent tasks) and [`bench/memorydata/`](../../bench/memorydata/README.md)

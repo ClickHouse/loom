@@ -606,7 +606,7 @@ async def reextract_paths(
         reads = RoundReads(repo, org, ns) if size > 0 else repo
         sources = await _batch_sources(batch, git_dir, commit_sha, show_file, out)
         if size > 0:
-            await reads.prefetch(sources, denylist)
+            await reads.prefetch(sources, denylist, edges_only=True)
         try:
             await asyncio.gather(
                 *(

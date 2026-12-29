@@ -232,6 +232,16 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "knowledge.catalog": ("knowledge.catalog", {"org": "o", "namespace": "n"}),
     # The registry its pages are read from is Postgres's under its authority.
     "knowledge.source.list_org": ("knowledge.source.list_org", {"org": "o"}),
+    # The registrations it names are read from the registry, Postgres's under its
+    # authority, before any copy is counted.
+    "knowledge.source.consolidate": (
+        "knowledge.source.consolidate",
+        {
+            "org": "o",
+            "survivor": {"namespace": "n", "name": "wiki"},
+            "retiring": [{"namespace": "m", "name": "wiki"}],
+        },
+    ),
     # The namespace's mirrored sources are read from the registry, Postgres's under its
     # authority, before the item's document head.
     "knowledge.access.explain": (
@@ -282,8 +292,9 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
         {"org": "o", "namespace": "n"},
     ),
     # The watch keeps its findings beside each index's state, Postgres's for the document
-    # index under its authority. A caller whose restricted namespaces cannot be read first is
-    # answered an empty report that says so (test_an_unread_restricted_set_answers_no_entry).
+    # index under its authority. A caller whose restricted namespaces cannot be read is
+    # answered an empty report that says so (test_an_unread_restricted_set_answers_no_entry
+    # in test_vector_method_watch.py).
     "knowledge.vector_search_report": (
         "knowledge.vector_search_report",
         {"org": "o"},
@@ -465,6 +476,7 @@ EXEMPT: dict[str, str] = {
             "knowledge.composite.approve",
             "knowledge.draft_decide",
             "knowledge.links.confirm",
+            "knowledge.source.presenter_set",
             "knowledge.source.worker_accounts",
             "knowledge.source.worker_approve",
             "knowledge.source.worker_assign",

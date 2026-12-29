@@ -44,6 +44,7 @@ _NO_HEAD_INDEX = (
     "a count over every org's rows that no head index serves, so it stays on the column store"
 )
 OWN_REASON = {
+    "server/insights/store/ops.py::capacity_class_reading": _NO_HEAD_INDEX,
     "server/observability/otel_probes.py::_agent_marks": _NO_HEAD_INDEX,
 }
 
@@ -287,6 +288,7 @@ SITES = {
     "server/identity/store/namespaces.py::switch": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/retention.py::namespace_days": "ch_only: the head's writer or reader under Postgres",
     "server/insights/app/analytics_export.py::export_day": "builder: analytics_export.parquet",
+    "server/insights/app/ops.py::_capacity_class_check": "mention: the repair text of the capacity check",
     "server/insights/store/admin.py::directory_orgs": "ch_only: the head's reader under Postgres",
     "server/insights/store/adoption_telemetry.py::_reading": "builder: domain_snapshot, window_report",
     "server/insights/store/adoption_telemetry.py::_registered_users": "builder: window_report",
@@ -295,6 +297,7 @@ SITES = {
     "server/insights/store/adoption_telemetry.py::window_report": "patch: the pass runs again; beside agent_events",
     "server/insights/store/analytics_export.py::_hashed": "builder: parquet",
     "server/insights/store/analytics_export.py::parquet": "patch: the pass runs again; beside memory",
+    "server/insights/store/ops.py::capacity_class_reading": f"patch: the capacity check fails; {_NO_HEAD_INDEX}",
     "server/insights/store/pg_sql_access.py::restricted": "pg: the head",
     "server/insights/store/sql_access.py::restricted": "ch_only: pg_sql_access.restricted reads the head under Postgres",
     "server/knowledge/store/attribution_optout.py::namespaces_with_lists": "ch_only: the head's writer or reader under Postgres",
@@ -352,6 +355,7 @@ SITES = {
     "server/observability/integrity_census.py::slice_sql": "gauge: the census reads it twice (_registered_again)",
     "server/observability/otel_probes.py::_agent_marks": f"patch: read again the next period; {_NO_HEAD_INDEX}",
     "server/observability/otel_probes.py::_probe_agent_trusts": "gauge: a deployment total",
+    "server/observability/otel_probes.py::_probe_state": "gauge: the deployment's active namespace count",
     "server/storage/retention_admission.py::_org_backlog": "orgs: the pass runs again; beside retention_restamps",
     "server/storage/retention_overrides.py::fetch_namespace_overrides": "ch_only: the head's writer or reader under Postgres",
     "server/storage/retention_state.py::holds": "patch: the pass runs again; beside retention_restamps (and the org defaults, bound from Postgres)",
@@ -455,6 +459,7 @@ GRANT_SITES = {
     "server/identity/store/grants.py::live_rows_of": "ch_only: the head under Postgres",
     "server/identity/store/grants.py::member_count": "ch_only: the head under Postgres",
     "server/identity/store/grants.py::newest_row": "ch_only: the head under Postgres",
+    "server/identity/store/grants.py::org_people_among": "pg: the head, an org's people with a live grant",
     "server/identity/store/grants.py::pending_to_decide": "ch_only: the head under Postgres",
     "server/identity/store/grants.py::people_page": "ch_only: the head under Postgres",
     "server/identity/store/grants.py::ranked_live_grants": "ch_only: the head under Postgres",

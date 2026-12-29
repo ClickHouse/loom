@@ -148,7 +148,10 @@ class _World:
         if "{pairs:Array(Tuple(String, String))}" in sql:
             wanted = {tuple(p) for p in params["pairs"]}
             return [r for r in live if (r["memory_key_a"], r["memory_key_b"]) in wanted]
-        return [r for r in live if params["k"] in (r["memory_key_a"], r["memory_key_b"])]
+        wanted_keys = set(params["keys"])
+        return [
+            r for r in live if r["memory_key_a"] in wanted_keys or r["memory_key_b"] in wanted_keys
+        ]
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
         self.statements.append(sql)
@@ -191,9 +194,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def get_by_id(memory_id: str, *, namespace: str | None = None, **_: Any) -> Any:
         return w.heads.get(memory_id)
 
-    async def settle(org: str, *, activate: list[str], **_: Any) -> list[dict[str, Any]]:
-        for memory_id in activate:
-            w.heads[memory_id] = w.heads[memory_id].model_copy(update={"status": "active"})
+    async def settle(
+        org: str, *, survivors: dict[str, tuple[str, list[str]]], **_: Any
+    ) -> list[dict[str, Any]]:
+        for memory_id, (status, links) in survivors.items():
+            w.heads[memory_id] = w.heads[memory_id].model_copy(
+                update={"status": status, "conflict_with": links}
+            )
         return []
 
     async def count(*_: Any, **__: Any) -> tuple[int, int, int]:

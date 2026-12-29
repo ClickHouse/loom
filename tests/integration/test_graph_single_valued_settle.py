@@ -529,11 +529,12 @@ async def test_a_value_closed_under_another_form_of_its_verb_returns_when_its_cl
     await _set(org, "acme-1", "Acme is a client of Bob", BOB)
     await _customer_of_declared(org, monkeypatch)
     await _set(org, "acme-2", "Acme is a customer of Carol", CAROL)
-    assert await _clients(org) == {("custom_of", "carol")}
+    assert await _clients(org) == {("customer_of", "carol")}
 
     await _delete(org, "acme-2")
     await _settled()
-    assert await _clients(org) == {("client_of", "bob")}
+    # Every form of the verb reads under its registered name.
+    assert await _clients(org) == {("customer_of", "bob")}
 
 
 async def test_a_revision_that_drops_an_alias_forms_value_keeps_the_verbs_current_one(
@@ -547,9 +548,9 @@ async def test_a_revision_that_drops_an_alias_forms_value_keeps_the_verbs_curren
     await _set(org, "acme-3", "Acme is a client of Dave", DAVE)
     await _customer_of_declared(org, monkeypatch)
     await _set(org, "acme-2", "Acme is a customer of Carol", CAROL)
-    assert await _clients(org) == {("custom_of", "carol")}
+    assert await _clients(org) == {("customer_of", "carol")}
 
     await _set(org, "acme-3", "Acme opened an office in Oslo")
     await _settled()
-    assert await _clients(org) == {("custom_of", "carol")}
+    assert await _clients(org) == {("customer_of", "carol")}
     assert await _restated(ch, org) == []

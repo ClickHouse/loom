@@ -19,7 +19,7 @@ import json
 import posixpath
 import re
 import unicodedata
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import groupby
 from typing import Any, Final, Literal
@@ -715,9 +715,15 @@ def _only_labels(lines: str | None) -> bool:
 
 def _span_match(span: str, texts: Sequence[str]) -> re.Match[str] | None:
     """The first text's match of `span`, as `find_span` reads it, or None."""
+    return next((m for text in texts for m in _span_matches(span, text)), None)
+
+
+def _span_matches(span: str, text: str) -> Iterator[re.Match[str]]:
+    """Each match of `span` in `text`, as `find_span` reads it, in order; none overlaps the
+    one before it."""
     words = span.split()
     if not words:
-        return None
+        return
     # Atomic gaps, the next word right after the whitespace tried first: linear time.
     parts = [re.escape(words[0])]
     for i in range(1, len(words)):
@@ -730,14 +736,13 @@ def _span_match(span: str, texts: Sequence[str]) -> re.Match[str] | None:
         partial = rf"|\s+{w}" if last else ""
         parts.append(rf"(?>\s+{w}{end}{label}{partial})")
     pattern = re.compile("".join(parts), re.IGNORECASE)
-    for text in texts:
-        # Labels are checked after the match; a rejected match retries from the next start.
-        start = 0
-        while m := pattern.search(text, start):
-            if all(map(_only_labels, m.groups())):
-                return m
-            start = m.start() + 1
-    return None
+    # Labels are checked after the match; a rejected match retries from the next start.
+    start = 0
+    while m := pattern.search(text, start):
+        kept = all(map(_only_labels, m.groups()))
+        if kept:
+            yield m
+        start = m.end() if kept else m.start() + 1
 
 
 def find_span(span: str, texts: Sequence[str]) -> str:
@@ -759,8 +764,13 @@ def find_span(span: str, texts: Sequence[str]) -> str:
 def quote_range(span: str, text: str) -> tuple[int, int] | None:
     """`[start, end)` in `text` of its first span that reads as `span` (`find_span`'s
     rule), or None."""
-    m = _span_match(span, [text])
-    return (m.start(), m.end()) if m else None
+    return next(quote_ranges(span, text), None)
+
+
+def quote_ranges(span: str, text: str) -> Iterator[tuple[int, int]]:
+    """`[start, end)` in `text` of each span that reads as `span` (`find_span`'s rule), in
+    order."""
+    return ((m.start(), m.end()) for m in _span_matches(span, text))
 
 
 def _without_labels(span: str, texts: Sequence[str]) -> list[str] | None:

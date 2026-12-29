@@ -83,7 +83,7 @@ the present and always carries `complete`, `legs`, `sources`, `withheld`, `trimm
 | `legs`                | One entry per corpus or source the read searched ([legs](#legs)).                                                                                                         |
 | `sources`             | The sources the read drew on and how current each copy is ([sources](#sources)).                                                                                          |
 | `sources_current`     | How many current sources the summary view left out of `sources`.                                                                                                          |
-| `sources_more`        | How many more sources that are not current the summary view left out.                                                                                                     |
+| `sources_more`        | How many more sources that are not current the summary view left out, or a [page](#parked-continuation) counts for the answer it continues.                               |
 | `withheld`            | Items held back, counted by reason ([withheld and trimmed](#withheld-and-trimmed)).                                                                                       |
 | `trimmed`             | Items a request option left out, counted by reason. A trim never makes the answer incomplete.                                                                             |
 | `gaps`                | What a read of another time leaves out.                                                                                                                                   |
@@ -93,7 +93,7 @@ the present and always carries `complete`, `legs`, `sources`, `withheld`, `trimm
 | `source_withheld`     | Sources in scope an admin withheld until they acknowledge what the source exposes.                                                                                        |
 | `rechecked`           | How many of the top hits the read rechecked live.                                                                                                                         |
 | `recheck_unavailable` | The refs of served hits whose access could not be rechecked live. No view cuts it.                                                                                        |
-| `source_notes_more`   | How many entries of `connect_to_read` and `source_withheld` the summary view left out.                                                                                    |
+| `source_notes_more`   | How many entries of `connect_to_read` and `source_withheld` the summary view left out, or a [page](#parked-continuation) counts for the answer it continues.              |
 | `summary`             | The block in one fixed sentence ([summary sentence](#summary-sentence)).                                                                                                  |
 
 Coverage counts only what the caller may read. A namespace the caller cannot read is
@@ -109,7 +109,7 @@ never named, and an item whose access list excludes the caller is counted nowher
 | `hits`                       | Hits the leg returned, when it reports them. For `links_expand`, the hits the expansion gave linked items, counted before the reply budget, which may leave a counted hit with neither `linked` nor `linked_cut`.                                                                                                              |
 | `ms`                         | Milliseconds the leg took.                                                                                                                                                                                                                                                                                                     |
 | `retry_after_s`              | Seconds until a rate-limited or broken upstream takes the leg's next call.                                                                                                                                                                                                                                                     |
-| `namespaces`                 | The readable namespaces a fan-out or scope limit concerns, or the ones a `tier_stop` names.                                                                                                                                                                                                                                    |
+| `namespaces`                 | The readable namespaces a fan-out or scope limit concerns, the ones a `tier_stop` names, or those a content search's `lexical_capped` read cut at their boundary.                                                                                                                                                              |
 | `namespaces_more`            | How many more names the summary view left out of `namespaces`.                                                                                                                                                                                                                                                                 |
 | `held_back`                  | `{count, reason}`: hits held back behind a leading answer.                                                                                                                                                                                                                                                                     |
 | `vector`                     | `{namespace, method, skipped}` per namespace: the vector index method used, or why it was not. A namespace the audience cut, which the leg counts and never serves, has no entry.                                                                                                                                              |
@@ -179,6 +179,7 @@ slow, else `warm`; it is absent when no vector read ran or none was measured
 | `namespace_unavailable`   | Namespaces being restored or erased were left out; `namespaces` names them.     | no      |
 | `input_unavailable`       | A part this composite part reads from did not return.                           | no      |
 | `input_empty`             | A part this composite part reads from found nothing.                            | yes     |
+| `page_short`              | The page's head check refused more candidates than its refill rounds replaced.  | no      |
 | `policy`                  | An access rule denies the leg.                                                  | no      |
 
 A leg `skipped` for a reason that narrows was left out by the request: it is listed, but
@@ -402,6 +403,9 @@ not finish inside the fan-out's deadline. Except for a symbol-shaped question or
 refused `pattern`, the count is a lower bound on what the search would have read there
 whenever the vector leg would fill its pool of 200, and otherwise for a search without
 `expand` ([audiences and code](../architecture/sharing.md#audiences-and-code)).
+A `live.query` reply also counts one under `audience` for each `live` part of a composite
+call that the audience cut
+([running a composite read](../features/knowledge.md#running-a-composite-read)).
 
 `label` counts the rows of a namespace's derived shadow that a read under an audience
 left out for their label: one that names a namespace the caller reads and the audience
@@ -447,15 +451,22 @@ caller nothing:
 | `namespace` | The collection that holds it, which the caller reads.                                                    |
 | `link`      | `connect_to_read` only: the dashboard's Connected accounts page for the source's kind. Absent otherwise. |
 
+`connect_to_read` names each observed source in a collection the search reads that the
+caller's person does not present to, and only for a person's own sign-in session or a
+token that reads as the person who minted it: a bot, a service token, a delegated call
+and one acting for someone else get no such note.
+
 A note carries no item of the source, no title and no count, and a source is listed once
 per reason. Either list makes the answer incomplete. `recheck_unavailable` names only hits
 the answer serves: each was admitted by its stored access list and is served as last
 synced, so it leaves `complete` alone, and a hit the recheck found the caller can no
-longer read is dropped with no trace in coverage. An answer served from several searches
-follows one rule per search. Under a code scope, `search.query` and `knowledge.search`
-carry the notes of the scoped repository's search beside the base search's whenever the
-repository search answered, whether or not one of its hits is served, so a repository
-source the caller must connect to read is named even when that search found nothing.
+longer read is dropped with no trace in coverage. A hit of an observed source in one of
+the first `rechecked` places is always named: no credential of the source rechecks it. An
+answer served from several searches follows one rule per search. Under a code scope,
+`search.query` and `knowledge.search` carry the notes of the scoped repository's search
+beside the base search's whenever the repository search answered, whether or not one of
+its hits is served, so a repository source the caller must connect to read is named even
+when that search found nothing.
 With `glossary`, `knowledge.search` carries the notes of the glossary's pass beside the
 ordinary search's once a passage of the pass is served.
 
@@ -769,12 +780,11 @@ parked beside the hits the cut left out, whichever section those hits are of, an
 page of the list lists it with the same state and reason and with the page's own `hits`, 0
 for a leg the page serves no hit of, so a page that lists one is not `complete`. Of the
 `namespaces` the list holds for a leg, a page names those its caller reads when the page
-is served. A cut holds the names that answer's view listed, and the list a page ordered by
-date stores to name the next page holds the names the page's view listed; the list a first
-answer ordered by date stores to name its next documents holds every name of the leg, so
-the page it names can name one that answer's view cut to a count. The count the list holds
-in `namespaces_more` is not checked again. A leg `skipped` for a reason that narrows is
-not listed again, and a leg's `ms`, `retry_after_s`, `held_back`, `vector`, `rerank`,
+is served. A cut holds the names that answer's view listed, and the list an answer or a
+page ordered by date stores to name its next documents holds the names its own view
+listed, so a page restates no name a view cut to a count. The count the list holds in
+`namespaces_more` is not checked again. A leg `skipped` for a reason that narrows is not
+listed again, and a leg's `ms`, `retry_after_s`, `held_back`, `vector`, `rerank`,
 `lexical`, `literal` and `tier` are that answer's alone. A section whose read fails on the
 page is listed as that read ended. On a page of a search ordered by date, the documents
 leg of the page's own search past its hits and its own `links_expand` leg stand in place
@@ -783,12 +793,28 @@ and `namespaces` when they are, since the page reads nothing before its cursor. 
 `facet_counts` leg of the page's own count, which covers the whole filter set, stands in
 place of the first answer's, so a page whose count is whole lists none. The page such a
 search names for its next documents when no cut parks one restates the legs of the answer
-that names it, but for a first answer's `links_expand` leg. Over MCP a page names the
+that names it, a first answer's `links_expand` leg among them. Over MCP a page names the
 namespaces on the lines the first answer names them on; a memory leg that names both the
 names a limit left unread and those the vector search ended before has them all on the
 `Not read` line, since a page lists no `namespaces_searched`. A page's count line prints
 no zero for a section read partly of which the page serves no hit and its reply budget cut
 none.
+
+Nor is a page more complete for what else kept that answer from `complete`: a source that
+was not current, a source listed in `connect_to_read` or `source_withheld`, or a count it
+withheld. The list holds them as counts and holds no name, and every page of the list
+answers them, so such a page is not `complete`: under `withheld`, for each reason, the
+larger of the list's count and the page's own, never a sum, since the page's own search
+can count what the first answer counted; the sources that were not current in
+`sources_more`; and the listed ones in `source_notes_more`. A page names no source of the
+answer it continues: who is shown a source is not read again on a page. A page of a search
+ordered by date lists the sources of its own search past its hits, and its two counts are
+its list's less those it lists as not current or in `connect_to_read` and
+`source_withheld`. So a count is never a sum over the pages of a list: one rises only when
+a page's own search counts more than its list holds. The hits a page counts in
+`changed_since_page` are its own and are not held for the page after it. The summary
+states the withheld counts as a search's does; the two source counts are in the block
+alone.
 
 Under a reply budget a page reads its list in two windows at most. The first holds as many
 hits as the first answer kept, scaled by the page's budget against the first answer's, and

@@ -5,13 +5,13 @@ dated turns of an ordering question's window and of the not-recorded second read
 While LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL is on (the default) a turn whose
 evidence row stores `external` reaches no synthesis prompt, as an unattested `external`
 memory reaches none: no attestation covers an evidence row. A turn of any other class
-stays, and a kept turn copied from outside Loom is fenced in the raw-turn block as a
-memory's text is in the window. A turn whose row stores no class Loom knows is read by
-the memory it stands behind. Each reader runs through the entry point memory.ask calls,
-with only its read stubbed; the cases on what a reader's statement returns (the class of
-a turn's latest version, the class of the memory a turn is linked to, the rows a held
-turn takes of a limited read) run that statement on clickhouse-local and skip without
-the `clickhouse` binary.
+stays, and every kept turn is fenced in the raw-turn block as a memory's text is in the
+window, whatever class its row stores. A turn whose row stores no class Loom knows is
+read by the memory it stands behind. Each reader runs through the entry point memory.ask
+calls, with only its read stubbed; the cases on what a reader's statement returns (the
+class of a turn's latest version, the class of the memory a turn is linked to, the rows a
+held turn takes of a limited read) run that statement on clickhouse-local and skip
+without the `clickhouse` binary.
 """
 
 from __future__ import annotations
@@ -338,41 +338,38 @@ async def test_the_evidence_read_names_no_class_as_a_predicate(
     assert evidence_sql.count("source_class") == 2 and "'external'" not in evidence_sql
 
 
-@pytest.mark.parametrize(
-    ("stored", "named"),
-    [("external", "external"), ("imported", "imported"), ("", "imported"), ("mystery", "imported")]
-    + [("asserted", ""), ("extracted", "")],
-)
-async def test_an_opened_turn_names_the_copied_class_its_row_is_read_by(
-    monkeypatch: pytest.MonkeyPatch, stored: str, named: str
+@STORED
+async def test_an_opened_turn_is_fenced_whatever_class_its_row_stores(
+    monkeypatch: pytest.MonkeyPatch, stored: str
 ) -> None:
+    """The deep pass's block quotes a session's words, as the window quotes a memory's:
+    a turn whose evidence row stores a class of Loom's own is fenced as one copied from
+    outside Loom is. Fails when a turn's words reach the block outside a fence."""
     deep = await _deep(
         monkeypatch, _TurnsCH(_Turn("m1", stored, SAID)), [_memory("m1")], held=False
     )
-    assert [t.source_class for t in deep.turns] == [named]
+    assert re.fullmatch(r"\[[0-9-]{10}\] \[m1\] \(user\) " + _fenced_as("m1", SAID), deep.block)
 
 
-def test_a_kept_copied_turn_is_fenced_in_the_block_as_a_memorys_text_is() -> None:
-    """The window fences every memory's text (`prompt_fence.fence`); the block fences a
-    turn copied from outside Loom the same way, labelled with the first key it is shown
-    under, and leaves a turn written in Loom as it is."""
+def test_a_kept_turn_is_fenced_in_the_block_as_a_memorys_text_is() -> None:
+    """The window fences every memory's text (`prompt_fence.fence`); the block fences
+    every turn the same way, labelled with the first key it is shown under."""
     block = deep_evidence.render_raw_evidence(
         [
             deep_evidence.EvidenceTurn(
-                ("m1", "m2"), "user", "2026-01-02 10:00:00", PAGE, "extracted_from", "imported"
+                ("m1", "m2"), "user", "2026-01-02 10:00:00", PAGE, "extracted_from"
             ),
             deep_evidence.EvidenceTurn(
-                ("m1",), "user", "2026-01-03 10:00:00", SAID, "extracted_from"
+                ("m2",), "user", "2026-01-03 10:00:00", SAID, "extracted_from"
             ),
         ]
     )
-    copied, own = block.split("\n\n")
-    opened = re.match(
-        r"\[2026-01-02\] \[m1\] \[m2\] \(user\) <<memory m1 ([0-9a-f]{8})>>\n", copied
-    )
+    first, second = block.split("\n\n")
+    opened = re.match(r"\[2026-01-02\] \[m1\] \[m2\] \(user\) <<memory m1 ([0-9a-f]{8})>>\n", first)
     assert opened is not None
-    assert copied.endswith(prompt_fence.fence("m1", PAGE, opened.group(1)))
-    assert own == f"[2026-01-03] [m1] (user) {SAID}"
+    nonce = opened.group(1)
+    assert first.endswith(prompt_fence.fence("m1", PAGE, nonce))
+    assert second == f"[2026-01-03] [m2] (user) {prompt_fence.fence('m2', SAID, nonce)}"
 
 
 @HOLD
@@ -403,11 +400,11 @@ def _fenced_as(label: str, text: str) -> str:
     return rf"<<memory {label} ([0-9a-f]{{8}})>>\n{re.escape(text)}\n<</memory \1>>"
 
 
-async def test_a_kept_copied_turn_of_the_deep_pass_is_fenced_in_the_synthesis_prompt(
+async def test_a_kept_turn_of_the_deep_pass_is_fenced_in_the_synthesis_prompt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A whole ask at `depth: "raw"`: the model that answers reads the turn copied from
-    outside Loom between a memory's markers and the turn written in Loom as it is."""
+    outside Loom and the turn written in Loom each between a memory's markers."""
     env = make_env(monkeypatch)
     _searched(monkeypatch, [_memory("m1"), _memory("m2")])
     ch = _TurnsCH(_Turn("m1", "imported", PAGE), _Turn("m1", "extracted", SAID))
@@ -419,7 +416,7 @@ async def test_a_kept_copied_turn_of_the_deep_pass_is_fenced_in_the_synthesis_pr
     await ask_memory(depth="raw")
     (deep_prompt,) = [user for user in _prompts(env) if PAGE in user]
     assert re.search(r"\(user\) " + _fenced_as("m1", PAGE), deep_prompt)
-    assert f"(user) {SAID}" in deep_prompt
+    assert re.search(r"\(user\) " + _fenced_as("m1", SAID), deep_prompt)
 
 
 # ---- literal completion ------------------------------------------------------
@@ -810,17 +807,17 @@ async def test_a_held_window_turn_is_absent_from_an_ordering_questions_prompt(
     assert out.source_class == "imported"
 
 
-def test_a_kept_copied_dated_turn_is_fenced_as_a_memorys_text_is() -> None:
+def test_a_kept_dated_turn_is_fenced_as_a_memorys_text_is() -> None:
     text = awe.render_turns(
         [
-            awe.DatedTurn(day="2023-03-13", role="user", content=PAGE, source_class="imported"),
+            awe.DatedTurn(day="2023-03-13", role="user", content=PAGE),
             awe.DatedTurn(day="2023-03-14", role="user", content=SAID),
         ]
     )
     opened = re.match(r"\[turn @ 2023-03-13\] user: <<memory turn ([0-9a-f]{8})>>\n", text)
     assert opened is not None
-    copied = prompt_fence.fence("turn", PAGE, opened.group(1))
-    assert text == f"[turn @ 2023-03-13] user: {copied}\n[turn @ 2023-03-14] user: {SAID}"
+    page, said = (prompt_fence.fence("turn", body, opened.group(1)) for body in (PAGE, SAID))
+    assert text == f"[turn @ 2023-03-13] user: {page}\n[turn @ 2023-03-14] user: {said}"
 
 
 @HOLD
@@ -844,18 +841,19 @@ async def test_a_held_dated_turn_is_absent_from_the_second_readings_prompt(
     assert out.when_evidence_turns == (1 if held else 2)
 
 
-async def test_a_kept_copied_dated_turn_is_fenced_in_the_second_readings_prompt(
+async def test_a_kept_dated_turn_is_fenced_in_the_second_readings_prompt(
     monkeypatch: pytest.MonkeyPatch, recalled: list[dict[str, Any]]
 ) -> None:
     """A whole ask whose first answer says the memories do not record the fact: the
-    second reading reads the turn copied from outside Loom between a memory's markers."""
+    second reading reads the turn copied from outside Loom and the turn written in Loom
+    each between a memory's markers."""
     env = make_env(monkeypatch)
     env.llm._text = _NOT_RECORDED
     recalled += [_kept_turn(8, "imported", PAGE), _kept_turn(9, "extracted", SAID)]
     await ask_memory(depth="excerpt")
     (second,) = [user for user in _prompts(env) if PAGE in user]
     assert re.search(r"\[turn @ 2023-01-08\] user: " + _fenced_as("turn", PAGE), second)
-    assert f"[turn @ 2023-01-09] user: {SAID}" in second
+    assert re.search(r"\[turn @ 2023-01-09\] user: " + _fenced_as("turn", SAID), second)
 
 
 # ---- the role a raw-turn block names ------------------------------------------
@@ -891,9 +889,11 @@ def test_a_raw_turn_block_names_no_role_outside_the_closed_set(stored: str, name
     so each names it from the closed set: a stored role with a closing bracket or a line
     break renders `turn`. The dated turns name `user` for a turn that stores no role."""
     opened = deep_evidence.EvidenceTurn(("m1",), stored, "2026-01-02 10:00:00", SAID)
-    assert deep_evidence.render_raw_evidence([opened]) == f"[2026-01-02] [m1] ({named}) {SAID}"
+    block = deep_evidence.render_raw_evidence([opened])
+    assert re.fullmatch(rf"\[2026-01-02\] \[m1\] \({named}\) " + _fenced_as("m1", SAID), block)
     dated = awe.DatedTurn(day="2023-03-14", role=stored, content=SAID)
-    assert awe.render_turns([dated]) == f"[turn @ 2023-03-14] {named if stored else 'user'}: {SAID}"
+    line = rf"\[turn @ 2023-03-14\] {named if stored else 'user'}: " + _fenced_as("turn", SAID)
+    assert re.fullmatch(line, awe.render_turns([dated]))
 
 
 # ---- the class of the version a read picks, on clickhouse-local ----------------

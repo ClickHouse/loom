@@ -406,6 +406,15 @@ def full(
     )
 
 
+def full_listing_owed(state: TurnState) -> bool:
+    """Whether the source owes a complete full listing: a request for one waits, beside a
+    running turn's own request too (`full_again`), or none has completed since the last
+    one ended short, since its copies expired, or ever (`last_full_at` is ''). Until one
+    completes, a document the source holds may have no copy stored yet."""
+    asked = bool(state.requested_at) and state.request_full
+    return asked or state.full_again or not state.last_full_at
+
+
 def verified_stamp(state: TurnState, *, created_at: datetime) -> datetime:
     """When the source's connection was last verified: when its worker last ended a turn
     without an error, or the source's creation when that never happened or its time does
@@ -1278,6 +1287,7 @@ __all__ = [
     "expired_within",
     "fields_read",
     "full",
+    "full_listing_owed",
     "gap_seconds",
     "group_counts",
     "held_partitions",

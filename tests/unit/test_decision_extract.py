@@ -10,19 +10,24 @@ import sys
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
 from server.cli import decisions as cli
 from server.core.errors import DerivationPendingError
-from server.knowledge.app import discussion_reads
+from server.knowledge.app import discussion_reads, mining_notice
+from server.knowledge.app.document_reads import CitedCopy
 from server.knowledge.app.document_state import HeadFacts
+from server.knowledge.domain import mining
 from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap
+from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
+from server.knowledge.domain.rolling import ATTESTATION_KEY, Recorded
 from server.memory.app import decision_extract as de
 from server.memory.app import decision_lineage
 from server.memory.app import decision_lineage_write as placing
@@ -30,11 +35,12 @@ from server.memory.app import decisions as svc
 from server.memory.app import pr_decision_extract as pde
 from server.memory.app.search.scoring import per_key_fetch
 from server.memory.domain import decision_extract as dx
-from server.memory.domain import lineage
+from server.memory.domain import lineage, record_kinds
 from server.memory.domain.corpus_synthesis import CorpusChunk, Window
 from server.memory.domain.decision_lineage_links import ScopeLink
 from server.memory.domain.decision_provenance import DecisionProvenance
-from server.memory.domain.decision_schema import PR_SOURCE_TAG
+from server.memory.domain.decision_schema import PR_SOURCE_TAG, WINDOW_TAG, window_tag
+from server.memory.domain.decision_scope import decision_key, disambiguated, item_key, scope_of
 from server.memory.domain.delete_marks import (
     cascade_privacy_trace,
     cascade_trace,
@@ -89,7 +95,7 @@ def _candidate(**over: Any) -> dict[str, Any]:
 
 
 def _key(c: dict[str, Any]) -> str:
-    return svc.decision_key(c["category"], c["scenario"])
+    return decision_key(c["category"], c["scenario"])
 
 
 class _Row(SimpleNamespace):
@@ -156,6 +162,8 @@ def _read(get: Callable[[Any], Awaitable[Any]]) -> Callable[[Any], Awaitable[tup
             reach_removed=[],
             label_set_id=0,
             revision=doc.revision,
+            access_json="",
+            tags=list(doc.tags),
         )
         return doc, head if doc.found else None
 
@@ -275,6 +283,8 @@ class _World:
         self.entities: dict[str, list[str]] = {}
         # The people each recorded decision was written with, in order.
         self.people: list[Any] = []
+        # Each recorded decision's key, scope and the item it came from.
+        self.scopes: list[tuple[str, Any, str]] = []
         # The categories a conversation's decisions take: the meeting tests' candidates
         # keep their design category.
         self.categories: tuple[str, ...] = ("design:spilling",)
@@ -296,11 +306,16 @@ class _World:
         # Each edge rewrite's `lineage`: whether it wrote the edges' lineage columns.
         self.rewrite_lineage: list[bool] = []
         self.edge_drops: list[lineage.LineageEdge] = []
+        # The (address, state, cause) of each edge a state write stamped, and the legal
+        # holds of the namespace (an error their read raises).
+        self.edge_stamps: list[tuple[str, str, str]] = []
+        self.holds: HeldSet | Exception = HeldSet({}, {})
         self.edges_moved: set[str] = set()  # keys whose stored edge moves before a rewrite
         # (namespace, document) of each read of rows with no edge of their own.
         self.unbacked_reads: list[tuple[str, tuple[str, str] | None]] = []
         # decision.record stores a row for what it records, which the edge step reads.
         self.keep_written = False
+        self.moved: dict[str, str] = {}
         self.index_down = False
         # memory_ids deleted between the run's read and its tag write.
         self.gone: set[str] = set()
@@ -355,6 +370,12 @@ class _World:
         self.labels_sent: list[LabelSet | None] = []
         # Whether every live build keeps a decision's removals on its record.
         self.records_keep_removals = True
+        # The end of each rolling copy's window (`document_reads.copy_window_ends`), and the
+        # copies each read of them named.
+        self.copy_ends: dict[CitedCopy, datetime] = {}
+        self.copy_reads: list[set[CitedCopy]] = []
+        # The reserved tag prefixes each decision.record and tag update wrote as owner.
+        self.owned: list[frozenset[str]] = []
         self._patch(monkeypatch)
         # Set for this test only: monkeypatch puts the module back after it.
         monkeypatch.setattr(sys.modules[__name__], "_WORLD", self)
@@ -574,6 +595,10 @@ class _World:
                 world.edges = [e for e in world.edges if e not in live]
             return live
 
+        async def set_edge_state(edges, *, state, cause="", **kw):
+            world.edge_stamps.extend((e.source_uri, state, cause) for e in edges)
+            return len(edges)
+
         async def head_facts(org, ns, keys):
             return {
                 uri: HeadFacts(1, False, None, "u", "d", 3, {}, ())
@@ -588,19 +613,30 @@ class _World:
         async def floor(org, ns, memory_type):
             return 0.85, 0.15
 
-        async def decision_record(inp, *, provenance, entities, people, label=None):
-            # The extractor's decision answers no question, whatever transport runs it.
+        async def decision_record(
+            inp, *, provenance, entities, people, label=None, key=None, scope=None, origin_item=""
+        ):
+            # The extractor's decision answers no question, whatever transport runs it, and
+            # takes the key its scope derives, or the disambiguated form it holds.
             assert provenance == DecisionProvenance()
+            assert scope is not None
+            derived = scope.key(inp.category, inp.scenario)
+            assert key in (derived, disambiguated(derived, scope))
+            assert bool(origin_item) is scope.per_item
+            world.scopes.append((key, scope, origin_item))
             if world.refuse_record:
                 raise world.refuse_record
             world.recorded.append(inp)
+            world.owned.append(record_kinds.owned())
             world.labels_sent.append(label)
-            world.entities[svc.decision_key(inp.category, inp.scenario)] = entities
+            world.entities[key] = entities
             world.people.append(people)
+            # A new decision whose key the collection's other store holds takes another.
+            key = world.moved.get(key, key)
             if world.keep_written:
-                key = svc.decision_key(inp.category, inp.scenario)
                 world.rows = [r for r in world.rows if r.memory_key != key]
                 world.add(key, source_resource_id=inp.source_resource_id, version=9)
+            return SimpleNamespace(memory_key=key)
 
         async def mem_update(inp, *, in_namespace):
             # The write names the namespace of the row the run read.
@@ -619,6 +655,7 @@ class _World:
             if inp.memory_id in world.gone:
                 return SimpleNamespace(updated=False)
             world.updates.append(inp)
+            world.owned.append(record_kinds.owned())
             return SimpleNamespace(updated=True)
 
         async def delete_version(inp):
@@ -654,6 +691,20 @@ class _World:
         mp.setattr(llm_client, "get_llm_client", lambda: _LLM())
         _serve(mp, knowledge_get)
         mp.setattr(document_reads, "document_chunks", chunks)
+
+        async def copy_window_ends(org, copies):
+            world.copy_reads.append(set(copies))
+            return {c: world.copy_ends[c] for c in copies if c in world.copy_ends}
+
+        mp.setattr(document_reads, "copy_window_ends", copy_window_ends)
+        from server.knowledge.app import legal_holds
+
+        async def held_set(org, ns):
+            if isinstance(world.holds, Exception):
+                raise world.holds
+            return world.holds
+
+        mp.setattr(legal_holds, "held_set", held_set)
         mp.setattr(de, "live_writer_record", writer)
         mp.setattr(de, "get_by_key", get_by_key)
         from server.knowledge.app import document_state
@@ -671,6 +722,7 @@ class _World:
             ("write_edges", write_edges),
             ("rewrite_edges", rewrite_edges),
             ("drop_edges", drop_edges),
+            ("set_edge_state", set_edge_state),
             ("unbacked_keys", unbacked_keys),
         ):
             mp.setattr(decision_sources, name, fake)
@@ -1239,12 +1291,229 @@ async def test_a_document_written_again_while_it_is_read_waits(monkeypatch, move
     assert world.prompts == [] and world.recorded == []
 
 
+# A rolling copy as the decision mining worker records it, at the head's revision: its
+# window ends in 4 days.
+_ROLLING_META = {"source_kind": "gdrive", "source_name": "plans", "source_terms": "rolling"}
+_ENDS = datetime(2026, 3, 5, 12, tzinfo=UTC)
+_COPY = Recorded(3, _ENDS - timedelta(hours=54), _ENDS)
+
+
 @pytest.mark.asyncio
-async def test_a_document_of_an_access_mirror_is_not_mined(monkeypatch) -> None:
+@pytest.mark.parametrize("recorded", [3, 2], ids=["head", "older"])
+async def test_a_rolling_copy_is_mined_only_at_the_revision_the_worker_recorded(
+    monkeypatch, recorded: int
+) -> None:
+    """Fails when a copy of a rolling source is mined at a revision the mining worker did
+    not record (`rolling_copy`): a copy derived again since would leave its decisions
+    citing a revision no recorded range holds, which the governance pass stamps at once.
+    Such a copy waits before any model call, as the document's own wait, so its next
+    mining records the new revision. Fails too when a decision mined from it does not
+    carry the end of the copy's window, written as the one writer of the reserved tag."""
     world = _World(monkeypatch, [_candidate()])
-    report = await de.extract_document("o", "acl-0123456789abcdef01234567", "doc.md", dry_run=False)
-    assert report.error == "a document of an access mirror is not mined"
+    world.metadata = _ROLLING_META
+    report = await _run(rolling_copy=_COPY._replace(revision=recorded))
+    if recorded == 3:  # the head's revision
+        assert (report.label_wait, report.error) == ("", "")
+        (inp,) = world.recorded
+        assert inp.tags == ["source-kind:design_doc", "window-expires:2026-03-05T12:00:00Z"]
+        assert world.owned == [{WINDOW_TAG}]
+        return
+    assert (report.label_wait, report.label_wait_own) == ("document_revised", True)
+    assert world.prompts == [] and world.recorded == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [False, True], ids=["unpinned", "pinned"])
+@pytest.mark.parametrize("windowed", [True, False], ids=["rolling", "unwindowed"])
+async def test_a_row_still_stated_carries_the_window_of_the_revision_it_rests_on(
+    monkeypatch, windowed: bool, pinned: bool
+) -> None:
+    """Fails when a decision a rolling copy's next revision states again, pinned or not,
+    keeps the window of the revision before, which ended earlier than its purge now comes,
+    or when one mined from a copy under no window keeps a window it no longer has. Only
+    its tags are written, as the one writer of the reserved window tag. Fails too when
+    the report line, dry or not, leaves out the window tag it drops."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    old = window_tag(_ENDS - timedelta(days=2))
+    world.record(_key(c), _same_fields(c), files=[HEADER], tags=["decision", old], pinned=pinned)
+    if windowed:
+        world.metadata = _ROLLING_META
+    copy = _COPY if windowed else None
+    dry = await _run(dry_run=True, rolling_copy=copy)
+    assert world.updates == []
+    report = await _run(rolling_copy=copy)
+    assert world.recorded == [] and report.records[0].action == "unchanged"
+    (upd,) = world.updates
+    assert upd.tags == ["decision", *([window_tag(_ENDS)] if windowed else [])]
+    assert world.owned == [{WINDOW_TAG}]
+    tagged = [f"tagged {window_tag(_ENDS)}"] if windowed else []
+    assert report.records[0].note.endswith("; ".join([*tagged, f"dropped {old}"]))
+    assert dry.records[0].note.endswith(f"would drop {old}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("windowed", [True, False], ids=["rolling", "unwindowed"])
+@pytest.mark.parametrize("other_days", [-1, 1], ids=["sooner", "later"])
+async def test_a_decision_carries_the_earliest_window_of_the_copies_it_rests_on(
+    monkeypatch, windowed: bool, other_days: int
+) -> None:
+    """Fails when a decision another rolling copy also states shows a window that ends
+    after the other copy's, though the governance pass stamps the edge of each copy by its
+    own range and the cascade purges the decision at the first: the tag carries the earliest
+    end over the copies, at the revision each edge cites. A run of a copy under no window
+    keeps the other copy's window."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    before = ["decision", window_tag(_ENDS - timedelta(days=2))]
+    world.record(_key(c), _same_fields(c), files=[HEADER], tags=before)
+    row = world.rows[-1]
+    cited = _edge(row, "other.md", doc_revision=2, source_name="plans")
+    world.edges = [_edge(row), cited]
+    other = ("ns", "plans", "other.md", 2, cited.first_written_at)
+    world.copy_ends[other] = _ENDS + timedelta(days=other_days)
+    if windowed:
+        world.metadata = _ROLLING_META
+    await _run(rolling_copy=_COPY if windowed else None)
+    assert world.copy_reads == [{other}]
+    ends = [_ENDS + timedelta(days=other_days), *([_ENDS] if windowed else [])]
+    assert [u.tags for u in world.updates] == [["decision", window_tag(min(ends))]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["restated", "version", "history", "proposal", "deferred"])
+async def test_a_decision_a_rolling_copy_is_placed_onto_carries_the_copys_window(
+    monkeypatch, kind: str
+) -> None:
+    """Fails when a candidate of a recorded rolling copy placed onto a decision another
+    document holds, as a restatement or as a change, leaves the decision without the
+    window tag of the copies it then rests on: the placement writes its version or edge as
+    any caller, which keeps the stored tag, so a person's delete of it would drop the edges
+    the governance pass purges it by (R4) and `memory.move` would take it from them. The
+    tag carries the earliest end, the other copy's here, and is written under the
+    decision's review lease as the one writer of the reserved tag; a deferred placement,
+    which lands no edge, writes none."""
+    world = _World(monkeypatch, [_candidate()])
+    world.lineage_ready = True
+    world.metadata = _ROLLING_META
+    world.record(
+        "decision:x",
+        {"outcome": "spill at half the limit"},
+        source_resource_id="knowledge:ns/other.md#Intro",
+    )
+    row = world.rows[-1]
+    cited = _edge(row, "other.md", doc_revision=2, source_name="plans", record_ids=("v1",))
+    world.edges = [cited]
+    sooner = _ENDS - timedelta(days=1)
+    world.copy_ends[("ns", "plans", "other.md", 2, cited.first_written_at)] = sooner
+
+    async def place_candidate(ctx, inp, quotes, people, hits, reads, **kw):
+        return placing.Placed(kind, "decision:x")  # type: ignore[arg-type]
+
+    monkeypatch.setattr(placing, "place_candidate", place_candidate)
+    report = await _run(rolling_copy=_COPY)
+    (rec,) = report.records
+    assert (rec.action, rec.memory_key) == (kind, "decision:x")
+    if kind == "deferred":
+        assert world.updates == [] and world.leases == []
+        return
+    (upd,) = world.updates
+    assert upd.tags == ["decision", window_tag(sooner)]
+    assert world.owned == [{WINDOW_TAG}] and world.leases == [str(row.memory_id)]
+    assert rec.note.endswith(f"tagged {window_tag(sooner)}")
+
+
+_MIRROR = "acl-0123456789abcdef01234567"
+
+
+@pytest.mark.asyncio
+async def test_a_document_of_an_access_mirror_waits_for_every_server(monkeypatch) -> None:
+    """Fails when a per-item document is mined while a live server reads no decision in a
+    mirror through its item's list, or is mined with a repository or a destination named."""
+    world = _World(monkeypatch, [_candidate()])
+    monkeypatch.setattr(de.decision_gates, "per_item_ready", AsyncMock(return_value=False))
+    report = await de.extract_document("o", _MIRROR, "doc.md", dry_run=False)
+    assert report.error == de._PER_ITEM_ROLLOUT_REFUSAL
     assert world.derived == [] and world.recorded == [] and world.prompts == []
+    monkeypatch.setattr(de.decision_gates, "per_item_ready", AsyncMock(return_value=True))
+    for named in ({"repo": "acme/widgets"}, {"into": "repo"}):
+        report = await de.extract_document("o", _MIRROR, "doc.md", dry_run=False, **named)
+        assert report.error == (
+            "a document of an access mirror is mined into the mirror, never with --repo or --into"
+        )
+    assert world.recorded == [] and world.prompts == []
+
+
+_COPY_SOURCE = "0b6f9c1e-3d2a-4f5b-8c7d-9e0a1b2c3d4e"
+_ITEM_COPY = f"doc.md#{_COPY_SOURCE}"
+
+
+def _per_item_copy(monkeypatch: pytest.MonkeyPatch, *, home: str = _MIRROR, **src: Any) -> _World:
+    """A world serving `_ITEM_COPY` in `_MIRROR`, the mirror of `docs`, as a copy of the
+    source `src` describes (a mirrored notion source of `docs` by default), past the scope
+    gate, with `home` the live mirror of `docs`."""
+    from server.knowledge.app import document_reads, mirrors
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import sources as source_store
+
+    world = _World(monkeypatch, [_candidate()])
+    world.docs = {_ITEM_COPY}
+    plain = document_reads.ordinary_read
+
+    async def read(inp: Any) -> tuple[Any, Any]:
+        doc, head = await plain(inp)
+        if head is not None:
+            head.tags = [f"source-id:{_COPY_SOURCE}"]
+        return doc, head
+
+    fields: dict[str, Any] = {"namespace": "docs", "access": "mirrored", **src}
+    row = KnowledgeSource(org="o", name="team", kind="notion", source_id=_COPY_SOURCE, **fields)
+    monkeypatch.setattr(document_reads, "ordinary_read", read)
+    monkeypatch.setattr(source_store, "latest_by_id", AsyncMock(return_value=[row]))
+    monkeypatch.setattr(de.decision_gates, "per_item_ready", AsyncMock(return_value=True))
+    monkeypatch.setattr(mirrors, "home_of", AsyncMock(return_value="docs"))
+    monkeypatch.setattr(mirrors, "live_mirror", AsyncMock(return_value=home))
+    return world
+
+
+@pytest.mark.asyncio
+async def test_a_per_item_document_mines_into_the_mirror_under_its_list_origin(monkeypatch) -> None:
+    """Fails when a per-item document's decision is keyed by the namespace alone, scoped by
+    no list origin, or stored with no item it governs from."""
+    world = _per_item_copy(monkeypatch)
+    report = await de.extract_document("o", _MIRROR, _ITEM_COPY, dry_run=False)
+    assert report.error == "", report.error
+    [(key, scope, item)] = world.scopes
+    assert (scope.namespace, scope.store, scope.value) == ("docs", _MIRROR, _ITEM_COPY)
+    c = _candidate()
+    assert key == item_key(c["category"], c["scenario"], _ITEM_COPY)
+    assert item == _ITEM_COPY
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("src", "why"),
+    [
+        ({"credential_mode": "connected"}, mining.CONNECTED_NOT_MINED),
+        ({"active": False}, mining_notice.NO_SOURCE),
+        ({"access": "namespace"}, mining_notice.NO_SOURCE),
+        ({"namespace": "other"}, mining_notice.NO_SOURCE),
+        ({"home": "acl-fedcba9876543210fedcba98"}, mining_notice.NO_SOURCE),
+        ({"home": ""}, mining_notice.NO_SOURCE),
+    ],
+)
+@pytest.mark.parametrize("dry_run", [False, True])
+async def test_a_copy_of_a_source_that_may_not_mine_is_refused(
+    monkeypatch, src: dict[str, Any], why: str, dry_run: bool
+) -> None:
+    """Fails when an operator's run, which no token limits, mines a copy of a person's
+    connected account the worker never mines, or a copy no active source of the
+    collection keeps in this mirror, its namespace's live one, where its reads find it:
+    the model reads none of it, in a dry run too."""
+    world = _per_item_copy(monkeypatch, **src)
+    report = await de.extract_document("o", _MIRROR, _ITEM_COPY, dry_run=dry_run)
+    assert report.error == f"{_ITEM_COPY!r}: {why}"
+    assert world.prompts == [] and world.recorded == []
 
 
 @pytest.mark.asyncio
@@ -1972,7 +2241,7 @@ async def test_a_frozen_decision_in_another_category_is_a_restatement(monkeypatc
 
     c = _candidate()
     filed_elsewhere = {**_same_fields(c), "category": "design:distinct"}
-    other_key = svc.decision_key("design:distinct", c["scenario"])
+    other_key = decision_key("design:distinct", c["scenario"])
     world = _World(monkeypatch, [c])
     pinned = world.add(other_key, agent="alice-agent", pinned=True)
     pinned.value = memory_value(filed_elsewhere)
@@ -2523,6 +2792,135 @@ async def test_a_hash_in_a_heading_keeps_the_row_ours_to_revise_and_retire(monke
     report = await _run()
     assert report.records[0].action == "revised"
     assert report.retired == ["decision:gone"]
+
+
+@pytest.mark.asyncio
+async def test_a_decision_at_its_disambiguated_key_is_reconciled_there(monkeypatch) -> None:
+    """Fails when a candidate whose decision of the run's scope stands at its disambiguated
+    key, with none at the plain key, is not placed and compared there as a stored row: a
+    record under the plain key would revise it blind, over a person's pinned row."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.lineage_ready = True
+    moved = disambiguated(_key(c), scope_of("ns"))
+    world.record(
+        moved,
+        {**_same_fields(c), "reasoning": "We keep a hash set."},
+        agent="alice-agent",
+        pinned=True,
+        source_resource_id="knowledge:ns/other.md#Final DISTINCT",
+    )
+    asked: list[set[str]] = []
+    placed: list[str] = []
+
+    async def revised_keys(org: str, keys: Any, at: Any) -> set[str]:
+        asked.append(set(keys))
+        return {disambiguated(k, at) for k in keys} & set(world.records)
+
+    async def place_candidate(ctx, inp, quotes, people, hits, reads, *, key, **kw):
+        placed.append(key)
+        return None
+
+    _revised_by(monkeypatch, revised_keys)
+    monkeypatch.setattr(placing, "place_candidate", place_candidate)
+    report = await _run()
+    (rec,) = report.records
+    assert asked == [{_key(c)}] and placed == [moved] and moved in world.writer_reads
+    assert (rec.action, rec.memory_key) == ("not_ours", moved)
+    assert world.updates == [] and world.recorded == []
+
+
+def _revised_by(monkeypatch: pytest.MonkeyPatch, revised_keys: Any) -> list[Any]:
+    """`revised_keys` in place of the store's read, in a collection with a mirror, whose
+    decisions may take a disambiguated key: the scopes `other_stores` was asked for."""
+    asked: list[Any] = []
+
+    async def other_stores(org: str, at: Any) -> list[str]:
+        asked.append(at)
+        return [_MIRROR]
+
+    monkeypatch.setattr(de, "other_stores", other_stores)
+    monkeypatch.setattr(de, "revised_keys", revised_keys)
+    return asked
+
+
+@pytest.mark.asyncio
+async def test_a_run_reads_the_keys_of_its_supported_candidates_once(monkeypatch) -> None:
+    """Fails when the extractor reads the key of a candidate the support check drops, or
+    reads a key again for a later window that grounds its candidate once more: each read
+    is a statement of the mining worker's."""
+    c, dropped = _candidate(), _candidate(scenario="how the merge reads its runs")
+    world = _World(monkeypatch, [c])
+    world.replies = [[c, dropped]]
+    world.unsupported = {"1.o"}
+    _chunks(monkeypatch, (BODY, ("Spilling", "One")), (BODY, ("Spilling", "Two")))
+    asked: list[set[str]] = []
+
+    async def revised_keys(org: str, keys: Any, at: Any) -> set[str]:
+        if keys:  # `revised_keys` reads nothing for no key
+            asked.append(set(keys))
+        return set()
+
+    stores = _revised_by(monkeypatch, revised_keys)
+    report = await _run(window_chars=len(BODY) + 1)
+    assert report.windows == 2 and len(world.support_prompts) == 2
+    assert asked == [{_key(c)}] and len(stores) == 1
+    assert [r.memory_key for r in report.records] == [_key(c)]
+
+
+@pytest.mark.asyncio
+async def test_a_run_in_a_collection_with_no_other_store_reads_no_key(monkeypatch) -> None:
+    """Fails when a run in a collection that never had a mirror, where no decision takes a
+    disambiguated key, reads its candidates' keys there, or asks which stores the
+    collection has more than once a run."""
+    c = _candidate()
+    later = _candidate(
+        scenario="which operator merges the runs",
+        outcome="ExternalDistinctTransform merges the runs",
+        evidence=["ExternalDistinctTransform does the merge"],
+    )
+    world = _World(monkeypatch, [c])
+    world.replies = [[c], [later]]
+    _chunks(monkeypatch, (BODY, ("Spilling", "One")), (BODY, ("Spilling", "Two")))
+    asked: list[Any] = []
+
+    async def other_stores(org: str, at: Any) -> list[str]:
+        asked.append(at)
+        return []
+
+    async def revised_keys(org: str, keys: Any, at: Any) -> set[str]:
+        raise AssertionError("no key is read")
+
+    monkeypatch.setattr(de, "other_stores", other_stores)
+    monkeypatch.setattr(de, "revised_keys", revised_keys)
+    report = await _run(window_chars=len(BODY) + 1)
+    assert report.windows == 2 and asked == [scope_of("ns")]
+    assert {r.memory_key for r in report.records} == {_key(c), _key(later)}
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_cannot_read_its_decisions_keys_writes_and_retires_nothing(
+    monkeypatch,
+) -> None:
+    """Fails when a run whose read of the keys its decisions stand at fails goes on to the
+    next window, to the second support check, which would confirm a stored row gone, or
+    to any write or retirement: a decision recorded at its disambiguated key would be
+    placed, and written, beside it."""
+    world = _World(monkeypatch, [_candidate()])
+    world.record("decision:old", {"reasoning": "We spill into sorted runs like ORDER BY."})
+    world.gone_keys = {"decision:old"}
+    _chunks(monkeypatch, (BODY, ("Spilling", "One")), (BODY, ("Spilling", "Two")))
+
+    async def revised_keys(org: str, keys: Any, at: Any) -> set[str]:
+        raise httpx.ConnectError("refused")
+
+    _revised_by(monkeypatch, revised_keys)
+    report = await _run(window_chars=len(BODY) + 1)
+    assert report.error == "could not read the keys its decisions stand at: failed: ConnectError"
+    assert cli.exit_code(report) == 1
+    assert len(world.prompts) == 1 and len(world.support_prompts) == 1
+    assert world.recorded == [] and world.updates == [] and world.deletes == []
+    assert report.records == [] and report.retired == []
 
 
 @pytest.mark.asyncio
@@ -3192,7 +3590,7 @@ async def test_a_long_scenario_shown_whole_keeps_its_key_across_runs(monkeypatch
 
     monkeypatch.setattr(llm_client, "get_llm_client", lambda: _Routed(_Reuser()))
     report = await _run()
-    assert report.records[0].memory_key == _key(c) == svc.decision_key(first.category, scenario)
+    assert report.records[0].memory_key == _key(c) == decision_key(first.category, scenario)
     assert report.records[0].action == "unchanged"
 
 
@@ -3637,10 +4035,10 @@ async def test_a_hold_on_a_later_write_keeps_what_was_written_and_retires_nothin
     world = _two(monkeypatch)
     record = decision.handle_decision_record
 
-    async def held_second(inp, *, provenance, entities, people, label=None):
+    async def held_second(inp, **kw):
         if world.recorded:
             raise ModelCallsDisabled("off")
-        await record(inp, provenance=provenance, entities=entities, people=people, label=label)
+        return await record(inp, **kw)
 
     monkeypatch.setattr(decision, "handle_decision_record", held_second)
     report = await _run()
@@ -3667,10 +4065,11 @@ async def test_a_decision_whose_publication_is_pending_is_written_audited_and_th
     world.edges = []
     record = decision.handle_decision_record
 
-    async def pending_first(inp, *, provenance, entities, people, label=None):
-        await record(inp, provenance=provenance, entities=entities, people=people, label=label)
+    async def pending_first(inp, **kw):
+        out = await record(inp, **kw)
         if len(world.recorded) == 1:
             raise PublicationPending(memory_key=_key(first), record_id="rec-1")
+        return out
 
     monkeypatch.setattr(decision, "handle_decision_record", pending_first)
     report = await _run()
@@ -3696,10 +4095,10 @@ async def test_a_cancelled_run_finishes_its_current_write_and_shutdown_drains_it
     record = decision.handle_decision_record
     started = asyncio.Event()
 
-    async def slow(inp, *, provenance, entities, people, label=None):
+    async def slow(inp, **kw):
         started.set()
         await asyncio.sleep(0.05)
-        await record(inp, provenance=provenance, entities=entities, people=people, label=label)
+        return await record(inp, **kw)
 
     monkeypatch.setattr(decision, "handle_decision_record", slow)
     run = asyncio.create_task(_run())
@@ -3729,10 +4128,10 @@ async def test_a_run_s_writes_are_its_own_and_finish_writes_waits_for_those_only
     record = decision.handle_decision_record
     started = asyncio.Event()
 
-    async def slow(inp, *, provenance, entities, people, label=None):
+    async def slow(inp, **kw):
         started.set()
         await asyncio.sleep(0.05)
-        await record(inp, provenance=provenance, entities=entities, people=people, label=label)
+        return await record(inp, **kw)
 
     monkeypatch.setattr(decision, "handle_decision_record", slow)
     run = asyncio.create_task(_run(writes=mine))
@@ -4832,6 +5231,53 @@ async def test_into_repo_writes_to_the_trunk_citing_the_document_in_its_home(
     assert inp.namespace == TRUNK and inp.tags == ["source-kind:design_doc"]
     assert inp.source_resource_id == f"knowledge:ns/doc.md#{SECTION}"
     assert seen == {"symbol": [TRUNK], "writer": [TRUNK], "list": [TRUNK, "ns"]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("uri", "kind", "options"),
+    [
+        # A Slack copy whose channel's notice that names mining was confirmed.
+        ("slack://T0ACME01/C0DESIGN/1767225600.000100", "slack", {}),
+        # A Drive copy whose source attests its terms and sets no window.
+        (
+            "gdrive://plan-1",
+            "gdrive",
+            {ATTESTATION_KEY: {"at": "2026-01-01T00:00:00+00:00", "sha256": "0" * 64}},
+        ),
+    ],
+)
+async def test_into_repo_reads_a_copys_source_in_the_documents_namespace(
+    monkeypatch, uri: str, kind: str, options: dict[str, Any]
+) -> None:
+    """Fails when the copy's source is looked up where the rows go: the trunk registers
+    none, so the Slack copy would read as `no_entry` and the Drive copy as under the
+    default window, and neither be mined."""
+    from server.knowledge.app import mining_notice
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import sources as source_store
+
+    world = _World(monkeypatch, [_candidate()])
+    world.docs = {uri}
+    world.metadata = {"source_kind": kind, "source_name": "team"}
+    _link_repo(monkeypatch, world)
+    asked: list[str] = []
+
+    async def get_source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
+        asked.append(namespace)
+        if namespace != "ns":
+            return None
+        return KnowledgeSource(
+            org=org, namespace=namespace, name=name, kind=kind, source_id="s1", kind_options=options
+        )
+
+    monkeypatch.setattr(source_store, "get_source", get_source)
+    monkeypatch.setattr(mining_notice, "notice_hold", AsyncMock(return_value=""))
+    report = await _run(uri=uri, repo="acme/widgets", into="repo")
+    assert report.error == "", report.error
+    assert set(asked) == {"ns"}
+    (inp,) = world.recorded
+    assert inp.namespace == TRUNK
 
 
 @pytest.mark.asyncio
@@ -6211,7 +6657,7 @@ def test_a_long_rejected_option_cut_as_stored_is_the_same_words() -> None:
     c = _cand(rejected=[{"option": "a plain set on disk", "reason": long, "evidence": ["q"]}])
     inp = de._record_input(
         "o",
-        SimpleNamespace(row_tag="", rows_namespace="ns", doc_namespace="ns"),
+        de.Target("ns", "ns", "ns"),
         _doc_source(),
         c,
         SECTION,
@@ -6351,6 +6797,33 @@ async def test_a_written_row_gets_one_live_edge_with_the_candidates_quotes(monke
 
 
 @pytest.mark.asyncio
+async def test_a_decision_keyed_beside_the_other_store_is_reported_and_linked_under_its_key(
+    monkeypatch,
+) -> None:
+    """Fails when the run reports or links a decision under the key it derived though the
+    record took a disambiguated one, or when a later run writes the derived key or
+    retires the row it wrote."""
+    c = _candidate()
+    moved = disambiguated(_key(c), scope_of("ns"))
+    world = _World(monkeypatch, [c])
+    world.keep_written = True
+    world.edges = []
+    world.moved = {_key(c): moved}
+    report = await _run()
+    assert [(r.memory_key, r.action) for r in report.records] == [(moved, "written")]
+    (edge,) = world.edge_writes
+    assert edge.key[4] == moved
+    # The next run reads the row as its own and reconciles the candidate onto it.
+    world.rows = [r for r in world.rows if r.memory_key != moved]
+    world.record(moved, _same_fields(c), version=9)
+    world.recorded.clear()
+    world.scopes.clear()
+    report = await _run()
+    assert [r.memory_key for r in report.records] == [moved] and report.retired == []
+    assert [key for key, _scope, _item in world.scopes] == [moved]
+
+
+@pytest.mark.asyncio
 async def test_a_dry_run_does_not_read_the_documents_owner(monkeypatch) -> None:
     from server.knowledge.app import document_state
 
@@ -6435,9 +6908,9 @@ async def test_a_rewrite_over_an_edge_that_moved_is_listed_as_left(monkeypatch, 
 async def test_a_run_with_no_edge_to_write_settles_when_writes_stop_after_its_candidates(
     monkeypatch,
 ) -> None:
-    """Fails when the edge step asks `may_write` with no edge to write: a sync run whose
-    lease ends after its last candidate reads as stopped, and the sync mines its
-    document again with a full model run."""
+    """Fails when the edge step asks `may_write` with no edge to write: a mining run whose
+    lease ends after its last candidate reads as stopped, and the decision mining worker
+    mines its document again with a full model run."""
     c = _candidate()
     world = _World(monkeypatch, [c])
     world.record(_key(c), _same_fields(c), files=[HEADER])
@@ -6668,7 +7141,8 @@ async def test_the_authors_of_the_runs_rows_are_read_sequentially(monkeypatch) -
 @pytest.mark.asyncio
 async def test_a_failed_edge_write_is_no_refusal(monkeypatch) -> None:
     """Fails when an edge the run could not write counts as a refused write, which makes
-    the sync mine the document again with a full model run that cannot repair it."""
+    the decision mining worker mine the document again with a full model run that cannot
+    repair it."""
     from server.knowledge.app.decision_mining import counts_as_try
     from server.memory.store import decision_sources
 
@@ -7571,7 +8045,7 @@ async def test_a_quote_of_a_decision_whose_reviews_were_not_read_waits(monkeypat
     assert world.deletes == [] and report.retired == [] and report.flagged == []
     # A candidate quoting no edge of the document is mined.
     assert [r.memory_key for r in report.records] == [_key(other)]
-    assert [svc.decision_key(i.category, i.scenario) for i in world.recorded] == [_key(other)]
+    assert [decision_key(i.category, i.scenario) for i in world.recorded] == [_key(other)]
 
 
 # ------------------------------------------------------------------ read-back of a PR
@@ -8056,16 +8530,28 @@ async def test_a_quote_of_a_removed_fence_line_grounds_nowhere(monkeypatch) -> N
 async def test_a_pr_candidate_whose_reasons_the_support_check_rejects_is_dropped(
     monkeypatch,
 ) -> None:
+    """Also fails when the key of the dropped PR candidate is read: the extractor reads
+    the keys of the candidates the support check keeps alone."""
+    asked: list[set[str]] = []
+
+    async def revised_keys(org: str, keys: Any, at: Any) -> set[str]:
+        if keys:  # `revised_keys` reads nothing for no key
+            asked.append(set(keys))
+        return set()
+
+    _revised_by(monkeypatch, revised_keys)
     world = _pr_world(monkeypatch, [_pr_candidate()])
     world.unsupported = {"0.r0"}
     report = await _pr_run()
     assert world.recorded == [] and report.records == []
     assert dx.PR_NO_SUPPORTED_REASON in [d.reason for d in report.dropped]
+    assert asked == []
     # A design document keeps a decision whose reasons are not supported, as before.
     world = _World(monkeypatch, [_candidate()])
     world.unsupported = {"0.r0"}
     report = await _run()
     assert [r.action for r in report.records] == ["written"]
+    assert asked == [{_key(_candidate())}]
 
 
 def _gone(memory_id: str, trace: str = "") -> decision_sources.LastVersion:
@@ -8498,6 +8984,134 @@ async def test_a_frozen_version_left_without_a_source_stays_and_is_flagged(monke
     report = await _run()
     assert retired == [] and report.flagged == ["decision:old"]
     assert report.retired_sources == ["decision:old"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on", ["rolling", "tagged", "neither", "held", "unread"])
+async def test_a_deleted_decision_resting_on_a_rolling_copy_keeps_its_edges_stamped(
+    monkeypatch, on: str
+) -> None:
+    """Fails when the retire step drops the edges of a decision it deletes whose text rests
+    on a rolling copy, mined from this copy (`rolling`) or carrying another copy's window
+    tag (`tagged`): the governance pass finds such a decision only by its edges, so the
+    tombstone and the versions holding the copy's text would outlive the window. Each live
+    edge with no privacy cause is written `retired` with the window's cause, which the
+    cascade purges the key by (R2p), and one another removal marked keeps its mark; with
+    neither, the edges are dropped as before. Fails too when a stamp purges what a legal
+    hold keeps, or the tombstone lands over a held edge left `live`, which reads as a
+    person's delete: a held document's edge, and every edge while the holds cannot be
+    read, is written `retired` with no cause, for the governance pass to stamp once the
+    hold is released."""
+    world = _World(monkeypatch, [])
+    if on == "held":
+        world.holds = HeldSet({}, {"doc.md": (7,)})
+    elif on == "unread":
+        world.holds = HoldsUnreadable("unreachable")
+    tags = ["decision"] if on == "neither" else ["decision", window_tag(_ENDS)]
+    world.record("decision:old", {"reasoning": "gone"}, tags=tags)
+    row = world.rows[-1]
+    world.edges = [_edge(row), _edge(row, "other.md", cause="retention")]
+    world.gone_keys = {"decision:old"}
+    _versions(monkeypatch, "decision:old", [])
+    if on == "rolling":
+        world.metadata = _ROLLING_META
+    report = await _run(rolling_copy=_COPY if on == "rolling" else None)
+    assert report.retired == ["decision:old"] and [d.memory_key for d in world.deletes] == [
+        "decision:old"
+    ]
+    if on == "neither":
+        assert world.edge_stamps == []
+        assert [e.source_uri for e in world.edge_drops] == ["doc.md", "other.md"]
+        return
+    cause = "" if on in ("held", "unread") else lineage.WINDOW_CAUSE
+    assert world.edge_stamps == [("doc.md", "retired", cause)] and world.edge_drops == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rolling", [True, False], ids=["rolling", "unwindowed"])
+async def test_a_rolling_copy_retires_no_version_of_a_decision_another_source_states(
+    monkeypatch, rolling: bool
+) -> None:
+    """Fails when a run of a rolling copy that no longer states a decision another document
+    supports retires the versions only the copy stated or drops its edge: a retired
+    version's record keeps the copy's text where no edge leads, so no purge reaches it.
+    Its edge is stamped with the window instead, and the cascade purges, version by
+    version, what rested on the copy; a copy under no window retires and drops as before."""
+    world = _World(monkeypatch, [])
+    world.record("decision:old", {"reasoning": "gone"})
+    row = world.rows[-1]
+    world.edges = [
+        _edge(row, record_ids=("v2",), stance="changes"),
+        _edge(row, "other.md", record_ids=("v1",), stance="states"),
+    ]
+    world.gone_keys = {"decision:old"}
+    retired = _versions(monkeypatch, "decision:old", [("v1", "superseded", 1), ("v2", "active", 2)])
+    _statements(monkeypatch, "decision:old", {"v2": "spill at half the limit"})
+    if rolling:
+        world.metadata = _ROLLING_META
+    report = await _run(rolling_copy=_COPY if rolling else None)
+    assert report.retired_sources == ["decision:old"] and world.deletes == []
+    if rolling:
+        assert retired == [] and world.edge_drops == []
+        assert world.edge_stamps == [("doc.md", "retired", lineage.WINDOW_CAUSE)]
+        return
+    assert retired == [["v2"]] and world.edge_stamps == []
+    assert [e.source_uri for e in world.edge_drops] == ["doc.md"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared", [False, True], ids=["its-own", "shared"])
+async def test_a_rolling_copy_that_now_states_a_decision_otherwise_retires_no_version(
+    monkeypatch, shared: bool
+) -> None:
+    """Fails when a recorded rolling copy, one of two sources of a decision, that places
+    what it now states as a change retires the version its edge named before: a retired
+    version's record keeps the copy's earlier text where the version-by-version purge
+    never reads, past that revision's window. Its edge, which now names the change, is
+    stamped with the window instead, so the cascade purges the earlier version and the
+    change at its next pass, early rather than late. Fails too when a copy whose earlier
+    version the other source still supports loses its change: it retires and stamps
+    nothing. Either way the decision takes the copy's window tag."""
+    held = [("v1", "superseded", 1), ("v2", "superseded", 2), ("v3", "active", 3)]
+    world, key, retired = _restated_author(monkeypatch, held)
+    world.metadata = _ROLLING_META
+    if shared:
+        assert world.edges is not None
+        world.edges = [
+            replace(e, record_ids=("v1", "v2")) if e.source_uri == "other.md" else e
+            for e in world.edges
+        ]
+    calls = _placed_change(monkeypatch, world, "version", "v3")
+    report = await _run(rolling_copy=_COPY)
+    (rec,) = report.records
+    assert rec.action == "version" and calls == [(key, "spill into hashed partitions")]
+    assert world.edge_drops == [] and world.deletes == []
+    assert [u.tags for u in world.updates] == [["decision", window_tag(_ENDS)]]
+    if shared:
+        assert retired == [[]] and world.edge_stamps == [] and report.retired_sources == []
+        return
+    assert retired == [] and report.retired_sources == [key]
+    assert world.edge_stamps == [("doc.md", "retired", lineage.WINDOW_CAUSE)]
+
+
+@pytest.mark.asyncio
+async def test_a_stamp_that_misses_an_edge_leaves_the_row_for_the_next_run(monkeypatch) -> None:
+    """Fails when the retire step deletes a row resting on a rolling copy though its write
+    of the row's edges `retired` missed one rewritten since its read: its tombstone would
+    land over a `live` edge naming it, which reads as a person's delete."""
+    world = _World(monkeypatch, [])
+    world.record("decision:old", {"reasoning": "gone"}, tags=["decision", window_tag(_ENDS)])
+    world.edges = [_edge(world.rows[-1])]
+    world.gone_keys = {"decision:old"}
+    _versions(monkeypatch, "decision:old", [])
+
+    async def missed(edges, **kw):
+        return len(edges) - 1
+
+    monkeypatch.setattr(decision_sources, "set_edge_state", missed)
+    report = await _run()
+    assert world.deletes == [] and report.retired == []
+    assert [r.split(":", 2)[:2] for r in report.refused] == [["decision", "old"]]
 
 
 def _statements(monkeypatch: pytest.MonkeyPatch, key: str, outcomes: dict[str, str]) -> None:

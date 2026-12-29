@@ -401,12 +401,29 @@ def answered_statement(
     )
 
 
+def coarse_filter(
+    params: dict[str, Any], access_keys: Sequence[str], observed_tags: Sequence[str] = ()
+) -> str:
+    """The coarse term over `loom.documents` that keeps the copies whose stored keys may
+    admit the reader (`access_keys`), or that are tagged with one of `observed_tags`, the
+    copies of an observed source the reader presents to, whose lists store no key; binds
+    both into `params`. Coarse only: the strict check of each copy still decides."""
+    params["acl_keys"] = list(access_keys)
+    if not observed_tags:
+        return "hasAny(access_keys, {acl_keys:Array(String)})"
+    params["acl_tags"] = list(observed_tags)
+    return (
+        "(hasAny(access_keys, {acl_keys:Array(String)}) OR hasAny(tags, {acl_tags:Array(String)}))"
+    )
+
+
 def statement(
     where: list[str],
     params: dict[str, Any],
     *,
     leg: Leg,
     access_keys: list[str] | None,
+    observed_tags: Sequence[str] = (),
     after: tuple[datetime, str, str, int] | None = None,
     limit: int | None = None,
     list_all: bool = False,
@@ -414,6 +431,8 @@ def statement(
     measured_from: Sequence[float] = (),
 ) -> tuple[str, dict[str, Any]]:
     """Use trusted shared chunk filters; a Postgres head never depends on CH ACL keys.
+    Beside `access_keys`, the coarse filter keeps the copies tagged with one of
+    `observed_tags`, an observed source's, whose lists store no key (`coarse_filter`).
     `after` is the position a later page of the `recent` leg continues from, `list_all`
     makes that leg a listing, and `written_after` keeps its rows written in that time's
     second or after (`recent_statement`). `limit` ends the stream at that many rows,
@@ -422,12 +441,11 @@ def statement(
     (`query_distance_column`)."""
     where, params = list(where), dict(params)
     if access_keys is not None:
-        params["acl_keys"] = access_keys
         where.append(
             "(namespace, source_uri) IN (SELECT namespace, source_uri "
             "FROM loom.documents FINAL WHERE org = {org:String} "
             "AND namespace IN {nss:Array(String)} AND superseded_at IS NULL "
-            "AND hasAny(access_keys, {acl_keys:Array(String)}))"
+            f"AND {coarse_filter(params, access_keys, observed_tags)})"
         )
     if leg == "recent":
         return recent_statement(

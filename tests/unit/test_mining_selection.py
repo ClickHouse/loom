@@ -36,14 +36,14 @@ from server.knowledge.domain.source_controls import (
     MiningOptions,
     merge_mining,
 )
-from server.knowledge.domain.sources import KnowledgeSource, copy_tag
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, copy_tag
 from server.knowledge.workers.decision_mining import outcome
 from server.operations.base import Role
 from tests.unit.test_decision_mining_pass import NOW, _known, _World
 from tests.unit.test_decision_mining_pass import NS as HOME
 from tests.unit.test_decision_mining_pass import ORG as MINED_ORG
 from tests.unit.test_decision_mining_pass import world as world  # the fixture
-from tests.unit.test_knowledge_sources import ATTESTED, FOLDER, NS, ORG, _Governed, _Store
+from tests.unit.test_knowledge_sources import ACK, ATTESTED, FOLDER, NS, ORG, _Governed, _Store
 from tests.unit.test_knowledge_sources import _add as add_input
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 from tests.unit.test_knowledge_sources import governed as governed  # the fixture
@@ -393,11 +393,27 @@ def test_mining_options_wait_for_every_process(
 def test_a_source_that_never_mines_takes_no_mining_options(
     fake: _Store, governed: _Governed
 ) -> None:
-    rolling = dataclasses.replace(_native(fake), kind_options={})
-    fake.rows[(ORG, NS, rolling.name)] = rolling
+    # A per-item rolling source: its decisions would outlive its copies in the mirror.
+    mirrored = dataclasses.replace(_native(fake), access=MIRRORED_ACCESS, kind_options={})
+    fake.rows[(ORG, NS, mirrored.name)] = mirrored
     with pytest.raises(BadConfigError) as refused:
-        _set(rolling, mining={"daily_budget_usd": 5})
+        _set(mirrored, mining={"daily_budget_usd": 5})
     assert refused.value.extra["reason"] == "mining"  # the field sent
+    assert mirrored.name not in governed.controls
+
+
+def test_a_rolling_source_takes_mining_options_with_its_mining_off(
+    fake: _Store, governed: _Governed
+) -> None:
+    """Fails when an update of a rolling Drive source's mining options is refused, or
+    turns its mining on: only an admin's explicit `mine_decisions: true` stamps
+    `mining_enabled_at`."""
+    rolling = dataclasses.replace(_native(fake), kind_options={}, mine_decisions=False)
+    fake.rows[(ORG, NS, rolling.name)] = rolling
+    _set(rolling, mining={"daily_budget_usd": 5})
+    assert json.loads(governed.controls[rolling.name]["mining_json"]) == {"daily_budget_usd": 5.0}
+    stored = fake.rows[(ORG, NS, rolling.name)]
+    assert not stored.mine_decisions and not stored.mining_enabled_at
 
 
 def test_an_assigned_source_sets_its_switch_and_options_together(
@@ -420,8 +436,13 @@ def test_an_assigned_source_sets_its_switch_and_options_together(
 # --- knowledge.source.add ---
 
 
-# A page store source: never rolling, so it may mine.
-PAGES = {"kind": "notion", "config": {"page_ids": ["01234567-89ab-cdef-0123-456789abcdef"]}}
+# A page store source: never rolling, so it may mine. Its permission path is an
+# acknowledgement, which a call no person sends stores due.
+PAGES = {
+    "kind": "notion",
+    "config": {"page_ids": ["01234567-89ab-cdef-0123-456789abcdef"]},
+    "collection_wide_ack": ACK,
+}
 
 
 def _add(**kw: Any) -> Any:
@@ -446,16 +467,29 @@ def test_an_add_stores_its_mining_options_before_the_source_row(
     assert governed.order == ["controls", "source"]
 
 
+def test_a_rolling_add_stores_its_mining_options_with_its_mining_off(
+    fake: _Store, governed: _Governed
+) -> None:
+    """Fails when an add of a rolling Drive source refuses mining options, or when they
+    turn its mining on without an explicit `mine_decisions: true`."""
+    _add(mining={"daily_budget_usd": 2})
+    added = fake.rows[(ORG, NS, "design-decks")]
+    assert not added.mine_decisions and not added.mining_enabled_at
+    assert json.loads(governed.controls[added.name]["mining_json"]) == {
+        "daily_budget_usd": 2.0,
+        "default_reason": "rolling",
+    }
+
+
 @pytest.mark.parametrize(
     ("kw", "error", "reason"),
     [
-        # A rolling Drive source is never mined.
-        ({"mining": {"daily_budget_usd": 2}}, BadConfigError, "mining"),
         (
             {**PAGES, "mining": {"select": {"channels": [CHANNEL]}}},
             ValidationError,
             "mining_select_field",
         ),
+        # A connected Drive source is kept in the namespace's mirror, so never mined.
         (
             {"credential_mode": "connected", "mining": {"daily_budget_usd": 2}},
             BadConfigError,
@@ -467,7 +501,7 @@ def test_an_add_stores_its_mining_options_before_the_source_row(
             "mining_reset_conflict",
         ),
     ],
-    ids=["rolling", "select-field", "connected", "reset-conflict"],
+    ids=["select-field", "connected", "reset-conflict"],
 )
 def test_an_add_refuses_options_its_source_cannot_take(
     fake: _Store, governed: _Governed, kw: dict[str, Any], error: type[Exception], reason: str

@@ -689,7 +689,10 @@ confirmed, as for a public channel.
   The source's listing is recorded once every channel's members were read and every
   copy's list written, with none of its writes still waiting to be published. Once the
   source's last listing is older than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, its
-  copies admit nobody.
+  copies admit nobody. Decisions are mined only when the source mines them: each is
+  stored in the namespace's mirror and read only by the channel's current members. Its
+  switch is the add's, or one a namespace admin sends alone later, and a channel waits
+  for a notice that names mining as below ([Turning mining on](#turning-mining-on)).
 
 - **Namespace access.** The copies live in the namespace and every reader of it finds
   them. Decisions are mined only when the source mines them.

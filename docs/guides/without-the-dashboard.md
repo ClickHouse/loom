@@ -724,11 +724,11 @@ results and the original entries before retrying.
 A saved merge preview names the first original it cannot verify. Check for an
 edit, a missing key, a pin, a lock, an expiry, high sensitivity, an external source
 or a change in scope. A protected fact, a definition, a requirement, a hypothesis,
-an experiment or a record with reserved tags also needs separate review.
-Examples include a decision with a named owner and a fact someone set aside. The server
-checks the whole group on apply. If a source changed, repeat `--merges-only AGENT`
-or `--weekly AGENT` and review the new group. If time ran out before a group,
-select just that group in the saved plan and retry with `--plan`.
+an experiment, a proven query or a record with reserved tags also needs separate
+review. Examples include a decision with a named owner and a fact someone set aside.
+The server checks the whole group on apply. If a source changed, repeat
+`--merges-only AGENT` or `--weekly AGENT` and review the new group. If time ran out
+before a group, select just that group in the saved plan and retry with `--plan`.
 
 A merge can save a summary under an original key before it retires all the other
 originals. If the preview finds that summary, compare it with the active originals.
@@ -1100,7 +1100,7 @@ report: 2 waiting, settled by admin (knowledge.reports.update)
   Someone reported that knowledge is missing, incorrect or outdated, and the report is open, taken or waits for evidence. A namespace admin takes it, then resolves it with the revision that corrected the target or dismisses it with a reason.
   read one with `loom reports show REF --namespace support` (REF: a row's first cell, listed with `--kind report`)
 review: 2 waiting, settled by writer (stewardship.review)
-  The item is under stewardship and its review needs a person: no review is recorded, the content changed since the last one, the last one asked for a correction or for evidence, the review ran out, or the item is unavailable. A signed-in person who can write the namespace records a review; an agent's token cannot. An unavailable item leaves the list when it is live again or an admin ends its stewardship.
+  An admin scheduled a check of this memory or document. The review owner follows up. Any signed-in writer or admin with access can record a review. A service account cannot. Open Owners & review dates to see why a review is due. The item may be new, changed, overdue or unavailable. A previous reviewer may have requested a correction or evidence. An admin can stop the schedule if the item is gone.
   read one with `loom stewardship show --kind KIND REF --namespace support` (REF: a row's first cell, listed with `--kind review`; KIND: its target's kind, memory or document; a memory also takes `--agent AGENT`, the agent in its brackets)
 discussion_decision: 2 waiting, settled by writer (decision.review)
   A decision of the last 30 days waits for a person: a later statement proposed a revision of it, it was mined from a source and no person confirmed it (readers are served it as unconfirmed), or no person confirmed its owner or decision maker. A writer of the namespace confirms it, corrects it, marks it wrong or accepts or declines its revision, and a person who took part in the item it was mined from confirms it with read access. The count can hold a decision a review settled moments ago.
@@ -1134,10 +1134,10 @@ suite_draft: 1 waiting, settled by admin (knowledge.suites.publish)
   read one with `loom suites show REF --namespace support` (REF: a row's first cell, listed with `--kind suite_draft`)
 channel_pending_notice: 2 waiting, settled by admin (knowledge.source.update)
   The source's app joined a channel its follow item matches, and nothing of the channel is read until a namespace admin posts the source's notice in it and confirms it with knowledge.source.update confirm_channels and members_notified. A channel not to be read leaves the list, with nothing read, after two syncs once the app is removed from it, or at once under an exclude pattern. A channel read before the source's decision mining was turned on waits too, with state mining_pending_notice: it is read, and none of its documents is mined until an admin posts the notice, which now says a model reads the channel, and confirms it the same way.
-  settle one with `loom knowledge source update --namespace support --name SOURCE --confirm-channel REF` (REF: a row's first cell, listed with `--kind channel_pending_notice`; SOURCE: its target key, the Slack source. It prints the notice to post in the channel and the command that confirms it. It is the server CLI's command (the server package or image); without it, confirm in the dashboard: Document sources → the source → Channels waiting for their notice. Not to be read? Remove the app from the channel (it leaves this list after two syncs, nothing read), or add an exclude pattern; a channel waiting for the mining notice also leaves it when the source's mining is turned off)
+  settle one with `loom knowledge source update --namespace support --name SOURCE --confirm-channel REF` (REF: a row's first cell, listed with `--kind channel_pending_notice`; SOURCE: its target key, the Slack source. It prints the notice to post in the channel and the command that confirms it. It is the server CLI's command (the server package or image); without it, open Documents → Sources → the source → Channels waiting for their notice. Not to be read? Remove the app from the channel (it leaves this list after two syncs, nothing read), or add an exclude pattern; a channel waiting for the mining notice also leaves it when the source's mining is turned off)
 channel_proposed: 1 waiting, settled by admin (knowledge.source.update)
   A public channel the source's propose item matches. Loom never joins a channel: a namespace admin who wants it read posts the source's notice there, confirms it with knowledge.source.update confirm_channels and members_notified, and adds the app. A channel not to be read leaves the list at once under an exclude pattern.
-  settle one with `loom knowledge source update --namespace support --name SOURCE --confirm-channel REF` (REF: a row's first cell, listed with `--kind channel_proposed`; SOURCE: its target key, the Slack source. It prints the notice to post in the channel and the command that confirms it; after confirming, add the app to the channel: Loom never joins. It is the server CLI's command (the server package or image); without it, confirm in the dashboard: Document sources → the source → Channels waiting for their notice. Not to be read? Add an exclude pattern to the propose item)
+  settle one with `loom knowledge source update --namespace support --name SOURCE --confirm-channel REF` (REF: a row's first cell, listed with `--kind channel_proposed`; SOURCE: its target key, the Slack source. It prints the notice to post in the channel and the command that confirms it; after confirming, add the app to the channel: Loom never joins. It is the server CLI's command (the server package or image); without it, open Documents → Sources → the source → Channels waiting for their notice. Not to be read? Add an exclude pattern to the propose item)
 question: 2 waiting, settled by writer (question.answer)
   An agent asked a person a question and waits for the answer. A writer of the namespace answers it with question.answer, or dismisses it with task.cancel; the list holds the questions for the caller and for anyone.
   settle one with `loom call question.answer --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
@@ -1150,7 +1150,7 @@ labelled_output: 1 waiting, settled by viewer (governance.declassify)
 names_replaced: 12 waiting on 1 decision, settled by writer (memory.verify)
   The memory names something a replaced or set-aside decision was about. Read the decision, then correct the memory; if a person says it still holds, confirm it with memory.verify.
   read one with `loom call memory.get_by_id memory_id=REF` (REF: a row's first cell, listed with `--kind names_replaced`; its names_replaced says what was replaced)
-nothing waiting in the other 10 kinds (-v prints each)
+nothing waiting in the other 14 kinds (-v prints each)
 $ loom worklist --namespace support --kind conflict --limit 2
 ...
 conflict: 2 of 12 listed

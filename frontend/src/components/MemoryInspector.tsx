@@ -57,7 +57,6 @@ import {
   memoryHistory,
   memoryRelated,
   memoryLineage,
-  conflictKeys,
   getProvenance,
   memorySetBody,
   moveMemory,
@@ -150,7 +149,7 @@ import { detectEncodedValue } from "../lib/encoded";
 import { roleOnNamespace } from "../lib/namespaceRole";
 import { isOpAbsent } from "../lib/opAbsent";
 import { PRIVATE_TAG } from "../lib/privateNotes";
-import { ACCESS_LOADING, callReason, canCallPage, codeMember } from "../lib/callReason";
+import { ACCESS_LOADING, callReason, codeMember } from "../lib/callReason";
 import {
   clearedMarks,
   NO_PERSON_HERE,
@@ -517,7 +516,6 @@ export function MemoryInspector({
   const [redacting, setRedacting] = useState<{ entry: MemoryHistoryEntry; label: string } | null>(null);
   // The earlier version being brought back, confirmed in a dialog over the drawer.
   const [bringingBack, setBringingBack] = useState<{ entry: MemoryHistoryEntry; label: string } | null>(null);
-  const [conflictCount, setConflictCount] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   // A Restore in flight for the memory on screen; reset when the drawer moves on.
   const [restoring, setRestoring] = useState(false);
@@ -967,8 +965,6 @@ export function MemoryInspector({
   // trunk's page reads it: an org or platform admin's own reach covers no repository.
   const isCode = kindOf(identity.namespace, myNamespaces) === "code";
   const roleRead = useRoleRead(identity.org, identity.namespace, isCode);
-  const { role } = roleRead;
-  const conflictsReadable = canCallPage("conflicts.list", role);
   const showActions = !reading && detail?.found;
   useLayoutEffect(() => {
     // A refresh can remove the menu without firing its close handler.
@@ -1099,9 +1095,9 @@ export function MemoryInspector({
   // A steward answers for a memory the namespace shares, never one user's or session's row
   // and never a sensitive one: the server would answer those as not found or refuse them.
   const stewardReason = ![detail?.user_id, detail?.session_id].every((v) => !v || v === "-")
-    ? "Only a memory the whole namespace shares takes a steward. This one belongs to one user or session."
+    ? "Reviews require a shared memory. This one belongs to one user or session."
     : detail?.sensitivity === "high"
-      ? "A sensitive memory takes no steward."
+      ? "Sensitive memories cannot be scheduled for review."
       : (why("stewardship.get") ?? memoryReviewIssue(memoryKey, detail?.agent));
   const tagsWhyId = useId();
   const menuId = useId();
@@ -1144,23 +1140,6 @@ export function MemoryInspector({
   const deleteLocked = !!detail?.lock_mode;
   const linkCount = links ? links.in.length + links.out.length : 0;
   const verified = detail?.verification === "human" || detail?.verification === "process";
-  useEffect(() => {
-    setConflictCount(0);
-    if (!conflictsReadable) return;
-    let cancelled = false;
-    // The keys, not 200 rows with their values.
-    conflictKeys({ org: identity.org, namespace: identity.namespace })
-      .then((keys) => {
-        if (cancelled) return;
-        setConflictCount(keys.filter((k) => k === memoryKey).length);
-      })
-      .catch(() => {
-        /* leave at 0 */
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [identity, memoryKey, conflictsReadable]);
 
   // A row that reads undecided by its tags: a person's pin or text edit writes its
   // `kept_tags`, which decide it. A server a release behind sends neither field.
@@ -2193,7 +2172,9 @@ export function MemoryInspector({
             <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
               {detail?.pinned && <Icon name="star" size="sm" aria-hidden="true" />}
               <Dialog.Title asChild>
-                <h2 className="font-mono text-text truncate m-0">{memoryKey}</h2>
+                <h2 className="font-mono text-text truncate m-0">
+                  {memoryKey.trim() ? memoryKey : expectedId || detail?.memory_id || "Memory"}
+                </h2>
               </Dialog.Title>
               <LifecycleBadge
                 status={detail?.status}
@@ -2290,7 +2271,7 @@ export function MemoryInspector({
                     />
                   </Suspense>
                 )}
-                <TrustPanel detail={detail} conflictCount={conflictCount} />
+                <TrustPanel detail={detail} />
                 {/* One Still true for these marks: with an event it stands beside Edit and Delete,
                     else with the code mark, else with what it names of a replaced decision. */}
                 <CodeMark
@@ -2511,6 +2492,12 @@ export function MemoryInspector({
                         <dd>
                           <AgentBadge agent={detail.agent} />
                         </dd>
+                      </>
+                    )}
+                    {detail.session_id && !SENTINEL_AGENTS.has(detail.session_id) && (
+                      <>
+                        <dt className="text-text-muted">Session ID</dt>
+                        <dd className="font-mono text-text break-all">{detail.session_id}</dd>
                       </>
                     )}
                     {detail.status === "superseded" ? (
@@ -3808,27 +3795,22 @@ function EncodedAwareValue({ raw }: { raw: string }) {
   );
 }
 
-function TrustPanel({ detail, conflictCount }: { detail: MemoryDetail; conflictCount: number }) {
-  const sourceTrace = detail.source_trace || "";
-  const verdictUncertain = /verdict=uncertain/i.test(sourceTrace);
+function TrustPanel({ detail }: { detail: MemoryDetail }) {
+  const conflicted = detail.status === "conflicted";
+  const verdictUncertain = /verdict=uncertain/i.test(detail.source_trace || "");
+  if (!conflicted && !verdictUncertain) return null;
 
-  if (conflictCount === 0 && !verdictUncertain) return null;
-
-  const primary =
-    conflictCount > 0
-      ? {
-          label:
-            conflictCount === 1 ? "Conflicts with 1 other memory" : `Conflicts with ${conflictCount} other memories`,
-        }
-      : { label: "Judge flagged this as uncertain at extraction" };
+  const warning = conflicted
+    ? "Check this conflict before relying on the memory."
+    : "Judge flagged this as uncertain at extraction";
 
   return (
     <section className="rounded-xl border border-border bg-surface overflow-hidden">
       <div className="flex items-center gap-2.5 px-4 py-3 text-warn bg-surface-2">
         <Icon name="warning" size="sm" color="var(--color-warn)" aria-hidden="true" className="shrink-0" />
-        <span className="text-sm font-medium">{primary.label}</span>
+        <span className="text-sm font-medium">{warning}</span>
       </div>
-      {conflictCount > 0 && verdictUncertain && (
+      {conflicted && verdictUncertain && (
         <div className="px-4 py-2 border-t border-border text-xs text-text-muted flex items-center gap-1.5">
           <Icon name="warning" size="xs" color="var(--color-warn)" aria-hidden="true" />
           Judge also flagged this as uncertain at extraction.

@@ -11,7 +11,7 @@ import json
 import re
 import shutil
 import subprocess
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
@@ -227,11 +227,14 @@ def rows_read(
     *,
     path: Path,
     settings: dict[str, Any] | None = None,
+    setup: Sequence[str] = (),
 ) -> tuple[list[dict[str, Any]], int]:
-    """The rows `sql` returns in the database kept under `path`, under `settings`, and the
-    rows ClickHouse read to answer it, those it read again for lazily read columns
-    included."""
-    lines = _output([], sql, params, path=path, fmt="JSONEachRowWithProgress", settings=settings)
+    """The rows `sql` returns in the database kept under `path`, after the `setup`
+    statements and under `settings`, and the rows ClickHouse read to answer it, those it
+    read again for lazily read columns included."""
+    lines = _output(
+        list(setup), sql, params, path=path, fmt="JSONEachRowWithProgress", settings=settings
+    )
     progress = [line["progress"] for line in lines if "progress" in line]
     read = int(progress[-1]["read_rows"]) if progress else 0
     return [line["row"] for line in lines if "row" in line], read
@@ -446,7 +449,7 @@ class KeptCH:
 
     @asynccontextmanager
     async def raw_stream(
-        self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None
+        self, sql: str, params: dict[str, Any] | None = None, **_: Any
     ) -> AsyncIterator[AsyncIterator[bytes]]:
         """What `sql` prints in the FORMAT it names, in chunks cut at odd places, as the
         server's `raw_stream` hands a response over."""

@@ -201,16 +201,29 @@ pub struct SearchHit {
     #[serde(default)]
     pub score_components: std::collections::HashMap<String, f64>,
     pub resolved_from: Option<String>,
-    /// Where a decision came from: meeting, chat, document or recorded; empty on any
-    /// other row.
+    /// Where a decision came from: meeting, chat, email, issue, document or
+    /// recorded; empty on any other row.
     #[serde(default)]
     pub origin: String,
-    /// Whether a person stands behind a decision at its current content; a meeting or chat
-    /// decision whose state is unconfirmed is a lead to check. None on any other row.
+    /// Whether a person stands behind a decision at its current content; a decision from a
+    /// meeting or a chat, email or issue thread whose state is unconfirmed is a lead to
+    /// check. None on any other row.
     pub confirmation: Option<crate::wire_models::Confirmation>,
     /// A meeting decision's words to check against the recording.
     #[serde(default)]
     pub check_flags: Vec<crate::wire_models::CheckFlagOut>,
+    /// Who decided; None when no one is known and on any other row.
+    pub decision_maker: Option<String>,
+    /// How the decision maker is known: stated, field, asserted, reviewed or self.
+    pub decision_maker_basis: Option<String>,
+    /// Who carries the decision out; None when no one is named.
+    pub owner: Option<String>,
+    /// How the owner is known.
+    pub owner_basis: Option<String>,
+    /// The date the owner committed to (YYYY-MM-DD); None when none is.
+    pub due: Option<String>,
+    /// How the due date is known.
+    pub due_basis: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
