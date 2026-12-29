@@ -2714,8 +2714,12 @@ class _MemoryLines:
         for hit, item, detail, lead, claims in zip(
             self.hits, self.items, details, leads, under, strict=True
         ):
-            # A pointer showing only the lead would count the unseen claim as printed.
-            line = replace(item, text=f"{lead} {item.text}", whole=True) if lead else item
+            # A pointer showing only a dispute or move note would count an unseen row.
+            line = item
+            if lead:
+                line = replace(item, text=f"{lead} {item.text}", whole=True)
+            elif getattr(hit, "code_moved", None):
+                line = replace(item, whole=True)
             if detail is not None and disputed(detail):
                 listed = tuple(
                     cited.get(o.memory_key) or f"memory:{home}/{o.memory_key}"
@@ -2846,7 +2850,8 @@ def _knowledge_item(
             f"knowledge:{h.namespace or input.namespace}/{h.source_uri}"
             + (f"#{h.section}" if getattr(h, "section", "") else "")
         ),
-        # a section an open mark ranks lower is led by the note a hit carries
+        # Keep the note with its passage. A pointer would show only the note.
+        whole=h._lowered_by is not None,
         text=f"{h.stale_note.strip()}\n{h.content}" if h._lowered_by is not None else h.content,
         source="knowledge",
         group=h.source_uri,

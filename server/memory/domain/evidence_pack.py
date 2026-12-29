@@ -62,7 +62,7 @@ class EvidenceItem:
     # A line the list skips when it does not fit, instead of ending there: a long note
     # (a session hint) that would otherwise cut every shorter line ranked after it.
     skip_if_unfit: bool = False
-    # Keep the stored decision or constraint intact when fitting query snippets.
+    # Never shorten this line to a query snippet or overflow pointer.
     whole: bool = False
     # The served kind state of the row the item prints (`models_kinds.KindState`), which
     # the answer's use guidance carries; None for a row of no kind. Never printed.
@@ -498,7 +498,7 @@ def pack_evidence(
                 continue
             if not overflow_pointers:
                 break
-            # Never turn a partial decision or a disputed claim into a standalone fact.
+            # Keep warnings and related claims with the evidence they qualify.
             if item.whole or item.others or item.after or item.citation in followers:
                 continue
             if not fitted.add(item, pointer=True):

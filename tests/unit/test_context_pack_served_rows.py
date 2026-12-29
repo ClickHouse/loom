@@ -703,6 +703,21 @@ def test_overflow_pointers_keep_the_passage_receipt(monkeypatch: pytest.MonkeyPa
     assert out.section_meta["knowledge"]["evidence_truncated"]
 
 
+def test_a_move_note_never_stands_in_for_its_memory() -> None:
+    from server.memory.app.context_pack import _put_memories
+
+    moved = [{"was_path": "v1/" + "a" * 80, "path": "v2/" + "b" * 80}]
+    hit = _fact("moved", "Use the new reader. " + "x" * 400, 0.9, code_moved=moved, version=1)
+    state = _PackState(
+        ContextPackInput(org="o", namespace="ns", agent="a", overflow_pointers=True),
+        {"memories": 80},
+    )
+    search = MemorySearchOutput.model_construct(results=[hit], abstain=False)
+    _put_memories(state, search, [hit], {}, {id(hit): ()})
+    assert "memories" not in state.sections
+    assert "memories" not in state.item_receipts
+
+
 def test_memory_pointer_keeps_its_row_version_and_skips_partial_constraints() -> None:
     from server.memory.app.context_pack import _put_memories
 
