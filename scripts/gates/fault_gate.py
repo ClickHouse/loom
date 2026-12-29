@@ -120,7 +120,9 @@ async def _hosted(out: Path, run_id: str, seed: int, rung: rungs.Rung) -> int:
         await wl.client.close()
         wl.ledger.dump(out / "ledger.jsonl")
         d.teardown()
-        runner.report["stop_times"] = stop_times(runner.marks, wl.ledger.writes, wl.ledger.erasures)
+        runner.report["stop_times"] = stop_times(
+            runner.marks, wl.ledger.writes, wl.ledger.erasures, wl.judged
+        )
         write_artifact(out / "report.json", runner)
     print(json.dumps({"exit": code, "report": str(out / "report.json")}))
     return code
@@ -357,7 +359,7 @@ async def _main(
         d.teardown()
         if runner is not None and wl is not None:
             runner.report["stop_times"] = stop_times(
-                runner.marks, wl.ledger.writes, wl.ledger.erasures
+                runner.marks, wl.ledger.writes, wl.ledger.erasures, wl.judged
             )
             runner.report["peak_gb"] = round(d.peak_gb, 1)
             write_artifact(out / "report.json", runner)

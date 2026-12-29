@@ -17,7 +17,7 @@ from __future__ import annotations
 import random
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 PROFILES = ("postgres", "clickhouse", "lite", "content")
 # The gate's cases: the faults, the invariants (I4 on content shards alone) and the
@@ -33,14 +33,22 @@ JOB_TIMEOUT_MIN = {"postgres": 250, "clickhouse": 215, "lite": 80, "content": 15
 # ClickHouse alone and under the Postgres authority, which stores about 60 memories a second.
 PRELOAD_MIN = 25
 PRELOAD_PG_MIN = 45
-# The preload's memory.bulk_set calls in flight, each worth a CPU of work or more, and the
-# memories of one. Under the Postgres authority a call's rows must be published within its
-# lease (LOOM_PG_PUBLISH_LEASE_SECONDS, 5 s), or they are sent again beside the next calls'
-# and the publication falls behind for good, so there the calls are few and small. A hosted
-# rung's org has 50 memories a namespace, one call's.
-PRELOAD = (4, 500)
-PRELOAD_PG = (2, 100)
-PRELOAD_HOSTED = (8, 50)
+
+
+class Preload(NamedTuple):
+    """The preload's memory.bulk_set calls in flight, and the memories of one."""
+
+    calls: int
+    entries: int
+
+
+# A call is worth a CPU of work or more. Under the Postgres authority a call's rows must be
+# published within its lease (LOOM_PG_PUBLISH_LEASE_SECONDS, 5 s), or they are sent again
+# beside the next calls' and the publication falls behind for good, so there the calls are few
+# and small. A hosted rung's org has 50 memories a namespace, one call's.
+PRELOAD = Preload(calls=4, entries=500)
+PRELOAD_PG = Preload(calls=2, entries=100)
+PRELOAD_HOSTED = Preload(calls=8, entries=50)
 # An oracle of the replicated profiles: on a runner it reads back the preload's 5,000
 # documents, one a call, in half of its 11 minutes.
 ORACLE_MIN = 14

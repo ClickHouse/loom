@@ -21,7 +21,7 @@ from typing import Any, cast
 import httpx
 import pytest
 
-from scripts.gates.testsupport.fault_gate import rungs, schedule, workload
+from scripts.gates.testsupport.fault_gate import oracle, rungs, schedule, workload
 from scripts.gates.testsupport.fault_gate.deployment import (
     ROOT,
     GateError,
@@ -660,7 +660,7 @@ async def test_a_contended_scopes_bulk_writes_stop_with_its_writers(
 
 @pytest.mark.parametrize("calls", [schedule.PRELOAD, schedule.PRELOAD_PG])
 async def test_the_preloads_calls_in_flight_go_to_different_namespaces(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, calls: tuple[int, int]
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, calls: schedule.Preload
 ) -> None:
     """A call to a namespace whose earlier write is not published yet is refused under the
     Postgres authority."""
@@ -670,7 +670,7 @@ async def test_the_preloads_calls_in_flight_go_to_different_namespaces(
 
     async def bulk_set(org: str, ns: str, keys: list[str]) -> Answer:
         nonlocal most
-        assert (org, ns) not in open_calls and len(keys) == calls[1]
+        assert (org, ns) not in open_calls and len(keys) == calls.entries
         open_calls.append((org, ns))
         most = max(most, len(open_calls))
         await asyncio.sleep(1.0)
@@ -686,7 +686,7 @@ async def test_the_preloads_calls_in_flight_go_to_different_namespaces(
     with idle_time(asyncio.get_running_loop(), ManualClock()):
         await load.preload(24_000, 0, 0, lambda plan: ["uri"] * len(plan))
     await load.client.close()
-    assert most == calls[0]
+    assert most == calls.calls
 
 
 async def test_a_round_of_the_preload_does_not_pass_its_chunks(
@@ -753,6 +753,33 @@ async def test_the_preload_sends_a_call_the_servers_did_not_take_again(
             with pytest.raises(RuntimeError, match=f"refused for 0 s: {refusal}"):
                 await load._taken(send)
     await load.client.close()
+
+
+async def test_half_of_the_key_reads_ask_for_a_latest_acknowledged_write(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A key drawn apart from the writers' has seldom been written, so a read of it could not
+    show a lost or a stale version."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    for n in range(100):
+        w = load._write("memory.set", "fg-a", "ns-1", f"w-{n}", user_id="u-1", session_id="s-1")
+        w.version, w.sent = 1, time.time()
+        load._record(w, Answer(200, {}))
+    asked: list[str] = []
+
+    async def call(_url: str, _op: str, body: dict[str, Any], **_: Any) -> Answer:
+        asked.append(body["memory_key"])
+        return Answer(200, {"found": True, "version": 1})
+
+    monkeypatch.setattr(load.client, "call", call)
+    for name in oracle.KEY_READS * 100:
+        await load._read_drawn(schedule.Op(name, "fg-a", "ns-2", "u-2", "s-2", "s-2:k-1"))
+    search = schedule.Op("memory.search", "fg-a", "ns-2", "u-2", "s-2", "s-2:k-1")
+    assert load._aimed(search) is search
+    await load.client.close()
+    written = [k for k in asked if k.startswith("w-")]
+    assert 70 <= len(written) <= 130 and set(written) == {f"w-{n}" for n in range(80, 100)}
+    assert sum(load.judged.values()) == len(written)
 
 
 async def test_documents_stored_but_not_yet_published_count_their_chunks(

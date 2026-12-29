@@ -16,7 +16,7 @@ import json
 import math
 import random
 import time
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -281,7 +281,7 @@ class Workload:
         orgs: tuple[str, ...] = schedule.ORGS,
         rates: Mapping[str, Mapping[str, float]] | None = None,
         connections: int = 200,
-        preload: tuple[int, int] = schedule.PRELOAD,
+        preload: schedule.Preload = schedule.PRELOAD,
         bounded: bool = False,
     ) -> None:
         self.seed = seed
@@ -296,7 +296,7 @@ class Workload:
         # "write" and "read" -> op -> requests a second over every org; None for the local
         # rung's shares at WRITES_PER_S and READS_PER_S.
         self.rates = rates
-        self.preload_calls, self.preload_entries = preload
+        self.preload_shape = preload
         self.bounded = bounded
         self.ledger = Ledger()
         self.client = Client(Tokens(), connections)
@@ -316,8 +316,12 @@ class Workload:
         self._acked: dict[str, list[Write]] = defaultdict(list)
         # Erasure id -> the writes it covers that a search can return, found once.
         self._covered: dict[int, list[Write]] = {}
-        # With `bounded`: each memory key's highest version an acknowledged write stored.
+        # Each memory key's highest version an acknowledged write stored.
         self._newest: dict[Ident, int] = {}
+        # Each org's latest acknowledged memory writes, whose keys the readers read back.
+        self._latest: dict[str, deque[Write]] = defaultdict(lambda: deque(maxlen=20))
+        # Second -> the reads of a key sent in it that had an acknowledged version to answer.
+        self.judged: Counter[int] = Counter()
         # The ledger's writes `_check_preload` has passed.
         self._checked = 0
 
@@ -358,8 +362,10 @@ class Workload:
         self.ledger.writes.append(w)
         if w.acknowledged():
             self._acked[w.org].append(w)
-            if self.bounded and w.op in oracle.MEMORY_WRITES and w.stored_at_key():
+            if w.op in oracle.MEMORY_WRITES and w.stored_at_key():
                 self._newest[w.ident()] = max(w.version, self._newest.get(w.ident(), 0))
+                if w.version and w.op != "memory.delete":
+                    self._latest[w.org].append(w)
 
     async def write(self, op: schedule.Op, server: str | None = None) -> Answer | None:
         """The answer to `op`; None when an erasure's scope holds it (`blocked`)."""
@@ -528,7 +534,7 @@ class Workload:
         ident: Ident = (op.org, op.namespace, AGENT, op.user_id, op.session_id, op.key)
         body: dict[str, Any] = {"org": op.org, "namespace": op.namespace}
         asked = None
-        if op.op in ("memory.get", "memory.history"):
+        if op.op in oracle.KEY_READS:
             body |= self._ident(op) | {"memory_key": op.key}
             if op.op == "memory.history":
                 body["limit"] = 5
@@ -536,15 +542,30 @@ class Workload:
         else:
             body |= {"query": query, "top_k": 10}
         r = Read(rid, op.op, op.org, time.time(), 0.0, asked=asked)
+        due = asked is not None and self._newest.get(asked, 0) > 0
         a = await self.client.call(self.url(server), op.op, body, org=op.org)
         r.answered, r.status, r.code = time.time(), a.status, a.code
         self._count_unanswered(op.op, a)
         if 200 <= a.status < 300:
             r.hits, r.found, r.short = self._hits(op, a.body)
+            self.judged[int(r.sent)] += due
         if not self.bounded or self._judgeable(r):
             self.ledger.reads.append(r)
         else:
             self.ledger.reads_not_kept += 1
+
+    async def _read_drawn(self, op: schedule.Op) -> None:
+        await self.read(self._aimed(op))
+
+    def _aimed(self, op: schedule.Op) -> schedule.Op:
+        """Half of the reads of a key ask for one of its org's latest acknowledged writes, so a
+        lost or a stale version shows: a key drawn apart from the writers' has seldom been
+        written. The other half may find another org's row under a name the orgs share."""
+        latest = self._latest.get(op.org)
+        if op.op not in oracle.KEY_READS or not latest or self.rng.random() < 0.5:
+            return op
+        w = self.rng.choice(latest)
+        return schedule.Op(op.op, op.org, w.namespace, w.user_id, w.session_id, w.key)
 
     def _count_unanswered(self, op: str, a: Answer) -> None:
         if a.status == 0:
@@ -563,7 +584,7 @@ class Workload:
             return True
         if any(oracle.sentinel_org(s) != r.org for h in r.hits for s in h.sentinels):
             return True
-        if r.op in ("memory.get", "memory.history") and r.asked is not None:
+        if r.op in oracle.KEY_READS and r.asked is not None:
             newest = self._newest.get(r.asked)
             answered = max((h.version for h in r.hits), default=0)
             return newest is not None and (not r.found or answered < newest)
@@ -851,7 +872,7 @@ class Workload:
         self.running = True
         # Each org's requests fall between the other orgs', and its reads between its writes.
         for n, org in enumerate(self.orgs):
-            for kind, send, at in (("write", self.write, n), ("read", self.read, n + 0.5)):
+            for kind, send, at in (("write", self.write, n), ("read", self._read_drawn, n + 0.5)):
                 first = at / self.rate(kind)
                 self._tasks.append(asyncio.create_task(self._loop(org, kind, send, first)))
         self._tasks.append(asyncio.create_task(self._probe()))
@@ -987,7 +1008,7 @@ class Workload:
         turns over the sessions, one write of each kind in every scope erased while a fault
         holds, and two meetings an org. A call the servers do not take within RESEND_S ends
         the run."""
-        gate, entries = asyncio.Semaphore(self.preload_calls), self.preload_entries
+        gate, entries = asyncio.Semaphore(self.preload_shape.calls), self.preload_shape.entries
         per_ns = max(1, memories // (len(self.orgs) * len(schedule.NAMESPACES)))
 
         async def bulk(org: str, ns: str, start: int) -> None:

@@ -41,6 +41,7 @@ SENTINEL = re.compile(r"fg:(fg-[a-z]+):(\d+)")
 # memory_key.
 Ident = tuple[str, str, str, str, str, str]
 MEMORY_WRITES = ("memory.set", "memory.update_by_id", "memory.delete", "memory.bulk_set")
+KEY_READS = ("memory.get", "memory.history")
 # A document's revision, or a line of a seeded meeting, its key the document's address.
 DOCUMENT_WRITES = ("knowledge.upsert", "meeting")
 # The document writes that replace its whole text: a later read holds the newest one.
@@ -700,7 +701,7 @@ def _monotonic(
     def gone(w: Write) -> bool:
         return any(e.covers(w) or e.overlaps(w) for e in erasures) or w.op == "memory.delete"
 
-    if r.op in ("memory.get", "memory.history") and r.asked is not None:
+    if r.op in KEY_READS and r.asked is not None:
         ws = by_ident.get(r.asked, [])
         w = _floor(ws, r)
         if w is None or gone(w):

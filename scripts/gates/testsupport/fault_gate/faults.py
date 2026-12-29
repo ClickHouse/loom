@@ -14,7 +14,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -836,12 +836,14 @@ def stop_times(
     marks: list[tuple[str, str, float]],
     writes: list[oracle.Write],
     erasures: Sequence[oracle.Erasure],
+    judged: Mapping[int, int],
 ) -> dict[str, Any]:
     """Per fault: the stop time (the first write refused while it held to the first one
     acknowledged after its heal, before the next fault opened), the 5xx answers by code
-    while it held, the writes open at some moment of it by outcome, and the scopes of the
-    erasures first sent for it (since the heal before it) that a server took only after its
-    heal, or never."""
+    while it held, the writes open at some moment of it by outcome, the reads of a key that had
+    an acknowledged version to answer (`judged`, by second), and the scopes of the erasures
+    first sent for it (since the heal before it) that a server took only after its heal, or
+    never."""
     out: dict[str, Any] = {}
     opened = {f: t for f, kind, t in marks if kind == "open"}
     for fault, kind, healed in marks:
@@ -866,6 +868,7 @@ def stop_times(
             "acknowledged": sum(w.acknowledged() for w in met),
             "unknown_outcome": sum(w.unknown() for w in met),
             "refused": sum(not (w.acknowledged() or w.unknown()) for w in met),
+            "key_reads_judged": sum(n for s, n in judged.items() if start <= s <= healed),
             "erasures_taken_after_heal": [
                 e.scope_type for e in sent if e.accepted and e.accepted > healed
             ],
