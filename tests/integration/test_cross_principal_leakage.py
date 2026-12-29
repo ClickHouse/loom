@@ -3786,13 +3786,13 @@ def test_a_blank_or_dash_namespace_is_a_missing_one_for_every_token(
     control_plane_url, seed, tokens, mint_test_token, namespace
 ) -> None:
     """The gate checks no namespace for a blank or "-" one, only the caller's role
-    across the org. Run there, a write by a token claimed to namespace B, or by an
-    org-wide token claimed to a namespace of another name, would land in a namespace
+    across the org. Run there, a write by a token claimed to namespace B, or by a
+    token of the org claimed to a namespace of another name, would land in a namespace
     no claim or grant names, and a token claimed to namespace A would read it back.
     The call is refused as missing its namespace instead, for a write and a read
     alike, before its handler runs."""
-    org_wide = mint_test_token(
-        org="*", namespaces=["fleet-home"], roles=["writer"], subject="leak-fleet"
+    fleet = mint_test_token(
+        org=seed.org, namespaces=["fleet-home"], roles=["writer"], subject="leak-fleet"
     )
     body = {
         "org": seed.org,
@@ -3804,10 +3804,10 @@ def test_a_blank_or_dash_namespace_is_a_missing_one_for_every_token(
         ("b_writer", "memory.set", {**body, "value": "v"}),
         ("a_writer", "memory.get", body),
         ("b_viewer", "memory.search", {**body, "query": "q"}),
-        ("org_wide", "memory.set", {**body, "value": "v"}),
+        ("fleet", "memory.set", {**body, "value": "v"}),
     ]
     for who, op, payload in calls:
-        r = _post(control_plane_url, {**tokens, "org_wide": org_wide}[who], op, payload)
+        r = _post(control_plane_url, {**tokens, "fleet": fleet}[who], op, payload)
         assert r.status_code == 422, f"{who} {op}: {r.text[:200]}"
         detail = r.json()["detail"]
         assert detail["code"] == "VALIDATION_FAILED", r.text[:200]
@@ -3857,7 +3857,7 @@ def test_a_platform_admin_of_another_org_reads_and_writes_its_standard_namespace
         "-",
     )
     assert (row["actor"], row["source_class"], row["memory_type"]) == (
-        "process:leak-platform",
+        "platform:leak-platform",
         "asserted",
         "semantic",
     )
@@ -29507,7 +29507,7 @@ async def test_a_content_term_only_unseen_documents_hold_changes_no_score(
     # Alpha is in half the namespace's chunks: past the df share cap it would draw none.
     monkeypatch.setattr(content_bm25.settings, "knowledge_content_lexical_df_share_cap", 1.0)
     scope = await content_bm25.scope_stats(a.org_id, [(a.ns_id, shard)], terms, max_age_s=math.inf)
-    plan = content_bm25.lexical_plan(scope, terms, 1.0)
+    plan = content_bm25.lexical_plan(scope, terms, {a.ns_id: 1.0})
     assert plan.summed == after
     # The candidate statement's lexical arm, the reader's bitmap holding group index 0.
     params: dict[str, Any] = {"org_id": a.org_id, "rg": [0]}

@@ -110,6 +110,11 @@ PROJECT, PHOENIX = postings.term_id("project"), postings.term_id("phoenix")
 MIGRATION = (postings.term_id("payment"), postings.term_id("migration"))
 
 
+def _one_namespace(chunks: int, length: int, held: dict[int, TermStats]) -> ScopeStats:
+    """A scope of namespace NS alone, of `chunks` chunks of `length` words, holding `held`."""
+    return ScopeStats(chunks, length, {t: {NS: s} for t, s in held.items()}, (NS,))
+
+
 @pytest.mark.parametrize(
     ("kept", "query"),
     [
@@ -130,7 +135,7 @@ def test_a_name_that_shares_a_word_with_the_term_adds_nothing(kept: list[str], q
     held_terms = {t: TermStats(n, ((0, 0, n),)) for t, n in ((PROJECT, 4), (PHOENIX, 6))}
     held_terms |= {t: TermStats(1, ((0, 0, 1),)) for t in MIGRATION}
     base = Summed(10, 10.0, {t: 9.0 for t in leg.terms()})
-    idfs = leg_domain.summed(base, ScopeStats(10, 100, held_terms), leg).idfs
+    idfs = leg_domain.summed(base, _one_namespace(10, 100, held_terms), leg).idfs
     dfs = {PROJECT: 4, PHOENIX: 6}
     assert {t: idfs[t] for t in leg.words} == {t: bm25.idf(dfs[t] + 1, 10) for t in leg.words}
     # A passage that says "Project Phoenix" once holds no other name.
@@ -157,7 +162,7 @@ def test_a_name_that_holds_another_names_words_adds_nothing(query: str) -> None:
     held_terms = {ARR: TermStats(2, ((0, 0, 2),))}
     held_terms |= {t: TermStats(3, ((0, 0, 3),)) for t in (ANNUAL, *RECURRING)}
     base = Summed(10, 10.0, {t: 9.0 for t in leg.terms()})
-    idfs = leg_domain.summed(base, ScopeStats(10, 100, held_terms), leg).idfs
+    idfs = leg_domain.summed(base, _one_namespace(10, 100, held_terms), leg).idfs
     assert idfs[ARR] == bm25.idf(2 + 3, 10)
     assert leg_domain.statement_names(leg.names, leg.terms()) == [list(RECURRING)]
 
@@ -165,7 +170,7 @@ def test_a_name_that_holds_another_names_words_adds_nothing(query: str) -> None:
 def _stats() -> ScopeStats:
     """Five chunks, erasure in two, ledger in two, Quillfeather in one, none in two of them."""
     held = {t: TermStats(n, ((0, 0, n),)) for t, n in ((ERASURE, 2), (LEDGER, 2), (QUILL, 1))}
-    return ScopeStats(5, 50, held)
+    return _one_namespace(5, 50, held)
 
 
 def test_a_words_document_frequency_counts_the_chunks_of_the_word_or_another_name() -> None:
@@ -193,7 +198,7 @@ def _chunk(doc: int, counts: dict[int, int]) -> list[Any]:
 async def _scores(shard: SearchShard, leg: leg_domain.Synonyms, room: int = 5) -> dict[int, Any]:
     """Each lexical row of a statement with `leg`, by document: (score, named)."""
     idfs = leg_domain.summed(Summed(5, 10.0, {t: 0.0 for t in leg.terms()}), _stats(), leg).idfs
-    reads = [TermRead(t, None, None) for t in leg.terms()]
+    reads = [TermRead(NS, t) for t in leg.terms()]
     sql, params, _ = store.candidate_sql(
         ORG, [NS], [], {}, _scope(ANA), reads, idfs, 10.0,
         keep=10, lexical=10, coarse=8, synonyms=leg, room=room,
@@ -265,7 +270,7 @@ async def test_the_statement_returns_at_most_the_quarter_of_the_names_alone_apar
 
 def test_a_statement_without_the_leg_carries_no_second_term_set() -> None:
     sql, params, _ = store.candidate_sql(
-        ORG, [NS], [], {}, _scope(ANA), [TermRead(ERASURE, None, None)], {ERASURE: 1.0}, 10.0,
+        ORG, [NS], [], {}, _scope(ANA), [TermRead(NS, ERASURE)], {ERASURE: 1.0}, 10.0,
         keep=10, lexical=10, coarse=8,
     )  # fmt: skip
     assert "x_names" not in params and "x_names" not in sql and "named" not in params

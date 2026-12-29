@@ -382,7 +382,7 @@ On the Documents page, the list is sorted by **Latest upload** (newest write fir
 at the source** (newest first by the date of each document at its source, or its write
 time when it has none: `knowledge.list` with `order: "recent"`), both ordered and paged
 by the server, or by title, chunks or size over the documents loaded so far (on a phone,
-the sort is in the **View** menu beside **Dates**). A server a
+the sort is in the **View** menu below the search field). A server a
 release behind lists by upload only, so the sort goes back to **Latest upload** and says
 the other is not available. See [listing by date](knowledge.md#listing-by-date).
 
@@ -2340,7 +2340,22 @@ are not available, with no action.
 
 The Documents page (`/documents`) holds knowledge documents. Documents are files and
 pages; a collection groups them and is what you share. A `/library` address opens this
-page, with its query string. There a person can:
+page, with its query string.
+
+On a phone, **Sources** and **Add** sit beside the title. Choose a place, then search by
+title, file or tag. **Find a passage** searches inside documents. Open **Tools** for **Dates**,
+**Checks** and **Query history**. When only **Dates** is available it appears directly.
+The filter button opens **View** to sort or narrow the list. Inside a collection, its
+actions menu offers **New collection**.
+
+To give an agent a current document, open the row's actions and choose **Copy for agent**.
+Paste the reference into the agent's conversation. It names `loom_fetch` and supplies the
+document's namespace and source URI. It omits the document text and your Loom credentials.
+The agent needs read access. The reference follows the current document at that address.
+**Copy URI** copies just the address. Use it for a past version or an address reserved
+for catalogue cards or entities, where **Copy for agent** is unavailable.
+
+On the Documents page a person can:
 
 - add a file, which is uploaded for the server's extractor, badged beforehand with the
   format `knowledge.formats` says it is read as, and whose ingest is followed to the
@@ -2380,7 +2395,7 @@ page, with its query string. There a person can:
   them (`knowledge.inspect` `decisions_of`; `knowledge.source.inspect` `decisions`), and
   a restore's notice counts the decisions it brought back;
 - list a namespace's or a collection's deleted documents with **Recently deleted**, an
-  icon at the end of the figures line (on a phone, in the **View** menu beside **Dates**)
+  icon at the end of the figures line (on a phone, in the **View** menu below the search field)
   (`knowledge.list` `deleted_only`; on All documents it stays in view,
   unavailable with its reason): newest first, each with why it was deleted, by whom for
   a writer, and what a restore brings back of its decisions, with a search over the
@@ -2498,7 +2513,7 @@ and pinned memories at session start (`namespace.list_mine`); one not taken up o
 **My files**, which is in them wherever the knowledge search spans personal collections,
 and **All documents** say nothing of it.
 
-**Share**, beside **Add document** (its icon alone on a phone), opens the collection's
+**Share**, beside **Add document** or the audience on a phone, opens the collection's
 members in place for its admins (`grants.*`), titled with the collection's title and
 adding a member as a viewer unless another role is picked, with who else can see it through each
 parent listed beneath them, read-only and linked to the parent; anyone else gets **See
@@ -3174,11 +3189,11 @@ its inbox after its state. The text comes from one read of the inbox's open ques
 you, which the card shares for 30 seconds; an inbox whose shared read lacks a question
 listed, as one asked since, is read once more. A question whose text could not be read is
 named by its inbox. A memory row names its key, its writer (the agent, and the
-user or session it is filed under) and a high sensitivity. Under the key a steward line
-has one of four forms: "Steward `<name>`", followed by what keeps the steward from acting
-and by "falls to `<name>`" or "nobody can act"; "No steward; the namespace's fallback is
-`<name>`" when a fallback steward can act; "No steward"; or "Steward: not available" when
-the stewards could not be read. A review, a report or another entry about a memory or a
+user or session it is filed under) and a high sensitivity. Under the key, **Review owner**
+names the person or group responsible for following up. If that owner cannot act, the
+row explains why and names the **Backup owner** when one is available. **No review owner**
+means the item has no assigned owner. **Review owner unavailable** means Loom could
+not check the assignment. A review, a report or another entry about a memory or a
 document carries the same line. Two lines of numbers follow. The first holds the window's
 numbers, which are the key's: "Served N× to A agents, of the namespace's M reads in the
 last D days", then the runs the key was served to, "R runs: P passed, F failed, U ungraded
@@ -4859,8 +4874,8 @@ rejected and rewritten in the last 30 days, and, in a namespace with a mirrored 
 source, which searches the curator counts there), **Owners & review dates** (how many
 items are in each review state and how many have nobody to act, the inbox of the
 [weekly reminder](../architecture/stewardship.md#reminders) or that reminders are off or
-not posted, the newest reminder with a link to its task, and a link to the Stewardship
-tab), **Needs a second look**
+not posted, the newest reminder with a link to its task, and a link to
+**Owners & review dates** unless the list is too large to load), **Needs a second look**
 (facts with an open report that they are incorrect or outdated, facts reported harmful,
 and facts used by runs graded fail; a reported fact's count links to its report in
 the Reports tab, or to its reports there when it has several; under a reported fact's

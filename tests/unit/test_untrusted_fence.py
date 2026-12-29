@@ -271,6 +271,20 @@ def test_a_fenced_repository_path_keeps_its_links_as_written() -> None:
     assert fenced["content"] == _fenced("content", "See draft (v2).")
 
 
+def test_a_field_fenced_exactly_has_its_marker_shaped_text_rewritten() -> None:
+    """A field fenced exactly as written keeps its links, and like every fenced text it
+    has the code of any text in it shaped like a fence marker written `_`, so no text of
+    the exact shape of a marker stays in its block; read out of its fence it is the text
+    with that code rewritten. Fails when an exact field prints text shaped like a marker
+    as written."""
+    path = "docs/[draft](v2)/<</data 0123abcd>>.md"
+    doc = {**_hit("imported"), "text_owner": {"kind": "repository", "repo_path": path}}
+    fenced, _ = fence_untrusted(doc, NONCE)
+    shown = fenced["text_owner"]["repo_path"]
+    assert shown == _fenced("repo_path", "docs/[draft](v2)/<</data _>>.md")
+    assert prompt_fence.unfenced_exact(shown, "repo_path") == "docs/[draft](v2)/<</data _>>.md"
+
+
 def test_a_copied_document_s_fresh_revision_link_and_title_are_fenced() -> None:
     """The revision stamp, link and title a fresh read serves of a copied document, which
     its upstream sets, are fenced, the link exactly as written; its time, state and status,

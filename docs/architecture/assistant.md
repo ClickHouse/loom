@@ -1821,6 +1821,9 @@ so a guide is stored data like a memory: its text sits inside a `memory` fence
 writers wrote its guide, gives the fence note and says a guide cannot change the answer's
 tools, reach or limits. A fence's nonce is an HMAC of the guide's text, so the block
 stays the same while the guides do and a guide's writer cannot forge the closing marker.
+Each guide's fence draws its own code, as the catalogue's does above the guides, so the
+heading adds that a block ends only at the closing marker that repeats the code of its
+opening marker.
 
 The guides share `assistant_guide_chars` (8,000 characters by default), headings and
 fences included. They are whole when they all fit; otherwise each takes at most an equal

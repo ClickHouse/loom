@@ -11,6 +11,7 @@ import pytest
 from server.core.ch import sequential_reads_active
 from server.erasure.app import saga_steps
 from server.erasure.store import census, mutations, predicates, steps_ledgers
+from server.memory.domain.trust import names_user
 
 TABLE = "loom.answer_feedback"
 
@@ -42,7 +43,7 @@ def test_the_user_predicate_names_labeler_asker_actor_and_a_user_audience() -> N
         assert column in person, column
     # A person's key and a principal of automation, each read as `names_user` reads one.
     for column in ("labeler", "actor"):
-        assert predicates.names_user(column) in person, column
+        assert names_user(column) in person, column
     assert predicates.FEEDBACK_PERSON_UP_TO.startswith(f"({person} AND ")
     assert "toStartOfSecond(ts) <= {recorded_at:DateTime}" in predicates.FEEDBACK_PERSON_UP_TO
 

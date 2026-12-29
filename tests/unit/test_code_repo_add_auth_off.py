@@ -20,7 +20,7 @@ async def test_auth_off_adder_becomes_maintainer(monkeypatch: pytest.MonkeyPatch
     from server.code.app.index import bootstrap
 
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: False)
-    monkeypatch.setattr(repo_admin, "current_caller", lambda: ("", None))
+    monkeypatch.setattr(repo_admin, "current_auth", lambda: None)
     monkeypatch.setattr(repo_admin, "_namespace_taken", AsyncMock(return_value=False))
     monkeypatch.setattr("server.code.app.index.erasing.refuse_erased", AsyncMock())
     monkeypatch.setattr(

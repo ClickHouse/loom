@@ -264,3 +264,14 @@ async def test_a_boundary_still_checks_the_final_shipment(
     )
     assert source.bodies == ["pay"]
     assert response == {} and clock.await_count == 2
+
+
+async def test_dispatch_name_is_a_source_hint_even_with_no_static_callers(source):
+    source.node(
+        "send", '    routes = {"fast": express, "slow": queue}\n    return routes["fast"](job)'
+    )
+    answer = await verify.handle_code_verify(CodeVerifyInput(kind="unused", subject="send"))
+    assert answer.reason == "no_caller_edges"
+    (site,) = answer.model_dump(mode="json")["boundaries"]
+    assert site["owner"] == "send" and site["key"] == "fast" and site["line"] == 12
+    assert site["selection"] == {"name": "express", "line": 11}

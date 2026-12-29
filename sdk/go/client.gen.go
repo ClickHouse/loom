@@ -5702,6 +5702,12 @@ type OrgPlanOntologyOutput = wire.OrgPlanOntologyOutput
 // OrgPlanRow is a model used by Loom operations.
 type OrgPlanRow = wire.OrgPlanRow
 
+// OrgPlatformGrantsInput is the request to org.platform_grants.
+type OrgPlatformGrantsInput = wire.OrgPlatformGrantsInput
+
+// OrgPlatformGrantsOutput is the response from org.platform_grants.
+type OrgPlatformGrantsOutput = wire.OrgPlatformGrantsOutput
+
 // OrgRegisterOntologyInput is the request to org.register_ontology.
 type OrgRegisterOntologyInput = wire.OrgRegisterOntologyInput
 
@@ -5926,6 +5932,9 @@ type PlanRefusal = wire.PlanRefusal
 
 // PlanRow is a model used by Loom operations.
 type PlanRow = wire.PlanRow
+
+// PlatformGrantEntry is a model used by Loom operations.
+type PlatformGrantEntry = wire.PlatformGrantEntry
 
 // PointerIn is a model used by Loom operations.
 type PointerIn = wire.PointerIn
@@ -15157,6 +15166,16 @@ func (s OrgService) PlanOntology(ctx context.Context, opts ...Option[OrgPlanOnto
 	return callOperation[OrgPlanOntologyOutput](s.client, ctx, "org.plan_ontology", in)
 }
 
+// PlatformGrants calls org.platform_grants.
+// Use WithInput to supply additional request fields.
+func (s OrgService) PlatformGrants(ctx context.Context, opts ...Option[OrgPlatformGrantsInput]) (*OrgPlatformGrantsOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgPlatformGrantsOutput](s.client, ctx, "org.platform_grants", in)
+}
+
 // RegisterOntology calls org.register_ontology.
 func (s OrgService) RegisterOntology(ctx context.Context, in OrgRegisterOntologyInput) (*OrgRegisterOntologyOutput, error) {
 	if in.Org == "" {
@@ -17398,6 +17417,7 @@ var operationPolicies = map[string]operationPolicy{
 	"org.list_ontology":                      {idempotent: true, readOnly: false, replays: true},
 	"org.model_calls":                        {idempotent: true, readOnly: false, replays: true},
 	"org.plan_ontology":                      {idempotent: true, readOnly: false, replays: true},
+	"org.platform_grants":                    {idempotent: true, readOnly: false, replays: true},
 	"org.register_ontology":                  {idempotent: true, readOnly: false, replays: true},
 	"org.retention":                          {idempotent: true, readOnly: false, replays: true},
 	"org.scim.issue":                         {idempotent: false, readOnly: false, replays: false},

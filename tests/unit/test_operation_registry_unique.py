@@ -1,11 +1,11 @@
 """The op registry refuses a duplicate op name or MCP tool name at import, and a
-`dry_run_replays=False` on an op whose input takes no boolean `dry_run`.
+`keeps_answer=no_dry_run` on an op whose input takes no boolean `dry_run`.
 
 `OPERATIONS_BY_NAME` (and MCP's tool map) is a dict over the registry, so a
 second declaration under the same name — or two names that derive the same
-`loom_<name>` tool — would silently shadow the first on every transport. The gate
-reads `dry_run` from the input, so the switch on an op without the field would keep
-every call's replay.
+`loom_<name>` tool — would silently shadow the first on every transport. The rule
+reads `dry_run` from the input, so on an op without the field it would keep every
+call's replay.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import dataclasses
 import pytest
 from pydantic import BaseModel
 
-from server.operations.base import Operation, Role
+from server.operations.base import Operation, Role, no_dry_run
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME, index_by_name
 
 
@@ -69,11 +69,11 @@ class _Dry(BaseModel):
 
 @pytest.mark.parametrize("model", [_M, _DryText])
 def test_a_dry_run_switch_needs_a_boolean_dry_run_field(model: type[BaseModel]) -> None:
-    op = dataclasses.replace(_op("x.set"), input_model=model, dry_run_replays=False)
-    with pytest.raises(ValueError, match="'x.set' declares dry_run_replays=False"):
+    op = dataclasses.replace(_op("x.set"), input_model=model, keeps_answer=no_dry_run)
+    with pytest.raises(ValueError, match="'x.set' declares keeps_answer=no_dry_run"):
         index_by_name([op])
 
 
 def test_a_dry_run_switch_on_a_boolean_dry_run_field_is_admitted() -> None:
-    op = dataclasses.replace(_op("x.set"), input_model=_Dry, dry_run_replays=False)
+    op = dataclasses.replace(_op("x.set"), input_model=_Dry, keeps_answer=no_dry_run)
     assert index_by_name([op]) == {"x.set": op}

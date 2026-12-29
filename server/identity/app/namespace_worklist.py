@@ -18,6 +18,7 @@ from server.auth.context import current_auth
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import ValidationError
+from server.core.principals import subject_in
 from server.identity.api.models_worklist import (
     NamespaceWorklistInput,
     NamespaceWorklistOutput,
@@ -45,19 +46,19 @@ from server.settings import settings
 
 async def caller_on(org: str, namespace: str) -> Caller:
     """The highest of admin, writer and viewer the token holds on the namespace, asked
-    of the gate, with the token's subject. With no principal the role is admin where the
-    deployment requires no auth and viewer otherwise: a role that cannot be verified
-    withholds the kinds above it."""
+    of the gate, with who the token is in `org` (`subject_in`). With no principal the role
+    is admin where the deployment requires no auth and viewer otherwise: a role that
+    cannot be verified withholds the kinds above it."""
     from server.auth.authz import CachedGate
 
     auth = current_auth()
     if auth is None:
         return Caller("viewer" if settings.auth_actually_required() else "admin", "")
-    gate = CachedGate(auth, org)
+    gate, subject = CachedGate(auth, org), subject_in(auth, org)
     for role in (Role.ADMIN, Role.WRITER):
         if await gate.admits(namespace, role):
-            return Caller(role.name.lower(), auth.subject)
-    return Caller("viewer", auth.subject)
+            return Caller(role.name.lower(), subject)
+    return Caller("viewer", subject)
 
 
 async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceWorklistOutput:
