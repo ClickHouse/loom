@@ -246,7 +246,7 @@ test("the Decisions tab lists a waiting decision with its marks, and Confirm tak
     action: "confirm",
     if_match_sha256: row.content_sha256,
   });
-  await expect(page.getByText("Nothing from conversations you were in.")).toBeVisible();
+  await expect(page.getByText("Nothing you took part in, own or confirmed.")).toBeVisible();
 });
 
 test("a writer marks a waiting decision wrong, finds it under Marked wrong, and Reopen takes it back", async ({
