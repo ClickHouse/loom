@@ -30403,6 +30403,7 @@ class KnowledgeSourceExposureRoot(TypedDict, total=False):
     title: NotRequired[str]
     kind: Required[str]
     items: NotRequired[Optional[int]]
+    members: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceCheckInput(TypedDict, total=False):

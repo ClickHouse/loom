@@ -20,6 +20,7 @@ from loom import _person_only
 from server.cli import knowledge_source as cli
 from server.core.hashing import sha256_text
 from server.knowledge.app import mining_view
+from server.knowledge.domain import rolling
 from server.knowledge.domain import sources as source_domain
 from tests.unit.cli_commands import session_of
 from tests.unit.cli_notes import NOTED, NOTES, UNAPPLIED
@@ -719,7 +720,14 @@ def test_turning_on_a_rolling_source_whose_stored_switch_mines_nothing_warns_fir
         org="acme", namespace="docs", name="decks", kind="gdrive", source_id="id-decks"
     )
     views = mining_view.views(
-        "acme", [(held, "")], {}, None, frozenset(), {}, op="knowledge.source.inspect"
+        "acme",
+        [(held, "")],
+        {},
+        None,
+        frozenset(),
+        {},
+        windows={"decks": rolling.rolling_of(held)},
+        op="knowledge.source.inspect",
     )
     view = asyncio.run(views)["decks"]
     seen = _inspected_as(monkeypatch, capsys, view.model_dump(mode="json"))

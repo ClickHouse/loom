@@ -619,6 +619,17 @@ def _purged_on_removal(src: KnowledgeSource, window: rolling.Rolling | None) -> 
     return src.active and window is not None
 
 
+async def _windowed(
+    srcs: Sequence[KnowledgeSource],
+    details: Mapping[str, Mapping[str, Any]],
+    contracts: Mapping[str, CardContract],
+) -> tuple[dict[str, rolling.Rolling | None], bool]:
+    """The windows of `srcs` (`windows_shown`) and whether removing a rolling one of them
+    purges its copies (`_removals_purge`), read once for an answer's entries."""
+    windows = windows_shown(srcs, details, contracts)
+    return windows, await _removals_purge(srcs, windows)
+
+
 async def _removals_purge(
     srcs: Sequence[KnowledgeSource], windows: Mapping[str, rolling.Rolling | None]
 ) -> bool:
@@ -2288,8 +2299,7 @@ async def handle_knowledge_source_list(
         admin_role=viewer.admin,
         op="knowledge.source.list",
     )
-    windows = windows_shown(found, sync_details, cards.contracts)
-    purge = await _removals_purge(found, windows)  # each entry's `removal_purges`, read once
+    windows, purge = await _windowed(found, sync_details, cards.contracts)
     rated: list[KnowledgeSource] = []  # the sources whose budget the caller may be shown
     shown_details: list[bool] = []  # per source, whether the caller is shown its details
     synced: set[str] = set()  # the sources whose sync block the caller is shown
@@ -2337,7 +2347,7 @@ async def handle_knowledge_source_list(
                     assignment=assignment,
                     mail=s.name in cards.mailed,
                 ),
-                mine_decisions=_mines(s, views.get(s.name)),
+                mine_decisions=_mines(s, views.get(s.name), windows[s.name]),
                 discover_org_wide=s.discover_org_wide,
                 repo=s.repo,
                 **options_shown(s, shown=details),
@@ -2386,7 +2396,15 @@ async def handle_knowledge_source_list(
     )
     counts = await _fill_mining(input.org, found, entries, synced, op="knowledge.source.list")
     await _fill_mining_views(
-        input.org, found, entries, views, synced, counts, mail, op="knowledge.source.list"
+        input.org,
+        found,
+        entries,
+        views,
+        synced,
+        counts,
+        mail,
+        windows=windows,
+        op="knowledge.source.list",
     )
     applied = await _fill_unresolved(input, found, entries)
     await _fill_listed_profiles(
@@ -3016,7 +3034,7 @@ async def handle_knowledge_source_inspect(
             admin=lambda: viewer.admin(src),
             op="knowledge.source.inspect",
         )
-        window = windows_shown([src], {src.name: detail}, cards.contracts)[src.name]
+        windows, purge = await _windowed([src], {src.name: detail}, cards.contracts)
         mapped = await _reads_as_shown(src, viewer)
         output = KnowledgeSourceInspectOutput(
             name=src.name,
@@ -3047,7 +3065,7 @@ async def handle_knowledge_source_inspect(
                 assignment=assignment,
                 mail=src.name in cards.mailed,
             ),
-            mine_decisions=_mines(src, views.get(src.name)),
+            mine_decisions=_mines(src, views.get(src.name), windows[src.name]),
             discover_org_wide=src.discover_org_wide,
             reads_as=mapped.mapping,
             reads_as_person=mapped.persons,
@@ -3058,9 +3076,7 @@ async def handle_knowledge_source_inspect(
             identity_kind=src.identity_kind if src.identity_stream else "",
             repo=src.repo,
             **options_shown(src, shown=details),
-            **_terms_shown(
-                src, window, shown=details, purge=await _removals_purge([src], {src.name: window})
-            ),
+            **_terms_shown(src, windows[src.name], shown=details, purge=purge),
             worker=registration.worker,
             assignment=_own_assignment(src, assignment),
             exclusions=[
@@ -3078,12 +3094,7 @@ async def handle_knowledge_source_inspect(
             output.sync.copies_withheld = await store.count_assigned_copies(
                 src.org, src.namespace, src.source_id
             )
-        if total := output.sync.containers_total:
-            # Inspect serves no health: the bound is the one list judges by.
-            now = utc_now()
-            health = sync_health.health_of_details([src], {src.source_id: detail}, {}, now)
-            bound = health[src.source_id].lag_bound_s
-            output.sync.lagging_container = lagging_container(total, detail, bound, now)
+        _fill_lagging(src, output, detail)
         await _fill_revocations(
             src.org,
             src.namespace,
@@ -3101,7 +3112,15 @@ async def handle_knowledge_source_inspect(
                 src.org, [src], [output], synced, op="knowledge.source.inspect"
             )
             await _fill_mining_views(
-                src.org, [src], [output], views, synced, counts, mail, op="knowledge.source.inspect"
+                src.org,
+                [src],
+                [output],
+                views,
+                synced,
+                counts,
+                mail,
+                windows=windows,
+                op="knowledge.source.inspect",
             )
         await _fill_access_counts(
             src.org,
@@ -3134,6 +3153,18 @@ async def handle_knowledge_source_inspect(
         await _fill_overlaps(src, output, detail, side, details=details)
         await _fill_observed(src, output, viewer)
         return output
+
+
+def _fill_lagging(
+    src: KnowledgeSource, output: KnowledgeSourceInspectOutput, detail: Mapping[str, Any]
+) -> None:
+    """An inspected source's `lagging_container`, when its sync state counts containers
+    (`detail`). Inspect serves no health: the bound is the one list judges by."""
+    if total := output.sync.containers_total:
+        now = utc_now()
+        health = sync_health.health_of_details([src], {src.source_id: detail}, {}, now)
+        bound = health[src.source_id].lag_bound_s
+        output.sync.lagging_container = lagging_container(total, detail, bound, now)
 
 
 async def _fill_observed(
@@ -6685,10 +6716,13 @@ def _require_select_fields(src: KnowledgeSource, sent: KnowledgeSourceMiningOpti
         )
 
 
-def _mines(src: KnowledgeSource, view: GovernanceView | None) -> bool:
-    """Whether `src` mines, an assigned source's switch read from its controls as the
-    page's governance view carries them (`mining.mines`)."""
-    return mining.mines(src, view.mining_json if view is not None else "")
+def _mines(
+    src: KnowledgeSource, view: GovernanceView | None, window: rolling.Rolling | None
+) -> bool:
+    """Whether `src`, under `window` (`windows_shown`), mines, an assigned source's switch
+    read from its controls as the page's governance view carries them (`mining.mines`)."""
+    raw = view.mining_json if view is not None else ""
+    return mining.mines(src, raw, windowed=window is not None)
 
 
 async def _fill_mining(
@@ -6740,14 +6774,15 @@ async def _fill_mining_views(
     counts: Mapping[str, mining_store.Counts] | None,
     mail: Mapping[tuple[str, str], str] | None,
     *,
+    windows: Mapping[str, rolling.Rolling | None],
     op: str,
 ) -> None:
     """The `mining` view of each entry whose sync block the caller is shown (`shown`, by
     name): its mining options from the page's governance views, the page's mining `counts`
     (`_fill_mining`), each selected channel's name and each channel waiting for the notice
-    that names mining as the entry shows them, and the mail sources among them by the
-    page's cards (`mail`, `_mail_cards`, None when unread; `mining_view.views`). A failed
-    read is noted for `op`."""
+    that names mining as the entry shows them, the mail sources among them by the page's
+    cards (`mail`, `_mail_cards`, None when unread) and each source's window by name
+    (`windows_shown`; `mining_view.views`). A failed read is noted for `op`."""
     picked = [(s, e) for s, e in zip(found, entries, strict=True) if s.name in shown]
     if not picked:
         return
@@ -6763,6 +6798,7 @@ async def _fill_mining_views(
         counts,
         None if mail is None else {sid for _, sid in mail},
         waiting,
+        windows=windows,
         op=op,
     )
     for s, e in picked:

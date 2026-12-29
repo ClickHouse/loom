@@ -235,15 +235,14 @@ CitedCopy = tuple[str, str, str, int, datetime | None]
 
 
 async def copy_window_ends(org: str, copies: Collection[CitedCopy]) -> dict[CitedCopy, datetime]:
-    """The end of the window of each copy of `copies` whose source is rolling and recorded
+    """The end of the window of each copy of `copies` whose source is under one
+    (`source_windows.windows`, a worker-fed source's from its terms in force) and recorded
     its revision before mining it (`rolling.MINED_KEY`, `rolling.window_end`), as the
     decisions mined from it carry it. A copy of another source, or one no recorded range
     judges (one mined before mining was turned on, the backfill's revision 0 on an edge
     written before then, or one whose range was dropped once its decisions were stamped),
-    has none. One read of the source and one of its ranges for
-    each source named; a failed read raises."""
-    from server.knowledge.store import sources as source_store
-
+    has none. One read of the source, of a worker-fed source's window, and of its ranges
+    for each source named; a failed read raises."""
     by_source: dict[tuple[str, str], set[CitedCopy]] = {}
     for copy in copies:
         if copy[1]:
@@ -251,8 +250,10 @@ async def copy_window_ends(org: str, copies: Collection[CitedCopy]) -> dict[Cite
     ends: dict[CitedCopy, datetime] = {}
     for (namespace, name), cited in sorted(by_source.items()):
         src = await source_store.get_source(org, namespace, name)
-        window = rolling.rolling_of(src) if src is not None else None
-        if src is None or window is None:
+        if src is None:
+            continue
+        window = (await source_windows.windows([src]))[src.source_id]
+        if window is None:
             continue
         uris = sorted({copy[2] for copy in cited})
         states = await source_store.read_states(

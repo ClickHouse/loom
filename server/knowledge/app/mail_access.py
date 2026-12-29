@@ -18,24 +18,31 @@ A message from a sender outside the org's verified domains is kept as the source
 until its declared contract is stored no outside body is stored. A deployment with no
 cell router verifies no domain, so there every sender is outside; a router that does not
 answer refuses the put (`inside_domains`).
+
+A mail source every reader of its namespace reads needs a person's acknowledgement of
+what it exposes: its mailboxes, each with its member count and the threads it holds
+(`exposure`).
 """
 
 from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Final
 
 from server.auth import identity_index
 from server.core import instances, mail_domains
+from server.core.ch import sequential_reads
 from server.core.errors import BackendUnavailableError
 from server.core.hashing import sha256_text
 from server.core.ttl_cache import MISS, TtlCache
 from server.knowledge.app import conformance
 from server.knowledge.domain import access_list
+from server.knowledge.domain import exposure as exposure_rules
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.email_thread import SenderRules
+from server.knowledge.domain.kinds.base import Exposure
 from server.knowledge.domain.mail_guard import (
     MAIL_TERMS_MIGRATION,
     MailConfig,
@@ -43,7 +50,7 @@ from server.knowledge.domain.mail_guard import (
     terms_line,
 )
 from server.knowledge.domain.source_contract import Terms
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource, json_object
 from server.knowledge.store import sources as store
 
 log = logging.getLogger(__name__)
@@ -155,6 +162,25 @@ async def list_for(
     return access if _matches(access, reported) else None
 
 
+async def exposure(src: KnowledgeSource, mailboxes: Sequence[str], *, adding: bool) -> Exposure:
+    """What the mail source `src` naming `mailboxes` exposes read collection-wide, as its
+    acknowledgement shows and hashes it (`exposure.mailbox_exposure`): each mailbox, with
+    the members its worker last reported in a complete listing, from the source's sync
+    state, and the threads a stored source every reader of its namespace reads holds from
+    it (not counted while `adding`). A sequential read of each; one that fails raises."""
+    from server.knowledge.app.mail_guard import stored_entries  # it imports this module
+
+    with sequential_reads():
+        states = await store.read_states(src.org, src.namespace, {src.name: src.source_id})
+        threads = (
+            None
+            if adding or src.access != NAMESPACE_ACCESS
+            else await store.count_mailbox_threads(src.org, src.namespace, src.source_id)
+        )
+    detail = json_object((states.get(src.name) or {}).get("detail", ""))
+    return exposure_rules.mailbox_exposure(mailboxes, stored_entries(detail), threads)
+
+
 def terms_answer(config: MailConfig, declared: Terms | None, admin: Terms | None) -> dict[str, Any]:
     """What a mail source's answers carry of its terms, so no client computes them: the
     Terms line (`mail_guard.terms_line`) and the rule its outside senders are kept under,
@@ -221,6 +247,7 @@ __all__ = [
     "MISMATCH",
     "TOO_LARGE",
     "check_access",
+    "exposure",
     "fleet_unread",
     "inside_domains",
     "list_for",

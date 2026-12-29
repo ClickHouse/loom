@@ -54,11 +54,19 @@ from server.knowledge.api.models_exposure import (
     KnowledgeSourceExposureRoot,
     KnowledgeSourcePathOffer,
 )
-from server.knowledge.app import document_rules, mirror_readiness, source_gates, source_probes
+from server.knowledge.app import (
+    document_rules,
+    mail_access,
+    mail_guard,
+    mirror_readiness,
+    source_gates,
+    source_probes,
+)
 from server.knowledge.domain import exposure, kinds
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.exposure import COLLECTION_WIDE_ACK_MIGRATION
 from server.knowledge.domain.kinds import Exposure, PathOffer, Support
+from server.knowledge.domain.mail_guard import MailConfig, named_mailboxes
 from server.knowledge.domain.source_contract import Word
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as store
@@ -286,7 +294,9 @@ def wire_exposure(found: Exposure) -> KnowledgeSourceExposure:
     """`found` as a dry run answers it."""
     return KnowledgeSourceExposure(
         roots=[
-            KnowledgeSourceExposureRoot(id=r.id, title=r.title, kind=r.kind, items=r.items)
+            KnowledgeSourceExposureRoot(
+                id=r.id, title=r.title, kind=r.kind, items=r.items, members=r.members
+            )
             for r in found.roots
         ],
         more_roots=found.more_roots,
@@ -326,11 +336,17 @@ _EXPOSURE_READERS: Final[Mapping[str, _ExposureReader]] = MappingProxyType(
 )
 
 
-async def exposure_of(src: KnowledgeSource, *, credential: str = "", adding: bool) -> Exposure:
-    """What `src` exposes. A shared source of a kind in `_EXPOSURE_READERS` reads it
-    through its credential, refused as the op refuses a probe. Any other is its items as
-    roots (`exposure.source_roots`, a source assigned to a worker's from its history row),
-    with the copies a stored assignment holds counted (`exposure.stored_exposure`)."""
+async def exposure_of(
+    src: KnowledgeSource, *, credential: str = "", adding: bool, mailboxes: Sequence[str] = ()
+) -> Exposure:
+    """What `src` exposes. A mail source's is the `mailboxes` its card names, with their
+    members and threads (`mail_access.exposure`). A shared source of a kind in
+    `_EXPOSURE_READERS` reads it through its credential, refused as the op refuses a
+    probe. Any other is its items as roots (`exposure.source_roots`, a source assigned to
+    a worker's from its history row), with the copies a stored assignment holds counted
+    (`exposure.stored_exposure`)."""
+    if mailboxes:
+        return await mail_access.exposure(src, mailboxes, adding=adding)
     read = _exposure_reader(src)
     if read is not None and credential:
         from server.knowledge.app import sources as source_ops  # it imports this module
@@ -350,11 +366,20 @@ def _exposure_reader(src: KnowledgeSource) -> _ExposureReader | None:
     return _EXPOSURE_READERS.get(src.kind) if src.credential_mode == "shared" else None
 
 
-async def preview(src: KnowledgeSource, *, credential: str = "", adding: bool) -> Preview:
-    """The acknowledgement `src` would take now: what it exposes, its collection's readers
-    and the hash over both."""
-    found = await exposure_of(src, credential=credential, adding=adding)
-    readers = await collection_readers.readers(src.org, src.namespace)
+async def preview(
+    src: KnowledgeSource,
+    *,
+    credential: str = "",
+    adding: bool,
+    mailboxes: Sequence[str] = (),
+    readers: collection_readers.Readers | None = None,
+) -> Preview:
+    """The acknowledgement `src` would take now: what it exposes (`exposure_of`, a mail
+    source's `mailboxes`), its collection's readers, read here unless the caller read them
+    (`readers`), and the hash over both."""
+    found = await exposure_of(src, credential=credential, adding=adding, mailboxes=mailboxes)
+    if readers is None:
+        readers = await collection_readers.readers(src.org, src.namespace)
     return Preview(found, readers, exposure.ack_hash(found, readers.count))
 
 
@@ -377,9 +402,11 @@ async def register(
     needs: bool,
     declaration_missing: bool = False,
     credential: str = "",
+    mailboxes: Sequence[str] = (),
 ) -> Registered:
     """`src` as a registration that `needs` the acknowledgement stores it. A person's call
-    over HTTP with the hash the source takes now stores the acknowledgement. Once every
+    over HTTP with the hash the source takes now (a mail source's over the `mailboxes` it
+    names) stores the acknowledgement. Once every
     live process keeps acknowledgements, a person's call over HTTP is refused without a
     needed declaration (422 upstream_rights_missing) or acknowledgement (422
     acknowledgement_required), and with another hash (409 preview_changed). Any other
@@ -402,7 +429,7 @@ async def register(
         if person and await keeping():
             raise _acknowledgement_required()
         return _due(src, "collection_wide_ack", sent, "acknowledgement_due")
-    now = await preview(src, credential=credential, adding=True)
+    now = await preview(src, credential=credential, adding=True, mailboxes=mailboxes)
     try:
         widening.require_preview(sent, now.ack_hash, needs="")
     except PreconditionFailedError:
@@ -458,9 +485,13 @@ async def update_answer(src: KnowledgeSource, *, rights: str | None) -> dict[str
     """An update's dry run sent alone: the acknowledgement `src` would take now, with the
     declaration `rights` when sent; None when it needs none."""
     row = declared(src, rights)
-    if not await _needs_now(row):
+    mail = await stored_mail(row)
+    if not needs(row, mail=mail is not None):
         return None
-    return (await preview(row, credential=_credential(row), adding=False)).answer()
+    found = await preview(
+        row, credential=_credential(row), adding=False, mailboxes=named_mailboxes(mail)
+    )
+    return found.answer()
 
 
 def require_rights_target(src: KnowledgeSource, rights: str | None) -> None:
@@ -481,20 +512,29 @@ async def acknowledge(src: KnowledgeSource, *, sent: str | None, rights: str | N
     the readers read under the lease. A declaration that leaves the source needing none
     clears its acknowledgement and due stamp; one sent without a hash that leaves it
     needing an acknowledgement it does not hold is refused once every live process keeps
-    acknowledgements (422 acknowledgement_required), and before that stores it due."""
+    acknowledgements (422 acknowledgement_required), and before that stores it due. A mail
+    source's card is read again under the lease too, since its mailboxes are what it
+    exposes."""
     from server.knowledge.app import sources as source_ops  # it imports this module
 
     document_rules.require_person("collection_wide_ack")
     seen = declared(src, rights)
+    seen_mail = await stored_mail(seen) if sent is not None else None
     found = (
-        await exposure_of(seen, credential=_credential(seen), adding=False)
+        await exposure_of(
+            seen,
+            credential=_credential(seen),
+            adding=False,
+            mailboxes=named_mailboxes(seen_mail),
+        )
         if sent is not None
         else None
     )
     async with source_ops.sources_lease(src.org, src.namespace):
         fresh = await source_ops.fresh_under_lease(src, "knowledge.source.update")
         row = declared(fresh, rights)
-        need = await _needs_now(row)
+        mail = await stored_mail(row)
+        need = needs(row, mail=mail is not None)
         if sent is not None and found is not None:
             if not need:
                 raise BadConfigError(
@@ -502,8 +542,13 @@ async def acknowledge(src: KnowledgeSource, *, sent: str | None, rights: str | N
                     "upstream could restrict, so it takes no acknowledgement",
                     reason="nothing_to_acknowledge",
                 )
-            if fresh != src:
-                found = await exposure_of(row, credential=_credential(row), adding=False)
+            if fresh != src or mail != seen_mail:
+                found = await exposure_of(
+                    row,
+                    credential=_credential(row),
+                    adding=False,
+                    mailboxes=named_mailboxes(mail),
+                )
             readers = await collection_readers.readers(row.org, row.namespace)
             widening.require_preview(sent, exposure.ack_hash(found, readers.count), needs="")
             record = exposure.ack_record(_now(), readers.count, sent, found)
@@ -519,20 +564,48 @@ async def acknowledge(src: KnowledgeSource, *, sent: str | None, rights: str | N
     await recheck(row)
 
 
-def outgrown(held: KnowledgeSource, row: KnowledgeSource) -> bool:
+def outgrown(
+    held: KnowledgeSource,
+    row: KnowledgeSource,
+    *,
+    held_mailboxes: Sequence[str] = (),
+    mailboxes: Sequence[str] = (),
+) -> bool:
     """Whether `row`, a change of `held`, holds an acknowledgement given before it named a
-    root `held` did not (`exposure.adds_root`): one that covers less than the source then
-    exposes, as the hash it confirmed binds the roots. Removing roots keeps it."""
-    return bool(row.collection_wide_ack.get("at")) and exposure.adds_root(held, row)
+    root `held` did not (`exposure.adds_root`, a mail source's mailboxes before and after
+    the change): one that covers less than the source then exposes, as the hash it
+    confirmed binds the roots. Removing roots keeps it."""
+    return bool(row.collection_wide_ack.get("at")) and exposure.adds_root(
+        held, row, held_mailboxes=held_mailboxes, mailboxes=mailboxes
+    )
 
 
-def regrown(held: KnowledgeSource, row: KnowledgeSource) -> KnowledgeSource:
+def regrown(
+    held: KnowledgeSource,
+    row: KnowledgeSource,
+    *,
+    held_mailboxes: Sequence[str] = (),
+    mailboxes: Sequence[str] = (),
+) -> KnowledgeSource:
     """`row`, an update of `held`, stamped due when it outgrew its acknowledgement
     (`outgrown`) and is not due already: an update takes no acknowledgement beside another
     change, so the source card's Renew acknowledges what it exposes now."""
-    if row.ack_due_at or not outgrown(held, row):
+    if row.ack_due_at or not outgrown(
+        held, row, held_mailboxes=held_mailboxes, mailboxes=mailboxes
+    ):
         return row
     return exposure.with_ack(row, due=_now())
+
+
+async def mailboxes_written(
+    src: KnowledgeSource, before: MailConfig | None, after: MailConfig
+) -> None:
+    """After a card write that changed the mail fields of `src` from `before` to `after`,
+    under the sources lease its caller holds: stamp it due when the write named a mailbox
+    its acknowledgement did not cover (`regrown`)."""
+    row = regrown(src, src, held_mailboxes=named_mailboxes(before), mailboxes=after.mailboxes)
+    if row is not src:
+        await _write(row)
 
 
 def declared(src: KnowledgeSource, rights: str | None) -> KnowledgeSource:
@@ -549,21 +622,16 @@ def needs(src: KnowledgeSource, *, mail: bool = False) -> bool:
     return exposure.needs_ack(src, caps_of(src.kind), mail=mail)
 
 
-async def _needs_now(src: KnowledgeSource) -> bool:
-    """`needs` of `src`, a source assigned to a worker counted with the mail its stored
-    card names."""
-    return needs(src, mail=await stored_mail(src))
-
-
-async def stored_mail(src: KnowledgeSource) -> bool:
-    """Whether the stored card of `src`, a source assigned to a worker read
-    collection-wide, names mail; False for any other source."""
+async def stored_mail(src: KnowledgeSource) -> MailConfig | None:
+    """The mail fields the stored card of `src`, a source assigned to a worker read
+    collection-wide, names (`mail_guard.stored_config`, 503 for a card a later build
+    wrote); None for a card that names none, and for any other source."""
     if not domain.is_assigned(src) or src.access != domain.NAMESPACE_ACCESS:
-        return False
+        return None
     from server.knowledge.app import catalog_admin  # it imports the sources module
 
     card = await catalog_admin.stored_card(src)
-    return card is not None and exposure.names_mail(card["mail"])
+    return mail_guard.stored_config(card["mail"]) if card is not None else None
 
 
 def takes_ack(src: KnowledgeSource, *, mail: bool = False) -> bool:
@@ -938,6 +1006,7 @@ __all__ = [
     "exposure_of",
     "grant_hash",
     "keeping",
+    "mailboxes_written",
     "needs",
     "outgrown",
     "preview",

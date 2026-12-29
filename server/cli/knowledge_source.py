@@ -117,7 +117,11 @@ from server.core.hashing import sha256_text
 from server.core.principals import GROUP
 from server.knowledge.domain import rate_budget
 from server.knowledge.domain.audience_admission import CONVERSATION_RE
-from server.knowledge.domain.mail_guard import EXTERNAL_SENDERS
+from server.knowledge.domain.mail_guard import (
+    ATTACHMENT_NAMES,
+    AUTOMATED_SENDERS,
+    EXTERNAL_SENDERS,
+)
 from server.knowledge.domain.removals import REASONS
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
 
@@ -1868,13 +1872,13 @@ def _mailing(p: argparse.ArgumentParser, *, shape: bool) -> None:
     )
     p.add_argument(
         "--automated-senders",
-        choices=("include", "exclude"),
+        choices=AUTOMATED_SENDERS,
         default=None,
         help="Messages from automated senders: exclude (the default) leaves them out",
     )
     p.add_argument(
         "--attachment-names",
-        choices=("on", "off"),
+        choices=ATTACHMENT_NAMES,
         default=None,
         help="List attachment names and sizes in each message's turn; content is never read",
     )

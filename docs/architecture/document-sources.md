@@ -5385,8 +5385,10 @@ a source stored collection-wide that holds its own credential and whose kind's
 tracker source with no private container excepted), and for a source assigned to a
 worker (its reader a worker, a push or a table) that declared `per_item` upstream rights
 or carries mail. A dry run answers what it exposes (read through the source's credential
-for a kind `_EXPOSURE_READERS` names, `notion_paths` for a page store; else the roots
-its items name and the copies it stores, `exposure.stored_exposure`), its readers
+for a kind `_EXPOSURE_READERS` names, `notion_paths` for a page store; a mail source's
+mailboxes, each with the member count its worker last reported complete and the threads
+it holds, `mail_access.exposure`; else the roots its items name and the copies it
+stores, `exposure.stored_exposure`), its readers
 (`server/identity/app/collection_readers.py`: the live grants of the collection and the
 collections above it as `sharing.reach_map` reads them, each group expanded through its
 members, a grant whose role ranks no read left out, a grant to `everyone` read as every
@@ -5471,11 +5473,13 @@ acknowledgement its readers outgrew. An add starts its index first.
 
 The acknowledged hash binds the roots, so a change that adds one outgrows the
 acknowledgement (`outgrown`, by `exposure.adds_root` over the roots the source's items
-name). An assignment that does registers again, as a new one would, and its preview
-states the acknowledgement `ack_due`, as the row is stored until a person sends the
-hash. An update that does (a native source's item change, a chat source's channels)
-stamps the source due in the same row (`regrown`), since an update takes no
-acknowledgement beside another change. Removing roots keeps the acknowledgement.
+name, or a mail source's mailboxes before and after the change). An assignment that does
+registers again, as a new one would, and its preview states the acknowledgement
+`ack_due`, as the row is stored until a person sends the hash. An update that does (a
+native source's item change, a chat source's channels) stamps the source due in the same
+row (`regrown`), since an update takes no acknowledgement beside another change; a card
+edit that adds a mailbox stamps it under the same lease as its card write
+(`mailboxes_written`). Removing roots keeps the acknowledgement.
 
 `access_rule.acknowledgement` (`collection_wide_ack.card_state`) states, from the stored
 row, whether a collection-wide source takes an acknowledgement and whether it is due;

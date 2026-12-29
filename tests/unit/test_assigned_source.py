@@ -38,7 +38,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWorkerAssignPreviewInput,
 )
 from server.knowledge.app import assigned_sources as assigned
-from server.knowledge.app import conformance, mirrors, source_windows, worker_spec
+from server.knowledge.app import conformance, mail_access, mirrors, source_windows, worker_spec
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256
@@ -161,6 +161,8 @@ class _Registry:
         self.states: dict[str, dict[str, str]] = {}
         # The name of each live source read.
         self.source_reads: list[str] = []
+        # The threads a source holds by mailbox, as a mail source's acknowledgement counts.
+        self.threads: dict[str, int] = {}
 
     def put(
         self, source_id: str, *document_ids: str, actor: str = domain.SYNC_WORKER_ACTOR
@@ -182,6 +184,11 @@ class _Registry:
 
     async def count_assigned_copies(self, org: str, namespace: str, source_id: str) -> int:
         return len(await self.assigned_copies(org, namespace, source_id, "", 10**6))
+
+    async def count_mailbox_threads(
+        self, org: str, namespace: str, source_id: str
+    ) -> dict[str, int]:
+        return dict(self.threads)
 
     async def is_agent_home(self, org: str, namespace: str, *, tag: str, agent: str) -> bool:
         return (namespace, tag, agent) in self.homes
@@ -311,6 +318,7 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
     monkeypatch.setattr(source_ops, "store", fake)
     monkeypatch.setattr(worker_spec, "store", fake)
     monkeypatch.setattr(source_windows, "store", fake)
+    monkeypatch.setattr(mail_access, "store", fake)
     monkeypatch.setattr(source_ops, "sources_lease", lease)
     monkeypatch.setattr(source_ops, "_require_no_erasure", no_erasure)
     monkeypatch.setattr(machines, "fleet_at", fleet_at)

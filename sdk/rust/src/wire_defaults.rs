@@ -12909,6 +12909,9 @@ fn default_knowledge_source_exposure_root_title() -> String {
 fn default_knowledge_source_exposure_root_items() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_exposure_root_members() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_exposure_roots() -> Vec<KnowledgeSourceExposureRoot> {
     serde_json::from_str("[]").expect("schema default")
 }

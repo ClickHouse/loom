@@ -157,7 +157,10 @@ async def run_once(*, stop_at: float, reads: PassReads) -> Tally:
         active = await reads.active_sources()
         found = [s for s in active if rolling.rolling_kind(s.kind) and not is_worker_source(s)]
         found += [s for s in await store.removed_sources(ROLLING_KINDS) if not is_worker_source(s)]
-        # A worker-fed source is rolling when its terms in force bound its copies.
+        # A worker-fed source is rolling when its terms in force bound its copies, which
+        # only its sync state and card say: each is read, at one keyed state read a
+        # namespace and one card read an org, and one with no window and no clock costs
+        # nothing more.
         found += [s for s in active if is_assigned(s)]
         keyed = [(s, _state_key(s)) for s in await _homed(found) if has_home(s)]
         states = await store.read_states_across({key: s.source_id for s, key in keyed})

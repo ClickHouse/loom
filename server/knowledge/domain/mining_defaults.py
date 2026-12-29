@@ -7,9 +7,12 @@ chat kind's as `chat`, a tracker's as `issue` and any other native kind's as `do
 a source assigned to a worker subject (a mapped, table or push source included) as its
 declared shape names, a mail source's as `email`. A new source mines by default only when
 its origin is one the deployment lists (`knowledge_mine_decisions_default_origins`): the
-origins whose decision quality check passed. A rolling source (`rolling.rolling_of`)
-defaults off whatever its origin: its decisions are removed with its window, so turning it
-on is an admin's act. A switch sent with the add or the assignment is stored as sent, set
+origins whose decision quality check passed. A rolling source defaults off whatever its
+origin: its decisions are removed with its window, so turning it on is an admin's act. A
+native source's window is known at its add (`rolling.rolling_of`); a worker-fed source's
+comes from its terms in force once its worker declared them, so its default stands until
+a window bounds its copies, and then holds the switch off until an admin sets it
+(`mining.window_holds`). A switch sent with the add or the assignment is stored as sent, set
 by an admin unless it is the default, a later one is set by an admin unless the source
 holds it already, and a source whose documents are never mined takes no default. The
 reason is stored with the source's mining options, so the source card and `loom knowledge

@@ -5935,7 +5935,11 @@ admin, and one equal to it as the default, which is what the add that confirms a
 notice sends. A source whose documents are never mined (a mirrored one) takes no default,
 stores off and refuses `true` (`BAD_CONFIG`). A rolling Drive source defaults off
 whatever its origin, with reason `rolling`: its decisions are removed with its window, so
-turning it on is an admin's act. The setting is live (`loom settings set
+turning it on is an admin's act. A source assigned to a worker subject has a window once
+its terms in force bound its copies (the contract its worker declared, tightened by the
+card's terms), which its first assignment may not know yet: from then on a switch no
+admin set, its origin's default included, mines nothing and reads off with reason
+`rolling`, until an admin sets it. The setting is live (`loom settings set
 knowledge_mine_decisions_default_origins meeting,chat`), and changing it changes no stored
 source.
 

@@ -21,7 +21,7 @@ import logging
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from typing import Any, get_args
 
 import pydantic
@@ -51,10 +51,13 @@ from server.knowledge.app import (
     ingest_jobs,
     item_links_write,
     mail_access,
+    mail_guard,
     media_sources,
     suppression,
     upload_routes,
+    worker_mail,
     worker_originals,
+    worker_threads,
     writes,
 )
 from server.knowledge.app import source_worker_turns as turns
@@ -248,18 +251,41 @@ PUT_STATUSES = (
 )
 
 
+# The functions whose answer an email thread's put answers as its status
+# (`worker_mail.thread_of`): each string they return counts as answered.
+_STATUS_FUNCTIONS = {(mail_guard, "access_status"), (mail_access, "check_access")}
+
+
+def _strings(node: ast.AST, module: ModuleType) -> set[str]:
+    """The non-empty strings `node` names: a literal, a constant of `module`, or one of a
+    module it imports (`mail_access.TOO_LARGE`)."""
+    found: set[str] = set()
+    for n in ast.walk(node):
+        if isinstance(n, ast.Constant):
+            value = n.value
+        elif isinstance(n, ast.Name):
+            value = getattr(module, n.id, None)
+        elif isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name):
+            value = getattr(getattr(module, n.value.id, None), n.attr, None)
+        else:
+            continue
+        if isinstance(value, str) and value:
+            found.add(value)
+    return found
+
+
 def test_the_status_list_names_every_status_a_put_answers() -> None:
     """Fails when a put answers a status `PUT_STATUSES` leaves out, or the list names one
     no put answers: a worker that does not know a status fails its turn on it."""
     answered = set(get_args(turns.CopyStatus))
-    app = Path(__file__).parents[2] / "server/knowledge/app"
-    for module in (
-        "worker_originals.py",
-        "source_worker_turns.py",
-        "worker_threads.py",
-        "worker_mail.py",
-    ):
-        for node in ast.walk(ast.parse((app / module).read_text())):
+    for module in (worker_originals, turns, worker_threads, worker_mail, mail_guard, mail_access):
+        for node in ast.walk(ast.parse(Path(str(module.__file__)).read_text())):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                if (module, node.name) in _STATUS_FUNCTIONS:
+                    for ret in ast.walk(node):
+                        if isinstance(ret, ast.Return) and ret.value is not None:
+                            answered |= _strings(ret.value, module)
+                continue
             if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
                 continue
             if node.func.id == "_answer":
@@ -268,10 +294,8 @@ def test_the_status_list_names_every_status_a_put_answers() -> None:
                 sent = [k.value for k in node.keywords if k.arg == "status"]
             else:
                 continue
-            answered |= {v.value for v in sent if isinstance(v, ast.Constant)}
-    # The member check's statuses, which an email thread's put answers by name
-    # (`mail_guard.ThreadGate.access_status`, `worker_mail.list_past_cap`).
-    answered |= {mail_access.MEMBERS_UNKNOWN, mail_access.MISMATCH, mail_access.TOO_LARGE}
+            for value in sent:
+                answered |= _strings(value, module)
     assert answered == set(PUT_STATUSES)
 
 

@@ -44,8 +44,8 @@ SHAPE: Final = "email_thread"
 ExternalSenders = Literal["include", "omit_bodies", "exclude"]
 EXTERNAL_SENDERS: Final[tuple[ExternalSenders, ...]] = get_args(ExternalSenders)
 AttachmentNames = Literal["on", "off"]
-_ATTACHMENT_NAMES: Final[tuple[AttachmentNames, ...]] = get_args(AttachmentNames)
-_AUTOMATED_SENDERS: Final[tuple[AutomatedSenders, ...]] = get_args(AutomatedSenders)
+ATTACHMENT_NAMES: Final[tuple[AttachmentNames, ...]] = get_args(AttachmentNames)
+AUTOMATED_SENDERS: Final[tuple[AutomatedSenders, ...]] = get_args(AutomatedSenders)
 # not a setting: the wire's bound on a source's sender exclusions
 SENDER_EXCLUSIONS_MAX: Final = 500
 # The rules in the order `decide` tries them.
@@ -382,8 +382,8 @@ def mail_config(raw: str) -> MailConfig | None:
     exclusions = senders.get("sender_exclusions", [])
     if not (
         senders.get("external_senders") in (None, *EXTERNAL_SENDERS)
-        and senders.get("automated_senders") in (None, *_AUTOMATED_SENDERS)
-        and senders.get("attachment_names") in (None, *_ATTACHMENT_NAMES)
+        and senders.get("automated_senders") in (None, *AUTOMATED_SENDERS)
+        and senders.get("attachment_names") in (None, *ATTACHMENT_NAMES)
         and isinstance(exclusions, list)
         and all(isinstance(e, str) for e in exclusions)
     ):
@@ -397,6 +397,11 @@ def mail_config(raw: str) -> MailConfig | None:
         credential_ack=bool(body.get("credential_ack")),
         **senders,
     )
+
+
+def named_mailboxes(config: MailConfig | None) -> tuple[str, ...]:
+    """The mailboxes a source's mail fields `config` name; none for a source with none."""
+    return config.mailboxes if config is not None else ()
 
 
 def mailboxes_of(sent: Sequence[str], *, most: int) -> tuple[str, ...]:

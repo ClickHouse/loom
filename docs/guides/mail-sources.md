@@ -206,7 +206,14 @@ mail that every reader of the namespace reads also takes the acknowledgement of 
 exposes and who reads it
 ([a collection-wide copy of per-item content](../architecture/document-sources.md#a-collection-wide-copy-of-per-item-content)):
 the same preview answers its `ack_hash`, which the assignment sends as
-`collection_wide_ack` beside `preview_sha256`.
+`collection_wide_ack` beside `preview_sha256`. What it exposes is its mailboxes: each
+root has `kind` `mailbox`, `members`, the size of the list its worker last reported as
+complete (null before one), and `items`, the threads the source holds from it (null while
+the source is being added or its threads are read per thread). The hash binds the
+mailboxes, not the counts, so an assignment or a card edit that adds a mailbox asks for
+the acknowledgement again: a person's assignment without the new hash is refused, and a
+bot's assignment or a card edit leaves the source due until a person renews it from the
+source card.
 
 The worker lists each mailbox's members at every pass, from the same call that reads its
 evidence, and sends the list with every put of one of its threads, as the thread's access

@@ -320,7 +320,10 @@ age, where the margin leaves less than four hours between the two), once every c
 derived before `rolling_since` is past its expire age, counts in the gauge
 `loom.knowledge.rolling_overdue_sources` ([LoomRollingCopiesOverdue](../operations/alerts.md#loomrollingcopiesoverdue))
 and logs `rolling copies of <namespace>/<source> overdue: oldest derived <n> s`. A strict
-source derives nothing again and is never counted.
+source derives nothing again and is never counted, nor is a source a worker feeds by its
+copies' age: only its worker's next put derives a copy again, and a worker sends no
+unchanged item. Such a source counts only while its org's cards cannot be read, which
+leaves it unswept.
 
 **Removed sources.** No turn reaches a removed source again, so the leg also sweeps each
 removed Drive source whose clock had started, by its last registry row, with the same

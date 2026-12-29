@@ -14836,6 +14836,7 @@ export interface KnowledgeSourceExposureRoot {
   title?: string;
   kind: string;
   items?: number | null;
+  members?: number | null;
 }
 
 export interface KnowledgeSourceAddOutput {

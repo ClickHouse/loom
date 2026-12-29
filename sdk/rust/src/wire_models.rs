@@ -76567,6 +76567,8 @@ pub struct KnowledgeSourceExposureRoot {
     pub kind: String,
     #[serde(default = "default_knowledge_source_exposure_root_items")]
     pub items: Option<Integer>,
+    #[serde(default = "default_knowledge_source_exposure_root_members")]
+    pub members: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -41,6 +41,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateOutput,
 )
 from server.knowledge.app import (
+    collection_wide_ack,
     contract_admin,
     contract_view,
     document_rules,
@@ -851,6 +852,9 @@ async def update_card(
         await governance_journal.record(restrictive)
         row = await write_changes(live, stored, changes)
         await governance_journal.record(widening)
+        if ctx.mail is not None:
+            # A mailbox added to what an acknowledgement covered stamps the source due.
+            await collection_wide_ack.mailboxes_written(live, ctx.mail.before, ctx.mail.after)
     if row is not None:
         _after(live, stored or CARD_DEFAULTS, row)
     if modes := sent.get("modes"):

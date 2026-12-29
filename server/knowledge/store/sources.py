@@ -3993,6 +3993,31 @@ async def mailbox_access(
     return None if row is None else str(row.get("access_json") or "")
 
 
+async def count_mailbox_threads(
+    org: str, namespace: str, source_id: str, *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """{mailbox: how many email threads from it the assigned source `source_id` holds at
+    `namespace`} (`assigned_copies`), each thread counted once by its first part; a
+    mailbox with none is absent. One statement over the source's key range."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT JSONExtractString(metadata, {mailbox_key:String}) AS mailbox, count() AS n "
+        f"{_ASSIGNED_COPIES} "
+        "AND JSONExtractString(metadata, {item_type_key:String}) = {thread:String} "
+        "AND JSONExtractUInt(metadata, {part_key:String}) = 0 GROUP BY mailbox",
+        params={
+            "org": org,
+            "ns": namespace,
+            "prefix": assigned_prefix(source_id),
+            "actor": SYNC_WORKER_ACTOR,
+            "mailbox_key": MAILBOX_KEY,
+            "item_type_key": ITEM_TYPE_KEY,
+            "part_key": email_thread.PART_KEY,
+            "thread": email_thread.FORMAT,
+        },
+    )
+    return {str(r["mailbox"]): int(r["n"]) for r in rows}
+
+
 async def count_assigned_copies(
     org: str, namespace: str, source_id: str, *, besides: str = "", ch: _CHClient | None = None
 ) -> int:
@@ -4202,6 +4227,7 @@ __all__ = [
     "count_copies_by_source",
     "count_documents",
     "count_items",
+    "count_mailbox_threads",
     "directory_row",
     "document_at",
     "every_copy",

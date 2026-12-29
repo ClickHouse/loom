@@ -485,12 +485,13 @@ class ThreadGate:
 
     async def access_status(self, mailbox: str, access: AccessList | None) -> str:
         """'' when a thread of `mailbox` carrying `access` may be written, else its put
-        status (`mail_access.check_access`). A source every reader of its namespace reads
-        holds its puts to no list. A mirrored source's put is held to its mailbox's report
-        once every live process runs `MAIL_TERMS_MIGRATION`: before that no worker reports
-        a mailbox's members, and the put is held to its list as any upload is. While the
-        live processes cannot be read, 503 (`mail_access.fleet_unread`): the check is
-        never skipped on a read that failed."""
+        status: `access_missing` with no list, else `mail_access.check_access`'s. A source
+        every reader of its namespace reads holds its puts to no list. A mirrored source's
+        put is held to its mailbox's report once every live process runs
+        `MAIL_TERMS_MIGRATION`: before that no worker reports a mailbox's members, and the
+        put is held to its list as any upload is. While the live processes cannot be read,
+        503 (`mail_access.fleet_unread`): the check is never skipped on a read that
+        failed."""
         if self._src.access != MIRRORED_ACCESS:
             return ""
         gate = await mail_access.mail_terms_state()
@@ -498,9 +499,9 @@ class ThreadGate:
             raise mail_access.fleet_unread()
         if not gate:
             return ""
-        # A mirrored source's put with no list was answered `access_missing` as its list
-        # was read (`source_worker_turns.put_home`, `upload_home`).
-        assert access is not None
+        if access is None:
+            # Answered as its list was read (`source_worker_turns.put_home`, `upload_home`).
+            return "access_missing"
         return mail_access.check_access(self._entries, mailbox, access)
 
     async def senders(self) -> SenderRules:
@@ -510,7 +511,8 @@ class ThreadGate:
         source with no mail fields never is."""
         if self._senders is None:
             config = await self._mail()
-            assert config is not None, "a source with no mail fields admits no mailbox"
+            if config is None:
+                raise RuntimeError("sender rules of a source with no mail fields")
             terms = await self._terms()
             self._senders = await mail_access.sender_rules(self._src.org, config, terms)
         return self._senders

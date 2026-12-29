@@ -174,10 +174,12 @@ Due = Literal["keep", "rederive", "purge"]
 @dataclass(frozen=True, slots=True)
 class Rolling:
     """A rolling window of `days` days: each copy is derived again before it ends, unless
-    `rederive` is off (strict mode)."""
+    `rederive` is off (strict mode). Of a source a worker feeds (`worker_fed`), only the
+    worker's next put of a copy derives it again, so none counts as overdue."""
 
     days: int
     rederive: bool
+    worker_fed: bool = False
 
     @property
     def expire_age(self) -> timedelta:
@@ -247,10 +249,12 @@ def worker_window(terms: Terms) -> Rolling | None:
     """The window of a worker-fed source whose terms in force are `terms`: bounded terms,
     whose ceiling is `rolling(bounded_days)`, keep each copy that many days. The worker
     holds the content, so Loom derives no copy again itself: a copy past the window is
-    purged and the next put of it is written anew (`rederive` on). None for other terms."""
+    purged and the next put of it is written anew (`rederive` on). A worker sends no
+    unchanged item again, so an old copy is no sign of a sweep behind (`worker_fed`). None
+    for other terms."""
     if terms.storage != "bounded":
         return None
-    return Rolling(terms.bounded_days, True)
+    return Rolling(terms.bounded_days, True, worker_fed=True)
 
 
 def rung_of(src: KnowledgeSource) -> Rung | None:
@@ -313,9 +317,12 @@ class Clock:
         on deriving its copies again: it derives again, it is `settled`, and that copy is
         `ALERT_GRACE` past its re-derive age, or halfway to its expire age where the margin
         leaves less than twice that, so a copy counts before the sweep removes it at any
-        margin. A strict source derives none again: never."""
+        margin. A strict source derives none again, and a worker-fed one's copy waits for
+        the worker's next put of it: never."""
+        if not self.rolling.rederive or self.rolling.worker_fed or not self.settled:
+            return False
         grace = min(ALERT_GRACE, (self.expire_age - self.rederive_age) / 2)
-        return self.rolling.rederive and self.settled and oldest >= self.rederive_age + grace
+        return oldest >= self.rederive_age + grace
 
     @property
     def sweep_every(self) -> timedelta:

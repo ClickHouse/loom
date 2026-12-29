@@ -44,6 +44,7 @@ from server.knowledge.domain.assigned_source import (
 )
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.removals import Removal
+from server.knowledge.domain.source_contract import Terms
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     ROLLING_MINING_MIGRATION,
@@ -713,6 +714,35 @@ async def test_a_source_left_unswept_keeps_its_overdue_count(
     tally = await world.sweep()
     assert (tally.sources, tally.overdue) == (0, 1) and world.gauge == [1, 1, 1]
     assert [f[0] for f in world.failures] == ["rolling sweep"]
+
+
+async def test_an_old_copy_of_a_worker_fed_source_counts_no_overdue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a copy of a source a worker feeds, past its re-derive age and within its
+    expire age, counts in the overdue gauge, at its sweep or at a pass that skips it: the
+    worker sends no unchanged item again, so the copy waits for its next put or its
+    purge, and nothing is behind."""
+    src = _fed()
+    world = World(monkeypatch, src)
+    terms = {"terms_override": json.dumps({"storage": "bounded", "bounded_days": 7})}
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {tuple(k): terms for k in keys}
+
+    monkeypatch.setattr(rolling_sweep.source_windows.catalog_store, "read_cards", read_cards)
+    world.rolling_since(src)
+    window = rolling.worker_window(Terms("bounded", 7))
+    assert window is not None
+    clock = rolling.Clock(window, STARTED, timedelta(hours=48), NOW)
+    old = clock.rederive_age + rolling.ALERT_GRACE
+    assert old < clock.expire_age
+    world.copy(assigned_uri(src.source_id, "conv-1"), old, tag=copy_tag(src))
+    tally = await world.sweep()
+    assert (tally.sources, tally.overdue) == (1, 0) and world.gauge == [0]
+    assert world.state(src)[rolling.MAX_AGE_KEY] == int(old.total_seconds())
+    world.now += timedelta(minutes=15)
+    assert (await world.sweep()).overdue == 0 and world.gauge == [0, 0]
 
 
 async def test_a_young_copy_and_a_removed_source_count_no_overdue(

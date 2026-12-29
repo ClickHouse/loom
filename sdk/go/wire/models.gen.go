@@ -15138,10 +15138,11 @@ type KnowledgeSourceExposure struct {
 
 // KnowledgeSourceExposureRoot is a model used by Loom operations.
 type KnowledgeSourceExposureRoot struct {
-	ID    string          `json:"id"`
-	Title *string         `json:"title,omitempty"`
-	Kind  string          `json:"kind"`
-	Items Optional[int64] `json:"items,omitempty"`
+	ID      string          `json:"id"`
+	Title   *string         `json:"title,omitempty"`
+	Kind    string          `json:"kind"`
+	Items   Optional[int64] `json:"items,omitempty"`
+	Members Optional[int64] `json:"members,omitempty"`
 }
 
 // KnowledgeSourceFollow is a model used by Loom operations.

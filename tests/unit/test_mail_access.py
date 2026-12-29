@@ -8,6 +8,7 @@ worker ops' in memory."""
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -50,6 +51,7 @@ from tests.unit.test_contract_choice import EVERY, _change, _contract, _refused
 from tests.unit.test_email_thread_put import (
     HELP,
     RECORD,
+    SALES,
     _admitted,
     _long,
     _Mail,
@@ -519,7 +521,7 @@ def test_terms_that_bound_copies_make_a_worker_fed_source_roll(world: ops._World
     rolling."""
     src = world.assign()
     assert rolling.rolling_of(src) is None
-    week = rolling.Rolling(7, True)
+    week = rolling.Rolling(7, True, worker_fed=True)
     assert source_windows.window(src, {}, CardContract(terms=Terms("bounded", 7))) == week
     assert source_windows.window(src, {}, CardContract()) is None
     declared = {
@@ -592,14 +594,18 @@ def test_the_terms_line_names_whose_limit_it_is(
     assert rules.terms_line(declared, admin) == line
 
 
-def _readers(monkeypatch: pytest.MonkeyPatch, *people: str) -> None:
+def _readers(monkeypatch: pytest.MonkeyPatch, *people: str) -> list[str]:
     """The people the namespace's grants admit (`collection_readers.readers`), whom a
-    preview of a source every reader of the namespace reads counts."""
+    preview of a source every reader of the namespace reads counts; the namespace of each
+    read."""
+    reads: list[str] = []
 
     async def readers(org: str, namespace: str, **_: Any) -> Readers:
+        reads.append(namespace)
         return Readers(frozenset(people))
 
     monkeypatch.setattr(collection_readers, "readers", readers)
+    return reads
 
 
 async def test_the_preview_answers_the_terms_line_and_a_new_mail_source_reads_per_thread(
@@ -631,9 +637,10 @@ async def test_every_reader_reads_a_new_mail_source_only_once_its_preview_confir
     registry: _Registry, writes: _Writes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a new mail source is made readable by every reader of the namespace
-    without the hash of the preview that showed who that is, or with a stale one."""
+    without the hash of the preview that showed who that is, or with a stale one, or when
+    its preview reads the namespace's readers more than once."""
     _person_facts(monkeypatch)
-    _readers(monkeypatch, "ada@example.com")
+    reads = _readers(monkeypatch, "ada@example.com")
     grants = [("ada@example.com", "reader")]
 
     async def namespace_grants(org: str, namespace: str) -> list[tuple[str, str]]:
@@ -646,10 +653,13 @@ async def test_every_reader_reads_a_new_mail_source_only_once_its_preview_confir
             await assigned.handle_knowledge_source_worker_assign(wide)
         assert refused.value.to_detail()["reason"] == "preview_required"
         assert registry.written == []
+        reads.clear()
         preview = await assigned.handle_knowledge_source_worker_assign_preview(
             KnowledgeSourceWorkerAssignPreviewInput(**wide.model_dump(exclude_unset=True))
         )
         assert preview.readers == 1 and preview.preview_sha256
+        # Its readers and its acknowledgement's count come from one read.
+        assert preview.exposure is not None and len(reads) == 1
         grants.append(("bo@example.com", "reader"))
         stale = wide.model_copy(update={"preview_sha256": preview.preview_sha256})
         with pytest.raises(LoomServerError) as changed:
@@ -712,6 +722,40 @@ async def test_a_namespace_source_made_a_mail_source_is_confirmed_as_a_new_one_i
         # A mail source already: sent again, it is taken with no hash.
         assert not (await assigned.handle_knowledge_source_worker_assign(mail)).created
     assert registry.rows["notes"].access == NAMESPACE_ACCESS
+
+
+async def test_a_mail_sources_exposure_shows_each_mailbox_with_its_members_and_threads(
+    registry: _Registry, writes: _Writes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when what a mail source every reader reads exposes leaves out a mailbox it
+    names, shows a member count from a listing its worker did not finish or none from one
+    it did, or counts threads for a source being added or one read per thread."""
+    _person_facts(monkeypatch)
+    with _caller(person=False):
+        assert (await assigned.handle_knowledge_source_worker_assign(_body())).created
+    src = registry.rows["notes"]
+    assert src.access == NAMESPACE_ACCESS
+    listed = {"members_sha256": "a" * 64, "members_n": 12, "complete": True}
+    partial = {"members_sha256": "", "members_n": 3, "complete": False}
+    detail = {mail_guard.STATE_KEY: {HELP: listed, SALES: partial}}
+    registry.states["notes"] = {"state_value": "", "detail": json.dumps(detail)}
+    registry.threads = {HELP: 30, "old@example.com": 2}
+    found = await mail_access.exposure(src, (HELP, SALES), adding=False)
+    assert [(r.id, r.kind, r.members, r.items) for r in found.roots] == [
+        (HELP, "mailbox", 12, 30),
+        (SALES, "mailbox", None, 0),
+    ]
+    assert found.counted == 30
+    for uncounted in (
+        await mail_access.exposure(src, (HELP, SALES), adding=True),
+        await mail_access.exposure(
+            replace(src, access=MIRRORED_ACCESS), (HELP, SALES), adding=False
+        ),
+    ):
+        assert [(r.id, r.members, r.items) for r in uncounted.roots] == [
+            (HELP, 12, None),
+            (SALES, None, None),
+        ]
 
 
 async def test_a_deployment_with_no_mirrored_source_refuses_a_mail_source_sent_without_access(

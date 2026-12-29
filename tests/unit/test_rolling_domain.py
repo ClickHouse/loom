@@ -486,3 +486,37 @@ async def test_a_cited_copys_window_end_is_read_from_its_sources_ranges(
         ],
         key=str,
     )
+
+
+@pytest.mark.asyncio
+async def test_a_cited_copy_of_a_worker_fed_source_ends_with_its_terms_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a copy of a source a worker feeds, whose card's terms bound its copies to
+    7 days, carries no window end, as if its source kept copies for good."""
+    import json
+
+    from server.knowledge.app import document_reads, source_windows
+    from server.knowledge.store import sources as source_store
+    from tests.unit.test_source_uri_prefix import _assigned
+
+    src = _assigned()
+    at = NOW - timedelta(days=2)
+    terms = json.dumps({"storage": "bounded", "bounded_days": 7})
+
+    async def get_source(org: str, ns: str, name: str, **kw: Any) -> Any:
+        return src if name == src.name else None
+
+    async def read_states(org: str, ns: str, by_name: Any, **kw: Any) -> Any:
+        mined = {URI: rolling.stored_ranges(rolling.record_mined([], 3, at))}
+        return {name: {"detail": json.dumps({rolling.MINED_KEY: mined})} for name in by_name}
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> Any:
+        return {tuple(k): {"terms_override": terms} for k in keys}
+
+    monkeypatch.setattr(source_store, "get_source", get_source)
+    monkeypatch.setattr(source_store, "read_states", read_states)
+    monkeypatch.setattr(source_windows.catalog_store, "read_cards", read_cards)
+    cited = (src.namespace, src.name, URI, 3, None)
+    ends = await document_reads.copy_window_ends(src.org, {cited})
+    assert ends == {cited: at + timedelta(days=7)}
