@@ -214,19 +214,19 @@ _CONTINUATION = ("reply_offset", "reply_set", "reply_unit")
 
 
 async def rolling_window(
-    org: str, namespace: str, metadata: Mapping[str, Any]
+    org: str, namespace: str, uri: str, metadata: Mapping[str, Any]
 ) -> rolling.Rolling | None:
-    """The window a document's copy is under (`rolling.document_rolling`): its
-    `source_terms` stamp, or for an unstamped Drive copy its source's, the one its
-    `source_name` names in `namespace`, with that source's own window
-    (`source_windows.windows`). The source is read only when the copy may be rolling
-    (`rolling.may_be_rolling`); a failed read raises."""
-    if not rolling.may_be_rolling(metadata):
+    """The window the document at `uri` is under (`rolling.document_rolling`), from its
+    `source_terms` stamp and the source its `source_name` names in `namespace`, with that
+    source's own window (`source_windows.windows`): an unstamped Drive copy, and any copy
+    at a worker-fed source's own addresses, is under its source's. The source is read only
+    when the copy may be rolling (`rolling.may_be_rolling_at`); a failed read raises."""
+    if not rolling.may_be_rolling_at(uri, metadata):
         return None
     name = str(metadata.get("source_name") or "")
     src = await source_store.get_source(org, namespace, name) if name else None
     own = (await source_windows.windows([src]))[src.source_id] if src is not None else None
-    return rolling.document_rolling(metadata, src, own)
+    return rolling.document_rolling(uri, metadata, src, own)
 
 
 # A copy a decision rests on: (document namespace, source name, address, revision, when

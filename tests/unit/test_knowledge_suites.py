@@ -39,6 +39,7 @@ from server.knowledge.api.models_suites import (
 from server.knowledge.app import reports as reports_app
 from server.knowledge.app import suites as suites_app
 from server.knowledge.domain import suites as domain
+from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.suite_pins import Current
 from server.knowledge.store import suites as suites_store
@@ -1767,41 +1768,90 @@ def test_the_rolling_refusal_reads_text_metadata_as_a_dict(stored: _Suites, item
         assert refused.value.extra["reason"] == "pin_rolling"
 
 
+_BOUNDED = json.dumps({"storage": "bounded", "bounded_days": 7})
+_ALLOWED = json.dumps({"storage": "allowed"})
+
+
+def _fed(items: _Items, name: str, source_id: str) -> KnowledgeSource:
+    """A source a worker feeds, registered under `name`, its copies at the addresses
+    `source_id` names."""
+    fed = KnowledgeSource(
+        org="o",
+        namespace="ns",
+        name=name,
+        kind="mcp",
+        source_id=source_id,
+        credential_mode="worker",
+        worker_subject="sa:mail",
+    )
+    items.sources[name] = fed
+    return fed
+
+
+def _terms_in_force(monkeypatch: pytest.MonkeyPatch, terms: dict[str, str]) -> None:
+    """Each worker-fed source's card naming the terms `terms` holds under its name when
+    read, and its sync state none."""
+
+    async def read_states_across(keys: Any, **_: Any) -> dict[Any, Any]:
+        return {}
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {tuple(k): {"terms_override": terms[k[1]]} for k in keys}
+
+    windows = suites_app.suite_pins.source_windows
+    monkeypatch.setattr(windows.store, "read_states_across", read_states_across)
+    monkeypatch.setattr(windows.catalog_store, "read_cards", read_cards)
+
+
 def test_a_pin_of_a_copy_a_worker_feeds_under_bounded_terms_is_refused(
     stored: _Suites, items: _Items, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a suite pins a copy of a worker-fed source whose terms in force bound
     its copies, or names another window than those terms: such a source is rolling by its
     terms, not by its kind."""
-    fed = KnowledgeSource(
-        org="o",
-        namespace="ns",
-        name="threads",
-        kind="mcp",
-        source_id="threads",
-        credential_mode="worker",
-        worker_subject="sa:mail",
-    )
-    items.sources["threads"] = fed
-    terms = {"terms_override": json.dumps({"storage": "bounded", "bounded_days": 7})}
-
-    async def read_states_across(keys: Any, **_: Any) -> dict[Any, Any]:
-        return {}
-
-    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
-        return {tuple(k): terms for k in keys}
-
-    windows = suites_app.suite_pins.source_windows
-    monkeypatch.setattr(windows.store, "read_states_across", read_states_across)
-    monkeypatch.setattr(windows.catalog_store, "read_cards", read_cards)
+    _fed(items, "threads", "threads")
+    terms = {"threads": _BOUNDED}
+    _terms_in_force(monkeypatch, terms)
     stamped = {"source_name": "threads", "source_kind": "mcp", "source_terms": "rolling"}
     pin = _held_document(items, "source-doc:threads:conv-1", stamped)
     with pytest.raises(ValidationError, match="at most 7 days") as refused:
         _publish(0, [_case(pins=[pin])])
     assert refused.value.extra["reason"] == "pin_rolling"
     # Terms that no longer bound its copies: the copy stamped while it rolled is pinned.
-    terms["terms_override"] = json.dumps({"storage": "allowed"})
+    terms["threads"] = _ALLOWED
     assert _publish(0, [_case(pins=[pin])]).written
+
+
+def test_an_unstamped_copy_at_a_worker_fed_sources_addresses_is_judged_by_its_terms(
+    stored: _Suites, items: _Items, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pin of a copy a worker-fed source holds is stored while the source's
+    terms bound its copies because the copy carries no rolling stamp, as one written
+    before those terms bound them, or by an earlier build, does; or when a copy of a
+    worker-fed source under no window, or a document of no source, is refused."""
+    threads = _fed(items, "threads", "7d9c1b0e-4f3a-4c2d-9e8b-1a2b3c4d5e6f")
+    wiki = _fed(items, "wiki", "0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0")
+    _terms_in_force(monkeypatch, {"threads": _BOUNDED, "wiki": _ALLOWED})
+    unstamped = {"source_name": "threads", "source_kind": "mcp"}
+    pin = _held_document(items, assigned_uri(threads.source_id, "conv-1"), unstamped)
+    with pytest.raises(ValidationError, match="at most 7 days") as refused:
+        _publish(0, [_case(pins=[_pin(), pin])])
+    assert refused.value.extra == {
+        "reason": "pin_rolling",
+        "field": "pins[1].key",
+        "case_id": "refund-window",
+    }
+    assert stored.rows == []
+    open_copy = _held_document(
+        items,
+        assigned_uri(wiki.source_id, "page-1"),
+        {"source_name": "wiki", "source_kind": "mcp"},
+    )
+    plain = _held_document(items, "notes/refunds.md", {"source_name": "notes"})
+    items.sources_read.clear()
+    assert _publish(0, [_case(pins=[open_copy, plain])]).written
+    # The copy's source is read for its window; a document at no source's address is not.
+    assert items.sources_read == ["wiki"]
 
 
 def test_a_missing_document_is_refused_as_missing_before_its_labels_are_read(

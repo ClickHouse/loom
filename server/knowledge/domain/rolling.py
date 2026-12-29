@@ -38,6 +38,7 @@ from datetime import datetime, timedelta
 from typing import Any, Final, Literal, NamedTuple
 
 from server.core.datetimes import as_aware_utc, parse_iso_aware
+from server.knowledge.domain.assigned_source import copy_source_id, is_copy_address
 from server.knowledge.domain.modes import Rung
 from server.knowledge.domain.source_contract import Terms
 from server.knowledge.domain.source_fields import TERMS_KEY
@@ -531,21 +532,35 @@ def may_be_rolling(metadata: Mapping[str, Any]) -> bool:
     return metadata.get(TERMS_KEY) == TERMS or rolling_kind(metadata.get("source_kind"))
 
 
+def may_be_rolling_at(uri: str, metadata: Mapping[str, Any]) -> bool:
+    """Whether the document at `uri` may be a copy of a rolling source once its source is
+    read (`document_rolling`): one that `may_be_rolling`, or any document at an assigned
+    source's addresses (`is_copy_address`). A worker-fed source rolls by its terms in
+    force, not by its kind, and its copy written before those terms bound its copies, or
+    by an earlier build, carries no stamp."""
+    return may_be_rolling(metadata) or is_copy_address(uri)
+
+
 def document_rolling(
-    metadata: Mapping[str, Any], src: KnowledgeSource | None, window: Rolling | None
+    uri: str, metadata: Mapping[str, Any], src: KnowledgeSource | None, window: Rolling | None
 ) -> Rolling | None:
-    """The window a document's copy is under, from its metadata and `src`, the source its
-    `source_name` names (None when none is registered), whose own window is `window`
-    (`source_windows.window`): a stamped copy is rolling, under its source's window or
-    else the default; an unstamped copy of a rolling kind is under its source's window,
-    and the default when its source is gone or is now of another kind; any other is under
-    none."""
+    """The window the document at `uri` is under, from its metadata and `src`, the source
+    its `source_name` names (None when none is registered), whose own window is `window`
+    (`source_windows.window`): a copy at `src`'s own assigned addresses is under `window`,
+    stamped or not, and a stamped one the default once `src` has none; any other stamped
+    copy is rolling, under its source's window or else the default; an unstamped copy of a
+    rolling kind is under its source's window, and the default when its source is gone or
+    is now of another kind; any other is under none."""
+    stamped = metadata.get(TERMS_KEY) == TERMS
+    if src is not None and (owner := copy_source_id(uri)) and owner == src.source_id:
+        # The address names the source that wrote it, whose terms in force decide.
+        return window or (Rolling(DEFAULT_DAYS, True) if stamped else None)
     if not may_be_rolling(metadata):
         return None
     if src is None or src.kind != metadata.get("source_kind"):
         # None registered, or one added again under the name: not the one that wrote it.
         return Rolling(DEFAULT_DAYS, True)
-    if metadata.get(TERMS_KEY) == TERMS:
+    if stamped:
         return window or Rolling(DEFAULT_DAYS, True)
     return window
 
@@ -600,6 +615,7 @@ __all__ = [
     "document_rolling",
     "expired_map",
     "may_be_rolling",
+    "may_be_rolling_at",
     "mined_map",
     "mined_ranges",
     "record_mined",

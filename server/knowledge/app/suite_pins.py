@@ -12,8 +12,9 @@ find its version and the digest of its value: no value is kept, logged or served
 drift read under ClickHouse fetches a pinned row's value only when the row is not at a
 version its pins stored, or was redacted: a version row changes in place only by a
 redaction. A publish reads each document it pins anew for its labels too, no text, and the
-registry row of the source a copy that may be rolling names: a document of a rolling source
-is no pin target (`_refuse_rolling`).
+registry row of the source a copy that may be rolling names, any copy at an assigned
+source's addresses included: a document of a rolling source is no pin target
+(`_refuse_rolling`).
 """
 
 from __future__ import annotations
@@ -139,12 +140,13 @@ async def _refuse_rolling(org: str, namespace: str, wanted: Sequence[ToResolve])
     days (`pin_rolling`), as its registered source of the copy's kind says when there is
     one: a copy stamped while its source rolled keeps the stamp after an attestation
     lifts the bound, and a worker-fed source's window is that of its terms in force
-    (`source_windows.windows`). A pin holds no copy, but a suite exists to keep checking
-    it. Run after every pin resolved, so the refusal names only a document the namespace
-    holds; a pin kept as stored is not read again. One batched read of the documents'
-    labels, no text, one registry read of each distinct source a copy that may be rolling
-    names (`rolling.may_be_rolling`), and the sync states and cards of those a worker
-    feeds."""
+    (`source_windows.windows`), which also bounds a copy at its own addresses that carries
+    no stamp (`rolling.document_rolling`). A pin holds no copy, but a suite exists to keep
+    checking it. Run after every pin resolved, so the refusal names only a document the
+    namespace holds; a pin kept as stored is not read again. One batched read of the
+    documents' labels, no text, one registry read of each distinct source a copy that may
+    be rolling names (`rolling.may_be_rolling_at`), and the sync states and cards of those
+    a worker feeds."""
     uris = sorted({item[1] for _, _, item in wanted if item[0] == "document_revision"})
     if not uris:
         return
@@ -152,13 +154,17 @@ async def _refuse_rolling(org: str, namespace: str, wanted: Sequence[ToResolve])
     for part in batched(uris, _BATCH):
         labels = await documents.head_labels(org, namespace, list(part))
         meta.update((uri, documents.head_metadata(row)) for uri, row in labels.items())
-    names = {str(m.get("source_name") or "") for m in meta.values() if rolling.may_be_rolling(m)}
+    names = {
+        str(m.get("source_name") or "")
+        for uri, m in meta.items()
+        if rolling.may_be_rolling_at(uri, m)
+    }
     names.discard("")
     held = {name: await sources_store.get_source(org, namespace, name) for name in sorted(names)}
     windows = await source_windows.windows([s for s in held.values() if s is not None])
     for case_id, index, item in wanted:
         found = meta.get(item[1]) if item[0] == "document_revision" else None
-        if found is None or not rolling.may_be_rolling(found):
+        if found is None or not rolling.may_be_rolling_at(item[1], found):
             continue
         name = str(found.get("source_name") or "")
         src = held.get(name)
@@ -166,7 +172,7 @@ async def _refuse_rolling(org: str, namespace: str, wanted: Sequence[ToResolve])
         if src is not None and src.kind == found.get("source_kind") and own is None:
             # No window now: its terms bound no copy, whatever the copy's stamp.
             continue
-        window = rolling.document_rolling(found, src, own)
+        window = rolling.document_rolling(item[1], found, src, own)
         if window is not None:
             raise ValidationError(
                 f"case {case_id!r}: `pins[{index}].key` names a document of the rolling "

@@ -920,7 +920,7 @@ async def _rolling_refusal(
 
     if copy is not None:
         return _revised() if head.revision != copy.revision else None
-    if await rolling_window(org, namespace, meta) is None:
+    if await rolling_window(org, namespace, uri, meta) is None:
         return None
     return _Unlabelled(
         f"{uri!r} is a copy of the rolling source {str(meta.get('source_name') or '')!r}: a "
