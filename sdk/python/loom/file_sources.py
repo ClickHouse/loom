@@ -2666,6 +2666,9 @@ class SourceCatalog:
             recipient_action=recipient_action,
         )
         docs = [d for d in self._passage_docs if d.path in selected]
+        # A type declaration can win the ranking but cannot perform an action.
+        if any(d.type_only for d in docs):
+            return ()
         # Without a link the observation cannot also supply both answers.
         if len(selected) == 1 and not any(
             d.layout.code[i] == 1
