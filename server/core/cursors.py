@@ -9,7 +9,9 @@ same timestamp.
 A bound cursor (`encode_bound_cursor`) also names the scope it was issued
 for, the op and the identity it lists, under a MAC keyed by the root
 secret: it reads back only in that scope, and a position nobody issued is
-refused.
+refused. A bound cursor is readable: a list whose cursor may stand at a row its
+caller is not served seals it instead (`seal_bound`), so the caller reads
+nothing of the position, not even its length.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ import hmac
 import json
 from collections.abc import Sequence
 from datetime import datetime
+from typing import Any
 
 from server.core.datetimes import as_aware_utc
 from server.core.errors import ValidationError
@@ -85,6 +88,37 @@ def decode_bound_key(cursor: str, scope: Sequence[str]) -> str:
     if not hmac.compare_digest(mac.encode(), _mac(scope, key).encode()):
         raise not_issued()
     return key
+
+
+# A sealed cursor's text is padded to a multiple of this many bytes before it is sealed, so
+# the cursor's length does not tell the length of the position it holds.
+_SEALED_BLOCK = 256  # not a setting: above a position's usual text (a time, ids and names)
+
+
+def seal_bound(purpose: str, scope: Sequence[str], value: Any) -> str:
+    """`value` (any JSON value) bound to `scope` (the op, then what decides its rows),
+    sealed for `purpose` under the signing root (`secrets_at_rest.seal_handle`): every
+    replica opens it, and its caller reads nothing of it."""
+    from server.core.secrets_at_rest import seal_handle
+
+    text = json.dumps([*scope, value], separators=(",", ":"), ensure_ascii=False)
+    return seal_handle(purpose, text + " " * (-len(text.encode()) % _SEALED_BLOCK))
+
+
+def open_bound(purpose: str, scope: Sequence[str], cursor: str) -> Any:
+    """The value `seal_bound` sealed for `purpose` under `scope`. Any other text (sealed
+    for another purpose or scope, edited, or not sealed here) is the caller's error:
+    `ValidationError` (422)."""
+    from server.core.secrets_at_rest import open_sealed
+
+    opened = open_sealed(purpose, cursor)
+    try:
+        values = json.loads(opened) if opened else None
+    except ValueError:
+        values = None
+    if not isinstance(values, list) or values[:-1] != list(scope) or len(values) != len(scope) + 1:
+        raise not_issued()
+    return values[-1]
 
 
 def not_issued() -> ValidationError:

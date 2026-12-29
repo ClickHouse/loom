@@ -590,8 +590,16 @@ async def test_the_readers_ask_for_a_restore_s_and_a_fork_s_source_in_the_row_s_
             if "loom.audit_log" not in sql:
                 return []
             return [
-                {"ts": now, "event_type": event, "actor": "user:root", "subject_json": stored}
-                for event, stored in ELSEWHERE_PAGE
+                {
+                    "ts": now,
+                    "event_type": event,
+                    "org": ORG,
+                    "namespace": NS,
+                    "actor": "user:root",
+                    "subject": stored,
+                    "request_id": f"r{n}",
+                }
+                for n, (event, stored) in enumerate(ELSEWHERE_PAGE)
             ]
 
         async def query_one(self, sql: str, params: Any = None) -> None:
@@ -665,8 +673,16 @@ async def test_the_snapshot_tail_names_only_the_namespaces_the_caller_reads(
             if "loom.audit_log" not in sql:
                 return []
             return [
-                {"ts": now, "event_type": event, "actor": "user:root", "subject_json": stored}
-                for event, stored in PAGE
+                {
+                    "ts": now,
+                    "event_type": event,
+                    "org": ORG,
+                    "namespace": NS,
+                    "actor": "user:root",
+                    "subject": stored,
+                    "request_id": f"r{n}",
+                }
+                for n, (event, stored) in enumerate(PAGE)
             ]
 
         async def query_one(self, sql: str, params: Any = None) -> None:
@@ -875,8 +891,16 @@ async def test_the_readers_take_held_namespaces_from_the_caller_s_read_of_the_or
             if "loom.audit_log" not in sql:
                 return []
             return [
-                {"ts": now, "event_type": event, "actor": "user:root", "subject_json": stored}
-                for event, stored in HELD_PAGE
+                {
+                    "ts": now,
+                    "event_type": event,
+                    "org": ORG,
+                    "namespace": NS,
+                    "actor": "user:root",
+                    "subject": stored,
+                    "request_id": f"r{n}",
+                }
+                for n, (event, stored) in enumerate(HELD_PAGE)
             ]
 
         async def query_one(self, sql: str, params: Any = None) -> None:
@@ -1048,8 +1072,16 @@ async def _snapshot(
             if "loom.audit_log" not in sql:
                 return []
             return [
-                {"ts": now, "event_type": event, "actor": "user:root", "subject_json": stored}
-                for event, stored in events
+                {
+                    "ts": now,
+                    "event_type": event,
+                    "org": ORG,
+                    "namespace": namespace,
+                    "actor": "user:root",
+                    "subject": stored,
+                    "request_id": f"r{n}",
+                }
+                for n, (event, stored) in enumerate(events)
             ]
 
         async def query_one(self, sql: str, params: Any = None) -> None:

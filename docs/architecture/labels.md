@@ -2157,8 +2157,12 @@ serve such a row only when the caller's label scope of each entry's target admit
 entry, as it would admit the row (`label_scope.admits`), and serve no subject with
 `row_labels` in it. An entry that cannot be read serves the row to nobody, and a scope that
 cannot be loaded fails the call. A request with no caller reads the plain filter, so it is
-served no row whose entry names a shadow. A page of `audit.list` keeps its cursor when the
-caller is served none of its rows, and `erasure.export` counts the rows it serves.
+served no row whose entry names a shadow. A row left out tells the caller nothing of
+itself: a page of `audit.list`, `memory.auto_retirements` or an `erasure.export` audit
+section and a snapshot's audit tail read on past the rows they leave out until they hold
+their size, so neither their count nor their end counts those rows, and the cursor of the
+next page is sealed, so it holds no time or request id of a row left out
+([reading the trail](../features/observability/audit.md#reading-the-trail)).
 
 ### The request ledger of labelled rows
 

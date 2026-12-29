@@ -580,7 +580,7 @@ See [telemetry](./telemetry.md#backlogs-and-process-state) for the rest of the c
 
 ## Reading the trail
 
-`audit.list` pages the caller's rows newest first with an opaque keyset cursor. A page never ends
+`audit.list` pages the caller's rows newest first with a sealed cursor. A page never ends
 inside one write: the rows one request wrote in the same millisecond come on one page, so
 a page can hold more than `limit` rows. A `memory.copy_rule.run` row's counts of the rule's
 source namespace are answered only to a caller who reads that namespace; `erasure.export`
@@ -614,7 +614,18 @@ caller who reads that row, by `audit.list`, `erasure.export`, the audit tail of
 `namespace.snapshot` and the audit chain of `memory.lineage` alike, and never with its
 label
 ([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)).
-A page whose rows the caller is served none of still carries the next page's cursor.
+
+A row the caller is not served takes no place on a page and tells the caller nothing of
+itself. A page reads on past such rows until it holds `limit` rows or the rows end, so a
+page is short only at the end or at the bound below, and a run of such rows at the end
+gives no page of its own.
+`next_cursor` is sealed under the server's signing root and bound to the caller, the org
+and the filters: a client reads no time or request id in it, and a cursor of another
+listing or caller, an edited one or one another build issued answers 422 `CURSOR_INVALID`,
+after which the client starts the listing again without a cursor. A page reads at most
+50,000 rows past its `limit`, and stops after 2 seconds once it has read 10,000. It then
+answers the rows it holds, possibly none, with a `next_cursor` to read on: a short page
+with a cursor says only that over 10,000 rows were left out.
 
 A `namespace.restore` row that names where its snapshot was taken (`source_org`,
 `source_namespace`) and a `procedure.fork` row, which names the namespace of the original
@@ -646,7 +657,7 @@ audit tail of `namespace.snapshot` answer these rows the same way.
 | `term_kind`  | only the history of terms of this kind                               |
 | `term_name`  | with `term_kind`, only those of the term with this exact name        |
 | `limit`      | 1–500, default 50                                                    |
-| `cursor`     | `next_cursor` from the previous page; pass the filters again with it |
+| `cursor`     | `next_cursor` from the previous page; send the same filters with it  |
 | `fields`     | project the output rows to these fields                              |
 
 `term_kind` and `term_name` read

@@ -457,11 +457,11 @@ async def test_audit_list_serves_only_the_rows_the_scope_admits_without_labels(
     ]
 
 
-async def test_an_audit_list_page_the_caller_is_served_none_of_still_pages_on(
+async def test_an_audit_list_page_reads_past_the_rows_the_caller_is_not_served(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The cursor follows the rows read, so a page of rows the caller is not served does
-    not end the listing before the rows it is."""
+    """A page reads on past the rows the caller is not served until it holds its rows or
+    the rows end, so a run of them answers no page and no cursor of its own."""
     import server.auth.authz as authz
     import server.auth.context as ctx
     from server.auth import sharing
@@ -478,11 +478,17 @@ async def test_an_audit_list_page_the_caller_is_served_none_of_still_pages_on(
     monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=[]))
     monkeypatch.setattr(authz, "row_in_scope", AsyncMock(return_value=True))
     monkeypatch.setattr(handler, "gate_row", AsyncMock())
-    page = _page(LABELLED_SUBJECT, LABELLED_SUBJECT)
-    monkeypatch.setattr(handler.audit_repo, "list_page", AsyncMock(return_value=page))
+    # Newest first: the request ids sort as the rows' order.
+    stored = _page(LABELLED_SUBJECT, PLAIN_SUBJECT, LABELLED_SUBJECT, LABELLED_SUBJECT)[::-1]
+
+    async def list_page(org: str, *, limit: int, before: Any = None, **_: Any) -> list[AuditRow]:
+        rows = [r for r in stored if before is None or (r.ts, r.request_id) < before]
+        return rows[:limit]
+
+    monkeypatch.setattr(handler.audit_repo, "list_page", list_page)
     _scope(monkeypatch, NO_SHADOW)
     out = await handler.handle_audit_list(AuditListInput(org=ORG, namespace=TARGET, limit=1))
-    assert out.rows == [] and out.next_cursor is not None
+    assert [r.request_id for r in out.rows] == ["r1"] and out.next_cursor is None
 
 
 async def test_the_snapshot_tail_serves_only_the_rows_the_scope_admits_without_labels(
@@ -500,8 +506,16 @@ async def test_the_snapshot_tail_serves_only_the_rows_the_scope_admits_without_l
             if "loom.audit_log" not in sql:
                 return []
             return [
-                {"ts": now, "event_type": "memory.set", "actor": "a", "subject_json": s}
-                for s in (LABELLED_SUBJECT, PLAIN_SUBJECT)
+                {
+                    "ts": now,
+                    "event_type": "memory.set",
+                    "org": ORG,
+                    "namespace": TARGET,
+                    "actor": "a",
+                    "subject": s,
+                    "request_id": f"r{n}",
+                }
+                for n, s in enumerate((LABELLED_SUBJECT, PLAIN_SUBJECT))
             ]
 
         async def query_one(self, sql: str, params: Any = None) -> None:

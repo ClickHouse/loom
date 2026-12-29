@@ -385,12 +385,12 @@ async def test_a_users_audit_page_fills_with_the_rows_whose_answered_subject_nam
 async def test_a_users_audit_page_stops_at_its_bound_of_reads_and_the_walk_reads_on(
     audited: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A page reads at most `_USER_AUDIT_READS` pages of stored rows, each after the
-    first of `_USER_AUDIT_BATCH` rows or `section_limit` when that is more. Fails when a
+    """A page reads at most `_AUDIT_READS` pages of stored rows, each after the
+    first of `_AUDIT_BATCH` rows or `section_limit` when that is more. Fails when a
     page of rows the caller is answered none of reads past the bound, when the page that
     stops there has no next position, or when the walk does not reach the row past them."""
-    monkeypatch.setattr(h, "_USER_AUDIT_BATCH", 4)
-    monkeypatch.setattr(h, "_USER_AUDIT_READS", 3)
+    monkeypatch.setattr(h, "_AUDIT_BATCH", 4)
+    monkeypatch.setattr(h, "_AUDIT_READS", 3)
     audited["rows"] = [
         *(_audited(n, {"source": "ana"}) for n in range(20)),
         _audited(20, {"user_id": "ana"}),
@@ -398,7 +398,7 @@ async def test_a_users_audit_page_stops_at_its_bound_of_reads_and_the_walk_reads
     export = _user_export(2, "ana")
     rows, after = await h._user_page(export, "audit_log", None)
     # The first read is of a page of `section_limit` rows and one more, which says whether
-    # another follows, the next two of `_USER_AUDIT_BATCH` and one more.
+    # another follows, the next two of `_AUDIT_BATCH` and one more.
     assert rows == [] and after == _position(9)
     assert [limit for _after, limit in audited["reads"]] == [3, 5, 5]
     served, pages = [], 1

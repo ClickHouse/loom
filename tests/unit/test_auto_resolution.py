@@ -1348,16 +1348,23 @@ def _entry(mid: str, user: str = "u", session: str = "s", **extra: Any) -> dict[
 
 @pytest.fixture
 def audit_read(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    """The audit read, stubbed: it answers `pages` in order and logs each call."""
+    """The audit log's read, stubbed: it answers from `records` (newest first) after the
+    keyset it is sent, as the store pages them, and logs each call."""
     from server.insights.app import audit
 
-    stub = SimpleNamespace(pages=[], calls=[])
+    stub = SimpleNamespace(records=[], calls=[])
 
-    async def _events(org, namespace, event_type, **kw):
-        stub.calls.append({"org": org, "namespace": namespace, "event_type": event_type, **kw})
-        return stub.pages.pop(0) if stub.pages else []
+    async def _page(org, *, limit, before=None, write=None, **kw):
+        stub.calls.append({"org": org, "limit": limit, "before": before, **kw})
+        rows = [
+            r
+            for r in stub.records
+            if (before is None or (r.ts, r.request_id) < before)
+            and (write is None or (r.ts, r.request_id) == write)
+        ]
+        return rows[:limit]
 
-    monkeypatch.setattr(audit, "namespace_events", _events)
+    monkeypatch.setattr(audit.audit_repo, "list_page", _page)
     return stub
 
 
@@ -1379,12 +1386,10 @@ async def test_each_retired_entry_is_one_row_with_typed_fields(audit_read) -> No
         judge_model="m",
         judge_prompt_version="v3",
     )
-    audit_read.pages = [
-        [
-            _record(2, judged, {"memory_key": "no_id"}, "x"),
-            _record(1, _entry("m2", unconfirmed=True), reason=ar.SAME_KEY_NEWEST_WINS),
-            _record(0).model_copy(update={"subject": "{not json"}),
-        ]
+    audit_read.records = [
+        _record(2, judged, {"memory_key": "no_id"}, "x"),
+        _record(1, _entry("m2", unconfirmed=True), reason=ar.SAME_KEY_NEWEST_WINS),
+        _record(0).model_copy(update={"subject": "{not json"}),
     ]
     out = await _retirements()
     assert [(r.memory_id, r.reason) for r in out.rows] == [
@@ -1416,8 +1421,12 @@ async def test_each_retired_entry_is_one_row_with_typed_fields(audit_read) -> No
     assert second.unconfirmed is True and second.judge_confidence is None
     assert out.next_cursor is None
     (call,) = audit_read.calls
-    assert (call["org"], call["namespace"], call["event_type"]) == ("o", "ns", ar.EVENT_TYPE)
-    assert call["limit"] == 51 and call["cursor"] is None
+    assert (call["org"], call["scope_params"], call["event_type"]) == (
+        "o",
+        {"ns": "ns"},
+        ar.EVENT_TYPE,
+    )
+    assert call["limit"] == 51 and call["before"] is None
     # Unset, the last 30 days.
     assert abs((datetime.now(UTC) - call["since"]).days - 30) <= 1
 
@@ -1437,42 +1446,69 @@ async def test_a_narrowed_read_keeps_only_its_own_users_entries(audit_read) -> N
     try:
         with acting_as(auth):
             bind_request_read_filters(auth, ReadFilters("own_user", "u1", None))
-            audit_read.pages = [list(page)]
+            audit_read.records = page
             assert [r.memory_id for r in (await _retirements()).rows] == ["mine", "other"]
             bind_request_read_filters(auth, ReadFilters("own_session", "u1", "s1"))
-            audit_read.pages = [list(page)]
             assert [r.memory_id for r in (await _retirements()).rows] == ["mine"]
     finally:
         bind_request_read_filters(None, WHOLE_NAMESPACE)
-    audit_read.pages = [list(page)]
     assert [r.memory_id for r in (await _retirements()).rows] == ["mine", "theirs", "other"]
 
 
 async def test_a_page_ends_after_the_record_that_fills_it(audit_read) -> None:
-    from server.insights.app.audit import _decode_page_cursor
+    from server.insights.app.audit_pages import opened
+    from server.memory.api.models_crud import MemoryAutoRetirementsInput
 
     newest, middle, oldest = (
         _record(3, _entry("a"), _entry("b")),
         _record(2, _entry("c"), _entry("d")),
         _record(1, _entry("e")),
     )
-    audit_read.pages = [[newest, middle, oldest]]
+    audit_read.records = [newest, middle, oldest]
     out = await _retirements(limit=3)
     # The second record is read whole: a page can pass `limit`.
     assert [r.memory_id for r in out.rows] == ["a", "b", "c", "d"]
-    assert _decode_page_cursor(out.next_cursor) == (middle.ts, "r2", middle.row_hash)
+    asked = MemoryAutoRetirementsInput(org="o", namespace="ns", limit=3)
+    assert opened(ar.retirements_scope(asked), out.next_cursor) == (middle.ts, "r2")
 
-    audit_read.pages = [[oldest]]
     out = await _retirements(limit=3, cursor=out.next_cursor)
     assert [r.memory_id for r in out.rows] == ["e"] and out.next_cursor is None
-    assert audit_read.calls[-1]["cursor"] is not None
+    assert audit_read.calls[-1]["before"] == (middle.ts, "r2")
 
 
-async def test_a_full_read_with_an_older_record_left_carries_a_cursor(audit_read) -> None:
-    """Records the scope leaves out still move the cursor: the page is short, not last."""
-    from server.insights.app.audit import _decode_page_cursor
+async def test_records_the_read_scope_leaves_out_take_no_place_on_a_page(audit_read) -> None:
+    """A record whose every entry the read scope leaves out is read past: the page holds
+    `limit` rows while the scope reads that many, its cursor stands at a record it
+    serves, and a run of left-out records at the end gives no page of its own. Fails when
+    a page is short or empty while served records remain, or when the cursor names a
+    left-out record."""
+    from server.identity.domain.read_scope import (
+        WHOLE_NAMESPACE,
+        ReadFilters,
+        bind_request_read_filters,
+    )
+    from server.insights.app.audit_pages import opened
+    from server.memory.api.models_crud import MemoryAutoRetirementsInput
+    from tests.unit.principals import acting_as, principal
 
-    audit_read.pages = [[_record(3), _record(2), _record(1)]]
-    out = await _retirements(limit=2)
-    assert out.rows == []
-    assert _decode_page_cursor(out.next_cursor)[1] == "r2"
+    audit_read.records = [
+        _record(5, _entry("t5", "u2")),
+        _record(4, _entry("a", "u1")),
+        _record(3, _entry("t3", "u2")),
+        _record(2, _entry("t2", "u2")),
+        _record(1, _entry("b", "u1")),
+        _record(0, _entry("t0", "u2")),
+    ]
+    auth = principal("viewer", org="o", namespaces=("ns",))
+    try:
+        with acting_as(auth):
+            bind_request_read_filters(auth, ReadFilters("own_user", "u1", None))
+            first = await _retirements(limit=1)
+            assert [r.memory_id for r in first.rows] == ["a"]
+            asked = MemoryAutoRetirementsInput(org="o", namespace="ns", limit=1)
+            assert opened(ar.retirements_scope(asked), first.next_cursor)[1] == "r4"
+            second = await _retirements(limit=1, cursor=first.next_cursor)
+            assert [r.memory_id for r in second.rows] == ["b"]
+            assert second.next_cursor is None
+    finally:
+        bind_request_read_filters(None, WHOLE_NAMESPACE)

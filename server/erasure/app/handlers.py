@@ -538,8 +538,8 @@ def _serialize_row(row: Mapping[str, object]) -> dict[str, object]:
 # A section's page: its rows as served, and the position of its next page (None: the last).
 _Page = tuple[list[dict[str, object]], dict[str, Any] | None]
 # A per-user section's page within one subject: its rows and, while more follow, the key
-# the next page reads past, which is the key of its last row or, for a user's audit rows,
-# of the last stored row it read; an empty key reads the subject again from its first row.
+# the next page reads past, which is the key of its last row or, for audit rows, of the
+# last stored row it read; an empty key reads the subject again from its first row.
 _KeyPage = tuple[list[dict[str, object]], tuple[Any, ...] | None]
 
 
@@ -759,7 +759,7 @@ async def _export_audit_log(
     """A page of the audit rows stored about this subject. A namespace scope filters by
     tag, each name of a list's; a user_id scope by substring over the stored JSON
     `subject` (the table has no user_id column), which reads the candidates
-    `_user_audit_page` keeps or leaves out."""
+    `_audit_page` keeps or leaves out."""
     if scope_type != "user_id":
         rows = await erasure_exports.export_audit_namespaces(
             org,
@@ -835,59 +835,75 @@ async def _as_the_caller_reads(
     return ledger, audited
 
 
-# The stored rows one page of a user's audit section reads for one user id: at most
-# `_USER_AUDIT_READS` reads, the first of `section_limit` rows and each later one of
-# `_USER_AUDIT_BATCH`, or `section_limit` when that is more. A page that stops at the
-# bound names the position the next call reads on from.
-# not a setting: with `_USER_AUDIT_READS` it bounds the reads a call makes for a user id
-_USER_AUDIT_BATCH = 1_000
-_USER_AUDIT_READS = 8
+# The stored rows one page of an audit section reads: at most `_AUDIT_READS` reads, the
+# first of `section_limit` rows and each later one of `_AUDIT_BATCH`, or `section_limit`
+# when that is more. A page that stops at the bound names the position the next call reads
+# on from.
+# not a setting: with `_AUDIT_READS` it bounds the reads a call makes for one scope
+_AUDIT_BATCH = 1_000
+_AUDIT_READS = 8
 # The stored subject of a row, carried beside it through `_as_the_caller_reads`.
 _STORED_SUBJECT = "_stored_subject"
 
 
-async def _user_audit_page(export: _Export, subject: int, after: Sequence[Any] | None) -> _KeyPage:
-    """One page of the audit section of the user at index `subject`: the rows whose
-    subject names the user id in a part the caller is answered as stored.
+async def _audit_page(export: _Export, subject: int, after: Sequence[Any] | None) -> _KeyPage:
+    """One page of the audit section of the scope at index `subject`: the rows stored
+    about it that the caller is served. A row the caller's label scope does not admit
+    (`_as_the_caller_reads`) is not served and takes no place on the page.
 
-    The store matches the id as a substring of the stored subject, which can hold a name
-    this caller is not answered (`_as_the_caller_reads`), so a stored match only makes a
-    row a candidate: the id is looked for in what the answer keeps of the stored subject
-    (`kept_as_stored`), and a row that holds it nowhere there is not served and takes no
-    place on the page. A row is served under the first of a person's user ids that this
-    part holds: once when it names several of them, or one id inside another, and never
-    by a name only the stored row holds or a word only the answer holds
-    (`source_counts`). The page reads on until it holds `section_limit` rows or the rows
-    end, within the bound above; at the bound it serves the rows it has, with the
-    position it read to."""
+    For a user id, the store matches the id as a substring of the stored subject, which can
+    hold a name this caller is not answered, so a stored match only makes a row a
+    candidate: the id is looked for in what the answer keeps of the stored subject
+    (`kept_as_stored`), and a row that holds it nowhere there is not served either. A row
+    is served under the first of a person's user ids that this part holds: once when it
+    names several of them, or one id inside another, and never by a name only the stored
+    row holds or a word only the answer holds (`source_counts`).
+
+    The page reads on until it holds `section_limit` rows and one more or the rows end,
+    within the bound above, so neither its count nor its `truncated` tells of a row left
+    out; at the bound it serves the rows it has, with the position it read to, which the
+    sealed cursor carries (`export_pages.encode`)."""
     limit, key = export.limit, erasure_exports.AUDIT_KEY
-    user = export.subjects[subject][1]
-    earlier = [value for _type, value in export.subjects[:subject]]
+    scope_type, value = export.subjects[subject]
+    earlier = [v for _type, v in export.subjects[:subject]]
     served: list[dict[str, object]] = []
     last: tuple[Any, ...] | None = None
     batch = limit
-    for _ in range(_USER_AUDIT_READS):
+    for _ in range(_AUDIT_READS):
         rows, last = await _export_audit_log(
             export.org,
-            "user_id",
-            user,
+            scope_type,
+            value,
             limit=batch,
             shown=export.shown,
             after=after,
             as_of=export.as_of,
         )
-        rows = [{**row, _STORED_SUBJECT: str(row.get("subject"))} for row in rows]
-        _, answered = await _as_the_caller_reads(export.org, [], rows)
-        for row in answered:
-            kept = kept_as_stored(str(row.pop(_STORED_SUBJECT)), str(row.get("subject")))
-            if user in kept and not any(other in kept for other in earlier):
-                served.append(row)
+        served += await _audit_served(export.org, scope_type, value, earlier, rows)
         if len(served) > limit:
             return erasure_exports.page_cut(served, limit, key)
-        if last is None or len(served) == limit:
-            return served, last
-        after, batch = last, max(limit, _USER_AUDIT_BATCH)
+        if last is None:
+            return served, None
+        after, batch = last, max(limit, _AUDIT_BATCH)
     return served, last
+
+
+async def _audit_served(
+    org: str, scope_type: str, value: str, earlier: Sequence[str], rows: list[dict[str, object]]
+) -> list[dict[str, object]]:
+    """The rows of one read of an audit section that `_audit_page` serves, as the caller
+    is answered them; for a user id, those whose answered part names `value` and none of
+    the `earlier` ids."""
+    if scope_type != "user_id":
+        return (await _as_the_caller_reads(org, [], rows))[1]
+    rows = [{**row, _STORED_SUBJECT: str(row.get("subject"))} for row in rows]
+    _, answered = await _as_the_caller_reads(org, [], rows)
+    served: list[dict[str, object]] = []
+    for row in answered:
+        kept = kept_as_stored(str(row.pop(_STORED_SUBJECT)), str(row.get("subject")))
+        if value in kept and not any(other in kept for other in earlier):
+            served.append(row)
+    return served
 
 
 async def _user_rows(
@@ -920,13 +936,7 @@ async def _user_rows(
         )
         ledger, _ = await _as_the_caller_reads(org, rows, [])
         return ledger, last
-    if scope_type == "user_id":
-        return await _user_audit_page(export, subject, after)
-    rows, last = await _export_audit_log(
-        org, scope_type, scope_value, limit=limit, shown=shown, after=after, as_of=export.as_of
-    )
-    _, audited = await _as_the_caller_reads(org, [], rows)
-    return audited, last
+    return await _audit_page(export, subject, after)
 
 
 _SECTION_KEYS: dict[str, erasure_exports.Key] = {

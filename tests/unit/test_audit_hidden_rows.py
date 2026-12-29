@@ -1,0 +1,434 @@
+"""An audit read tells its caller nothing of the rows it is not served.
+
+`audit.list` needs only the viewer role and filters by event type and actor in the
+statement, then leaves out the rows the caller's label scope does not admit
+(`audit_label.served`). A page cut at the rows read, with a cursor naming the last of them,
+would tell a viewer who pages one row at a time each hidden row's time and request id, and
+how many there are: one empty page each. These tests fail when a page is short or empty
+while served rows remain, when rows left out at the end answer a page of their own, when a
+cursor holds a hidden row's time or request id, when a cursor of another listing or caller,
+an edited one or one of the previous build is read, when a page reads past its bound, or
+when a snapshot's audit tail, an export's audit section, a lineage's audit chain or the
+retirements list counts or lists a row the caller is not served.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+from server.auth import sharing
+from server.auth.jwt import AuthInfo
+from server.core import label_scope
+from server.core.cursors import decode_bound_key, decode_cursor, encode_cursor
+from server.core.errors import ValidationError
+from server.core.label_scope import LabelScope
+from server.insights.api.models_audit import AuditListInput, AuditListOutput
+from server.insights.app import audit as handler
+from server.insights.store.audit import AuditRow
+from server.operations.base import Role
+from tests.unit.clock_fake import ManualClock
+
+ORG, NS, SHADOW = "acme", "team", "team~derived"
+READER = "sa:reader"
+EVENT = "memory.sensitive_read"
+T0 = datetime(2030, 1, 1, tzinfo=UTC)
+# The label of a row stored in the namespace's shadow, which the viewer's scope does not
+# admit (it reads no shadow set).
+LABEL = {"namespace": SHADOW, "input_namespaces": ["r1#0"], "label_set_id": 7, "reach_removed": []}
+
+
+def _row(n: int, *, hidden: bool, event: str = EVENT) -> AuditRow:
+    """The `n`-th row of the log (a larger `n` is newer), a hidden one carrying a label the
+    viewer's scope does not admit."""
+    subject: dict[str, Any] = {"memory_key": f"k{n}"}
+    if hidden:
+        subject["row_labels"] = [LABEL]
+    return AuditRow(
+        ts=T0 + timedelta(seconds=n),
+        event_type=event,
+        org=ORG,
+        namespace=NS,
+        actor=READER,
+        subject=json.dumps(subject, sort_keys=True),
+        request_id=f"{'hidden' if hidden else 'shown'}-read-{n:04d}",
+    )
+
+
+def _log(*rows: AuditRow) -> list[AuditRow]:
+    """The rows newest first, the store's order."""
+    return sorted(rows, key=lambda r: (r.ts, r.request_id), reverse=True)
+
+
+class _Store:
+    """`audit_repo.list_page` over `rows`: the filters, the keyset and the limit; each read's
+    limit kept in `reads`."""
+
+    def __init__(self, rows: Sequence[AuditRow]) -> None:
+        self.rows = _log(*rows)
+        self.reads: list[int] = []
+
+    async def list_page(
+        self,
+        org: str,
+        *,
+        limit: int,
+        event_type: str | None = None,
+        actors: list[str] | None = None,
+        before: tuple[datetime, str] | None = None,
+        write: tuple[datetime, str] | None = None,
+        **_: Any,
+    ) -> list[AuditRow]:
+        self.reads.append(limit)
+        return [
+            r
+            for r in self.rows
+            if (event_type is None or r.event_type == event_type)
+            and (actors is None or r.actor in actors)
+            and (before is None or (r.ts, r.request_id) < before)
+            and (write is None or (r.ts, r.request_id) == write)
+        ][:limit]
+
+
+def _viewer(subject: str = "ops") -> AuthInfo:
+    return AuthInfo(
+        subject=subject, org=ORG, namespaces=(NS,), roles=(Role.VIEWER,), is_service_account=False
+    )
+
+
+@pytest.fixture
+def viewer(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """A viewer of `NS` whose label scope reads no shadow set; `auth` swaps the caller."""
+    import server.auth.authz as authz
+    import server.auth.context as ctx
+
+    state: dict[str, Any] = {"auth": _viewer()}
+
+    async def load(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=(NS,))
+
+    monkeypatch.setattr(ctx, "current_auth", lambda: state["auth"])
+    monkeypatch.setattr(ctx, "restricted_namespaces_hidden_from", AsyncMock(return_value=[]))
+    monkeypatch.setattr(sharing, "readable", AsyncMock(return_value=[]))
+    monkeypatch.setattr(authz, "row_in_scope", AsyncMock(return_value=True))
+    monkeypatch.setattr(handler, "gate_row", AsyncMock())
+    monkeypatch.setattr(label_scope, "_loader", load)
+    return state
+
+
+def _store(monkeypatch: pytest.MonkeyPatch, *rows: AuditRow) -> _Store:
+    store = _Store(rows)
+    monkeypatch.setattr(handler.audit_repo, "list_page", store.list_page)
+    monkeypatch.setattr(handler, "get_client", lambda: None)
+    return store
+
+
+def _asked(**kw: Any) -> AuditListInput:
+    return AuditListInput(org=ORG, namespace=NS, event_type=EVENT, actor=[READER], **kw)
+
+
+async def _walk(asked: AuditListInput) -> list[AuditListOutput]:
+    """Every page of the listing, following its cursors."""
+    pages = [await handler.handle_audit_list(asked)]
+    while pages[-1].next_cursor is not None and len(pages) < 50:
+        sent = asked.model_copy(update={"cursor": pages[-1].next_cursor})
+        pages.append(await handler.handle_audit_list(sent))
+    return pages
+
+
+def _readable(cursor: str) -> bytes:
+    """What a client reads of a cursor: its text, and the bytes it holds as base64."""
+    text = cursor.encode()
+    try:
+        return text + base64.urlsafe_b64decode(text + b"=" * (-len(text) % 4))
+    except (binascii.Error, ValueError):
+        return text
+
+
+def _tells_of(cursor: str, rows: Sequence[AuditRow]) -> list[str]:
+    """The times and request ids of `rows` a client reads in `cursor`."""
+    read = _readable(cursor)
+    told = []
+    for r in rows:
+        for mark in (r.request_id, r.ts.isoformat(), r.ts.strftime("%Y-%m-%d %H:%M:%S")):
+            if mark.encode() in read:
+                told.append(mark)
+    return told
+
+
+async def test_a_viewer_paging_one_row_at_a_time_learns_nothing_of_the_hidden_reads(
+    viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The listing a viewer pages with `limit=1` over a reader's sensitive reads answers one
+    page per read it is served and none for the reads its label scope leaves out, before,
+    between or after them, and no cursor holds a hidden read's time or request id."""
+    hidden = [_row(n, hidden=True) for n in (9, 7, 6, 4, 3, 2)]
+    _store(monkeypatch, *hidden, _row(8, hidden=False), _row(5, hidden=False))
+    pages = await _walk(_asked(limit=1))
+    assert [[r.request_id for r in p.rows] for p in pages] == [
+        ["shown-read-0008"],
+        ["shown-read-0005"],
+    ]
+    assert pages[-1].next_cursor is None
+    for page in pages:
+        assert page.next_cursor is None or _tells_of(page.next_cursor, hidden) == []
+
+
+async def test_a_page_fills_past_the_rows_the_caller_is_not_served(
+    viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _store(
+        monkeypatch,
+        _row(9, hidden=True),
+        _row(8, hidden=True),
+        _row(7, hidden=False),
+        _row(6, hidden=True),
+        _row(5, hidden=False),
+        _row(4, hidden=False),
+    )
+    first = await handler.handle_audit_list(_asked(limit=2))
+    assert [r.request_id for r in first.rows] == ["shown-read-0007", "shown-read-0005"]
+    assert first.next_cursor is not None
+    # The first read is of the page's size and one more, the next four times as many.
+    assert store.reads[:2] == [3, 9]
+    rest = await handler.handle_audit_list(_asked(limit=2, cursor=first.next_cursor))
+    assert [r.request_id for r in rest.rows] == ["shown-read-0004"] and rest.next_cursor is None
+
+
+async def test_a_page_stops_at_its_scan_bound_with_a_cursor_that_tells_nothing(
+    viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page that has read `SCAN_ROWS_MAX` rows past its own size answers the rows it
+    serves, none here, with a cursor past the last row it read, which tells nothing of it;
+    the walk then reaches the row past the hidden ones and ends with it."""
+    from server.insights.app import audit_pages
+
+    monkeypatch.setattr(audit_pages, "SCAN_ROWS_MAX", 6)
+    monkeypatch.setattr(audit_pages, "READ_ROWS_MAX", 4)
+    hidden = [_row(n, hidden=True) for n in range(11, 31)]
+    store = _store(monkeypatch, *hidden, _row(10, hidden=False), _row(9, hidden=True))
+    pages = await _walk(_asked(limit=1))
+    assert [[r.request_id for r in p.rows] for p in pages] == [[], [], ["shown-read-0010"]]
+    # Each bounded page reads 1, 4 and 4 rows (each read asks one more): 8 past its size.
+    assert store.reads[:6] == [2, 5, 5, 2, 5, 5]
+    for page in pages[:-1]:
+        assert page.next_cursor is not None and _tells_of(page.next_cursor, hidden) == []
+        assert audit_pages.opened(handler.list_scope(_asked(limit=1)), page.next_cursor)
+
+
+async def test_a_page_stops_at_its_time_bound_once_it_read_past_its_size(
+    viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past `SCAN_S` a page stops only once it has read `SCAN_ROWS_MIN` rows past its own
+    size, so a page cut short by time says only that more rows than that were left out."""
+    from server.insights.app import audit_pages
+
+    clock = ManualClock()
+
+    def elapsed() -> float:
+        clock.advance(audit_pages.SCAN_S)
+        return clock.t
+
+    monkeypatch.setattr(audit_pages, "elapsed_s", elapsed)
+    monkeypatch.setattr(audit_pages, "SCAN_ROWS_MIN", 4)
+    hidden = [_row(n, hidden=True) for n in range(2, 11)]
+    store = _store(monkeypatch, *hidden, _row(1, hidden=False))
+    first = await handler.handle_audit_list(_asked(limit=1))
+    assert first.rows == [] and first.next_cursor is not None
+    assert _tells_of(first.next_cursor, hidden) == []
+    pages = await _walk(_asked(limit=1, cursor=first.next_cursor))
+    assert [r.request_id for p in pages for r in p.rows] == ["shown-read-0001"]
+    # The first page reads 1 row, past the time bound, then 4 more, where it stops.
+    assert store.reads == [2, 5, 2, 5]
+
+
+async def test_a_cursor_of_another_listing_an_edited_one_or_the_previous_builds_is_refused(
+    viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = [_row(n, hidden=False) for n in (3, 2, 1)]
+    _store(monkeypatch, *rows)
+    first = await handler.handle_audit_list(_asked(limit=1))
+    cursor = first.next_cursor
+    assert cursor is not None
+    middle = len(cursor) // 2
+    edited = cursor[:middle] + ("A" if cursor[middle] != "A" else "B") + cursor[middle + 1 :]
+    # What the previous build wrote: base64 of `<ts>|<request_id>`.
+    previous = encode_cursor(rows[0].ts, rows[0].request_id)
+    for sent in (
+        _asked(limit=1, cursor=edited),
+        _asked(limit=1, cursor=previous),
+        _asked(limit=1, cursor=cursor).model_copy(update={"event_type": "memory.set"}),
+        _asked(limit=1, cursor=cursor).model_copy(update={"actor": ["sa:other"]}),
+    ):
+        with pytest.raises(ValidationError) as refused:
+            await handler.handle_audit_list(sent)
+        assert refused.value.status_code == 422
+    # The previous build reads a cursor as `decode_cursor` does, and refuses this one.
+    with pytest.raises(ValidationError):
+        decode_cursor(cursor)
+    viewer["auth"] = _viewer("someone-else")
+    with pytest.raises(ValidationError):
+        await handler.handle_audit_list(_asked(limit=1, cursor=cursor))
+    viewer["auth"] = _viewer()
+    again = await handler.handle_audit_list(_asked(limit=1, cursor=cursor))
+    assert [r.request_id for r in again.rows] == ["shown-read-0002"]
+
+
+async def test_the_snapshot_tail_counts_only_the_rows_it_serves(
+    viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tail holds the newest `include_audit_tail_n` rows the caller is served, read
+    past the newer rows it is not, so `audit_tail_count` tells nothing of those."""
+    import server.identity.app.namespace as registry
+    import server.identity.app.namespace_snapshot as ns_handlers
+    import server.memory.app.namespace_types as types
+    from server.identity.api.models import NamespaceSnapshotInput
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            return []
+
+        async def query_one(self, sql: str, params: Any = None) -> None:
+            return None
+
+        async def insert(self, *a: Any, **k: Any) -> None:
+            return None
+
+    async def _no_types(org: str, namespace: str) -> list[Any]:
+        return []
+
+    _store(
+        monkeypatch,
+        _row(5, hidden=True, event="memory.set"),
+        _row(4, hidden=True, event="memory.set"),
+        _row(3, hidden=False, event="memory.set"),
+        _row(2, hidden=False, event="memory.set"),
+        _row(1, hidden=False, event="memory.set"),
+    )
+    monkeypatch.setattr(ns_handlers, "get_client", lambda: _CH())
+    monkeypatch.setattr(types, "list_type_configs", _no_types)
+    monkeypatch.setattr(registry, "resolve_subject", lambda *a: "alice")
+    out = await ns_handlers.handle_namespace_snapshot(
+        NamespaceSnapshotInput(org=ORG, namespace=NS, include_audit_tail_n=2)
+    )
+    assert [json.loads(a.subject_json) for a in out.audit_tail] == [
+        {"memory_key": "k3"},
+        {"memory_key": "k2"},
+    ]
+    assert out.audit_tail_count == 2
+
+
+async def test_a_tail_larger_than_the_scan_bound_reads_past_its_size(
+    viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tail whose own size passes `SCAN_ROWS_MAX` still reads past the rows it leaves out
+    in its first read, so how many it answers tells nothing of them."""
+    from server.insights.app import audit_pages
+
+    monkeypatch.setattr(audit_pages, "SCAN_ROWS_MAX", 2)
+    rows = [_row(n, hidden=n == 6, event="memory.set") for n in range(1, 8)]
+    _store(monkeypatch, *rows)
+    tail = await handler.namespace_tail(ORG, NS, 5, ch=None)
+    assert [r.request_id for r in tail] == [f"shown-read-{n:04d}" for n in (7, 5, 4, 3, 2)]
+
+
+async def test_a_lineage_audit_chain_counts_only_the_rows_it_serves(
+    viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = [_row(1, hidden=True), _row(2, hidden=False), _row(3, hidden=False)]
+
+    async def by_request(org: str, namespace: str, request_id: str, *, limit: int) -> Any:
+        return rows[:limit]
+
+    monkeypatch.setattr(handler.audit_repo, "list_by_request_id", by_request)
+    chain = await handler.audit_rows_for_request(ORG, NS, "promotion", limit=2)
+    assert [r.request_id for r in chain] == ["shown-read-0002", "shown-read-0003"]
+
+
+async def test_an_export_audit_section_reads_past_the_rows_it_leaves_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace export's audit section serves `section_limit` rows the caller is
+    served, read past the ones it is not, and a run of those at the end gives no next
+    page; the cursor that carries a position tells nothing of it."""
+    from server.core.key_range import key_json
+    from server.erasure.api.erasure import ErasureExportInput
+    from server.erasure.app import handlers as h
+    from server.erasure.domain import export_pages as ep
+    from server.erasure.store import exports as store_exports
+    from server.erasure.store.exports import AUDIT_KEY
+
+    def stored(n: int, hidden: bool) -> dict[str, Any]:
+        return {
+            "namespace": NS,
+            "event_type": EVENT,
+            "ts": T0.replace(tzinfo=None),
+            "request_id": f"{'hidden' if hidden else 'shown'}-read-{n:04d}",
+            "subject": json.dumps({"labelled": hidden}),
+        }
+
+    rows = [stored(0, True), stored(1, False), stored(2, True), stored(3, False), stored(4, True)]
+
+    async def by_namespace(org, namespaces, *, limit, shown, after, as_of):  # type: ignore[no-untyped-def]
+        return [r for r in rows if after is None or AUDIT_KEY.of(r) > tuple(after)][:limit]
+
+    async def as_read(org, events, audit_rows):  # type: ignore[no-untyped-def]
+        return events, [r for r in audit_rows if not json.loads(r["subject"])["labelled"]]
+
+    monkeypatch.setattr(store_exports, "export_audit_namespaces", by_namespace)
+    monkeypatch.setattr(h, "_as_the_caller_reads", as_read)
+    request = ErasureExportInput(
+        org=ORG, scope_type="namespace", scope_value=NS, requester="ops", section_limit=1
+    )
+    export = h._Export(
+        request, store_exports.Shown(), T0.replace(tzinfo=None), (("namespace", NS),)
+    )
+    page, after = await h._user_page(export, "audit_log", None)
+    assert [r["request_id"] for r in page] == ["shown-read-0001"] and after is not None
+    page, after = await h._user_page(export, "audit_log", after)
+    assert [r["request_id"] for r in page] == ["shown-read-0003"] and after is None
+
+    scope = ep.cursor_scope("ops", ORG, "namespace", NS, "ops", 1, False)
+    at = ep.Cursor("audit_log", {"k": key_json(AUDIT_KEY.of(rows[2]))}, T0, 1000)
+    cursor = ep.encode(scope, at)
+    assert b"hidden-read-0002" not in _readable(cursor)
+    assert ep.decode(cursor, scope, now=1000, ttl_s=60) == at
+    # The previous build read its cursor as a bound key, and refuses this one.
+    with pytest.raises(ValidationError):
+        decode_bound_key(cursor, scope)
+
+
+async def test_the_retirements_list_no_record_the_label_scope_leaves_out(
+    viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.api.models_crud import MemoryAutoRetirementsInput
+    from server.memory.app import auto_resolution as ar
+
+    def record(n: int, hidden: bool) -> AuditRow:
+        entry = ar.retired_entry(
+            {"memory_id": f"m{n}", "memory_key": f"k{n}", "agent": "a", "user_id": "u"},
+            superseded_by="w",
+        )
+        subject: dict[str, Any] = {"reason": ar.CONFLICT_RESOLVER, "count": 1, "retired": [entry]}
+        if hidden:
+            subject["row_labels"] = [LABEL]
+        return _row(n, hidden=hidden, event=ar.EVENT_TYPE).model_copy(
+            update={"subject": json.dumps(subject)}
+        )
+
+    _store(monkeypatch, record(4, True), record(3, False), record(2, True), record(1, False))
+    asked = MemoryAutoRetirementsInput(org=ORG, namespace=NS, limit=1, since=T0)
+    first = await ar.handle_memory_auto_retirements(asked)
+    assert [r.memory_id for r in first.rows] == ["m3"] and first.next_cursor is not None
+    assert b"hidden-read-0002" not in _readable(first.next_cursor)
+    rest = await ar.handle_memory_auto_retirements(
+        asked.model_copy(update={"cursor": first.next_cursor})
+    )
+    assert [r.memory_id for r in rest.rows] == ["m1"] and rest.next_cursor is None

@@ -375,7 +375,8 @@ async def test_the_snapshot_tail_names_only_the_label_namespaces_the_caller_read
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             if "loom.audit_log" not in sql:
                 return []
-            return [{"ts": now, "event_type": EVENT, "actor": "user:root", "subject_json": STORED}]
+            row = {"ts": now, "org": ORG, "namespace": NS, "request_id": "r1"}
+            return [{**row, "event_type": EVENT, "actor": "user:root", "subject": STORED}]
 
         async def query_one(self, sql: str, params: Any = None) -> None:
             return None
@@ -499,7 +500,8 @@ async def test_the_snapshot_tail_names_no_admin_to_any_caller(
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
             if "loom.audit_log" not in sql:
                 return []
-            return [{"ts": now, "event_type": EVENT, "actor": "user:root", "subject_json": NAMING}]
+            row = {"ts": now, "org": ORG, "namespace": NS, "request_id": "r1"}
+            return [{**row, "event_type": EVENT, "actor": "user:root", "subject": NAMING}]
 
         async def query_one(self, sql: str, params: Any = None) -> None:
             return None
