@@ -9,14 +9,15 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import re
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from fastapi import HTTPException
 
@@ -26,6 +27,7 @@ from server.core import (
     label_scope,
     namespace_write_marks,
     naming,
+    per_item_scope,
     request_work,
 )
 from server.core.background import gather_or_cancel
@@ -86,7 +88,7 @@ from server.memory.api.models_temporal import (
     _OutlineHub,
     _OutlineSession,
 )
-from server.memory.app import decision_history, entity_communities, webhooks
+from server.memory.app import decision_history, decision_mirror, entity_communities, webhooks
 from server.memory.app import identity as identity_app
 from server.memory.app.decision_trust import apply_head_trust
 from server.memory.app.filled_pages import filled
@@ -628,11 +630,12 @@ async def _audit_high_history(
     rows: list[HistoryVersion],
     guard: HistoryGuard,
     decided: decision_history.DecisionHistory,
+    namespace: str,
 ) -> None:
-    """Every served version of a row with any 'high' version is audited, as memory.get
-    audits the head: the version before a sweep labelled the row holds the same value
-    unlabelled. So is every decision version of such a row whose statement is served,
-    on the page's rows or not (`decision_history.audit_subjects`)."""
+    """Every served version of a row with any 'high' version is audited under `namespace`,
+    as memory.get audits the head: the version before a sweep labelled the row holds the
+    same value unlabelled. So is every decision version of such a row whose statement is
+    served, on the page's rows or not (`decision_history.audit_subjects`)."""
     import server.memory.store as memory_repo
 
     high_ids = {str(r.memory_id) for r in rows if r.sensitivity == "high"}
@@ -669,7 +672,7 @@ async def _audit_high_history(
     await _audit.emit_many(
         "memory.sensitive_read",
         org=input.org,
-        namespace=input.namespace,
+        namespace=namespace,
         actor=writer_actor(input.agent),
         subjects=audited,
     )
@@ -710,7 +713,26 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     `next_cursor` is set only by a page that lists a revision, so a key the guards hide
     answers every page as a key that was never written. The first page of a decision key
     also lists the decision's versions (`decision_history.versions`).
+
+    A per-item decision's key, which the namespace holds no row at, is read in the
+    namespace's mirror once the list of the item it governs from admits the caller now
+    (`decision_mirror.by_key`), audited under the namespace, with `access: per_item`; a
+    refused one answers as a key never written.
     """
+    if mirror := await decision_mirror.by_key(input.org, input.namespace, input.memory_key):
+        out = await _memory_history(
+            input.model_copy(update={"namespace": mirror}), audited_in=input.namespace
+        )
+        out.access = decision_mirror.PER_ITEM
+        return out
+    return await _memory_history(input)
+
+
+async def _memory_history(
+    input: MemoryHistoryInput, *, audited_in: str = ""
+) -> MemoryHistoryOutput:
+    """`handle_memory_history` of the namespace's rows, its sensitive reads audited under
+    `audited_in`, else the namespace read."""
     from contextlib import nullcontext
 
     import server.memory.store as memory_repo
@@ -781,7 +803,7 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
             decided = await decision_history.versions(
                 input.org, input.namespace, input.memory_key, listed, guard
             )
-    await _audit_high_history(input, listed, guard, decided)
+    await _audit_high_history(input, listed, guard, decided, audited_in or input.namespace)
     # A row a revision names in `conflict_with` that the caller may not read is not named,
     # as conflicts.list leaves it out.
     readable = await conflicts_repo.ids_in_scope(
@@ -834,13 +856,16 @@ async def fetch_timeline(
     top_k: int = 50,
     order: str = "desc",
     scope: ReadFilters,
+    memory_type: str = "",
+    total: bool = True,
     ch: CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """CH query behind `memory.timeline`. Returns raw rows ordered by when each
     happened (`_EVENT_AT`); `since`/`until` filter on the same time; `entities` are the
-    stored names a row may name (`EntityIdentity.matching`). Serves what
-    every other read serves: deleted, expired and retired (superseded, duplicate,
-    proposed, rejected) rows are left out.
+    stored names a row may name (`EntityIdentity.matching`); `memory_type`, when set, the
+    one type read. Serves what every other read serves: deleted, expired and retired
+    (superseded, duplicate, proposed, rejected) rows are left out. Each row carries
+    `total_matching` unless `total` is false.
 
     No scope check here — the empty-filter refusal lives in the wire handler;
     an all-empty scope yields an unscoped query the caller must not make.
@@ -868,6 +893,9 @@ async def fetch_timeline(
     if memory_key_prefix:
         where_clauses.append("startsWith(memory_key, {prefix:String})")
         params["prefix"] = memory_key_prefix
+    if memory_type:
+        where_clauses.append("memory_type = {memory_type:String}")
+        params["memory_type"] = memory_type
     if since is not None:
         where_clauses.append(f"{_EVENT_AT} >= {{since:DateTime}}")
         params["since"] = since
@@ -881,14 +909,15 @@ async def fetch_timeline(
     # The names a row holds, for the identity entry, only when an entity filter already
     # reads the column.
     named = ", entities" if entities else ""
-    # count() OVER () returns the total matching alongside the top_k page,
-    # so count + page is one round-trip.
+    # count() OVER () returns the total matching alongside the top_k page, so count + page
+    # is one round-trip. The window holds every matching row before the LIMIT, so a read
+    # that wants no total leaves it out and keeps only the top rows.
+    counted = ",\n        count() OVER () AS total_matching" if total else ""
     sql = f"""
     SELECT
         memory_key, memory_type, content_excerpt, version, source_class,
         valid_at, created_at, namespace, agent, user_id, session_id{named},
-        label_set_id, reach_removed,
-        count() OVER () AS total_matching
+        label_set_id, reach_removed, {_EVENT_AT} AS event_at{counted}
     FROM loom.memory_embeddings FINAL
     WHERE {" AND ".join(where_clauses)}
     -- created_at is second-precision; tie-break by version (nanosecond write
@@ -928,18 +957,34 @@ async def handle_memory_timeline(input: MemoryTimelineInput) -> MemoryTimelineOu
             # a person hides the name (or it has no canonical form): it matches no row
             return MemoryTimelineOutput(events=[], identity=identity.block() or None)
     scope = request_scope()
-    rows = await fetch_timeline(
+    timeline = functools.partial(
+        fetch_timeline,
         org=input.org,
-        namespace=input.namespace,
         entities=entities,
         tags=list(input.tags),
         memory_key_prefix=input.memory_key_prefix,
         since=input.since,
         until=input.until,
-        top_k=int(input.top_k),
         order=input.order,
         scope=scope,
     )
+    # The namespace's per-item decisions are read beside its own events. `gather_or_cancel`
+    # takes awaitables of one type: the results are typed apart.
+    reads: tuple[Coroutine[Any, Any, Any], ...] = (
+        timeline(namespace=input.namespace, top_k=int(input.top_k)),
+        _per_item_events(input, timeline),
+    )
+    rows: list[dict[str, Any]]
+    legs: _PerItemEvents
+    rows, legs = await gather_or_cancel(*reads)
+    mirror, per_item = legs
+    total = (int(rows[0]["total_matching"]) if rows else 0) + len(per_item)
+    if per_item:
+        # Merged, never cutting the namespace's events: a timeline has no pages to keep in
+        # order, so a caller admitted to none of them answers as for a namespace without.
+        desc = input.order == "desc"
+        rows = sorted([*rows, *per_item], key=_event_key, reverse=desc)[: int(input.top_k)]
+    served_per_item = {id(r) for r in per_item}
     for r in rows:  # the run's record takes each served row's label columns
         request_work.note_served_row(
             str(r["namespace"]),
@@ -949,7 +994,9 @@ async def handle_memory_timeline(input: MemoryTimelineInput) -> MemoryTimelineOu
 
     # An event's receipt takes the version of the search document read here. The statement
     # selects no hash: a redacted row's stored hash is the removed text's.
-    note_selected(input.namespace, rows)
+    note_selected(input.namespace, [r for r in rows if id(r) not in served_per_item])
+    if mirror:
+        note_selected(mirror, [r for r in rows if id(r) in served_per_item])
     events = [
         _MemoryTimelineEntry(
             memory_key=str(r["memory_key"]),
@@ -957,18 +1004,66 @@ async def handle_memory_timeline(input: MemoryTimelineInput) -> MemoryTimelineOu
             content_excerpt=str(r["content_excerpt"]),
             valid_at=r.get("valid_at"),
             created_at=r["created_at"],
-            namespace=str(r["namespace"]),
+            # A per-item decision is shown under the namespace asked, never its mirror.
+            namespace=input.namespace if id(r) in served_per_item else str(r["namespace"]),
             source_class=copied_of(str(r.get("source_class") or "")),
+            access=decision_mirror.PER_ITEM if id(r) in served_per_item else "",
         )
         for r in rows
     ]
     await apply_head_trust(input.org, list(zip(events, rows, strict=True)))
-    total = int(rows[0]["total_matching"]) if rows else 0
     block = None
     if identity is not None:
         matched = {e for r in rows for e in r.get("entities") or ()}
         block = identity.block(scope=scope, matched=matched) or None
     return MemoryTimelineOutput(events=events, total_matching=total, identity=block)
+
+
+class _PerItemEvents(NamedTuple):
+    """The per-item decisions a timeline folds in: the namespace's mirror ('' for none)
+    and the events of those the caller is admitted to."""
+
+    mirror: str = ""
+    rows: Sequence[dict[str, Any]] = ()
+
+
+def _event_key(row: Mapping[str, Any]) -> tuple[datetime, int]:
+    """A timeline event's place in its order: when it happened, then its write."""
+    return (row["event_at"], int(row["version"]))
+
+
+def _event_memory_key(row: Mapping[str, Any]) -> str:
+    """A timeline event's key."""
+    return str(row["memory_key"])
+
+
+async def _per_item_events(
+    input: MemoryTimelineInput, timeline: Callable[..., Awaitable[list[dict[str, Any]]]]
+) -> _PerItemEvents:
+    """The per-item decisions a timeline folds in, for a request that serves per-item
+    content: of the first `leg_size(top_k)` matching decisions of the namespace's mirror in
+    the timeline's order, read with the same filters and no total, those the list of the
+    item each governs from admits the caller to, checked at once
+    (`decision_mirror.read_leg`). The read never cuts the namespace's events, so a caller
+    admitted to none answers as for a namespace without them. An admitted decision past
+    the read is not served, though it might place among `top_k`, and the refused ones
+    take places in the read: whether such a decision is served tells a caller admitted to
+    it how many refused decisions match ahead of it, up to the read's size. Nothing for a
+    namespace with no live mirror read through its items, and for a caller whose read plan
+    binds no source, which reads none of the mirror."""
+    if per_item_scope.current().items is not per_item_scope.Items.ADMITTED:
+        return _PerItemEvents()
+    mirror = await decision_mirror.item_mirror(input.org, input.namespace)
+    if not mirror:
+        return _PerItemEvents()
+
+    async def read(n: int) -> list[dict[str, Any]]:
+        return await timeline(namespace=mirror, top_k=n, memory_type="decision", total=False)
+
+    leg = await decision_mirror.read_leg(
+        input.org, input.namespace, mirror, int(input.top_k), read, _event_memory_key
+    )
+    return _PerItemEvents(mirror, [r for r in leg.rows if _event_memory_key(r) in leg.admitted])
 
 
 async def handle_memory_redact(input: MemoryRedactInput) -> MemoryRedactOutput:

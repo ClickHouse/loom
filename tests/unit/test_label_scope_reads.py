@@ -139,6 +139,11 @@ _LABEL_HEADS = (
     "an assign's or a review's target (`stewardship._label_rows`), and an instructions "
     "plan's test of the keys it located (`instructions_plan._Planner.forget_unreadable`)"
 )
+_ORPHANED = (
+    "the decisions of a collection's mirror whose governing item resolves to none, so no "
+    "list admits anyone to them: counted, read to the first, and their ids hashed or marked "
+    "for the purge, for an admin of the collection, never a value"
+)
 _PER_ITEM_KEYS = (
     "the keys of the rules an instructions plan, which reads under a `none` per-item "
     "ceiling, leaves out, under the shadows' label sets that carry items "
@@ -1249,6 +1254,14 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _PAIR,
     ),
     "server.memory.store.instructions:locate_per_item_keys": _PER_ITEM_KEYS,
+    **dict.fromkeys(
+        (
+            "server.memory.store.decision_orphans:count",
+            "server.memory.store.decision_orphans:exists",
+            "server.memory.store.decision_orphans:ids",
+        ),
+        _ORPHANED,
+    ),
 }
 
 # The exempt functions that call the label condition only to order the rows they read, never

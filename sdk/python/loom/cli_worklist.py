@@ -152,6 +152,10 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
         "review list --kind owner_inactive --namespace {ns}",
         "it lists the decisions whose owner left, every departed owner's",
     ),
+    "decision_orphaned": (
+        "review purge-orphaned --namespace {ns}",
+        "it counts the collection's orphaned decisions and prints the hash a purge takes",
+    ),
     # No command reads one duplicate: the pairs list holds the ids and the canonical key
     # memory.dedup_resolve takes, which a worklist row does not carry.
     "duplicate": (
@@ -528,8 +532,8 @@ def _entry_line(entry: Mapping[str, Any]) -> str:
         # A label that repeats the reference or the target's key says nothing more.
         _line(label) if label not in (None, "", entry.get("ref"), entry.get("target_key")) else "",
         # An entity kind's entry counts its open suggestions, a decision kind's its open
-        # decisions.
-        f"{_line(opened)} open"
+        # decisions; a capped count is a floor, said as the kind lines say theirs.
+        f"{'at least ' if entry.get('state') == 'capped' else ''}{_line(opened)} open"
         if (opened := entry.get("open_count")) is not None
         else _line(entry.get("state") or "-"),
         target,

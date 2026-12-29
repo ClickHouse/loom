@@ -514,7 +514,7 @@ async def test_a_high_decisions_served_statements_are_audited_past_the_page(
     monkeypatch.setattr("server.memory.store.high_memory_ids", high)
     monkeypatch.setattr(curation._audit, "emit_many", emit_many)
     asked = MemoryHistoryInput(org="acme", namespace="team", agent="a", memory_key=KEY)
-    await curation._audit_high_history(asked, page, _guard(), decided)
+    await curation._audit_high_history(asked, page, _guard(), decided, "team")
     label = {"namespace": "team~derived", "input_namespaces": [], "label_set_id": 7}
     named = {
         "memory_key": KEY,
@@ -534,7 +534,7 @@ async def test_a_high_decisions_served_statements_are_audited_past_the_page(
         return set()
 
     monkeypatch.setattr("server.memory.store.high_memory_ids", plain)
-    await curation._audit_high_history(asked, page, _guard(), decided)
+    await curation._audit_high_history(asked, page, _guard(), decided, "team")
     assert emitted == []
 
 
@@ -639,7 +639,7 @@ async def test_a_high_decision_written_again_is_audited_under_its_current_life(
     monkeypatch.setattr("server.memory.store.high_memory_ids", plain)
     monkeypatch.setattr(curation._audit, "emit_many", emit_many)
     asked = MemoryHistoryInput(org="acme", namespace="team", agent="a", memory_key=KEY)
-    await curation._audit_high_history(asked, page, guard, decided)
+    await curation._audit_high_history(asked, page, guard, decided, "team")
     named = {"memory_key": KEY, "memory_id": reborn, audit_label.FIELD: []}
     assert emitted == [
         {**named, "version": 400},

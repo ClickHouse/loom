@@ -1363,6 +1363,15 @@ class DecisionOps:
             await self._agent.call("decision.precedents", body, **options),
         )
 
+    async def purge_orphaned(
+        self, body: _ops.DecisionPurgeOrphanedBody | None = None, /, **options: Any
+    ) -> _ops.DecisionPurgeOrphanedOutput:
+        """`decision.purge_orphaned`."""
+        return cast(
+            "_ops.DecisionPurgeOrphanedOutput",
+            await self._agent.call("decision.purge_orphaned", body, **options),
+        )
+
     async def record(
         self, body: _ops.DecisionRecordBody | None = None, /, **options: Any
     ) -> _ops.DecisionRecordOutput:

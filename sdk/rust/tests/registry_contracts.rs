@@ -769,6 +769,11 @@ fn memory_list() {
         "memory.list:rows_read"
     );
     assert_eq!(
+        encoded["next_mirror_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.list:next_mirror_cursor"
+    );
+    assert_eq!(
         encoded["total"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.list:total"
@@ -2909,6 +2914,11 @@ fn memory_get_by_id() {
         "memory.get_by_id:namespace"
     );
     assert_eq!(
+        encoded["access"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.get_by_id:access"
+    );
+    assert_eq!(
         encoded["agent"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.get_by_id:agent"
@@ -3593,6 +3603,11 @@ fn memory_history() {
         encoded["decision_versions"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.history:decision_versions"
+    );
+    assert_eq!(
+        encoded["access"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.history:access"
     );
 }
 #[test]
@@ -13479,6 +13494,27 @@ fn decision_pr_block() {
         encoded["ignored_args"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "decision.pr_block:ignored_args"
+    );
+}
+#[test]
+fn decision_purge_orphaned() {
+    let value: clickhouse_loom::DecisionPurgeOrphanedInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::DecisionPurgeOrphanedOutput =
+        serde_json::from_str("{\"count\":1,\"preview_sha256\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["capped"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "decision.purge_orphaned:capped"
+    );
+    assert_eq!(
+        encoded["queued"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "decision.purge_orphaned:queued"
     );
 }
 #[test]

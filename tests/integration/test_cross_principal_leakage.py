@@ -70,6 +70,7 @@ from tests.integration import (
     _knowledge_reports,
     _linked_items,
     _live_targets,
+    _per_item_decisions,
     _proven,
     _public_client,
 )
@@ -2872,6 +2873,70 @@ async def test_a_decision_mined_from_another_namespaces_meeting_links_it_only_fo
         body = {**asked, "links": {"authority": "all"}}
         graph = (await _ok_in_process(client, both, "knowledge.get", body))["graph"]
         assert (decision, "decided_in") in {(e["to"], e["relation"]) for e in graph["edges"]}
+
+
+@pytest.mark.usefixtures("ch_target_required")
+async def test_a_per_item_decision_by_id_or_by_key_reaches_only_a_reader_its_items_list_admits(
+    mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A collection's per-item decisions live in its mirror, which opens to no token, and are
+    read through the collection (`_per_item_decisions`). x, whom the item's list names, gets
+    one by id and by key, over HTTP and MCP, with the collection's name and `access:
+    per_item`, its answer marked as one that read a mirror and naming no mirror; r, a
+    viewer of the collection the list does not name, o, an admin of another collection,
+    and b, a service token that reads the collection, each get exactly the answer of an id
+    or a key nobody holds, over HTTP and MCP, never a 403 that tells the id exists, nor a
+    mark (the MCP answer's `mirrored` flag) or store parts of `Server-Timing` (statements
+    counted, bytes read) other than the unknown one's. Each of them gets the same list,
+    folding the collection's per-item decisions in, whether its filters match the
+    decisions or nothing, with no count or position of those refused."""
+    from server.memory.domain.lineage import EXTRACTOR_AGENT
+
+    per_item = _per_item_decisions
+    async with per_item.served(monkeypatch, mint_test_token, "leak-per-item") as c:
+        world = c.world
+        key = world.keys[0]
+        memory_id = world.ids[key]
+        by_id = {"memory_id": memory_id}
+        by_key = {"namespace": world.collection, "agent": EXTRACTOR_AGENT, "memory_key": key}
+        for answer in (
+            await c.ok("x", "memory.get_by_id", by_id),
+            await c.tool("x", "memory.get_by_id", by_id),
+        ):
+            assert (answer["found"], answer["memory_id"]) == (True, memory_id), answer
+            assert (answer["namespace"], answer["access"]) == (world.collection, "per_item")
+            assert answer.get("label") is None, answer
+            assert world.mirror not in json.dumps(answer), answer
+        for answer in (
+            await c.ok("x", "memory.get", by_key),
+            await c.tool("x", "memory.get", by_key),
+        ):
+            assert (answer["found"], answer["access"]) == (True, "per_item"), answer
+            assert world.mirror not in json.dumps(answer), answer
+        assert not per_item.store_parts(await c.post("x", "memory.get_by_id", by_id))
+        nobody, unknown_key = per_item.UNKNOWN_ID, key[:-4] + "ffff"
+        # op -> (the body asking for the decision, its name), (one asking for nobody's, its name)
+        pairs = {
+            "memory.get_by_id": ((by_id, memory_id), ({"memory_id": nobody}, nobody)),
+            "memory.get": ((by_key, key), ({**by_key, "memory_key": unknown_key}, unknown_key)),
+        }
+        # A list that folds the collection's per-item decisions in, whose filters match the
+        # decisions or nothing: the answer may not count or mark what the caller is refused.
+        folding = {"namespace": world.collection, "agent": "*", "memory_type": "decision"}
+        folding |= {"include_per_item": True, "mirror_cursor": ""}
+        listed = ({**folding, "prefix": "decision:"}, {**folding, "prefix": "nothing/"})
+        for who in ("r", "o", "b"):
+            for op, ((body, name), (absent_body, absent_name)) in pairs.items():
+                for call in (c.post, c.rpc):
+                    got, absent = await call(who, op, body), await call(who, op, absent_body)
+                    shown = (who, op, call.__name__)
+                    assert per_item.masked(got, name) == per_item.masked(absent, absent_name), shown
+                    assert per_item.store_parts(got) == per_item.store_parts(absent), shown
+            for call in (c.post, c.rpc):
+                matched, unmatched = [await call(who, "memory.list", body) for body in listed]
+                shown = (who, "memory.list", call.__name__)
+                assert per_item.masked(matched) == per_item.masked(unmatched), shown
+                assert per_item.store_parts(matched) == per_item.store_parts(unmatched), shown
 
 
 @pytest.mark.usefixtures("ch_target_required")
