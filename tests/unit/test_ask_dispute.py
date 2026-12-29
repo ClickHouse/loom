@@ -313,7 +313,7 @@ async def test_a_cached_answer_is_keyed_by_each_claim_its_prompt_prints(
     assert NINETY["body"] in llm.calls[-1][1]
     assert seen == [("m1", A, B)]
 
-    # The judge and the selector run under the keys the ask publishes for its pool.
+    # The judge and the premise check run under the keys the ask publishes for its pool.
     def published() -> tuple[str, ...]:
         synthesis._publish_window_keys([hit])
         return current_window_keys()

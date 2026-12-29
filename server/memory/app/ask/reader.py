@@ -5,17 +5,23 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 
 from server.llm import endpoint_posture
 from server.memory.app.ask.identity import memory_identity_where
 from server.memory.app.ask.pool import _AskRun
 from server.memory.app.ask.question_shapes import is_count_intent
-from server.memory.app.ask.result import _by_keys, _keys_of
+from server.memory.app.ask.result import _keys_of
 from server.memory.app.ask.synthesis import _unkeyed_hit
+from server.memory.domain.search_types import RowKey, hit_row_key, names_row
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
+
+# The `source` of a window hit that carries the identity of the stored row it quotes
+# under a key made for the hit: a passage (`chunk:<session>:<n>`) and a current-state
+# observation (`observation:<memory_key>`).
+_QUOTING_SOURCES: Final = frozenset({"chunk", "observation"})
 
 
 @dataclass(slots=True)
@@ -121,28 +127,31 @@ async def _check_premise(run: _AskRun, *, llm: Any, llm_cheap: Any) -> tuple[Any
     the passage. A raw session turn that joined the window as a hit is left out too: its
     key is made for the hit and is not the key of a row the turn is stored in, so a pin on
     a memory row a writer stored under the same key is no pin on the turn
-    (`synthesis._unkeyed_hit`). So the check's prompts hold memory rows alone."""
+    (`synthesis._unkeyed_hit`). A passage and a current-state observation are left out
+    for the same reason: each is keyed for the hit and carries the identity of the row it
+    quotes (`_QUOTING_SOURCES`). So the check's prompts hold memory rows alone, each the
+    text of the hit whose own stored row is the trusted one (`_trusted_in_pool`)."""
     search_input, _settings = run.search_input, run.settings
     premise = _ac_premise_default()
-    premise_rows: list[Any] = []
     if bool(_settings.memory_ask_premise_check):
-        own_text = [m for m in run.memories if not _unkeyed_hit(m)]
-        premise_rows = await _trusted_in_pool(search_input, own_text)
-        if premise_rows:
+        own_text = [
+            m
+            for m in run.memories
+            if not _unkeyed_hit(m) and str(getattr(m, "source", "") or "") not in _QUOTING_SOURCES
+        ]
+        trusted = await _trusted_in_pool(search_input, own_text)
+        if trusted:
             from server.memory.app import answer_consistency as _acp
 
             with endpoint_posture.carrying(run.read_from()):
                 premise = await _acp.premise_check(
-                    llm_cheap if llm_cheap is not None else llm,
-                    run.query_text,
-                    _by_keys(own_text, [t.memory_key for t in premise_rows]),
-                    premise_rows,
+                    llm_cheap if llm_cheap is not None else llm, run.query_text, trusted
                 )
     premise_system = ""
     if premise.conflict:
         from server.memory.app.answer_consistency import premise_note as _pn
 
-        premise_system = _pn(premise, premise_rows)
+        premise_system = _pn(premise)
     return premise, premise_system
 
 
@@ -152,9 +161,12 @@ def _ac_premise_default() -> Any:
     return PremiseVerdict()
 
 
-async def _trusted_in_pool(search_input: Any, memories: list[Any]) -> list[Any]:
-    """Pinned or human-verified rows among the pool's keys.
-    One FINAL read scoped to the pool; fails open to none."""
+async def _trusted_in_pool(search_input: Any, memories: list[Any]) -> list[tuple[Any, Any]]:
+    """The window's hits whose stored row is pinned or human-verified, each with its
+    row's trust (`TrustedRow`), in window order, a row once. One FINAL read of the
+    window's keys, matched to the hits by row (`hit_row_key`): a key holds a row for
+    each writer and session, so a hit whose leg read no identity, or whose own row the
+    read did not return, is not trusted. Fails open to none."""
     from server.memory.app.answer_consistency import trusted_rows
     from server.memory.store.sql import attested_sql
 
@@ -171,7 +183,8 @@ async def _trusted_in_pool(search_input: Any, memories: list[Any]) -> list[Any]:
         # actor over edited (or unhashed) content is not trusted.
         rows = await ch.query_all(
             f"""
-            SELECT memory_key, pinned, verified_by, {attested_sql()} AS attested
+            SELECT namespace, agent, user_id, session_id, memory_key, pinned, verified_by,
+                   {attested_sql()} AS attested
             FROM loom.memory FINAL
             WHERE {" AND ".join(where)}
               AND memory_key IN {{keys:Array(String)}}
@@ -180,8 +193,15 @@ async def _trusted_in_pool(search_input: Any, memories: list[Any]) -> list[Any]:
             """,
             params={**params, "keys": keys},
         )
-    except Exception as e:  # noqa: BLE001 — a trust read never blocks an answer
+        trusted = trusted_rows([dict(r) for r in rows])
+        namespace = str(getattr(search_input, "namespace", "") or "")
+        found: dict[RowKey, tuple[Any, Any]] = {}
+        for m in memories:
+            row = hit_row_key(m, namespace)
+            if names_row(m) and row in trusted:
+                found.setdefault(row, (m, trusted[row]))
+    except Exception as e:  # noqa: BLE001 — a trust read or its match never blocks an answer
         degradations.partial("memory.ask", "trust_unread", e)
         logger.warning("memory.ask trusted-row read failed (open): %s", e)
         return []
-    return trusted_rows([dict(r) for r in rows], keys)
+    return list(found.values())

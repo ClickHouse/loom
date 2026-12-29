@@ -903,24 +903,33 @@ them. `LOOM_LLM_ANTHROPIC_EFFORT` sends a thinking effort to Claude models.
 (7-day TTL). The key is per model, over the org the client serves, the system prompt, user
 prompt, `max_tokens`, `response_format` and extra arguments, so one org is never served
 another's answer; a client built with no org calls the provider. Only a non-empty answer
-from the requested model is stored, so a fallback answer is never cached. Each row records
-the memory keys whose text the prompt carried (`window_keys`), so erasure and redaction can
-delete it by key. A user erasure also deletes the rows that carried a summary of the
-user's memories (tagged `consolidated` and `src:<key>`), since that summary quotes them
-under another identity's key. A `memory.ask` whose plan source access marks answers
-under [private work](live-broker.md#private-work) and `llm.cache.bypass()`, so its calls
-neither read nor write the cache (`server/memory/app/ask/source_context.py`), as [the
-mirror's rule](document-sources.md#the-mirror) asks of every cache shared across readers. A
-model call of `memory.ask` whose prompt holds a raw session turn (a turn read from the
-evidence rows or from a batch still waiting for extraction), a source passage, the
+from the requested model is stored, so a fallback answer is never cached. Each row lists
+the memory keys its prompt was written from (`window_keys`), so erasure and redaction can
+delete it by key. A row of `memory.ask` lists each hit its prompt prints under the hit's
+own key and, where the hit carries it, under the key of the memory the hit quotes: a
+chunk's parent memory (`parent_memory_key`), and the memory a current-state observation
+repeats (`server/memory/app/ask/synthesis.py`). A synthesis row also lists the ranked rows
+its prompt leaves out of the window, which one line of the prompt counts, dates and names
+by key, and the row of the choice of the facts whose source turns to open lists every
+candidate its prompt prints. A user erasure also deletes the rows that carried a summary of
+the user's memories (tagged `consolidated` and `src:<key>`), since that summary quotes them
+under another identity's key. A `memory.ask` whose plan source access marks answers under
+[private work](live-broker.md#private-work) and `llm.cache.bypass()`, so its calls neither
+read nor write the cache (`server/memory/app/ask/source_context.py`), as
+[the mirror's rule](document-sources.md#the-mirror) asks of every cache shared across
+readers. A model call of `memory.ask` whose prompt holds a raw session turn (a turn read
+from the evidence rows or from a batch still waiting for extraction), a source passage, the
 request's recent turns or a run's notes runs outside the cache the same way
 (`server/memory/app/ask/synthesis.py`), and so does the consistency judge of an ask that
 sent such a prompt: a memory key names a memory row, never the evidence row a turn or a
 passage is the text of, a recent turn or a run's note, so `window_keys` cannot name what
 such a response was written from
 ([`memory.ask`](../features/memory/search-and-ask.md#memoryask)). A session chunk or digest
-hit is no raw turn for this rule: a call that prints one stays cached, its row listing the
-hit's own key.
+hit is no raw turn for this rule: a call that prints one stays cached. A hit that carries
+no key of a memory row (a session digest, an entity summary, a computed row, a typed record
+or a session passage with no parent memory) is listed under its own key: a delete by a
+memory's key finds a row written from such a hit through the other rows of its window, and
+the row otherwise leaves with its TTL.
 
 | User         | Switch                                                                                                    |
 | ------------ | --------------------------------------------------------------------------------------------------------- |

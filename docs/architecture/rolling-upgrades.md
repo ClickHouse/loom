@@ -26772,6 +26772,40 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       seconds. `tests/unit/test_change_requests.py` checks N's side, and the
       mixed-version gate does not check this rule.
 
+1064. **A cached response of `memory.ask` lists the memory keys its hits quote, and the
+      premise check prints a trusted row from the window's hit of that row** (no
+      migration; no wire field added or removed; a cache row keeps its shape). On N a row
+      of `loom.llm_response_cache` that an ask stores lists each hit its prompt prints
+      under the hit's own key and, where the hit carries it, under the key of the memory
+      the hit quotes (`window_keys`): a chunk's parent memory (`parent_memory_key`), and
+      the memory a current-state observation repeats, which its key
+      `observation:<memory_key>` ends with. A synthesis row also lists the ranked rows its
+      prompt leaves out of the window, which one line of the prompt counts, dates and
+      names by key, and the row of the deep pass's selector lists every candidate its
+      prompt prints, the ranked rows past the window included. A hit that carries no key
+      of a memory row (a session digest, an entity summary, a computed row, a typed record
+      or a session passage with no parent memory) is listed under its own key. N-1 lists a
+      hit's own key only, and stores each of these calls under the keys of the window. A
+      user erasure and `memory.redact` delete a cache row by the memory keys it lists, by
+      the same predicates on both builds, and the cache key of a call does not change, so
+      each build reads, serves and deletes the rows the other stored. A delete by a
+      memory's key finds a row N-1 wrote from a chunk or an observation of that memory,
+      from a row its prompt left out of the window, or from a selector candidate past the
+      window, only through the other keys the row lists, on either build; otherwise the
+      row expires by the table's TTL, at a merge once 7 days have passed since it was
+      written. N's premise check prints each pinned or human-verified row from the
+      window's hit of that same stored row (namespace, agent, user, session and key), and
+      leaves out a chunk, a current-state observation, a hit whose leg read no identity
+      and a hit whose own row the trust read did not return. N-1 matches the trust read to
+      the window by key, so where a window holds two rows of one key and one is trusted,
+      or a chunk or an observation under whose key a trusted row is stored, an ask can
+      name a premise conflict on an N-1 replica that N does not. No operator step is
+      needed. After a rollback N-1 lists a hit's own key in the rows it stores, and serves
+      and deletes the rows N stored by the keys they list; a rollback needs no step.
+      `tests/unit/test_ask_cache_window_keys.py` and
+      `tests/unit/test_ask_premise_check.py` check N's side, and the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

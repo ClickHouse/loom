@@ -55,12 +55,13 @@ _TASKS = TaskSet()
 PUT_QUERY_TAG = "llm_response_cache.put"
 
 
-# The memory keys of the window a cached call rendered ride the
+# The memory keys a cached call's prompt was written from ride the
 # row (`window_keys`) so a `user_id` erasure and `memory.redact`
-# can delete cached text by key. `ask()` publishes the synthesis pool once it
-# is final; `_synthesize` narrows it to the rows it renders (the block plus the
-# memories opened past it) for the duration of its provider call; the judge and
-# the selector run under the pool. Empty outside an ask — a row written with
+# can delete cached text by key. `ask()` publishes the keys of the synthesis
+# pool once it is final, and the judge and the premise check run under them; a
+# synthesis and the deep pass's selector each set the keys of the rows its own
+# prompt prints for the duration of its provider call
+# (`ask.synthesis._rendered_keys`). Empty outside an ask — a row written with
 # no window has no key axis and leaves with the TTL.
 _WINDOW: ContextVar[tuple[str, ...]] = ContextVar("loom_llm_cache_window", default=())
 
