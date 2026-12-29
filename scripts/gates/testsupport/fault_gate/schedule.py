@@ -28,10 +28,21 @@ CASES = (
 )
 
 # Each profile's job timeout in .github/workflows/fault-gate.yml, past its budget.
-JOB_TIMEOUT_MIN = {"postgres": 250, "clickhouse": 215, "lite": 80, "content": 155}
-# The leakage file, serial: the tenant-isolation job, on the same runner, takes 41 to 65
-# minutes for it and one short file.
-LEAKAGE_MIN = 75
+JOB_TIMEOUT_MIN = {"postgres": 320, "clickhouse": 285, "lite": 80, "content": 225}
+# The leakage file, serial, and the servers stopped and started before and after it: the
+# file took 66 minutes against a cell, and the whole tenant-isolation job, which runs it and
+# one short file on the gate's runner, 41 to 65.
+LEAKAGE_MIN = 85
+# The cases whose seed writes rows only ClickHouse's own authority reads. They skip under
+# Postgres, and a skip fails the phase, so the profiles on Postgres leave them out; the
+# `clickhouse` profile runs the file whole.
+LEAKAGE_CLICKHOUSE_ALONE = (
+    "test_a_held_shadow_document_counts_under_its_namespace_for_its_admins_alone",
+    "test_a_graph_withheld_from_a_reader_serves_it_no_fact_hub_community_or_summary",
+    "test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_read_its_source",
+    "test_finding_link_lapsed_removal_answers_as_missing",
+    "test_finding_confirm_hidden_record_answers_as_missing",
+)
 # The preload's minutes for 100,000 memories and 20,000 chunks on a runner's four CPUs, under
 # ClickHouse alone and under the Postgres authority, which stores about 60 memories a second.
 PRELOAD_MIN = 25
@@ -82,6 +93,15 @@ KEYS_PER_SCOPE = 64
 # The servers' signing root, which the workload mints its tokens under.
 JWT_SECRET = "ci-only-fault-gate-jwt-secret-0123456789abcdef"
 
+# The settings the servers take for the leakage file alone: its cases on mirrored sources, on
+# a page a loopback host serves and on a delegated read skip or fail without theirs, and the
+# assistant's cost budget refuses a call to the stub embedder, a provider with no price.
+LEAKAGE_ENV = {
+    "LOOM_EMBEDDING_PROVIDER": "fake",
+    "LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED": "true",
+    "LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS": "127.0.0.1",
+    "LOOM_AUTH_DELEGATION_ENABLED": "true",
+}
 # Every server's settings in every profile, beside the store addresses (deployment.py): the
 # tenant-isolation job's (ci.yml, `tenant-isolation`), with the gate's changes.
 _COMMON_ENV: dict[str, str] = {
@@ -347,11 +367,7 @@ def _clickhouse(victim: int) -> tuple[Phase, ...]:
         Phase("oracle 1", ORACLE_MIN, (Step("oracle"),)),
         _f4(registry=False),
         Phase("quiesce 2", 10, (Step("quiesce"),)),
-        Phase(
-            "leakage",
-            LEAKAGE_MIN,
-            (Step("restart_bc", args={"workers": "off"}), Step("leakage")),
-        ),
+        _leakage(),
         Phase("oracle 2", ORACLE_MIN, (Step("oracle"),)),
         Phase("teardown", 2),
     )
@@ -474,15 +490,15 @@ def _f4(*, registry: bool) -> Phase:
 
 
 def _leakage() -> Phase:
-    """tests/integration/test_cross_principal_leakage.py whole, with no workers on B and C
-    while it runs, as in the tenant-isolation job."""
+    """tests/integration/test_cross_principal_leakage.py, against servers restarted as the
+    tenant-isolation job runs its own."""
     return Phase(
         "leakage",
         LEAKAGE_MIN,
         (
-            Step("restart_bc", args={"workers": "off"}),
+            Step("restart_for_leakage"),
             Step("leakage"),
-            Step("restart_bc", args={"workers": "auto"}),
+            Step("restart_after_leakage"),
         ),
     )
 

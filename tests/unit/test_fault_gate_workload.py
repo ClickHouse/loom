@@ -92,6 +92,15 @@ async def test_an_answer_keeps_what_the_server_says_of_a_retry() -> None:
     assert [a.retryable for a in got] == [True, False]
 
 
+async def test_the_workload_declares_session_protection_on_every_request() -> None:
+    """A deployment that had mirrored sources on, as the leakage phase leaves it, refuses
+    session content without the declaration."""
+    client = Client(Tokens())
+    request = client.http.build_request("POST", "http://cell/v1/memory.set")
+    await client.close()
+    assert request.headers["X-Loom-Session-Protection"] == "v1"
+
+
 async def test_the_search_check_gives_a_pending_write_the_orphan_scans_time(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

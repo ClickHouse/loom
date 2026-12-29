@@ -3,7 +3,8 @@ counts each fault's refusals and resumption within its own window, the late-send
 reads each replica off the loop the workload sends on, F1b's reconcile may miss its recovery
 target only for the journal in the Postgres that failed over, a command passes on the exit
 codes its caller names, a replica that has not copied the only entry of a table's log has not
-caught up, and a heal's wait ends under load."""
+caught up, a heal's wait ends under load, and the restarts around the leakage file publish
+the embedder while no server runs."""
 
 from __future__ import annotations
 
@@ -441,3 +442,52 @@ async def test_the_hosted_f4_wait_leaves_failed_erasures_to_the_oracle(
     await hosted.HostedRunner.wait_f4_done(runner("failed", "failed"))
     with pytest.raises(GateError, match="2 erasures open"):
         await hosted.HostedRunner.wait_f4_done(runner("failed", "in_progress"))
+
+
+class _Servers(ReplicatedDeployment):
+    """Three servers and the CLI that record what they are asked, under the embedder then."""
+
+    def __init__(self) -> None:  # no container, no process
+        self.servers = cast(Any, dict.fromkeys("ABC"))
+        self.plan_env = {}
+        self.calls: list[tuple[str, ...]] = []
+
+    def _embedder(self) -> str:
+        return self.plan_env.get("LOOM_EMBEDDING_PROVIDER", "stub")
+
+    def start_mirror_sender(self) -> Any:
+        return SimpleNamespace(stop=lambda: self.calls.append(("sender stopped",)))
+
+    def stop_server(self, name: str) -> None:
+        self.calls.append(("stop", name))
+
+    def start_server(self, name: str, *, workers: str) -> None:
+        self.calls.append(("start", name, workers, self._embedder()))
+
+    def loom(self, *args: str, **_: Any) -> Any:
+        self.calls.append((*args, self._embedder()))
+
+
+async def test_the_leakage_restarts_publish_the_embedder_while_no_server_runs() -> None:
+    """A server whose embedder is not the published one refuses every request, so each
+    restart stops all three, publishes, then starts them; the second brings the stub back."""
+    servers = _Servers()
+    runner = Runner(servers, cast(Workload, None), 0)
+    stops = [("stop", n) for n in "ABC"]
+    await runner.restart_for_leakage()
+    publish = ("deployment", "publish", "--yes")
+    assert servers.calls == [
+        *stops,
+        (*publish, "fake"),
+        *(("start", n, "off", "fake") for n in "ABC"),
+    ]
+    servers.calls.clear()
+    await runner.restart_after_leakage()
+    assert servers.plan_env == {}
+    assert servers.calls == [
+        *stops,
+        (*publish, "stub"),
+        ("start", "A", "off", "stub"),
+        *(("start", n, "auto", "stub") for n in "BC"),
+        ("sender stopped",),
+    ]

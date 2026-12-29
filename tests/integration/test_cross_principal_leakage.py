@@ -104,6 +104,7 @@ from tests.integration._resources import (
     minted_identity,
     past_rate_limit,
     past_rate_limit_sync,
+    place_org,
     protect_from_agents,
     register_rows,
     seed_grants,
@@ -3534,7 +3535,7 @@ def test_a_tracker_read_of_another_orgs_namespace_answers_as_a_missing_one(
 @pytest.mark.usefixtures("ch_target_required")
 @pytest.mark.lite_differs("creates ClickHouse users; chDB runs every statement as its one user")
 async def test_a_cause_link_owned_where_the_caller_cannot_read_leaves_its_bisect_as_with_none(
-    bisect_world: Any,
+    control_plane_url: str, bisect_world: Any
 ) -> None:
     """A strong `caused_by` link from a tracker issue to a pull request, owned by a
     document in namespace `restricted`, leaves the bisect of a caller who reads `pub`, the
@@ -3545,6 +3546,8 @@ async def test_a_cause_link_owned_where_the_caller_cannot_read_leaves_its_bisect
     from tests.integration._bisect_links import PR, answer, blame
 
     db = bisect_world
+    # This process's settings are the fixture's: a cell's router places no org for them.
+    place_org(control_plane_url, db.org)
     plain = await answer(db)
     await blame(db, "restricted")
     assert await answer(db) == plain and plain["verdict"] != "graph_named"
@@ -20764,6 +20767,7 @@ def test_an_org_admins_org_wide_audit_leaves_out_a_repository_it_cannot_read(
         )
 
     _in_process.run(register)
+    place_org(control_plane_url, org)
     try:
         ch_client.insert(
             "loom.audit_log",
@@ -21096,6 +21100,7 @@ async def test_knowledge_catalog_spend_out_of_reach_answers_as_missing(
     B's answer differs from the one naming a namespace nobody has, or names A, the source
     or its spend, or when the other org's admin is answered anything of A; A's admin reads
     the spend on the source's card (the positive control)."""
+    from server.auth import tenancy
     from server.knowledge.domain.sources import KnowledgeSource
     from server.knowledge.store import sources
     from server.observability import events
@@ -21105,7 +21110,10 @@ async def test_knowledge_catalog_spend_out_of_reach_answers_as_missing(
     org, tag = unique_org("leak-spend"), uuid.uuid4().hex[:6]
     ns_a, ns_b, nobody = f"spend-a-{tag}", f"spend-b-{tag}", f"spend-x-{tag}"
     name, source_id, spent = f"chat-{tag}", str(uuid.uuid4()), 0.125
+    place_org(control_plane_url, org)
     async with process_stores(control_plane_url):
+        # A cell's process writes no tenant on the event of an org it has not seen held.
+        assert await tenancy.is_held(org)
         await sources.insert_source(
             KnowledgeSource(
                 org=org,
@@ -23178,6 +23186,7 @@ def test_an_org_admins_bot_listing_and_consents_name_nothing_of_a_restricted_nam
     _register(
         {**_restricted_row(org, n, "owner@example.com", "open"), "classification": "standard"}
     )
+    place_org(control_plane_url, org)
     operator = mint_test_token(
         org="*",
         namespaces=["*"],
@@ -23414,6 +23423,7 @@ def test_a_bots_unmapped_answers_keep_to_the_readers_view(
         "namespace_roles": [f"{n}=viewer", f"{r}=viewer"],
         "generate_key": True,
     }
+    place_org(control_plane_url, org)
     created = _post(control_plane_url, operator, "admin/bots.create", body)
     assert created.status_code == 200, created.text[:300]
     now = datetime.now(UTC)
@@ -28258,6 +28268,7 @@ def test_a_delegated_read_labels_an_item_as_its_person_reads_it(
     )
     org, tag = unique_org("leak-label-deleg"), uuid.uuid4().hex[:6]
     ns, bot, person = f"team-{tag}", f"lbl{tag}x", f"p-{tag}@example.com"
+    place_org(control_plane_url, org)
     # A bot is given roles on registered namespaces alone.
     _register(
         {**_restricted_row(org, ns, "owner@example.com", "open"), "classification": "standard"}
@@ -28892,6 +28903,7 @@ def _public_client_bot(
         subject="operator@example.com",
         is_service_account=False,
     )
+    place_org(base, org)
     body = {
         "name": bot,
         "org": org,

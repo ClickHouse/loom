@@ -16,7 +16,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -538,21 +538,41 @@ class Runner:
 
     # -- the leakage file -------------------------------------------------------------------
 
-    async def restart_bc(self, workers: str) -> None:
-        """B and C restarted with `workers`. While no process runs workers, the mirror
-        sender holds the security mirrors' senders, as in the tenant-isolation job."""
-        if workers == "off":
-            self.sender = self.d.start_mirror_sender()
-        for name in ("B", "C"):
-            await self.blocking(lambda n=name: self.d.restart_server(n, workers=workers))
-        if workers != "off" and self.sender is not None:
+    async def restart_for_leakage(self) -> None:
+        """The servers restarted as the tenant-isolation job runs its own: with no workers,
+        so the mirror sender holds the security mirrors' senders, and with the settings its
+        cases need (schedule.LEAKAGE_ENV)."""
+        self.d.plan_env.update(schedule.LEAKAGE_ENV)
+        self.sender = self.d.start_mirror_sender()
+        await self._restart_all(dict.fromkeys(self.d.servers, "off"))
+
+    async def restart_after_leakage(self) -> None:
+        """The servers as they were, for the steps after: B and C with workers, and the stub,
+        which alone embeds a sentinel as the stored rows' vectors have it."""
+        for name in schedule.LEAKAGE_ENV:
+            del self.d.plan_env[name]
+        await self._restart_all({n: "off" if n == "A" else "auto" for n in self.d.servers})
+        if self.sender is not None:
             await self.blocking(self.sender.stop)
             self.sender = None
 
+    async def _restart_all(self, workers: Mapping[str, str]) -> None:
+        """Every server stopped, the changed embedder published, and each started again. A
+        server whose embedder is not the published one answers 503 CONFIG_DRIFT."""
+        for name in workers:
+            await self.blocking(self.d.stop_server, name)
+        await self.blocking(self.d.loom, "deployment", "publish", "--yes")
+        for name, mode in workers.items():
+            await self.blocking(lambda n=name, m=mode: self.d.start_server(n, workers=m))
+
     async def leakage(self) -> None:
-        """tests/integration/test_cross_principal_leakage.py whole against server A, where
-        a skip fails the run as a failure does."""
+        """tests/integration/test_cross_principal_leakage.py against server A, where
+        a skip fails the run as a failure does. Under the Postgres authority it leaves out
+        the cases that only ClickHouse's can run (schedule.LEAKAGE_CLICKHOUSE_ALONE)."""
         env = self._replicated().leakage_env()
+        path = "tests/integration/test_cross_principal_leakage.py"
+        on_postgres = isinstance(self.d, PostgresDeployment)
+        left_out = schedule.LEAKAGE_CLICKHOUSE_ALONE if on_postgres else ()
         argv = [
             sys.executable,
             "-m",
@@ -560,7 +580,8 @@ class Runner:
             "-q",
             "-p",
             "tests._no_skips",
-            "tests/integration/test_cross_principal_leakage.py",
+            *(f"--deselect={path}::{case}" for case in left_out),
+            path,
         ]
         log = self.d.logs / "leakage.log"
         with log.open("w") as out:

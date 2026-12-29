@@ -10,7 +10,9 @@
 - the erasure reclaim pass's `APPLY DELETED MASK`, which drops rows a delete already masked
   and changes no row a read sees (`server/erasure/workers/reclaim.py`);
 - the usage rollup's held-bytes count (`usage.held_ch_bytes`), which meters the bytes of
-  each table with an `org` column, frozen rows too.
+  each table with an `org` column, frozen rows too;
+- a cell attach's scan (`server/core/cell_ch.py`), which counts the orgs of every such
+  table before the cell serves.
 
 It reads system.query_log at the end of each run of the suite
 (`conftest._moved_tables_left_alone`), so it covers every path the run drove;
@@ -65,6 +67,7 @@ def statements_after_copy(client: Any, database: str, done: dict[str, datetime])
     passed, but those the module docstring exempts; a table ClickHouse does not hold is
     named too, so a misnamed step cannot pass."""
     from server import boot
+    from server.core import cell_ch
     from server.erasure.app import org_delete
     from server.erasure.store import steps_principals
     from server.erasure.workers import reclaim
@@ -72,8 +75,13 @@ def statements_after_copy(client: Any, database: str, done: dict[str, datetime])
 
     # The tag of a user erasure's step that deletes the rows a copy left, by copying step.
     erased = {"table_copied:person_aliases": steps_principals.ALIASES_TAG}
-    # Org deletion and the held-bytes count may name any copied table, whatever the step.
-    any_step_tags = [f"worker.{org_delete.WORKER}", f"worker.{usage_cost_rollup.WORKER}"]
+    # Org deletion, the held-bytes count and the cell scan may name any copied table,
+    # whatever the step.
+    any_step_tags = [
+        f"worker.{org_delete.WORKER}",
+        f"worker.{usage_cost_rollup.WORKER}",
+        cell_ch.TAG,
+    ]
     client.command("SYSTEM FLUSH LOGS query_log")
     found = []
     for step in boot.MODE_STEPS:

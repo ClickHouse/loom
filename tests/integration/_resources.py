@@ -23,7 +23,8 @@ sensitivity. `auth_on` tells whether the server checks bearers, and
 `seed_namespaces` does so for a sync test seeding an org no server has read. `grant_row`
 builds a live grant row, which `grant_rows` writes on the caller's loop and `seed_grants`
 from a sync helper, for a subject no server has read. `in_postgres` runs a Postgres call
-from a sync helper.
+from a sync helper. `place_org` has a cell hold a fresh org before an operator's first
+request.
 `from_outside` declares a write's content, or each bulk entry's, as from outside Loom.
 `SYNCHRONOUS_INSERTS` are the insert settings of a client whose rows a test reads back.
 `add_insert_settings` adds settings to a client's inserts, such as `compatibility =
@@ -407,6 +408,22 @@ def _copy_to_heads(ch_client: Any, keys: set[tuple[str, str]]) -> None:
         f"ON CONFLICT (org, namespace) DO UPDATE SET {sets}"
     )
     in_postgres(lambda conn: conn.executemany(sql, heads))
+
+
+def place_org(base: str, org: str) -> None:
+    """A read of `org` with a token of its own, which a cell takes the org in for. An
+    operator's request never does, so a case whose first request is one places the org
+    before it. A server that is no cell answers the read alone."""
+    from server.auth.jwt import mint_token
+
+    token = mint_token(subject="placer", org=org, namespaces=["*"], roles=["viewer"])
+    r = httpx.post(
+        f"{base}/v1/memory.get",
+        json={"org": org, "namespace": "placed", "agent": "a", "memory_key": "none"},
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=60.0,
+    )
+    assert r.status_code == 200, r.text[:400]
 
 
 def in_postgres[T](work: Callable[[Any], Awaitable[T]]) -> T:
