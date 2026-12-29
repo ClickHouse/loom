@@ -8,6 +8,7 @@ one left. CH-free: a fake client records the insert."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
@@ -356,6 +357,42 @@ async def test_stop_all_drains_the_queue(ch: _FakeCH) -> None:
     s._tasks.append(asyncio.create_task(_idle(), name="loom-worker:idle"))
     await s.stop_all(drain_timeout_s=1.0)
     assert store.queued() == 0 and len(_rows(ch)) == 1
+
+
+async def test_stop_all_returns_after_a_pass_slow_to_stop_with_its_cut_row_written(
+    ch: _FakeCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `stop_all` returns at its drain timeout while a pass still stops: a start
+    after it, when the lease comes back, would read the last pass before that pass's
+    `cancelled` row is written and count its due time from the pass before."""
+    monkeypatch.setattr(sup, "first_pass_is_due", AsyncMock(return_value=False))
+    running = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def _pass() -> None:
+        with wstatus.record_pass("slow_stop"):
+            running.set()
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                # Outlasts the drain timeout, whose expiry cancels it again.
+                while not stopped.is_set():
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await stopped.wait()
+                raise
+
+    async def _sleep(_seconds: float) -> None:
+        return None
+
+    s = sup.WorkerSupervisor()
+    s._sleep_or_drain = _sleep  # type: ignore[method-assign]
+    spec = WorkerSpec("slow_stop", 3600.0, _pass)
+    s._tasks.append(asyncio.create_task(s._supervise(spec), name="loom-worker:slow_stop"))
+    await asyncio.wait_for(running.wait(), timeout=5)
+    asyncio.get_running_loop().call_later(0.2, stopped.set)
+    await s.stop_all(drain_timeout_s=0.01)
+    assert stopped.is_set() and not s._tasks
+    assert [r["status"] for r in _rows(ch)] == ["cancelled"] and store.queued() == 0
 
 
 async def test_the_flush_tasks_attribute_their_insert_to_the_store_not_the_first_worker(

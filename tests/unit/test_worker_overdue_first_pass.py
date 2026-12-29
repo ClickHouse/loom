@@ -149,9 +149,8 @@ async def test_an_unknown_last_pass_keeps_the_stagger(monkeypatch: pytest.Monkey
 async def test_a_pass_a_stop_cut_is_due_at_once(
     monkeypatch: pytest.MonkeyPatch, hours_ago: float
 ) -> None:
-    """Fails when a pass a deploy cut holds the next one for an interval, which a worker on
-    a short behind or retry wait would, holds it for the crc32 stagger, or leaves the rerun
-    unmarked in its row."""
+    """Fails when the pass after one a deploy cut waits an interval or the crc32 stagger
+    instead of running at once, or its row does not say `rerun`."""
     spec = _spec()
     delay, trigger = await _begin(monkeypatch, spec, _ago(hours_ago), cut=True)
     assert (delay, trigger) == (_phase(spec), "rerun")
