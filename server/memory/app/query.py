@@ -844,11 +844,9 @@ async def _list_counts(
     under an `instruction_state` filter: a sync changes the ids it matches and leaves the
     watermark as it was; and one whose matched rows move with no write
     (`_moves_with_time`), an origin filter's lineage edges among them."""
-    from datetime import UTC, datetime
-
     import server.memory.store as memory_repo
 
-    _today_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+    _today_start = naive_utc_now().replace(hour=0, minute=0, second=0, microsecond=0)
     # The rows the request may read (the counts' own load answers from the request's memo):
     # two readers of one namespace and filters count different rows once removals lapse.
     label = await label_scope.scope(input.org, [input.namespace])
