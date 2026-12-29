@@ -460,38 +460,60 @@ async def test_a_runs_named_pr_takes_none_of_its_commits_made_after_it_merged(
 
 
 @pytest.mark.asyncio
-async def test_a_forks_rows_that_match_its_originals_are_counted(
+async def test_a_forks_rows_count_from_the_first_read_of_its_own_remote(
     widgets: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The statement behind the doctor line and the line at start, on ClickHouse: number
-    and merge commit both match; a row the fork's own replaces stops counting."""
+    """The statements behind the merge lookups and the doctor line, on ClickHouse, with
+    the pass that reads the fork: a row from before it never counts, its first batch does."""
+    from server.clients.github import MergedPR
     from server.code.app import pr_misattributed
+    from server.code.app.pr_keep_out import KeepOut
+    from server.code.domain.index.repos import RepoConfig
     from server.code.store.index import CodeRepo
     from server.code.store.index.base import CodeRepoBase
     from server.code.store.index.rows import pr_history_row
+    from server.code.workers import pr_history as worker
     from server.settings import settings
 
     org, tag = widgets["org"], uuid.uuid4().hex[:6]
     original, fork = f"code-orig-{tag}", f"code-fork-{tag}"
+    theirs = "https://github.com/someone/widgets.git"
     entries = [
         {"org": org, "namespace": ns, "repo": "acme/widgets", "git_remote": remote, "git_dir": ns}
-        for ns, remote in ((original, REMOTE), (fork, "https://github.com/someone/widgets.git"))
+        for ns, remote in ((original, REMOTE), (fork, theirs))
     ]
     monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
     monkeypatch.setattr(settings, "code_self_service_enabled", False)
+    cfg = RepoConfig(
+        org=org, namespace=fork, repo="acme/widgets", git_dir="", git_remote=theirs,
+        git_branch="main", path_prefixes=("",), github_token="",
+    )  # fmt: skip
 
-    async def merged(ns: str, number: int, sha: str) -> None:
+    async def held(ns: str) -> None:
+        """PR 7 as an earlier build stored it an hour ago."""
         row = pr_history_row(
-            org=org, namespace=ns, pr_number=number, title="t", body_excerpt="", author="a",
-            files=[], merge_commit_sha=sha, merged_at=_ago(1).replace(tzinfo=None),
+            org=org, namespace=ns, pr_number=7, title="t", body_excerpt="", author="a",
+            files=[], merge_commit_sha="c" * 40, merged_at=_ago(2).replace(tzinfo=None),
         )  # fmt: skip
+        row["created_at"] = _ago(1).replace(tzinfo=None)
         await CodeRepoBase().insert_rows("code_pr_history", [row])
 
-    for number, theirs, held in ((7, "c", "c"), (8, "d", "e"), (9, "", "")):
-        await merged(original, number, theirs * 40)
-        await merged(fork, number, held * 40)
-    assert await CodeRepo().prs_shared_with(org, fork, [original]) == 1
-    [line] = await pr_misattributed.findings(None)
-    assert f"someone/widgets ({fork})" in line and "acme/widgets's: 1;" in line
-    await merged(fork, 7, "f" * 40)
-    assert await pr_misattributed.findings(None) == []
+    async def merged() -> list[str]:
+        found = await pr_misattributed.merges(CodeRepo(), org, fork, prs=[7], shas=[])
+        return [m["merge_commit_sha"] for m in found]
+
+    async def warned() -> int:
+        return len(await pr_misattributed.findings(None))
+
+    await held(fork)
+    assert await merged() == [] and await warned() == 1
+    await held(original)
+    assert await merged() == [] and await warned() == 1
+
+    async def forks_own(_cfg: Any, _since: Any) -> list[Any]:
+        at = _ago(1).replace(tzinfo=None)
+        return [MergedPR(7, "t", "a", [], "f" * 40, at, at)]
+
+    monkeypatch.setattr(worker, "_merged_prs", forks_own)
+    await worker._sync_repo(cfg, CodeRepo(), worker.CodePrHistoryResult(), KeepOut(cfg, "test"))
+    assert await merged() == ["f" * 40] and await warned() == 0

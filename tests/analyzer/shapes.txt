@@ -1245,6 +1245,7 @@
 26ea8127abce	SELECT DISTINCT org, namespace, agent, user_id, session_id, memory_key FROM loom.memory WHERE tombstoned_at IS NULL AND sensitivity = ? AND (expires_at IS NULL OR expires_at > now()) AND (match(value,
 26efc5fa64d1	SELECT DISTINCT toString(memory_id) AS id, toString(content_sha256) AS sha, subject, relation, object FROM loom.entity_triple_rows WHERE org = {org:String} AND namespace = {ns:String} AND memory_id IN
 26f069d238ef	SELECT m.org AS org, m.namespace AS namespace, m.agent AS agent, m.user_id AS user_id, m.session_id AS session_id, m.memory_key AS memory_key, m.attested AS attested FROM (SELECT org, namespace, agent
+26fbe5ec7666	SELECT pr_number, merge_commit_sha, merged_at, head_ref FROM loom.code_pr_history FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL AND (pr_number IN {prs:Array(UInt
 2701fe5cc5ff	DELETE FROM loom.memory WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} AND user_id = {user:String} AND session_id = {session:String} AND memory_key IN {keys:Array(Stri
 270d6066ee6e	SELECT namespace, source_uri, arrayFirst(x -> startsWith(x, ?), argMax(tags, version)) AS stag FROM loom.documents WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} AND (namespace, sou
 270e5a49c245	SELECT argMax(resume_cursor, version) AS cursor FROM loom.worker_status WHERE worker = {worker:String} AND resume_cursor != ?
@@ -2412,6 +2413,7 @@
 49602e28d136	SELECT count() AS n FROM loom.memory_vectors WHERE org = {org:String} AND user_id = {uid:String}
 4967ddddb4bf	ALTER TABLE loom.learnings_supporters DELETE WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync
 49713f10e74d	SELECT count() AS n FROM loom.code_coverage_watches WHERE org = {org:String} AND namespace = {ns:String}
+4981f52889b0	SELECT count() AS n FROM loom.code_pr_history FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL AND NOT ifNull(created_at >= (SELECT maxOrNull(updated_at) FROM loom.
 4988f58cbdd7	SELECT path FROM loom.code_contract_facets FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL AND path NOT IN ( SELECT path FROM loom.code_files FINAL WHERE org = {or
 49aa255dcc72	DELETE FROM loom.datasets WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} AND revision < transform(source_uri, {uris:Array(String)}, {revs:Array(UInt64)}, t
 49b6ad9cae69	DELETE FROM loom.knowledge_group_members WHERE (org = {org:String} AND namespace IN {ns:Array(String)}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS lightweight_deletes
@@ -7853,7 +7855,6 @@ ef79d99ba9df	SELECT countIf(state = {presenting:String}) AS presenting, countIf(
 ef7f605eab9e	DELETE FROM loom.memory_ivf WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND scope = {scope:String} AND (agent, user_id, session_id, memory_key, version) I
 ef826f7c7804	SELECT owner AS source_uri, count() AS n FROM (SELECT owner_uri AS owner, (alias_key, namespace, canonical_address, owner_uri) AS k, max(version) AS top FROM loom.address_alias_owners WHERE org = {org
 ef867ea65743	SELECT named.name AS name, named.held AS memory_held, toString(link.evidence_id) AS evidence_id, link.char_start AS char_start, link.char_end AS char_end FROM ( SELECT namespace, memory_key, memory_id
-ef92c211e921	SELECT count() AS n FROM loom.code_pr_history FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL AND merge_commit_sha != ? AND (pr_number, merge_commit_sha) IN (SELEC
 ef96a51ef6af	SELECT jti, issued_before, version FROM loom.revoked_tokens FINAL WHERE expires_at > now() UNION ALL SELECT id AS jti, NULL AS issued_before, toUInt64(?) AS version FROM loom.oauth_state FINAL WHERE r
 ef974c96face	ALTER TABLE loom.memory_suggestions DELETE WHERE (org = {org:String} AND (namespace, fingerprint) IN {pairs:Array(Tuple(String, FixedString(?)))}) AND ({erasure_mutation_tag:String} = {erasure_mutatio
 ef9f1ffa7cb0	SELECT if(consumer = ?, args[?], consumer) AS consumer_key, count() AS calls, countIf(NOT success) AS errors, countIf(NOT success AND error_code = ?) AS server_errors, round(errors / calls, ?) AS erro

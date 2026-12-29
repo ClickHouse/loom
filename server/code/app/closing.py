@@ -53,7 +53,7 @@ REFETCH_PER_PASS: Final = 50
 # complete catch-up read, and the remote's repository for an entry with another name.
 STATE_KEY: Final = "pr_links:generation"
 # The ledger retains rows from a fork even when the remote points back at the original.
-_REMOTE_HISTORY: Final = "pr_links:remote_history"
+REMOTE_HISTORY: Final = "pr_links:remote_history"
 # not a setting: the links one read of an issue's or a change's closure gathers per end
 _LINKS_READ: Final = 64
 # What a word is made of where a reference rule's `\b` reads one.
@@ -98,12 +98,12 @@ def _cut(row: Mapping[str, Any]) -> bool:
 async def note_remote(cfg: Any, repo: Any) -> None:
     """Mark the ledger before the first write from a differently named remote."""
     if cfg.remote_repo != cfg.repo and not await has_remote_history(cfg, repo):
-        await repo.set_state(cfg.org, cfg.namespace, _REMOTE_HISTORY, "1")
+        await repo.set_state(cfg.org, cfg.namespace, REMOTE_HISTORY, "1")
 
 
 async def has_remote_history(cfg: Any, repo: Any) -> bool:
     """A ledger keyed only by PR number may contain another repository's rows."""
-    return bool(await repo.get_state(cfg.org, cfg.namespace, _REMOTE_HISTORY) == "1")
+    return bool(await repo.get_state(cfg.org, cfg.namespace, REMOTE_HISTORY) == "1")
 
 
 def _reread(verify: bool, row: Mapping[str, Any]) -> bool:

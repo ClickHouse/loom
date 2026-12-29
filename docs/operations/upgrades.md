@@ -1598,9 +1598,10 @@ older configuration during the rollout writes nothing over a newer one.
 ## A fork's pull requests under its original's name
 
 An earlier release read the pull requests of a fork configured under its original's `repo`
-name from the original. `loom doctor` (`fork_pr_history`) and a warning at start count the
-rows the fork's namespace shares with the original's by number and merge commit; nothing is
-changed.
+name from the original. A run now counts such a pull request as merged only from a row
+stored since the fork's own remote was first read, and its link stays pending until then.
+`loom doctor` (`fork_pr_history`) and a warning at start count the older rows; no stored
+row is changed.
 
 ## Document vectors stored in the coded copy
 

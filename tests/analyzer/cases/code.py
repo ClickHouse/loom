@@ -480,7 +480,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.file_rows_for_paths(ORG, NS, ["src/a.py", "src/b.py"])
     await repo.file_rows_for_paths(ORG, NS, ["src/a.py", "src/b.py"], with_declarations=True)
     await repo.chunk_spans_for_paths(ORG, NS, ["src/a.py", "src/b.py"])
-    await repo.prs_shared_with(ORG, NS, ["code-original"])
+    await repo.prs_before_mark(ORG, NS, "pr_links:remote_history")
+    await repo.pr_merges(ORG, NS, prs=[1], shas=[], mark="pr_links:remote_history")
     await repo.paths_by_suffix(ORG, NS, ["Parsers/ASTSetQuery.cpp", "configs/keeper.xml"])
     await repo.types_for_paths(ORG, NS, ["src/a.py"])
     await repo.chunk_hashes_for_symbols(

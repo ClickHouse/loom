@@ -1096,6 +1096,11 @@ resolves it. Each pass reads, once a repository, up to 500 pending commits recor
 the last 30 days, from where its previous pass stopped, and links each by the first rule
 that matches:
 
+Where a fork is configured under its original's `repo` name, its pull request counts as
+merged only once it is read from the fork's own remote: a row an earlier release read by
+that name leaves the link `pending`
+([upgrading](../operations/upgrades.md#a-forks-pull-requests-under-its-originals-name)).
+
 | `source`   | Rule                                                                                                                                                                                                                                                              |
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `explicit` | the run named one pull request on the commit's branch that had not merged before the commit                                                                                                                                                                       |

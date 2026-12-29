@@ -1047,7 +1047,7 @@ def _doctor_fork_pr_history_check() -> tuple[str, str, str]:
         found = asyncio.run(asyncio.wait_for(read, timeout=10))
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return _not_checked("fork_pr_history", e, 10)
-    line = "; ".join(found) or "no fork's stored pull requests match its original's"
+    line = "; ".join(found) or "no fork holds pull requests read by its original's name"
     return ("fork_pr_history", WARN if found else PASS, line)
 
 

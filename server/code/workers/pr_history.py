@@ -384,13 +384,13 @@ async def walk_window(
         except GitHubError as e:
             out.error = e
         if read:
+            await closing.note_remote(cfg, repo)  # its time is before the rows' `created_at`
             rows, bodies = await pr_rows(repo, org, ns, read, repository=cfg.remote_repo)
             await keep.blank("code_pr_history", rows)
             pass_context.check_stop()  # after the reads: a lost lease writes nothing
             # While the full bodies are in hand: the ledger keeps an excerpt.
             marks = await run_links.record_trailers(cfg, read)
             queued = await pr_decision_queue.enqueue_reads(cfg, await keep.readable(read))
-            await closing.note_remote(cfg, repo)
             await repo.insert_rows("code_pr_history", rows)
             await closing.record(cfg, rows, bodies)
             await keep.audit()
@@ -836,13 +836,13 @@ async def _sync_repo(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Kee
         result.cursor = cursor_raw
         return True
 
+    await closing.note_remote(cfg, repo)  # its time is before the rows' `created_at`
     rows, bodies = await pr_rows(repo, org, ns, prs, repository=cfg.remote_repo)
     await keep.blank("code_pr_history", rows)
     pass_context.check_stop()  # after the GitHub reads: a lost lease writes nothing
     # While the full bodies are in hand: the ledger keeps an excerpt.
     marks = await run_links.record_trailers(cfg, prs)
     queued = await pr_decision_queue.enqueue_reads(cfg, await keep.readable(prs))
-    await closing.note_remote(cfg, repo)
     await repo.insert_rows("code_pr_history", rows)
     await closing.record(cfg, rows, bodies)
     await keep.audit()
