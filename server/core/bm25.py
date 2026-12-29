@@ -85,6 +85,12 @@ ICU_LOCALE = "en"
 _WORD_CATEGORIES = frozenset({"Lu", "Ll", "Lt", "Lm", "Lo", "Nd", "Nl"})
 
 
+# Invisible characters that copied text carries inside a word: soft hyphen, zero-width
+# space, word joiner and byte order mark. The joiners U+200C and U+200D stay, since
+# they are part of how words are written in some scripts.
+_INVISIBLE = dict.fromkeys(map(ord, "\u00ad\u200b\u2060\ufeff"))
+
+
 def is_separator(ch: str) -> bool:
     """Whether `splitByNonAlpha` ends a token at the character `ch`."""
     return ch in SEPARATORS
@@ -185,14 +191,14 @@ def query_tokens(text: str, *, min_len: int) -> list[str]:
     `words` over the lower-cased text, kept when `length(t) >= min_len` (bytes, as
     ClickHouse counts), de-duplicated in order (IDFs are aligned by position). Digits
     stay in the token: `s3bucket`, `k8s`, `ipv6`."""
-    return _kept(words((text or "").lower()), min_len)
+    return _kept(words((text or "").translate(_INVISIBLE).lower()), min_len)
 
 
 def run_tokens(text: str, *, min_len: int) -> list[str]:
     """The query's terms as the session plane's views and statements write them:
     `splitByNonAlpha` over the lower-cased text, which keeps a run of a script written
     without spaces whole; kept and de-duplicated as `query_tokens` keeps them."""
-    return _kept(_RUN.findall((text or "").lower()), min_len)
+    return _kept(_RUN.findall((text or "").translate(_INVISIBLE).lower()), min_len)
 
 
 def _kept(tokens: Iterable[str], min_len: int) -> list[str]:
