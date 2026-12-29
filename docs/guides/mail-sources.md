@@ -246,9 +246,9 @@ The first two are answered as the list is read, before the thread's record is; t
 check runs once its mailbox is admitted. A worker whose own listing of a mailbox was not
 complete sends none of its threads, and counts each `mailbox_members_unknown`, the answer
 its report earns them. While the server cannot read which release the live processes run,
-which decides whether the check applies, a put of a turn whose claim listed `mail_members`
-answers 503 `BACKEND_UNAVAILABLE` (`fleet_unread`, `retry_after_s` 5) and writes nothing,
-rather than write a thread unchecked.
+which decides whether the check applies, a put of a mirrored source's turn whose claim
+listed `mail_members` answers 503 `BACKEND_UNAVAILABLE` (`fleet_unread`, `retry_after_s`
+5) and writes nothing, rather than write a thread unchecked.
 
 A mapped worker reads the members through its mapping's `members_path`. A table or push
 profile reads neither a mailbox's evidence nor its members, so each of its mailboxes stays

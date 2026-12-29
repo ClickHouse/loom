@@ -49,8 +49,8 @@ _IN_PROGRESS = "IDEMPOTENT_IN_PROGRESS"
 # beside the assigned one, and a turn of a mirrored mail source reports each mailbox's
 # members in its last commit and sends each thread with its mailbox's list once the server
 # lists `mail_terms`. While every live process runs the member check, the server writes a
-# thread of a turn whose claim listed `mail_members` only when its list hashes to its
-# mailbox's latest report, when that listing was complete.
+# mirrored mail source's thread of a turn whose claim listed `mail_members` only when its
+# list hashes to its mailbox's latest report, when that listing was complete.
 QUALIFY_CANARY = "qualify_canary"
 QUALIFY_REVISION = "qualify_revision"
 MAIL_MEMBERS = "mail_members"

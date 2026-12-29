@@ -459,10 +459,10 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # with `enumeration_complete`. `partitions`: a put and a put_batch entry take
     # `partition` and store it, a stored copy answers it, a commit takes
     # `counts.absent_by_partition`, and the absent share is judged per partition.
-    # `mail_terms`: the last commit's `mailbox_members` is stored, a mirrored mail source's
-    # thread of a turn whose claim listed `mail_members` is written only when its list
-    # hashes to its mailbox's latest report, when that listing was complete, and a
-    # declared contract's terms take `outside_bodies`.
+    # `mail_terms`: the last commit's `mailbox_members` is stored; while every live process
+    # runs the member check, a mirrored mail source's thread of a turn whose claim listed
+    # `mail_members` is written only when its list hashes to its mailbox's latest report,
+    # when that listing was complete; and a declared contract's terms take `outside_bodies`.
     server_features: list[str] = Field(default_factory=list, max_length=32)
     # With `claimed` and `budget_want_rps`: the turn's share of its source's upstream budget.
     budget: KnowledgeSourceWorkerBudget | None = _share()

@@ -26,10 +26,10 @@ FEATURE: Final = "email_thread_put"
 # The put status, and the count, of a thread whose mailbox the source's guard does not
 # admit: nothing of it is stored.
 MAILBOX_REFUSED: Final = "mailbox_refused"
-# The word of a claim answer's `server_features` that says the server checks each thread
-# of a mirrored source against its mailbox's member report: the last commit then carries
-# `mailbox_members`, each thread's put its mailbox's list, and a declared contract's terms
-# `outside_bodies`.
+# The word of a claim answer's `server_features` that says the server, while every live
+# process runs the member check, checks each thread of a mirrored source against its
+# mailbox's member report: the last commit then carries `mailbox_members`, each thread's
+# put its mailbox's list, and a declared contract's terms `outside_bodies`.
 MAIL_TERMS: Final = "mail_terms"
 # The put statuses, and counts, of a mirrored source's thread the member check refuses:
 # its mailbox's latest report is missing or was of an incomplete listing, or its list
