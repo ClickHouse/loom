@@ -1809,7 +1809,7 @@ one or two at a time. It builds a deployment from the checkout in one of four pr
 - `content`: the `postgres` deployment beside three content shards, two pooled and one
   dedicated, each a ClickHouse container of one replica that keeps its data on a local
   object store behind a filesystem cache, the layout ClickHouse Cloud uses
-  (`dev/clickhouse-shard/`).
+  (`dev/clickhouse-shard/`). The workers back the shards up to an S3 store beside them.
 
 In the replicated profiles each server reaches each store through a fault proxy of its own
 (`tests/integration/_fault_proxy.py`), so a held statement names its process. Four orgs

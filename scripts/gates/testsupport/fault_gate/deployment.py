@@ -15,7 +15,8 @@ content     The postgres deployment with its content shards: two pooled shards a
             apart from the cell's replicated ClickHouse as a self-managed cell keeps it. A
             shard keeps its data on a local object store behind a filesystem cache
             (dev/clickhouse-shard/), the layout ClickHouse Cloud uses, so the oracle reads
-            each search's reads from the object store (cold_reads.py, I4).
+            each search's reads from the object store (cold_reads.py, I4). The workers back
+            the shards up to an S3 store of the run's own.
 
 Each has the stub embedder, the reference extractor and the test end-user issuer. Every
 container, network and process carries the run id and is removed by exact name when the run
@@ -50,6 +51,7 @@ from typing import Any, TypeVar
 
 import httpx
 
+from scripts.gates.deployment_moves import S3_ENV, S3_IMAGE
 from scripts.gates.testsupport.fault_gate import cold_reads, schedule
 from scripts.gates.testsupport.fault_gate.embedder import StubEmbedder
 from server.cli.cell import new_credential
@@ -1209,30 +1211,58 @@ class LiteDeployment(Deployment):
 SHARD_CONFIG = ROOT / "dev" / "clickhouse-shard"
 SYSTEM_LOGS = ROOT / "deploy" / "clickhouse-config" / "system_logs.xml"
 SHARDS = ("pooled-1", "pooled-2", "dedicated")
+BACKUP_BUCKET = "content-backups"
 
 
 class ContentDeployment(PostgresDeployment):
     """The Postgres deployment beside its content shards, each a ClickHouse container
-    reached straight at a port of its own."""
+    reached straight at a port of its own, and the S3 store their backups go to."""
 
     profile = "content"
 
     def __init__(self, run_id: str, out: Path) -> None:
         super().__init__(run_id, out)
         self.shard_ports: dict[str, int] = {}
+        self.backup_destination = ""
         # The search statements I4 has judged, and when the shards were last read.
         self._judged: set[str] = set()
         self._read_at = 0
+
+    def base_env(self) -> dict[str, str]:
+        return {
+            **super().base_env(),
+            # A server refuses to start once shards are registered and this is unset.
+            "LOOM_CONTENT_BACKUP_DESTINATION": self.backup_destination,
+            **S3_ENV,
+        }
 
     def shard_container(self, shard: str) -> str:
         return f"loom-fault-{self.run_id}-shard-{shard}"
 
     def setup(self) -> dict[str, float]:
         start = time.monotonic()
+        self.start_backup_store()
         self.start_shards()
         took = time.monotonic() - start
         times = super().setup()
         return {**times, "shards": took, "setup": times["setup"] + took}
+
+    def start_backup_store(self) -> None:
+        """The S3 store and its bucket, at the container's own address, which the servers on
+        the host and the shards' containers both reach."""
+        name = f"loom-fault-{self.run_id}-s3"
+        self.containers.append(name)
+        self.run(["docker", "run", "-d", "--name", name, "--memory", "1g", S3_IMAGE])
+        store = f"http://{self._ip(name, 'bridge')}:5000"
+
+        def made() -> bool:
+            try:
+                return httpx.put(f"{store}/{BACKUP_BUCKET}", timeout=5).is_success
+            except httpx.HTTPError:
+                return False
+
+        wait_for(made, 60, "the backup store")
+        self.backup_destination = f"{store}/{BACKUP_BUCKET}"
 
     def start_shards(self) -> None:
         image = os.environ.get("LOOM_CLICKHOUSE_IMAGE", "clickhouse/clickhouse-server:latest")
@@ -1243,6 +1273,8 @@ class ContentDeployment(PostgresDeployment):
             argv += ["-e", f"CLICKHOUSE_USER={CH_USER}", "-e", f"CLICKHOUSE_PASSWORD={CH_PASSWORD}"]
             argv += ["-v", f"{SHARD_CONFIG / 'storage.xml'}:{config}/config.d/shard-storage.xml:ro"]
             argv += ["-v", f"{SYSTEM_LOGS}:{config}/config.d/system_logs.xml:ro"]
+            argv += ["-e", f"LOOM_CONTENT_BACKUP_DESTINATION={self.backup_destination}"]
+            argv += ["-v", f"{SHARD_CONFIG / 'backups.xml'}:{config}/config.d/shard-backups.xml:ro"]
             argv += ["-v", f"{SHARD_CONFIG / 'profile.xml'}:{config}/users.d/shard-profile.xml:ro"]
             self.containers.append(name)
             self.run([*argv, "-p", "127.0.0.1::8123", image])
