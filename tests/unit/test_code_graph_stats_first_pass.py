@@ -45,7 +45,7 @@ def test_a_namespace_with_everything_written_and_fresh_is_not_due() -> None:
 
 
 def test_a_namespace_without_live_files_is_never_due() -> None:
-    # the pass would return at once on it; the stagger is the right wait
+    # the pass would return at once on it; the boot wait is the right wait
     assert _due(_state(files=False, ranks=False, test_map=False, symbol_stats_rows=0)) == ""
 
 
@@ -137,7 +137,7 @@ async def _run_supervised(spec: WorkerSpec, wait_s: float) -> None:
     await asyncio.wait_for(task, timeout=2)
 
 
-async def test_a_due_worker_runs_its_first_pass_before_the_stagger() -> None:
+async def test_a_due_worker_runs_its_first_pass_before_the_boot_wait() -> None:
     calls = {"n": 0}
 
     async def _pass() -> None:
@@ -152,7 +152,7 @@ async def test_a_due_worker_runs_its_first_pass_before_the_stagger() -> None:
     assert calls["n"] == 1
 
 
-async def test_a_worker_that_is_not_due_keeps_the_stagger() -> None:
+async def test_a_worker_that_is_not_due_keeps_the_boot_wait() -> None:
     calls = {"n": 0}
 
     async def _pass() -> None:

@@ -484,7 +484,7 @@ async def test_a_holder_whose_lease_is_stale_starts_no_pass(
     monkeypatch.setattr(leader, "_CURRENT", lease)
     monkeypatch.setattr(sup, "_STALE_LEASE_RECHECK_SECONDS", 0.01)
     monkeypatch.setattr(status_store, "drain", _drained)
-    monkeypatch.setattr(sup, "_begin_loop", _no_stagger)
+    monkeypatch.setattr(sup, "_begin_loop", _no_boot_wait)
     s = sup.WorkerSupervisor()
     monkeypatch.setattr(sup, "enabled_workers", lambda: [WorkerSpec("w", 3600, _pass)])
     s.start_all()
@@ -495,7 +495,7 @@ async def test_a_holder_whose_lease_is_stale_starts_no_pass(
     await s.stop_all(drain_timeout_s=1)
 
 
-async def _no_stagger(_spec: Any) -> Any:
+async def _no_boot_wait(_spec: Any) -> Any:
     from types import SimpleNamespace
 
     return 0.0, SimpleNamespace(cursor=None)

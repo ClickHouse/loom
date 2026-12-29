@@ -629,8 +629,8 @@ async def last_passes(
 
 
 def _finished(value: Any) -> datetime | None:
-    """A maximum of `pass_finished` as an aware time; None for the zero time a maximum
-    over no row answers."""
+    """A `pass_finished` value read back as an aware time; None for the zero time an
+    aggregate over no row answers."""
     if not isinstance(value, datetime) or value.year < 2000:
         return None
     return value if value.tzinfo else value.replace(tzinfo=UTC)

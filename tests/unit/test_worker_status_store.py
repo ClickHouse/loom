@@ -162,7 +162,7 @@ async def test_supervisor_queues_one_row_per_pass_and_flushes_them_in_one_insert
             raise RuntimeError("boom 'secret'")
 
     s = _supervisor(2, calls)
-    spec = WorkerSpec("census", 1.0, _pass, max_pass_seconds=5.0)  # interval < 2 s: no boot stagger
+    spec = WorkerSpec("census", 1.0, _pass, max_pass_seconds=5.0)  # interval < 2 s: no boot wait
     await asyncio.wait_for(s._supervise(spec), timeout=5)
     await store.flush()
 

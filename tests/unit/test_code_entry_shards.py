@@ -362,7 +362,7 @@ def pod(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[bool]]:
 
         return run
 
-    async def _no_stagger(_spec: Any) -> Any:
+    async def _no_boot_wait(_spec: Any) -> Any:
         return 0.0, sup.LoopState()
 
     async def _drained() -> None:
@@ -371,7 +371,7 @@ def pod(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[bool]]:
     monkeypatch.setattr(leader, "runs_shards", lambda: True)
     monkeypatch.setattr(leader, "_CURRENT", _StaleLease())
     monkeypatch.setattr(leader, "stand_aside_reason", lambda: "")
-    monkeypatch.setattr(sup, "_begin_loop", _no_stagger)
+    monkeypatch.setattr(sup, "_begin_loop", _no_boot_wait)
     monkeypatch.setattr(sup, "_STALE_LEASE_RECHECK_SECONDS", 0.01)
     monkeypatch.setattr(status_store, "drain", _drained)
     monkeypatch.setattr(sup, "_record_status_row", lambda *a, **k: None)

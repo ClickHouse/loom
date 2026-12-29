@@ -237,7 +237,7 @@ async def test_a_daily_worker_with_an_empty_table_runs_in_the_boot_tick_with_tri
     assert row["namespace"] == "tracker-a"
 
 
-async def test_a_daily_worker_whose_table_is_held_keeps_its_stagger(
+async def test_a_daily_worker_whose_table_is_held_keeps_its_boot_wait(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ch = _FakeCH({"loom.qa_link_candidates": set(SCOPE)})
