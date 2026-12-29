@@ -211,8 +211,13 @@ def test_an_entry_naming_public_is_stored_while_the_org_s_public_grants_are_off(
     configured = ("group:eng", "public")
     _configure(monkeypatch, 1, _entry("app", configured))
     asyncio.run(ac.apply_once())
-    assert store.stored(world.rows["app"]) == Stored(
-        configured, "config", 1, entry_digest("acme", "app", configured)
+    row = world.rows["app"]
+    assert (row["org"], row["namespace"]) == ("acme", "app")
+    assert store.stored(row) == Stored(
+        grants=configured,
+        source="config",
+        generation=1,
+        digest=entry_digest("acme", "app", configured),
     )
     assert [r["subject"]["to"] for r in world.audits] == [list(configured)]
     # the switch reads off: `require_on`, which both ops that grant `public` call, refuses
