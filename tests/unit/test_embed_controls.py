@@ -42,6 +42,7 @@ def test_a_stored_value_sets_only_the_controls_it_names() -> None:
     "value",
     [
         {"weight": 0},
+        {"weight": 0.001},
         {"weight": 1001},
         {"weight": "2"},
         {"weight": True},
@@ -129,3 +130,31 @@ def test_an_orgs_controls_reach_every_process_and_a_clear_restores_the_defaults(
     # A clear takes no control beside it.
     both = {"org": "acme", "clear": True, "weight": 2}
     assert client.post("/v1/admin/content_embedding.set", json=both).status_code == 422
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"weight": 0.001},
+        {"weight": 1001},
+        {"weight": "2"},
+        {"daily_tokens": 1.5},
+        {"window_days": 36501},
+        {"budget": 10},
+    ],
+)
+def test_the_route_refuses_what_a_stored_value_refuses(
+    value: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The route and a stored override take their controls through one check, so the route
+    never stores a value every process would then skip."""
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(settings, "cell", "")
+    app = FastAPI()
+    app.include_router(admin_router)
+    r = TestClient(app).post("/v1/admin/content_embedding.set", json={"org": "acme", **value})
+    assert r.status_code == 422
+    with pytest.raises(ValueError):
+        embed_controls.parsed(value)
+    # The smallest weight both take.
+    assert embed_controls.parsed({"weight": 0.01}).weight == 0.01

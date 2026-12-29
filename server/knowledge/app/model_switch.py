@@ -197,8 +197,9 @@ async def advance(entry: Entry) -> Entry:
 
 async def step_all() -> int:
     """Under the steps' lease, take the next step of each switching namespace of the cell,
-    one at a time (`advance`), skipping the orgs that take no work. The namespaces stepped;
-    0 while another process holds the lease."""
+    one at a time (`advance`), skipping the orgs that take no work. A step that fails, its
+    shard unreachable say, is noted on the pass and the others go on. The namespaces
+    stepped; 0 while another process holds the lease."""
     refused = await org_registry.work_refused()
     if refused is None:
         return 0
@@ -209,9 +210,14 @@ async def step_all() -> int:
             stepped = 0
             for entry in await content_directory.switching():
                 pass_context.check_stop()
-                if org_registry.takes_work(entry.org, refused):
+                if not org_registry.takes_work(entry.org, refused):
+                    continue
+                try:
                     await advance(entry)
-                    stepped += 1
+                except Exception as e:  # noqa: BLE001 — one namespace's step must not stop the others
+                    pass_context.note_failure(e, "content model switch")
+                    continue
+                stepped += 1
             return stepped
     except leases.LeaseBusy:
         return 0

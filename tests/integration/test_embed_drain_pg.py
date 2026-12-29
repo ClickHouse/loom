@@ -4,9 +4,10 @@ written document's queued chunks are rebuilt from its sealed segments, embedded 
 under the digest the write computed, so the next write of the same text reuses them; the
 namespace's count of chunks without a vector goes up with the write and back to 0 with the
 drain, and the tokens sent are metered; a version deleted after it was queued is neither
-opened nor sent, and its rows and count are taken back; the queue's reads take each org's
-newest chunks, from the org after the one served last, with every model a chunk is queued
-under, leaving out the orgs and models they are told to."""
+opened nor sent, and its rows and count are taken back; the queue's reads are ranges of its
+key, each org's newest chunks from below its last pick with every model a chunk is queued
+under, leaving out the models they are told to, and cost the rows they return; an org's
+spend is its namespaces' tokens since the day began."""
 
 from __future__ import annotations
 
@@ -27,12 +28,12 @@ from server.knowledge.domain.access_groups import namespace_group
 from server.knowledge.domain.content_batch import Entry, Op, Read
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.segments import Segment
+from server.knowledge.store import content_metering, shard_writes
 from server.knowledge.store import embed_queue as store
-from server.knowledge.store import shard_writes
 from server.knowledge.store.content_vectors import unembedded_metric
 from server.settings import settings
 from tests.integration._content_shards import Shards, writer_shards
-from tests.integration._resources import unique_org
+from tests.integration._resources import ch_client_from_env, unique_org
 
 pytestmark = pytest.mark.asyncio
 
@@ -235,49 +236,102 @@ def _queued(org_id: int, org: str, doc: int, model: str, at: datetime) -> dict[s
         "model": model,
         "org": org,
         "namespace": "docs",
-        "ins_time": at.replace(tzinfo=None),
+        "ins_time": at,
     }
 
 
-async def test_the_queue_reads_take_each_orgs_newest_chunks_with_every_model_they_wait_for(
+def _docs(found: list[store.Queued]) -> list[tuple[int, tuple[str, ...]]]:
+    return [(int.from_bytes(q.key[2], "big"), q.models) for q in found]
+
+
+async def test_the_queue_reads_are_ranges_of_its_key_however_long_it_is(
+    shards: Shards,
+) -> None:
+    """The next org with a queued chunk is the first row past the org before; an org's
+    chunks are read newest first from below its last pick, a chunk's rows under every model
+    it waits for together; a read below a pick deep in the queue reads a granule's rows, not
+    the org's; a settle deletes the rows it names alone."""
+    shard = shards.pooled[1]
+    client = await content_directory.writer_client(shard)
+    acme, globex = unique_org("q-acme"), unique_org("q-globex")
+    base = 1 << 40
+    t0 = datetime(2026, 1, 1)
+    n = 100_000
+    rows = [_queued(base + 1, acme, d, "a", t0 + timedelta(seconds=d)) for d in range(n)]
+    # The newest document waits under a second model too, queued at the same time.
+    rows.append(_queued(base + 1, acme, n - 1, "b", t0 + timedelta(seconds=n - 1)))
+    rows.append(_queued(base + 2, globex, 0, "skipped", t0))
+    await client.insert("embed_queue", rows)
+
+    assert await store.next_org(client, base) == (base + 1, acme)
+    assert await store.next_org(client, base + 1) == (base + 2, globex)
+    assert await store.next_org(client, base + 2) is None
+    newest, whole = await store.queued(client, base + 1, below=None, skip_models=[], rows=3)
+    assert _docs(newest) == [(n - 1, ("a", "b")), (n - 2, ("a",))] and not whole
+    assert [q.org for q in newest] == [acme, acme]
+    below = newest[-1].cursor
+    more, _ = await store.queued(client, base + 1, below=below, skip_models=[], rows=2)
+    assert _docs(more) == [(n - 3, ("a",)), (n - 4, ("a",))]
+    # A skipped model is left out; an org with nothing else queued reads as whole.
+    [first], _ = await store.queued(client, base + 1, below=None, skip_models=["a"], rows=1)
+    assert _docs([first]) == [(n - 1, ("b",))]
+    assert await store.queued(client, base + 2, below=None, skip_models=["skipped"], rows=5) == (
+        [],
+        True,
+    )
+
+    # The read below a pick halfway down the org's rows reads the granule holding the pick
+    # and the one before it (8,192 rows each, the table's granularity), not the org's.
+    middle, _ = await store.queued(client, base + 1, below=None, skip_models=[], rows=n // 2)
+    raw = ch_client_from_env(database=shards.databases[1])
+    at, ns_id, doc_key, content_version, chunk, model = middle[-1].cursor
+    params = {
+        "org_id": base + 1,
+        "skip_models": [],
+        "rows": 2,
+        "at": at,
+        "ns_id": ns_id,
+        "doc_key": doc_key,
+        "content_version": content_version,
+        "chunk": chunk,
+        "model": model,
+    }
+    read = raw.query(store._QUEUED.format(below=store._BELOW), parameters=params)
+    assert len(read.result_rows) == 2
+    assert int(read.summary["read_rows"]) <= 2 * 8192
+    # So does the probe for the next org.
+    probe = raw.query(store._NEXT_ORG, parameters={"after": base})
+    assert probe.result_rows[0][0] == base + 1
+    assert int(probe.summary["read_rows"]) <= 2 * 8192
+
+    # A settle deletes the rows it names, both of the newest chunk's, and no other.
+    settled = [(t, *newest[0].key[2:], m) for t, m in newest[0].rows]
+    await store.settle(client, base + 1, 1, settled)
+    after, _ = await store.queued(client, base + 1, below=None, skip_models=[], rows=1)
+    assert _docs(after) == [(n - 2, ("a",))]
+
+
+async def test_an_orgs_spend_is_its_namespaces_tokens_since_the_day_began(
     shards: Shards,
 ) -> None:
     client = await content_directory.writer_client(shards.pooled[1])
-    acme, globex, initech = (unique_org(n) for n in ("q-acme", "q-globex", "q-initech"))
-    base = 1 << 40
-    t0 = datetime(2026, 1, 1, tzinfo=UTC)
-    await client.insert(
-        "embed_queue",
+    org = unique_org("q-spend")
+    org_id = (1 << 40) + 7
+    today = datetime(2026, 3, 2)
+
+    def tokens(ns_id: int, hour: datetime, value: int) -> dict[str, Any]:
+        return content_metering.row(
+            org_id, ns_id, org, "docs", store.tokens_metric("m"), value, hour=hour
+        )
+
+    await store.meter(
+        client,
         [
-            # Acme: document 1 queued under two models at different times, document 2
-            # between them, document 3 oldest.
-            _queued(base + 1, acme, 1, "a", t0 + timedelta(minutes=1)),
-            _queued(base + 1, acme, 1, "b", t0 + timedelta(minutes=5)),
-            _queued(base + 1, acme, 2, "a", t0 + timedelta(minutes=3)),
-            _queued(base + 1, acme, 3, "a", t0),
-            _queued(base + 2, globex, 4, "a", t0),
-            _queued(base + 3, initech, 5, "skipped", t0),
+            tokens(1, today + timedelta(hours=3), 5),
+            tokens(1, today - timedelta(hours=1), 100),
+            tokens(2, today + timedelta(hours=4), 7),
+            tokens(3, today + timedelta(hours=4), 1000),
+            content_metering.count_row(org_id, 1, org, "docs", unembedded_metric("m"), 9),
         ],
     )
-    orgs = await store.queued_orgs(
-        client, refused=[], skip_models=["skipped"], after=base + 1, limit=5
-    )
-    # From the org after acme, then from the first; initech's only model is skipped.
-    assert orgs == [base + 2, base + 1]
-    assert await store.queued_orgs(
-        client, refused=[globex], skip_models=["skipped"], after=base + 1, limit=5
-    ) == [base + 1]
-    assert await store.queued_orgs(client, refused=[], skip_models=[], after=0, limit=2) == [
-        base + 1,
-        base + 2,
-    ]
-    newest = await store.queued(client, base + 1, skip_models=["skipped"], limit=2)
-    assert [(int.from_bytes(q.key[2], "big"), q.models) for q in newest] == [
-        (1, ("a", "b")),
-        (2, ("a",)),
-    ]
-    assert [q.org for q in newest] == [acme, acme]
-    assert newest[0].queued_at.replace(tzinfo=None) == datetime(2026, 1, 1, 0, 5)
-    # A skipped model is left out of the chunk's models.
-    [first] = await store.queued(client, base + 1, skip_models=["b"], limit=1)
-    assert int.from_bytes(first.key[2], "big") == 2 and first.models == ("a",)
+    assert await store.spent(client, org_id, [1, 2], today.replace(tzinfo=UTC)) == 12

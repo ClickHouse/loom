@@ -18,12 +18,13 @@ The shard schema is the numbered files of `schemas/content_migrations/`.
 by `python scripts/codegen/content_schema.py` and checked by `make lint`. The runner
 (`server/core/schema/content_migrate.py`) applies the files to each shard's database against
 that database's own `_migrations` ledger, under the rules of the cell's
-[migrations](../development/migrations.md): additive only, and an applied file never
-edited. ClickHouse retypes no sort-key column and changes no table's index granularity, so a
-file that changes either drops the table and makes it again, after a statement that refuses
-a shard where the table holds a row (`005_lexical_layout.sql`): no such file drops a row.
-Table names are unqualified: the runner connects to the shard's database, so a warehouse
-holds several shards, each with its tables and ledger.
+[migrations](../development/migrations.md): additive only, and an applied file never edited.
+ClickHouse retypes no sort-key column, puts no column into a key ahead of another and
+changes no table's index granularity, so a file that changes any of them drops the table and
+makes it again, after a statement that refuses a shard where the table holds a row
+(`005_lexical_layout.sql`): no such file drops a row. Table names are unqualified: the
+runner connects to the shard's database, so a warehouse holds several shards, each with its
+tables and ledger.
 
 The rows of `postings` do not depend on the granularity, so on a shard that
 `008_postings_granularity.sql` refuses the operator keeps them aside while the runner makes
@@ -57,6 +58,9 @@ TRUNCATE TABLE postings SETTINGS max_table_size_to_drop = 0;
 INSERT INTO postings SELECT * FROM postings_kept;
 ```
 
+On a shard that `014_embed_queue_by_time.sql` refuses, the same steps with `embed_queue` for
+`postings` keep its queued chunks, while no writer and no drain reaches the shard.
+
 Before it makes any table, the runner reads, on the warehouse's writer service, the database
 engine, the hosts `system.clusters` lists for the database (a row for each replica of each
 shard of its cluster) and the merge pool's size. A self-managed `Replicated` database on
@@ -69,12 +73,12 @@ acknowledged insert.
 ## Keys and identity
 
 Every key leads with the directory's numeric `(org_id, ns_id)`, except those of `segments`,
-`vectors` and `chunk_terms`, which put the content version ahead of them
-([Partitions and parts](#partitions-and-parts)).
-Every row carries the identity tuple `org, namespace, agent, user_id, session_id`, `user_id`
-and `session_id` defaulting to `'-'`, and `ins_time DateTime64(3) DEFAULT now64(3)`, which a
-move and the erasure passes read. The rows derived from a document's text or access carry
-only their ids:
+`vectors` and `chunk_terms`, which put the content version ahead of them ([Partitions and
+parts](#partitions-and-parts)), and `embed_queue`'s, which puts the time a chunk was queued
+between them ([the embedding drain](#the-embedding-drain)). Every row carries the identity
+tuple `org, namespace, agent, user_id, session_id`, `user_id` and `session_id` defaulting to
+`'-'`, and `ins_time DateTime64(3) DEFAULT now64(3)`, which a move and the erasure passes
+read. The rows derived from a document's text or access carry only their ids:
 
 | Table                     | Holds                                                                                     |
 | ------------------------- | ----------------------------------------------------------------------------------------- |
@@ -103,7 +107,7 @@ rebuilds them on its target.
 | `term_changes`                                       | ReplacingMergeTree, `(…, term)`, written by a view on `term_df`                                                                      | the term statistics refresh, an hour at a time                                                                                                           |
 | `access_groups`, `access_members`                    | ReplacingMergeTree, `(…, access_group, bucket)` and `(…, access_group, principal)`                                                   | the head check, joined on the candidates' groups and the caller's principals                                                                             |
 | `sync_entries`                                       | ReplacingMergeTree, `(…, source_id, consumer, scope, map, entry)`                                                                    | a source's sync cursor entries, one row per map and entry                                                                                                |
-| `embed_queue`                                        | ReplacingMergeTree, `(…, doc_key, content_version, chunk, model)`                                                                    | the chunk versions waiting for a vector                                                                                                                  |
+| `embed_queue`                                        | ReplacingMergeTree, `(org_id, ins_time, ns_id, doc_key, content_version, chunk, model)`                                              | the chunk versions waiting for a vector, each org's newest first                                                                                         |
 | `metering`, `writer_epochs`                          | SummingMergeTree `(…, hour, metric)`; MergeTree `(…, writer_bucket, epoch)`                                                          | usage counts; a writer bucket's epochs                                                                                                                   |
 | `held_keys`                                          | ReplacingMergeTree, `(…, doc_key, content_version, hold_no)`                                                                         | a held version's document key, wrapped under its hold's key                                                                                              |
 | `document_blobs`                                     | ReplacingMergeTree(`created_at`), `(…, sha256, hold_no, part)`                                                                       | an original's sealed bytes, one row per part of at most 64 MiB, read back in `part` order                                                                |
@@ -406,17 +410,17 @@ reason, place and offsets in the text, kept by the segment it starts in. A write
 with the chunks' marks, and a chunk marked with a passage they lack is refused. Chunk i's
 window is rebuilt from segment i and the segments after it that start before its end, and
 embedded under the context its chunker gave it (`chunking.window_context`): the characters
-the write embedded, so the embedding input's digest is the same. The sealed payload holds
-that context where it differs from the chunk before's, so the [embedding
-drain](#the-embedding-drain) rebuilds a chunk's input from the rows alone
-(`segments.stored_input`).
+the write embedded, so the embedding input's digest is the same. Each segment's sealed
+payload holds its chunk's context, so the [embedding drain](#the-embedding-drain) rebuilds a
+chunk's input from the rows its window reaches alone (`segments.reach`,
+`segments.stored_input`).
 
 `enc` holds raw bytes: a 12-byte nonce, then AES-256-GCM, at the segment's place, over the
 zlib-compressed JSON of the segment's text, its heading path, its speakers, the spans of
 marker lines its windows read as spaces, the hidden passages that start in it and its
-chunk's embedding context where it changes, each left out when empty
-(`content_seal.seal_bytes`). A segment takes 28 bytes over its compressed JSON. Each segment
-carries its own heading path, so one opens without the segments before it.
+chunk's embedding context, each left out when empty (`content_seal.seal_bytes`). A segment
+takes 28 bytes over its compressed JSON. Each segment carries its own heading path, so one
+opens without the segments before it.
 
 A document's shard is the one its writer bucket names: `content_directory.doc_bucket`, from
 the first 8 bytes of its `doc_key`, big-endian, for its writer and its readers alike.
@@ -1511,19 +1515,20 @@ services](content-directory.md#warehouse-services)), since it writes what its re
 2. A row building a model: the writer queues each chunk it writes under both models, so a
    chunk queued under the new model alone is one a step queued or one whose serving vector
    landed first, and the new space lacks it. While a shard has one (a read of the
-   namespace's `embed_queue` keys in order, which stops at the first), the step reads no
+   namespace's `embed_queue` rows in key order, which stops at the first), the step reads no
    more. Otherwise it reads the shard exactly: the live chunks with a serving vector and no
    new one, and each live chunk without a new vector, queueing under the new model those not
-   queued that have a serving vector or are queued for one, at their version's own time, so
-   they drain behind the namespace's new writes. A chunk outside its org's embedding cap has
-   neither and is never queued. The same statement reads both models' counts of chunks
-   without a vector in `metering`, under `unembedded_chunks:<model>`, a signed delta the
-   writer adds and its embedding takes back, and the step writes the deltas that move them
-   to what it found. The counts are approximate, and no step decides on one: the statement
-   does not read its tables at one instant, and a drain's vectors and its delta are two
-   inserts, so a drain that lands during the read leaves a count off by the chunks it
-   embeds, and two steps that read at once write the same delta twice. The next exact read
-   narrows the drift.
+   queued that have a serving vector or are queued for one: beside its queue row under the
+   serving model, at that row's time, so the drain reads them together, else at their
+   version's own time, so they drain behind the namespace's new writes. A chunk outside its
+   org's embedding cap has neither and is never queued. The same statement reads both
+   models' counts of chunks without a vector in `metering` ([unembedded
+   chunks](#unembedded-chunks)), and the step writes the deltas that move them to what it
+   found. The counts are approximate, and no step decides on one: the statement does not
+   read its tables at one instant, and a drain's vectors and its delta are two inserts, so a
+   drain that lands during the read leaves a count off by the chunks it embeds, and two
+   steps that read at once write the same delta twice. The next exact read narrows the
+   drift.
 3. Once no live chunk has a serving vector and no new one, so the new space holds every
    chunk the serving one does, one compare-and-set names the new model alone and retires the
    old one, and the step deletes it as in 1. Only the step whose compare-and-set wins writes
@@ -1850,44 +1855,61 @@ runs batches until the queue is empty or its time is spent; a shard another proc
 passed over. A process that loses its lease stops, and a vector it returns late is dropped
 by the writer if its version's head moved.
 
-A turn reads the queue in two statements on the shard's writer service
-(`server/knowledge/store/embed_queue.py`), sent as decisions under sequential consistency,
-as every statement of the drain is: the next orgs with queued chunks, from the org after the
-one the round-robin served last, as many as `content_embed_drain_read_chunks` (10,000) holds
-a batch of; then each one's newest chunks by `ins_time`, an even share of the read and at
-least a batch, each with the models it is queued under. An org's read keeps its newest rows
-alone, then reads every row of those chunks by key, so it holds a read's rows however long
-the queue is. A requeued chunk carries its version's own time, so a namespace's new writes
-drain ahead of its backfill. The reads leave out the orgs the cell takes no work from, the
-orgs past their daily budget and the models the process cannot embed with.
+A turn's round-robin runs over a window of the shard's orgs with queued chunks, from the org
+after the one it served last, as many as `content_embed_drain_read_chunks` (10,000) holds a
+batch of, leaving out the orgs the cell takes no work from and those past their daily
+budget. `embed_queue`'s key is `(org_id, ins_time, ns_id, doc_key, content_version, chunk,
+model)`, so each read of it (`server/knowledge/store/embed_queue.py`) is a range of the key
+and costs the rows it returns, however long the queue is: the next org with a queued chunk
+is the first row past the org before, and an org's chunks newest first are the key read
+backwards from below the org's last pick. Each read takes an even share of the setting, at
+least a batch, and an org whose read runs out while more of its chunks are queued is read
+again before the round-robin goes on, so a read's size never bounds an org's share. Once the
+window's orgs were picked that many chunks, the next window opens. The reads leave out the
+models the process cannot embed with. Every statement of the drain runs on the shard's
+writer service, sent as a decision under sequential consistency.
 
-A batch takes up to `content_embed_drain_batch_chunks` (1,000) of the read and:
+The writer sets a queue row's `ins_time`, one time for each model's row of a chunk, so a
+chunk's rows sit side by side and a retried or replayed insert names the same rows. A
+requeued chunk takes the time of its row under the serving model, else its version's own
+time, so a namespace's new writes drain ahead of its backfill.
 
-1. reads its versions' segments beside each one's newest head, in one statement. A version
-   whose head is no longer `live` is opened for nothing, so no text of a version erased,
-   superseded, deleted, withdrawn or taken back after it was queued is decrypted or sent:
-   its queue rows are deleted and its counts taken back. A version with no head yet, whose
-   writer's batch is still landing, waits, and a turn whose read moved nothing ends;
+A batch takes up to `content_embed_drain_batch_chunks` (1,000) of the picked chunks and:
+
+1. reads its versions' newest heads beside each chunk's segment and the next, in one
+   statement, then, while a window reaches past what it read, as many segments again as it
+   read (`segments.reach`), and no other segment. A version whose head is no longer `live`
+   is opened for nothing, so no text of a version erased, superseded, deleted, withdrawn or
+   taken back after it was queued is decrypted or sent: its queue rows are deleted and its
+   counts taken back, as for a live version missing a segment a window reaches. A version
+   with no head yet, whose writer's batch is still landing, waits for a later turn. A row
+   under a model the namespace no longer embeds with, as its row reads again from Postgres
+   (the row a process cached may predate a switch that just started), is deleted;
 2. unwraps the live versions' document keys from one Postgres key statement for the batch
    (`source_keys.read_org_keys`); a version whose source key is gone has ended;
-3. rebuilds each chunk's embedding input from its version's segments, the text and context
+3. rebuilds each chunk's embedding input from its window's segments, the text and context
    its write embedded ([segments](#segments)), so its input digest is the write's, and sends
    each chunk once to each provider call its models need, in a call of each org
    (`customer.groups`): the served embedder once for every prefix model, each cut from that
-   one vector, and the endpoint once for its model;
+   one vector, and the endpoint once for its model. Each call's tokens are metered and
+   charged to its org's budget as the call returns. An input the embedder refuses as too
+   long (`length_refusal`), found by sending that call's inputs again one at a time, is that
+   chunk's alone: its queue rows are deleted, and it keeps its count and stays lexical;
 4. returns each namespace's vectors in one `content_writer.submit_vectors` call, so a
    chunk's vectors under both models of a switch land in one insert; the writer drops a
    vector whose version is no longer `live` or whose model a switch retired ([content
-   writers](content-writers.md#embedding));
-5. inserts its `metering` rows, then deletes the queue rows it settled: landed, dropped,
-   ended, or under a model the namespace no longer embeds with, as its row reads again from
-   Postgres: the row a process cached may predate a switch that just started.
+   writers](content-writers.md#embedding)). It then deletes that namespace's settled queue
+   rows, landed or dropped, and takes back the count of each dropped vector, before the next
+   namespace's call. The delete goes first, so a count is never taken back for a row a
+   failed delete left queued.
 
-An embedder that fails ends the pass with every row still queued: the queue grows while it
-is down and drains once it answers. A call held for its org, by the org's switch for model
-calls, the gateway or an unread identity (`customer.GROUP_HOLDS`), leaves that org's chunks
-queued, every model of them, and the other orgs' calls go on. A writer that fails leaves its
-namespace's rows for a later batch. A model the process cannot embed with, one a boot logged
+An embedder that fails ends the pass once what it already sent has landed: the rest stays
+queued, the queue grows while it is down and drains once it answers. A call held for its
+org, by the org's switch for model calls, the gateway or an unread identity
+(`customer.GROUP_HOLDS`), leaves that org's chunks queued, every model of them, and the
+other orgs' calls go on. A writer that fails leaves its namespace's rows for a later batch.
+A namespace's switch step that fails is noted on the pass and the others step, and the drain
+runs whether the steps did or not. A model the process cannot embed with, one a boot logged
 ([a change of model](#a-change-of-model)), is left out of its reads until it restarts: its
 chunks wait for a process that can or for the switch that retires it, and hold no other
 chunk back.
@@ -1900,21 +1922,26 @@ over tokens (`server/knowledge/domain/embed_drain.py`): a round gives each org
 chunks, newest first, while the tokens they are estimated at fit its deficit. A chunk's
 tokens are known only once its text is read, so a pick charges each the mean the shard's
 drain has counted, and the batch's count settles the difference. A visit a batch's limit cut
-short is resumed by the next batch without a new quantum. Over a run each org takes its
-weight's share of the tokens to within a quantum and what a batch's estimate missed by, and
-one org's backfill takes only its share while others have work.
+short, or an org's read ran out of while more of its chunks are queued, is resumed without a
+new quantum once its next read is in. The rounds in which no org would reach a chunk's
+estimate are added in one step, so a pick takes as many steps however small a weight is.
+Over a run each org takes its weight's share of the tokens to within a quantum and what a
+batch's estimate missed by, and one org's backfill takes only its share while others have
+work.
 
 An org's controls are a `content.embedding` row of `loom.runtime_overrides`, which
 `/v1/admin/content_embedding.set` writes and every process adopts with the other overrides
 (`server/core/embed_controls.py`, [cell
 administration](../operations/cell-administration.md#set-one-orgs-content-embedding)):
 
-- `weight`, its share against the other orgs on each shard, 1 by default;
+- `weight`, its share against the other orgs on each shard, 1 by default, from 0.01 to
+  1,000;
 - `daily_tokens`, the tokens the drain may send for it in a UTC day, unset by default.
-  Spent, its chunks wait for the next day, searched by their words alone. The drain reads an
-  org's spend from its shards' `metering` rows at most every
-  `content_embed_budget_read_seconds` and adds what it sent since, so the processes draining
-  an org's shards can pass its budget by about a batch each in that window;
+  Spent, its chunks wait for the next day, searched by their words alone. The drain reads
+  the spend of an org with queued chunks from the day's `metering` rows of its namespaces on
+  its shards, at most every `content_embed_budget_read_seconds`, and adds what each of its
+  calls sent since, so the processes draining an org's shards can pass its budget by about a
+  call each in that window. An org whose spend cannot be read waits as if spent, alone;
 - `window_days` and `sources`, its embedding cap: a writer queues the chunks of a document
   that changed upstream within the last `window_days` days and, with `sources`, of one of
   those sources (the zero id for direct writes and uploads). Every other chunk stays lexical
@@ -1927,12 +1954,15 @@ The drain meters the tokens it sends per namespace and provider model, as
 ## Unembedded chunks
 
 Each namespace's count of live chunks without a vector under each model is a signed delta in
-`metering`, under `unembedded_chunks:<model>`. A writer's batch adds one for each chunk it
-inserts without a vector, queued or outside its org's cap, and takes one off for each vector
-it inserts; the drain takes one off for each queued chunk whose vector the writer dropped or
-whose version ended before it was sent. A switch's exact read moves both models' counts to
-what it found ([a change of model](#a-change-of-model)); the counts are approximate
-otherwise, and a chunk outside the cap whose version ended keeps its count until a recount.
+`metering`, under `unembedded_chunks:<model>` and one fixed hour
+(`content_metering.COUNT_HOUR`), so the shard sums a namespace's deltas into one row and a
+read of the count is a read by key, however long it has counted. A writer's batch adds one
+for each chunk it inserts without a vector, queued or outside its org's cap, and takes one
+off for each vector it inserts; the drain takes one off for each queued chunk whose vector
+the writer dropped or whose version ended before it was sent. A switch's exact read moves
+both models' counts to what it found ([a change of model](#a-change-of-model)); the counts
+are approximate otherwise, and a chunk outside the cap whose version ended keeps its count
+until a recount.
 
 A search reads the serving model's count in its slices' plan statement, which the process
 keeps with the slice's statistics (`vector_codes.slice_stats`), and names the namespaces

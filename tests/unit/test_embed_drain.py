@@ -1,14 +1,17 @@
 """The embedding drain (server/knowledge/app/embed_drain.py, server/knowledge/domain/
 embed_drain.py, docs/architecture/content-shards.md#the-embedding-drain), over a fake shard
 store, directory, key table, embedder and writer: deficit round-robin gives each org its
-weight's share of the tokens within a quantum; a turn takes each org's newest chunks first
-and unwraps a batch's keys in one statement; a version that ended after it was queued is
-neither opened nor sent; each chunk is sent once and lands under every model in one call;
-the tokens sent are metered per namespace; a dropped vector takes its count back; a chunk
-queued under a model its cached row does not name is decided on a fresh read; a model this
-process cannot embed with, a writer's batch still landing, an org whose model calls are held
-and an org past its daily budget hold no other chunk back; an embedder that fails leaves
-every row queued.
+weight's share of the tokens within a quantum, however small its weight and however few of
+its chunks a read holds; a turn takes each org's newest chunks first, each read starting
+below its last pick, and unwraps a batch's keys in one statement; a batch reads only the
+segments its chunks' windows reach; a version that ended after it was queued is neither
+opened nor sent; each chunk is sent once and lands under every model in one call, and its
+namespace's rows are settled before the next namespace's call; each call's tokens are
+metered as it returns; an input refused as too long is that chunk's alone; a dropped vector
+takes its count back; a chunk queued under a model its cached row does not name is decided
+on a fresh read; a model this process cannot embed with, a writer's batch still landing, an
+org whose model calls are held and an org past its daily budget or whose spend cannot be
+read hold no other chunk back; an embedder that fails leaves every unsent row queued.
 tests/integration/test_embed_drain_pg.py runs the statements on a shard and Postgres."""
 
 from __future__ import annotations
@@ -18,8 +21,7 @@ import dataclasses
 import itertools
 import uuid
 from collections import Counter
-from collections.abc import AsyncIterator, Iterable, Iterator, Mapping, Sequence
-from datetime import UTC, datetime, timedelta
+from collections.abc import AsyncIterator, Collection, Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
 import pytest
@@ -27,6 +29,7 @@ import pytest
 from server.core import content_directory, embed_controls, leases, org_registry, pg
 from server.core.content_directory import Entry, Resolution
 from server.core.errors import ProviderUnavailableError
+from server.embedding import EmbedderInputTooLarge
 from server.embedding.prefix import PrefixEmbedder
 from server.knowledge.app import content_writer, embed_drain
 from server.knowledge.domain import content_seal as cs
@@ -34,17 +37,21 @@ from server.knowledge.domain import segments as sg
 from server.knowledge.domain.chunking import embedding_text
 from server.knowledge.domain.content_batch import Embedded
 from server.knowledge.domain.embed_drain import Fair
-from server.knowledge.domain.segments import Segment
+from server.knowledge.store import content_metering, source_keys
 from server.knowledge.store import embed_queue as store
-from server.knowledge.store import source_keys
 from server.knowledge.store.content_vectors import unembedded_metric
-from server.knowledge.store.embed_queue import ChunkKey, Queued, RowKey, VersionKey
+from server.knowledge.store.embed_queue import Cursor, VersionKey
 from server.llm import customer
+from server.settings import settings
+from server.workers import pass_context
 
 SERVING = "prefix:4:m"
 NEW = "prefix:2:m"
 CANNOT = "prefix:4:other"
 ACME, GLOBEX, INITECH = ("acme", 7), ("globex", 8), ("initech", 9)
+# A queue row's key: (org_id, queued at in milliseconds, ns_id, doc_key, content_version,
+# chunk, model).
+QueueRow = tuple[int, int, int, bytes, int, int, str]
 
 
 # -- the round-robin ----------------------------------------------------------------------
@@ -57,9 +64,7 @@ def _run(weights: Mapping[int, float], cost: Mapping[int, int], batches: int) ->
     for _ in range(batches):
         queued = {org: [org] * 100 for org in cost}
         estimate = fair.estimate(quantum)
-        picked = fair.pick(
-            queued, weights, quantum=quantum, estimate=estimate, limit=50, whole=lambda _o: False
-        )
+        picked = fair.pick(queued, weights, quantum=quantum, estimate=estimate, limit=50, whole=())
         tokens = Counter[int]()
         for org in picked:
             tokens[org] += cost[org]
@@ -85,32 +90,60 @@ def test_each_org_takes_its_weights_share_of_the_tokens_within_a_quantum() -> No
 def test_a_pick_keeps_each_orgs_order_and_starts_after_the_org_it_served_last() -> None:
     fair = Fair()
     queued = {1: ["1a", "1b", "1c"], 2: ["2a", "2b"]}
-    picked = fair.pick(queued, {}, quantum=10, estimate=10, limit=3, whole=lambda _o: False)
+    picked = fair.pick(queued, {}, quantum=10, estimate=10, limit=3, whole=())
     assert picked == ["1a", "2a", "1b"] and fair.last == 1
     rest = {1: ["1c"], 2: ["2b"]}
-    assert fair.pick(rest, {}, quantum=10, estimate=10, limit=1, whole=lambda _o: False) == ["2b"]
+    assert fair.pick(rest, {}, quantum=10, estimate=10, limit=1, whole=()) == ["2b"]
     # An org whose every queued chunk was taken keeps no deficit.
-    fair.pick({1: ["1c"]}, {}, quantum=100, estimate=10, limit=5, whole=lambda _o: True)
+    fair.pick({1: ["1c"]}, {}, quantum=100, estimate=10, limit=5, whole={1})
     assert 1 not in fair.deficits
+
+
+def test_an_org_whose_read_runs_out_ends_the_pick_and_resumes_once_read_again() -> None:
+    """An org with more queued than its caller read ends the pick when its read runs out, so
+    its visit goes on over its next read rather than end at the read's size."""
+    fair = Fair()
+    queued = {1: ["1a"], 2: ["2a", "2b", "2c"]}
+    assert fair.pick(queued, {}, quantum=30, estimate=10, limit=10, whole={2}) == ["1a"]
+    assert fair.resume == 1
+    more = {1: ["1b", "1c", "1d"], 2: ["2a", "2b", "2c"]}
+    picked = fair.pick(more, {}, quantum=30, estimate=10, limit=10, whole={2})
+    # 1 resumes with what its visit had left, then 2 takes its quantum's worth, every one it
+    # has, and 1 runs out again in the next round.
+    assert picked == ["1b", "1c", "2a", "2b", "2c", "1d"]
+    assert fair.resume == 1 and 2 not in fair.deficits
+
+
+def test_a_pick_under_tiny_weights_takes_its_share_in_as_many_steps() -> None:
+    """The rounds in which no org reaches a chunk's estimate are added in one step: a weight
+    a millionth of the default would otherwise take a million rounds a chunk."""
+    fair = Fair()
+    queued = {1: [1] * 100, 2: [2] * 100}
+    picked = fair.pick(queued, {1: 2e-9, 2: 1e-9}, quantum=1000, estimate=1000, limit=30, whole=())
+    assert Counter(picked) == {1: 20, 2: 10}
 
 
 # -- the drain, over fakes -----------------------------------------------------------------
 
 
 class _Base:
-    """The served embedder: a call per `embed_many`, a token a word."""
+    """The served embedder: a call per `embed_many`, a token a word; an input holding
+    `too_long` is refused as too long."""
 
     model_name = "m"
     dim = 8
     max_input_tokens = None
+    too_long = "enormous"
 
     def __init__(self) -> None:
         self.calls: list[list[str]] = []
-        self.down = False
+        self.down: str | None = None
 
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
-        if self.down:
+        if self.down is not None and any(self.down in t for t in texts):
             raise ProviderUnavailableError("the embedder did not answer", model="m")
+        if any(self.too_long in t for t in texts):
+            raise EmbedderInputTooLarge("an input is past the model's limit")
         self.calls.append(list(texts))
         return [[float(len(t)), 1.0, -1.0, 0.5, 2.0, 0.0, 1.0, 1.0] for t in texts]
 
@@ -118,11 +151,22 @@ class _Base:
         return len(text.split())
 
 
+class _Client:
+    """A shard's client, which answers the drain's queue reads from the world's queue."""
+
+    def __init__(self, world: _World) -> None:
+        self.world = world
+
+    async def query_all(self, sql: str, params: Mapping[str, Any]) -> list[dict[str, Any]]:
+        assert "content:embed_queue_read" in sql
+        return self.world.read(params)
+
+
 class _World:
     """One shard's queue, heads and segments, the orgs' keys, and what the writer landed."""
 
     def __init__(self) -> None:
-        self.queue: dict[RowKey, tuple[str, str, datetime]] = {}
+        self.queue: dict[QueueRow, tuple[str, str]] = {}
         self.heads: dict[VersionKey, str] = {}
         self.sealed: dict[VersionKey, list[dict[str, Any]]] = {}
         self.metering: list[dict[str, Any]] = []
@@ -134,11 +178,16 @@ class _World:
         self.stale: dict[tuple[str, str], Entry] = {}
         self.forgotten: list[str] = []
         self.reads: list[dict[str, Any]] = []
+        self.segment_reads: list[dict[VersionKey, set[int]]] = []
         self.key_reads: list[set[tuple[str, str, uuid.UUID, int]]] = []
         self.submitted: list[tuple[str, list[Embedded]]] = []
+        # The queue as each writer call found it.
+        self.queued_at_submit: list[set[QueueRow]] = []
+        self.places: list[str] = []
+        self.unplaced: set[str] = set()
         # Versions the writer finds ended when the vectors reach it.
         self.ended_at_landing: set[VersionKey] = set()
-        self.clock = itertools.count()
+        self.clock = itertools.count(1)
 
     def place(self, org: tuple[str, int], namespace: str, ns_id: int, *models: str) -> None:
         self.entries[org[0], namespace] = Entry(
@@ -164,105 +213,137 @@ class _World:
         *,
         models: Iterable[str] | None = None,
         head: str | None = "live",
+        context: str | None = None,
+        over: int = 0,
+        queued: Iterable[int] | None = None,
     ) -> VersionKey:
-        """A version of `texts`, one chunk each, queued under `models` (the namespace's)."""
+        """A version of `texts`, a segment each, each window reaching `over` segments past
+        its own, chunks `queued` (every one by default) queued under `models` (the
+        namespace's) at one time."""
         entry = self.entries[org, namespace]
-        version: VersionKey = (entry.org_id, entry.ns_id, cs.doc_address(uri), next(self.clock) + 1)
+        version: VersionKey = (entry.org_id, entry.ns_id, cs.doc_address(uri), next(self.clock))
         source = cs.SourceKey(b"s" * 32)
         source_id = uuid.UUID(int=entry.ns_id)
         self.keys[org, namespace, source_id, 1] = source
         document = cs.new_document_key()
         wrap_key, _ = cs.subkeys(source)
-        at, segments = 0, []
-        for i, text in enumerate(texts):
-            segments.append(Segment(i, len(texts), at, at + len(text), text))
-            at += len(text)
-        rows = sg.seal(segments, document, *version, [f"ctx {uri}"] * len(texts))
+        ends = list(itertools.accumulate(len(t) for t in texts))
+        starts = [0, *ends[:-1]]
+        windows = [
+            sg.ChunkWindow(starts[i], ends[min(i + over, len(texts) - 1)])
+            for i in range(len(texts))
+        ]
+        segments = sg.split("".join(texts), windows)
+        context = f"ctx {uri}" if context is None else context
+        rows = sg.seal(segments, document, *version, [context] * len(texts))
         wrapped = cs.wrap(wrap_key, document).hex()
         self.sealed[version] = [
             {**r, "source_id": source_id, "key_no": 1, "wrapped_key": wrapped} for r in rows
         ]
-        self.texts[version] = [embedding_text(f"ctx {uri}", t) for t in texts]
+        self.texts[version] = [
+            embedding_text(context, sg.window_text(segments, i)) for i in range(len(texts))
+        ]
         self.documents[version] = document
         if head is not None:
             self.heads[version] = head
-        queued_at = datetime(2026, 1, 1, tzinfo=UTC) + timedelta(seconds=version[3])
-        for chunk in range(len(texts)):
+        at = 1_700_000_000_000 + 1000 * version[3]
+        for chunk in range(len(texts)) if queued is None else queued:
             for model in models if models is not None else entry.models:
-                self.queue[(*version, chunk, model)] = (org, namespace, queued_at)
+                self.queue[(entry.org_id, at, *version[1:], chunk, model)] = (org, namespace)
         return version
+
+    def cursor(self, row: QueueRow) -> Cursor:
+        return (row[1], *row[2:])
 
     # store
 
-    def _chunks(self, skip_orgs: Iterable[str], skip_models: Iterable[str]) -> list[Queued]:
-        skipped = set(skip_orgs)
-        chunks: dict[ChunkKey, list[str]] = {}
-        for row, (org, _ns, _at) in self.queue.items():
-            if org not in skipped and row[5] not in skip_models:
-                chunks.setdefault(row[:5], []).append(row[5])
-        found = []
-        for key, models in chunks.items():
-            org, namespace, at = self.queue[(*key, models[0])]
-            found.append(Queued(key, org, namespace, tuple(sorted(models)), at))
-        return sorted(found, key=lambda q: (q.org_id, -q.queued_at.timestamp(), q.key))
+    def read(self, params: Mapping[str, Any]) -> list[dict[str, Any]]:
+        """`_QUEUED` on the world's queue: the org's rows by key, newest first."""
+        org_id = params["org_id"]
+        rows = sorted(
+            (r for r in self.queue if r[0] == org_id and r[6] not in params["skip_models"]),
+            reverse=True,
+        )
+        below = None
+        if "at" in params:
+            below = tuple(
+                params[k] for k in ("at", "ns_id", "doc_key", "content_version", "chunk", "model")
+            )
+            rows = [r for r in rows if r[1:] < below]
+        found = rows[: params["rows"]]
+        self.reads.append(
+            {
+                "org": org_id,
+                "below": below,
+                "skip_models": set(params["skip_models"]),
+                "rows": params["rows"],
+                "found": len(found),
+            }
+        )
+        names = ("org_id", "at", "ns_id", "doc_key", "content_version", "chunk", "model")
+        return [
+            {**dict(zip(names, r, strict=True)), "org": o, "namespace": n}
+            for r in found
+            for o, n in [self.queue[r]]
+        ]
 
-    async def queued_orgs(
-        self,
-        _client: Any,
-        *,
-        refused: Iterable[str],
-        skip_models: Iterable[str],
-        after: int,
-        limit: int,
-    ) -> list[int]:
-        read: dict[str, Any] = {"refused": set(refused), "skip_models": set(skip_models)}
-        found = self._chunks(read["refused"], skip_models)
-        read["orgs"] = sorted({q.org_id for q in found}, key=lambda o: (o <= after, o))[:limit]
-        read["taken"] = {}
-        self.reads.append(read)
-        return list(read["orgs"])
+    async def next_org(self, _client: Any, after: int) -> tuple[int, str] | None:
+        org_id = min((r[0] for r in self.queue if r[0] > after), default=None)
+        if org_id is None:
+            return None
+        return org_id, next(o for r, (o, _) in self.queue.items() if r[0] == org_id)
 
-    async def queued(
-        self, _client: Any, org_id: int, *, skip_models: Iterable[str], limit: int
-    ) -> list[Queued]:
-        found = [q for q in self._chunks((), skip_models) if q.org_id == org_id][:limit]
-        self.reads[-1]["taken"][org_id] = (limit, len(found))
-        return found
-
-    async def versions(
-        self, _client: Any, keys: Iterable[VersionKey]
+    async def segments(
+        self, _client: Any, chunks: Mapping[VersionKey, Collection[int]]
     ) -> dict[VersionKey, list[dict[str, Any]]]:
+        self.segment_reads.append({v: set(c) for v, c in chunks.items()})
         out = {}
-        for key in keys:
-            if key not in self.heads:
+        for v, wanted in chunks.items():
+            if v not in self.heads:
                 continue
-            live = self.heads[key] == "live"
-            out[key] = [
-                {
-                    **r,
-                    "state": self.heads[key],
-                    "enc": r["enc"] if live else b"",
-                    "wrapped_key": r["wrapped_key"] if live else "",
-                }
-                for r in self.sealed[key]
+            live = self.heads[v] == "live"
+            head = {"state": self.heads[v], "wrapped_key": ""}
+            rows = [
+                {**r, **head, "enc": r["enc"] if live else b""}
+                | ({"wrapped_key": r["wrapped_key"]} if live else {})
+                for r in self.sealed[v]
+                if r["chunk"] in wanted
             ]
+            placeholder = {**self.sealed[v][0], **head, "chunk_count": 0, "enc": b""}
+            out[v] = rows or [placeholder]
         return out
 
-    async def settle(self, _client: Any, rows: Sequence[RowKey]) -> None:
-        for row in rows:
-            self.queue.pop(row, None)
+    async def settle(
+        self,
+        _client: Any,
+        org_id: int,
+        ns_id: int,
+        rows: Sequence[tuple[int, bytes, int, int, str]],
+    ) -> None:
+        for at, doc_key, content_version, chunk, model in rows:
+            self.queue.pop((org_id, at, ns_id, doc_key, content_version, chunk, model), None)
 
     async def meter(self, _client: Any, rows: Sequence[dict[str, Any]]) -> None:
         self.metering += rows
 
-    async def spent(self, _client: Any, org_id: int, _since: datetime) -> int:
+    async def spent(self, _client: Any, org_id: int, ns_ids: Collection[int], _since: Any) -> int:
         return sum(
             r["value"]
             for r in self.metering
-            if r["org_id"] == org_id and r["metric"].startswith("embedding_tokens:")
+            if r["org_id"] == org_id
+            and r["ns_id"] in ns_ids
+            and r["metric"].startswith("embedding_tokens:")
         )
 
     # keys, directory, writer
+
+    async def org_places(self, org: str) -> tuple[int | None, dict[int, list[int]]]:
+        self.places.append(org)
+        if org in self.unplaced:
+            raise OSError("Postgres did not answer")
+        ns_ids = [e.ns_id for (o, _), e in self.entries.items() if o == org]
+        org_id = next((e.org_id for (o, _), e in self.entries.items() if o == org), None)
+        return org_id, {1: ns_ids}
 
     async def read_org_keys(
         self, _conn: Any, refs: Iterable[tuple[str, str, uuid.UUID, int]]
@@ -286,6 +367,7 @@ class _World:
 
     async def submit(self, entry: Entry, vectors: Sequence[Embedded]) -> list[bool]:
         self.submitted.append((entry.namespace, list(vectors)))
+        self.queued_at_submit.append(set(self.queue))
         return [
             (entry.org_id, entry.ns_id, v.doc_key, v.content_version) not in self.ended_at_landing
             for v in vectors
@@ -301,20 +383,26 @@ def base() -> _Base:
 
 
 @pytest.fixture
+def failures(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    noted: list[str] = []
+    monkeypatch.setattr(pass_context, "note_failure", lambda _e, what="": noted.append(what))
+    return noted
+
+
+@pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch, base: _Base) -> Iterator[_World]:
     w = _World()
-    for name in ("queued_orgs", "queued", "versions", "settle", "meter", "spent"):
+    for name in ("next_org", "segments", "settle", "meter", "spent"):
         monkeypatch.setattr(store, name, getattr(w, name))
     monkeypatch.setattr(source_keys, "read_org_keys", w.read_org_keys)
     monkeypatch.setattr(content_directory, "resolve", w.resolve)
     monkeypatch.setattr(content_directory, "forget", w.forget)
+    monkeypatch.setattr(content_directory, "org_places", w.org_places)
     monkeypatch.setattr(content_writer, "submit_vectors", w.submit)
+    client = _Client(w)
 
-    async def client(_shard: int) -> object:
-        return object()
-
-    async def org_shards(_org: str) -> tuple[int, list[int]]:
-        return 7, [1]
+    async def writer_client(_shard: int) -> _Client:
+        return client
 
     async def refused() -> list[str]:
         return []
@@ -332,8 +420,7 @@ def world(monkeypatch: pytest.MonkeyPatch, base: _Base) -> Iterator[_World]:
             raise ProviderUnavailableError("this process cannot embed with it", model=model)
         return PrefixEmbedder(base=base, spec=model)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(content_directory, "writer_client", client)
-    monkeypatch.setattr(content_directory, "org_shards", org_shards)
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
     monkeypatch.setattr(org_registry, "work_refused", refused)
     monkeypatch.setattr(pg, "connection", connection)
     monkeypatch.setattr(pg, "enabled", lambda: False)
@@ -343,7 +430,8 @@ def world(monkeypatch: pytest.MonkeyPatch, base: _Base) -> Iterator[_World]:
     embed_drain._cannot.clear()
     embed_drain._spend.clear()
     yield w
-    embed_controls.clear_controls("globex")
+    for org in ("acme", "globex", "initech"):
+        embed_controls.clear_controls(org)
 
 
 async def test_each_chunk_is_sent_once_and_lands_under_both_models_of_a_switch_in_one_call(
@@ -368,8 +456,8 @@ async def test_each_chunk_is_sent_once_and_lands_under_both_models_of_a_switch_i
         assert v.input_hmac == cs.input_digest(world.documents[version], text)
         assert len(v.values) == (4 if v.model == SERVING else 2)
     assert world.queue == {}
-    # The tokens it sent, by namespace and provider model; a landed vector's count is the
-    # writer's.
+    # The tokens it sent, by namespace and provider model, in the hour it sent them; a
+    # landed vector's count is the writer's.
     [tokens] = world.metering
     assert (tokens["metric"], tokens["value"], tokens["ns_id"], tokens["namespace"]) == (
         store.tokens_metric("m"),
@@ -377,6 +465,7 @@ async def test_each_chunk_is_sent_once_and_lands_under_both_models_of_a_switch_i
         11,
         "team",
     )
+    assert tokens["hour"] != content_metering.COUNT_HOUR
 
 
 async def test_a_version_that_ended_after_it_was_queued_is_neither_opened_nor_sent(
@@ -403,14 +492,14 @@ async def test_a_vector_the_writer_drops_takes_its_count_back(world: _World) -> 
     result = await embed_drain.drain([1])
     assert (result.landed, result.dropped) == (0, 1)
     assert world.queue == {}
-    assert world.counted(unembedded_metric(SERVING)) == -1
+    # Under the count's one hour, which a read of it names.
+    [count] = [r for r in world.metering if r["metric"] == unembedded_metric(SERVING)]
+    assert (count["value"], count["hour"]) == (-1, content_metering.COUNT_HOUR)
 
 
 async def test_a_batch_takes_each_orgs_newest_chunks_and_reads_its_keys_in_one_statement(
     world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.settings import settings
-
     monkeypatch.setattr(settings, "content_embed_drain_batch_chunks", 3)
     world.place(ACME, "team", 11, SERVING)
     world.place(GLOBEX, "wiki", 12, SERVING)
@@ -430,28 +519,148 @@ async def test_a_batch_takes_each_orgs_newest_chunks_and_reads_its_keys_in_one_s
     assert world.queue == {}
 
 
-async def test_a_read_takes_an_even_share_of_each_of_the_next_orgs_at_least_a_batch(
+async def test_a_read_takes_an_even_share_of_the_windows_orgs_from_below_their_last_pick(
     world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.settings import settings
-
     monkeypatch.setattr(settings, "content_embed_drain_batch_chunks", 2)
     monkeypatch.setattr(settings, "content_embed_drain_read_chunks", 4)
     for (org, org_id), ns_id in ((ACME, 11), (GLOBEX, 12), (INITECH, 13)):
         world.place((org, org_id), "team", ns_id, SERVING)
         world.write(org, "team", f"doc://{org}", ["a", "b", "c"])
+    acme = sorted((r for r in world.queue if r[0] == 7), reverse=True)
     await embed_drain.drain([1])
     assert world.queue == {}
-    # A read holds 4 chunks: of the 2 orgs it holds a batch of, an even share each, from the
-    # org after the one the round-robin served last.
-    first, second, *_ = world.reads
-    assert first["orgs"] == [7, 8] and first["taken"] == {7: (2, 2), 8: (2, 2)}
-    assert second["orgs"][0] == 9
-    # A lone org's read holds 4 of its chunks.
+    # The window holds the 2 orgs the read holds a batch of, from the org after the one the
+    # round-robin served last, each read 2 rows at a time from its newest.
+    first, second, third, *_ = world.reads
+    assert [(r["org"], r["rows"], r["below"]) for r in (first, second)] == [
+        (7, 2, None),
+        (8, 2, None),
+    ]
+    # Acme ran out first: it is read again from below its last pick; the next window takes
+    # initech in, and initech, left alone in it, is read 4 rows at a time.
+    assert (third["org"], third["below"]) == (7, world.cursor(acme[1]))
+    assert [(r["org"], r["rows"], r["found"]) for r in world.reads] == [
+        (7, 2, 2),
+        (8, 2, 2),
+        (7, 2, 1),
+        (9, 2, 2),
+        (8, 2, 1),
+        (9, 4, 1),
+    ]
+    # A lone org's read holds 4 of its chunks, and stops once it holds them all.
     world.reads.clear()
     world.write("acme", "team", "doc://more", ["d", "e", "f", "g", "h"])
     await embed_drain.drain([1])
-    assert [r["taken"] for r in world.reads] == [{7: (4, 4)}, {7: (4, 1)}, {}]
+    assert [(r["rows"], r["found"]) for r in world.reads] == [(4, 4), (4, 1)]
+
+
+async def test_each_org_takes_its_weights_share_of_the_tokens_however_few_chunks_a_read_holds(
+    world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Acme, of weight 2, queues chunks of a token, globex chunks of five: a read holds 4 of
+    an org's chunks, a batch of acme's tokens, so acme keeps its share only if it is read
+    again as soon as its read runs out. Its tokens are twice globex's while both have chunks
+    queued, to within a quantum of each and what a batch's estimate missed by."""
+    monkeypatch.setattr(settings, "content_embed_drain_batch_chunks", 4)
+    monkeypatch.setattr(settings, "content_embed_drain_read_chunks", 8)
+    monkeypatch.setattr(settings, "content_embed_drain_quantum_tokens", 20)
+    world.place(ACME, "team", 11, SERVING)
+    world.place(GLOBEX, "wiki", 12, SERVING)
+    world.write("acme", "team", "doc://a", [f"a{i} " for i in range(300)], context="")
+    world.write("globex", "wiki", "doc://g", ["g g g g g "] * 300, context="")
+    embed_controls.set_controls("acme", embed_controls.Controls(weight=2.0))
+    await embed_drain.drain([1])
+    assert world.queue == {}
+    sent = Counter[str]()
+    chunks = Counter[str]()
+    for call in base.calls:
+        org = "acme" if call[0].startswith("a") else "globex"
+        sent[org] += sum(len(t.split()) for t in call)
+        chunks[org] += len(call)
+        if max(chunks.values()) == 300:
+            break
+    assert sent["acme"] > 200
+    assert abs(sent["acme"] - 2 * sent["globex"]) <= 2 * 20 + 4 * 5
+
+
+async def test_a_batch_reads_only_the_segments_its_chunks_windows_reach(
+    world: _World, base: _Base
+) -> None:
+    """A chunk's segment and the next are read with its head; a window that reaches past
+    them reads as many again, and no other segment of its version is read."""
+    world.place(ACME, "team", 11, SERVING)
+    texts = [f"part {i} " for i in range(8)]
+    version = world.write("acme", "team", "doc://a", texts, over=2, queued=[3])
+    result = await embed_drain.drain([1])
+    assert result.landed == 1
+    assert world.segment_reads == [{version: {3, 4}}, {version: {5, 6, 7}}]
+    assert base.calls == [[world.texts[version][3]]]
+    assert world.texts[version][3].endswith("part 3 part 4 part 5 ")
+
+
+async def test_a_live_version_missing_a_segment_its_window_reaches_is_not_sent(
+    world: _World, base: _Base
+) -> None:
+    world.place(ACME, "team", 11, SERVING)
+    version = world.write("acme", "team", "doc://a", ["one ", "two ", "three "], over=1)
+    world.sealed[version] = [r for r in world.sealed[version] if r["chunk"] != 1]
+    result = await embed_drain.drain([1])
+    # Chunks 0 and 1 reach the missing segment; chunk 2 is whole.
+    assert (result.ended, result.landed) == (2, 1)
+    assert base.calls == [[world.texts[version][2]]]
+    assert world.queue == {} and world.counted(unembedded_metric(SERVING)) == -2
+
+
+async def test_each_namespaces_rows_are_settled_before_the_next_namespaces_call(
+    world: _World, base: _Base
+) -> None:
+    world.place(ACME, "team", 11, SERVING)
+    world.place(ACME, "wiki", 12, SERVING)
+    world.write("acme", "team", "doc://t", ["team words"])
+    world.write("acme", "wiki", "doc://w", ["wiki words"])
+    await embed_drain.drain([1])
+    (_, _), (second_namespace, _) = world.submitted
+    first, second = world.queued_at_submit
+    assert {r[2] for r in first} == {11, 12}
+    assert {r[2] for r in second} == {world.entries["acme", second_namespace].ns_id}
+    assert world.queue == {}
+
+
+async def test_an_input_refused_as_too_long_is_that_chunks_alone(
+    world: _World, base: _Base
+) -> None:
+    """The call that holds it is sent again an input at a time: the refused chunk leaves the
+    queue, keeps its count (it stays without a vector) and costs no tokens; the others
+    land."""
+    world.place(ACME, "team", 11, SERVING)
+    version = world.write("acme", "team", "doc://a", ["fits here", "an enormous input"])
+    result = await embed_drain.drain([1])
+    assert (result.refused, result.landed, result.embedded) == (1, 1, 1)
+    assert base.calls == [[world.texts[version][0]]]
+    assert world.queue == {} and world.counted(unembedded_metric(SERVING)) == 0
+    assert world.counted(store.tokens_metric("m")) == len(world.texts[version][0].split())
+
+
+async def test_each_calls_tokens_are_metered_and_charged_as_it_returns(
+    world: _World, base: _Base, failures: list[str]
+) -> None:
+    """Acme's call returns before globex's fails: acme's tokens are metered and charged to
+    its budget, and its vectors land; globex's chunk stays queued and costs nothing."""
+    world.place(ACME, "team", 11, SERVING)
+    world.place(GLOBEX, "wiki", 12, SERVING)
+    acme = world.write("acme", "team", "doc://a", ["one two"])
+    world.write("globex", "wiki", "doc://g", ["globex words"])
+    embed_controls.set_controls("acme", embed_controls.Controls(daily_tokens=1000))
+    base.down = "globex"
+    result = await embed_drain.drain([1])
+    tokens = len(world.texts[acme][0].split())
+    assert (result.landed, result.tokens) == (1, tokens)
+    assert [k[0] for k in world.queue] == [8]
+    assert [(r["org_id"], r["value"]) for r in world.metering] == [(7, tokens)]
+    spend = embed_drain._spend.get(("acme", embed_drain._today()))
+    assert spend is not None and spend.sent == tokens
+    assert failures == ["content embedder"]
 
 
 async def test_a_model_this_process_cannot_embed_with_holds_no_other_chunk_back(
@@ -461,10 +670,12 @@ async def test_a_model_this_process_cannot_embed_with_holds_no_other_chunk_back(
     world.write("acme", "team", "doc://a", ["words"])
     result = await embed_drain.drain([1])
     assert result.landed == 1
-    # Its row stays for a process that can embed with it, and later reads leave it out.
-    assert [k[5] for k in world.queue] == [CANNOT]
-    assert world.reads[-1]["skip_models"] == {CANNOT}
     assert [v.model for _, vs in world.submitted for v in vs] == [SERVING]
+    # Its row stays for a process that can embed with it, and later reads leave it out.
+    assert [k[6] for k in world.queue] == [CANNOT]
+    await embed_drain.drain([1])
+    assert world.reads[-1]["skip_models"] == {CANNOT} and world.reads[-1]["found"] == 0
+    assert len(world.submitted) == 1
 
 
 async def test_a_queued_model_the_namespace_no_longer_embeds_with_is_deleted_unsent(
@@ -500,7 +711,7 @@ async def test_a_chunk_whose_writers_batch_is_still_landing_waits_and_ends_the_t
     world.write("acme", "team", "doc://a", ["words"], head=None)
     result = await embed_drain.drain([1])
     assert result.embedded == 0 and len(world.queue) == 1
-    # One read: a read none of whose chunks moved is left to the next pass.
+    # One read: the turn picks a chunk once.
     assert len(world.reads) == 1
 
 
@@ -509,11 +720,12 @@ async def test_an_embedder_that_fails_ends_the_pass_with_every_row_queued(
 ) -> None:
     world.place(ACME, "team", 11, SERVING)
     world.write("acme", "team", "doc://a", ["words"])
-    base.down = True
+    base.down = "words"
     result = await embed_drain.drain([1, 2])
-    assert result.batches == 0 and len(world.queue) == 1 and world.metering == []
+    assert result.batches == 1 and result.embedded == 0
+    assert len(world.queue) == 1 and world.metering == []
     assert len(world.reads) == 1
-    base.down = False
+    base.down = None
     assert (await embed_drain.drain([1])).landed == 1 and world.queue == {}
 
 
@@ -536,9 +748,8 @@ async def test_an_org_whose_model_calls_are_held_waits_while_the_others_drain(
     monkeypatch.setattr(customer, "attributed", attributed)
     result = await embed_drain.drain([1])
     assert (result.embedded, result.landed, result.tokens) == (1, 1, 3)
-    # Every model of acme's chunk stays queued, and the turn ends at the read that moved
-    # nothing.
-    assert sorted(k[5] for k in world.queue if k[0] == 7) == [NEW, SERVING]
+    # Every model of acme's chunk stays queued, and the turn picks it once.
+    assert sorted(k[6] for k in world.queue if k[0] == 7) == [NEW, SERVING]
     assert len(world.reads) == 2
 
 
@@ -555,9 +766,29 @@ async def test_an_org_past_its_daily_budget_waits_while_the_others_drain(
     assert first.tokens == 9 and world.queue == {}
     world.write("globex", "wiki", "doc://g2", ["six"])
     world.write("acme", "team", "doc://a2", ["seven"])
+    world.reads.clear()
     second = await embed_drain.drain([1])
     assert second.landed == 1 and [k[0] for k in world.queue] == [8]
-    assert "globex" in world.reads[-1]["refused"]
+    assert [r["org"] for r in world.reads] == [7]
+
+
+async def test_an_org_whose_spend_cannot_be_read_waits_alone(
+    world: _World, base: _Base, failures: list[str]
+) -> None:
+    """Only the orgs with queued chunks have their spend read; one whose read fails counts
+    as past its budget, and the others drain."""
+    world.place(ACME, "team", 11, SERVING)
+    world.place(GLOBEX, "wiki", 12, SERVING)
+    world.place(INITECH, "docs", 13, SERVING)
+    world.write("acme", "team", "doc://a", ["one two"])
+    world.write("globex", "wiki", "doc://g", ["three"])
+    for org in ("acme", "globex", "initech"):
+        embed_controls.set_controls(org, embed_controls.Controls(daily_tokens=1000))
+    world.unplaced.add("acme")
+    result = await embed_drain.drain([1])
+    assert result.landed == 1 and [k[0] for k in world.queue] == [7]
+    assert "initech" not in world.places
+    assert failures and set(failures) == {"content embedding budget"}
 
 
 async def test_a_shard_another_process_drains_is_passed_over(

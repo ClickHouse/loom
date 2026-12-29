@@ -4274,8 +4274,9 @@ class KnowledgeSettings(BaseModel):
     # Most chunks one drain batch sends to the embedder, whose keys it unwraps in one
     # statement.
     content_embed_drain_batch_chunks: Annotated[int, LIVE] = Field(default=1000, ge=1, le=1000)
-    # Most queued chunks one read of a shard's queue takes: each org's newest, of as many
-    # orgs as it holds a batch of, an even share each.
+    # Queued chunks a shard's drain reads ahead: its round-robin runs over as many orgs as
+    # this holds a batch of, reads each an even share at a time, at least a batch, and moves
+    # on to the next orgs once it picked this many.
     content_embed_drain_read_chunks: Annotated[int, LIVE] = Field(default=10_000, ge=1)
     # Tokens a round of the drain's round-robin gives each org with queued chunks, times its
     # weight (`/v1/admin/content_embedding.set`): the most an org takes ahead of its share.

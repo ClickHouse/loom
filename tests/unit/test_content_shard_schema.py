@@ -36,6 +36,9 @@ PARTITIONED = {"heads", "segments", "vectors", "vector_codes", "postings", "chun
 }
 # The tables whose key puts the write-ordered content version ahead of (org_id, ns_id).
 WRITE_ORDERED = {"segments", "vectors", "chunk_terms"}
+# The tables whose key puts when a row was queued between org_id and ns_id: the embedding
+# drain reads an org's queue newest first.
+QUEUE_ORDERED = {"embed_queue"}
 # Each table's merge ceiling: heads' 8 GiB, postings' 128 GiB (16 parts a partition), and
 # 4 GiB for every other table.
 CEILINGS = {"heads": 8 * GiB, "postings": 128 * GiB}
@@ -111,7 +114,14 @@ def test_the_set_is_the_shard_tables_and_the_moved_tables() -> None:
 
 def test_every_key_leads_with_the_directory_ids() -> None:
     for name in TABLES:
-        lead = _key(name)[1:3] if name in WRITE_ORDERED else _key(name)[:2]
+        key = _key(name)
+        if name in WRITE_ORDERED:
+            lead = key[1:3]
+        elif name in QUEUE_ORDERED:
+            assert key[1] == "ins_time", name
+            lead = (key[0], key[2])
+        else:
+            lead = key[:2]
         assert lead == ("org_id", "ns_id"), name
         assert TABLES[name].columns["org_id"] == "UInt64", name
         assert TABLES[name].columns["ns_id"] == "UInt64", name

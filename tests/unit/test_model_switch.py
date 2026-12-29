@@ -24,9 +24,11 @@ import pytest
 
 from server.core import content_directory, governance_journal, leases, org_registry, pg
 from server.core.content_directory import Entry, NamespaceNotPlaced
-from server.knowledge.app import model_switch
+from server.knowledge.app import embed_drain, model_switch
 from server.knowledge.store import content_vectors as store
+from server.knowledge.workers import content_embed_drain
 from server.settings import settings
+from server.workers import pass_context
 
 MODEL = "fake-ngram-3072"
 OLD = f"prefix:512:{MODEL}"
@@ -436,6 +438,54 @@ async def test_each_drain_pass_steps_every_switching_namespace_of_an_org_that_ta
 
     lease.busy = True
     assert await model_switch.step_all() == 0
+
+
+async def test_a_step_that_fails_is_noted_and_the_other_namespaces_step(
+    directory: _Directory, shard: _Shard, configured: pytest.MonkeyPatch
+) -> None:
+    """One namespace's step failing, its shard unreachable say, holds back no other's."""
+    directory.place("team", 1, OLD)
+    directory.place("wiki", 2, OLD)
+    shard.put(1, 1, OLD)
+    shard.put(2, 1, OLD)
+    configured.setattr(settings, "content_model_switches", 2)
+    await model_switch.start_at_boot()
+    configured.setattr(leases, "cluster_lease", _Lease().take)
+    configured.setattr(
+        content_directory,
+        "switching",
+        lambda: _async([e for e in directory.rows.values() if _switching(e)]),
+    )
+    configured.setattr(org_registry, "work_refused", lambda: _async([]))
+    real = model_switch.advance
+
+    async def advance(entry: Entry) -> Entry:
+        if entry.namespace == "team":
+            raise OSError("shard 1 did not answer")
+        return await real(entry)
+
+    noted: list[str] = []
+    configured.setattr(model_switch, "advance", advance)
+    configured.setattr(pass_context, "note_failure", lambda _e, what="": noted.append(what))
+    assert await model_switch.step_all() == 1
+    assert noted == ["content model switch"]
+    assert {r[0] for r in shard.queued[NEW]} == {2}
+
+
+async def test_a_drain_pass_drains_when_the_steps_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fails() -> int:
+        raise OSError("Postgres did not answer")
+
+    async def drain() -> embed_drain.Result:
+        return embed_drain.Result(batches=1, embedded=3)
+
+    noted: list[str] = []
+    monkeypatch.setattr(model_switch, "step_all", fails)
+    monkeypatch.setattr(embed_drain, "drain", drain)
+    monkeypatch.setattr(pass_context, "note_failure", lambda _e, what="": noted.append(what))
+    outcome = await content_embed_drain.run_pass()
+    assert (outcome["batches"], outcome["embedded"], outcome["switch_steps"]) == (1, 3, 0)
+    assert noted == ["content model switch"]
 
 
 async def _async[T](value: T) -> T:

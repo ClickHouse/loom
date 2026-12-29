@@ -262,12 +262,12 @@ def test_every_segment_holds_its_own_heading_path_and_speakers_and_opens_alone(
 
 
 @pytest.mark.parametrize("name", ["prose.md", "thread.md", "meeting.md"])
-def test_the_drain_rebuilds_each_chunks_embedding_input_from_the_sealed_rows_alone(
+def test_the_drain_rebuilds_each_chunks_embedding_input_from_the_rows_its_window_reaches(
     name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A segment seals its chunk's embedding context where it differs from the chunk
-    before's, so the embedding drain, which holds no window spec, rebuilds each input the
-    write embedded, and its digest, from the opened rows."""
+    """A segment seals its chunk's embedding context, so the embedding drain, which holds no
+    window spec, rebuilds each input the write embedded, and its digest, from the rows its
+    window reaches alone (`reach`), found one chunk at a time."""
     set_windows(monkeypatch, 48, 0.82)
     text = _text(name)
     chunks, _ = _planned(text, _shape(name))
@@ -275,15 +275,19 @@ def test_the_drain_rebuilds_each_chunks_embedding_input_from_the_sealed_rows_alo
     key = cs.new_document_key()
     contexts = [c.context for c in chunks]
     rows = sg.seal(found, key, ORG_ID, NS_ID, DOC, VERSION, contexts)
-    sealed = [p.get("context") for p in _payloads(rows, key)]
-    before = [""] + contexts[:-1]
-    assert sealed == [c if c != b else None for c, b in zip(contexts, before, strict=True)]
-    assert any(c for c in sealed) and None in sealed
-    opened = sg.opened(rows, key, ORG_ID, NS_ID, DOC, VERSION)
+    assert [p.get("context", "") for p in _payloads(rows, key)] == contexts
+    assert any(contexts)
+    opened = {s.chunk: s for s in sg.opened(rows, key, ORG_ID, NS_ID, DOC, VERSION)}
     for i, c in enumerate(chunks):
+        held = {i: opened[i]}
+        window, past = sg.reach(held, i)
+        while past is not None:
+            held[past] = opened[past]
+            window, past = sg.reach(held, i)
+        assert set(held) == {s.chunk for s in window}, i
         written = embedding_text(c.context, c.text)
-        assert sg.stored_input(opened, i) == written, i
-        assert cs.input_digest(key, sg.stored_input(opened, i)) == cs.input_digest(key, written)
+        assert sg.stored_input(window) == written, i
+        assert cs.input_digest(key, sg.stored_input(window)) == cs.input_digest(key, written)
 
 
 def test_a_row_carries_its_offsets_and_mark_plain_and_its_text_sealed() -> None:

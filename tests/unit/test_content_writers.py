@@ -626,9 +626,13 @@ async def test_a_batch_logs_first_inserts_before_its_heads_and_its_sync_entries_
     assert order[heads + 1 :] == ["sync_entries"]
     names = [n for n, _ in fakes.calls]
     assert names.index("recheck") > names.index("heads")
-    # The batch's rows name no `ins_time`, and its heads carry its head version.
+    # The batch's rows name no `ins_time` but its queue rows, which hold one time the writer
+    # read, in their key, so a retry or a replay inserts the same rows; its heads carry its
+    # head version.
     inserted = [(n, v) for n, v in fakes.calls if n in cb.INSERT_ORDER]
-    assert all("ins_time" not in r for _, found in inserted for r in found)
+    assert all("ins_time" not in r for n, found in inserted if n != "embed_queue" for r in found)
+    queued = [r for n, found in inserted if n == "embed_queue" for r in found]
+    assert queued and len({r["ins_time"] for r in queued}) == 1
     rows = dict(inserted)
     [head] = rows["heads"]
     assert head["head_version"] == cb.head_version(2, 1) and head["state"] == "live"

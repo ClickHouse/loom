@@ -4,7 +4,7 @@ override per org (/v1/admin/content_embedding.set), which every process adopts w
 other overrides:
 
 - `weight`: the org's share of each shard's embedding drain against the other orgs with
-  queued chunks there, 1 by default;
+  queued chunks there, 1 by default, from 0.01 to 1,000;
 - `daily_tokens`: the tokens the drain may send to the embedder for the org in a UTC day;
   unset, no budget. Past it the org's queued chunks wait for the next day, searched by
   their words alone;
@@ -24,6 +24,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from server.core import runtime_overrides as ro
 
@@ -68,27 +70,35 @@ _controls: dict[str, Controls] = {}
 _unusable: set[tuple[str, ...]] = set()
 
 
+class ControlsInput(BaseModel):
+    """An org's controls as `/v1/admin/content_embedding.set` takes them and its override
+    stores them, each left out at its default: the one check of both."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # The org's share of each shard's embedding drain against the other orgs there.
+    weight: float = Field(1.0, ge=0.01, le=1000, strict=True)
+    # Tokens the drain may send for the org in a UTC day; unset, no budget.
+    daily_tokens: int | None = Field(None, ge=1, strict=True)
+    # Only chunks of documents changed within this many days are embedded; unset, any.
+    window_days: int | None = Field(None, ge=1, le=36500, strict=True)
+    # Only chunks of these sources (their ids; the zero id for direct writes and uploads)
+    # are embedded; unset, every source's.
+    sources: list[UUID] | None = Field(None, max_length=1000)
+
+    def controls(self) -> Controls:
+        return Controls(
+            weight=self.weight,
+            daily_tokens=self.daily_tokens,
+            window_days=self.window_days,
+            sources=None if self.sources is None else frozenset(self.sources),
+        )
+
+
 def parsed(value: Mapping[str, Any]) -> Controls:
-    """The controls a stored value sets; ValueError for one that is not usable."""
-    unknown = set(value) - {"weight", "daily_tokens", "window_days", "sources"}
-    if unknown:
-        raise ValueError(f"unknown fields {sorted(unknown)}")
-    weight = value.get("weight", 1.0)
-    if type(weight) not in (int, float) or not 0 < weight <= 1000:
-        raise ValueError(f"weight {weight!r}")
-    counts = {k: value.get(k) for k in ("daily_tokens", "window_days")}
-    for name, n in counts.items():
-        if n is not None and (type(n) is not int or n < 1):
-            raise ValueError(f"{name} {n!r}")
-    sources = value.get("sources")
-    if sources is not None and not isinstance(sources, list):
-        raise ValueError(f"sources {sources!r}")
-    return Controls(
-        weight=float(weight),
-        daily_tokens=counts["daily_tokens"],
-        window_days=counts["window_days"],
-        sources=None if sources is None else frozenset(UUID(str(s)) for s in sources),
-    )
+    """The controls a stored value sets (`ControlsInput`); ValueError for one that is not
+    usable."""
+    return ControlsInput.model_validate(value).controls()
 
 
 def adopt(snapshot: ro.Snapshot) -> None:

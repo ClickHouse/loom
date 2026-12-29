@@ -4768,8 +4768,9 @@ settings:
   # statement. [live]
   # content_embed_drain_batch_chunks: 1000
 
-  # Most queued chunks one read of a shard's queue takes: each org's newest, of as many
-  # orgs as it holds a batch of, an even share each. [live]
+  # Queued chunks a shard's drain reads ahead: its round-robin runs over as many orgs as
+  # this holds a batch of, reads each an even share at a time, at least a batch, and
+  # moves on to the next orgs once it picked this many. [live]
   # content_embed_drain_read_chunks: 10000
 
   # Tokens a round of the drain's round-robin gives each org with queued chunks, times

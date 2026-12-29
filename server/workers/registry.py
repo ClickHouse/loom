@@ -1821,7 +1821,11 @@ ORG_PICKS: dict[str, OrgPicks] = {
     ),
     "content_embed_drain": _picks(
         ("server.knowledge.app.embed_drain.drain", "server.knowledge.app.model_switch.step_all"),
-        ("server.knowledge.app.embed_drain._batch", "server.knowledge.app.model_switch.step_all"),
+        (
+            "server.knowledge.app.embed_drain._open_window",
+            "server.knowledge.app.embed_drain._prepare",
+            "server.knowledge.app.model_switch.step_all",
+        ),
     ),
     "content_recall": _picks(
         "server.knowledge.app.recall_check.adjust",

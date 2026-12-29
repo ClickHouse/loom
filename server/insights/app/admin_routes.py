@@ -1178,12 +1178,7 @@ async def admin_content_embedding_set(
     stored = (await ro.load()).get(ro.CONTENT_EMBEDDING, {}).get((input.org,))
     previous = stored if isinstance(stored, dict) else {}
     default = embed_controls.DEFAULT.as_value()
-    controls = embed_controls.Controls(
-        weight=input.weight,
-        daily_tokens=input.daily_tokens,
-        window_days=input.window_days,
-        sources=None if input.sources is None else frozenset(input.sources),
-    )
+    controls = input.controls()
     if input.clear or controls == embed_controls.DEFAULT:
         await ro.clear(ro.CONTENT_EMBEDDING, (input.org,), default=default)
         embed_controls.clear_controls(input.org)

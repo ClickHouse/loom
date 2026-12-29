@@ -92,7 +92,7 @@ from server.knowledge.domain.legal_holds import (
     hold_from_row,
 )
 from server.knowledge.store import access_groups as group_store
-from server.knowledge.store import batch_logs, shard_writes, source_keys
+from server.knowledge.store import batch_logs, content_metering, shard_writes, source_keys
 from server.knowledge.store import content_vectors as vector_store
 from server.knowledge.store import vector_codes as code_store
 from server.knowledge.store.content_postings import mark_recount
@@ -1143,17 +1143,13 @@ async def _training_check(b: Bucket, shard: ch.ContentShardClient, shard_id: int
 
 def _metering(b: Bucket, unembedded: Mapping[str, int]) -> list[dict[str, Any]]:
     """The batch's `metering` rows of its namespace's count of chunks without a vector, one a
-    model whose count it moves, in the hour it is built: a signed delta
+    model whose count it moves: a signed delta
     (docs/architecture/content-shards.md#unembedded-chunks)."""
-    hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0, tzinfo=None)
+    e = b.entry
     return [
-        {
-            **b.ids(),
-            **b.names(),
-            "hour": hour,
-            "metric": vector_store.unembedded_metric(model),
-            "value": n,
-        }
+        content_metering.count_row(
+            e.org_id, e.ns_id, e.org, e.namespace, vector_store.unembedded_metric(model), n
+        )
         for model, n in sorted(unembedded.items())
         if n
     ]
@@ -1600,13 +1596,17 @@ async def _new_version(
         )
     )
     queued = _embeds(b, e)
+    # One time for every model's row of a chunk, which the queue's key holds side by side,
+    # in milliseconds as the column holds it; a retry or a replay inserts the same rows.
+    now = datetime.now(UTC).replace(tzinfo=None)
+    at = {"ins_time": now.replace(microsecond=now.microsecond // 1000 * 1000)}
     for model, reused in zip(models, reused_by_model, strict=True):
         built.rows["vectors"] += [r for r in reused if r is not None]
         unembedded = [c for c, r in zip(chunks, reused, strict=True) if r is None]
         built.unembedded[model] += len(unembedded)
         if queued:
             built.rows["embed_queue"] += [
-                {**ident, **who, "chunk": c.chunk, "model": model} for c in unembedded
+                {**ident, **who, "chunk": c.chunk, "model": model, **at} for c in unembedded
             ]
     for table, carried in e.rows.items():
         filled = {c: ident[c] for c in cb.CARRIED[table]}

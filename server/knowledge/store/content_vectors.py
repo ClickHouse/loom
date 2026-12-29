@@ -7,13 +7,13 @@ chunk, model)`, so a keyed read names its content version first."""
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple
 
 import numpy as np
 
 from server.core import ch
 from server.knowledge.domain.content_vectors import Int8Vector, StoredVector
+from server.knowledge.store import content_metering
 
 # The vectors of one version of a document under one model: the reuse read, which names
 # the version's key prefix, so it reads only the parts holding that version's rows.
@@ -47,9 +47,11 @@ _BACKFILL = (
     "countIf(served = 0) AS unserved, countIf(vec = 0) AS unembedded, "
     "countIf((served = 1 OR serving_queued = 1) AND vec = 0 AND queued = 0) AS unqueued, "
     "(SELECT sum(value) FROM metering WHERE org_id = {org_id:UInt64} "
-    "AND ns_id = {ns_id:UInt64} AND metric = {serving_metric:String}) AS counted_unserved, "
+    "AND ns_id = {ns_id:UInt64} AND hour = {count_hour:DateTime('UTC')} "
+    "AND metric = {serving_metric:String}) AS counted_unserved, "
     "(SELECT sum(value) FROM metering WHERE org_id = {org_id:UInt64} "
-    "AND ns_id = {ns_id:UInt64} AND metric = {metric:String}) AS counted_unembedded FROM ("
+    "AND ns_id = {ns_id:UInt64} AND hour = {count_hour:DateTime('UTC')} "
+    "AND metric = {metric:String}) AS counted_unembedded FROM ("
     "SELECT max(sv) AS served, max(v) AS vec, max(q) AS queued, max(sq) AS serving_queued "
     "FROM ("
     "SELECT doc_key, content_version, chunk, 1 AS s, 0 AS sv, 0 AS v, 0 AS q, 0 AS sq "
@@ -66,40 +68,45 @@ _BACKFILL = (
 )
 # Each live chunk `_BACKFILL` counts `unqueued`: a group of the union holding its segment's
 # row (1), which names it, and its serving vector's or its queue row under the serving model
-# (2), and no row of the new model's (0). Queued at its version's own time, so a drain that
-# takes the newest first takes the namespace's new writes ahead of it.
+# (2), and no row of the new model's (0). Queued beside its queue row under the serving
+# model, at that row's time, so the drain reads them together; else at its version's own
+# time, so a drain that takes the newest first takes the namespace's new writes ahead of it.
 _REQUEUE = (
     "/* content:requeue_chunks */ INSERT INTO embed_queue (org_id, ns_id, doc_key, "
     "content_version, chunk, model, org, namespace, agent, user_id, session_id, ins_time) "
     "SELECT {org_id:UInt64}, {ns_id:UInt64}, doc_key, content_version, chunk, {model:String}, "
     "anyIf(org, s = 1), anyIf(namespace, s = 1), anyIf(agent, s = 1), "
     "anyIf(user_id, s = 1), anyIf(session_id, s = 1), "
-    "fromUnixTimestamp64Nano(toInt64(content_version)) FROM ("
+    "if(max(t) > toDateTime64(0, 3), max(t), "
+    "fromUnixTimestamp64Nano(toInt64(content_version))) FROM ("
     "SELECT doc_key, content_version, chunk, 1 AS s, org, namespace, agent, user_id, "
-    f"session_id {_LIVE_CHUNKS} "
+    f"session_id, toDateTime64(0, 3) AS t {_LIVE_CHUNKS} "
     "UNION ALL SELECT doc_key, content_version, chunk, if(model = {serving:String}, 2, 0), "
-    "'', '', '', '', '' FROM vectors "
+    "'', '', '', '', '', toDateTime64(0, 3) FROM vectors "
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
     "AND model IN ({serving:String}, {model:String}) "
     "UNION ALL SELECT doc_key, content_version, chunk, if(model = {serving:String}, 2, 0), "
-    "'', '', '', '', '' FROM embed_queue "
+    "'', '', '', '', '', ins_time FROM embed_queue "
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
     "AND model IN ({serving:String}, {model:String})"
     ") GROUP BY doc_key, content_version, chunk "
     "HAVING countIf(s = 1) > 0 AND countIf(s = 2) > 0 AND countIf(s = 0) = 0"
 )
+# A namespace's count of chunks without a vector under a model, its deltas under one hour
+# (`content_metering.COUNT_HOUR`), so the read is by key.
 _UNEMBEDDED = (
     "/* content:unembedded_chunks */ SELECT sum(value) AS n FROM metering "
-    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND metric = {metric:String}"
+    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+    "AND hour = {count_hour:DateTime('UTC')} AND metric = {metric:String}"
 )
 # Whether the namespace has a chunk queued under the new model and not under the serving
-# one. A chunk queued under both is two neighbouring keys, so a read in key order stops at
-# the first chunk queued under the new model alone.
+# one. A chunk queued under both is two neighbouring keys, at one time, so a read of the
+# org's queue in key order stops at the first chunk queued under the new model alone.
 _QUEUED_ALONE = (
     "/* content:queued_alone */ SELECT 1 AS queued FROM embed_queue "
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
     "AND model IN ({serving:String}, {model:String}) "
-    "GROUP BY org_id, ns_id, doc_key, content_version, chunk "
+    "GROUP BY org_id, ins_time, ns_id, doc_key, content_version, chunk "
     "HAVING countIf(model = {serving:String}) = 0 LIMIT 1"
 )
 _IN_ORDER: Final = {"optimize_aggregation_in_order": 1}
@@ -192,9 +199,13 @@ async def of_version(
 async def unembedded(client: ch.ContentShardClient, org_id: int, ns_id: int, model: str) -> int:
     """The namespace's chunks on the shard without a vector under `model`, as `metering`
     counts them (`unembedded_metric`)."""
-    rows = await client.query_all(
-        _UNEMBEDDED, {"org_id": org_id, "ns_id": ns_id, "metric": unembedded_metric(model)}
-    )
+    params = {
+        "org_id": org_id,
+        "ns_id": ns_id,
+        "count_hour": content_metering.COUNT_HOUR,
+        "metric": unembedded_metric(model),
+    }
+    rows = await client.query_all(_UNEMBEDDED, params)
     return int(rows[0]["n"] or 0) if rows else 0
 
 
@@ -210,16 +221,7 @@ async def count_unembedded(
 ) -> None:
     """Add `delta` to the namespace's `metering` count of chunks without a vector under
     `model` on the shard."""
-    hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0, tzinfo=None)
-    row = {
-        "org_id": org_id,
-        "ns_id": ns_id,
-        "hour": hour,
-        "metric": unembedded_metric(model),
-        "value": delta,
-        "org": org,
-        "namespace": namespace,
-    }
+    row = content_metering.count_row(org_id, ns_id, org, namespace, unembedded_metric(model), delta)
     await client.insert("metering", [row])
 
 
@@ -259,6 +261,7 @@ async def backfill(
         "serving": serving,
         "serving_metric": unembedded_metric(serving),
         "metric": unembedded_metric(model),
+        "count_hour": content_metering.COUNT_HOUR,
     }
     (row,) = await client.query_all(_BACKFILL, params)
     return Backfill(*(int(row[name]) for name in Backfill._fields))

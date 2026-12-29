@@ -20,6 +20,7 @@ from server.core.logging_config import request_id_var
 from server.knowledge.app import content_writer as cw
 from server.knowledge.app import recall_check, vector_leg
 from server.knowledge.domain.vector_lists import Rescored, Slice
+from server.knowledge.store import content_metering
 from server.knowledge.store import vector_codes as store
 from server.knowledge.store.vector_codes import LegQuery
 from server.settings import settings
@@ -60,7 +61,7 @@ def _sampled(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(settings, "content_training_check_seconds", 3600.0)
     monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 0.05)
     monkeypatch.setattr(settings, "content_recall_sample_share", 1.0)
-    monkeypatch.setattr(store, "datetime", _HourLater)
+    monkeypatch.setattr(content_metering, "datetime", _HourLater)
     yield
     recall_check._pending.clear()
 

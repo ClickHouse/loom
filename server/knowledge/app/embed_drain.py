@@ -3,38 +3,40 @@
 queued chunks to the content embedder and returns their vectors to their namespaces'
 writers.
 
-A pass gives the cell's shards turns, each an even share of the time the pass has left,
-from a shard this process's holder name picks, so the workers pods spread over them. A
-turn holds the shard's drain lease (`content-drain:<shard>`) and runs batches until its
-time is spent or the queue is empty; a shard another process drains is passed over.
+A pass gives the cell's shards turns, each an even share of the time the pass has left, from
+a shard this process's holder name picks, so the workers pods spread over them. A turn holds
+the shard's drain lease (`content-drain:<shard>`) and runs batches until its time is spent
+or the queue is empty; a shard another process drains is passed over.
 
-A turn reads the shard's queue: the next orgs with queued chunks (`embed_queue.queued_orgs`),
-leaving out the orgs the cell takes no work from, the orgs past their daily token budget and
-the models this process cannot embed with, then each one's newest chunks
-(`embed_queue.queued`). Each batch picks up to `content_embed_drain_batch_chunks` of them by
-deficit round-robin (`embed_drain.Fair`) and:
+A turn's round-robin (`embed_drain.Fair`) runs over a window of the shard's orgs with queued
+chunks (`embed_queue.next_org`), from the org after the one it served last, as many as
+`content_embed_drain_read_chunks` holds a batch of, leaving out the orgs the cell takes no
+work from and those past their daily token budget. It reads each org's chunks newest first,
+a share of that setting at a time, and reads more as soon as they run out, each read
+starting below the org's last pick (`embed_queue.queued`); once the window has handed out
+that many chunks the next one opens. Each batch picks up to
+`content_embed_drain_batch_chunks` and:
 
-1. reads its versions' segments beside each one's newest head, in one statement: a version
-   whose head is no longer `live` is opened for nothing, and its queue rows are deleted;
-2. unwraps the live versions' document keys from one key statement for the whole batch;
-3. rebuilds each chunk's embedding input from its version's segments
-   (`segments.stored_input`) and sends it once to each embedder its models need: the
-   served embedder once for every prefix model, each cut from that one vector, and the
-   endpoint once for its model;
-4. returns each namespace's vectors in one `content_writer.submit_vectors` call, so a
-   chunk's vectors under both models of a switch land in one insert;
-5. inserts its `metering` rows: the tokens it sent per namespace and provider model, and
-   -1 on a model's count of chunks without a vector for each chunk whose vector the writer
-   dropped or whose version ended (the writer counts a landed vector's);
-6. deletes the queue rows it settled: landed, dropped, ended, or under a model the
-   namespace no longer embeds with, as its directory row reads again from Postgres.
+1. reads the heads of its versions beside the segments their windows reach, then unwraps the
+   live versions' document keys in one key statement: a version whose head is no longer
+   `live` is opened for nothing, and its queue rows are deleted with their counts;
+2. rebuilds each chunk's embedding input from its window's segments
+   (`segments.stored_input`) and sends it once to each provider call its models need, a call
+   of each org: the served embedder once for every prefix model, each cut from that one
+   vector, and the endpoint once for its model. Each call's tokens are metered and charged
+   to its org's budget as it returns; an input the embedder refuses as too long is that
+   chunk's alone, which stays lexical;
+3. returns each namespace's vectors in one `content_writer.submit_vectors` call, so a
+   chunk's vectors under both models of a switch land in one insert, then deletes that
+   namespace's settled queue rows and takes back the count of each vector the writer
+   dropped.
 
-An embedder that fails ends the pass with every row still queued: the queue grows while it
-is down and drains once it answers. A writer that fails leaves its namespace's rows for a
-later batch. A model this process cannot embed with (`settings.content_model_refusal`) is
-left out of its reads, so its chunks wait for a process that can, or for the switch that
-retires the model, and hold no other chunk back. ClickHouse-only and Lite have no content
-shard and run no drain.
+An embedder that fails ends the pass once what it already sent has landed: the rest stays
+queued, the queue grows while it is down and drains once it answers. A writer that fails
+leaves its namespace's rows for a later turn. A model this process cannot embed with
+(`settings.content_model_refusal`) is left out of its reads, so its chunks wait for a
+process that can, or for the switch that retires the model, and hold no other chunk back.
+ClickHouse-only and Lite have no content shard and run no drain.
 """
 
 from __future__ import annotations
@@ -50,14 +52,12 @@ from typing import Any, Final
 
 from server.core import content_directory, embed_controls, leases, org_registry, pg
 from server.core.content_directory import Entry
-from server.core.errors import (
-    BackendUnavailableError,
-    ErasureRunningError,
-    ProviderUnavailableError,
-)
+from server.core.errors import ProviderUnavailableError
 from server.core.ttl_cache import TtlCache
+from server.embedding import length_refusal
 from server.embedding.compatible import CompatibleEmbedder
 from server.embedding.content import content_embedder
+from server.embedding.embedder import Embedder
 from server.embedding.prefix import PrefixEmbedder
 from server.knowledge.app import content_writer
 from server.knowledge.app.model_switch import queued_models
@@ -67,10 +67,10 @@ from server.knowledge.domain.content_seal import DocumentKey
 from server.knowledge.domain.content_vectors import int8_of
 from server.knowledge.domain.embed_drain import Fair
 from server.knowledge.domain.segments import Segment
+from server.knowledge.store import content_metering, source_keys
 from server.knowledge.store import embed_queue as store
-from server.knowledge.store import source_keys
 from server.knowledge.store.content_vectors import unembedded_metric
-from server.knowledge.store.embed_queue import Queued, RowKey, VersionKey
+from server.knowledge.store.embed_queue import ChunkKey, Cursor, Queued, VersionKey
 from server.llm import customer
 from server.llm.identity import Attribution
 from server.settings import settings
@@ -98,6 +98,8 @@ class Result:
     dropped: int = 0
     # Queued chunks of versions no longer live, deleted unsent.
     ended: int = 0
+    # Chunks the embedder refused as too long, deleted from the queue and left lexical.
+    refused: int = 0
     # Tokens sent to the embedder.
     tokens: int = 0
 
@@ -108,12 +110,13 @@ class Result:
             "landed": self.landed,
             "dropped": self.dropped,
             "ended": self.ended,
+            "refused": self.refused,
             "tokens": self.tokens,
         }
 
 
 class EmbedderDown(Exception):
-    """The embedder failed a batch's call: the pass ends, every row still queued."""
+    """The embedder failed a batch's call: the pass ends once what it sent has landed."""
 
 
 @dataclass
@@ -125,22 +128,6 @@ class _Pace:
 
     def room(self, left: float) -> bool:
         return left > 2 * self.longest
-
-
-@dataclass
-class _Read:
-    """A turn's read of its shard's queue: each org's chunks not picked yet, newest first,
-    and the orgs whose every queued chunk the read holds."""
-
-    by_org: dict[int, list[Queued]] = field(default_factory=dict)
-    whole: set[int] = field(default_factory=set)
-
-    def left(self) -> bool:
-        return any(self.by_org.values())
-
-    def take(self, picked: Iterable[Queued]) -> None:
-        for org_id, n in Counter(q.org_id for q in picked).items():
-            del self.by_org[org_id][:n]
 
 
 # -- daily budgets ------------------------------------------------------------------------
@@ -171,31 +158,32 @@ async def _spent(org: str, day: datetime) -> _Spend:
     every `content_embed_budget_read_seconds`."""
     found = _spend.get((org, day))
     if found is None:
-        org_id, shards = await content_directory.org_shards(org)
+        org_id, places = await content_directory.org_places(org)
         read = 0
         if org_id is not None:
-            for shard in shards:
-                read += await store.spent(await content_directory.writer_client(shard), org_id, day)
+            for shard, ns_ids in places.items():
+                client = await content_directory.writer_client(shard)
+                read += await store.spent(client, org_id, ns_ids, day)
         found = _Spend(read)
         _spend.put((org, day), found)
     return found
 
 
-async def _over_budget(orgs: Iterable[str]) -> set[str]:
-    """The orgs of `orgs` whose daily token budget is spent: their chunks wait for the next
-    UTC day."""
-    day = _today()
-    over = set()
-    for org in orgs:
-        budget = embed_controls.of(org).daily_tokens
-        if budget is not None:
-            spend = await _spent(org, day)
-            if spend.read + spend.sent >= budget:
-                over.add(org)
-    return over
+async def _over_budget(org: str) -> bool:
+    """Whether `org`'s daily token budget is spent, so its chunks wait for the next UTC day.
+    A spend that cannot be read counts as spent, for that org alone."""
+    budget = embed_controls.of(org).daily_tokens
+    if budget is None:
+        return False
+    try:
+        spend = await _spent(org, _today())
+    except Exception as e:  # noqa: BLE001 — an unreadable spend holds back its own org alone
+        pass_context.note_failure(e, "content embedding budget")
+        return True
+    return spend.read + spend.sent >= budget
 
 
-def _sent(org: str, tokens: int) -> None:
+def _charge(org: str, tokens: int) -> None:
     found = _spend.get((org, _today()))
     if found is not None:
         found.sent += tokens
@@ -252,103 +240,215 @@ async def drain(shards: Sequence[int] | None = None) -> Result:
     return result
 
 
+@dataclass
+class _Org:
+    """An org in a turn: its name, its chunks read and not picked yet, newest first, where
+    its next read starts (below its last pick), and whether its chunks are every one queued
+    below that (`whole`)."""
+
+    name: str
+    chunks: list[Queued] = field(default_factory=list)
+    below: Cursor | None = None
+    whole: bool = False
+
+    @property
+    def done(self) -> bool:
+        """Whether the turn has picked every chunk it found queued for the org."""
+        return self.whole and not self.chunks
+
+
+@dataclass
+class _Turn:
+    """A shard's turn: its client and round-robin, the orgs the cell takes no work from,
+    each org it met, the window of orgs its round-robin runs over and the chunks picked
+    since that opened, and whether a batch left chunks queued for a later pass."""
+
+    client: Any
+    fair: Fair
+    refused: Collection[str]
+    orgs: dict[int, _Org] = field(default_factory=dict)
+    window: list[int] = field(default_factory=list)
+    handed: int = 0
+    waiting: bool = False
+
+
 async def _turn(
     shard: int, until: float, refused: Collection[str], pace: _Pace, result: Result
 ) -> bool:
-    """Drain the shard in batches until its queue is empty or `until` (monotonic) leaves no
-    room for another batch, or a read's chunks all wait. True when it left chunks queued."""
-    client = await content_directory.writer_client(shard)
-    fair = _fair.setdefault(shard, Fair())
-    read, moved = _Read(), True
+    """Drain the shard in batches until the turn has picked every chunk it found queued or
+    `until` (monotonic) leaves no room for another batch. True when it left chunks queued:
+    for want of time, or chunks that wait (their writer's batch still landing, their
+    namespace being restored, their org's calls held, their writer failing)."""
+    turn = _Turn(
+        await content_directory.writer_client(shard), _fair.setdefault(shard, Fair()), refused
+    )
     while True:
         pass_context.check_stop()
-        if not read.left():
-            # A read none of whose chunks moved is read again by the next pass.
-            if not moved:
-                return True
-            read, moved = await _read(client, fair, refused), False
-            if not read.left():
-                return False
+        picked, estimate = await _pick(turn)
+        if not picked:
+            return turn.waiting
         started = time.monotonic()
-        moved |= await _batch(client, fair, read, refused, result)
+        await _batch(turn, picked, estimate, result)
         pace.longest = max(pace.longest, time.monotonic() - started)
         if not pace.room(until - time.monotonic()):
             return True
 
 
-async def _read(client: Any, fair: Fair, refused: Collection[str]) -> _Read:
-    """The shard's queued chunks the turn takes next, by org, newest first: of as many orgs
-    as `content_embed_drain_read_chunks` holds a batch of, from the org after the one its
-    round-robin served last, an even share of the read each, at least a batch."""
-    per_org = settings.content_embed_drain_batch_chunks
-    total = settings.content_embed_drain_read_chunks
-    over = await _over_budget(embed_controls.budgeted())
-    orgs = await store.queued_orgs(
-        client,
-        refused=[*refused, *over],
-        skip_models=_cannot,
-        after=fair.last,
-        limit=max(1, total // per_org),
+async def _open_window(turn: _Turn) -> None:
+    """The round-robin's next orgs, from the org after the one it served last, as many as
+    `content_embed_drain_read_chunks` holds a batch of: orgs the cell takes work from,
+    within their daily budget, with chunks the turn has not picked. An org leaving the
+    window lets go of the chunks it read, so its next read starts below its last pick."""
+    count = max(
+        1, settings.content_embed_drain_read_chunks // settings.content_embed_drain_batch_chunks
     )
-    read = _Read()
-    share = max(per_org, total // max(1, len(orgs)))
-    for org_id in orgs:
-        found = await store.queued(client, org_id, skip_models=_cannot, limit=share)
-        if found:
-            read.by_org[org_id] = found
-        if len(found) < share:
-            read.whole.add(org_id)
-    return read
+    start = after = turn.fair.last
+    wrapped = False
+    window: list[int] = []
+    while len(window) < count:
+        found = await store.next_org(turn.client, after)
+        if found is None or (wrapped and found[0] > start):
+            if wrapped or start == 0:
+                break
+            wrapped, after = True, 0
+            continue
+        org_id, name = found
+        after = org_id
+        org = turn.orgs.setdefault(org_id, _Org(name))
+        if org.done or not org_registry.takes_work(name, turn.refused):
+            continue
+        if not await _over_budget(name):
+            window.append(org_id)
+    for org_id in set(turn.window) - set(window):
+        _let_go(turn.orgs[org_id])
+    turn.window, turn.handed = window, 0
+
+
+def _let_go(org: _Org) -> None:
+    if org.chunks:
+        org.chunks, org.whole = [], False
+
+
+async def _pick(turn: _Turn) -> tuple[list[Queued], float]:
+    """The next batch's chunks, up to `content_embed_drain_batch_chunks`, by the round-robin
+    over the window's orgs, each org read again as its chunks run out; and the tokens each
+    was estimated at."""
+    limit = settings.content_embed_drain_batch_chunks
+    quantum = settings.content_embed_drain_quantum_tokens
+    estimate = turn.fair.estimate(quantum)
+    picked: list[Queued] = []
+    while len(picked) < limit:
+        if not turn.window or turn.handed >= settings.content_embed_drain_read_chunks:
+            await _open_window(turn)
+            if not turn.window:
+                break
+        await _read(turn)
+        window = [o for o in turn.window if not turn.orgs[o].done]
+        if not window:
+            turn.window = []
+            continue
+        orgs = {o: turn.orgs[o] for o in window}
+        got = turn.fair.pick(
+            {o: org.chunks for o, org in orgs.items()},
+            {o: embed_controls.of(org.name).weight for o, org in orgs.items()},
+            quantum=quantum,
+            estimate=estimate,
+            limit=limit - len(picked),
+            whole={o for o, org in orgs.items() if org.whole},
+        )
+        if not got:
+            break
+        for org_id, n in Counter(q.org_id for q in got).items():
+            org = turn.orgs[org_id]
+            org.below = org.chunks[n - 1].cursor
+            del org.chunks[:n]
+        turn.handed += len(got)
+        picked += got
+    return picked, estimate
+
+
+async def _read(turn: _Turn) -> None:
+    """Read each window org whose chunks ran out and are not every one queued: up to an even
+    share of `content_embed_drain_read_chunks` rows, at least a batch, from below its last
+    pick. An org past its daily budget leaves the window."""
+    share = max(
+        settings.content_embed_drain_batch_chunks,
+        settings.content_embed_drain_read_chunks // len(turn.window),
+    )
+    for org_id in list(turn.window):
+        org = turn.orgs[org_id]
+        if await _over_budget(org.name):
+            turn.window.remove(org_id)
+            _let_go(org)
+        elif not org.chunks and not org.whole:
+            org.chunks, org.whole = await store.queued(
+                turn.client, org_id, below=org.below, skip_models=_cannot, rows=share
+            )
 
 
 # -- a batch ------------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class _Chunk:
+    """A picked chunk to embed: its queue row, its namespace's row, the segments of its
+    window and its version's document key, the models it is embedded under, and its
+    embedding input as its write embedded it."""
+
+    queued: Queued
+    entry: Entry
+    window: list[Segment]
+    document: DocumentKey
+    models: list[str]
+    text: str
+
+
 @dataclass
 class _Batch:
-    """What one batch settles, meters and counts: its queue rows settled, its `metering`
-    rows, its chunks picked and the tokens sent by org, and the chunks sent."""
+    """One batch on a shard: its client, its chunks picked and the tokens sent by org, the
+    chunks sent, and whether it left a chunk queued for a later pass."""
 
-    settled: list[RowKey] = field(default_factory=list)
-    metering: list[dict[str, Any]] = field(default_factory=list)
-    picked: Counter[int] = field(default_factory=Counter)
+    client: Any
+    picked: Counter[int]
     tokens: Counter[int] = field(default_factory=Counter)
     sent: int = 0
-
-    def uncount(self, q: Queued, models: Iterable[str]) -> None:
-        """-1 on the namespace's count of chunks without a vector under each of `models`."""
-        org_id, ns_id = q.key[:2]
-        for model in models:
-            self.metering.append(
-                store.metering_row(org_id, ns_id, q.org, q.namespace, unembedded_metric(model), -1)
-            )
-
-    def settle(self, q: Queued, models: Iterable[str]) -> None:
-        self.settled += [(*q.key, m) for m in models]
+    waiting: bool = False
 
 
-async def _batch(
-    client: Any, fair: Fair, read: _Read, refused: Collection[str], result: Result
-) -> bool:
-    """Pick the next batch of `read` and send it (the module's steps 1 to 6). Whether it
-    settled a queue row: one whose every chunk waits (its writer's batch still landing, its
-    namespace being restored, its org's calls held, its writer failing) settled none."""
-    quantum = settings.content_embed_drain_quantum_tokens
-    orgs = {org_id: qs[0].org for org_id, qs in read.by_org.items() if qs}
-    for org in await _over_budget(orgs.values()):
-        read.by_org.update({org_id: [] for org_id, name in orgs.items() if name == org})
-    weights = {org_id: embed_controls.of(org).weight for org_id, org in orgs.items()}
-    estimate = fair.estimate(quantum)
-    picked = fair.pick(
-        read.by_org,
-        weights,
-        quantum=quantum,
-        estimate=estimate,
-        limit=settings.content_embed_drain_batch_chunks,
-        whole=read.whole.__contains__,
-    )
-    read.take(picked)
-    batch = _Batch(picked=Counter(q.org_id for q in picked))
+async def _batch(turn: _Turn, picked: list[Queued], estimate: float, result: Result) -> None:
+    """Send one batch (the module's steps 1 to 3). EmbedderDown, once what the embedder sent
+    before it failed has landed."""
+    batch = _Batch(turn.client, Counter(q.org_id for q in picked))
+    work, embedders = await _prepare(batch, _merged(picked), turn.refused, result)
+    vectors, down = await _send(batch, work, embedders, result)
+    for entry, landing in vectors.items():
+        await _land(batch, entry, landing, result)
+    turn.fair.charge(batch.picked, batch.tokens, estimate)
+    turn.fair.count(batch.sent, sum(batch.tokens.values()))
+    turn.waiting |= batch.waiting
+    result.batches += 1
+    result.embedded += batch.sent
+    if down is not None:
+        raise EmbedderDown() from down
+
+
+def _merged(picked: Iterable[Queued]) -> list[Queued]:
+    """`picked` with the rows of a chunk queued at two times in one `Queued`."""
+    out: dict[ChunkKey, Queued] = {}
+    for q in picked:
+        found = out.get(q.key)
+        out[q.key] = q if found is None else Queued(q.key, q.org, q.namespace, found.rows + q.rows)
+    return list(out.values())
+
+
+async def _prepare(
+    batch: _Batch, picked: list[Queued], refused: Collection[str], result: Result
+) -> tuple[list[_Chunk], dict[str, ContentEmbedder]]:
+    """Step 1: the picked chunks to embed, each with the models its namespace embeds with
+    that this process can, and those models' embedders. A chunk's row under a model its
+    namespace no longer embeds with, as its row reads again from Postgres, or of a version
+    that ended, is settled here, an ended one's count taken back; a chunk whose namespace is
+    being restored or erased, or whose version's batch is still landing, waits."""
     picked = [q for q in picked if org_registry.takes_work(q.org, refused)]
     entries = await _entries(picked)
     # A model a cached row does not name may be one a switch just started: the rows of
@@ -357,39 +457,33 @@ async def _batch(
     if stale:
         entries = {k: e for k, e in entries.items() if k[0] not in stale}
         entries |= await _entries([q for q in picked if q.org in stale], fresh=True)
+    batch.waiting |= any((q.org, q.namespace) not in entries for q in picked)
     picked = [q for q in picked if (q.org, q.namespace) in entries]
-    opened = await _open(client, {q.version for q in picked}, entries)
     embeds = {name: _embeds(e) for name, e in entries.items()}
+    opened = await _open(batch.client, picked, entries)
     embedders = _embedders(m for q in picked for m in q.models if m in embeds[q.org, q.namespace])
+    settled: dict[Entry, list[tuple[Queued, str]]] = defaultdict(list)
+    uncounted: dict[Entry, list[tuple[Queued, str]]] = defaultdict(list)
     work: list[_Chunk] = []
     for q in picked:
         entry = entries[q.org, q.namespace]
-        # A model the namespace no longer embeds with: its vector would be dropped.
-        batch.settle(q, [m for m in q.models if m not in embeds[q.org, q.namespace]])
         named = [m for m in q.models if m in embeds[q.org, q.namespace]]
-        if q.version not in opened:
+        # A model the namespace no longer embeds with: its vector would be dropped.
+        settled[entry] += [(q, m) for m in q.models if m not in named]
+        if q.key not in opened:
+            batch.waiting = True
             continue
-        version = opened[q.version]
+        version = opened[q.key]
         if version is None:
-            batch.settle(q, named)
-            batch.uncount(q, named)
+            settled[entry] += [(q, m) for m in named]
+            uncounted[entry] += [(q, m) for m in named]
             result.ended += 1
         elif models := [m for m in named if m in embedders]:
-            work.append(_Chunk(q, entry, version, models))
-    vectors = await _embed(work, embedders, batch)
-    by_key = {c.queued.key: c.queued for c in work}
-    for entry, sent in vectors.items():
-        await _submit(entry, sent, by_key, batch, result)
-    fair.charge(batch.picked, batch.tokens, estimate)
-    fair.count(batch.sent, sum(batch.tokens.values()))
-    for org_id, tokens in batch.tokens.items():
-        _sent(orgs[org_id], tokens)
-    await store.meter(client, batch.metering)
-    await store.settle(client, batch.settled)
-    result.batches += 1
-    result.embedded += batch.sent
-    result.tokens += sum(batch.tokens.values())
-    return bool(batch.settled)
+            window, document = version
+            work.append(_Chunk(q, entry, window, document, models, segments.stored_input(window)))
+    for entry, rows in settled.items():
+        await _settle(batch, entry, rows, uncounted.get(entry, []))
+    return work, embedders
 
 
 async def _entries(
@@ -421,75 +515,79 @@ def _unnamed(q: Queued, entries: Mapping[tuple[str, str], Entry]) -> bool:
     return entry is not None and not set(q.models) <= set(_embeds(entry))
 
 
-@dataclass(frozen=True)
-class _Version:
-    """A live version opened: its segments in chunk order, and its document key."""
-
-    segments: list[Segment]
-    document: DocumentKey
-
-
 async def _open(
-    client: Any, versions: Collection[VersionKey], entries: Mapping[tuple[str, str], Entry]
-) -> dict[VersionKey, _Version | None]:
-    """Each live version opened, and None for one that ended (its head is no longer `live`,
-    or its source key was erased): one shard statement, one key statement. A version the
-    shard holds no head of yet, whose writer's batch is still landing, is left out, its
-    chunks left queued. A live version whose segments are not whole is ended: its chunks
-    stay lexical."""
-    if not versions:
+    client: Any, picked: Sequence[Queued], entries: Mapping[tuple[str, str], Entry]
+) -> dict[ChunkKey, tuple[list[Segment], DocumentKey] | None]:
+    """Each picked chunk's window opened, its segments with its version's document key, or
+    None where its version ended: its head is no longer `live`, its source key was erased,
+    or a segment its window reaches is missing. A chunk whose version the shard holds no
+    head of yet, whose writer's batch is still landing, is left out. One shard statement
+    reads the heads with each chunk's segment and the next, another the further segments a
+    window reaches past those (`segments.reach`); one key statement unwraps the keys."""
+    if not picked:
         return {}
-    rows = await store.versions(client, versions)
+    asked: dict[VersionKey, set[int]] = defaultdict(set)
+    for q in picked:
+        asked[q.version] |= {q.key[4], q.key[4] + 1}
+    rows = await store.segments(client, asked)
     names = {(e.org_id, e.ns_id): (e.org, e.namespace) for e in entries.values()}
-    out: dict[VersionKey, _Version | None] = {}
-    live: dict[VersionKey, list[dict[str, Any]]] = {}
-    for key, found in rows.items():
-        if found[0]["state"] == "live":
-            live[key] = found
-        else:
-            out[key] = None
-    refs = {(*names[k[:2]], r[0]["source_id"], int(r[0]["key_no"])) for k, r in live.items()}
+    heads = {v: found[0] for v, found in rows.items() if found[0]["state"] == "live"}
+    refs = {(*names[v[:2]], h["source_id"], int(h["key_no"])) for v, h in heads.items()}
     async with pg.connection() as conn:
         keys = await source_keys.read_org_keys(conn, refs)
-    for key, found in live.items():
-        head = found[0]
-        source = keys.get((*names[key[:2]], head["source_id"], int(head["key_no"])))
-        if source is None:
-            out[key] = None
-            continue
-        wrap_key, _ = content_seal.subkeys(source)
-        document = content_seal.unwrap(wrap_key, bytes.fromhex(head["wrapped_key"]))
-        opened = segments.opened(found, document, *key)
-        if not segments.whole(opened, len(found)):
-            log.warning("embedding drain: a live content version's segments are not whole")
-            out[key] = None
-            continue
-        out[key] = _Version(opened, document)
+    documents: dict[VersionKey, DocumentKey] = {}
+    for v, h in heads.items():
+        source = keys.get((*names[v[:2]], h["source_id"], int(h["key_no"])))
+        if source is not None:
+            wrap_key, _ = content_seal.subkeys(source)
+            documents[v] = content_seal.unwrap(wrap_key, bytes.fromhex(h["wrapped_key"]))
+    out: dict[ChunkKey, tuple[list[Segment], DocumentKey] | None] = {
+        q.key: None for q in picked if q.version in rows and q.version not in documents
+    }
+    found: dict[VersionKey, dict[int, Segment]] = defaultdict(dict)
+    pending = [q for q in picked if q.version in documents]
+    while pending:
+        for v, got in rows.items():
+            if v in documents:
+                found[v] |= _opened(got, documents[v], v)
+        more: dict[VersionKey, set[int]] = defaultdict(set)
+        for q in pending:
+            i = q.key[4]
+            window, past = segments.reach(found[q.version], i) if i in found[q.version] else ([], i)
+            if past is None:
+                out[q.key] = window, documents[q.version]
+            elif past in asked[q.version]:
+                log.warning("embedding drain: a live content version's segments are not whole")
+                out[q.key] = None
+            else:
+                more[q.version] |= set(range(past, 2 * past - i + 1))
+        pending = [q for q in pending if q.key not in out]
+        if pending:
+            for v, chunks in more.items():
+                asked[v] |= chunks
+            rows = await store.segments(client, more)
+            for v in more:
+                if v not in rows or rows[v][0]["state"] != "live":
+                    documents.pop(v, None)
+                    out |= {q.key: None for q in pending if q.version == v}
+            pending = [q for q in pending if q.key not in out]
     return out
 
 
-@dataclass
-class _Chunk:
-    """A picked chunk to embed: its queue row, its namespace's row, its version opened and
-    the models it is embedded under, and its embedding input as its write embedded it."""
-
-    queued: Queued
-    entry: Entry
-    version: _Version
-    models: list[str]
-    text: str = ""
-
-    def __post_init__(self) -> None:
-        self.text = segments.stored_input(self.version.segments, self.queued.key[4])
+def _opened(
+    rows: Sequence[Mapping[str, Any]], document: DocumentKey, v: VersionKey
+) -> dict[int, Segment]:
+    held = [r for r in rows if int(r["chunk_count"])]
+    return {s.chunk: s for s in segments.opened(held, document, *v)}
 
 
-Embedder = PrefixEmbedder | CompatibleEmbedder
+ContentEmbedder = PrefixEmbedder | CompatibleEmbedder
 
 
-def _embedders(models: Iterable[str]) -> dict[str, Embedder]:
+def _embedders(models: Iterable[str]) -> dict[str, ContentEmbedder]:
     """The embedder of each of `models` this process can embed with; the others join
     `_cannot`, which its reads leave out."""
-    out: dict[str, Embedder] = {}
+    out: dict[str, ContentEmbedder] = {}
     for model in sorted(set(models) - _cannot):
         try:
             out[model] = content_embedder(model)
@@ -501,66 +599,121 @@ def _embedders(models: Iterable[str]) -> dict[str, Embedder]:
     return out
 
 
-def _base(embedder: Embedder) -> Any:
+def _base(embedder: ContentEmbedder) -> Embedder:
     """What a provider call of `embedder` is sent through: the served embedder for a
     prefix, which every prefix model shares."""
     return embedder.base if isinstance(embedder, PrefixEmbedder) else embedder
 
 
-async def _embed(
-    work: Sequence[_Chunk], embedders: Mapping[str, Embedder], batch: _Batch
-) -> dict[Entry, list[Embedded]]:
-    """Embed `work` and answer its vectors by namespace. Each customer's chunks
-    (`customer.groups`: a call names one org) are sent once to each provider call their
-    models need, under that customer. A call the customer's switch or the gateway holds
-    leaves its chunks queued, every model of them, so a chunk's vectors still land
-    together; any other failure is EmbedderDown. The tokens sent are counted by org and
-    metered by namespace and provider model."""
-    got: dict[tuple[str, int], list[float]] = {}
-    held: set[int] = set()
-    tokens: Counter[tuple[int, int, str, str, str]] = Counter()
+async def _send(
+    batch: _Batch, work: Sequence[_Chunk], embedders: Mapping[str, ContentEmbedder], result: Result
+) -> tuple[dict[Entry, list[tuple[Queued, Embedded]]], BaseException | None]:
+    """Step 2: embed `work`, each customer's chunks (`customer.groups`: a call names one
+    org) sent once to each provider call their models need, under that customer. Each call's
+    tokens are metered by namespace and provider model and charged to its org as it returns.
+    A call the customer's switch or the gateway holds leaves its chunks queued, every model
+    of them, so a chunk's vectors still land together; an input refused as too long is
+    settled, its count kept. The vectors by namespace, and the error of a call that failed
+    otherwise, which ends the sending."""
+    got: dict[tuple[str, ChunkKey], list[float]] = {}
+    refused: set[tuple[str, ChunkKey]] = set()
+    held: set[ChunkKey] = set()
+    down: BaseException | None = None
     who = [Attribution(c.queued.org, c.queued.namespace) for c in work]
     for attribution, positions in (await customer.groups(who)).items():
         for name, (base, chunks) in _calls([work[i] for i in positions], embedders).items():
             try:
                 with customer.attributed(attribution):
-                    vectors = await base.embed_many([c.text for c in chunks])
+                    vectors = await _vectors(base, [c.text for c in chunks])
             except customer.GROUP_HOLDS as e:
                 pass_context.note_failure(e, "content embedder customer")
-                held.update(id(c) for c in chunks)
+                held |= {c.queued.key for c in chunks}
+                batch.waiting = True
                 continue
-            except Exception as e:
-                raise EmbedderDown(name) from e
+            except Exception as e:  # noqa: BLE001 — what was sent before it still lands
+                down = e
+                break
+            sent = []
             for c, vector in zip(chunks, vectors, strict=True):
-                got[name, id(c)] = vector
-                n = base.count_tokens(c.text)
-                org_id, ns_id = c.queued.key[:2]
-                batch.tokens[org_id] += n
-                tokens[org_id, ns_id, c.queued.org, c.queued.namespace, name] += n
-    for (org_id, ns_id, org, namespace, name), n in sorted(tokens.items()):
-        batch.metering.append(
-            store.metering_row(org_id, ns_id, org, namespace, store.tokens_metric(name), n)
-        )
-    out: dict[Entry, list[Embedded]] = defaultdict(list)
+                if vector is None:
+                    refused.add((name, c.queued.key))
+                else:
+                    got[name, c.queued.key] = vector
+                    sent.append(c)
+            await _meter_call(batch, store.tokens_metric(name), base, sent, result)
+        if down is not None:
+            break
+    out: dict[Entry, list[tuple[Queued, Embedded]]] = defaultdict(list)
+    parked: dict[Entry, list[tuple[Queued, str]]] = defaultdict(list)
     for c in work:
-        if id(c) in held:
+        if c.queued.key in held:
             continue
-        batch.sent += 1
         for m in c.models:
             embedder = embedders[m]
-            vector = got[_base(embedder).model_name, id(c)]
-            if isinstance(embedder, PrefixEmbedder):
-                vector = embedder.project(vector)
-            out[c.entry].append(_embedded(c, m, vector))
+            name = _base(embedder).model_name
+            if (name, c.queued.key) in refused:
+                parked[c.entry].append((c.queued, m))
+            elif (vector := got.get((name, c.queued.key))) is not None:
+                if isinstance(embedder, PrefixEmbedder):
+                    vector = embedder.project(vector)
+                out[c.entry].append((c.queued, _embedded(c, m, vector)))
+    batch.sent = len({key for _, key in got})
+    result.refused += len({key for _, key in refused})
+    for entry, rows in parked.items():
+        log.warning("embedding drain: the embedder refused chunks as too long; they stay lexical")
+        await _settle(batch, entry, rows, [])
+    return out, down
+
+
+async def _vectors(base: Embedder, texts: list[str]) -> list[list[float] | None]:
+    """`texts` embedded in one call, None for an input the embedder refuses as too long
+    (`length_refusal`): on such an answer to the call, each input is sent alone to find
+    it."""
+    try:
+        return list(await base.embed_many(texts))
+    except Exception as e:  # re-raised unless it is a length answer
+        if not length_refusal(e):
+            raise
+    out: list[list[float] | None] = []
+    for text in texts:
+        try:
+            [vector] = await base.embed_many([text])
+        except Exception as e:  # re-raised unless it is a length answer
+            if not length_refusal(e):
+                raise
+            out.append(None)
+        else:
+            out.append(vector)
     return out
 
 
+async def _meter_call(
+    batch: _Batch, metric: str, base: Embedder, sent: Sequence[_Chunk], result: Result
+) -> None:
+    """Meter the tokens of one provider call's inputs `sent` by namespace, and charge them
+    to their org's daily budget."""
+    tokens: Counter[Entry] = Counter()
+    for c in sent:
+        tokens[c.entry] += base.count_tokens(c.text)
+    await store.meter(
+        batch.client,
+        [
+            content_metering.row(e.org_id, e.ns_id, e.org, e.namespace, metric, n)
+            for e, n in tokens.items()
+        ],
+    )
+    for e, n in tokens.items():
+        batch.tokens[e.org_id] += n
+        _charge(e.org, n)
+        result.tokens += n
+
+
 def _calls(
-    work: Sequence[_Chunk], embedders: Mapping[str, Embedder]
-) -> dict[str, tuple[Any, list[_Chunk]]]:
+    work: Sequence[_Chunk], embedders: Mapping[str, ContentEmbedder]
+) -> dict[str, tuple[Embedder, list[_Chunk]]]:
     """Each provider call `work` needs, by the model it is sent as, with what it is sent
     through and the chunks it takes: each chunk once, however many prefixes it is cut to."""
-    calls: dict[str, tuple[Any, list[_Chunk]]] = {}
+    calls: dict[str, tuple[Embedder, list[_Chunk]]] = {}
     for c in work:
         for m in c.models:
             base = _base(embedders[m])
@@ -572,7 +725,7 @@ def _calls(
 
 def _embedded(c: _Chunk, model: str, vector: Sequence[float]) -> Embedded:
     _, _, doc_key, content_version, chunk = c.queued.key
-    segment = c.version.segments[chunk]
+    segment = c.window[0]
     int8 = int8_of(vector)
     return Embedded(
         doc_key,
@@ -581,32 +734,54 @@ def _embedded(c: _Chunk, model: str, vector: Sequence[float]) -> Embedded:
         model,
         tuple(int(v) for v in int8.values),
         int8.scale,
-        content_seal.input_digest(c.version.document, c.text),
+        content_seal.input_digest(c.document, c.text),
         hidden=bool(segment.hidden),
         hidden_passage=segment.hidden_passage,
     )
 
 
-async def _submit(
-    entry: Entry,
-    vectors: list[Embedded],
-    by_key: Mapping[tuple[int, int, bytes, int, int], Queued],
-    batch: _Batch,
-    result: Result,
+async def _land(
+    batch: _Batch, entry: Entry, landing: list[tuple[Queued, Embedded]], result: Result
 ) -> None:
-    """Return `vectors` to `entry`'s writers in one call and settle each one's queue row: a
-    landed vector's count is the writer's, a dropped one's is taken back here. A writer
-    that fails leaves the rows queued for a later batch."""
-    try:
-        landed = await content_writer.submit_vectors(entry, vectors)
-    except (BackendUnavailableError, ErasureRunningError) as e:
-        pass_context.note_failure(e, "content writer")
+    """Step 3: return one namespace's vectors to its writers in one call, then settle their
+    queue rows at once, taking back the count of each vector the writer dropped (a landed
+    one's is the writer's). A writer that fails leaves the rows queued for a later pass."""
+    if not landing:
         return
-    for v, ok in zip(vectors, landed, strict=True):
-        q = by_key[entry.org_id, entry.ns_id, v.doc_key, v.content_version, v.chunk]
-        batch.settle(q, [v.model])
-        if ok:
-            result.landed += 1
-        else:
-            result.dropped += 1
-            batch.uncount(q, [v.model])
+    try:
+        landed = await content_writer.submit_vectors(entry, [v for _, v in landing])
+    except Exception as e:  # noqa: BLE001 — one namespace's writer must not hold back the others
+        pass_context.note_failure(e, "content writer")
+        batch.waiting = True
+        return
+    dropped = [(q, v.model) for (q, v), ok in zip(landing, landed, strict=True) if not ok]
+    result.landed += len(landing) - len(dropped)
+    result.dropped += len(dropped)
+    await _settle(batch, entry, [(q, v.model) for q, v in landing], dropped)
+
+
+async def _settle(
+    batch: _Batch,
+    entry: Entry,
+    rows: Sequence[tuple[Queued, str]],
+    uncount: Sequence[tuple[Queued, str]],
+) -> None:
+    """Delete `rows`, each a chunk and one of its models, from the namespace's queue, then
+    take one off the namespace's count of chunks without a vector under the model of each of
+    `uncount`. The delete goes first: a count taken off for rows a failed delete left queued
+    would be taken off again when they are."""
+    await store.settle(
+        batch.client,
+        entry.org_id,
+        entry.ns_id,
+        [(at, *q.key[2:], m) for q, m in rows for at, model in q.rows if model == m],
+    )
+    await store.meter(
+        batch.client,
+        [
+            content_metering.count_row(
+                entry.org_id, entry.ns_id, entry.org, entry.namespace, unembedded_metric(m), -1
+            )
+            for _, m in uncount
+        ],
+    )

@@ -65,6 +65,7 @@ from server.knowledge.domain.vector_lists import (
     newest_lists,
 )
 from server.knowledge.store import access_groups as group_store
+from server.knowledge.store import content_metering
 from server.knowledge.store.content_vectors import unembedded_metric
 
 # The `pass_marks` passes a slice's training reads and writes: its own mark, the masking
@@ -1196,7 +1197,7 @@ def _slices_sql(readers: str) -> str:
         "AND (ns_id, pass) IN {marks:Array(Tuple(UInt64, String))}) AS m ON n.ns_id = m.ns_id "
         f"LEFT JOIN ({_counted(readers)}) AS b ON n.ns_id = b.ns_id "
         "LEFT JOIN (SELECT ns_id, sum(value) AS unembedded FROM metering "
-        "WHERE org_id = {org_id:UInt64} "
+        "WHERE org_id = {org_id:UInt64} AND hour = {count_hour:DateTime('UTC')} "
         "AND (ns_id, metric) IN {unembedded:Array(Tuple(UInt64, String))} "
         "GROUP BY ns_id) AS u ON n.ns_id = u.ns_id"
     )
@@ -1220,6 +1221,7 @@ async def slice_stats(
         "slices": [(ns, models[ns]) for ns in ns_ids],
         "marks": [(ns, probes_pass(models[ns])) for ns in ns_ids],
         "unembedded": [(ns, unembedded_metric(models[ns])) for ns in ns_ids],
+        "count_hour": content_metering.COUNT_HOUR,
         "r_all": PRINCIPAL_ALL,
     }
     sql = _slices_sql(_readers(params, scope, ns_ids, shown))
@@ -1483,21 +1485,15 @@ def recall_rows(
 ) -> list[dict[str, Any]]:
     """One sample's `metering` rows for its slice under `model`, in the current hour, with
     the slice's `org` and `namespace` (`names`)."""
-    hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0, tzinfo=None)
     counts = (
         (RECALL_SAMPLES, 1),
         (RECALL_WANTED, wanted),
         (RECALL_HITS, hits),
         (RECALL_PROBES, probes),
     )
+    org, namespace = names["org"], names["namespace"]
     return [
-        {
-            **_key(org_id, ns_id),
-            **names,
-            "hour": hour,
-            "metric": recall_metric(kind, model),
-            "value": value,
-        }
+        content_metering.row(org_id, ns_id, org, namespace, recall_metric(kind, model), value)
         for kind, value in counts
     ]
 

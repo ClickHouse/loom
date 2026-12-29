@@ -3,13 +3,13 @@ per endpoint, and the typed return shapes the OpenAPI document shows."""
 
 from __future__ import annotations
 
-import uuid
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
+from server.core import embed_controls
 from server.core.naming import MINT_NAMESPACES_MAX, NO_NAMESPACE_NAMED, names_no_namespace
 from server.operations.base import GRANT_ROLES
 
@@ -155,21 +155,12 @@ class TenantInflightSetInput(BaseModel):
         return self
 
 
-class ContentEmbeddingSetInput(BaseModel):
+class ContentEmbeddingSetInput(embed_controls.ControlsInput):
     """Install an org's content embedding controls ({org, weight, daily_tokens, window_days,
-    sources}, each optional, an unset one at its default), or remove them so the defaults
-    apply again ({org, clear: true})."""
+    sources}, each optional, an unset one at its default, checked as a stored override is),
+    or remove them so the defaults apply again ({org, clear: true})."""
 
     org: str = Field(min_length=1, max_length=256)
-    # The org's share of each shard's embedding drain against the other orgs there.
-    weight: float = Field(1.0, gt=0, le=1000)
-    # Tokens the drain may send for the org in a UTC day; unset, no budget.
-    daily_tokens: int | None = Field(None, ge=1)
-    # Only chunks of documents changed within this many days are embedded; unset, any.
-    window_days: int | None = Field(None, ge=1, le=36500)
-    # Only chunks of these sources (their ids; the zero id for direct writes and uploads)
-    # are embedded; unset, every source's.
-    sources: list[uuid.UUID] | None = Field(None, max_length=1000)
     clear: bool = False
 
     @model_validator(mode="after")
