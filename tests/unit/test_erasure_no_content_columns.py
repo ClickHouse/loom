@@ -33,6 +33,7 @@ _REVIEWED: dict[str, dict[str, str]] = {
         "in-flight mutation ids and the first line of its failure (`server/cli/backup.py`)"
     },
     "loom.org_model_calls": {"reason": "the org admin's note on switching model calls off"},
+    "loom.org_public_grants": {"reason": "the org admin's note on switching public grants"},
     "loom.runtime_overrides": {"value": "a rate limit or latency budget as JSON numbers"},
     "loom.frontend_assets": {"body": "the dashboard's own built JS, CSS and fonts"},
     "loom.audit_checkpoints": {

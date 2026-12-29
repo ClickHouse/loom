@@ -4,8 +4,10 @@
 the keys of its names; a namespace's erasure deletes in pages cut by rows and by stored
 size, each under the org's report lock with a bounded wait; a user's erasure reads only
 the reports that name the user, through the GIN index, and leaves them as the ClickHouse
-step leaves its own rows on the same seed (LOOM_CH_HOST); and the census, the in-use check
-and the failover guard find what the step would change."""
+step leaves its own rows on the same seed (LOOM_CH_HOST); a page that reads a report whose
+keys alone name the user commits what it does to its other reports and then fails the
+step; and the census, the in-use check and the failover guard find what the step would
+change."""
 
 from __future__ import annotations
 
@@ -21,6 +23,7 @@ import asyncpg
 import pytest
 
 from server.core import label_scope, mode_steps, pg, pg_code_repos
+from server.core.errors import BackendUnavailableError
 from server.erasure.domain.person_keys import person_keys
 from server.erasure.store import steps_ledgers, steps_pg
 from server.knowledge.domain import reports as rules
@@ -453,6 +456,57 @@ async def test_a_user_erasure_leaves_what_the_clickhouse_step_leaves(admin: Any)
     for org_, report_id in actual:
         if org_ == org:
             assert f"{org}/ünn" not in await _keys(admin, org, report_id)
+
+
+# A report's ($1, $2) keys ($3), written apart from its names: every write of the codec
+# computes them from the row.
+_SET_KEYS = (
+    "UPDATE loom.knowledge_reports SET person_keys = $3::text[] WHERE org = $1 AND report_id = $2"
+)
+
+
+async def test_a_page_commits_its_other_reports_before_keys_that_alone_name_the_user_fail_it(
+    admin: Any,
+) -> None:
+    """A report whose keys name the user while none of its names does stays as it is. The
+    page that reads it deletes the report the user filed and clears the one the user took,
+    in a transaction that commits, and then the step fails with a reason that counts the
+    report and names none. A run again reads that report alone and fails the same way.
+    Once its keys are the keys of its names, the step ends."""
+    org = unique_org("pg-reports")
+    taken = _row(org, "a", "taken", state="taken", assignee="U-1", reporter="kim")
+    stale = _row(org, "b", "stale", reporter="zed", written_by="zed", actor="human:zed")
+    other = _row(org, "b", "other", reporter="zed")
+    await _insert([_row(org, "a", "filed", reporter="u-1"), taken, stale, other])
+    names, user = rules.row_person_keys(stale), person_keys(org, ["u-1"])
+    await admin.execute(_SET_KEYS, org, "stale", [*names, *user])
+    reason = (
+        "1 report of a page holds person_keys that name the user while none of its names "
+        "does; the server log names it"
+    )
+    with pytest.raises(BackendUnavailableError) as failed:
+        await steps_pg.delete_pg_reports_by_user(org, ["u-1"])
+    assert failed.value.message == reason
+    # `admin` is a session of its own: it reads what the page committed.
+    left = await admin.fetch(
+        "SELECT report_id FROM loom.knowledge_reports WHERE org = $1 ORDER BY report_id", org
+    )
+    assert [r["report_id"] for r in left] == ["other", "stale", "taken"]
+    assert await pg_reports.latest(org, "a", "taken") == {**taken, "assignee": ""}
+    assert await _keys(admin, org, "taken") == [f"{org}/kim", f"{org}/someone"]
+    assert await pg_reports.latest(org, "b", "stale") == stale
+    assert await _keys(admin, org, "stale") == [f"{org}/zed", f"{org}/u-1"]
+    assert await pg_reports.latest(org, "b", "other") == other
+
+    with pytest.raises(BackendUnavailableError) as again:
+        await steps_pg.delete_pg_reports_by_user(org, ["u-1"])
+    assert again.value.message == reason
+    assert await pg_reports.latest(org, "a", "taken") == {**taken, "assignee": ""}
+    assert await _keys(admin, org, "stale") == [f"{org}/zed", f"{org}/u-1"]
+
+    await admin.execute(_SET_KEYS, org, "stale", names)
+    assert await steps_pg.delete_pg_reports_by_user(org, ["u-1"]) == 0
+    assert await pg_reports.latest(org, "b", "stale") == stale
 
 
 # 100,000 reports of an org ($1), each filed by its own reporter or, every $3th, by

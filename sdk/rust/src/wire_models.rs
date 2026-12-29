@@ -1960,6 +1960,8 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("org.admin.remove", true, false, &["org"], &[]),
     ("org.set_model_calls", true, false, &["org"], &[]),
     ("org.model_calls", true, false, &["org"], &[]),
+    ("org.set_public_grants", true, false, &["org"], &[]),
+    ("org.public_grants", true, false, &["org"], &[]),
     ("org.register_ontology", true, false, &["org"], &[]),
     ("org.list_ontology", true, false, &["org"], &[]),
     ("org.set_inherited_ontology", true, false, &["org"], &[]),
@@ -4770,9 +4772,11 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("org.model_calls", &[("audience", "audience")]),
     ("org.plan_ontology", &[("audience", "audience")]),
+    ("org.public_grants", &[("audience", "audience")]),
     ("org.register_ontology", &[("audience", "audience")]),
     ("org.set_inherited_ontology", &[("audience", "audience")]),
     ("org.set_model_calls", &[("audience", "audience")]),
+    ("org.set_public_grants", &[("audience", "audience")]),
     ("policy.check", &[("reply_offset", "")]),
     ("policy.decisions", &[("reply_offset", "")]),
     (
@@ -51117,6 +51121,15 @@ pub enum QueueRowCallerReview {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct ReturnedOut {
+    #[serde(default = "default_returned_out_confirmed_by")]
+    pub confirmed_by: String,
+    #[serde(default = "default_returned_out_by_you")]
+    pub by_you: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct QueueRow {
     #[serde(default = "default_queue_row_decision_maker")]
     pub decision_maker: String,
@@ -51177,6 +51190,8 @@ pub struct QueueRow {
     pub kinds: Vec<String>,
     #[serde(default = "default_queue_row_proposed_revision")]
     pub proposed_revision: Option<ProposedRevisionOut>,
+    #[serde(default = "default_queue_row_returned")]
+    pub returned: Option<ReturnedOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -51215,6 +51230,8 @@ pub enum DecisionReviewQueueInputOrigin {
 pub enum DecisionReviewQueueInputKind {
     #[serde(rename = "proposed_revision")]
     ProposedRevision,
+    #[serde(rename = "returned")]
+    Returned,
     #[serde(rename = "unconfirmed")]
     Unconfirmed,
     #[serde(rename = "people_lead")]
@@ -76747,6 +76764,8 @@ pub struct KnowledgeSourceTranscription {
     pub cost_usd_per_window: Option<f64>,
     #[serde(default = "default_knowledge_source_transcription_backfill_cost_usd")]
     pub backfill_cost_usd: Option<f64>,
+    #[serde(default = "default_knowledge_source_transcription_partly_local")]
+    pub partly_local: bool,
     pub route: KnowledgeSourceTranscriptionRoute,
     #[serde(default = "default_knowledge_source_transcription_untranscribed")]
     pub untranscribed: Vec<KnowledgeSourceUntranscribed>,
@@ -92908,11 +92927,29 @@ pub enum KnowledgeSourceWorkerAssignPreviewOutputSwitch {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct AffectedDecision {
+    pub memory_key: String,
+    #[serde(default = "default_affected_decision_scenario")]
+    pub scenario: String,
+    #[serde(default = "default_affected_decision_moving")]
+    pub moving: Vec<String>,
+    #[serde(default = "default_affected_decision_staying")]
+    pub staying: Vec<String>,
+    #[serde(default = "default_affected_decision_rederive")]
+    pub rederive: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DecisionSwitchPreview {
     #[serde(rename = "move", default = "default_decision_switch_preview_move")]
     pub r#move: Integer,
     #[serde(default = "default_decision_switch_preview_retire")]
     pub retire: Integer,
+    #[serde(default = "default_decision_switch_preview_affected")]
+    pub affected: Vec<AffectedDecision>,
+    #[serde(default = "default_decision_switch_preview_affected_total")]
+    pub affected_total: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -148180,6 +148217,89 @@ impl OrgPlatformGrantsInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgPublicGrantsOutput {
+    #[serde(default = "default_org_public_grants_output_audience")]
+    pub audience: Option<String>,
+    pub org: String,
+    pub enabled: bool,
+    #[serde(default = "default_org_public_grants_output_reason")]
+    pub reason: String,
+    #[serde(default = "default_org_public_grants_output_updated_by")]
+    pub updated_by: String,
+    #[serde(default = "default_org_public_grants_output_updated_at")]
+    pub updated_at: Option<String>,
+    #[serde(default = "default_org_public_grants_output_collections")]
+    pub collections: Option<Integer>,
+    #[serde(default = "default_org_public_grants_output_repositories")]
+    pub repositories: Option<Integer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgPublicGrantsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
+}
+impl Default for OrgPublicGrantsInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl OrgPublicGrantsInput {
+    pub fn new() -> Self {
+        Self {
+            audience: None,
+            org: None,
+            include_per_item: None,
+        }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgPublicGrantsOutput>, crate::CallFailure> {
+        client.call("org.public_grants", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum OrgRegisterOntologyOutputLayerEffect {
@@ -149237,6 +149357,78 @@ impl OrgSetModelCallsInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<OrgModelCallsOutput>, crate::CallFailure> {
         client.call("org.set_model_calls", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgSetPublicGrantsInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub enabled: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reason: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub include_per_item: Option<Option<IncludePerItem>>,
+}
+impl OrgSetPublicGrantsInput {
+    pub fn new(enabled: bool) -> Self {
+        Self {
+            audience: None,
+            org: None,
+            enabled,
+            reason: None,
+            include_per_item: None,
+        }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
+        self
+    }
+    pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
+        self.include_per_item = Some(Some(include_per_item));
+        self
+    }
+    pub fn include_per_item_null(mut self) -> Self {
+        self.include_per_item = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgPublicGrantsOutput>, crate::CallFailure> {
+        client.call("org.set_public_grants", &self, options).await
     }
 }
 

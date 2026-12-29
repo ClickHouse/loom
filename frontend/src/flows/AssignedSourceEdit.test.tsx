@@ -819,6 +819,74 @@ describe("AssignedSourceEditDialog", () => {
       ).toBeInTheDocument();
     });
 
+    // A narrowing that moves or states again versions of kept decisions: one with a
+    // version stated again, and a sensitive one, listed by its key.
+    const AFFECTED = [
+      {
+        memory_key: "decision:pricing",
+        scenario: "Pricing for the acme plan",
+        moving: ["r2", "r3"],
+        staying: ["r1"],
+        rederive: ["r1"],
+      },
+      { memory_key: "decision:launch", scenario: "", moving: ["r9"], staying: [], rederive: [] },
+    ];
+    const narrowed = (over: Record<string, unknown> = {}) =>
+      previewed({
+        switch: "narrow",
+        copies: 2,
+        decisions: { move: 0, retire: 0, affected: AFFECTED, affected_total: 3 },
+        ...over,
+      });
+
+    /** Switch the source to the lists and review it, up to the answer. */
+    async function reviewNarrowing() {
+      open();
+      await documents();
+      const radio = screen.getByRole("radio", { name: MIRRORED });
+      await waitFor(() => expect(radio).not.toHaveAttribute("aria-disabled", "true"));
+      fireEvent.click(radio);
+      fireEvent.click(button("Review"));
+      await waitFor(() => expect(sent(PREVIEW)).toHaveLength(1));
+    }
+
+    // Fails when a narrowing's review leaves out the kept decisions whose versions move or
+    // are stated again or the versions of each that move, stay and are stated again, hides
+    // that there are more than it lists, offers anything to tick, or has an accessibility
+    // violation.
+    it("a narrowing's review lists the decisions whose versions move or are stated again", async () => {
+      serve({ preview: () => narrowed() });
+      await reviewNarrowing();
+      expect(
+        await screen.findByText(
+          "3 kept decisions have a version that moves or is stated again. Versions only this source's documents support move to decisions only each document's readers see; those another source supports stay, stated again from its words where a document gave them.",
+        ),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("Pricing for the acme plan: 2 versions move, 1 stays (1 stated again)."),
+      ).toBeInTheDocument();
+      expect(screen.getByText("decision:launch: 1 version moves, 0 stay.")).toBeInTheDocument();
+      expect(
+        screen.getByText("…and 1 more kept decision whose versions move or are stated again."),
+      ).toBeInTheDocument();
+      expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+      expect(await axeViolations(document.body)).toEqual([]);
+    });
+
+    // Fails when a narrowing's save sends anything but the request it reviewed, or a
+    // second review.
+    it("a narrowing saves the request it reviewed", async () => {
+      serve({
+        preview: () => narrowed(),
+        assign: () => ({ name: "notes", source_id: "s", created: false, changed: true, switch: "narrow" }),
+      });
+      await reviewNarrowing();
+      fireEvent.click(await screen.findByRole("button", { name: "Save" }));
+      await waitFor(() => expect(sent(ASSIGN)).toHaveLength(1));
+      expect(sent(PREVIEW)).toHaveLength(1);
+      expect(sent(ASSIGN)[0]).toEqual(sent(PREVIEW)[0]);
+    });
+
     // Fails when the lists are offered before every replica stores them.
     it("a namespace source is offered no switch to the lists before every replica stores them", async () => {
       serve({ lists: "pending" });

@@ -37,6 +37,38 @@ def _parse(*argv: str) -> argparse.Namespace:
     return p.parse_args(["instance", "merge", *argv])
 
 
+def test_memory_history_is_an_export_choice_bound_to_the_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = tmp_path / "source.env"
+    settings.touch()
+    args = ("--from-env", str(settings), "--org", "acme")
+    source = merge.source_of(_parse(*args, "--with-memory-history"))
+    plain = merge.source_of(_parse(*args))
+    saved = {
+        "source": f"env:{settings.resolve()}",
+        "orgs": ["acme"],
+        "namespaces": [],
+        "map_sha256": hashlib.sha256(b"").hexdigest(),
+    }
+    (tmp_path / merge.STATE).write_text(json.dumps(saved))
+    assert merge._prepared(plain, tmp_path, "") == tmp_path / merge.BUNDLE
+    with pytest.raises(merge.MergeRefused, match="run the dry run again"):
+        merge._prepared(source, tmp_path, "")
+    assert source.state("") == {**saved, "with_memory_history": True}
+    calls: list[list[str]] = []
+
+    def run(argv: list[str], **kwargs: Any) -> Any:
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    merge.fetch(source, tmp_path / "bundle", None)
+    assert "--with-memory-history" in calls[0]
+    with pytest.raises(merge.MergeRefused, match="--from-env"):
+        merge.source_of(_parse("--from-bundle", "bundle", "--with-memory-history"))
+
+
 @pytest.mark.parametrize(
     ("argv", "said"),
     [

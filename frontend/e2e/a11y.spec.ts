@@ -1792,6 +1792,85 @@ for (const width of [1400, 375]) {
       expect(await violations(page)).toEqual([]);
     });
 
+    // An assigned source moved to the per-item lists: the review lists the kept decisions
+    // whose versions move or are stated again.
+    test("an assigned source's narrowing review with the kept decisions it changes", async ({ page }) => {
+      const assigned = {
+        ...sources[0],
+        name: "notes",
+        kind: "mcp",
+        credential_mode: "worker",
+        config: {},
+        items: [{ id: "page-1" }],
+        worker_subject: "sa:docs-sync",
+        reader: "wiki_pages",
+        created_by: "e2e@example.com",
+        managed_by: "e2e@example.com",
+        max_documents: 500,
+        paused: false,
+      };
+      const assignment = {
+        ref: "conn-7",
+        generation: 3,
+        profile_digest: "ab".repeat(32),
+        selection: "selected",
+        changed_since: false,
+      };
+      const affected = [
+        {
+          memory_key: "decision:pricing",
+          scenario: "Pricing for the acme plan",
+          moving: ["r2", "r3"],
+          staying: ["r1"],
+          rederive: ["r1"],
+        },
+        { memory_key: "decision:launch", scenario: "", moving: ["r9"], staying: [], rederive: [] },
+      ];
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: [assigned] });
+      await page.route("**/v1/ops.capabilities", (route) => route.fulfill({ json: { access_lists: "enforced" } }));
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({ json: { ...assigned, assignment, documents: [] } }),
+      );
+      await page.route("**/v1/knowledge.source.worker_assign_preview", (route) =>
+        route.fulfill({
+          json: {
+            name: "notes",
+            source_id: "0b9d7c1e-5a55-4a0e-9a53-6f0f4d1f3c11",
+            created: false,
+            changed: true,
+            access_rule: {
+              reader_policy: "source_permission_checked",
+              reason: "",
+              stores_copy: true,
+              later_matches: false,
+            },
+            stores_copy: true,
+            includes_later_matches: false,
+            item_count: 1,
+            switch: "narrow",
+            copies: 2,
+            decisions: { move: 0, retire: 0, affected, affected_total: 3 },
+          },
+        }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "Actions for notes", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Edit assignment", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Edit the assignment of notes" });
+      const lists = dialog.getByRole("radio", { name: "Only the people each document's list names", exact: true });
+      await expect(lists).not.toHaveAttribute("aria-disabled", "true");
+      await lists.click();
+      await dialog.getByRole("button", { name: "Review", exact: true }).click();
+      await expect(
+        dialog.getByText("Pricing for the acme plan: 2 versions move, 1 stays (1 stated again)."),
+      ).toBeVisible();
+      await expect(
+        dialog.getByText("…and 1 more kept decision whose versions move or are stated again."),
+      ).toBeVisible();
+      await settled(dialog);
+      expect(await violations(page)).toEqual([]);
+    });
+
     // A chat source's history import in its details' Jobs section, named for the source.
     async function historyImport(page: Page, cases: string[]) {
       await installApi(page, { knowledgeRows: 4 });

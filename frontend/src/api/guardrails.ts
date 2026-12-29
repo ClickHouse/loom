@@ -1,5 +1,6 @@
 // The never-save patterns' sweep (Settings › Memory), and the Guardrails page's reads and
-// writes: what extraction may store, and whether the org's content may reach a model at all.
+// writes: what extraction may store, whether the org's content may reach a model at all, and
+// whether its grants to `public` serve.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 
@@ -68,4 +69,27 @@ export async function getOrgModelCalls(org: string, opts: RequestOpts = {}): Pro
 
 export async function setOrgModelCalls(org: string, enabled: boolean, reason: string): Promise<OrgModelCalls> {
   return post("/v1/org.set_model_calls", { org, enabled, reason });
+}
+
+// ===== The org's public grants (org admin) =====
+
+/** The fields of `server/identity/api/models_public_grants.py::OrgPublicGrantsOutput` the dashboard reads.
+ *  Off when never set. `collections` and `repositories`: how many of the org's collections and repositories
+ *  hold a grant to `public`, which anyone a reply goes to reads while the switch is on; null when they were
+ *  not counted. */
+export interface OrgPublicGrants {
+  enabled: boolean;
+  reason: string;
+  updated_by: string;
+  updated_at: string | null;
+  collections: number | null;
+  repositories: number | null;
+}
+
+export async function getOrgPublicGrants(org: string, opts: RequestOpts = {}): Promise<OrgPublicGrants> {
+  return post("/v1/org.public_grants", { org }, opts.signal);
+}
+
+export async function setOrgPublicGrants(org: string, enabled: boolean, reason: string): Promise<OrgPublicGrants> {
+  return post("/v1/org.set_public_grants", { org, enabled, reason });
 }

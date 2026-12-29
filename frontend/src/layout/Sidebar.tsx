@@ -195,8 +195,9 @@ export const ADMIN_GROUPS: NavGroup[] = [
   {
     label: "Rules",
     items: [
-      // Guardrails: the org's extraction rules and model-call switch, listed for an org admin
-      // alone. A namespace's never-save patterns are on Settings › Memory.
+      // Guardrails: the org's extraction rules, model-call and public grants switches and
+      // outbound screen terms, listed for an org admin alone. A namespace's never-save
+      // patterns are on Settings › Memory.
       { id: "admin:guardrails", label: "Guardrails", icon: "line-in-circle", scope: "namespace" },
       // Policies: history rules over what an agent may do next — forbid / require an action
       // based on the caller's own recent trace. Listed while the deployment checks them.

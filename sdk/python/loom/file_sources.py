@@ -2634,7 +2634,11 @@ class SourceCatalog:
             ):
                 return ()
             return _locations(query, (chosen,))
-        return self._report_paths(query)
+        paths = self._report_paths(query)
+        # A contract can win the report ranking but cannot execute the action.
+        if paths and any(d.type_only and d.path in paths for d in self._passage_docs):
+            return ()
+        return paths
 
     def _spelling_paths(self, pair: tuple[str, str, str]) -> tuple[str, ...] | None:
         if not file_spelling_pairs.reported(pair[0]):
@@ -2664,6 +2668,7 @@ class SourceCatalog:
             (first, second),
             self._passage_links,
             recipient_action=recipient_action,
+            evidence=file_passage_pairs.Evidence(self._passage_docs, first | second | observed),
         )
         docs = [d for d in self._passage_docs if d.path in selected]
         # Without a link the observation cannot also supply both answers.

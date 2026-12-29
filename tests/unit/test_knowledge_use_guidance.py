@@ -452,7 +452,7 @@ async def test_silent_has_one_constant(monkeypatch: pytest.MonkeyPatch) -> None:
     async def judged(ago: int, status: str = "ok") -> tuple[int, str]:
         detail = {"status": status, "verified_at": _ago(ago)}
         found = source_retirements.Expired()
-        await source_retirements._judge(row, sync_state(**detail), found)
+        await source_retirements._judge(row, detail, found)
         return found.silent_over_day, schedule.source_freshness(
             detail, worker_copy_digest=None, now=NOW
         )
