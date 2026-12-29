@@ -56,7 +56,7 @@ from typing import Any, Final
 from server.auth import machines
 from server.code.app.index.pass_budget import PassBudget
 from server.core import instances, leases
-from server.core.ch import get_client, query_tag, sequential_reads
+from server.core.ch import decision_reads, get_client, query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
 from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.knowledge.app import (
@@ -172,7 +172,8 @@ async def run_once(*, stop_at: float, reads: PassReads) -> Tally:
         # nothing more.
         found += [s for s in active if is_assigned(s)]
         keyed = [(s, _state_key(s)) for s in await _homed(found) if has_home(s)]
-        states = await store.read_states_across({key: s.source_id for s, key in keyed})
+        with decision_reads():
+            states = await store.read_states_across({key: s.source_id for s, key in keyed})
         details = [(s, json_object(states.get(key, {}).get("detail", ""))) for s, key in keyed]
         windows = await _windows(details)
         now = utc_now()
@@ -208,12 +209,16 @@ async def run_once(*, stop_at: float, reads: PassReads) -> Tally:
 
 
 async def _homed(sources: Sequence[KnowledgeSource]) -> list[KnowledgeSource]:
-    """Each source naming its namespace's live mirror (`mirrors.homed_all`), one read an
-    org."""
+    """Each source naming its namespace's live mirror (`mirrors.homed_all`), one decision
+    read an org: a mirror it misses leaves a mirrored source with no home, neither swept
+    nor counted overdue."""
     by_org: dict[str, list[KnowledgeSource]] = defaultdict(list)
     for s in sources:
         by_org[s.org].append(s)
-    return [s for org, some in sorted(by_org.items()) for s in await mirrors.homed_all(org, some)]
+    with decision_reads():
+        return [
+            s for org, some in sorted(by_org.items()) for s in await mirrors.homed_all(org, some)
+        ]
 
 
 def _state_key(src: KnowledgeSource) -> tuple[str, str, str]:
@@ -358,11 +363,7 @@ async def _sweep(src: KnowledgeSource, budget: PassBudget, out: Tally, beats: _H
     changes: dict[str, Any] = {**keys, rolling.MAX_AGE_KEY: max_age, rolling.EXPIRED_KEY: expired}
     try:
         retired, versions = await _stale(src, ns, tag, clock, own, set(expire), budget, out)
-        waiting = (
-            await document_removals.deferred_uris(src.org, ns, source_name=src.name)
-            if (expire or retired) and not out.behind
-            else set()
-        )
+        waiting = await _deferred(src, ns) if (expire or retired) and not out.behind else set()
         # A document a hold already keeps has its record: the hold's release finishes it.
         live_due = [u for u in expire if u not in waiting]
         retired_due = [u for u in retired if u not in waiting]
@@ -502,20 +503,30 @@ async def _stale(
     return await _retired_heads(src.org, ns, retired, budget, out), versions
 
 
+async def _deferred(src: KnowledgeSource, ns: str) -> set[str]:
+    """The source's addresses in `ns` a legal hold deferred, whose removal the hold's
+    release finishes: a decision read, since it decides which due copies the sweep leaves
+    to that release."""
+    with decision_reads():
+        return await document_removals.deferred_uris(src.org, ns, source_name=src.name)
+
+
 async def _retired_heads(
     org: str, ns: str, uris: Sequence[str], budget: PassBudget, out: Tally
 ) -> list[str]:
     """Those of `uris` whose head is deleted and whose newest removal is no privacy one,
-    read until the deadline."""
+    read until the deadline: decision reads, since they pick the retired copies removed."""
     found: list[str] = []
     for part in batched(uris, document_removals.MAX_ADDRESSES):
         if _cut(budget, out):
             break
-        heads = await document_state.head_facts(org, ns, part)
+        with decision_reads():
+            heads = await document_state.head_facts(org, ns, part)
         deleted = [u for u in part if (h := heads.get(u)) is not None and h.deleted]
         if not deleted:
             continue
-        records = await document_removals.removed_records_of(org, ns, deleted)
+        with decision_reads():
+            records = await document_removals.removed_records_of(org, ns, deleted)
         found += [u for u in deleted if not (r := records.get(u)) or r[0].kind != "privacy"]
     return found
 
@@ -577,7 +588,8 @@ async def _purge_versions(
     for part in batched(uris, document_purge.MAX_ADDRESSES):
         if _cut(budget, out):
             return
-        heads = await document_state.head_facts(src.org, ns, part)
+        with decision_reads():  # the heads decide which versions are purged
+            heads = await document_state.head_facts(src.org, ns, part)
         below = {u: h.revision for u, h in heads.items() if not h.deleted and h.revision > 1}
         held_here = {u for u in below if held.covers(src.name, u)}
         out.deferred += len(held_here)
@@ -680,12 +692,14 @@ class _Heartbeats:
         `MAIL_TERMS_MIGRATION`, may have written: the newest heartbeat of such a process,
         kept after it stopped (`instances.read_below_both`), or `now` while one is live,
         plus the live window and the shutdown drain it may still write in. None while the
-        heartbeats cannot be read."""
+        heartbeats cannot be read. A decision read: it decides whether the edges are
+        stamped by revision or once a window, and which reads of them count."""
         if self._read is None:
             try:
-                below = await instances.read_below_both(
-                    get_client(), ROLLING_MINING_MIGRATION, MAIL_TERMS_MIGRATION
-                )
+                with decision_reads():
+                    below = await instances.read_below_both(
+                        get_client(), ROLLING_MINING_MIGRATION, MAIL_TERMS_MIGRATION
+                    )
             except Exception as e:  # noqa: BLE001 — unread heartbeats stamp no decision, and the sweep goes on
                 log.warning(
                     "rolling decisions not stamped: heartbeats unread: %s", type(e).__name__
@@ -897,13 +911,12 @@ async def _stamp_due(
     return not still and spent == ranges  # every range dropped
 
 
-def _began(detail: Mapping[str, Any], written_until: datetime) -> datetime | None:
+def _began(detail: Mapping[str, Any], until: datetime) -> datetime | None:
     """When the read of every edge in the window began (`rolling.TERMS_READ_AT_KEY`); None
-    for none, or for one an older process may have written after (`written_until`): its
-    cascade may have kept a stamped decision, or it may have mined a copy and recorded no
-    range."""
+    for none, or for one an older process may have written after (`until`): its cascade
+    may have kept a stamped decision, or it may have mined a copy and recorded no range."""
     began = parse_iso_aware(detail.get(rolling.TERMS_READ_AT_KEY))
-    return None if began is None or written_until > began else began
+    return None if began is None or until > began else began
 
 
 def _whole(
@@ -964,9 +977,11 @@ def _position(stored: object) -> tuple[str, str] | None:
 
 
 async def _read_state(src: KnowledgeSource) -> dict[str, Any]:
-    """The source's sync state's detail, with its maps (`_state_key`)."""
+    """The source's sync state's detail, with its maps (`_state_key`): a sequential
+    decision read, since it decides the source's window and what the sweep removes and
+    stamps."""
     org, ns, key = _state_key(src)
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         states = await store.read_states(org, ns, {key: src.source_id}, maps=True)
     return json_object((states.get(key) or {}).get("detail", ""))
 

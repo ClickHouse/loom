@@ -1,0 +1,6 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- threads a `.eml` or `.mbox` upload into one document a thread (MAIL_UPLOAD_MIGRATION in
+-- server/knowledge/domain/mail_ingest.py). An older build reads such a file's name as
+-- text, and a job whose options declare the format `mail` as a format it does not know,
+-- so knowledge.ingest takes a mail upload, and knowledge.formats lists mail as available,
+-- only once every live process runs this version (machines.fleet_at).

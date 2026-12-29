@@ -3,7 +3,8 @@
 A job is queued with the format its route is read by (`route_format`), so a queue read
 leaves out the jobs routed to an extractor service the process holds by that format and
 the job's media type (`held_routes`), as `extractors.endpoint_for` routes them, without
-reading a job's name or options.
+reading a job's name or options. A job's file is read by the format the build that queued
+it declared (`job_declared_format`).
 """
 
 from __future__ import annotations
@@ -14,6 +15,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.core.document_formats import (
+    DEFAULT_FORMAT,
+    MAIL_FORMAT,
     MEDIA_FORMATS,
     SERVER_FORMATS,
     media_type_of,
@@ -22,17 +25,28 @@ from server.core.document_formats import (
 )
 
 
+def job_declared_format(name: str, media_type: str, declared: str) -> str:
+    """The format an ingestion job's file is declared as, as the build that queued the job
+    read it: `declared`, its options' own, else text for a file named or typed as mail. A
+    build that threads mail queues a mail job declared `mail`, so a mail file's job that
+    declares no format is an older build's, which read the file as text."""
+    if declared or read_format(name, media_type) != MAIL_FORMAT:
+        return declared
+    return DEFAULT_FORMAT
+
+
 def route_format(job: Mapping[str, Any]) -> str:
     """The format the route of `job`'s run is read by (`ingest_run.route_of`): an audio or
     video job's own `format`, its transcriber's; else the format `read_format` reads from
-    its name, media type and declared format, '' for one the server converts (a
-    transcript) and for a name or a declared format `read_format` refuses."""
+    its name, media type and declared format (`job_declared_format`, text for a mail file
+    an older build queued), '' for one the server converts (a transcript, mail) and for a
+    name or a declared format `read_format` refuses."""
     own = str(job.get("format") or "")
     if own in MEDIA_FORMATS:
         return own
     declared = str(json.loads(job.get("options") or "{}").get("format") or "")
     name, media_type = str(job.get("filename") or ""), str(job.get("content_type") or "")
-    fmt = read_format(name, media_type, declared)
+    fmt = read_format(name, media_type, job_declared_format(name, media_type, declared))
     return "" if fmt in SERVER_FORMATS else fmt
 
 

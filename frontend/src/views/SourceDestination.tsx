@@ -134,6 +134,7 @@ export function AddSourceToDestination({
   seed,
   layer,
   onRouteCustomerRequests,
+  onUploadMail,
 }: {
   org: string;
   /** The place the dialog opened from: offered first, whatever the list's state. Null from a
@@ -164,6 +165,8 @@ export function AddSourceToDestination({
   layer?: ModalProps["layer"];
   /** Opens a second Add a source with this form, for a tracker's customer requests. */
   onRouteCustomerRequests?: (form: SourceForm) => void;
+  /** Opens the Library's upload of the place it opened from, for mail exported as files. */
+  onUploadMail?: () => void;
 }) {
   const subject = useStore((s) => s.whoami?.subject ?? "");
   const { collections } = destinations;
@@ -590,6 +593,7 @@ export function AddSourceToDestination({
         seed={seed}
         layer={layer}
         onRouteCustomerRequests={onRouteCustomerRequests}
+        onUploadMail={onUploadMail}
         onOpenChange={onOpenChange}
         onAdded={(name, to, shared, complete, mining) => {
           if (!to) return;
