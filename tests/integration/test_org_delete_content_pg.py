@@ -3,11 +3,13 @@ docs/architecture/content-shards.md#deleting-an-org) on real shards: a test Clic
 databases registered as two pooled shards and a dedicated one in a Postgres of the test's
 own. The content key step deletes the org's keys after stopping its namespaces; the masking
 pass drops its namespace on a pooled shard; the shard step drops its dedicated database,
-keeps the ids, and deletes its directory rows. Skips without LOOM_CH_HOST."""
+keeps the ids, and deletes its directory rows; a deletion stopped after that drop resumes
+from its key step. Skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from typing import Any
 
 import pytest
 
@@ -119,3 +121,53 @@ async def test_an_org_deletion_drops_its_pooled_namespaces_and_dedicated_databas
     assert await org_delete_content.findings() == []
     # A run again finds nothing left to do.
     assert await org_delete_content.shard_step(record) is True
+
+
+async def test_a_deletion_stopped_after_its_dedicated_database_dropped_resumes(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`loom org erase` starts a stuck deletion again at its content key step. Fails when
+    that step writes to the dedicated database the shard step dropped before it failed
+    (UNKNOWN_DATABASE on every run, so the org stays stuck for good), or when the shard
+    step cannot finish from there."""
+    org = shards.dedicated_org
+    team = await _place(org, "team", shards.pooled[0])
+    ops = await _place(org, "ops", shards.dedicated)
+    async with pg.transaction() as conn:
+        await conn.execute(
+            "INSERT INTO loom.orgs (org, state, change_seq) VALUES ($1, 'deleting', 1)", org
+        )
+    record = await org_deletions.start(org, 0.0)
+    record.step = CONTENT_KEYS
+    await org_deletions.save(record)
+    await org_delete_content.key_step(record)
+    await content_masking.mask_shard(shards.pooled[0], content_masking.Result())
+
+    # The shard step drops the dedicated database, then fails before its directory rows go.
+    forget, failing = content_directory.forget_org, [True]
+
+    async def forget_org(*args: Any) -> None:
+        if failing:
+            raise RuntimeError("Postgres did not answer")
+        await forget(*args)
+
+    monkeypatch.setattr(content_directory, "forget_org", forget_org)
+    record.step = CONTENT_SHARDS
+    with pytest.raises(RuntimeError):
+        await org_delete_content.shard_step(record)
+    assert shards.databases[2] not in await _databases(shards)
+    assert {e.namespace for e in await content_directory.org_entries(org)} == {"team", "ops"}
+
+    # Run again from the key step, as `loom org erase` does: the dropped shard is left out.
+    failing.clear()
+    record.step = CONTENT_KEYS
+    await org_delete_content.key_step(record)
+    assert record.step == PG_BATCHES
+    assert await _state(shards.pooled[0], team) == "dropped"
+    assert await _state(shards.pooled[0], ops) == "dropped"
+    record.step = CONTENT_SHARDS
+    assert await org_delete_content.shard_step(record) is True
+    assert await content_directory.org_places(org) == (None, {})
+    steps = (*org_scope.CONTENT_KEY_TABLES, *org_scope.PG_ORG_CONTENT, "loom.leases")
+    found = await org_scope.pg_counts(org)
+    assert not set(found) & {f"pg:{t}" for t in steps}, found

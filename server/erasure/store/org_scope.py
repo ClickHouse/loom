@@ -7,14 +7,17 @@ rows go in the job's coalesced delete, one statement a table naming every org du
 org's rows, and one of `ORG_STEP` is reached by an erasure step the job calls once per
 org, and one of `ORG_DERIVED` is rebuilt from tables the delete takes. Each table with no
 `org` column is in `ORG_LESS` with its class (`expiry`, `deployment` or `dropped`) and its
-reason, or in `ORG_STEP`; of those, `BATCH_LOGS` goes with the coalesced delete and count,
-by the orgs' ids in the content directory.
-tests/unit/test_org_deletion.py holds the lists to schemas/schema.sql.
+reason, or in `ORG_STEP`; of those, `BATCH_LOGS` goes beside the coalesced delete and
+count, by the content ids the orgs' deletions recorded (`delete_batch_logs`,
+`count_batch_logs`). tests/unit/test_org_deletion.py holds the lists to schemas/schema.sql.
 
 Postgres. Each table with an `org` column is in `PG_ORG_BATCHES`, deleted in transactions
-of at most `org_delete_batch_rows` rows walked in primary-key order (`delete_pg_batch`),
-in `PG_ORG_KEPT` with its reason, or is the audit outbox, which the job publishes. The
-source worker accounts are revoked at their workers before the first batch.
+of at most `org_delete_batch_rows` rows walked in primary-key order (`delete_pg_batch`);
+in `CONTENT_KEY_TABLES`, which the content key step deletes in one transaction
+(`delete_content_keys`); in `PG_ORG_CONTENT`, the content directory, which the content
+shard step deletes; in `PG_ORG_KEPT` with its reason; or is the audit outbox, which the
+job publishes. The source worker accounts are revoked at their workers before the first
+batch.
 """
 
 from __future__ import annotations
@@ -81,10 +84,11 @@ ORG_STEP: dict[str, str] = {
     "loom.instance_transfer_orgs": "instance_transfers.drop",
     "loom.instance_transfers": "instance_transfers.drop",
     "loom.instance_transfer_parts": "instance_transfers.drop",
-    # No erasure step of the census: keyed by the content directory's numeric org id, it is
-    # listed last by `org_tables` under the Postgres authority, and the job's coalesced
-    # delete (`delete_orgs`) and its count (`count_batch_logs`) reach it by that id.
-    BATCH_LOGS: "org_scope.delete_orgs",
+    # No erasure step of the census: keyed by the numeric org id the content key step
+    # recorded on the deletion, it is listed last by `org_tables` under the Postgres
+    # authority, and the job's delete (`delete_batch_logs`) and its count
+    # (`count_batch_logs`) reach it by that id.
+    BATCH_LOGS: "org_scope.delete_batch_logs",
 }
 
 # The targets of a refreshable view that rebuilds them whole from tables the delete takes,

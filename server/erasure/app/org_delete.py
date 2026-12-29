@@ -151,13 +151,14 @@ async def run(budget_s: float) -> dict[str, int]:
         return {"orgs": 0}
     work = _Pass(sorted(records, key=lambda r: r.org), budget_s, await store.clock())
     await _wait(work)
+    waiting = 0
     if not org_admins.local():
         await _content_keys(work)
         await _pg_batches(work)
-        await _content_shards(work)
+        waiting += await _content_shards(work)
         await _publish(work)
     await _erase(work)
-    waiting = await _delete(work)
+    waiting += await _delete(work)
     work.now = await store.clock()
     await _count(work)
     await _close(work)
@@ -206,18 +207,20 @@ async def _content_keys(work: _Pass) -> None:
             await store.save(record)
 
 
-async def _content_shards(work: _Pass) -> None:
+async def _content_shards(work: _Pass) -> int:
     """Step 3's content shard step for each org past its batches
     (`org_delete_content.shard_step`), which moves it to its erase step once done. An org
-    the masking pass has not reached yet waits for a later pass; a failure counts a
-    round."""
+    the step waits for (the masking pass, a backup, a cache) is left for a later pass with
+    no round counted; a failure counts a round. Returns the number of orgs left waiting."""
     from server.erasure.app import org_delete_content
 
+    waiting = 0
     for record in work.due(CONTENT_SHARDS):
         if work.left_s() <= 0:
-            return
+            break
         try:
             if not await org_delete_content.shard_step(record):
+                waiting += 1
                 continue
             record.step = ERASE
         except Exception as e:  # noqa: BLE001 — one org's failure must not stop the others
@@ -225,6 +228,7 @@ async def _content_shards(work: _Pass) -> None:
             why = caller_text(e)  # the log line above has the whole text
             _another_round(record, {"failed": why}, why)
         await store.save(record)
+    return waiting
 
 
 async def _recorded(record: Deletion) -> bool:

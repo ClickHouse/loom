@@ -15,17 +15,20 @@ ClickHouse-only and Loom Lite never import this module.
    backups deleted; each dedicated warehouse's services drop their filesystem caches, read
    back empty on every replica. Then the directory rows go (`content_directory.forget_org`).
 
-Both repeat from the start when run again, so a deletion stopped anywhere resumes.
+Both repeat from the start when run again, so a deletion stopped anywhere resumes: a key
+step run again after the shard step dropped a dedicated database leaves that shard out.
 """
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
+from collections.abc import Iterable
 from datetime import datetime, timedelta
-from typing import Any
 
-from server.core import content_directory, content_placement, election_fence
+from server.clients import clickhouse_cloud
+from server.core import ch, content_directory, content_placement, election_fence
 from server.core.content_directory import Entry, Shard, Warehouse
 from server.core.content_placement import Placed
 from server.erasure.store import org_content, org_scope
@@ -43,27 +46,38 @@ async def key_step(record: Deletion) -> None:
     """Step 1 for `record`'s org, which then moves to its Postgres batches: each namespace
     stopped (`_stop`), then one transaction deletes the org's content keys, keeps its
     content id on the record with, the first time, the commit's time as `unreadable_at`,
-    and moves the step."""
+    and moves the step. `record` takes the saved values once the transaction committed."""
     org = record.org
     org_id, _ = await content_directory.org_places(org)
+    registry = await content_directory.registry()
+    dedicated = {s.shard for s in _dedicated(registry.shards.values(), org)}
     for entry in await content_directory.org_entries(org):
-        await _stop(entry)
+        await _stop(entry, dedicated)
+    moved = dataclasses.replace(record, step=PG_BATCHES, cursor=None)
     async with election_fence.transaction() as conn:
         await org_scope.delete_content_keys(conn, org)
         if org_id is not None:
-            record.content = {**(record.content or {}), "org_id": org_id}
-            if record.unreadable_at is None:
-                record.unreadable_at = await conn.fetchval("SELECT clock_timestamp()")
-        record.step, record.cursor = PG_BATCHES, None
-        await store.save(record, conn)
+            moved.content = {**(record.content or {}), "org_id": org_id}
+            if moved.unreadable_at is None:
+                moved.unreadable_at = await conn.fetchval("SELECT clock_timestamp()")
+        await store.save(moved, conn)
+    record.step, record.cursor = moved.step, moved.cursor
+    record.content, record.unreadable_at = moved.content, moved.unreadable_at
 
 
-async def _stop(entry: Entry) -> None:
+async def _stop(entry: Entry, dedicated: set[int]) -> None:
     """No write of `entry`'s namespace lands from here and no read serves it: under every
     writer lease of the namespace, its `placement` row on each shard that holds its rows,
     or takes them in a move, turns `dropping` one generation up, read back, then its
-    directory row turns `dropping`, which a writer's lease take refuses."""
+    directory row turns `dropping`, which a writer's lease take refuses. A namespace whose
+    directory row reads `dropping` already leaves out the org's `dedicated` shards: that
+    row keeps reads and writes off it, and the shard step drops their databases whole, or
+    has dropped them."""
     shards = list(dict.fromkeys((*entry.shard_ids(), *(r.shard for r in entry.target))))
+    if entry.state == "dropping":
+        shards = [s for s in shards if s not in dedicated]
+        if not shards:
+            return
     buckets = range(entry.writer_buckets)
     async with content_writer.operation_leases(entry.org, entry.namespace, buckets, entry=entry):
         await content_erasure.mark_dropping(entry, shards)
@@ -74,56 +88,64 @@ async def _stop(entry: Entry) -> None:
 
 async def shard_step(record: Deletion) -> bool:
     """Step 2 for `record`'s org: True once no content shard holds a row of it and its
-    directory rows are gone, False while the masking pass has not dropped its namespaces on
-    a pooled shard yet. An org with no content id has nothing to do."""
+    directory rows are gone. False, logged, while it waits: for the masking pass to drop
+    its namespaces on a pooled shard, for a backup its dedicated shard's service still
+    takes, for a dedicated warehouse's caches to read back empty or be read at all, or for
+    a ClickHouse Cloud service's backup configuration to be read. An org with no content id
+    has nothing to do."""
     if not record.content:
         return True
     org, org_id = record.org, int(record.content["org_id"])
     _, places = await content_directory.org_places(org)
     registry = await content_directory.registry()
-    dedicated = sorted(
-        (s for s in registry.shards.values() if s.kind == "dedicated" and s.org == org),
-        key=lambda s: s.shard,
-    )
+    dedicated = _dedicated(registry.shards.values(), org)
     own = {s.shard for s in dedicated}
     pooled = {shard: ns_ids for shard, ns_ids in places.items() if shard not in own}
-    if not await _pooled_dropped(org_id, pooled):
+    if not await _pooled_dropped(org, org_id, pooled):
         return False
     warehouses = {s.warehouse: registry.warehouses[s.warehouse] for s in dedicated}
-    keeper = await _keeper(registry) if dedicated else 0
+    keeper = _keeper(registry.shards.values()) if dedicated else 0
     for shard in dedicated:
         warehouse = warehouses[shard.warehouse]
         ns_ids = places.get(shard.shard, [])
         if not await _drop_dedicated(org_id, shard, warehouse, ns_ids, keeper):
+            log.info("org_delete: org %r waits for a backup of shard %d", org, shard.shard)
             return False
     for warehouse in warehouses.values():
         if not await _caches_dropped(warehouse):
             return False
-    await _dropped(record, list(warehouses.values()))
+    if not await _dropped(record, list(warehouses.values()), registry.warehouses.values()):
+        return False
     names = [w["name"] for w in record.content.get("warehouses", [])]
     await content_directory.forget_org(org, org_id, names, settings.org_delete_batch_rows)
     return True
 
 
-async def _pooled_dropped(org_id: int, pooled: dict[int, list[int]]) -> bool:
+def _dedicated(shards: Iterable[Shard], org: str) -> list[Shard]:
+    """`org`'s dedicated shards of `shards`, by id."""
+    return sorted(
+        (s for s in shards if s.kind == "dedicated" and s.org == org), key=lambda s: s.shard
+    )
+
+
+async def _pooled_dropped(org: str, org_id: int, pooled: dict[int, list[int]]) -> bool:
     """Whether the org's every `placement` row on each pooled shard of `pooled` reads
     `dropped`: the masking pass's drop of each namespace has returned."""
     for shard_id, ns_ids in sorted(pooled.items()):
         c = await content_directory.writer_client(shard_id)
         found = await content_placement.rows(c, org_id, ns_ids)
         if any(found.get(n) is None or found[n].state != "dropped" for n in ns_ids):
+            log.info("org_delete: org %r waits for the masking pass on shard %d", org, shard_id)
             return False
     return True
 
 
-async def _keeper(registry: Any) -> int:
-    """The pooled shard that keeps a dedicated shard's namespaces' ids once its database is
-    dropped: the cell's first pooled shard a pass walks, which a Postgres restore's
-    reconcile reads."""
-    pooled: list[int] = [
-        s.shard
-        for s in registry.shards.values()
-        if s.kind == "pooled" and s.state != content_directory.REPLACED
+def _keeper(shards: Iterable[Shard]) -> int:
+    """The pooled shard of `shards` that keeps a dedicated shard's namespaces' ids once its
+    database is dropped: the cell's first pooled shard a pass walks, which a Postgres
+    restore's reconcile reads."""
+    pooled = [
+        s.shard for s in shards if s.kind == "pooled" and s.state != content_directory.REPLACED
     ]
     if not pooled:
         raise RuntimeError(
@@ -159,18 +181,33 @@ async def _drop_dedicated(
     return await content_backups.forget_dropped(shard, service)
 
 
-async def _ids_kept(c: Any, org_id: int, ns_ids: list[int]) -> bool:
+async def _ids_kept(c: ch.ContentShardClient, org_id: int, ns_ids: list[int]) -> bool:
     found = await content_placement.rows(c, org_id, ns_ids)
     return all(n in found and found[n].state == "dropped" for n in ns_ids)
 
 
 async def _caches_dropped(warehouse: Warehouse) -> bool:
     """Drop the filesystem cache of each service of `warehouse`, which held only the org's
-    shards, whole: True once every replica of each reads back no cached byte. A replica
-    that does not answer fails the read, and holds the deletion open."""
+    shards, whole, on every replica of `ch_cluster`: True once every replica of each reads
+    back no cached byte. A replica that does not answer, or a cluster a service does not
+    know, fails the read, and the step waits: it never takes one replica's answer for the
+    service's. So does a ClickHouse Cloud warehouse with no cluster set, whose endpoint
+    balances over its replicas."""
+    cluster = settings.ch_cluster
+    if warehouse.cloud_service and not cluster:
+        log.warning(
+            "org_delete: warehouse %s is a ClickHouse Cloud service, one endpoint over its "
+            "replicas: set LOOM_CH_CLUSTER so the deletion reads each replica's cache",
+            warehouse.name,
+        )
+        return False
     for c in await content_directory.service_clients(warehouse):
-        await org_content.drop_cache(c)
-        replicas, cached = await org_content.cached_bytes(c)
+        try:
+            await org_content.drop_cache(c, cluster)
+            replicas, cached = await org_content.cached_bytes(c, cluster)
+        except Exception as e:  # noqa: BLE001 — an unread cache holds the step, not a round
+            log.warning("org_delete: warehouse %s's caches not read: %s", warehouse.name, e)
+            return False
         if not replicas or cached:
             log.info(
                 "org_delete: warehouse %s still caches %d bytes on %d replica(s)",
@@ -182,11 +219,41 @@ async def _caches_dropped(warehouse: Warehouse) -> bool:
     return True
 
 
-async def _dropped(record: Deletion, warehouses: list[Warehouse]) -> None:
+async def _backups_kept(warehouses: Iterable[Warehouse]) -> timedelta | None:
+    """How long after the drops a backup that held the org's rows may still be kept: two
+    `content_backup_window_days` where Loom backs shards up (one window after the next base
+    backup's), and where a ClickHouse Cloud service does, its backup period and retention
+    from its configuration, so a backup under way at the drops is counted too; the longest
+    of them. Every Cloud warehouse of the cell counts, since a namespace moved off one
+    left its rows in that one's backups. None, logged, when a configuration is not read."""
+    kept = timedelta(days=2 * settings.content_backup_window_days)
+    for w in warehouses:
+        if not w.cloud_service:
+            continue
+        try:
+            configured = await clickhouse_cloud.backup_configuration(w.cloud_service)
+        except clickhouse_cloud.CloudApiError as e:
+            log.warning("org_delete: the backup configuration of %s not read: %s", w.name, e)
+            return None
+        hours = configured.period_hours + configured.retention_hours
+        kept = max(kept, timedelta(hours=hours))
+    return kept
+
+
+async def _dropped(
+    record: Deletion, warehouses: list[Warehouse], every: Iterable[Warehouse]
+) -> bool:
     """Keep on the record, before the directory rows go, the dedicated warehouses whose
     services `loom doctor` lists for deletion once their backups expired, and, the first
-    time, when the org's shard rows were dropped and when its last backup expires: one
-    backup window after the next base backup's, `2 × content_backup_window_days`."""
+    time, when the org's shard rows were dropped and when its last backup expires, read
+    from `every` warehouse of the cell (`_backups_kept`). False, saving nothing, while a
+    Cloud service's backup configuration is not read."""
+    if record.dropped_at is None:
+        kept = await _backups_kept(every)
+        if kept is None:
+            return False
+        now: datetime = await store.clock()
+        record.dropped_at, record.backups_expire_at = now, now + kept
     content = dict(record.content or {})
     named = {w["name"]: w for w in content.get("warehouses", [])}
     for w in warehouses:
@@ -197,11 +264,8 @@ async def _dropped(record: Deletion, warehouses: list[Warehouse]) -> None:
         }
     content["warehouses"] = [named[n] for n in sorted(named)]
     record.content = content
-    if record.dropped_at is None:
-        now: datetime = await store.clock()
-        record.dropped_at = now
-        record.backups_expire_at = now + timedelta(days=2 * settings.content_backup_window_days)
     await store.save(record)
+    return True
 
 
 async def findings() -> list[tuple[str, str]]:
@@ -234,8 +298,7 @@ async def _answers(services: list[str]) -> bool:
     for endpoint in dict.fromkeys(services):
         try:
             async with asyncio.timeout(_PROBE_S):
-                one = Warehouse("", endpoint, endpoint)
-                (c,) = await content_directory.service_clients(one)
+                c = await content_directory.endpoint_client(endpoint)
                 await c.query_one("SELECT 1 AS one")
             return True
         except Exception as e:  # noqa: BLE001 — a deleted service does not answer

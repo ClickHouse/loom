@@ -317,13 +317,15 @@ async def service_clients(warehouse: Warehouse) -> list[ch.ContentShardClient]:
     """A client of each distinct service of `warehouse`, its writer's first, on its
     `default` database: an org deletion's reach to the services of a dedicated warehouse
     whose databases it dropped."""
-    clients = []
-    for endpoint in dict.fromkeys((warehouse.writer, warehouse.search)):
-        found = _endpoint(endpoint)
-        if found is None:
-            raise BackendUnavailableError("a content warehouse service has no host:port endpoint")
-        clients.append(await ch.content_shard_client(*found, "default"))
-    return clients
+    return [await endpoint_client(e) for e in dict.fromkeys((warehouse.writer, warehouse.search))]
+
+
+async def endpoint_client(endpoint: str) -> ch.ContentShardClient:
+    """A client of the service at `endpoint` (`host:port`) on its `default` database."""
+    found = _endpoint(endpoint)
+    if found is None:
+        raise BackendUnavailableError("a content warehouse service has no host:port endpoint")
+    return await ch.content_shard_client(*found, "default")
 
 
 async def search_client(shard_id: int) -> ch.ContentShardClient:

@@ -2165,9 +2165,9 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
     # 4d. The SQL surface's grants in Postgres, read through ClickHouse (Postgres only).
     if settings_ok and ch_ok:
         checks += _sql_surface_checks()
-    # 4e. The content warehouses' backups (Postgres only).
+    # 4e. The content warehouses' backups and deleted orgs' warehouses (Postgres only).
     if settings_ok:
-        checks += _content_backups_checks()
+        checks += _content_backups_checks() + _deleted_org_warehouse_checks()
 
     # 5. LLM provider resolution: what extraction runs on and
     # what decided it; WARN when the provider was inferred (or named) but its
@@ -2218,21 +2218,18 @@ def _content_backups_checks() -> list[tuple[str, str, str]]:
     """Under the Postgres authority, the `content_backups` line: what keeps a content
     warehouse from a window of restorable backups (`content_backups.findings`): what the
     boot refuses, a Cloud configuration that falls short and a shard with no recent
-    complete backup; and the services of a deleted org's dedicated warehouses, past their
-    backups' expiry, to delete (`org_delete_content.findings`). Nothing under
-    ClickHouse-only."""
+    complete backup; nothing under ClickHouse-only."""
     import asyncio
 
     from server.core import pg
 
     if not pg.enabled():
         return []
-    from server.erasure.app import org_delete_content
     from server.knowledge.app import content_backups
 
     async def go() -> list[tuple[str, str]]:
         try:
-            return await content_backups.findings() + await org_delete_content.findings()
+            return await content_backups.findings()
         finally:
             # No pool keyed by this loop stays behind once it closes.
             await pg.close_pool()
@@ -2248,6 +2245,36 @@ def _content_backups_checks() -> list[tuple[str, str, str]]:
         ("content_backups", FAIL if grade == content_backups.FAIL else WARN, text)
         for grade, text in found
     ]
+
+
+def _deleted_org_warehouse_checks() -> list[tuple[str, str, str]]:
+    """Under the Postgres authority, the `deleted_org_warehouses` line: each service of a
+    deleted org's dedicated warehouses that still answers once their backups expired, to
+    delete (`org_delete_content.findings`). A line of its own: a failed read here leaves
+    the `content_backups` line's findings standing. Nothing under ClickHouse-only."""
+    import asyncio
+
+    from server.core import pg
+
+    if not pg.enabled():
+        return []
+    from server.erasure.app import org_delete_content
+
+    async def go() -> list[tuple[str, str]]:
+        try:
+            return await org_delete_content.findings()
+        finally:
+            # No pool keyed by this loop stays behind once it closes.
+            await pg.close_pool()
+
+    try:
+        found = asyncio.run(asyncio.wait_for(go(), timeout=_CONTENT_BACKUPS_READ_S))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        why = _read_failure(e, _CONTENT_BACKUPS_READ_S)
+        return [("deleted_org_warehouses", WARN, f"not checked: {why}")]
+    if not found:
+        return [("deleted_org_warehouses", PASS, "no deleted org's warehouse is left to delete")]
+    return [("deleted_org_warehouses", WARN, text) for _, text in found]
 
 
 def _stray_org_checks(budget_s: float) -> list[tuple[str, str, str]]:

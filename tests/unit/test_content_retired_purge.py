@@ -223,3 +223,26 @@ async def test_the_worker_purges_once_a_day_and_a_failed_shard_at_each_look(
     cursor["value"] = ""
     await worker.run_pass()
     assert ran == [None, [6], [6], None]
+
+
+async def test_a_restore_starts_the_purge_watermarks_over(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A restore brings back heads with their original insert times, below a purge
+    watermark that had passed them. Fails when `start_over` leaves the purge's watermarks,
+    so a version it had purged that the restore brought back stays past the retention."""
+    written: list[dict[str, Any]] = []
+
+    async def write_marks(_c: Any, rows: list[dict[str, Any]]) -> None:
+        written.extend(rows)
+
+    monkeypatch.setattr(store, "write_marks", write_marks)
+    await cm.start_over(object(), [TEAM])  # type: ignore[arg-type]
+    assert {(r["pass"], r["watermark"]) for r in written} == {
+        (p, store.utc(cm.EPOCH))
+        for p in (
+            store.MASKING,
+            store.COMPACTION,
+            store.EVIDENCE,
+            store.RETIRED_SUPERSEDED,
+            store.RETIRED_DELETED,
+        )
+    }

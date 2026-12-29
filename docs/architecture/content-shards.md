@@ -1888,9 +1888,9 @@ by default) and at start, on each shard's writer service, within
 `active` namespace whose directory row names it is masked from its `masking` watermark in
 `pass_marks`; a `dropping` one that no directory row names any more, the old id a namespace
 erasure renumbered, is dropped whole, and so, on a pooled shard, is a `dropping` one of an
-org being deleted ([deleting an org](#deleting-an-org)). The pass reads no legal holds: a hold never keeps an
-erased or withdrawn version, and a superseded or deleted version keeps its segments ([holds
-on content shards](legal-holds.md#holds-on-content-shards)).
+org being deleted ([deleting an org](#deleting-an-org)). The pass reads no legal holds: a
+hold never keeps an erased or withdrawn version, and a superseded or deleted version keeps
+its segments ([holds on content shards](legal-holds.md#holds-on-content-shards)).
 
 A run stages its keys in one `INSERT … SELECT` into `pass_sets` under a run number drawn at
 random, then reads them back by kind under sequential consistency:
@@ -2062,11 +2062,12 @@ and the masking pass deletes them within the hour.
 ### The space pass
 
 Step 7 rewrites the sealed table `segments` by partition (`ns_id % 64`), at most once a
-`content_space_pass_days` (30) a shard, recorded by its `space` mark. It reads each partition
-with masked parts, the masked rows through the deleted mask (`apply_deleted_mask = 0`), and
-sends `ALTER TABLE segments APPLY DELETED MASK IN PARTITION ID` for each whose masked share
-passed `content_space_pass_masked_share` (20% by default, an estimate), waited for. The rows
-it removes have no key left: it frees their space, and no erasure waits for it.
+`content_space_pass_days` (30) a shard, recorded by its `space` mark. It reads each
+partition with masked parts, the masked rows through the deleted mask
+(`apply_deleted_mask = 0`), and sends
+`ALTER TABLE segments APPLY DELETED MASK IN PARTITION ID` for each whose masked share
+passed `content_space_pass_masked_share` (20% by default, an estimate), waited for. The
+rows it removes have no key left: it frees their space, and no erasure waits for it.
 
 ## The retired-version purge
 
@@ -2082,23 +2083,26 @@ It then stages in `pass_sets`, in one insert under its run number, each version 
 after the namespace's `retired_superseded` or `retired_deleted` watermark. One lightweight
 delete per table reads the run's versions back: `segments`, `vectors` and the per-document
 tables, then `heads` last, through which a run cut short finds the versions again; the
-deletes on `heads` and `vectors` write patch parts. Once every delete has returned, the run's
-partition is dropped and the watermarks advance. The deletes run under the housekeeping path
-`content.retired_purge` of the governance journal, and the compaction pass rewrites their
-masks within the bound. Versions of other classes stay, as in the cell.
+deletes on `heads` and `vectors` write patch parts. Once every delete has returned, the
+run's partition is dropped and the watermarks advance. The deletes run under the
+housekeeping path `content.retired_purge` of the governance journal, and the compaction pass
+rewrites their masks within the bound. Versions of other classes stay, as in the cell.
 
 ## Deleting an org
 
 An org deletion (`server/erasure/app/org_delete.py`) reaches its content shards in two steps
-of its own, on a cell alone (`server/erasure/app/org_delete_content.py`); ClickHouse-only and
-Loom Lite have no content shard:
+of its own, on a cell alone (`server/erasure/app/org_delete_content.py`); ClickHouse-only
+and Loom Lite have no content shard:
 
 1. The content key step, before the job's Postgres batches: each namespace's writer leases
    are taken, its `placement` row on each shard turns `dropping`, read back, and its
-   directory row turns `dropping`. Then one Postgres transaction deletes the org's source
-   keys, hold keys and held source keys, and records the org's content id and, the first
-   time, the commit's time as the deletion's `unreadable_at`. From that commit no sealed byte
-   of the org opens, in a shard, a batch log or a backup, held versions included: an org's
+   directory row turns `dropping`. A namespace whose directory row reads `dropping` already
+   leaves out the org's dedicated shards: the row keeps reads and writes off it, and step 2
+   drops those shards whole, or has dropped them. Then one Postgres transaction deletes the
+   org's source keys, hold keys and held source keys, and records the org's content id and,
+   the first time, the commit's time as the deletion's `unreadable_at`; the job's record
+   takes them only once that transaction committed. From that commit no sealed byte of the
+   org opens, in a shard, a batch log or a backup, held versions included: an org's
    deletion is outside a hold's scope. The org's wraps go with main's key batch, since they
    wrap its memory and journal keys too.
 2. The content shard step, after the batches. On a pooled shard the masking pass drops the
@@ -2108,19 +2112,28 @@ Loom Lite have no content shard:
    reconcile still finds the ids; then its database is dropped (`DROP DATABASE … SYNC`) and,
    where Loom backs it up rather than a ClickHouse Cloud service, its backups deleted once
    no backup of it runs. Each service of each dedicated warehouse then drops its filesystem
-   cache, on every replica, read back empty from each. The deletion records the dedicated
-   warehouses, `dropped_at`, and `backups_expire_at`, two `content_backup_window_days`
-   later, by when every backup that held the org's rows has expired; then
-   `content_directory.forget_org` deletes the org's lease rows, `content_namespaces` rows,
-   dedicated `content_shards` rows, the warehouses left with no shard, and `content_orgs`
-   last.
+   cache on every replica of `LOOM_CH_CLUSTER` (`ON CLUSTER`), read back empty from each
+   (`clusterAllReplicas`). A replica that does not answer, or a cluster name the service
+   does not know, fails the read, and the step waits rather than read one replica alone; a
+   ClickHouse Cloud warehouse waits while `LOOM_CH_CLUSTER` is empty, since its endpoint
+   balances over its replicas. The deletion records the dedicated warehouses, `dropped_at`,
+   and `backups_expire_at`, by when every backup that held the org's rows has expired: the
+   longest of two `content_backup_window_days` where Loom backs shards up and, for each
+   ClickHouse Cloud warehouse of the cell, its service's backup period and retention
+   together, read from its backup configuration. Then `content_directory.forget_org`
+   deletes the org's lease rows, `content_namespaces` rows, dedicated `content_shards`
+   rows, the warehouses left with no shard, and `content_orgs` last.
 
 The org's batch logs on the cell's service go with the job's ClickHouse tables, by the
-content id the deletion recorded. Both steps repeat from the start when run again, and a
-failure runs the deletion's next round. Once `backups_expire_at` has passed, `loom doctor`
-warns about each dropped dedicated warehouse whose services still answer: they hold no
-database, and are the operator's to delete. A pooled shard's backups keep the org's plaintext
-rows until they expire; its sealed rows there cannot be opened from step 1 on.
+content id the deletion recorded. Both steps repeat from the start when run again, so a
+deletion stopped anywhere, `loom org erase` after it stuck included, resumes. A failure
+runs the deletion's next round; a wait (the masking pass, a backup, a cache, a Cloud
+configuration not read) counts none, leaves the org for the next pass, is logged, and
+counts in the `loom.org_delete.waiting_orgs` gauge. Once `backups_expire_at` has passed,
+the `deleted_org_warehouses` line of `loom doctor` warns about each dropped dedicated
+warehouse whose services still answer: they hold no database, and are the operator's to
+delete. A pooled shard's backups keep the org's plaintext rows until they expire; its
+sealed rows there cannot be opened from step 1 on.
 
 ## Backups
 
@@ -2757,9 +2770,10 @@ Each namespace, under its writer leases:
   with no placement guard, as the run's other inserts, and ends each version whose sealing
   key is gone and that no active hold keeps with an `erased` head one head version above
   that version's newest, below the next holder's epoch (`content_holds.rule_after_restore`).
-- Its masking, compaction and evidence watermarks start at the epoch, so the first masking
-  pass looks at every head the restore left: an erasure whose earlier rows the backup caught
-  before their mask is found by its erased head.
+- Its masking, compaction, evidence and retired-version purge watermarks start at the
+  epoch, so the first masking pass looks at every head the restore left: an erasure whose
+  earlier rows the backup caught before their mask is found by its erased head, and a
+  version the purge had deleted that the restore brought back is purged again.
 - Its listings are written again with their start at the epoch, so the mirrored reads of a
   source judged by its listings admit nobody until one completes; a worker-assigned source's
   copies keep the list times the restore brought back. Its sources' permission feeds take a

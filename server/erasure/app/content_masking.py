@@ -57,6 +57,8 @@ from server.erasure.store.content_passes import (
     DROPPING,
     EVIDENCE,
     MASKING,
+    RETIRED_DELETED,
+    RETIRED_SUPERSEDED,
     TRAINING,
     Window,
 )
@@ -288,11 +290,13 @@ async def mask_shard(shard_id: int, result: Result) -> None:
 
 
 async def start_over(c: ch.ContentShardClient, entries: Sequence[Entry]) -> None:
-    """Each of `entries`' masking, compaction and evidence watermarks at the epoch, for a
-    namespace a restore brought back: its first masking run stages the ended versions of
-    every head the restore left, whenever they were written, and the compaction pass looks
-    at every erased head again, so an erasure whose earlier rows the backup caught before
-    their mask is found by its erased head."""
+    """Each of `entries`' masking, compaction, evidence and retired-version purge
+    watermarks at the epoch, for a namespace a restore brought back: its first masking run
+    stages the ended versions of every head the restore left, whenever they were written,
+    the compaction pass looks at every erased head again, so an erasure whose earlier rows
+    the backup caught before their mask is found by its erased head, and the purge looks
+    at every superseded or deleted head again, so a version it had purged that the restore
+    brought back leaves again."""
     await store.write_marks(
         c,
         [
@@ -305,7 +309,7 @@ async def start_over(c: ch.ContentShardClient, entries: Sequence[Entry]) -> None
                 NO_NONCE,
             )
             for e in entries
-            for pass_ in (MASKING, COMPACTION, EVIDENCE)
+            for pass_ in (MASKING, COMPACTION, EVIDENCE, RETIRED_SUPERSEDED, RETIRED_DELETED)
         ],
     )
 

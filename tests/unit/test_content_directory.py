@@ -930,9 +930,10 @@ RAW_CLIENTS = {
     ("server/core/content_directory.py", "search_client"),
     # A warehouse's writer service, before a restore names a shard on it.
     ("server/core/content_directory.py", "warehouse_client"),
-    # Each service of a warehouse, writer then search: an org deletion drops the caches of
-    # a dedicated warehouse's every service.
-    ("server/core/content_directory.py", "service_clients"),
+    # A service by its endpoint: an org deletion drops the caches of a dedicated
+    # warehouse's every service (`service_clients`), and the doctor asks whether one still
+    # answers.
+    ("server/core/content_directory.py", "endpoint_client"),
     ("server/core/schema/content_migrate.py", "apply_at"),
     ("server/core/schema/content_migrate.py", "apply_shard"),
     ("server/knowledge/app/content_search.py", "_fresh_client"),

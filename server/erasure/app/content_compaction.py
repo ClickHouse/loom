@@ -187,7 +187,7 @@ async def _bounds(shards: Collection[int]) -> dict[int, int]:
             stored[org_id] = stored.get(org_id, 0) + n
     pb_bytes, pb_a_day = settings.content_source_pb_bytes, settings.content_compaction_pb_a_day
     return {
-        s: compaction_bound.shard_hours(interval, placed[s], stored, pb_bytes, pb_a_day)
+        s: compaction_bound.shard_hours(interval, placed[s].keys(), stored, pb_bytes, pb_a_day)
         if s in placed
         else interval
         for s in shards

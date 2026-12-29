@@ -1206,6 +1206,39 @@ def _no_content(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(org_delete_content, "shard_step", _shards)
 
 
+async def test_on_a_cell_an_org_the_content_shard_step_waits_for_counts_as_waiting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an org whose content shard step waits (the masking pass, a backup, a
+    cache) counts a round, which would leave it stuck, or is left out of the waiting gauge,
+    which is then its only sign; a failure still counts one."""
+    outcomes: dict[str, bool | Exception] = {"acme": False, "beta": True, "gamma": OSError("x")}
+    saved: list[tuple[str, str, int]] = []
+
+    async def _shards(record: Deletion) -> bool:
+        found = outcomes[record.org]
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    async def _save(record: Deletion, conn: Any = None) -> None:
+        saved.append((record.org, record.step, record.rounds))
+
+    monkeypatch.setattr(org_delete_content, "shard_step", _shards)
+    monkeypatch.setattr(org_deletions, "save", _save)
+    records = [
+        Deletion(org=o, stop_from=NOW, d_s=0.0, step="content_shards") for o in sorted(outcomes)
+    ]
+    waiting = await org_delete._content_shards(org_delete._Pass(records, 60, NOW))
+    assert waiting == 1
+    assert [(r.org, r.step, r.rounds) for r in records] == [
+        ("acme", "content_shards", 0),
+        ("beta", "erase", 0),
+        ("gamma", "content_shards", 1),
+    ]
+    assert saved == [("beta", "erase", 0), ("gamma", "content_shards", 1)]
+
+
 def _on_a_cell(monkeypatch: pytest.MonkeyPatch, pg_left: dict[str, dict[str, int]]) -> None:
     """A cell's passes: the admins not local, the Postgres batches holding nothing of any
     org and their publish done, no audit row pending, and `pg_left` the Postgres counts of

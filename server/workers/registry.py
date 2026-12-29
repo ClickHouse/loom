@@ -1175,9 +1175,10 @@ _WORKERS: tuple[_Worker, ...] = (
     ),
     # Rewrites content shards' parts without the rows deletes masked, removes erased heads
     # past their evidence window and recomputes the centres of slices with an erased version
-    # (Postgres authority: content shards): a look every 600 s; a shard's run is due once
-    # its compaction bound passed since its last (`content_compaction.bound_hours`), and a
-    # shard whose run failed runs at each look.
+    # (Postgres authority: content shards): a look every 600 s; a pass starts once a
+    # `content_compaction_interval_hours`, and a shard whose run failed runs at each look.
+    # A shard's rewrite of its masked parts waits for its compaction bound
+    # (`compaction_bound.due`).
     _Worker(
         "content_compaction",
         "server.erasure.workers.content_compaction",
