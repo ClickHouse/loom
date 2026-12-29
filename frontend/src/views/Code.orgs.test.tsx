@@ -92,7 +92,7 @@ describe("Repositories, one name in two organizations", () => {
   });
 
   it("draws a card for each, saying its organization, and the filter finds one by it", async () => {
-    show(both);
+    show(both.map((b) => ({ ...b, namespace: "code-app", docs_namespace: "code-app" })));
     for (const org of ["org-a", "org-b"]) {
       expect(within(await card(org)).getByText(org)).toBeInTheDocument();
     }
