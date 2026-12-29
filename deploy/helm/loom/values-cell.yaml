@@ -72,7 +72,7 @@ settingsFileWithPostgres:
   # A namespace's model spend a day, every model call it makes counted, extraction's
   # included; a namespace's own daily_cost_cap_usd replaces it.
   default_daily_cost_cap_usd: 5.0
-  # A quarter of each process's pools kept for orgs that hold little of them, so one org
+  # A quarter of each web process's pools kept for orgs that hold little of them, so one org
   # cannot take a process from the others (docs/architecture/failure-and-recovery.md).
   tenant_pool_reserve: 0.25
   # Search scan slots counted across the cell: 8 an org and a pool of 30 the orgs past

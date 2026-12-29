@@ -1230,12 +1230,10 @@ slot.
   turns on those threads; the auth check slots, which a sign-up or sign-in route takes
   before an org is verified and which a token exchange, once its bot or workload is proved,
   and an op's mail limits take for one check each; the router's lookups, taken before an org
-  is verified; the process's own heartbeat and proof slots; the places of the Postgres
-  sessions outside the pool, which bound the sessions of each class (short, long, proof,
-  election, listen) a process holds open at once; a turn held for one step by work that runs
-  in arrival order (a walk of the code ingest, a step of a live source's cards); the set
-  counts of the catalogue, which nothing waits on; and the statement gate of the embedded
-  engine, which stands behind its client's slots while the pool gate is on
+  is verified; the process's own heartbeat and proof slots; a turn held for one step by work
+  that runs in arrival order (a walk of the code ingest, a step of a live source's cards);
+  the set counts of the catalogue, which nothing waits on; and the statement gate of the
+  embedded engine, which stands behind its client's slots while the pool gate is on
   (`LOOM_CH_POOL_MAXSIZE` and `LOOM_CH_POOL_WAIT_MS` above 0).
   `tests/unit/test_tenant_pool.py` names each semaphore under `server/` that is not a
   function's own local, with its reason, and fails on one it does not name; it does not read
