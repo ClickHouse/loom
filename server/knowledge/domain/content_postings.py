@@ -1,5 +1,7 @@
 """The postings and term counts of a content namespace, as a writer's batch, a restore and a
-move's rebuild build them (docs/architecture/content-shards.md#postings-and-term-counts).
+move's rebuild build them (docs/architecture/content-shards.md#postings-and-term-counts),
+and the lexical leg's plan from a scope's term statistics
+(docs/architecture/content-shards.md#the-lexical-leg).
 
 A posting's level depends on its own chunk alone, so it never changes after the write. Each
 chunk with a term also has a posting of `CORPUS_TERM`, which carries its length into the
@@ -9,6 +11,7 @@ Pure: no I/O."""
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import itertools
 import math
@@ -16,6 +19,9 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple
+
+import numpy as np
+import numpy.typing as npt
 
 from server.core import bm25
 from server.knowledge.domain.chunk_terms import TERM_MAX_BYTES
@@ -31,10 +37,6 @@ LEVELS = 1024
 # namespace's average, which changes.
 # not a setting: stored levels use it
 REFERENCE_LENGTH = 200
-# The share of a level's postings the cut-off reads past what the remaining read needs:
-# document keys are uniform, so the cut-off leaves about that many, and the margin covers
-# the spread.
-CUTOFF_MARGIN = 1.25
 # The values of a posting's document key, the first 8 bytes of the 16-byte key.
 _KEY_SPACE = 1 << 64
 # The largest values the posting columns hold.
@@ -231,65 +233,128 @@ def dedup_token(
 # -- statistics ---------------------------------------------------------------------------
 
 
+Crossings = tuple[tuple[int, float, float], ...]
+
+
 @dataclass(frozen=True)
 class TermStats:
-    """A term's counts in one namespace: its counted chunks over every level (its document
-    frequency), and its crossings, best level first: (level, postings in the levels before
-    it, postings in it) for each level where the running count of postings reaches a power
-    of two, and for the last level. Only levels whose count is above 0 hold postings. A term
-    keeps at most 65 levels, however many hold postings."""
+    """A term's counts in a slice (a namespace's rows on one shard) or summed over a
+    namespace's slices: its counted chunks over every level (its document frequency), and
+    its crossings, best level first: (level, postings in the levels before it, postings in
+    it) for each level where the running count of postings reaches a power of two, and for
+    the last level. A slice's counts are whole numbers, read from its `term_df`; a
+    namespace's are its slices' estimates summed (`merged`). A term keeps at most 65 levels,
+    however many hold postings."""
 
     chunks: int
-    crossings: tuple[tuple[int, int, int], ...]
+    crossings: Crossings
+
+
+def term_stats(chunks: int, crossings: Iterable[Sequence[Any]]) -> TermStats:
+    """A `TermStats` from a statistics row's `chunks` and `crossings`."""
+    return TermStats(int(chunks), tuple((int(lv), b, n) for lv, b, n in crossings))
+
+
+def through(crossings: Crossings, level: int) -> float:
+    """The postings at `level` or before it, estimated from `crossings`: exact at each
+    kept level and just before it, and between two kept levels log-linear from the count
+    at the first to the count just before the second, which differ by less than twice."""
+    if not crossings or level < crossings[0][0]:
+        return 0.0
+    i = bisect.bisect_right(crossings, level, key=lambda c: c[0]) - 1
+    lv, before, n = crossings[i]
+    upto = before + n
+    if lv == level or i == len(crossings) - 1:
+        return float(upto)
+    following, ahead, _ = crossings[i + 1]
+    end = following - 1
+    if level >= end:
+        return float(ahead)
+    return float(upto * (ahead / upto) ** ((level - lv) / (end - lv)))
+
+
+_LEVEL_AXIS = np.arange(LEVELS, dtype=np.float64)
+
+
+def _dense(crossings: Crossings) -> npt.NDArray[np.float64]:
+    """`through` at every level."""
+    xs: list[int] = []
+    ys: list[float] = []
+    for lv, before, n in crossings:
+        if before > 0 and (not xs or xs[-1] < lv - 1):
+            xs.append(lv - 1)
+            ys.append(before)
+        xs.append(lv)
+        ys.append(before + n)
+    out = np.exp(np.interp(_LEVEL_AXIS, xs, np.log(ys)))
+    out[: crossings[0][0]] = 0.0
+    return out
+
+
+def _power(counts: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    """The power of two each count has reached, -1 for a count below 1."""
+    return np.floor(np.log2(np.maximum(counts, 0.5)))
+
+
+def merged(slices: Sequence[TermStats]) -> TermStats:
+    """A term's counts summed over slices, a namespace's on its shards: the chunks added,
+    and the crossings of the slices' estimates (`through`) summed at every level, so the
+    namespace reads its term from one curve. A slice's negative chunk count, a delta not yet
+    corrected, adds nothing."""
+    chunks = sum(max(s.chunks, 0) for s in slices)
+    held = [s for s in slices if s.crossings]
+    if not held:
+        return TermStats(chunks, ())
+    if len(held) == 1:
+        return TermStats(chunks, held[0].crossings)
+    total = np.zeros(LEVELS)
+    for s in held:
+        total += _dense(s.crossings)
+    before = np.concatenate(([0.0], total[:-1]))
+    levels = np.flatnonzero(total > before)
+    kept = {int(lv) for lv in levels[_power(total[levels]) > _power(before[levels])]}
+    kept.add(int(levels[-1]))
+    return TermStats(
+        chunks,
+        tuple((lv, float(before[lv]), float(total[lv] - before[lv])) for lv in sorted(kept)),
+    )
 
 
 @dataclass(frozen=True)
-class NamespaceStats:
-    """A namespace's corpus row and the terms asked of it. A term it does not hold is
-    absent."""
+class ScopeStats:
+    """A search scope's statistics: the corpus rows' counted chunks and their summed length,
+    summed over its slices; each term asked of it, by namespace, summed over the
+    namespace's slices (`merged`), in each namespace a slice of which holds it; and the
+    scope's namespaces."""
 
     chunks: int
     length: int
-    terms: Mapping[int, TermStats]
-
-
-def namespace_stats(rows: Iterable[Mapping[str, Any]]) -> dict[int, NamespaceStats]:
-    """The statistics of each namespace from `term_df`'s rows summed a (namespace, term):
-    ns_id, term, chunks, postings and crossings."""
-    corpus: dict[int, tuple[int, int]] = {}
-    terms: dict[int, dict[int, TermStats]] = {}
-    for r in rows:
-        ns, term = int(r["ns_id"]), int(r["term"])
-        if term == CORPUS_TERM:
-            corpus[ns] = (int(r["chunks"]), int(r["postings"]))
-            continue
-        crossings = tuple((int(lv), int(before), int(n)) for lv, before, n in r["crossings"])
-        terms.setdefault(ns, {})[term] = TermStats(int(r["chunks"]), crossings)
-    return {
-        ns: NamespaceStats(*corpus.get(ns, (0, 0)), terms.get(ns, {}))
-        for ns in corpus.keys() | terms.keys()
-    }
+    terms: Mapping[int, Mapping[int, TermStats]]
+    namespaces: tuple[int, ...]
 
 
 @dataclass(frozen=True)
 class Summed:
-    """BM25's corpus statistics summed over the namespaces a search reads: N, the average
-    chunk length and each query term's IDF."""
+    """BM25's corpus statistics of the namespaces a search reads: N, the average chunk
+    length and each query term's IDF."""
 
     n: int
     avgdl: float
     idfs: Mapping[int, float]
 
 
-def summed(stats: Iterable[NamespaceStats], terms: Sequence[int]) -> Summed:
-    """The namespaces' statistics summed, as the cell sums each namespace's
-    (`bm25.lexical_stats`). Each namespace counts only its namespace-wide documents' visible
-    chunks, so the sum depends on no document a reader of those namespaces cannot see."""
-    held = list(stats)
-    n = sum(max(s.chunks, 0) for s in held)
-    length = sum(max(s.length, 0) for s in held)
-    df = {t: sum(max(s.terms[t].chunks, 0) for s in held if t in s.terms) for t in terms}
-    return Summed(n, length / n if n else 0.0, {t: bm25.idf(df[t], n) for t in terms})
+def chunks_of(scope: ScopeStats, term: int) -> int:
+    """The scope's counted chunks that hold `term`: its document frequency."""
+    return sum(s.chunks for s in scope.terms.get(term, {}).values())
+
+
+def summed(scope: ScopeStats, terms: Sequence[int]) -> Summed:
+    """The scope's statistics as the cell sums each namespace's (`bm25.lexical_stats`).
+    Each namespace counts only its namespace-wide documents' visible chunks, so the sum
+    depends on no document a reader of those namespaces cannot see."""
+    n = max(scope.chunks, 0)
+    avgdl = max(scope.length, 0) / n if n else 0.0
+    return Summed(n, avgdl, {t: bm25.idf(chunks_of(scope, t), n) for t in terms})
 
 
 # -- the lexical leg's read ---------------------------------------------------------------
@@ -305,67 +370,104 @@ def widening(share: float | None, *, below: float, most: float) -> float:
 
 
 @dataclass(frozen=True)
-class TermRange:
-    """One (namespace, term)'s key range: levels 0 to `last_level`, and in that level the
-    posting keys up to `cutoff` (inclusive), or all of them when None."""
+class TermRead:
+    """One query term's read in one namespace, on every shard that holds the namespace:
+    with a `level`, the term's postings there at levels before it and, at it, those whose
+    posting key is below `key`; with a `limit`, at most that many of its best on each shard,
+    in (level, key) order; with neither, all of them."""
 
     ns_id: int
     term: int
-    last_level: int
-    cutoff: int | None
+    level: int | None = None
+    key: int = 0
+    limit: int | None = None
 
 
-def _key_at(share: float) -> int:
-    """The posting key at `share` of the key space."""
-    return min(int(share * _KEY_SPACE), _KEY_SPACE - 1)
+def term_read(ns_id: int, term: int, stats: TermStats, target: float) -> TermRead:
+    """The read of about `target` postings of a term whose counts in namespace `ns_id` are
+    `stats`, which hold postings: the first level τ at which the estimated running count
+    reaches `target`, and the share q of τ's postings that the postings before τ leave to
+    read, as the posting key `floor(q·2^64)`; a q of one reads all of τ, as the levels
+    before τ + 1. Posting keys are uniform hashes, so every slice of the namespace reads a q
+    share of its postings at τ, and the shards' reads together are the namespace's best
+    postings in (level, key) order (docs/architecture/content-shards.md#the-lexical-leg). A
+    list of at most `target` postings is read whole, what was written since the counts
+    too."""
+    crossings = stats.crossings
+    last, before, n = crossings[-1]
+    if before + n <= target:
+        return TermRead(ns_id, term)
+    lo, hi = crossings[0][0], last
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if through(crossings, mid) >= target:
+            hi = mid
+        else:
+            lo = mid + 1
+    above = through(crossings, lo - 1)
+    key = int((target - above) / (through(crossings, lo) - above) * _KEY_SPACE)
+    if key >= _KEY_SPACE:
+        return TermRead(ns_id, term, lo + 1)
+    return TermRead(ns_id, term, lo, key)
 
 
-def term_range(
-    ns_id: int, term: int, crossings: Sequence[tuple[int, int, int]], read: int
-) -> TermRange | None:
-    """The range that reads about `read` postings of `term` (`read` at least 1), from its
-    `TermStats.crossings`, at the first kept level whose running count reaches `read`: with
-    a cut-off in that level when the levels before it hold fewer than `read`, and otherwise
-    every level before it, which reads at least `read` and fewer than twice as many
-    (docs/architecture/content-shards.md#the-lexical-leg). A term with fewer postings reads
-    them all; one with none reads nothing (None). Stale counts change only what the range
-    reads."""
-    for lv, before, n in crossings:
-        if before + n < read:
-            continue
-        if before >= read:
-            return TermRange(ns_id, term, lv - 1, None)
-        share = (read - before) * CUTOFF_MARGIN / n
-        return TermRange(ns_id, term, lv, None if share >= 1 else _key_at(share))
-    return TermRange(ns_id, term, crossings[-1][0], None) if crossings else None
+@dataclass(frozen=True)
+class LexicalPlan:
+    """What the planner sends the shards of a scope: the scope's BM25 statistics, and the
+    read of each query term the leg draws candidates from in each namespace."""
+
+    summed: Summed
+    reads: tuple[TermRead, ...]
+
+    @property
+    def cut(self) -> frozenset[int]:
+        """The namespaces whose read of a term stops at a boundary: their list of it runs
+        past the target."""
+        return frozenset(r.ns_id for r in self.reads if r.level is not None)
 
 
-def ranges(
-    stats: Mapping[int, NamespaceStats],
+def plan(
+    scope: ScopeStats,
     terms: Sequence[int],
-    shares: Mapping[int, float | None],
+    shares: Mapping[int, float],
     *,
-    per_term: int,
+    budget: int,
+    margin: float,
+    cap: float,
     widen_below: float,
     widen_max: float,
-) -> list[TermRange]:
-    """Each (namespace, term) range of a search over `stats`' namespaces, its read widened
-    by the namespace's readable share in `shares` (None or missing: not estimated)."""
-    out: list[TermRange] = []
-    for ns, found in sorted(stats.items()):
-        read = per_term * widening(shares.get(ns), below=widen_below, most=widen_max)
-        for t in dict.fromkeys(terms):
-            held = found.terms.get(t)
-            r = term_range(ns, t, held.crossings, math.ceil(read)) if held else None
-            if r is not None:
-                out.append(r)
-    return out
+) -> LexicalPlan:
+    """The leg's plan over `scope` for the query's `terms`, for a reader of `shares[ns]` of
+    each namespace `ns` (missing: not estimated). A term in more than `cap` of the scope's
+    counted chunks draws no candidates, though its IDF stays in the statistics. Each other
+    term is read in each namespace of the scope to `margin` × `budget` postings, widened for
+    a narrow reader of the namespace (`widening`), at that namespace's own boundary
+    (`term_read`): a namespace's read depends on its own counts and share alone. In a
+    namespace whose statistics hold no postings of the term, written since its slices' last
+    refresh or in none of them, the term is read to that many postings on each shard."""
+    terms = list(dict.fromkeys(terms))
+    targets = {
+        ns: margin * budget * widening(shares.get(ns), below=widen_below, most=widen_max)
+        for ns in scope.namespaces
+    }
+    reads: list[TermRead] = []
+    for t in terms:
+        if scope.chunks > 0 and chunks_of(scope, t) > cap * scope.chunks:
+            continue
+        held = scope.terms.get(t, {})
+        for ns, target in targets.items():
+            stats = held.get(ns)
+            if stats is None or not stats.crossings:
+                reads.append(TermRead(ns, t, limit=math.ceil(target)))
+            else:
+                reads.append(term_read(ns, t, stats, target))
+    return LexicalPlan(summed(scope, terms), tuple(reads))
 
 
 class Hit(NamedTuple):
     """A row of the lexical leg: a chunk version, named by its posting key (`doc_key8`), its
     content version and its chunk, under one access-group index, with its BM25 score over
-    the terms read."""
+    the terms read, and whether the glossary leg's names alone found it (`named`)."""
 
     ns_id: int
     doc_key8: int
@@ -375,21 +477,7 @@ class Hit(NamedTuple):
     hidden: int
     hidden_passage: int
     score: float
-
-
-def one_per_chunk(hits: Iterable[Hit]) -> list[Hit]:
-    """The leg's rows with one per chunk version, the first of each, in order. Between a
-    permission change and the deletion of the old group's postings a chunk holds postings
-    under both indexes, and a caller who reads both groups gets its row twice with one
-    score; the page's head check then refuses a row whose group is not the head's."""
-    seen: set[tuple[int, int, int, int]] = set()
-    out: list[Hit] = []
-    for h in hits:
-        key = (h.ns_id, h.doc_key8, h.content_version, h.chunk)
-        if key not in seen:
-            seen.add(key)
-            out.append(h)
-    return out
+    named: int = 0
 
 
 # -- the daily recount --------------------------------------------------------------------
@@ -437,35 +525,38 @@ def key_slices(n: int) -> list[tuple[int, int]]:
 
 __all__ = [
     "CORPUS_TERM",
-    "CUTOFF_MARGIN",
     "LAST_TERM",
     "LEVELS",
     "REFERENCE_LENGTH",
     "Chunk",
+    "Crossings",
     "Hit",
-    "NamespaceStats",
+    "LexicalPlan",
     "Posting",
     "RecountStep",
+    "ScopeStats",
     "Summed",
     "TermCount",
-    "TermRange",
+    "TermRead",
     "TermStats",
+    "chunks_of",
     "dedup_token",
     "doc_key8",
     "full_keys",
     "is_term",
     "key_slices",
     "level",
-    "namespace_stats",
-    "one_per_chunk",
+    "merged",
     "passage_id",
+    "plan",
     "postings",
-    "ranges",
     "recount_steps",
     "summed",
     "term_counts",
     "term_id",
-    "term_range",
+    "term_read",
+    "term_stats",
+    "through",
     "widening",
     "words",
 ]

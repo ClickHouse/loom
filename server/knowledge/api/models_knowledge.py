@@ -1913,8 +1913,9 @@ class KnowledgeSynthesizeInput(PerItemInput, AudienceInput):
     datasets: list[QueryDataset] = Field(default_factory=list, max_length=MAX_DATASETS)
     # What to do with the documents and datasets: a question to answer or a summary to write.
     task: str = Field(min_length=1, max_length=4000)
-    # Characters of document text per map call; the reduce folds notes into batches of the
-    # same size, and a calculation's note is at most half of it.
+    # Characters of document text per map call, each chunk counted with the markers it is
+    # read between; the reduce folds notes into batches of the same size, counted the same
+    # way, and a calculation's note is at most half of it.
     window_chars: int = Field(default=24000, ge=2000, le=120000)
     # Cap on the answer's length in characters; a longer answer is cut and ends with `…`.
     max_answer_chars: int = Field(default=8000, ge=200, le=40000)
@@ -1969,8 +1970,14 @@ class _CitedChunk(BaseModel):
 
 
 class KnowledgeSynthesizeOutput(AudienceEcho):
-    # The task's answer, citing chunks as `[source#idx]` and the calculation as
-    # `[knowledge.query#1]`; empty when it abstained.
+    # The task's answer, citing a chunk as `[source#idx]` by its document's address as
+    # stored, the index after the last `#`, and the calculation as `[knowledge.query#1]`;
+    # empty when it abstained. An index can be a range, and `[guide#3#0]` cites chunk 0 of
+    # `guide#3`. No citation is kept of an address that cannot stand in one: one that holds
+    # a blank, `,`, `;`, `[` or `]` or a character whose compatibility form holds one (a
+    # full-width comma), or a character a reader does not see (such as a control or format
+    # character, a joiner among them, a variation selector or a letter that renders
+    # blank). `cited_chunks` names each chunk by its address as stored.
     answer: str
     # How many windows were read (one LLM map call each).
     windows: int
@@ -1980,15 +1987,22 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     documents: int
     # How many fold rounds merged the notes into the answer; 1 when they fit one call.
     reduce_rounds: int
-    # Distinct `source#idx` (or `source#a-b`, or a list of them for a window spanning
-    # documents) citations in the answer, and `knowledge.query#1`, in the order found; each
-    # names chunks the passes read or the calculation run.
+    # Distinct citations in `answer`, in the order found, as `source#idx`, `source#a-b` or
+    # a list of them, each source an address as stored with the index or range after its
+    # last `#`, and `knowledge.query#1`. A window spanning documents is cited as a list,
+    # and each citation names chunks the passes read or the calculation run.
     citations: list[str] = Field(default_factory=list)
-    # Each chunk the kept `citations` name, once, in the order first cited: its revision
-    # and its locator, so a caller can open the passage the answer came from.
+    # Each chunk the kept `citations` name, once, in the order first cited: its address as
+    # stored, its revision and its locator, so a caller can open the passage the answer
+    # came from.
     cited_chunks: list[_CitedChunk] = Field(default_factory=list)
-    # Citations the model wrote naming a chunk the passes did not read, or a calculation not
-    # run; removed from `answer`.
+    # Citations removed from `answer`: of a chunk the passes did not read, an address two of
+    # the documents named print alike, an address that holds a blank, `,`, `;`, `[`, `]` or
+    # a character a reader does not see, or a calculation not run. An address whose
+    # compatibility form holds one of those characters counts as holding it, and two
+    # documents print alike only where each serves the call a chunk. Each as the model
+    # wrote it, which is text and no address to open; of a list that keeps some of its
+    # items, the items removed, and a list that keeps none as one entry.
     unsupported_citations: list[str] = Field(default_factory=list)
     # True when the documents needed more than `max_windows` windows and only the first were read.
     truncated: bool = False
@@ -2414,7 +2428,9 @@ class KnowledgeGetOutput(DocumentAnswer, AudienceEcho):
 
 
 class KnowledgeListInput(ReplyChars, PerItemInput, AudienceInput):
-    """Paginated listing of the documents of one namespace or several, for curation tools."""
+    """Browse stored documents by namespace or collection.
+
+    Use collection.list to find the namespace and knowledge.get to read a row by source_uri."""
 
     org: str
     namespace: str

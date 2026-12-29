@@ -1,0 +1,457 @@
+"""A content search on a Postgres database and content shards of the test's own
+(LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/content-shards.md#a-content-search): written
+documents come back by both legs with their passages opened from the shard's segments under
+their source keys, never another org's on the same shard, whose documents at the same
+addresses match the query too; a document narrowed to one reader leaves everyone else's
+page at the head check, its stale code and posting rows still in the legs; the search
+sends one candidate statement to the shard; a whole-org search over two shards sends one to
+each, every namespace's lexical reads cut at its own boundary and named; a candidate
+statement of both legs over 240 namespaces, every list cut or limited and a copy source
+withheld in each, runs under the server's default parse limits at the cut-ranges setting's
+default and its cap; a hedge's kill of a statement already ended is done on one server; and
+the glossary leg finds a passage that says only another name of a governed definition the
+query names, within the page's quarter and with its name, adds nothing for a name two
+namespaces define differently, never serves a passage the caller cannot read, and sends its
+names in the shard's one candidate statement. The definitions are the term leg's match,
+faked here as it serves them; the cell's glossary tests cover the match."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import uuid
+from collections.abc import AsyncIterator, Callable, Sequence
+from datetime import UTC, datetime
+from typing import Any
+
+import numpy as np
+import pytest
+
+from scripts.gates.testsupport.fault_gate import directory_cases
+from server.core import ch, content_directory
+from server.embedding import content as content_embedding
+from server.knowledge.app import content_search, glossary_search
+from server.knowledge.app import content_writer as cw
+from server.knowledge.domain.access_groups import namespace_group, principals
+from server.knowledge.domain.content_batch import Embedded
+from server.knowledge.domain.content_postings import term_id
+from server.knowledge.domain.content_seal import DIRECT, doc_address
+from server.knowledge.store import content_search as store
+from server.memory.app.search.term_leg import NamedDefinitions
+from server.memory.domain.definition_check import SharedDefinition
+from server.settings import settings
+from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
+from tests.integration._content_shards import Shards, refresh_term_stats, writer_shards
+from tests.integration._resources import ch_client_from_env
+from tests.integration.test_content_writers_pg import _heads, _namespace, _narrow, _write
+from tests.integration.test_vector_leg_pg import CLUSTERS, _group, _query, _values
+from tests.unit.test_content_search import WIDEST, cut_ranges_bounds, widest_reads, widest_scope
+
+pytestmark = pytest.mark.asyncio
+
+ZEBRA = 3
+
+
+@pytest.fixture
+async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
+    async with writer_shards(monkeypatch) as found:
+        yield found
+
+
+@pytest.fixture(autouse=True)
+def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Batches sent at once, slices read whole, and a budget no local statement reaches:
+    the answer is complete unless a case cuts it."""
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    monkeypatch.setattr(settings, "content_exhaustive_rows", 10**9)
+    monkeypatch.setattr(settings, "content_retrain_growth", 1e9)
+    monkeypatch.setattr(settings, "content_training_check_seconds", 3600.0)
+    for shape in (content_search.ONE, content_search.SOME):
+        monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[content_search.OP], shape, 60_000)
+    content_search.reset()
+
+
+def _uri(i: int) -> str:
+    return f"doc://search-{i}"
+
+
+def _text(i: int) -> str:
+    return "the zebra crossing" if i == ZEBRA else f"plain text number {i}"
+
+
+def _elsewhere(i: int) -> str:
+    """Another org's text at the same address: every one of them matches the query."""
+    return f"a zebra crossing elsewhere {i}"
+
+
+async def _docs(
+    entry: content_directory.Entry, count: int, text: Callable[[int], str] = _text
+) -> None:
+    """Documents 0 to `count - 1` of `text` written with their vectors, document `i` in
+    cluster `i % CLUSTERS`."""
+    writes = [_write(entry, text(i), uri=_uri(i)) for i in range(count)]
+    assert await cw.write(entry.org, entry.namespace, 0, writes) == [None] * count
+    vectors = []
+    for i in range(count):
+        [head] = await _heads(entry, _uri(i))
+        vectors.append(
+            Embedded(
+                doc_key=doc_address(_uri(i)),
+                content_version=head.content_version,
+                chunk=0,
+                model=entry.models[0],
+                values=_values(entry, i),
+                scale=0.01,
+                input_hmac=b"\x01" * 32,
+                hidden=False,
+                hidden_passage=0,
+            )
+        )
+    assert await cw.submit_vectors(entry, vectors) == [True] * count
+
+
+def _embeds(monkeypatch: pytest.MonkeyPatch, entry: content_directory.Entry) -> None:
+    """The query's vector: near the zebra document's cluster."""
+
+    async def documents_vector(text: str, model: str) -> list[float]:
+        assert model == entry.models[0]
+        return [float(x) for x in _query(entry, ZEBRA % CLUSTERS, 1)]
+
+    monkeypatch.setattr(content_embedding, "documents_vector", documents_vector)
+
+
+def _sent(monkeypatch: pytest.MonkeyPatch, params: list[Any] | None = None) -> list[int]:
+    """The shards each candidate statement went to, as they are sent, and each one's values
+    into `params`."""
+    sent: list[int] = []
+    real = store.candidates
+
+    async def candidates(
+        client: Any, shard: int, org_id: int, sql: str, values: Any, s: Any
+    ) -> Any:
+        sent.append(shard)
+        if params is not None:
+            params.append(values)
+        return await real(client, shard, org_id, sql, values, s)
+
+    monkeypatch.setattr(store, "candidates", candidates)
+    return sent
+
+
+async def _search(
+    entry: content_directory.Entry, readers: Sequence[bytes] = ()
+) -> content_search.ContentAnswer:
+    caller = principals() | frozenset(readers)
+    return await content_search.search(
+        entry.org, [entry.namespace], "zebra crossing", caller, limit=5
+    )
+
+
+async def test_a_written_passage_comes_back_by_both_legs_with_its_text(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace(shards, "cs-read")
+    other = await _namespace(shards, "cs-other")
+    assert other.shard_of_bucket(0) == entry.shard_of_bucket(0)
+    await _docs(entry, 12)
+    await _docs(other, 12, _elsewhere)
+    _embeds(monkeypatch, entry)
+    sent = _sent(monkeypatch)
+    answer = await _search(entry)
+    assert (answer.shards, answer.answered, answer.coverage) == (1, 1, [])
+    assert sent == [entry.shard_of_bucket(0)]
+    top = answer.hits[0]
+    assert (top.namespace, top.source_uri, top.text) == ("docs", _uri(ZEBRA), _text(ZEBRA))
+    assert top.lexical_rank == 1 and top.vector_rank is not None
+    # Every hit is a passage of the org's own documents, opened whole, and none is the
+    # other org's, though each of its documents holds the query's words.
+    texts = {_uri(i): _text(i) for i in range(12)}
+    assert all(h.text == texts[h.source_uri] for h in answer.hits)
+    assert not {h.text for h in answer.hits} & {_elsewhere(i) for i in range(12)}
+    assert len(answer.hits) == 5
+
+
+async def test_a_narrowed_document_leaves_every_other_readers_page_at_the_head_check(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace(shards, "cs-narrow")
+    await _docs(entry, 12)
+    _embeds(monkeypatch, entry)
+    narrow = _narrow(entry)
+    await _group(entry, _uri(ZEBRA), narrow)
+    ana = narrow.members[0].principal
+    # The chunk's code row under the namespace-wide group stays until a merge: the leg may
+    # still return it, and the head, now ana's, refuses it.
+    found = await _search(entry)
+    assert _uri(ZEBRA) not in {h.source_uri for h in found.hits} and found.coverage == []
+    found = await _search(entry, [ana])
+    assert found.hits[0].source_uri == _uri(ZEBRA)
+    # Widened back, everyone reads it again.
+    await _group(entry, _uri(ZEBRA), namespace_group(entry.ns_id, DIRECT))
+    found = await _search(entry)
+    assert found.hits[0].source_uri == _uri(ZEBRA)
+    assert np.isfinite(found.hits[0].score)
+
+
+async def test_a_whole_org_search_sends_one_candidate_statement_to_each_shard(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace(shards, "cs-org")
+    other = await directory_cases.place(entry.org, "more", shards.pooled[1])
+    assert other.shard_of_bucket(0) != entry.shard_of_bucket(0)
+    await _docs(entry, 12)
+    await _docs(other, 12)
+    await refresh_term_stats(shards.pooled)
+    _embeds(monkeypatch, entry)
+    # "plain" is in eleven chunks of each namespace, past a target of two: each namespace's
+    # list is cut at its own boundary, inside its shard's one statement.
+    monkeypatch.setattr(settings, "knowledge_content_lexical_postings_per_term", 1)
+    monkeypatch.setattr(settings, "knowledge_content_lexical_df_share_cap", 1.0)
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[content_search.OP], content_search.ORG, 60_000)
+    tag = f"it-cs-org-{uuid.uuid4().hex[:12]}"
+    with ch.query_tag(tag):
+        answer = await content_search.search(
+            entry.org,
+            [entry.namespace, other.namespace],
+            "zebra crossing plain",
+            principals(),
+            limit=5,
+            whole_org=True,
+        )
+    assert (answer.shards, answer.answered) == (2, 2)
+    assert [(c.reason, c.lexical, c.namespaces) for c in answer.coverage] == [
+        ("lexical_capped", "capped", ["docs", "more"])
+    ]
+    client = ch_client_from_env()
+    try:
+        client.command("SYSTEM FLUSH LOGS")
+        # The log cuts the statement's text: the candidate statement is the search's one
+        # read of a shard's postings.
+        found = client.query(
+            "SELECT current_database FROM system.query_log "
+            "WHERE type = 'QueryFinish' AND splitByChar(' ', log_comment)[1] = {tag:String} "
+            "AND has(tables, current_database || '.postings') AND event_date >= yesterday()",
+            parameters={"tag": tag},
+        ).result_rows
+    finally:
+        client.close()
+    held = {shards.databases[shards.pooled.index(e.shard_of_bucket(0))] for e in (entry, other)}
+    assert sorted(db for (db,) in found) == sorted(held)
+
+
+@pytest.mark.parametrize("ranges", cut_ranges_bounds())
+async def test_a_candidate_statement_of_both_legs_over_hundreds_of_namespaces_runs(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, ranges: int
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_content_lexical_cut_ranges", ranges)
+    entry = await _namespace(shards, "cs-wide")
+    shard = entry.shard_of_bucket(0)
+    # 240 namespaces on the shard, each a slice, a withheld copy source and five terms, four
+    # cut at a key and one limited: the cut reads take the setting's ranges, at its default
+    # and at its cap, and the statement holds the server's default parse limits.
+    ns_ids = list(range(entry.ns_id, entry.ns_id + WIDEST))
+    scope = widest_scope(principals(), ns_ids)
+    slices, queries, reads, idfs = widest_reads(ns_ids, _query(entry, 0, 1))
+    sql, params, run_with = store.candidate_sql(
+        entry.org_id, ns_ids, slices, queries, scope, reads, idfs, 10.0,
+        keep=10, lexical=1600, coarse=8,
+    )  # fmt: skip
+    assert len(params["x_run_term"]) == ranges and len(params["x_limited"]) == WIDEST
+    assert run_with == {}
+    client = await content_directory.search_client(shard)
+    candidate = store.candidate_settings(threads=4, min_rows=0, query_id="")
+    found = await store.candidates(client, shard, entry.org_id, sql, params, candidate)
+    assert not found.vector and not found.lexical and set(found.placed) == {entry.ns_id}
+
+
+# A `ch_cluster` of '', and one the test ClickHouse lists no cluster of: both kill on the
+# server alone.
+@pytest.mark.parametrize("cluster", ["", "no_such_cluster"])
+async def test_a_kill_of_a_statement_already_ended_is_done(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, cluster: str
+) -> None:
+    monkeypatch.setattr(settings, "ch_cluster", cluster)
+    client = await content_directory.search_client(shards.pooled[0])
+    # No statement runs under the id: the server answers NOTHING_TO_KILL.
+    await store.cancel(client, uuid.uuid4().hex)
+
+
+# -- the glossary leg -----------------------------------------------------------------------
+
+PHOENIX = {"term": "Phoenix", "aliases": ["payment migration"]}
+
+
+def _defines(monkeypatch: pytest.MonkeyPatch, defined: dict[tuple[str, str], Any]) -> None:
+    """The governed definitions of each (org, namespace) of `defined`, served by the term
+    leg's match to a query that holds one of their names, as it serves them."""
+
+    async def named_definitions(org: str, namespace: str, query: str) -> NamedDefinitions:
+        value = defined.get((org, namespace))
+        names = [value["term"], *value["aliases"]] if value else []
+        if not glossary_search.held_names(query, names):
+            return NamedDefinitions("complete")
+        sha = hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+        key = f"definition/{value['term'].lower()}"
+        found = SharedDefinition(key, value, (org, namespace), datetime.now(UTC), "ev", 2, sha)
+        return NamedDefinitions("complete", [found], {key: names})
+
+    monkeypatch.setattr(glossary_search, "named_definitions", named_definitions)
+
+
+async def _vectors(entry: content_directory.Entry, texts: dict[int, str]) -> None:
+    """Documents `texts` (index to text) written with their vectors, document `i` in cluster
+    `i % CLUSTERS`."""
+    writes = [_write(entry, text, uri=_uri(i)) for i, text in texts.items()]
+    assert await cw.write(entry.org, entry.namespace, 0, writes) == [None] * len(writes)
+    vectors = []
+    for i in texts:
+        [head] = await _heads(entry, _uri(i))
+        vectors.append(
+            Embedded(
+                doc_key=doc_address(_uri(i)),
+                content_version=head.content_version,
+                chunk=0,
+                model=entry.models[0],
+                values=_values(entry, i),
+                scale=0.01,
+                input_hmac=b"\x01" * 32,
+                hidden=False,
+                hidden_passage=0,
+            )
+        )
+    assert await cw.submit_vectors(entry, vectors) == [True] * len(texts)
+
+
+def _far(i: int) -> bool:
+    """Whether document `i` lies outside the query's cluster (`_embeds`)."""
+    return i % CLUSTERS != ZEBRA % CLUSTERS
+
+
+async def _glossary_search(
+    entry: content_directory.Entry,
+    query: str,
+    *,
+    limit: int = 5,
+    readers: Sequence[bytes] = (),
+    **kw: Any,
+) -> content_search.ContentAnswer:
+    caller = principals() | frozenset(readers)
+    return await content_search.search(
+        entry.org, [entry.namespace], query, caller, limit=limit, **kw
+    )
+
+
+async def test_an_alias_finds_a_passage_that_says_only_the_term_within_the_quarter(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A governed definition of Phoenix with the other name `payment migration`: a query for
+    payment migration finds a passage that says only Phoenix, glossary-only, with its name,
+    and one shard statement carries the name; without the leg it does not. The vector leg
+    fuses only the query's cluster, so a far passage is in neither leg's candidates without
+    the names."""
+    monkeypatch.setattr(settings, "knowledge_content_fusion_depth", 3)
+    entry = await _namespace(shards, "cs-alias")
+    texts = {i: f"plain text number {i}" for i in range(12)}
+    texts[6] = "Phoenix ships to every region next week"
+    assert _far(6)
+    await _vectors(entry, texts)
+    _embeds(monkeypatch, entry)
+    _defines(monkeypatch, {(entry.org, entry.namespace): PHOENIX})
+    params: list[Any] = []
+    sent = _sent(monkeypatch, params)
+    off = await _glossary_search(entry, "payment migration status", glossary=False)
+    assert _uri(6) not in {h.source_uri for h in off.hits} and off.glossary is None
+    sent.clear()
+    params.clear()
+    on = await _glossary_search(entry, "payment migration status", glossary=True)
+    assert sent == [entry.shard_of_bucket(0)]
+    assert params[0]["x_sought"] == [[term_id("phoenix")]]
+    assert params[0]["x_names"] == [[term_id("payment"), term_id("migration")]]
+    named = [h for h in on.hits if h.glossary_name]
+    assert [(h.source_uri, h.glossary_name, h.text) for h in named] == [
+        (_uri(6), "Phoenix", texts[6])
+    ]
+    assert named[0].vector_rank is None and named[0].lexical_rank == 1
+    assert on.glossary is not None and on.glossary.status == "expanded"
+    assert [d.namespace for d in on.glossary.definitions] == [entry.namespace]
+    assert on.coverage == []
+
+
+async def test_a_name_two_namespaces_in_scope_define_differently_adds_nothing(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = f"cs-atlas-{uuid.uuid4().hex[:8]}"
+    entries = [
+        await directory_cases.place(org, name, shards.pooled[0]) for name in ("docs", "team")
+    ]
+    for entry in entries:
+        await _vectors(entry, {i: f"Atlas notes number {i}" for i in range(4)})
+    _embeds(monkeypatch, entries[0])
+    _defines(
+        monkeypatch,
+        {
+            (org, "docs"): {"term": "event loop", "aliases": ["Atlas"]},
+            (org, "team"): {"term": "thread pool", "aliases": ["Atlas"]},
+        },
+    )
+
+    async def readable_namespaces(org: str, namespace: str, names: list[str]) -> list[str]:
+        return [namespace, *(n for n in names if n != namespace)]
+
+    # The read check of each compared namespace is the cell's, which the leakage tests run.
+    monkeypatch.setattr(glossary_search, "readable_namespaces", readable_namespaces)
+    params: list[Any] = []
+    _sent(monkeypatch, params)
+    answer = await content_search.search(
+        org, ["docs", "team"], "how does Atlas work", principals(), limit=5,
+        glossary=True, glossary_namespaces=["docs", "team"],
+    )  # fmt: skip
+    assert answer.glossary is not None and answer.glossary.status == "ambiguous"
+    assert sorted(d.namespace for d in answer.glossary.definitions) == ["docs", "team"]
+    assert params and all("x_names" not in p for p in params)
+    assert not any(h.glossary_name for h in answer.hits)
+
+
+async def test_a_page_of_twenty_serves_at_most_five_glossary_only_passages(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Thirty far passages say only Phoenix; the vector leg fuses the forty near ones. A
+    page of 20 serves 5 of the thirty, at their fused ranks."""
+    monkeypatch.setattr(settings, "knowledge_content_fusion_depth", 40)
+    entry = await _namespace(shards, "cs-quarter")
+    near = [i for i in range(160) if not _far(i)][:40]
+    far = [i for i in range(160) if _far(i)][:30]
+    texts = {i: f"plain text number {i}" for i in near}
+    texts |= {i: f"Phoenix status report {i}" for i in far}
+    await _vectors(entry, texts)
+    _embeds(monkeypatch, entry)
+    _defines(monkeypatch, {(entry.org, entry.namespace): PHOENIX})
+    answer = await _glossary_search(entry, "payment migration", limit=20, glossary=True)
+    assert len(answer.hits) == 20
+    places = [i for i, h in enumerate(answer.hits) if h.glossary_name == "Phoenix"]
+    assert len(places) == 5
+    assert all(answer.hits[i].source_uri in {_uri(j) for j in far} for i in places)
+    # At their fused ranks: each one's score orders it among the ordinary hits.
+    scores = [h.score for h in answer.hits]
+    assert scores == sorted(scores, reverse=True)
+
+
+async def test_a_glossary_only_passage_the_caller_cannot_read_is_never_served(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_content_fusion_depth", 3)
+    entry = await _namespace(shards, "cs-alias-narrow")
+    texts = {i: f"plain text number {i}" for i in range(12)}
+    texts[6] = "Phoenix ships to every region next week"
+    await _vectors(entry, texts)
+    _embeds(monkeypatch, entry)
+    _defines(monkeypatch, {(entry.org, entry.namespace): PHOENIX})
+    narrow = _narrow(entry)
+    await _group(entry, _uri(6), narrow)
+    ana = narrow.members[0].principal
+    found = await _glossary_search(entry, "payment migration status", glossary=True)
+    assert _uri(6) not in {h.source_uri for h in found.hits}
+    assert not any(h.glossary_name for h in found.hits)
+    # Its reader is served it, with its name.
+    found = await _glossary_search(entry, "payment migration status", readers=[ana], glossary=True)
+    assert [h.source_uri for h in found.hits if h.glossary_name == "Phoenix"] == [_uri(6)]

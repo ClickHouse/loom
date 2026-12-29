@@ -1594,6 +1594,10 @@
               "body",
               "options"
             ],
+            "source_consolidate": [
+              "body",
+              "options"
+            ],
             "source_exclude": [
               "body",
               "options"
@@ -1627,6 +1631,10 @@
               "options"
             ],
             "source_parse_links": [
+              "body",
+              "options"
+            ],
+            "source_presenter_set": [
               "body",
               "options"
             ],
@@ -4250,6 +4258,10 @@
         "bulk_delete": [
           "source_uris"
         ],
+        "collections": [
+          "cursor",
+          "include_document_counts"
+        ],
         "dedup_list": [
           "limit",
           "include_chunk_clusters"
@@ -4269,6 +4281,7 @@
         ],
         "get": [
           "source_uri",
+          "namespace",
           "include_superseded",
           "lines",
           "chars",
@@ -4297,6 +4310,7 @@
         ],
         "get_pages": [
           "source_uri",
+          "namespace",
           "chars",
           "lines",
           "reply_chars",
@@ -4349,6 +4363,7 @@
           "ingestion_id"
         ],
         "list": [
+          "namespace",
           "tags",
           "tags_every",
           "include_superseded",
@@ -4428,6 +4443,9 @@
           "machine_authored",
           "recheck_permissions",
           "extra"
+        ],
+        "sources": [
+          "namespace"
         ],
         "synthesize": [
           "source_uris",
@@ -5077,6 +5095,7 @@
               "agent_id",
               "valid_at",
               "valid_to",
+              "ttl_seconds",
               "namespace",
               "if_record_version",
               "derived_from_run",

@@ -571,8 +571,11 @@ async def test_a_shared_tombstone_is_never_sent_through_the_clickhouse_retiremen
 
 @pytest.fixture
 def sends(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """What the held job's send and its completion do, in order."""
+    """What the held job's send and its end do, in order."""
     done: list[str] = []
+
+    async def finish_held(job: jobs.Job) -> None:
+        done.append("finish")
 
     async def complete(job: jobs.Job) -> None:
         done.append("complete")
@@ -580,18 +583,42 @@ def sends(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     async def fail(job: jobs.Job, error: str, *, retry_after_s: float) -> None:
         done.append(f"fail {retry_after_s}")
 
+    monkeypatch.setattr(jobs, "finish_held", finish_held)
     monkeypatch.setattr(jobs, "complete", complete)
     monkeypatch.setattr(jobs, "fail", fail)
     return done
 
 
-async def test_a_held_job_is_sent_under_its_lease_then_completed(
+async def test_a_held_job_is_sent_under_its_lease_then_deleted(
     sends: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Fails when the job is left done: a purge of the head would wait its send out."""
     from server.core import rmt_carry
 
     async def send(batch: Any) -> None:
         assert rmt_carry.lease_end() == batch[0].deadline
+        sends.append("send")
+
+    monkeypatch.setattr(shared_publish, "send", send)
+    await shared_publish.send_held(_job())
+    assert sends == ["send", "finish"]
+
+
+@pytest.mark.parametrize("by", ["client", "driver"])
+async def test_a_held_job_whose_insert_was_sent_again_is_left_done(
+    sends: list[str], monkeypatch: pytest.MonkeyPatch, by: str
+) -> None:
+    """Fails when the job is deleted while its first insert may still run on the server: a
+    purge would not wait that insert out."""
+    from server.core import rmt_carry
+
+    async def send(_batch: Any) -> None:
+        rmt_carry.note_send("cut")  # its connection dropped before an answer
+        if by == "client":
+            rmt_carry.note_send("again")
+            rmt_carry.note_ended("again")
+        else:  # the driver's own resend carries the same id
+            rmt_carry.note_ended("cut", resent=True)
         sends.append("send")
 
     monkeypatch.setattr(shared_publish, "send", send)
@@ -622,7 +649,7 @@ async def test_a_held_job_a_fence_took_is_left_to_it(
         raise jobs.JobLost("scrubbed")
 
     monkeypatch.setattr(shared_publish, "send", send)
-    monkeypatch.setattr(jobs, "complete", lost)
+    monkeypatch.setattr(jobs, "finish_held", lost)
     await shared_publish.send_held(_job())
     # Neither released nor failed: the fence that took it waited the send out.
     assert sends == ["send"]

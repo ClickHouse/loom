@@ -29,6 +29,9 @@ class LoomServerError(Exception):
 
     code: str = "INTERNAL_ERROR"
     status_code: int = 500
+    # What a `degraded` note says of the error where an answer is served without the part
+    # that raised it; empty for its code and message.
+    noted_as: str = ""
 
     def __init__(self, message: str = "", **extra: Any) -> None:
         super().__init__(message)
@@ -376,11 +379,9 @@ class ValidationError(LoomServerError):
     `term_kind` for a term sent beside `document`, `document_source` or `document_day`,
     and with `mirror_purges_without_namespace` and `field` `mirror_purges` for
     `mirror_purges` sent without `namespace`.
-    `grants.create` answers it with `reason` `nothing_to_preview` for `dry_run` or
-    `preview_sha256` sent with a subject other than `public`, whose grant has no dry run,
-    and with `public_grant_restricted`, `public_grant_role` or `public_grant_field_classes`
-    for a grant to `public` of a restricted collection, of a role above viewer or that
-    lists `field_classes`; nothing was written.
+    `grants.create` answers it with `reason` `public_grant_restricted`, `public_grant_role`
+    or `public_grant_field_classes` for a grant to `public` of a restricted collection, of a
+    role above viewer or that lists `field_classes`; nothing was written.
     Every read op, and `erasure.speaker_preview`, answers it with `reason`
     `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
     reply budget with one item kept, clipped where it can be, or its text through its first
@@ -1124,7 +1125,9 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     person or service account behind it, or a service account's correction, mark or
     withdraw); the message names no email. `knowledge.source.add` answers it with `reason:
     admin_required` for a `tier_override_reason` from a caller who is no admin of the
-    namespace. `memory.set_aside` answers it with `reason:
+    namespace, and `knowledge.source.update` with `reason: org_admin_required` for a Drive
+    source's terms attestation from a caller who is no org admin in their own right.
+    `memory.set_aside` answers it with `reason:
     not_permitted` when every kind row at the key the caller can read is another
     person's: only a team row or the caller's own is set aside, whatever the caller's
     role. Every op answers it with `reason: subject_refused` when the subject a trusted
@@ -2308,8 +2311,9 @@ class ErasureRunningError(LoomServerError):
     item pinned again or marked drifted) while an erasure of the namespace or of an item's
     namespace that row names, or of the person who drew the items when it copies an item
     row, is unfinished or finished after the request began. A content shard's writer
-    answers it while its namespace's directory row is `dropping`
-    (docs/architecture/content-directory.md)."""
+    answers it while its namespace's directory row is `dropping`, and
+    `knowledge.legal_hold.place` while an erasure of a content namespace the hold would keep
+    is between its hold read and its key deletion (docs/architecture/content-directory.md)."""
 
     code = "ERASURE_RUNNING"
     status_code = 409
@@ -2464,7 +2468,9 @@ class OverloadedError(LoomServerError):
     replica lacks the composite reads table (`reason: "rollout_incomplete"`,
     `retry_after_s` 30; nothing was written); `erasure.suppressions_remove` while another
     Remove of the same keep-out entry held its claim past the 5 s wait (`retry_after_s` 1;
-    nothing was removed); the
+    nothing was removed); a reject by `memory.change_request_decide` while another reject
+    of the same change held its claim past the 5 s wait (`reason: "change_request_busy"`,
+    `retry_after_s` 1; nothing was written); the
     assistant while this web process already runs its limit of answers in the namespace
     (`reason: "answer_slots"`, `retry_after_s` 5), or under an audience while a live replica
     runs a build that does not read an answer token's audience (`reason:
@@ -2534,7 +2540,8 @@ class OverloadedError(LoomServerError):
     an archive import (`knowledge.source.import_archive`), a source's assignment to a
     worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
-    `.update`), an assignment or its preview with `access: mirrored`, a push source's
+    `.update`), an assignment or its preview with `access: mirrored`, a
+    `knowledge.source.add` with `access: observed` (not its dry run), a push source's
     assignment or its preview, a table source's that sets `owner_webhook` or `derived`, a
     `webhook.register` with `source.erasure_notice`, a `webhook.register` naming
     `source.state_changed` while a live replica lacks the outbox's source columns, a
@@ -2756,12 +2763,14 @@ class BackendUnavailableError(LoomServerError):
     moved again after the read had read the directory a second time, and a namespace's
     writer with `reason: "namespace_restoring"` and a 30 s wait while its namespace is being
     restored: resend the call. A namespace's writer (docs/architecture/content-writers.md)
-    answers it with `reason: "writer_starting"` and the wait until it starts, or while an
-    operation holds its lease, having written nothing; with `reason: "namespace_moved"`
-    when the namespace moved during the write; and with `reason: "outcome_unknown"` and
-    `outcome_unknown: true` when it lost its lease during the write, or its holder failed
-    or did not answer, so the write may have landed: read the documents back before
-    sending them again.
+    answers it with `reason: "writer_starting"`, having written nothing: with the wait until
+    it starts, or while an operation holds its lease; or with the store's wait, at least
+    1 s, when a store timed out, lost its connection or had a full pool before the writer
+    sent any of the write, so a store outage answers as a writer starting. It answers it
+    with `reason: "namespace_moved"` when the namespace moved during the write, and with
+    `reason: "outcome_unknown"` and `outcome_unknown: true` when it lost its lease during
+    the write, or its holder failed or did not answer, so the write may have landed: read
+    the documents back before sending them again.
     `memory.instructions_plan` answers it when each of its two passes read a memory
     that changed between the pass's two reads of it: resend the call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
@@ -2824,6 +2833,12 @@ class BackendUnavailableError(LoomServerError):
     "card_shown_unverified"`, `retryable: true` and a 5 s wait when an example's
     `knowledge.get` names a card whose look-up could not tell whether the probe's reader
     is shown it: nothing was written, so resend the call.
+    A grant to a person, a group or `everyone` (`grants.create`, `.invite`, `.approve`, a
+    join, and every other write of such a grant), and a person's source add, assignment
+    or acknowledgement that may need a collection-wide acknowledgement, answer it with
+    `reason: "fleet_unread"` and `retryable: true` while the versions the live processes
+    run cannot be read, so whether acknowledgements are kept is not known: nothing was
+    written, so resend the call.
     A write that makes or writes a namespace's mirror (`knowledge.source.add` of a
     mirrored source, `knowledge.source.worker.put` and `.put_identities` of one) answers it
     when the deployment's mirror latch could not be set first: nothing was written to the
@@ -3500,6 +3515,10 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "NO_OPERATOR_CREDENTIAL": ("configuration", False),
     # The router's operator API names a cell the directory does not hold: a settled answer.
     "NO_SUCH_CELL": ("input", False),
+    # The router's move routes name a move the directory does not hold, or a step the move's
+    # state or owner refuses: a settled answer, nothing was done.
+    "NO_SUCH_MOVE": ("input", False),
+    "MOVE_REFUSED": ("input", False),
     # A cell's administration read before `loom cell automation` registered its bots.
     "ADMINISTRATION_UNPROVISIONED": ("configuration", False),
     # The router's administration census or point read names a cell that is not serving and
@@ -3555,14 +3574,16 @@ def error_class(code: str, status: int) -> tuple[ErrorCategory, bool]:
 
 
 def coded_statuses() -> dict[str, int]:
-    """Every `LoomServerError` code and its HTTP status, for a failure recorded by its
-    code alone. Walked on each call, not cached: a subclass imported later must not read
-    as a code no class declares."""
+    """Every `LoomServerError` code and the HTTP status of the class that declares it, for a
+    failure recorded by its code alone: a subclass that inherits its code answers its own
+    status only where it is raised. Walked on each call, not cached: a subclass imported
+    later must not read as a code no class declares."""
     out: dict[str, int] = {}
     stack: list[type[LoomServerError]] = [LoomServerError]
     while stack:
         cls = stack.pop()
-        out[cls.code] = int(cls.status_code)
+        if "code" in vars(cls):
+            out[cls.code] = int(cls.status_code)
         stack.extend(cls.__subclasses__())
     return out
 

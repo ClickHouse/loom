@@ -549,6 +549,13 @@ def test_a_turn_that_must_stop_still_retires_what_was_decided_before(
     assert deletes.deleted == [MOVED] and turn.removed == 1
 
 
+def _confirmed(uris: list[str], turn: source_sync.TurnResult, **kw: Any) -> source_sync.Retired:
+    """`retire_confirmed` over `uris`: what it did, in the record it fills."""
+    got = source_sync.Retired()
+    asyncio.run(source_sync.retire_confirmed(_source(), uris, run(), turn, into=got, **kw))
+    return got
+
+
 def test_an_address_an_item_moved_away_from_is_recorded_by_its_lookup(
     inserts: list[list[dict[str, Any]]],
     sync: dict[str, Any],
@@ -558,11 +565,104 @@ def test_an_address_an_item_moved_away_from_is_recorded_by_its_lookup(
     deletes = Deletes(set())
     monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
     turn = source_sync.TurnResult()
-    asyncio.run(source_sync._retire_moved(_source(), MOVED, run(), turn))
+    asyncio.run(source_sync.retire_confirmed(_source(), [MOVED], run(), turn))
     assert deletes.deleted == [MOVED] and turn.removed == 1
     recorded, settled = inserts
     assert [(r["cause"], _decided(r)) for r in recorded] == [("store_retired", Decided("lookup"))]
     assert _states(settled) == {MOVED: "removed"}
+
+
+def test_confirmed_addresses_are_recorded_a_page_at_a_time_and_counted_as_retired(
+    inserts: list[list[dict[str, Any]]],
+    sync: dict[str, Any],
+    records: Records,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when each confirmed retirement writes its own two record inserts, or when an
+    address another writer holds now is answered as retired."""
+    deletes = Deletes(set())
+    monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
+
+    async def free(src: KnowledgeSource, uri: str) -> bool:
+        return uri != KEPT  # another writer holds it now
+
+    monkeypatch.setattr(source_sync, "_free", free)
+    turn = source_sync.TurnResult()
+    answer = _confirmed([GONE, KEPT, MOVED], turn)
+    assert answer == source_sync.Retired(3, {GONE, MOVED}) and turn.removed == 2
+    recorded, settled = inserts
+    assert _states(recorded) == {GONE: "candidate", KEPT: "candidate", MOVED: "candidate"}
+    assert _states(settled) == {GONE: "removed", KEPT: "cancelled", MOVED: "removed"}
+
+
+def test_confirmed_retirements_out_of_time_answer_how_far_they_got(
+    inserts: list[list[dict[str, Any]]],
+    sync: dict[str, Any],
+    records: Records,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deletes = Deletes(set())
+    monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
+    turn = source_sync.TurnResult()
+    answer = _confirmed([GONE, MOVED], turn, out_of_time=lambda: bool(deletes.deleted))
+    assert answer == source_sync.Retired(1, {GONE}) and deletes.deleted == [GONE]
+    assert _states(inserts[-1]) == {GONE: "removed", MOVED: "cancelled"}
+
+
+def test_confirmed_retirements_out_of_time_before_they_start_write_nothing(
+    inserts: list[list[dict[str, Any]]],
+    sync: dict[str, Any],
+    records: Records,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pass whose bounds are reached before its first retirement still writes
+    a page's candidate records, and settles them all `cancelled`, every time it runs."""
+    deletes = Deletes(set())
+    monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
+    turn = source_sync.TurnResult()
+    answer = _confirmed([GONE, MOVED], turn, out_of_time=lambda: True)
+    assert answer == source_sync.Retired() and deletes.deleted == [] and inserts == []
+
+
+def test_confirmed_retirements_page_and_stop_where_the_time_ran_out(
+    inserts: list[list[dict[str, Any]]],
+    sync: dict[str, Any],
+    records: Records,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a later page is told apart from an earlier one by the wrong offset: an
+    address the stop left untried taken as refused, or the answer pointing past it."""
+    monkeypatch.setattr(document_removals, "MAX_ADDRESSES", 2)
+    a, b, c, d, e = (f"kb://eng/{n}.md" for n in "abcde")
+    deletes = Deletes({c})  # a hold placed since the turn's read refuses c
+    monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
+    asked: list[str] = []
+
+    async def free(src: KnowledgeSource, uri: str) -> bool:
+        asked.append(uri)
+        return True
+
+    fresh: list[list[str]] = []
+
+    async def held_documents(org: str, ns: str, uris: Sequence[str], *, held: Any) -> Any:
+        if held is not None:
+            return {}
+        fresh.append(list(uris))
+        return {uri: (11,) for uri in uris if uri in (c, d)}
+
+    monkeypatch.setattr(source_sync, "_free", free)
+    monkeypatch.setattr(legal_holds, "held_documents", held_documents)
+    turn = source_sync.TurnResult()
+    answer = _confirmed([a, b, c, d, e], turn, out_of_time=lambda: len(asked) == 3)
+    assert answer == source_sync.Retired(3, {a, b}, {c}) and deletes.deleted == [a, b]
+    assert (turn.removed, turn.deferred) == (2, 1)
+    assert fresh == [[c]] and [call["docs"] for call in records.deferrals] == [{c: (11,)}]
+    assert [_states(rows) for rows in inserts] == [
+        {a: "candidate", b: "candidate"},
+        {a: "removed", b: "removed"},
+        {c: "candidate", d: "candidate"},
+        {c: "cancelled", d: "cancelled"},
+    ]
 
 
 def test_a_removed_or_paused_worker_source_still_names_its_profile() -> None:

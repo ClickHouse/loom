@@ -11,12 +11,15 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
+from server.core.ch_writes import batched_insert_settings
 from server.core.datetimes import naive_utc_now
 from server.embedding.documents import document_vector, document_vectors
 from server.llm import customer
 from server.memory.app.projection_errors import record_input_projection_failure
 from server.memory.app.sensitive_passages import embed_chunks_of
 from server.memory.domain import chunk_shape
+from server.memory.domain.provenance import source_class_for
+from server.memory.domain.set_chunk_session import CAPTURE_SOURCE
 
 log = logging.getLogger(__name__)
 
@@ -280,17 +283,34 @@ async def _embed_chunks(embedder: Any, texts: list[str]) -> list[list[float]]:
         return out
 
 
+def request_class(input: Any) -> str:
+    """The class a request's verbatim chunks store: the one its turns' evidence rows take
+    (`extract.evidence._write_source_evidence`), its declared downgrade, else
+    `extracted`."""
+    return source_class_for(default="extracted", requested=input.source_class)
+
+
 async def write_memory_chunks(
     input: Any,
     msgs: list[dict[str, str]],
     parent_memory_keys: list[str] | None = None,
     evidence_ids: list[str] | None = None,
+    label: Mapping[str, Any] | None = None,
+    *,
+    source_class: str | None = None,
 ) -> None:
     """Write verbatim chunks of the conversation to loom.memory_chunks.
 
     Parallel to the extracted-fact layer — preserves raw text so future
     searches recover what the extractor missed. Same embedder + dim as the
-    fact layer so cosine is comparable. Fail-open.
+    fact layer so cosine is comparable. Fail-open. `label`: the label columns
+    (`label_scope.DEPENDENT_COLUMNS`) of chunks stored in a derived shadow, which a
+    read serves only under that label; None for chunks of the namespace itself.
+
+    Each chunk row stores the class of the request that wrote it (`request_class`), or
+    `source_class`, as given, when the caller read it from the turns it re-cuts (the
+    retry of a failed chunk write): memory.ask's probation holds a chunk by that class,
+    with no read of its links (`probation.chunk_held_by_row`).
     """
     import hashlib
     import uuid
@@ -322,11 +342,10 @@ async def write_memory_chunks(
     session_id = getattr(input, "session_id", "") or uuid.uuid4().hex
     parent_keys = list(dict.fromkeys(k for k in (parent_memory_keys or []) if k))
     parent_memory_key = next((k for k in parent_keys if k), "")
-    source_resource_id = (
-        f"memory.set_from_messages:{session_id}" if session_id else "memory.set_from_messages"
-    )
+    source_resource_id = f"{CAPTURE_SOURCE}:{session_id}" if session_id else CAPTURE_SOURCE
 
     now = naive_utc_now()
+    stored_class = request_class(input) if source_class is None else source_class
     evidence_line_refs = message_line_evidence_refs(msgs, evidence_ids or [])
     chunk_payloads = [
         (i, chunk, line_start, line_end) for i, (chunk, line_start, line_end) in enumerate(chunks)
@@ -362,8 +381,10 @@ async def write_memory_chunks(
                 "line_start": int(line_start),
                 "line_end": int(line_end),
                 "source_url": source_resource_id,
+                "source_class": stored_class,
                 "created_at": now,
                 "tombstoned_at": None,
+                **(label or {}),
             }
         )
         spans.append((int(i), content_sha256, int(line_start), int(line_end)))
@@ -393,8 +414,20 @@ async def write_memory_chunks(
     # and with it every other insert in that flush.
     from server.memory.store.refusals import insert_content_rows
 
+    if label is not None:
+        # A person erasure and its census find a chunk stored apart only through its links
+        # (`apart_turns`), so they are committed before the chunks, and a failed write
+        # raises before any chunk is stored: the caller records it as `memory_chunks_apart`,
+        # whose retry stores this call's chunks and links alone. No `memory_chunk_sources`
+        # failure is recorded for them: its repair writes the links of chunks that are
+        # already stored, which an erasure would not find until it ran.
+        await ch.insert(SOURCES_TABLE, provenance_rows, settings=batched_insert_settings())
+        await insert_content_rows(ch, "loom.memory_chunks", rows)
+        return
     await insert_content_rows(ch, "loom.memory_chunks", rows)
     if provenance_rows:
+        # After the chunks and not waited for: a chunk row stores its class, so the hold
+        # of a chunk this write stored reads no link.
         try:
             await ch.insert(
                 SOURCES_TABLE,
@@ -408,9 +441,14 @@ async def write_memory_chunks(
                 projection="memory_chunk_sources",
                 error=e,
                 memory_keys=parent_keys,
+                # This request's chunks and the lines each of its turns holds in them: the
+                # retry links these chunks to these turns alone, since every request of a
+                # session numbers its chunks and their lines from its own first message.
                 payload={
                     "session_id": session_id,
                     "chunk_count": len(rows),
                     "source_resource_id": source_resource_id,
+                    "chunks": [list(span) for span in spans],
+                    "evidence_refs": [list(ref) for ref in evidence_line_refs],
                 },
             )

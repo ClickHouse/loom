@@ -253,7 +253,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `stated_dates_only` | `bool` | `False` | With a time field: leave out a memory whose world start was not stated by its writer (the coverage counts it). |
 | `include_superseded` | `bool` | `False` | Forwarded to the retrieval leg; the retired rows then stay in the synthesis window, each line labelled `[superseded <date>; replaced by <key>]`, so the answer can say what a value was before and what replaced it. |
 | `precedents` | `bool \| None` | `None` | Precedent reuse: serve the earlier synthesized answer to this question+shape when the synthesis window is byte-identical (same keys, same content hashes) to the one it was written from; no LLM call. |
-| `llm_cache` | `bool \| None` | `None` | Exact-prompt LLM response cache: every synthesis-path call is read from loom.llm_response_cache by the sha256 of its full prompt before the provider is called. |
+| `llm_cache` | `bool \| None` | `None` | Exact-prompt LLM response cache for the synthesis-path calls, except a call whose prompt holds a raw session turn, a source passage (`bodies: "source"`), `recent_messages` or a run's notes, and the consistency judge of an ask that sent one. |
 | `depth` | `Literal['auto', 'excerpt', 'raw']` | `'auto'` | Reading depth. "excerpt" answers from fact excerpts only (the default behaviour). "raw" also opens the source turns behind the most relevant facts (one selection call, a bounded evidence read, one more synthesis) on every call. "auto"… |
 | `deep_select` | `Literal['llm', 'top'] \| None` | `None` | How the raw read chooses what to open: "llm" (one selection call over the pool) or "top" (the top-ranked memories, no LLM — a deterministic descent from the ranked facts to their source turns). |
 | `deep_first` | `bool \| None` | `None` | When the deep pass is known upfront, synthesize once with the raw turns (None/True) or run the excerpt synthesis beside the selector, then the deep one (False). |
@@ -296,8 +296,8 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `synth_model` | `str` | Synthesis routing (two-tier cascade, LOOM_MEMORY_ASK_SYNTH_MODEL_CHEAP). |
 | `route_tier` | `Literal['', 'cheap', 'mid', 'strong']` | The synthesis tier that answered: cheap, mid or strong; empty when nothing was synthesized. |
 | `route_reason` | `str` | The routing rule that chose `route_tier` ("single_tier" when the cascade is off); empty when nothing was synthesized. |
-| `llm_cache_hits` | `int` | How many of this ask's LLM calls the exact-prompt response cache served (no provider call, nothing spent) and how many went to the provider. |
-| `llm_cache_misses` | `int` | LLM calls this ask sent to the provider past the response cache. |
+| `llm_cache_hits` | `int` | How many of this ask's LLM calls the exact-prompt response cache served (no provider call, nothing spent); a call kept out of the cache goes to the provider and counts as neither a hit nor a miss. |
+| `llm_cache_misses` | `int` | LLM calls of this ask that read the response cache, found no row and went to the provider; a call kept out of the cache is not counted. |
 | `llm_cache` | `bool` | Whether the cache wrapped this ask at all — the request pin, the traffic class's policy or the deployment default, whichever applied — and the dollars the hits did not spend at the price table (the stored token counts of the served rows). |
 | `llm_cache_saved_usd` | `float` | Dollars the cache hits did not spend, at the price table. |
 | `temporal_consistency` | `float \| None` | What the answer cited, scored without a model call (`cited_sessions` above is the list these are computed on). temporal_consistency: mean window score of the cited rows' dates against the question's bounded window (None = no window / no… |
@@ -333,7 +333,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `grounding` | `Literal['', 'memory', 'mixed']` | "memory": every sentence came from the memories; "mixed": the answer bridged with general knowledge under world_knowledge="allow" and marked those sentences; "": no synthesis ran. |
 | `deep_reason` | `str` | Why the raw read ran: "requested" (depth="raw") or "temporal"; empty when it did not. |
 | `deep_keys` | `list[str]` | The memory keys whose source turns the raw read opened. |
-| `deep_chars` | `int` | Characters of source text the raw read handed the synthesizer. |
+| `deep_chars` | `int` | Characters of the source-turn block the raw read handed the synthesizer: each turn's text with its date, keys, role and fence markers. |
 | `code_hits` | `int` | Code-plane grounding rows the synthesizer saw. |
 | `pool_facts` | `int` | Fact rows and verbatim chunk rows the synthesizer saw. |
 | `pool_chunks` | `int` | Verbatim chunk rows the synthesizer saw. |
@@ -579,7 +579,7 @@ The rows a memory rests on and the evidence about it, or the rows resting on it.
 
 Accept or reject what an agent asked for.
 
-`POST /v1/memory.change_request_decide` · not served over MCP · role `writer` · idempotent · audited · experimental
+`POST /v1/memory.change_request_decide` · not served over MCP · role `writer` · idempotent, no replay · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1500,7 +1500,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `temporal_confidence` | `float` | How precisely the source pinned `temporal_anchor`, 0..1; 0 = unscored. |
 | `pinned` | `bool` | True when the row was saved pinned (`pinned=true` or `memory.pin`): a write that does not pin never replaces it (409 PINNED_CONFLICT). |
 | `actor` | `str` | Who wrote the live version (`human:<subject>` / `process:<subject>`) and how the content entered memory (asserted \| extracted \| observed \| derived \| imported \| external). |
-| `source_class` | `str` | How the content entered memory: asserted \| extracted \| observed \| derived \| imported \| external; `imported` for a row that stores none or an unknown one; for a `chunk:` key its copied class, '' for Loom's own text; '' when not found. |
+| `source_class` | `str` | The class the row is read by: asserted \| extracted \| observed \| derived \| imported \| external, on a decision served with a copied record's people the copied class of the row and that record; '' for a `chunk:` of Loom's own text or no row. |
 | `evidence_class` | `str` | How the writer knows the fact: firsthand \| reported \| inferred; left out when the writer stated none. |
 | `label` | `LabelView \| None` | The row's label, to a reader of the row: the namespaces it is hidden from readers without, and the removals that lapsed. |
 | `source_trace` | `str` | The writer's provenance pointer, e.g. "conversation:&lt;thread_id>"; '' when none. |
@@ -1638,7 +1638,7 @@ Fetch a memory by its UUID (not memory_key).
 | `verification` | `str` | human \| process: attested and unchanged since; stale: the content changed after the attestation; none. |
 | `sensitivity` | `str` | '' \| low \| medium \| high. |
 | `actor` | `str` | Who wrote the live version and how it entered memory. |
-| `source_class` | `str` | How the content entered memory: asserted \| extracted \| observed \| derived \| imported \| external; `imported` for a row that stores no class or an unknown one (`provenance.fenced_class`); '' when not found. |
+| `source_class` | `str` | The class the row is read by: asserted \| extracted \| observed \| derived \| imported \| external; `imported` if it stores none; on a decision served with a copied record's people the copied class of the row and that record; '' when not found. |
 | `label` | `LabelView \| None` | The row's label, to a reader of the row: the namespaces it is hidden from readers without, and the removals that lapsed. |
 | `lock_mode` | `str` | Lock in force and expiry post-action. |
 | `lock_reason` | `str` | Why the lock was set; '' when unlocked or lapsed. |
@@ -2367,7 +2367,7 @@ WHAT: Save a standing fact and protect it.
 | `entity_types` | `dict[str, str] \| None` | `None` | The type of each entity this memory names in `entities` or as an end of `relations`, by the name or an alias of an accepted entity type: stored as the entity's typing in this memory. |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
 | `confidence` | `float` | `1.0` | The writer's own confidence in the fact, 0..1 (1.0 = certain). |
-| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:`… |
+| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:`, `amend:`… |
 | `source_class` | `str \| None` | `None` | Declare that this content came from outside (a tool result, a page, a document): `external`, or `imported`. |
 | `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred']` | `''` | How the writer knows the fact: `firsthand` (seen or done itself), `reported` (told by someone else) or `inferred` (concluded from other facts); '' states none. |
 | `source_resource_id` | `str` | `''` | Provenance pointer to the primary source this fact was cited from — a file path, document id, or URL. |
@@ -2715,7 +2715,7 @@ Typed records of one schema by field filters and predicates, as of a time.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `rows` | `list[MemoryRecordRow]` | The matching records, most recently recorded first: active ones, or under `as_of` the record that applied then, which may be `superseded`. |
+| `rows` | `list[MemoryRecordRow]` | The matching records, most recently recorded first: active ones whose `valid_to` has not passed, or under `as_of` the record that applied then, which may be `superseded`. |
 | `truncated` | `bool` | True when more records matched than `limit`. |
 | `coverage` | `Coverage \| None` | What the answer covers: the past-time block when `known_as_of` or `as_of` was sent, else the records read and what the request's audience withheld. |
 
@@ -2742,6 +2742,7 @@ Write one typed record (schema name + fields, optional validity window); a newer
 | `fields` | `dict[str, RecordFieldInput]` | required | Field name → value and state; names outside the schema or missing required ones are 400, and a field the server sets 422: a hypothesis record's stated_status, stated_at and stated_by, which a write keeps, or an experiment's assessment_id. |
 | `valid_at` | `datetime \| None` | `None` | When the fact became true in the world, between 1970 and 2106; closes the superseded record's `valid_to`. |
 | `valid_to` | `datetime \| None` | `None` | When the fact stops being true, between 1970 and 2106; None = open-ended. |
+| `ttl_seconds` | `int \| None` | `None` | Seconds from the write until the record ends, 60 to ten years, sent instead of `valid_to` and refused for a requirement, hypothesis, experiment or decision record: the server stores `valid_to` as the write time plus this. |
 | `if_record_version` | `str \| None` | `None` | The `version` memory.record.query served for the key's active record, or "absent" for a key it served none: the write is refused 409 PRECONDITION_FAILED when the active record the caller is served differs. |
 | `source_class` | `Literal['derived', 'external', 'imported'] \| None` | `None` | Declare that this record was derived from other content (`derived`) or came from outside Loom (`external`, `imported`), whose text is then fenced as data where a model reads it. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
@@ -2752,14 +2753,14 @@ Write one typed record (schema name + fields, optional validity window); a newer
 | `label_checked` | `bool \| None` | True when the server computed this write's label; null from a server that does not check labels. |
 | `input_namespaces` | `list[str]` | Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). |
 | `record_id` | `str` | The new record's id; every write mints a fresh one. |
-| `field_count` | `int` | Typed field rows written, including fields kept from the superseded record. |
+| `field_count` | `int` | Typed field rows written, including fields kept from the record this write folded onto. |
 | `memory_key` | `str` | The logical key the record landed on: the caller's, or one derived from the schema's identity fields, or "" (anonymous — no supersession). |
 | `key_source` | `Literal['caller', 'identity', 'anonymous']` | Where `memory_key` came from: the caller, the identity fields, or none. |
-| `fold` | `dict[str, Any]` | Supersession is a field-level fold, not a whole-record replace: {agreed, filled_from_prior, added, unioned, changed:[{field, prior, incoming}]} against the record this write superseded; empty when there was none. |
-| `superseded_record_id` | `str` | The key's previously active record, now `superseded`; empty when there was none. |
-| `conflicts` | `int` | Field disagreements with the superseded record written to the conflicts table. |
+| `fold` | `dict[str, Any]` | Supersession is a field-level fold, not a whole-record replace: {agreed, filled_from_prior, added, unioned, changed:[{field, prior, incoming}]} against the record this write folded onto; empty when there was none. |
+| `superseded_record_id` | `str` | The record this write folded onto, now `superseded`; empty when there was none, as when the key's active record had passed its `valid_to`. |
+| `conflicts` | `int` | Field disagreements with the record this write folded onto, written to the conflicts table. |
 | `finding` | `FindingLink \| None` | The lead link the record asserts when its schema declares `link`; left out otherwise, and when a later write of the key stored its record first, which links the key. |
-| `source_class` | `str` | `imported` or `external` when `fold` can hold text copied from outside Loom: the record written or the one it superseded was copied, or names no class; '' otherwise. |
+| `source_class` | `str` | `imported` or `external` when `fold` can hold text copied from outside Loom: the record written or the one it folded onto was copied, or names no class; '' otherwise. |
 
 ## `memory.redact`
 
@@ -3233,7 +3234,7 @@ Save a durable fact to Loom, which teammates and the user's other tools share.
 | `entity_types` | `dict[str, str] \| None` | `None` | The type of each entity this memory names in `entities` or as an end of `relations`, by the name or an alias of an accepted entity type: stored as the entity's typing in this memory. |
 | `files` | `list[str] \| None` | `None` | The repo files this memory is about (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
 | `confidence` | `float` | `1.0` | The writer's own confidence in the fact, 0..1 (1.0 = certain). |
-| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:`… |
+| `source_trace` | `str` | `''` | Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known prefix decides `source_class` (`conversation:` → extracted), and `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:`, `amend:`… |
 | `source_class` | `str \| None` | `None` | Declare that this content came from outside (a tool result, a page, a document): `external`, or `imported`. |
 | `evidence_class` | `Literal['', 'firsthand', 'reported', 'inferred']` | `''` | How the writer knows the fact: `firsthand` (seen or done itself), `reported` (told by someone else) or `inferred` (concluded from other facts); '' states none. |
 | `source_resource_id` | `str` | `''` | Provenance pointer to the primary source this fact was cited from — a file path, document id, or URL. |

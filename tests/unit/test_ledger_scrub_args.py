@@ -13,7 +13,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 import pytest
-from pydantic import BaseModel, ConfigDict, RootModel
+from pydantic import BaseModel, ConfigDict, Field, RootModel
 
 from server.core.errors import ValidationError
 from server.core.request_work import RequestWork
@@ -22,6 +22,8 @@ from server.erasure.store import predicates
 from server.erasure.store import steps_memory as memory_steps
 from server.insights.store.mentor import _SET_VALUE_CHARS
 from server.memory.api.models_crud import MemorySetOutput
+from server.observability import event_args
+from server.observability.consumer import explicit_consumer
 from server.observability.event_args import (
     COUNTED_KEYS,
     IDENTIFIER_KEYS,
@@ -38,6 +40,7 @@ from server.observability.event_args import (
 )
 from server.observability.ledger import _error_args
 from server.operations import content
+from server.operations.arguments import known_fields
 from server.operations.content import EXTRA, _fields, _scan, _Shape
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from tests.fixtures.ledger_rows import event_row, insert_sql
@@ -88,7 +91,7 @@ _CALLS: dict[str, dict[str, Any]] = {
     "memory.get": {"memory_key": _KEY},
     "memory.search": {"query": _QUERY, "top_k": 5},
     "memory.list": {"prefix": _PREFIX},
-    "knowledge.get": {"source_uri": _ADDRESS, "source_id": _SOURCE},
+    "knowledge.get": {"source_uri": _ADDRESS},
     "skill.get": {"name": _SKILL},
     # Names of a count, a flag or a mode that these ops fill with a text, a key or names.
     # The ledger withholds the outcome of `decision.record`: `_EARLIER_ARGS` holds one as
@@ -125,7 +128,8 @@ _ANSWERS: dict[str, Any] = {
 }
 _REFUSED = "knowledge.bulk_add"
 _REFUSAL = ValidationError(f"entries name a source_uri more than once: {_ADDRESS}")
-# The row that sits in the private stream.
+# The row that sits in the private stream, of a request that proved a source: no
+# projection writes the entry under `source_id`, so `_args` adds it as the ledger does.
 _PRIVATE = "knowledge.get"
 # The row of a recall: the ledger adds what started it, a fixed word, and the cause its
 # client declared. No projection writes the two, so `_args` adds them as the ledger does.
@@ -163,6 +167,7 @@ def _args(op: str, user_id: str) -> dict[str, str]:
     if op == _PRIVATE:
         work = RequestWork(ch_statements=4, marked_sections=[f"team|{_ADDRESS}#intro"])
         args |= request_work_columns(work)
+        args |= {"source_id": _SOURCE}
     if op == _REFUSED:
         args |= _error_args(_REFUSAL, keep_error_message=True)
     if op == _RECALL:
@@ -444,7 +449,9 @@ async def test_a_user_erasure_rewrites_the_entries_of_other_callers_that_name_th
         _call("grant-u2", "grants.create", {**grant, "subject": "u2"}),
         # A spelling of the user's that another account holds: in no entry list.
         _call("grant-held", "grants.create", {**grant, "subject": "u2@example.com"}),
-        _call("longer", "grants.create", {"subject": "u10", "role": "u1"}),
+        _call("longer", "grants.create", {**grant, "subject": "u10"}),
+        # A spelling under the name of a mode, on an op whose field takes any word there.
+        _call("other-role", "run.begin", {"goal": "plain text", "role": "u1"}),
         _call("group", "grants.create", {**grant, "subject": "group:u1"}),
         _call("other-key", "skill.get", {"name": "u1"}),
         _call("org-b", "grants.create", grant, grant, org="org-b"),
@@ -462,7 +469,7 @@ async def test_a_user_erasure_rewrites_the_entries_of_other_callers_that_name_th
     assert before["answered"]["args"]["out_duplicate_of"] == ""
     assert before["pin-named"]["args"]["subject"] == "u2"
     assert before["grant-held"]["args"]["subject"] == "u2@example.com"
-    assert before["longer"]["args"]["role"] == before["other-key"]["args"]["name"] == "u1"
+    assert before["other-role"]["args"]["role"] == before["other-key"]["args"]["name"] == "u1"
 
     async def no_spend(ch: Any, where: str, params: dict[str, Any]) -> int:
         return 0
@@ -863,11 +870,7 @@ def test_the_scrub_list_follows_the_classification() -> None:
     # An entry is matched as the ledger stored it: cut at its bound, with its mark.
     assert _clip("x" * 201) == "x" * 199 + "…"
     assert "lengthUTF8(f) > 200, concat(substringUTF8(f, 1, 199), '…')" in entry
-    for statement in (
-        memory_steps._SPEAKER_EVENTS_SCRUB,
-        memory_steps.SPEAKER_EVENTS,
-        memory_steps.EVENTS_SCRUB_MUTATION,
-    ):
+    for statement in (memory_steps._SPEAKER_EVENTS_SCRUB, memory_steps.SPEAKER_EVENTS):
         assert "mapExists(" not in statement
         assert "impersonated_by" not in statement
 
@@ -912,8 +915,16 @@ def test_every_row_key_with_a_principal_word_is_matched_by_value_or_reviewed() -
 
 _WORD = "a word of Loom's code, a stored state or the echo of the request's mode or label"
 _MAP = "a map: a row holds one as numbers under names of Loom's code, or not at all"
-_LABEL = "a mode or a label of the client or the deployment by intent, as the call sent it"
+_LABEL = (
+    "a mode or a label of the client or the deployment by intent, as the call sent it where "
+    "the op's field takes it, and under `consumer` the tag as the server reads it of the call"
+)
+_CLASS = "a traffic class word, as the server reads it of the call, or no entry"
 _AS_WRITTEN = "stays as written: the cost reports and a source's spend group by it"
+_STAMP = (
+    "the ledger's own entry, the source the request proved: no argument is copied under it, "
+    "and it stays as written"
+)
 # The entries under a kept name that the scrub leaves as written: what each holds, and the
 # ops whose field of that name, of a type that can hold text, was read to say so.
 _REVIEWED: dict[str, tuple[str, str]] = {
@@ -933,7 +944,6 @@ _REVIEWED: dict[str, tuple[str, str]] = {
         "code.paths_ingest code.paths_status code.reindex code.calibrate code.coverage.watch "
         "code.coverage.unwatch code.diagram code.hook_events code.rename_plan",
     ),
-    "format": (_LABEL, "profile.render"),
     "mid_model": (_LABEL, "memory.ask"),
     "mid_routes": (_LABEL, "memory.ask"),
     "out_abstain_code": (_WORD, "knowledge.search search.query"),
@@ -967,7 +977,8 @@ _REVIEWED: dict[str, tuple[str, str]] = {
         "knowledge.source.worker.commit knowledge.source.worker.renew "
         "knowledge.source.worker_assign knowledge.source.worker_assign_preview "
         "knowledge.source.worker_register knowledge.query_history.add live.source.add "
-        "live.source.rotate live.source.check live.source.approve",
+        "live.source.rotate live.source.check live.source.approve "
+        "knowledge.source.presenter_set",
     ),
     "out_state_counts": (_MAP, "knowledge.citations.check"),
     "out_status": (
@@ -986,8 +997,8 @@ _REVIEWED: dict[str, tuple[str, str]] = {
         "memory.search memory.search_trace knowledge.search search.query code.search code.ask",
     ),
     "route": (_LABEL, "ui.vitals"),
-    "source_id": (_AS_WRITTEN, "audit.reads"),
-    "traffic_class": (_LABEL, "cost.summary"),
+    "source_id": (_STAMP, "audit.reads knowledge.source.presenter_set"),
+    "traffic_class": (_CLASS, "cost.summary"),
 }
 
 # The leaves the content walk takes as holding no text, without the id type: a row holds
@@ -1016,13 +1027,16 @@ def _text_under_a_kept_name(
 ) -> dict[str, set[str]]:
     """The row entries of the top-level fields of `models`, each (op, the prefix of its
     side, model), that stand under a name the scrub keeps by classification and whose type
-    can hold text, each with the ops that declare it."""
+    can hold text, each with the ops that declare it. A field stands under each key the
+    projection reads it under, its name and each alias (`event_args._field_keys`)."""
     kept = UNPLACED_ROW_KEYS | {"source_id"}
     found: dict[str, set[str]] = {}
     for op, prefix, model in models:
         for name, field in model.model_fields.items():
-            if name in kept and _holds_text(field.annotation):
-                found.setdefault(prefix + name, set()).add(op)
+            keys = [key for key in event_args._field_keys(field, name) if key in kept]
+            if keys and _holds_text(field.annotation):
+                for key in keys:
+                    found.setdefault(prefix + key, set()).add(op)
     return found
 
 
@@ -1063,11 +1077,13 @@ def test_every_kept_name_an_op_declares_as_text_is_rewritten_or_reviewed() -> No
         order: Word | None = None
         sections: Open | None = None
         # A name `_REVIEWED` holds for other ops on each side, and one the scrub rewrites.
-        format: str = ""
+        route: str = ""
         scope: str = ""
+        # A field read under an alias that is a kept name, where its own name is none.
+        shown: str = Field(default="", alias="fresh")
 
     made_up = _text_under_a_kept_name([("made.up", "", MadeUp), ("made.up", RESULT_PREFIX, MadeUp)])
-    kept = ("top_k", "depth", "offset", "order", "sections", "format")
+    kept = ("top_k", "depth", "offset", "order", "sections", "route", "fresh")
     assert made_up.keys() == {p + n for n in (*kept, "scope") for p in ("", RESULT_PREFIX)}
     assert _unread(made_up) == sorted(
         f"{p}{n} of made.up" for n in kept for p in ("", RESULT_PREFIX)
@@ -1085,3 +1101,41 @@ def test_every_kept_name_an_op_declares_as_text_is_rewritten_or_reviewed() -> No
         for op in ops.split()
         if op not in declared.get(entry, set())
     ] == []
+
+
+# One address as text, as a one-item list and as the key of a map.
+_SHAPES: dict[str, Any] = {"text": _ADDRESS, "list": [_ADDRESS], "map": {_ADDRESS: 1}}
+
+
+def test_a_row_holds_text_under_a_kept_name_only_where_the_census_lists_the_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the map of a call that sends an address under every name the scrub keeps
+    by classification, as text, a one-item list or the key of a map, holds it under a name
+    whose field the census above does not list for the op's input model, under
+    `source_id`, or as a map under any name; when its entry under `consumer` is another
+    than the tag the `consumer` column takes; or when an op has no reader, or one that
+    cannot be built, for a field it declares under such a name. So a model under a kept
+    name holds no text of a row, as the census reads it: a row copies no map there."""
+    kept = sorted(UNPLACED_ROW_KEYS | {"source_id"})
+    # One call holds every kept name.
+    monkeypatch.setattr(event_args, "_MAX_ENTRIES", len(kept) + 8)
+    held: dict[str, set[tuple[str, str]]] = {shape: set() for shape in _SHAPES}
+    for op in ALL_OPERATIONS:
+        model = op.input_model
+        declared = (known_fields(model, include_forbidden=True) or frozenset()) & UNPLACED_ROW_KEYS
+        # A reader that cannot be built would cut the map, and nothing below would see it.
+        assert event_args._unplaced_fields(model).keys() == declared, op.name
+        listed = _text_under_a_kept_name([(op.name, "", model)]).keys()
+        for shape, value in _SHAPES.items():
+            sent = dict.fromkeys(kept, value)
+            args = project_args(sent, model)
+            assert "source_id" not in args, (op.name, shape)
+            assert args.get("consumer", "") == explicit_consumer(sent), (op.name, shape)
+            names = {name for name in kept if _ADDRESS in args.get(name, "")} - {"consumer"}
+            assert sorted(names - listed) == [], (op.name, shape)
+            held[shape] |= {(name, op.name) for name in names}
+    assert held["map"] == set()
+    # The labels the census reviews stand where their op's field takes the text.
+    assert {("build", "ui.vitals"), ("route", "ui.vitals")} <= held["text"]
+    assert {name for name, _ in held["text"]} <= _REVIEWED.keys() | memory_steps._ARGS_NAMED

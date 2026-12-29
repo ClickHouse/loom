@@ -56,6 +56,9 @@ const REVISION_DIGEST = "b2".repeat(32);
 /** The card lint's refusal of a description that instructs agents, with its one finding. */
 const DESCRIPTION_REFUSED = journeyRefusal("refused-card-description.json");
 
+/** The wiki as the list answers it once an add that picked Observed stored it. */
+const OBSERVED_WIKI: Json = records(journeyAnswer("notion-observed-listed.json").sources)[0];
+
 /** One request the page sent to the API. */
 export interface Call {
   op: string;
@@ -71,7 +74,13 @@ export interface SourceSetup {
   loads: number;
   /** Each place's listed sources, by namespace; an add or an assignment appends one. */
   listed: Map<string, Json[]>;
+  /** The `journeys/` file the wiki's check answers from: the Who reads paths it offers. */
+  wikiCheck: string;
 }
+
+/** A Who reads path of the wiki, by what picking it takes: `collection_wide` is the offer
+ *  that needs the acknowledgement, `observed` the one that does not. */
+export type WhoReads = "collection_wide" | "observed";
 
 export interface SourceSetupOptions {
   /** The place the Library shows (default: the fixture's namespace). */
@@ -85,6 +94,9 @@ export interface SourceSetupOptions {
   open?: string | null;
   /** More of the shared API fixture's options, for the pages a journey visits besides. */
   api?: InstallOptions;
+  /** The paths the wiki's check offers (default: collection-wide alone); with `observed`,
+   *  it also offers Observed. */
+  wikiPaths?: readonly WhoReads[];
 }
 
 /** A source of `kind` as the list answers it: the template row of that kind, named and
@@ -95,15 +107,14 @@ export function listedRow(kind: string, name: string, items?: Json[]): Json {
   return { ...template, name, ...(items ? { items } : {}) };
 }
 
-/** What a dry run of an add of `kind` answers. */
-function checkAnswer(kind: string): Json {
+/** What a dry run of an add of `kind` answers: the wiki's from the file `wiki`. */
+function checkAnswer(kind: string, wiki: string): Json {
   const file: Record<string, string> = {
     github: "github-check.json",
-    notion: "notion-check.json",
     linear: "linear-check.json",
     slack: "slack-check.json",
   };
-  return journeyAnswer(file[kind] ?? "notion-check.json");
+  return journeyAnswer(file[kind] ?? wiki);
 }
 
 /** Signs the page in as an administrator of the corpus and of the restricted collection,
@@ -117,6 +128,7 @@ export async function installSourceSetup(page: Page, opts: SourceSetupOptions = 
     calls: [],
     loads: 0,
     listed: new Map(Object.entries(opts.sources ?? {}).map(([ns, rows]) => [ns, rows.map((r) => ({ ...r }))])),
+    wikiCheck: opts.wikiPaths?.includes("observed") ? "notion-observed-check.json" : "notion-check.json",
   };
   const collections = opts.collections ?? [RESTRICTED_ENTRY];
   await installApi(page, {
@@ -186,12 +198,18 @@ export async function installSourceSetup(page: Page, opts: SourceSetupOptions = 
           return route.fulfill(journeyRefusal("refused-private-channels.json"));
         if (ns !== RESTRICTED.namespace && asked)
           return route.fulfill(journeyRefusal("refused-customer-requests.json"));
-        const answer = { ...checkAnswer(kind), name, kind, namespace: ns };
+        const answer = { ...checkAnswer(kind, setup.wikiCheck), name, kind, namespace: ns };
         if (body.dry_run === true) return route.fulfill({ json: answer });
         // The server answers a repository item with its `owner/name` id.
         const items = records(body.items).map((item) =>
           item.type === "repository" ? { id: `${item.owner}/${item.name}`, ...item } : item,
         );
+        // An add that sends Observed's access stores the source with it.
+        if (body.access === OBSERVED_WIKI.access) {
+          listed(ns).push({ ...OBSERVED_WIKI, name, items });
+          const stored = journeyAnswer("notion-observed-added.json");
+          return route.fulfill({ json: { ...stored, name, kind, namespace: ns, items } });
+        }
         listed(ns).push(listedRow(kind, name, items));
         return route.fulfill({ json: { ...answer, items, dry_run: false } });
       }
@@ -297,6 +315,15 @@ export const callsFor = (setup: SourceSetup, name: string): Call[] => setup.call
 
 const sourceRow = (page: Page, name: string) =>
   page.getByRole("list", { name: "Document sources" }).getByRole("button", { name, exact: true });
+
+/** The value of the list column `label` on the row of the source `name`. */
+const sourceColumn = (page: Page, name: string, label: string) =>
+  page
+    .getByRole("list", { name: "Document sources" })
+    .getByRole("listitem")
+    .filter({ has: page.getByRole("button", { name, exact: true }) })
+    .locator("dt", { hasText: new RegExp(`^${label}$`) })
+    .locator("xpath=following-sibling::dd[1]");
 
 async function openAdd(page: Page): Promise<Locator> {
   await page.getByRole("button", { name: "Add a source", exact: true }).click();
@@ -456,9 +483,35 @@ export async function addTrackerRoutingRequests(page: Page, setup: SourceSetup):
   ]);
 }
 
-/** A page store source of its whole workspace, with one data source left out. */
-export async function addNotionWorkspace(page: Page, setup: SourceSetup): Promise<void> {
+/** A count as the dashboard prints it, matched as a whole word. */
+const counted = (n: unknown) => new RegExp(`\\b${Number(n).toLocaleString("en-US")}\\b`);
+
+/** Matches a text that starts with `prefix`. */
+const startingWith = (prefix: string) => new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`);
+
+/** The accessible name of the one element `control` finds, as the page computes it. */
+async function accessibleName(control: Locator): Promise<string> {
+  const nodes = await control.ariaSnapshotJSON();
+  const node: unknown = Array.isArray(nodes) ? nodes[0] : null;
+  if (!isRecord(node) || typeof node.name !== "string" || !node.name) throw new Error(`${control} has no name`);
+  return node.name;
+}
+
+/** A page store source of its whole workspace, with one data source left out, read through
+ *  the Who reads path `whoReads`. Who reads offers no path before Check, then exactly the
+ *  check's, and a pick keeps the check. Collection-wide shows the roots and readers the
+ *  check counted and adds once acknowledged, sending the check's hash; Observed shows no
+ *  acknowledgement and sends its access. The new row's Who reads names the pick. */
+export async function addNotionWorkspace(
+  page: Page,
+  setup: SourceSetup,
+  whoReads: WhoReads = "collection_wide",
+): Promise<void> {
   const from = sentTo(setup, "knowledge.source.add").length;
+  const checked = journeyAnswer(setup.wikiCheck);
+  const offers = records(checked.paths);
+  const offer = offers.find((o) => (o.needs_ack === true) === (whoReads === "collection_wide"));
+  if (!offer) throw new Error(`${setup.wikiCheck} offers no ${whoReads} path`);
   const dialog = await openAdd(page);
   await dialog.getByRole("radio", { name: "Notion", exact: true }).click();
   await dialog.getByRole("radio", { name: "Shared credential", exact: true }).click();
@@ -466,13 +519,52 @@ export async function addNotionWorkspace(page: Page, setup: SourceSetup): Promis
   await dialog.getByRole("switch", { name: "Workspace: everything shared with the integration" }).click();
   await dialog.getByLabel(/^Integration token/).fill("ntn_example_token");
   await dialog.getByLabel("Excluded data sources (one per line)").fill("0123456789abcdef0123456789abcdef");
-  await check(dialog);
+  const paths = dialog.getByRole("radiogroup", { name: "Who reads", exact: true });
+  await expect(paths).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Check", exact: true }).click();
+  // Each offer's radio carries its access as its value.
+  const offered = paths.getByRole("radio", { disabled: false });
+  await expect(offered).toHaveCount(offers.length);
+  expect(await offered.evaluateAll((radios) => radios.map((r) => r.getAttribute("value")))).toEqual(
+    offers.map((o) => o.access),
+  );
+  const radio = paths.locator(`[role="radio"][value="${String(offer.access)}"]`);
+  await radio.click();
+  await expect(radio).toBeChecked();
+  const picked = await accessibleName(radio);
+  const ack = dialog.getByRole("checkbox", { name: /^I acknowledge that every reader of this / });
+  if (offer.needs_ack === true) {
+    // The panel beside the box: a table row of each root the check counted with its pages,
+    // and the readers.
+    const panel = ack.locator("xpath=ancestor::div[.//table][1]");
+    const roots = panel.getByRole("table", { name: "What the integration exposes" });
+    const exposure = isRecord(checked.exposure) ? checked.exposure : {};
+    for (const root of records(exposure.roots)) {
+      const row = roots.getByRole("row").filter({ hasText: String(root.title) });
+      await expect(row.getByRole("cell")).toHaveText([String(root.title), counted(root.items)]);
+    }
+    await expect(panel).toContainText(counted(checked.reader_count));
+    await expect(dialog.getByRole("button", { name: "Add source", exact: true })).toBeDisabled();
+    await ack.click();
+  } else {
+    await expect(ack).toHaveCount(0);
+  }
   await add(dialog);
   await expect(sourceRow(page, "acme-wiki")).toBeVisible();
-  expect(sentTo(setup, "knowledge.source.add", from).at(-1)?.items).toEqual([
-    expect.objectContaining({ type: "workspace" }),
-    expect.anything(),
-  ]);
+  expect(addsOf(setup, "acme-wiki", from)).toEqual(["check", "add"]);
+  const added = sentTo(setup, "knowledge.source.add", from).at(-1);
+  expect(added?.items).toEqual([expect.objectContaining({ type: "workspace" }), expect.anything()]);
+  // The check's hash for the path that needs the acknowledgement, else the path's access.
+  expect({ access: added?.access, collection_wide_ack: added?.collection_wide_ack }).toEqual(
+    offer.needs_ack === true ? { collection_wide_ack: checked.ack_hash } : { access: offer.access },
+  );
+  const cell = sourceColumn(page, "acme-wiki", "Who reads");
+  await expect(cell).toHaveText(startingWith(picked));
+  if (offer.needs_ack === true) {
+    const row = setup.listed.get(setup.corpus)?.find((s) => s.name === "acme-wiki");
+    const rule = isRecord(row?.access_rule) ? row.access_rule : {};
+    await expect(cell).toContainText(counted(rule.reader_count));
+  }
 }
 
 /** A source assigned to a worker subject's connection, which the worker reads with the
@@ -492,6 +584,8 @@ export async function assignToWorker(page: Page, setup: SourceSetup): Promise<vo
     await field(label).fill(value);
   await dialog.getByRole("radio", { name: "One container, listed on every pass", exact: true }).click();
   await field("Items").fill("space-1");
+  // Every reader of the collection reads the copies: the provider's permissions are declared.
+  await dialog.getByRole("radio", { name: "Every item is meant for the whole namespace", exact: true }).click();
   await dialog.getByRole("button", { name: "Review", exact: true }).click();
   await expect(dialog.getByRole("status").filter({ hasText: "1 container named." })).toBeVisible();
   await dialog.getByRole("button", { name: "Save", exact: true }).click();
@@ -508,6 +602,7 @@ export async function assignToWorker(page: Page, setup: SourceSetup): Promise<vo
     worker_subject: "sa:docs-sync",
     profile_digest: ASSIGNED_DIGEST,
     items: [{ id: "space-1" }],
+    upstream_rights: "none",
   });
 }
 

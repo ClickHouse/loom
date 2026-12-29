@@ -206,6 +206,8 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "CURSOR_NEEDS_ORDER_RECENT": ValidationError,
     # the 422 a knowledge.list cursor of the other order is refused with
     "CURSOR_ORDER_CHANGED": ValidationError,
+    # a 422 with no SDK class: a public client's metadata document is refused
+    "CLIENT_METADATA_REFUSED": ValidationError,
     "AUTH_INSUFFICIENT": AuthInsufficient,
     "IDENTITY_INCOMPLETE": ValidationError,
     "RESOURCE_NOT_FOUND": NotFound,
@@ -222,6 +224,8 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "PRIVATE_UNAVAILABLE": AuthInsufficient,
     "KEY_IN_USE": PreconditionFailed,
     "KEY_TAKEN": PreconditionFailed,
+    # a 409 with no SDK class: another bot of the org registered the client's URL
+    "CLIENT_ID_URL_TAKEN": PreconditionFailed,
     # A change an agent asks a person for: mapped by code.
     "NOT_PROTECTED": PreconditionFailed,
     "CHANGE_REQUEST_LIMIT": RateLimited,
@@ -332,6 +336,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
 
 
 def test_every_server_error_maps_to_its_documented_sdk_class() -> None:
+    import server.auth.client_metadata  # defines CLIENT_METADATA_REFUSED, CLIENT_ID_URL_TAKEN
     import server.auth.keyring  # defines NO_SIGNING_KEY
     import server.code.app.ingest  # defines ENTRY_LEASE_NOT_HELD
     import server.core.admission  # defines SERVER_BUSY and PAYLOAD_TOO_LARGE

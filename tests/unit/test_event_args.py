@@ -7,22 +7,37 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any
+
+import pytest
+from pydantic import AfterValidator, BaseModel
 
 from server.core import request_work as rw
+from server.observability import event_args
+from server.observability.consumer import explicit_consumer
 from server.observability.event_args import (
     IDENTIFIER_KEYS,
     IDENTITY_KEYS,
     TEXT_KEYS,
+    UNPLACED_ROW_KEYS,
     coverage_columns,
     project_args,
     project_result,
     request_work_columns,
 )
+from server.operations.arguments import CARRIED_KEYS
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 
 
 def _sha16(payload: str) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
+
+
+class _Knobs(BaseModel):
+    """A made-up input that declares a count and a flag."""
+
+    top_k: int = 0
+    pinned: bool = False
 
 
 def test_identifiers_are_kept_verbatim_and_identity_is_not_duplicated():
@@ -39,7 +54,7 @@ def test_identifiers_are_kept_verbatim_and_identity_is_not_duplicated():
             "top_k": 5,
             "pinned": True,
         },
-        None,
+        _Knobs,
     )
     assert out["memory_key"] == "prefs.editor"
     assert out["memory_type"] == "preference"
@@ -54,7 +69,7 @@ def test_the_position_a_continued_call_reads_from_is_kept():
     position it names, its `reply_offset` and `reply_item_offset`, which a count of a
     read's calls skips; the digest it is sent with is not kept."""
     sent = {"source_uri": "doc://a", "reply_offset": 0, "reply_item_offset": 7}
-    out = project_args({**sent, "reply_set": "a" * 32}, None)
+    out = project_args({**sent, "reply_set": "a" * 32}, _input("knowledge.get"))
     assert (out["reply_offset"], out["reply_item_offset"]) == ("0", "7")
     assert "reply_set" not in out
     assert "reply_offset" not in project_args({"source_uri": "doc://a"}, None)
@@ -121,10 +136,11 @@ def test_dates_render_iso_and_messages_digest_as_json():
 def test_a_capture_held_for_review_is_projected():
     """Fails when the ledger cannot tell a capture held for its writer's review from one
     served at once: the share of held captures is read from `args['proposed']`."""
+    model = _input("memory.set_from_messages")
     held = project_args(
-        {"session_id": "s1", "proposed": True, "messages": [{"content": "x"}]}, None
+        {"session_id": "s1", "proposed": True, "messages": [{"content": "x"}]}, model
     )
-    served = project_args({"session_id": "s1", "proposed": False}, None)
+    served = project_args({"session_id": "s1", "proposed": False}, model)
     assert (held["proposed"], served["proposed"]) == ("true", "false")
 
 
@@ -152,7 +168,7 @@ def test_a_source_filter_is_stored_as_its_count_and_the_order_verbatim():
             "order": "recent",
             "date": "created",
         },
-        None,
+        _input("search.query"),
     )
     assert (out["sources"], out["kinds"]) == ("2", "1")
     assert (out["order"], out["date"]) == ("recent", "created")
@@ -172,7 +188,7 @@ def test_refs_to_exclude_are_stored_as_their_count_and_the_fold_switches_verbati
     """Fails when a memory key a search leaves out reaches the ledger, or whether copies
     fold is not recorded."""
     sent = {"exclude": ["prefs/editor", "doc:x"], "dedupe": False, "collapse_documents": True}
-    out = project_args({"query": "deploy", **sent}, None)
+    out = project_args({"query": "deploy", **sent}, _input("search.query"))
     assert (out["exclude"], out["dedupe"], out["collapse_documents"]) == ("2", "false", "true")
     assert "prefs/editor" not in json.dumps(out)
 
@@ -180,7 +196,8 @@ def test_refs_to_exclude_are_stored_as_their_count_and_the_fold_switches_verbati
 def test_the_ranking_preferences_and_the_rewrite_switch_are_stored_as_sent():
     """Fails when a search's preferences or its rewrite switch, closed enums, are not
     recorded verbatim."""
-    out = project_args({"query": "deploy", "prefer": ["recent", "current"], "rewrite": "on"}, None)
+    sent = {"query": "deploy", "prefer": ["recent", "current"], "rewrite": "on"}
+    out = project_args(sent, _input("search.query"))
     assert (out["prefer"], out["rewrite"]) == ("recent,current", "on")
 
 
@@ -701,7 +718,7 @@ def test_instructions_plan_offer_args_kept() -> None:
             "target_path": "AGENTS.md",
             "limit": 10,
         },
-        None,
+        _input("memory.instructions_plan"),
     )
     assert out["count_only"] == "true"
     assert out["offer_shown_at"] == "1765500000"
@@ -885,7 +902,8 @@ def test_write_guard_is_projected() -> None:
     from server.knowledge.domain.write_outcome import DocumentCurrent
     from server.observability.event_args import project_result
 
-    args = project_args({"source_uri": "docs/a.md", "expected_revision": 6, "content": "x"}, None)
+    sent = {"source_uri": "docs/a.md", "expected_revision": 6, "content": "x"}
+    args = project_args(sent, _input("knowledge.upsert"))
     assert (args["source_uri"], args["expected_revision"]) == ("docs/a.md", "6")
     current = DocumentCurrent(revision=7, content_sha256="s", actor="human:dana", written_at=None)
     answer = KnowledgeUpsertOutput(
@@ -1166,3 +1184,164 @@ def test_a_facet_search_names_its_counted_fields_and_never_the_values() -> None:
     }
     out = project_result(answer, op_name="knowledge.search")
     assert not any("facet" in key for key in out) and "billing" not in json.dumps(out)
+
+
+# --- what a row copies under the name of a measurement, a count, a flag or a mode -------
+
+_ADDRESS = "doc://made-up/one"
+
+
+def _input(op: str) -> type[BaseModel]:
+    return OPERATIONS_BY_NAME[op].input_model
+
+
+def _entries(args: dict[str, str]) -> dict[str, str]:
+    return {key: value for key, value in args.items() if key != "_sha256"}
+
+
+def test_an_argument_its_op_declares_is_copied_as_sent_where_the_field_takes_it() -> None:
+    """Fails when the row of a `memory.search` holds no `top_k` for a value the field
+    takes, or holds it in another form than the call sent; or when the row of a
+    `search.query` loses the corpora the call selected, or holds a list with a word the
+    field refuses."""
+    search, query = _input("memory.search"), _input("search.query")
+    for sent in (5, "5", "5.0"):
+        assert project_args({"query": "q", "top_k": sent}, search)["top_k"] == str(sent)
+    out = project_args({"query": "q", "sections": ["memory", "knowledge"]}, query)
+    assert out["sections"] == "memory,knowledge"
+    assert "sections" not in project_args({"query": "q", "sections": ["memory", _ADDRESS]}, query)
+
+
+def test_a_value_its_field_refuses_or_an_argument_its_op_does_not_declare_is_not_copied() -> None:
+    """Fails when a row holds an entry under `top_k` for a value `memory.search` refuses
+    there, under `rerank` for an address, which names no reranker, under `route` for a
+    text longer than `ui.vitals` takes, or under `top_k`, `mode` or `dry_run` for a
+    `memory.get`, which declares none of them; or when the digest of the call's arguments
+    leaves such an argument out."""
+    search, get = _input("memory.search"), _input("memory.get")
+    assert not {"top_k", "mode", "dry_run"} & set(get.model_fields)
+    calls: list[tuple[type[BaseModel], dict[str, Any], dict[str, Any]]] = [
+        (search, {"query": "q"}, {"top_k": refused}) for refused in (_ADDRESS, 100_000, [5])
+    ]
+    calls.append((get, {"memory_key": "k"}, {"top_k": 5, "mode": "strict", "dry_run": True}))
+    # Two declared labels of a text type: a reranker's name, and a route of 64 characters
+    # at most.
+    calls.append((search, {"query": "q"}, {"rerank": _ADDRESS}))
+    calls.append((_input("ui.vitals"), {"lcp_ms": 5}, {"route": "r" * 65}))
+    for model, sent, more in calls:
+        plain, out = project_args(sent, model), project_args({**sent, **more}, model)
+        assert _entries(out) == _entries(plain), more
+        assert out["_sha256"] != plain["_sha256"], more
+
+
+def test_a_field_whose_validator_raises_is_not_copied_and_cuts_no_later_entry() -> None:
+    """Fails when a field whose validator raises an error of any class leaves an entry,
+    or when the map loses the digest of the arguments or the entry of a field that sorts
+    after it."""
+
+    def refuse(value: int) -> int:
+        raise RuntimeError("made-up")
+
+    class Counted(BaseModel):
+        limit: Annotated[int, AfterValidator(refuse)]
+        top_k: int
+
+    out = project_args({"limit": 5, "top_k": 7}, Counted)
+    assert _entries(out) == {"top_k": "7"} and "_sha256" in out
+
+
+def test_no_map_is_copied_under_the_name_of_a_count_a_flag_or_a_mode() -> None:
+    """Fails when a row holds an entry for a map sent under such a name: one keyed by any
+    text, the shape `session.brief_save` declares for `sections`, or a map of numbers a
+    field declares."""
+
+    class Counted(BaseModel):
+        limit: dict[str, int]
+
+    model = _input("session.brief_save")
+    for sections in ({_ADDRESS: 1}, {"goal": "plain text"}):
+        assert _entries(project_args({"sections": sections}, model)) == {}, sections
+    assert _entries(project_args({"limit": {"made-up": 1}}, Counted)) == {}
+    assert _entries(project_args({"limit": {_ADDRESS: 1}}, _input("memory.get"))) == {}
+
+
+def test_a_call_of_a_name_no_op_has_copies_only_what_the_server_reads_of_any_call() -> None:
+    """Fails when a call with no input model leaves an entry under the name of a count, a
+    flag or a mode, or loses the `consumer` tag or the `traffic_class` word; or when a
+    text sent under `outcome`, with no model or to `memory.get`, leaves another entry
+    than its digest and length."""
+    sent = {"memory_key": "k", "top_k": 5, "dry_run": True, "mode": "strict"}
+    out = project_args({**sent, "consumer": "ci", "traffic_class": "bench"}, None)
+    assert _entries(out) == {"memory_key": "k", "consumer": "ci", "traffic_class": "bench"}
+    assert event_args._copied("consumer", "ci", None) == "ci"
+    assert event_args._copied("top_k", 5, None) is None
+    for model in (None, _input("memory.get")):
+        held = project_args({"memory_key": "k", "outcome": "plain text"}, model)["outcome"]
+        assert held.startswith("sha256:") and held.endswith("/10") and "plain" not in held
+
+
+def test_consumer_and_traffic_class_hold_what_the_server_reads_of_the_call() -> None:
+    """Fails when the entry under `consumer` is another text than the tag the `consumer`
+    column takes, when the entry under `traffic_class` is no class word, on an op that
+    declares the field or one that does not, or when a key the transports read of every
+    call among `UNPLACED_ROW_KEYS` has no reader of its own."""
+    assert set(event_args._TRANSPORT_READ) == CARRIED_KEYS & UNPLACED_ROW_KEYS
+    get, summary = _input("memory.get"), _input("cost.summary")
+    assert "traffic_class" in summary.model_fields and "traffic_class" not in get.model_fields
+    for sent in ("ci", " ci ", "c" * 80, "ci\nbatch", 7):
+        tag = explicit_consumer({"consumer": sent})
+        assert tag and len(tag) <= 64
+        assert project_args({"consumer": sent}, get)["consumer"] == tag, sent
+    for unread in ("", " ", "-", True):
+        assert "consumer" not in project_args({"consumer": unread}, get), unread
+    for model in (get, summary):
+        for sent, word in (("bench", "bench"), (" Production ", "production")):
+            assert project_args({"traffic_class": sent}, model)["traffic_class"] == word
+        for unread in (_ADDRESS, "", 5):
+            assert "traffic_class" not in project_args({"traffic_class": unread}, model)
+
+
+def test_an_input_model_hands_a_field_under_such_a_name_the_value_the_call_sent() -> None:
+    """Fails when the input model of an op sets `strict`, `coerce_numbers_to_str`,
+    `allow_inf_nan` or a `str_*` option, or when a field it declares under a key of
+    `UNPLACED_ROW_KEYS` has a field validator, or its model a model validator, of
+    another kind than `after`. A row copies an argument by the field's type and
+    constraints alone: with either, a call its op accepts could lose an entry."""
+    options = ("strict", "coerce_numbers_to_str", "allow_inf_nan")
+    found: list[str] = []
+    for op in ALL_OPERATIONS:
+        model = op.input_model
+        found += [
+            f"{op.name}: {option}"
+            for option in model.model_config
+            if option in options or option.startswith("str_")
+        ]
+        names = {
+            name
+            for name, info in model.model_fields.items()
+            if UNPLACED_ROW_KEYS & set(event_args._field_keys(info, name))
+        }
+        decorators = model.__pydantic_decorators__
+        early = [
+            name
+            for name, validator in decorators.field_validators.items()
+            if validator.info.mode != "after" and {"*", *names} & set(validator.info.fields)
+        ] + [n for n, v in decorators.model_validators.items() if v.info.mode != "after"]
+        found += [f"{op.name}: {name}" for name in early if names]
+    assert found == []
+
+
+@pytest.mark.parametrize("op", ["profile.render", "working_memory.render"])
+def test_a_render_row_copies_format_as_one_of_its_two_words(op: str) -> None:
+    """Fails when the row of a render holds another entry under `format` than `xml` or
+    `markdown`, or none for a call that sent one of them; or when the digest of the
+    call's arguments leaves the argument out."""
+    model = _input(op)
+    sent = {"org": "org-a", "namespace": "a", "agent": "ci", "reply_chars": 400}
+    plain = project_args(sent, model)
+    assert plain["_sha256"] and "format" not in plain
+    for word in ("xml", "markdown"):
+        assert project_args({**sent, "format": word}, model)["format"] == word
+    out = project_args({**sent, "format": _ADDRESS}, model)
+    assert _entries(out) == _entries(plain)
+    assert out["_sha256"] != plain["_sha256"]

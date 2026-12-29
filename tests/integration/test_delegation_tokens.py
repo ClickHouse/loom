@@ -2,14 +2,16 @@
 process: the person approves on the page, the bot redeems the code with a proof of its key
 for a token that reads as the person and a refresh grant, and exchanges the grant for the
 next token. The token reaches a namespace the person approved and holds a grant on, at the
-lower of the role approved and the bot's, and answers every other as missing: one past the bot's roles, another person's
-own, another org's, a repository the person may not read; `/v1/whoami` and the request
-ledger name the bot and the consent, and `loom whoami` with the token prints whoami's
-answer. It reads the person's mirrored copy, which neither the bot's own token nor a
-trusted caller acting for the person reads. Revoking the consent, disabling the bot,
-deactivating the person over SCIM or turning delegation off ends it on the next request,
-and the next exchange is refused; another bot cannot exchange the person's grant. These
-run in this process, which turns delegation on: the suite's server keeps it off."""
+lower of the role approved and the bot's, and answers every other as missing: one past
+the bot's roles, another person's own, another org's, a repository the person may not
+read; `/v1/whoami` and the request ledger name the bot and the consent, and `loom whoami`
+with the token prints whoami's answer. It reads the person's mirrored copy, which neither
+the bot's own token nor a trusted caller acting for the person reads, and the observed
+copies the person's own fresh listing admits, which neither reads either and none of the
+three is told to connect to. Revoking the consent, disabling the bot, deactivating the
+person over SCIM or turning delegation off ends it on the next request, and the next
+exchange is refused; another bot cannot exchange the person's grant. These run in this
+process, which turns delegation on: the suite's server keeps it off."""
 
 from __future__ import annotations
 
@@ -359,6 +361,87 @@ async def test_the_persons_mirrored_copy_is_served_to_the_delegation_token_alone
     ):
         answer = await fetched(bearer, **headers)
         assert answer["found"] is False and nonce not in json.dumps(answer), (name, answer)
+
+
+async def test_the_persons_observed_copies_are_read_as_her_own_listing_admits(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An observed source with one copy whose presenter set names ada and one whose set
+    names bob alone. Before ada presents, her own session is told to connect to it and no
+    bot call is. Once she presents with a fresh complete listing, the delegation token
+    finds and reads her copy and not bob's, and neither the bot's own token nor a trusted
+    caller acting for ada finds, reads or is answered with either through `search.query`,
+    `knowledge.get` or `assistant.ask`."""
+    from server.auth.jwt import mint_token
+    from tests.integration import _observed_copy
+    from tests.integration._resources import mirrored_sources_on
+
+    mirrored_sources_on(monkeypatch)
+    w = world
+    await _grant_ada(w, w.ordinary)
+    nonce = f"zq{uuid.uuid4().hex[:12]}"
+    hers = await _observed_copy.install(
+        w.org, w.ordinary, f"{nonce} minutes of the harbour board", [w.ada]
+    )
+    bobs = await _observed_copy.add_copy(hers, f"{nonce} agenda of the harbour board", [w.bob])
+    copies = {hers.public_uri, bobs.public_uri}
+    at = {"org": w.org, "namespace": w.ordinary}
+    bot = f"desk{uuid.uuid4().hex[:6]}x"
+    token, _ = await _tokens(w, bot, await _keyed_bot(w, bot))
+
+    def front_door(flags: dict[str, str] | None) -> str:
+        return mint_token(
+            subject=FRONT_DOOR,
+            org=w.org,
+            namespaces=[w.ordinary],
+            roles=[],
+            ns_roles={w.ordinary: "viewer"},
+            ttl_seconds=600,
+            bot_flags=flags,
+        )
+
+    bots = {
+        "the bot's own token": (await w.bot_token(bot), {}),
+        "strict acting-for": (front_door({"acting_for": "strict"}), {"X-Loom-On-Behalf-Of": w.ada}),
+        "attribution acting-for": (front_door(None), {"X-Loom-On-Behalf-Of": w.ada}),
+    }
+
+    async def searched(bearer: str, **headers: str) -> dict[str, Any]:
+        body = {**at, "query": nonce, "search_mode": "lexical", "coverage": "full"}
+        r = await call_op(w, bearer, "knowledge.search", body, **headers)
+        assert r.status_code == 200, r.text[:300]
+        return dict(r.json())
+
+    async def found(bearer: str, **headers: str) -> set[str]:
+        """The copies `search.query` finds and `knowledge.get` reads for `bearer`."""
+        body = {**at, "query": nonce, "sections": ["knowledge"], "min_similarity": 0}
+        r = await call_op(w, bearer, "search.query", body, **headers)
+        assert r.status_code == 200, r.text[:300]
+        hits = {h["source_uri"] for h in r.json()["knowledge"]["results"]} & copies
+        for uri in sorted(copies):
+            got = await call_op(w, bearer, "knowledge.get", {**at, "source_uri": uri}, **headers)
+            assert got.status_code in (200, 404), got.text[:300]
+            if got.status_code == 200 and got.json().get("found") is True:
+                hits.add(uri)
+        return hits
+
+    told = await searched(w.session(w.ada))
+    assert [n["name"] for n in told["coverage"]["connect_to_read"]] == [_observed_copy.NAME]
+    for name, (bearer, headers) in {"the delegation token": (token, {}), **bots}.items():
+        answer = await searched(bearer, **headers)
+        assert not answer["coverage"].get("connect_to_read"), (name, answer["coverage"])
+
+    await _observed_copy.present(hers, w.ada)
+    assert await found(token) == {hers.public_uri}
+    for name, (bearer, headers) in bots.items():
+        assert await found(bearer, **headers) == set(), name
+        ask = {**at, "question": "What do the minutes of the harbour board say?"}
+        asked = await call_op(w, bearer, "assistant.ask", ask, **headers)
+        assert asked.status_code < 500 or "not_configured" in asked.text, (name, asked.text[:300])
+        leaked = [
+            s for s in (nonce, hers.public_uri, bobs.public_uri, hers.mirror) if s in asked.text
+        ]
+        assert not leaked, (name, leaked)
 
 
 async def _deactivate_over_scim(email: str, monkeypatch: pytest.MonkeyPatch) -> str:

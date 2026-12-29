@@ -1242,6 +1242,20 @@ def test_a_listing_that_fails_names_why(
     assert (state["status"], state["status_reason"]) == ("no_access", reason)
 
 
+def test_a_repository_lookup_whose_body_is_not_json_names_a_bad_answer(
+    world: _World, hub: FakeGitHub
+) -> None:
+    """Fails when a repository's own lookup, answered 200 with a body that is not JSON,
+    names the answer's status as its reason: the answer could not be read."""
+    hub.repo("acme/open", installed=False)
+    world.sources = [dataclasses.replace(world.sources[0], items=[_item("acme/open")])]
+    hub.queue("/repos/acme/open", httpx.Response(200, text="<html>busy</html>"))
+    _sync()
+    state = _repositories(world)["acme/open"]
+    assert (state["status"], state["status_reason"]) == ("no_access", "bad_answer")
+    assert _health(world, "acme/open") == ("no_access", "bad_answer")
+
+
 def test_a_credential_no_root_opens_is_logged_for_the_operator(
     world: _World, hub: FakeGitHub, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1357,6 +1371,28 @@ def test_an_ignored_commenter_loses_only_comments_and_an_ignored_author_loses_is
     assert "" in _listings(hub, API)
     assert two not in world.docs and _removals(world) == {two: "rule"}
     assert "Noise from the bot." in world.docs[one]["content"]
+
+
+@pytest.mark.parametrize("listed", ["build-helper[bot]", "build-helper"])
+def test_a_bot_commenter_listed_in_either_spelling_loses_its_comments_and_keeps_its_issue(
+    world: _World, hub: FakeGitHub, caplog: pytest.LogCaptureFixture, listed: str
+) -> None:
+    """Fails when an ignore list naming a bot misses its comments: the issue's listing
+    gives a bot's login as `<name>[bot]` and its comment read as `<name>`."""
+    items = [_item(API, ignore_comment_authors=[listed])]
+    world.sources = [dataclasses.replace(world.sources[0], items=items)]
+    hub.issue(API, 1, updated=10)
+    hub.comment(API, 1, body="Build passed.", login="build-helper[bot]", user_id=900, bot=True)
+    hub.comment(API, 1, body="A person's reply.")
+    hub.issue(API, 2, updated=11, login="build-helper[bot]", user_id=900, bot=True)
+    with caplog.at_level("INFO"):
+        _sync()
+    one, two = github.address(API, 1), github.address(API, 2)
+    assert "A person's reply." in world.docs[one]["content"]
+    assert "Build passed." not in world.docs[one]["content"]
+    assert two in world.docs  # the bot's own issue stays
+    [line] = [r.getMessage() for r in caplog.records if f" repository {API}: " in r.getMessage()]
+    assert "dropped_ignored_author=1 " in line
 
 
 def test_a_swept_issue_is_retired_only_when_its_own_lookup_answers_it_gone_or_moved(

@@ -8,8 +8,8 @@ proposal does not retire the facts it contradicts. A `revise` supersedes the pee
 behind the row it keeps, as the conflict resolver retires a row; a `contract`
 tombstones its target.
 
-The same holds for the peers. A row keeps its `conflict_with` once its conflict is
-settled, so a flagged target names peers settled earlier beside the ones flagged now. A
+The same holds for the peers. A flagged target can name peers settled earlier
+beside the ones flagged now. A
 peer that is not flagged is neither retired nor reactivated: one settled with `allow`
 survives a later `revise`, and a proposal stays on trial. A peer named in `peer_id` must
 await a decision too, or the pair is not one to decide.
@@ -153,7 +153,12 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
         s.written.extend(built)
         for version in built:
             mid = str(version["memory_id"])
-            s.change(mid, status=version["status"], tombstoned_at=version["tombstoned_at"])
+            s.change(
+                mid,
+                status=version["status"],
+                tombstoned_at=version["tombstoned_at"],
+                conflict_with=list(map(str, version["conflict_with"])),
+            )
         if on_inserted := options.get("on_inserted"):
             on_inserted()
 
@@ -173,6 +178,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
         return None
 
     monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(get_by_id))
+    monkeypatch.setattr(memory_repo, "heads_by_ids_for_write", heads_from(get_by_id))
     monkeypatch.setattr("server.memory.store.get_by_id", get_by_id)
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", mirror)
@@ -237,9 +243,8 @@ async def test_a_flagged_memory_held_for_review_resolves_nothing(
 async def test_a_memory_that_is_not_flagged_resolves_nothing(
     store: _Store, decision: str, peer: str
 ) -> None:
-    # A pair settled with `allow` is active and keeps its `conflict_with`; its other
-    # side may be flagged again, in a conflict with a third row. An ordinary fact names
-    # no peer.
+    # An active memory can still point to a memory it replaced. A
+    # later dispute can involve either one.
     links = peer != "none"
     store.change(NEW, status="active", conflict_with=[OLD] if links else [])
     store.change(
@@ -326,7 +331,9 @@ async def test_a_named_peer_narrows_the_resolve_to_that_peer(store: _Store) -> N
     store.change(NEW, conflict_with=[OLD, DRAFT])
     store.rows[DRAFT] = _row(DRAFT, "deploy_day_draft", NEW)
     out = await _resolve(NEW, "revise", peer_id=DRAFT)
-    assert out.resolved and store.statuses() == {DRAFT: "superseded", NEW: "active"}
+    assert out.resolved and store.statuses() == {DRAFT: "superseded", NEW: "conflicted"}
+    assert (await _resolve(NEW, "allow", peer_id=OLD)).resolved
+    assert store.rows[NEW].status == store.rows[OLD].status == "active"
 
 
 @pytest.mark.parametrize("decision", DECISIONS)
@@ -364,6 +371,125 @@ async def test_a_row_is_not_its_own_peer(store: _Store, decision: str) -> None:
     store.change(NEW, conflict_with=[NEW, OLD])
     out = await _resolve(NEW, decision)
     assert out.resolved and store.statuses() == SETTLED[decision]
+
+
+@pytest.mark.parametrize("decision", DECISIONS)
+async def test_each_named_decision_preserves_the_other_live_pairs(
+    store: _Store, decision: str
+) -> None:
+    # All three rows disagree. Only the pair NEW and OLD was reviewed.
+    store.change(NEW, conflict_with=[OLD, DRAFT])
+    store.change(OLD, conflict_with=[NEW, DRAFT])
+    store.rows[DRAFT] = _row(DRAFT, "deploy_day_third", NEW, OLD)
+    assert (await _resolve(NEW, decision, peer_id=OLD)).resolved
+    assert store.inserts == 1
+    assert {str(r["memory_id"]) for r in store.written} == {NEW, OLD}
+    assert store.rows[DRAFT].status == "conflicted"
+    active = {mid for mid, r in store.rows.items() if r.status == "conflicted"}
+    kept = {NEW, OLD} - ({"revise": {OLD}, "contract": {NEW}, "allow": set()}[decision])
+    assert active == kept | {DRAFT}
+    for mid in kept:
+        assert DRAFT in store.rows[mid].conflict_with and mid in store.rows[DRAFT].conflict_with
+    if decision == "allow":
+        assert OLD not in store.rows[NEW].conflict_with
+        assert NEW not in store.rows[OLD].conflict_with
+        assert store.allowlisted == [("deploy_day", "deploy_day_new")]
+    for mid in sorted(kept):
+        assert (await _resolve(mid, "allow", peer_id=DRAFT)).resolved
+    assert not any(row.status == "conflicted" for row in store.rows.values())
+
+
+@pytest.mark.parametrize("decision", ["allow", "contract"])
+async def test_settling_the_target_leaves_a_disagreement_between_its_peers(
+    store: _Store, decision: str
+) -> None:
+    store.change(NEW, conflict_with=[OLD, DRAFT])
+    store.change(OLD, conflict_with=[NEW, DRAFT])
+    store.rows[DRAFT] = _row(DRAFT, "deploy_day_third", NEW, OLD)
+    assert (await _resolve(NEW, decision)).resolved
+    assert store.rows[DRAFT].status == store.rows[OLD].status == "conflicted"
+    assert (await _resolve(OLD, "allow", peer_id=DRAFT)).resolved
+    assert store.rows[DRAFT].status == store.rows[OLD].status == "active"
+
+
+async def test_a_new_link_while_deciding_a_pair_requires_a_fresh_read(store: _Store) -> None:
+    store.rows[DRAFT] = _row(DRAFT, "deploy_day_third", NEW)
+    store.after_first_reads = lambda: store.change(NEW, conflict_with=[OLD, DRAFT], version=2)
+    assert _unresolved(await _resolve(NEW, "revise", peer_id=OLD))
+    assert store.written == []
+
+
+async def test_a_reference_to_a_settled_peer_does_not_hold_a_conflict_open(store: _Store) -> None:
+    store.change(NEW, conflict_with=[OLD, DRAFT])
+    store.rows[DRAFT] = _row(DRAFT, "deploy_day_third", NEW, status="active")
+    assert (await _resolve(NEW, "revise", peer_id=OLD)).resolved
+    assert store.statuses() == SETTLED["revise"]
+
+
+@pytest.mark.parametrize("another", [False, True])
+async def test_an_unrelated_flag_does_not_reopen_an_allowed_pair(
+    store: _Store, another: bool
+) -> None:
+    # A names B and can also name C. Allow A and B, then flag B against D.
+    if another:
+        store.change(NEW, conflict_with=[OLD, DRAFT])
+        store.rows[DRAFT] = _row(DRAFT, "deploy_day_third", NEW)
+    assert (await _resolve(NEW, "allow", peer_id=OLD)).resolved
+    assert store.rows[OLD].status == "active"
+    assert store.rows[NEW].status == ("conflicted" if another else "active")
+    fourth = "dddddddd-4444-4444-4444-444444444444"
+    store.rows[fourth] = _row(fourth, "deploy_day_fourth", OLD)
+    store.change(OLD, status="conflicted", conflict_with=[*store.rows[OLD].conflict_with, fourth])
+    if not another:
+        store.rows[DRAFT] = _row(DRAFT, "deploy_day_third", NEW)
+        store.change(
+            NEW, status="conflicted", conflict_with=[*store.rows[NEW].conflict_with, DRAFT]
+        )
+    assert _unresolved(await _resolve(NEW, "revise", peer_id=OLD))
+    assert (await _resolve(NEW, "revise")).resolved
+    assert store.rows[DRAFT].status == "superseded"
+    assert store.rows[OLD].status == "conflicted"
+    assert (await _resolve(OLD, "allow", peer_id=fourth)).resolved
+
+
+async def test_an_allow_between_sessions_removes_both_links(store: _Store) -> None:
+    store.change(OLD, session_id="s2", memory_key=store.rows[NEW].memory_key)
+    store.rows[DRAFT] = _row(DRAFT, "deploy_day_third", NEW)
+    store.change(NEW, conflict_with=[OLD, DRAFT])
+    assert (await _resolve(NEW, "allow", peer_id=OLD)).resolved
+    assert store.rows[NEW].status == "conflicted" and store.rows[OLD].status == "active"
+    assert store.rows[NEW].conflict_with == [DRAFT] and not store.rows[OLD].conflict_with
+    assert not store.allowlisted
+
+
+@pytest.mark.parametrize("decision", ["revise", "contract"])
+async def test_a_pair_cannot_decide_a_third_row_linked_only_to_the_loser(
+    store: _Store, decision: str
+) -> None:
+    loser = NEW if decision == "contract" else OLD
+    store.change(loser, conflict_with=[*store.rows[loser].conflict_with, DRAFT])
+    store.rows[DRAFT] = _row(DRAFT, "deploy_day_third", loser)
+    assert (await _resolve(NEW, decision, peer_id=OLD)).resolved
+    assert set(store.statuses()) == {NEW, OLD}
+    assert store.rows[DRAFT].status == "conflicted"
+    assert _unresolved(await _resolve(DRAFT, "revise", peer_id=loser))
+    assert (await _resolve(DRAFT, "revise")).resolved
+    assert store.rows[DRAFT].status == "active"
+
+
+async def test_an_allowlist_failure_after_a_pair_decision_leaves_the_other_pairs_open(
+    store: _Store,
+) -> None:
+    store.change(NEW, conflict_with=[OLD, DRAFT])
+    store.change(OLD, conflict_with=[NEW, DRAFT])
+    store.rows[DRAFT] = _row(DRAFT, "deploy_day_third", NEW, OLD)
+    store.allowlist_fails = True
+    with pytest.raises(ConnectionError):
+        await _resolve(NEW, "allow", peer_id=OLD)
+    assert not store.allowlisted
+    assert store.rows[NEW].conflict_with == store.rows[OLD].conflict_with == [DRAFT]
+    assert _unresolved(await _resolve(NEW, "revise", peer_id=OLD))
+    assert (await _resolve(NEW, "revise", peer_id=DRAFT)).resolved
 
 
 # ---- One write, on heads read current ----

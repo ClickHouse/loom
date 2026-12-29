@@ -1660,6 +1660,81 @@ def test_a_notice_for_the_stored_value_is_a_warning_with_its_sentence(
     assert all(kw["check_authority"] is True for kw in capped_count["connected"])
 
 
+def test_sources_past_or_near_their_acknowledgement_deadline_are_a_warning(
+    capped_count: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source withheld past its acknowledgement deadline, or one due within
+    the stored alert window, passes unnoticed, when a deadline beyond the window warns,
+    when a source that takes no acknowledgement, or one of an org the registry refuses
+    work for, counts, when the line does not name the days it applied, or when a failed
+    read, or a registry that cannot be read, crashes the doctor or passes."""
+    from datetime import timedelta
+
+    from server.cli import doctor
+    from server.core import org_registry
+    from server.core.datetimes import utc_now
+    from server.knowledge.domain.sources import KnowledgeSource
+    from server.knowledge.store import sources as source_store
+    from server.settings import ACK_ALERT_DAYS_SETTING
+
+    now = utc_now()
+
+    def due(name: str, days: float, kind: str = "gdrive", org: str = "acme") -> KnowledgeSource:
+        return KnowledgeSource(
+            org=org,
+            namespace="docs",
+            name=name,
+            kind=kind,
+            source_id=name,
+            config={},
+            items=[{"type": "folder", "id": "f1"}],
+            credential_mode="shared",
+            ack_due_at=(now + timedelta(days=days)).isoformat(),
+        )
+
+    rows: list[Any] = []
+    refused: list[list[str] | None] = [["held"]]
+
+    async def page(*, stamped: bool, after: Any, limit: int, **_k: Any) -> list[Any]:
+        assert stamped
+        return list(rows) if after == ("", "", "") else []
+
+    async def work_refused() -> list[str] | None:
+        return refused[0]
+
+    monkeypatch.setattr(source_store, "collection_wide_page", page)
+    monkeypatch.setattr(org_registry, "work_refused", work_refused)
+    monkeypatch.setattr(org_registry, "takes_work", lambda org, out: org not in (out or ()))
+    assert doctor._doctor_collection_wide_ack_check()[1] == doctor.PASS
+    rows[:] = [due("far", 10), due("slack", -1, kind="slack"), due("paused", -1, org="held")]
+    capped_count["stored"] = {(ACK_ALERT_DAYS_SETTING,): 3}
+    assert doctor._doctor_collection_wide_ack_check()[1] == doctor.PASS
+    rows[:] = [due("past", -1), due("near", 2), due("far", 10), due("paused", -1, org="held")]
+    name, grade, detail = doctor._doctor_collection_wide_ack_check()
+    assert (name, grade) == ("collection_wide_ack", doctor.WARN)
+    assert detail.startswith("1 source(s) read by every reader")
+    assert f"and 1 are due within 3 days ({ACK_ALERT_DAYS_SETTING})" in detail
+    assert "--kind acknowledgement_due" in detail
+    capped_count["stored"] = {(ACK_ALERT_DAYS_SETTING,): 30}
+    assert "and 2 are due within 30 days" in doctor._doctor_collection_wide_ack_check()[2]
+
+    refused[0] = None
+    name, grade, detail = doctor._doctor_collection_wide_ack_check()
+    assert (name, grade) == ("collection_wide_ack", doctor.WARN)
+    assert detail.startswith("not checked: BackendUnavailableError"), detail
+
+    async def broken(**_k: Any) -> list[Any]:
+        raise ConnectionRefusedError("refused")
+
+    refused[0] = []
+    monkeypatch.setattr(source_store, "collection_wide_page", broken)
+    assert doctor._doctor_collection_wide_ack_check() == (
+        "collection_wide_ack",
+        doctor.WARN,
+        "not checked: ConnectionRefusedError: refused",
+    )
+
+
 def test_unread_notices_are_a_warning_naming_why(
     capped_count: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2209,7 +2284,7 @@ def test_check_needs_capacity_and_runs_with_it(
     args = argparse.Namespace(check=True, capacity=False)
     assert doctor._cmd_doctor(args) == 1
     assert "--check requires --capacity" in capsys.readouterr().out
-    monkeypatch.setattr(doctor_capacity, "_capacity", lambda org, ns: [])
+    monkeypatch.setattr(doctor_capacity, "_capacity", lambda org, ns, *, check: [])
     vector_report["entries"] = [_entry("over")]
     args = argparse.Namespace(check=True, capacity=True, capacity_org=None, capacity_namespace=None)
     assert doctor._cmd_doctor(args) == 1
@@ -2228,10 +2303,12 @@ def test_check_with_an_org_alone_checks_that_orgs_scopes(
     from server.cli import doctor, doctor_capacity
     from server.cli.doctor import FAIL
 
-    observed: list[tuple[str | None, str | None]] = []
+    observed: list[tuple[str | None, str | None, bool]] = []
 
-    def capacity(org: str | None, namespace: str | None) -> list[tuple[str, str, str]]:
-        observed.append((org, namespace))
+    def capacity(
+        org: str | None, namespace: str | None, *, check: bool
+    ) -> list[tuple[str, str, str]]:
+        observed.append((org, namespace, check))
         return []
 
     monkeypatch.setattr(doctor_capacity, "_capacity", capacity)
@@ -2242,14 +2319,15 @@ def test_check_with_an_org_alone_checks_that_orgs_scopes(
     )
     assert doctor._cmd_doctor(args) == 1
     assert "past the method threshold: support/memory/shared 105%" in capsys.readouterr().out
-    assert observed == [(None, None)] and vector_report["orgs"] == ["acme"]
+    # The deployment's capacity is checked too: its class line fails past its bound.
+    assert observed == [(None, None, True)] and vector_report["orgs"] == ["acme"]
     assert doctor_capacity.capacity_checks(" acme", None, check=True) == [
         ("capacity_scope", FAIL, "select one named org")
     ]
     assert doctor_capacity.capacity_checks("acme", None) == [
         ("capacity_scope", FAIL, "select exactly one named org and namespace")
     ]
-    assert observed == [(None, None)] and vector_report["orgs"] == ["acme"]
+    assert observed == [(None, None, True)] and vector_report["orgs"] == ["acme"]
 
 
 def test_check_is_an_option_of_doctor() -> None:

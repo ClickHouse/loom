@@ -473,11 +473,9 @@ class Tools:
             schema = nested_unmarked(schema)
             if op.name == LIVE_OP:
                 schema["$defs"] = _offered_calls(schema["$defs"], sql=self.live_sql)
-                described = (
-                    context.LIVE_SQL_DESCRIPTION if self.live_sql else context.LIVE_DESCRIPTION
+                described = context.live_description(
+                    sql=self.live_sql, composites=self.live_composites
                 )
-                if self.live_composites:
-                    described += f" {context.COMPOSITE_DESCRIPTION}"
             elif self.document_counts_only and op.name == "knowledge.query":
                 _offer_document_count(schema)
                 described = context.DOCUMENT_COUNT

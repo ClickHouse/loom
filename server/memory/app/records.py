@@ -9,7 +9,7 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
@@ -18,9 +18,14 @@ from pydantic import ValidationError as PydanticValidationError
 
 from server.auth import reach
 from server.core import audit_label, label_scope, pg, pg_lease, request_work
-from server.core.ch import caller_shaped, get_client
+from server.core.ch import caller_shaped, decision_reads, get_client, own_write_reads
 from server.core.datetimes import naive_utc_now, utc_now
-from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    OverloadedError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.core.ifc import copied_class
 from server.core.naming import SENTINEL, target_of
 from server.core.past_time import resolve_instants
@@ -56,6 +61,7 @@ from server.memory.app.read_coverage import present_read_coverage
 from server.memory.domain import decision_schema, record_constraints
 from server.memory.domain.decision_people import served_conflicts, served_record
 from server.memory.domain.labels import LabelSet, Pair, column, labelled, row_label
+from server.memory.domain.lineage import EXTRACTOR_WRITER
 from server.memory.domain.provenance import fenced_class, source_class_for, strictest_of
 from server.memory.domain.record_kinds import (
     ASSESSED_FIELDS,
@@ -63,9 +69,11 @@ from server.memory.domain.record_kinds import (
     KINDS,
     NON_DECISION_KINDS,
     STATED_FIELDS,
+    ends_at_valid_to,
     writer_assessment,
 )
 from server.memory.domain.record_values import FIELD_RE, _check_record_fields, coerce_record_value
+from server.memory.domain.temporal_sql import past_end
 from server.memory.store import (
     ActiveRecord,
     key_write_lock,
@@ -202,9 +210,10 @@ async def target_records(
     """The newest active record of each (namespace, schema_name, memory_key) of `refs`
     that the namespace itself holds and the request's label scope admits, with its writer,
     from whichever store holds record heads (`record_store.scoped_record_rows`). A key
-    with none is absent, and so is one whose record the scope hides or that only the
-    namespace's derived shadow holds. With `for_write`, the namespaces' own records
-    whatever the request's label scope hides."""
+    with none is absent, and so is one whose record the scope hides, whose record is past
+    its end (`record_kinds.current_record_sql`), or that only the namespace's derived
+    shadow holds. With `for_write`, the namespaces' own records whatever the request's
+    label scope hides or their `valid_to`."""
     return {
         (r["namespace"], r["schema_name"], r["memory_key"]): RecordHead(
             r["namespace"],
@@ -753,7 +762,7 @@ async def handle_memory_record_write_op(
     removal entries, and the answer says the label was computed. A stored write is counted
     by what its label rests on (`labels.count_stored`), and the record's removals are noted
     for the request's audit rows that name its key (`audit_label.note`)."""
-    _refuse_server_fields(input)
+    _refuse_kind_fields(input)
     input._label = label = await _write_label(input)
     out = await write_record(input, label_removals=label.reach_removed)
     labels.count_stored(MEMORY_RECORD_WRITE, label)
@@ -767,16 +776,25 @@ async def handle_memory_record_write(
 ) -> MemoryRecordWriteOutput:
     """`memory.record.write` for a write the server makes with no label of its own (the
     record a memory.set_from_messages extraction projects): `write_record`, after the
-    refusals of a field the server sets (`_refuse_server_fields`)."""
-    _refuse_server_fields(input)
+    refusals of what a kind's record does not take (`_refuse_kind_fields`)."""
+    _refuse_kind_fields(input)
     return await write_record(input)
 
 
-def _refuse_server_fields(input: MemoryRecordWriteInput) -> None:
-    """Refuse a field a record op sets: a hypothesis record's stated status, which is
-    `hypothesis.record`'s alone, stamped with the server's time and the caller's actor from
-    its token, and which outranks every earlier experiment (the record keeps the one its
-    writer stated); and an experiment record's assessment id."""
+def _refuse_kind_fields(input: MemoryRecordWriteInput) -> None:
+    """Refuse what memory.record.write does not take for a record of a kind: `ttl_seconds`,
+    since every read serves such a record whatever its end (`record_kinds.ends_at_valid_to`);
+    a hypothesis record's stated status, which is `hypothesis.record`'s alone, stamped with
+    the server's time and the caller's actor from its token, and which outranks every
+    earlier experiment (the record keeps the one its writer stated); and an experiment
+    record's assessment id, which the server sets."""
+    if input.ttl_seconds is not None and not ends_at_valid_to(input.schema_name):
+        raise ValidationError(
+            f"a {input.schema_name} record takes no ttl_seconds: its reads serve it "
+            "whatever its end",
+            reason="field_not_allowed",
+            field="ttl_seconds",
+        )
     if input.schema_name == KINDS["hypothesis"].schema and (
         named := [f for f in STATED_FIELDS if f in input.fields]
     ):
@@ -953,7 +971,7 @@ async def _write_in_clickhouse(
                 identity=_own(input),
                 ch=ch,
             )
-    served = None if pair is None else pair.served
+    served = None if pair is None else _current(input, pair.served)
     _check_record_version(input, None if served is None else served.version)
     # The write folds onto the record it is served under the namespace itself. One
     # served under the derived shadow is superseded unfolded, so none of its fields
@@ -1197,7 +1215,7 @@ async def _write_in_postgres(
     def build(
         prior: pg_records.Prior | None, version: int, own: Mapping[str, Any]
     ) -> pg_records.Written:
-        survivor = _served_head(prior, scope)
+        survivor = _current(input, _served_head(prior, scope))
         _check_record_version(input, None if survivor is None else survivor.version)
         given = _over_prior(input, survivor, field_map)
         # The record is read as its writer's row at the key is (`own`), whatever op wrote
@@ -1308,9 +1326,21 @@ def _served_head(
         namespace=held["namespace"],
         version=int(held["version"]),
         source_class=held["source_class"],
+        valid_to=held["valid_to"],
         **{c: v for c, v in label.items() if c in ActiveRecord._fields},
     )
     return head if label_scope.admits(head, scope) else None
+
+
+def _current(input: MemoryRecordWriteInput, record: ActiveRecord | None) -> ActiveRecord | None:
+    """The key's active record the write `input` is served, `record`, while its `valid_to`
+    has not passed; None once it has, as a read with no time field serves it no more. The
+    write folds nothing of it and `if_record_version` reads the key as holding none, but
+    still supersedes it. A record of a kind stays current whatever its `valid_to`, as every
+    read serves it (`record_kinds.ends_at_valid_to`)."""
+    if record is None or not ends_at_valid_to(input.schema_name):
+        return record
+    return None if past_end(None, record.valid_to) else record
 
 
 def _foreign_label(prior: pg_records.Prior | None, input: MemoryRecordWriteInput) -> bool:
@@ -1338,8 +1368,10 @@ def _record_row(
     now: datetime,
     source_class: str,
 ) -> dict[str, Any]:
-    """The `memory_records` row of a new record of `input`, with its validity and the
-    class its text takes (`_RecordFold.source_class`)."""
+    """The `memory_records` row of a new record of `input`, with its validity, which ends
+    `ttl_seconds` after `now` when the input sends it, and the class its text takes
+    (`_RecordFold.source_class`)."""
+    ttl = input.ttl_seconds
     return {
         "record_id": record_id,
         "org": input.org,
@@ -1351,10 +1383,10 @@ def _record_row(
         "identity_agent": input.agent,
         "user_id": input.user_id,
         "session_id": input.session_id,
-        "record_json": json.dumps(record_json, sort_keys=True, default=str),
+        "record_json": stored_record_json(record_json),
         "status": status,
         "valid_at": input.valid_at,
-        "valid_to": input.valid_to,
+        "valid_to": input.valid_to if ttl is None else now + timedelta(seconds=ttl),
         "version": version,
         "created_at": now,
         "updated_at": now,
@@ -1499,7 +1531,7 @@ def _restamped(
         status = change.status
         tombstoned_at = now if change.status == "tombstoned" else None
     return record_rewrites.Restamp(
-        record_json=json.dumps(dict(change.record_json), sort_keys=True, default=str),
+        record_json=stored_record_json(change.record_json),
         status=status,
         valid_to=held.row["valid_to"] if change.valid_to is UNSET else change.valid_to,
         tombstoned_at=tombstoned_at,
@@ -1648,6 +1680,129 @@ async def restamp_records(
             namespace,
         )
     return len(landed)
+
+
+class CopyRefused(ValueError):
+    """A key's records cannot be copied: the target namespace holds another active record
+    at the key."""
+
+
+def restamped_record(record_json: Any, set_keys: Mapping[str, Any]) -> dict[str, Any]:
+    """A stored record JSON with every key of `set_keys` set, held or not: the one rule a
+    decision's records and proposals are restamped by when it moves between the two
+    stores of its collection."""
+    return {**parse_record_json(record_json), **set_keys}
+
+
+def stored_record_json(record: Mapping[str, Any]) -> str:
+    """A record JSON as the records store it: keys sorted, any value JSON cannot hold as
+    its text."""
+    return json.dumps(dict(record), sort_keys=True, default=str)
+
+
+async def copy_records(
+    org: str,
+    memory_key: str,
+    *,
+    from_namespace: str,
+    to_namespace: str,
+    set_keys: Mapping[str, Any],
+) -> int:
+    """Copy every decision record the extractor holds at `memory_key` of `from_namespace`
+    into `to_namespace`, each with its record id, status, validity and label, and its
+    field rows, at one version drawn now, the record JSON restamped with `set_keys`
+    (`restamped_record`: a decision's `scope` and `origin_item` when it moves between the
+    two stores of its collection). A record the target holds at a version above the
+    source's, a copy drawn after the source's last write of it, is left as it is, so a
+    repeat copies only what an earlier call did not and what the source wrote since.
+    Under the Postgres authority the key's record lock is taken in both namespaces and the
+    source's head copied as the target's in that transaction, and the copies go to
+    ClickHouse through a held `record.publish` job (`pg_records.copy_heads`).
+    OverloadedError while ClickHouse lacks a record of the source's key the authority
+    holds (a job still owes it a row, or the authority's head is a record it does not
+    hold) or the head moved since the read; CopyRefused when the target holds another
+    active record at the key. The target's schema must be active. Answers the records
+    copied."""
+    schema = decision_schema.SCHEMA_NAME
+    # Decision reads on this replica's writes: what they find is what moves, and a schema
+    # the caller just registered is found.
+    with decision_reads(), own_write_reads():
+        ids = await record_store.writer_record_ids(
+            org, from_namespace, schema, memory_key, EXTRACTOR_WRITER
+        )
+        if pg.enabled():
+            await _all_delivered(org, from_namespace, schema, memory_key, ids)
+        if not ids:
+            return 0
+        schema_id, _defs, field_map, _link = await _active_schema(org, to_namespace, schema)
+        there, active_there = await record_rewrites.versions(
+            org, to_namespace, schema, memory_key, ids
+        )
+        if active_there - set(ids):
+            raise CopyRefused(f"another active record holds the key in {to_namespace}")
+        stored, _active, fields = await record_rewrites.stored(
+            org, from_namespace, schema, memory_key, ids, field_map
+        )
+    todo = {rid: held for rid, held in stored.items() if there.get(rid, 0) < held.version}
+    if not todo:
+        return 0
+    version, now = next_version(), naive_utc_now()
+    rows: dict[str, dict[str, Any]] = {}
+    field_rows: dict[str, list[dict[str, Any]]] = {}
+    for rid, held in sorted(todo.items()):
+        record_json = restamped_record(held.row["record_json"], set_keys)
+        rows[rid] = {
+            **held.row,
+            "namespace": to_namespace,
+            "schema_id": schema_id,
+            "record_json": stored_record_json(record_json),
+            "version": version,
+            "updated_at": now,
+        }
+        put = MemoryRecordWriteInput(
+            org=org,
+            namespace=to_namespace,
+            schema_name=schema,
+            memory_key=memory_key,
+            fields=_restamped_fields(record_json, fields.get(rid, {}), field_map, scrub=True),
+        )
+        field_rows[rid] = _record_field_rows(
+            put, field_map, record_id=rid, version=version, now=now, record=held.row
+        )
+    if pg.enabled():
+        job = await pg_records.copy_heads(
+            org,
+            schema,
+            memory_key,
+            from_namespace=from_namespace,
+            to_namespace=to_namespace,
+            writer=EXTRACTOR_WRITER,
+            rows=list(rows.values()),
+            fields=field_rows,
+            read_versions={rid: held.version for rid, held in stored.items()},
+        )
+        if job is None:
+            raise OverloadedError("the decision's records changed while they were read")
+        await record_publish.send_held(job)
+    else:
+        await record_store.insert_copies(
+            list(rows.values()), [f for rid in sorted(field_rows) for f in field_rows[rid]]
+        )
+    return len(rows)
+
+
+async def _all_delivered(
+    org: str, namespace: str, schema: str, memory_key: str, ids: Collection[str]
+) -> None:
+    """OverloadedError while ClickHouse, which `ids` were read from, lacks a record of the
+    extractor's key the Postgres authority holds: a `record.publish` job still owes it a
+    row, or the authority's head is a record it does not hold."""
+    owed = await pg_records.pending_records(
+        org, namespace, [memory_key], [schema], EXTRACTOR_WRITER
+    )
+    heads = await pg_records.writer_heads(org, namespace, [memory_key], [schema], EXTRACTOR_WRITER)
+    if owed or any(h.record_id not in ids for h in heads):
+        raise OverloadedError("a record of the decision is not in ClickHouse yet")
 
 
 def _named_fields(field_map: Mapping[str, Any], held: Iterable[str]) -> list[str]:

@@ -1,0 +1,18 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v2/users/u-acme-host/recordings",
+    "query": {
+      "from": "2026-03-02",
+      "to": "2026-03-31",
+      "page_size": "300"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"from\":\"2026-03-02\",\"to\":\"2026-03-31\",\"page_count\":1,\"page_size\":300,\"total_records\":4,\"next_page_token\":\"\",\"meetings\":[{\"uuid\":\"AcmeMeetingA0000000001==\",\"id\":81000000001,\"host_id\":\"u-acme-host\",\"topic\":\"Planning review\",\"type\":2,\"start_time\":\"2026-03-10T15:00:00Z\",\"duration\":30,\"share_url\":\"https://meetings.example.test/rec/share/a\",\"recording_count\":1,\"recording_files\":[{\"id\":\"file-a-1\",\"meeting_id\":\"AcmeMeetingA0000000001==\",\"recording_start\":\"2026-03-10T15:00:05Z\",\"file_type\":\"TRANSCRIPT\",\"file_extension\":\"VTT\",\"status\":\"completed\",\"download_url\":\"https://meetings.example.test/rec/download/file-a-1\",\"recording_type\":\"audio_transcript\"}]},{\"uuid\":\"AcmeMeetingB0000000002==\",\"id\":81000000002,\"host_id\":\"u-acme-host\",\"topic\":\"Host office hours\",\"type\":2,\"start_time\":\"2026-03-12T09:00:00Z\",\"duration\":30,\"share_url\":\"https://meetings.example.test/rec/share/b\",\"recording_count\":1,\"recording_files\":[{\"id\":\"file-b-1\",\"meeting_id\":\"AcmeMeetingB0000000002==\",\"recording_start\":\"2026-03-12T09:00:05Z\",\"file_type\":\"TRANSCRIPT\",\"file_extension\":\"VTT\",\"status\":\"completed\",\"download_url\":\"https://meetings.example.test/rec/download/file-b-1\",\"recording_type\":\"audio_transcript\"}]},{\"uuid\":\"AcmeMeetingC0000000003==\",\"id\":81000000003,\"host_id\":\"u-acme-host\",\"topic\":\"Quarterly kickoff\",\"type\":2,\"start_time\":\"2026-03-03T14:00:00Z\",\"duration\":30,\"share_url\":\"https://meetings.example.test/rec/share/c\",\"recording_count\":1,\"recording_files\":[{\"id\":\"file-c-1\",\"meeting_id\":\"AcmeMeetingC0000000003==\",\"recording_start\":\"2026-03-03T14:00:05Z\",\"file_type\":\"TRANSCRIPT\",\"file_extension\":\"VTT\",\"status\":\"completed\",\"download_url\":\"https://meetings.example.test/rec/download/file-c-1\",\"recording_type\":\"audio_transcript\"}]},{\"uuid\":\"AcmeMeetingD0000000004==\",\"id\":81000000004,\"host_id\":\"u-acme-host\",\"topic\":\"Design sync\",\"type\":2,\"start_time\":\"2026-03-20T16:30:00Z\",\"duration\":30,\"share_url\":\"https://meetings.example.test/rec/share/d\",\"recording_count\":1,\"recording_files\":[{\"id\":\"file-d-1\",\"meeting_id\":\"AcmeMeetingD0000000004==\",\"recording_start\":\"2026-03-20T16:30:05Z\",\"file_type\":\"TRANSCRIPT\",\"file_extension\":\"VTT\",\"status\":\"completed\",\"download_url\":\"https://meetings.example.test/rec/download/file-d-1\",\"recording_type\":\"audio_transcript\"}]}]}"
+  }
+}

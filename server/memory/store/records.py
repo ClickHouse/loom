@@ -24,7 +24,7 @@ from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.decision_schema import PROPOSED_TAG, SCHEMA_NAME
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_SHA
 from server.memory.domain.pr_block_select import KeyRowFacts
-from server.memory.domain.record_kinds import ASSESSED_FIELDS, ASSESSMENT
+from server.memory.domain.record_kinds import ASSESSED_FIELDS, ASSESSMENT, current_record_sql
 from server.memory.domain.redaction_lineage import Version
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store import pg_records
@@ -453,8 +453,8 @@ LIMIT {lim:UInt32}"""
 class ActiveRecord(NamedTuple):
     """The key's newest active record, as the record write's fold reads it; read under a
     target and its derived shadow (`active_records_of_key`), with the name it is stored
-    under, its version, the label columns a request's label scope tests it by and the
-    class it stores ('' for none, which the fold reads as copied)."""
+    under, its version, the label columns a request's label scope tests it by, the
+    class it stores ('' for none, which the fold reads as copied) and when it ends."""
 
     record_id: str
     memory_id: str | None
@@ -466,6 +466,7 @@ class ActiveRecord(NamedTuple):
     label_set_id: int = 0
     reach_removed: tuple[str, ...] = ()
     source_class: str = ""
+    valid_to: datetime | None = None
 
 
 class DecisionRecord(NamedTuple):
@@ -685,8 +686,9 @@ async def active_record(
 
 
 # The newest active record of each (namespace, schema_name, memory_key) of `keys` that the
-# label condition admits (`/*label*/`, after FINAL), on the sort key after `org`. `AS rid`:
-# the alias would shadow the column.
+# label condition admits (`/*label*/`, after FINAL), on the sort key after `org`; for a
+# read, one served now by its end (`/*held*/`, `record_kinds.current_record_sql`). `AS
+# rid`: the alias would shadow the column.
 _SCOPED_RECORD_ROWS = """
 SELECT namespace, schema_name, memory_key, toString(record_id) AS rid,
        identity_agent, user_id, session_id, record_json, source_class, reach_removed
@@ -695,9 +697,10 @@ WHERE org = {org:String}
   AND /*label*/
   AND (namespace, schema_name, memory_key) IN {keys:Array(Tuple(String, String, String))}
   AND status = 'active'
-  AND tombstoned_at IS NULL
+  AND tombstoned_at IS NULL/*held*/
 ORDER BY namespace, schema_name, memory_key, version DESC
 LIMIT 1 BY namespace, schema_name, memory_key"""
+_HELD_NOW = f"\n  AND {current_record_sql()}"
 
 
 async def scoped_record_rows(
@@ -711,11 +714,14 @@ async def scoped_record_rows(
     that the namespace itself holds and the request's label scope admits: its key, record
     id (`rid`), writer, JSON, the class it stores (`source_class`, '' for a record an older
     build wrote) and its removal entries (`reach_removed`). A key whose record carries an
-    entry the request does not hold, or that only the namespace's derived shadow holds, is
-    absent, as one with no active record. With `for_write`, the namespaces' own records
-    whatever the request's label scope hides. Under Postgres the namespaces' heads, judged
-    as the record write judges the head it folds onto (`pg_records.scoped_heads`). The
-    keys go in parts of `ch_params.chunks`, each one keyed read."""
+    entry the request does not hold, whose `valid_to` has passed (a kind's excepted,
+    `record_kinds.current_record_sql`), or that only the namespace's derived shadow holds,
+    is absent, as one with no active record. With `for_write`, the namespaces' own records
+    whatever the request's label scope hides or their `valid_to`, as a write decides on
+    them: a record write links the record it stored, and the decision extractor reads the
+    key a decision of its scope stands at. Under Postgres the namespaces' heads, judged as
+    the record write judges the head it folds onto (`pg_records.scoped_heads`). The keys
+    go in parts of `ch_params.chunks`, each one keyed read."""
     wanted = sorted(set(refs))
     if not wanted:
         return []
@@ -725,13 +731,14 @@ async def scoped_record_rows(
     else:
         label = label_scope.without_shadows(await label_scope.scope(org, targets))
     if pg.enabled():
-        return await pg_records.scoped_heads(org, wanted, label)
+        return await pg_records.scoped_heads(org, wanted, label, include_ended=for_write)
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = []
-    with query_step_tag("knowledge.links.records"):
+    scoped = _SCOPED_RECORD_ROWS.replace("/*held*/", "" if for_write else _HELD_NOW)
+    with query_step_tag("record_heads"):
         for part in chunks(wanted):
             params: dict[str, Any] = {"org": org, "keys": part}
-            sql = label_scope.fill(_SCOPED_RECORD_ROWS, label, params)
+            sql = label_scope.fill(scoped, label, params)
             rows += await ch.query_all(sql, params=params)
     return rows
 
@@ -741,7 +748,8 @@ async def scoped_record_rows(
 # supersedes across both names.
 _ACTIVE_RECORDS_OF_KEY = f"""
 SELECT namespace, toString(record_id) AS rid, toString(memory_id) AS mid, record_json,
-       created_at, version, input_namespaces, label_set_id, reach_removed, source_class
+       created_at, version, input_namespaces, label_set_id, reach_removed, source_class,
+       valid_to
 FROM loom.memory_records FINAL
 WHERE org = {{org:String}}
   AND namespace IN {{names:Array(String)}}
@@ -787,6 +795,7 @@ def _active(row: Mapping[str, Any]) -> ActiveRecord:
         label_set_id=int(row.get("label_set_id") or 0),
         reach_removed=tuple(str(e) for e in row.get("reach_removed") or ()),
         source_class=str(row.get("source_class") or ""),
+        valid_to=row.get("valid_to"),
     )
 
 
@@ -1011,6 +1020,21 @@ async def active_decision_records(
         )
         for r in rows
     ]
+
+
+async def any_decision_record(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether the namespace holds a decision record of any status or writer: one read on
+    the sort key's (org, namespace, schema_name) prefix that stops at the first row; under
+    Postgres, on the heads' primary key. Read without FINAL: a record retired since may
+    still answer, which costs its caller one read that finds none."""
+    if pg.enabled():
+        return await pg_records.any_head(org, namespace, SCHEMA_NAME)
+    rows = await (ch or _default_client()).query_all(
+        "SELECT 1 AS found FROM loom.memory_records WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND schema_name = {schema:String} LIMIT 1",
+        params={"org": org, "ns": namespace, "schema": SCHEMA_NAME},
+    )
+    return bool(rows)
 
 
 async def decision_record_versions(
@@ -1580,3 +1604,65 @@ async def key_records(
         KeyRecord(str(r["rid"]), int(r["version"]), str(r["record_json"]), bool(r["field_holds"]))
         for r in rows
     ]
+
+
+# not a setting: the records one writer holds at one key; a key past it is a defect
+_KEY_RECORDS_MAX = 10_000
+# Every record id one writer holds at a key, any status, read sequentially: the records a
+# copy of the key into another namespace writes (`records.copy_records`).
+_WRITER_RECORD_IDS = f"""
+SELECT DISTINCT toString(record_id) AS rid
+FROM loom.memory_records FINAL
+WHERE org = {{org:String}}
+  AND namespace = {{ns:String}}
+  AND schema_name = {{schema:String}}
+  AND memory_key = {{key:String}}
+  AND identity_agent = {{agent:String}}
+  AND user_id = {{user:String}}
+  AND session_id = {{session:String}}
+ORDER BY rid
+LIMIT {{lim:UInt32}}
+{_SEQUENTIAL}"""
+
+
+async def writer_record_ids(
+    org: str,
+    namespace: str,
+    schema: str,
+    memory_key: str,
+    writer: tuple[str, str, str],
+    *,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The ids of every record of `schema` that `writer` (agent, user_id, session_id) holds
+    at the key, any status, read sequentially."""
+    agent, user_id, session_id = writer
+    rows = await (ch or _default_client()).query_all(
+        _WRITER_RECORD_IDS,
+        {
+            "org": org,
+            "ns": namespace,
+            "schema": schema,
+            "key": memory_key,
+            "agent": agent,
+            "user": user_id,
+            "session": session_id,
+            "lim": _KEY_RECORDS_MAX,
+        },
+    )
+    return [str(r["rid"]) for r in rows]
+
+
+async def insert_copies(
+    records: Sequence[Mapping[str, Any]],
+    fields: Sequence[Mapping[str, Any]],
+    *,
+    ch: _CHClient | None = None,
+) -> None:
+    """Record rows copied whole into another namespace, then their field rows, in the order
+    a record write inserts them: a field row never names a record no table holds yet."""
+    client = ch or _default_client()
+    if records:
+        await client.insert("loom.memory_records", [dict(r) for r in records])
+    if fields:
+        await client.insert("loom.memory_record_fields", [dict(f) for f in fields])

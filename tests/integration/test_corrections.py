@@ -1789,6 +1789,7 @@ async def test_a_plan_with_one_true_and_one_altered_citation_counts_one_not_in_t
     assert item["target"] == served_target and item["proposed_steps"] == []
     assert item["existing"] == {
         "value": "The plan is $10 a month.",
+        "source_class": "asserted",
         "version": int(fact["version_text"]),
         "version_text": fact["version_text"],
         "content_sha256": fact["content_sha256"],

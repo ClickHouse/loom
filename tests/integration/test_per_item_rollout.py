@@ -10,34 +10,26 @@ the fleet runs both, the same write is kept for x.
 
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 
-from server.core import instances
 from server.core.label_scope import KEPT_SIDES_MIGRATION, PER_ITEM_WRITE_MIGRATION
 from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
     ENG,
     SHADOW,
     Writes,
     detail,
-    labelled_reads,
     per_item,
     served,
     writes,
 )
+from tests.unit._fleet import lowest_live
 
 pytestmark = pytest.mark.asyncio
 
 
 def _fleet(monkeypatch: pytest.MonkeyPatch, *, below: int) -> None:
     """Every live replica runs each migration below `below`, and none at or above it."""
-
-    async def state(ch: Any, migration: int) -> bool | None:
-        return migration < below
-
-    monkeypatch.setattr(instances, "fleet_state", state)
-    instances._fleet.clear()
+    lowest_live(monkeypatch, below - 1)
 
 
 @pytest.mark.parametrize("gate", [PER_ITEM_WRITE_MIGRATION, KEPT_SIDES_MIGRATION])

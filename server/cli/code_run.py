@@ -124,42 +124,33 @@ def _local_entry(cfg: Any) -> Any:
     return cfg
 
 
-async def _held_refresh_lease(stack: contextlib.AsyncExitStack, org: str, ns: str) -> bool:
+async def _held_refresh_lease(
+    stack: contextlib.AsyncExitStack, org: str, ns: str, command: str
+) -> bool:
     """The entry's refresh lease, held on `stack` until it closes, for a command that writes
     the entry's rows, so no other holder (`refresh_lease_name`) indexes the entry beside it
-    and `loom code ship` reads none of them between a round's build and its insert. The
-    command waits for it as long as an ingest pass may hold it. False, said on stderr, when
-    it stayed held, or in Postgres mode when the store did not answer; under ClickHouse
-    alone the command then goes on without it, as code.refresh does. Once the lease is lost
-    the stack's block is cancelled and LeaseLost raised (`_refresh_lease_lost`)."""
-    from server.code.app.index.entry_lock import entry_lease_ttl_s
-    from server.code.app.ingest import refresh_lease_name
-    from server.core import leases, pg
-    from server.workers.registry import pass_deadline_seconds
+    and `loom code ship` reads none of them between a round's build and its insert. It waits
+    for the lease as long as an ingest pass may hold it, and holds it as `command`, for a
+    waiter to print. False, said on stderr, when it stayed held, naming its holder, or when
+    the store did not answer. Once the lease is lost the stack's block is cancelled and
+    LeaseLost raised (`_refresh_lease_lost`)."""
+    from server.code.app.ingest import command_refresh_lease, refresh_lease_name
+    from server.core import leases
 
     name = refresh_lease_name(org, ns)
 
     def waiting(holder: str) -> None:
         print(f"waiting for the refresh lease {name}, held by {holder}")
 
-    lease = leases.cluster_lease(
-        name,
-        ttl_s=entry_lease_ttl_s(),
-        wait_s=pass_deadline_seconds("code_ingest"),
-        on_wait=waiting,
-    )
     try:
-        await stack.enter_async_context(lease)
-    except leases.LeaseBusy:
-        print(f"the refresh lease {name} stayed held: run the command again", file=sys.stderr)
+        await stack.enter_async_context(command_refresh_lease(org, ns, command, waiting))
+    except leases.LeaseBusy as e:
+        by = f" by {e.holder}" if e.holder else ""
+        print(f"the refresh lease {name} stayed held{by}: run the command again", file=sys.stderr)
         return False
     except leases.LeaseUnavailable as e:
-        if pg.enabled():
-            print(f"the refresh lease {name} cannot be taken: {e}", file=sys.stderr)
-            return False
-        print(
-            f"the refresh lease {name} cannot be taken, going on without it: {e}", file=sys.stderr
-        )
+        print(f"the refresh lease {name} cannot be taken: {e}", file=sys.stderr)
+        return False
     return True
 
 

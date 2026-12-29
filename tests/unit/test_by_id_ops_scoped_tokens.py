@@ -75,6 +75,7 @@ _ROW_SCOPED = [
     "erasure.list",
     "erasure.status",
     "extraction_policy.get",
+    "knowledge.source.presenter_set",
     "knowledge.source.worker.claim",
     "live.query",
     "memory.apply_everywhere",
@@ -271,6 +272,8 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # decline names a request by id and closes only one `named_requests` lists: an open
     # request naming the caller, kept while `still_holds` passes, which asks
     # `row_in_scope` for writer on the request's target (`disclosure.writes_target`).
+    # A present to an observed source admits the caller only where `row_in_scope` admits
+    # the source's collection at viewer, and a stop touches only the caller's own row.
     gates = (
         "row_in_scope",
         "_authorize_status_read",
@@ -291,7 +294,8 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     # decision.review where it finds the decision its id names, erasure.list and
     # erasure.status in the function their handler runs inside `repositories_read_once`,
     # a worker claim in the function its handler runs before it lists the server's
-    # protocol words, credentials.list in the view each row is shown through,
+    # protocol words, live.query in the function that resolves each of its calls,
+    # credentials.list in the view each row is shown through,
     # delegation.revoke in the function that tells who the caller revokes as,
     # memory.get_by_id in the handler its op calls for the code state,
     # memory.instructions_plan in the function its handler runs under the per-item ceiling,

@@ -3,10 +3,11 @@
 mark: at `"own"`, the default, and at `False` a knowledge search serves no mirrored copy
 and counts the one the reader's list admits, which a knowledge reader warns of once; at
 `True` it serves the copy to that reader alone. A previous release's SDK, which sends
-neither, is still served the copy, and a search hit's `next` it replays as given, as an
-MCP client replays one, reads the copy whole; the reader the copy's list leaves out is
-answered as for a missing document. LangChain's knowledge retriever, which needs the
-`langchain` extra, reads the same way when an application or a model's tool calls it.
+neither, is still served the copy, and a search hit's `next` it replays as given reads the
+copy whole, as an MCP client's read of a hit does, by the hit's `next` or, where the hit
+names none, by its address; the reader the copy's list leaves out is answered as for a
+missing document. LangChain's knowledge retriever, which needs the `langchain` extra,
+reads the same way when an application or a model's tool calls it.
 
 A search that served the copy is a read of it: the reader's personal agent token then
 writes into the namespace, which a reader the copy's list leaves out reads too, and the
@@ -52,6 +53,7 @@ import pytest
 from tests.integration._in_process import on_port
 from tests.integration._per_item_entry import per_item_entry
 from tests.integration._resources import unique_org
+from tests.integration._session_protection import DECLARED
 from tests.integration.fixtures.access import expected_per_item, previous_build
 from tests.integration.per_item_world import ROWS as STORED
 from tests.integration.per_item_world import PerItemWorld
@@ -60,7 +62,6 @@ from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
     ENG,
     R1,
     Writes,
-    labelled_reads,
     per_item,
     served,
     writes,
@@ -226,7 +227,7 @@ async def _grant_readers(copy: _Copy) -> None:
     await grant_rows(get_client(), [{**row, "revoked_at": None} for row in rows])
 
 
-async def _agent_token(client: httpx.AsyncClient, copy: _Copy) -> str:
+async def _owner_agent_token(client: httpx.AsyncClient, copy: _Copy) -> str:
     """A personal agent token of the copy's owner, made from a new sign-in session as
     `loom token create --personal` makes one, so its reads and writes go under a writer
     identity no other read of the case shares."""
@@ -292,7 +293,7 @@ async def test_a_write_after_an_automatic_search_is_kept_when_it_served_the_copy
         await _grant_readers(copy)
         async with httpx.AsyncClient(base_url=copy.base, timeout=30) as client:
             for setting, served in ((True, True), ("own", False), (False, False)):
-                token = await _agent_token(client, copy)
+                token = await _owner_agent_token(client, copy)
                 async with Agent(
                     org=copy.org,
                     namespace=copy.namespace,
@@ -321,7 +322,7 @@ async def test_a_write_after_a_previous_release_s_search_is_kept_for_its_person(
     async with _mirrored_copy("sdk-per-item-earlier-write") as copy:
         await _grant_readers(copy)
         async with httpx.AsyncClient(base_url=copy.base, timeout=30) as client:
-            token = await _agent_token(client, copy)
+            token = await _owner_agent_token(client, copy)
             found, _ = await _earlier_search(client, copy, token)
             assert copy.secret in found
             withheld = await _write_after(client, copy, token, "archive-hours")
@@ -373,10 +374,12 @@ async def test_a_knowledge_retriever_serves_the_copy_only_when_the_client_asks(
 
 
 async def test_a_hits_next_replayed_as_given_reads_the_copy_whole() -> None:
-    """Fails when the previous release's SDK over HTTP, or an MCP client, replaying a
-    search hit's `next` as given, which names no `include_per_item`, does not read the copy
-    whole, or when the reader the copy's list leaves out is answered otherwise than for a
-    missing document."""
+    """Fails when the previous release's SDK over HTTP, replaying a search hit's `next` as
+    given, which names no `include_per_item`, does not read the copy whole; when the reader
+    the copy's list leaves out is answered otherwise than for a missing document; or when
+    an MCP client's read of a hit, by the `next` a compact profile's hit keeps as given or
+    by the address of a standard profile's hit, which names no `next`, does not read the
+    copy whole."""
     sent = {"X-Loom-SDK": previous_build("loom-py")}
     async with _mirrored_copy("sdk-per-item-next") as copy:
         async with httpx.AsyncClient(base_url=copy.base, timeout=30) as client:
@@ -387,9 +390,11 @@ async def test_a_hits_next_replayed_as_given_reads_the_copy_whole() -> None:
                 assert r.status_code == 200, r.text[:400]
                 return dict(r.json())
 
-            async def tool(token: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            async def tool(
+                token: str, name: str, arguments: dict[str, Any], profile: str
+            ) -> dict[str, Any]:
                 """A context tool's structured answer, as an MCP client of any release
-                sends the call."""
+                sends the call, on a connection of the schema profile `profile`."""
                 rpc = {
                     "jsonrpc": "2.0",
                     "id": 1,
@@ -401,7 +406,8 @@ async def test_a_hits_next_replayed_as_given_reads_the_copy_whole() -> None:
                     "Mcp-Session-Id": uuid4().hex,
                     "Accept": "application/json, text/event-stream",
                 }
-                r = await client.post("/mcp?toolset=context", json=rpc, headers=headers)
+                url = f"/mcp?toolset=context&schema_profile={profile}"
+                r = await client.post(url, json=rpc, headers=headers)
                 assert r.status_code == 200, r.text[:400]
                 result = r.json()["result"]
                 assert result.get("isError") is not True, result
@@ -424,19 +430,28 @@ async def test_a_hits_next_replayed_as_given_reads_the_copy_whole() -> None:
             assert set(refused) == set(absent)
             assert per_item_entry(refused) == per_item_entry(absent)
 
+            # A standard profile's `loom_search` text says a document hit without `next` is
+            # read whole by its address, and its hit leaves out a `next` that is that read;
+            # a compact profile's text does not say so, and its hit keeps the `next`.
             asked = {"namespace": copy.namespace, "query": copy.secret, "sections": ["knowledge"]}
-            searched = await tool(copy.owner, "loom_search", asked)
-            hits = searched["knowledge"]["results"]
-            (hit,) = [h for h in hits if copy.secret in h.get("content", "")]
-            replay = hit["next"]
-            assert replay["tool"] == "loom_fetch", replay
-            assert "include_per_item" not in replay["arguments"]
-            whole = await tool(copy.owner, replay["tool"], replay["arguments"])
-            assert whole["found"] and whole["complete"] is True, whole
-            assert copy.secret in whole["content"]
+            for profile in ("standard", "compact"):
+                searched = await tool(copy.owner, "loom_search", asked, profile)
+                hits = searched["knowledge"]["results"]
+                (hit,) = [h for h in hits if copy.secret in h.get("content", "")]
+                assert ("next" in hit) is (profile == "compact"), hit
+                if "next" in hit:
+                    assert hit["next"]["tool"] == "loom_fetch", hit
+                    read = hit["next"]["arguments"]
+                else:
+                    read = {"source_uri": hit["source_uri"], "namespace": hit["namespace"]}
+                assert "include_per_item" not in read
+                whole = await tool(copy.owner, "loom_fetch", read, profile)
+                assert whole["found"] and whole["complete"] is True, whole
+                assert copy.secret in whole["content"]
 
 
-# --- Memory recalls and the history list, in this process over HTTP (`per_item_writes`).
+# --- Memory recalls and the history list, in this process over HTTP (`per_item_writes`),
+# where a read records its items (`recorded`).
 #
 # `P`'s list names x and l. Bot w's rows of `eng~derived` carry `P` (`pricing` among them:
 # A, labelled for `P`'s readers by another writer), and so does the decision w's run drew
@@ -469,6 +484,15 @@ def _agent_token(w: PerItemWorld) -> str:
         creator="x",
         reads_as_creator=True,
     )
+
+
+@pytest.fixture
+def recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reads record their items, as on a fleet that runs this build: this process sends no
+    heartbeat, which would say so."""
+    from server.memory.app import run_reads
+
+    monkeypatch.setattr(run_reads, "items_recorded", lambda: True)
 
 
 async def _memory_rows(made: Writes) -> PerItemWorld:
@@ -561,6 +585,7 @@ async def _then_writes(w: PerItemWorld, token: str, key: str, **headers: str) ->
     return dict(r.json())
 
 
+@pytest.mark.usefixtures("recorded")
 async def test_a_memory_recall_serves_per_item_rows_as_the_client_asks(
     writes: Writes,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
@@ -627,6 +652,7 @@ async def test_a_memory_recall_serves_per_item_rows_as_the_client_asks(
     assert await _searched_unmarked(w, token) == RECALLED
 
 
+@pytest.mark.usefixtures("recorded")
 async def test_a_previous_release_s_memory_search_serves_its_own_row(
     writes: Writes,  # noqa: F811
 ) -> None:
@@ -651,6 +677,7 @@ async def test_a_previous_release_s_memory_search_serves_its_own_row(
     assert after["withheld"]["kept_in"] == {"namespace": ENG, "user_id": "x"}, after
 
 
+@pytest.mark.usefixtures("recorded")
 async def test_the_history_list_lists_its_own_per_item_rows_and_counts_the_rest(
     writes: Writes,  # noqa: F811
 ) -> None:
@@ -691,6 +718,7 @@ def _missing(module: str) -> bool:
 
 
 @pytest.mark.skipif(_missing("langchain_core"), reason="needs the langchain extra")
+@pytest.mark.usefixtures("recorded")
 async def test_a_memory_retriever_reads_as_the_client_asks(
     writes: Writes,  # noqa: F811
 ) -> None:
@@ -859,6 +887,7 @@ def _crew_recall(
 
 
 @pytest.mark.skipif(_missing("crewai"), reason="needs the crewai extra")
+@pytest.mark.usefixtures("recorded")
 async def test_a_crew_s_memory_recall_reads_as_the_client_asks(
     writes: Writes,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
@@ -884,8 +913,10 @@ async def _autogen_recall(
 ) -> tuple[set[str], list[_Sent]]:
     """`_autogen_recall.py` run against `url` on `token` at `setting` by this interpreter
     with `-S -P`, whose path then holds `target` and the standard library alone: the rows of
-    `TEXTS` it served and the requests it sent."""
+    `TEXTS` it served and the requests it sent. Its client sends `DECLARED`, as a client
+    in a process a case starts does."""
     asked = {"base_url": url, "org": org, "namespace": ENG, "token": token, "setting": setting}
+    request = json.dumps({**asked, "headers": DECLARED, "texts": [*TEXTS.values()]})
     script = Path(__file__).with_name("_autogen_recall.py")
     child = await asyncio.create_subprocess_exec(
         sys.executable,
@@ -897,12 +928,13 @@ async def _autogen_recall(
         stderr=PIPE,
         env={**os.environ, "PYTHONPATH": target},
     )
-    out, err = await child.communicate(json.dumps({**asked, "texts": [*TEXTS.values()]}).encode())
+    out, err = await child.communicate(request.encode())
     assert child.returncode == 0, err.decode()[-4000:]
     answer = json.loads(out)
     return set(answer["found"]) & RECALLED, [_Sent(**s) for s in answer["sent"]]
 
 
+@pytest.mark.usefixtures("recorded")
 async def test_autogen_s_memory_recall_reads_as_the_client_asks(
     writes: Writes,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
@@ -963,6 +995,7 @@ async def _vitest(report: Path, env: dict[str, str]) -> None:
     shutil.which("npm") is None or not (TS_SDK / "node_modules").is_dir(),
     reason="needs node and the TypeScript SDK's packages (npm --prefix sdk/typescript ci)",
 )
+@pytest.mark.usefixtures("recorded")
 async def test_the_typescript_memory_recalls_read_as_the_client_asks(
     writes: Writes,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,

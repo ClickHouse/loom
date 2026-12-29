@@ -1379,10 +1379,17 @@ What this leaves:
 `grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
 stored answer (`replays=False`): its handler answers every repeat. A dry run of
 `knowledge.source.update` answers what its caller may read then, so it keeps none either
-(`dry_run_replays=False`), while the op's other calls keep theirs. `knowledge.synthesize`
-answers from the documents its caller may read then and keeps none (`replays=False`).
-Whatever an op declares, a call that kept the proof of a mirrored copy for the check
-before its answer is sent stores no answer, so its repeat runs the handler.
+(`keeps_answer`), while the op's other calls keep theirs. `knowledge.synthesize` answers
+from the documents its caller may read then and keeps none (`replays=False`).
+`skill.review` and `memory.change_request_decide` admit only a person's own call, which
+their handlers alone check, and keep none (`replays=False`); a dry run of `skill.decide`,
+which its handler alone judges, keeps none either (`keeps_answer`), while a decision that
+landed keeps its answer. A `memory.set` or `memory.update_by_id` that names `disclosure`
+keeps none, a preview or a confirm (`keeps_answer`): its handler alone checks the
+person's dashboard session and their rights over each item and the target, so it decides
+every repeat, while the two ops' other calls keep theirs. Whatever an op declares, a call
+that kept the proof of a mirrored copy for the check before its answer is sent stores no
+answer, so its repeat runs the handler.
 `tracker.source.remove` and `tracker.source.set_mapping` decide a restricted namespace
 by their own rule and record it at admin; the repeat's check also asks that the token
 names the namespace, so a caller whose token does not name it has the call run. A keyed
@@ -1606,7 +1613,8 @@ credential (`person_behind`), else the token's own actor (`process:sa:...`). A d
 extraction stores the owner when it is queued and stamps it on replay. A row with no writer
 (`''`, written before writers were recorded or by the previous build) is nobody's.
 
-`conversation.search`, `conversation.search_saved_messages` (both legs), `conversation.get`,
+`conversation.search`, `conversation.search_saved_messages` (both legs),
+`conversation.list_saved_messages`, `conversation.saved_status`, `conversation.get`,
 `conversation.list`, `conversation.threads` and `memory.recall` read inside the caller's
 session reach (`server/knowledge/app/session_reach.py`):
 
@@ -1614,6 +1622,17 @@ session reach (`server/knowledge/app/session_reach.py`):
   caller reads every session.
 - Elsewhere the caller reads only turns whose `writer` is in its writer list, and never a turn
   with no writer.
+- A read for an [audience](sharing.md#reading-for-an-audience) that narrows it has no writer
+  list and no own namespace: inside the session reach it reads turns only in a namespace whose
+  Record conversations switch is on, where every reader of the namespace reads every session,
+  and there only the turns of no one user (`user_id` `-`), which its read scope holds. Whose
+  sessions an audience's members read is not looked up, so elsewhere `memory.recall`,
+  `conversation.search_saved_messages`, `conversation.list_saved_messages` and the reads
+  `memory.ask` makes inside the session reach (its dated turns, the turns that state a counted
+  value, a waiting batch's turns) serve such a read no turn, the caller's own included. That is
+  the rule and no failed read: the read is not refused, and no answer's `degraded` names the
+  turns left out. `conversation.saved_status` answers message ids and no content, so no
+  audience narrows it: it reads inside the caller's own session reach.
 - A namespace's derived shadow is reached with it: it holds the namespace's turns drawn from
   per-item reads, which the label condition every such read takes admits to their readers
   alone ([labels](labels.md#a-conversation-turn-drawn-from-per-item-reads)).
@@ -1635,18 +1654,19 @@ session reach (`server/knowledge/app/session_reach.py`):
   fails links nothing instead of refusing the read.
 - `memory.ask` reads raw turns beside its memories, each inside what its caller reads. The dated
   turns of an ordering question's window and of the not-recorded second reading are
-  `memory.recall`'s. The turns that state a value a count question names, and the turns of a
-  batch still waiting for extraction, are read inside the caller's session reach and the
-  request's read scope (`memory.app.ask_literal_evidence`, `memory.app.pending_evidence`). The
-  first are also those of the user the ask names, when it names one, and a waiting batch's
-  writer is the owner stored when it was queued, else its enqueuer, as the replay stamps its
-  turns, under either storage authority; a batch queued before the retention window's start is
-  not read. The deep pass opens the source turns of the memories in the ask's pool, the evidence
-  of memories the caller reads. A namespace directory that cannot be read gives the ask none of
-  the turns its reach decides, and the answer's `degraded` names the drop, instead of refusing
-  the ask. An ask that read a raw turn on any of these paths stores no answer for reuse: a
-  stored answer is keyed by the question and the request's shape, not by whose turns its caller
-  reads, so it would be served to a caller who reads fewer.
+  `memory.recall`'s, so they lie in the caller's session reach and the request's read scope. The
+  turns that state a value a count question names, and the turns of a batch still waiting for
+  extraction, are read inside the same reach and scope (`memory.app.ask_literal_evidence`,
+  `memory.app.pending_evidence`). The first are also those of the user the ask names, when it
+  names one, and a waiting batch's writer is the owner stored when it was queued, else its
+  enqueuer, as the replay stamps its turns, under either storage authority; a batch queued
+  before the retention window's start is not read. The deep pass opens the source turns of the
+  memories in the ask's pool, the evidence of memories the caller reads. A namespace directory
+  that cannot be read gives the ask none of the turns its reach decides, and the answer's
+  `degraded` names the drop, instead of refusing the ask. An ask that read a raw turn on any of
+  these paths stores no answer for reuse: a stored answer is keyed by the question and the
+  request's shape, not by whose turns its caller reads, so it would be served to a caller who
+  reads fewer.
 
 `conversation.delete` (writer role) applies the same writer list to whole sessions
 (`delete_verdict`, `server/knowledge/domain/session_reach.py`). It reads every writer of
@@ -2079,8 +2099,10 @@ A person's own sign-in reaches each restricted namespace of its org they hold a 
 grant on, without naming it (`AuthorizationClaims.own_sign_in`): the dashboard's token (its
 `cl` claim) or a token of a sign-in session (`sid`: `loom login`, the dashboard, or a client
 the person signed in to through OAuth, such as an MCP client), with no `ns_roles`,
-`ns_write`, impersonation, creator or parents. The gate counts it as naming the namespace,
-and as writable there; its own role and the live direct grant then decide as for any token.
+`ns_write`, impersonation, creator or parents. The page where a person authorizes a bot
+reads as the same sign-in, though it mints no token ([delegation](delegation.md)). The gate
+counts a sign-in as naming the namespace, and as writable there; its own role and the live
+direct grant then decide as for any token.
 So a grant made after the sign-in reaches from it once the grant cache hears the grant (at
 once on the process that wrote it, on the others within `acl_watermark_poll_seconds`: see
 [tokens](#tokens)), and a revoked one ends it. The sign-in itself names only the person's
@@ -2686,8 +2708,11 @@ there and before any item there is read; no draft is filed there when a rule den
 the rules cannot be evaluated, and the stored label stands. The handler of
 `assistant.feedback.close` asks for the answer's home namespace once it has admitted the
 caller there as an admin, and the handler of `memory.publish_request` asks for the namespace
-that holds the caller's kept row once it has found the row, before it stores a request. A call to such an op whose handler admits the caller on no
-single namespace is judged by no namespace's rules
+that holds the caller's kept row once it has found the row, before it stores a request. The
+handler of `knowledge.source.presenter_set` asks for the collection of the observed source a
+present names, once the caller's session and their own grants read it, before it records the
+present; a stop admits the caller on no namespace and asks for none. A call to such an op
+whose handler admits the caller on no single namespace is judged by no namespace's rules
 ([history policies](../features/tasks-and-decisions.md#history-policies) lists them). The
 handler of `knowledge.get` with `items` asks for each other namespace an item is read in,
 once it has admitted the caller there as a viewer and before it reads any item
@@ -2829,7 +2854,10 @@ it. Claim it again at once after such a restore.
 
 **Impersonation.** A subject in `LOOM_TRUSTED_CALLERS` may send `X-Loom-On-Behalf-Of` over
 HTTP to act as another principal. The header's subject becomes the effective subject, and
-`impersonated_by` records the caller on its `agent_events` rows. A subject revoked outright
+`impersonated_by` records the caller on its `agent_events` rows. An assistant answer asked
+this way keeps the caller on its answer token, as the signed `impersonated_by` claim that
+no other token carries, so each of its tool calls is checked and read as the call it
+answers was. A subject revoked outright
 or deprovisioned, in any case and under any spelling it holds in the org the request acts
 in (itself, and the handle and email of each active account of it whose email is
 verified, less an address that spells another subject), is not acted for (403), nor is a
@@ -4055,6 +4083,16 @@ direct grant to its own subject, so the answer leaves one out unless the caller 
 grant there, and never calls one `open`. Its `granted` counts persons' direct grants alone,
 since a group holds grants only on collections. Any other bearer gets no `ceiling_access`.
 
+`/v1/whoami?delegation=true` tells a bot on its own token whether it can ask a person for
+consent to read as them ([bots that read as a person](delegation.md#the-consent)): it is
+registered when the deployment can issue consent links, with delegation on and a public
+address for the consent page, and the bot holds its registration for consented
+delegation. The answer says apart whether the deployment can issue them, so a missing
+setting is not taken for a missing registration, and lists the bot's registered redirect
+URIs. An app offers that step only when the bot is registered, and otherwise answers
+acting for the person. A token acting for someone, a person's token and a delegation
+token get no `delegation`.
+
 Users → Bots labels a bot **Answers unmapped people** when the ledger row of one of its
 `assistant.ask` answers (the op or the chat route) over the last 30 days, ordinary or
 marked, is filed under an unmapped person: it answered people it could not match to a Loom
@@ -4383,6 +4421,10 @@ request's org, and its `internal` reads `members` with an audience or without on
 audience. A row stored for one user reads `personal` after the refinement, so a person's
 own row never reads as a group.
 
+Under an audience that narrows, a read inside the [session reach](#session-reach) takes
+session turns only from a namespace where every reader of the namespace reads every
+session, so it serves no turn that only the session's writers may read.
+
 ## What per-item protection covers
 
 A row drawn from a mirrored copy carries the copy as a per-item item and is served only
@@ -4437,18 +4479,176 @@ rendered reads of the other commands serve none whatever the release. A principa
 writes nothing into the namespace, such as a `viewer` token, has no such row to carry
 ([rows that drew on per-item items](../operations/okf-sync.md#rows-that-drew-on-per-item-items)).
 
+## Per-item content under an audience bound to a bot
+
+An answer posted in a team's conversation is read by every member of it, so a per-item
+item may reach such an answer only when each member's own access list admits it. A read
+cut to an audience checks a mirrored copy for one reader, never for a group, so it admits
+no per-item item (`source_access.prepare`), with one exception: an audience admission. A
+namespace admin enrols a bot on a source read per item and binds it to group audiences
+(`audience_admission` on `knowledge.source.update`). Each binding names the group
+(`group:<id>`, a group entry whose members the source's group evidence holds), the private
+conversation the bot answers its members in, or `host_enforced` when the bot's host keeps
+its answers to the group, and the person accountable for it.
+
+- **The check at read.** A request the bot makes under `group:<id>` reads the per-item
+  copies of only the sources whose bindings name that bot and that group
+  (`audience_admission.audience_read`, `source_access.prepare`); any other audience, the
+  whole-org audience, a person's, or a bot not enrolled reads none. The request carries
+  no conversation, so every binding of that bot and group on a source must hold
+  (`audience_admission.bind`): the group resolves within the source's bound to between
+  `knowledge_audience_admission_min_members` and `_max_members` members
+  (`audience_too_small`, `audience_too_large`, `audience_stale`); each binding's
+  conversation's member list, as the collection's chat source last synced it into the
+  mirror within the bound, identifies every member and lies within the group, unless the
+  binding is host-enforced (`conversation_unverified`,
+  `conversation_member_outside_group`). A member is in the group when an address of theirs
+  is one of the group's or resolves to the person a member's address resolves to, as a
+  copy's check matches a member by every verified address. Each binding's accountable
+  person is an active person of the org (`accountable_person_inactive`). A request reads each
+  conversation and each accountable person once, whatever the number of sources it
+  binds. A source whose bindings fail reads no copy. A copy is then served only when its
+  own list, current as for any read, admits every member, every accountable person and
+  the person the bot acts for (`audience_admission.admit`), one batched check per hit
+  set: every person resolved at once and the groups read once, an observed source's
+  presenter rows of those people alone and its presenter sets in one statement each,
+  where each of them must present with a fresh listing. Any read of that evidence that
+  fails serves no copy. Search, listing and grep narrow the copies they judge by the
+  discovery keys of the bindings' accountable people, which every admitted copy's list
+  holds, and then judge each hit as the fetch does.
+- **A conversation's member list identifies every member.** It is the union of the
+  addresses the lists of the conversation's private-channel copies hold, as the storage
+  authority holds them (under the Postgres authority the committed heads, which
+  ClickHouse's rows lag until they are published), read in one statement bounded to a
+  number of rows, past which it reads as no list. Each process keeps the list it read
+  under a members read until that read leaves the bound, so the copies are read once a
+  members read, not once an answer, and the list is always one a members read within the
+  bound wrote. A member whose identity the chat sync could not read is not on it, so the
+  sync stamps beside the time it read the members
+  (`members_read_at`) whether that read identified every human member
+  (`members_identified_at`, that same time when it did), and only once every copy holds
+  that read's list: a turn that left a list unwritten, stopped before it rewrote them,
+  or found a publication owed when it read the copies stamps nothing. A conversation
+  whose last read left one unidentified or unstamped, or whose entry an older build
+  wrote and so says neither, is `conversation_unverified`. A bot, an app's user or a
+  deactivated account reads nothing as a person and is not counted: the answering app's
+  own user cannot be told apart from another app's.
+- **Nothing is counted for the audience.** A copy the check withholds is never counted in
+  coverage, so a count says nothing of an item a member may not read, and a stale copy
+  is withheld uncounted as well. A copy past its source's recheck age is withheld: no live
+  re-read answers for an audience.
+- **An assistant answer reads the same.** An answer the bot asks under the group
+  (`assistant.ask`, the chat route) is marked mirrored as any answer over a namespace with
+  an active mirrored source is, and each of its tool calls reads at its op's gate under
+  the answer's token, which carries the bot, the audience and whether the request
+  declared session protection: the answer reads what the admission admits, and no
+  per-item copy without that declaration. An answer a trusted bot asks for a person
+  through `X-Loom-On-Behalf-Of` keeps the bot on its token (`impersonated_by`) and reads
+  as that call would: the person it acts for is one more person each admitted copy's
+  list must name.
+- **Each admitted read is recorded.** The read receipt of an admitted copy records the
+  item, the audience and, as its `op_digest`, a digest of the group's member set
+  (`audience_admission.members_digest`), never a member; it goes to the private receipts,
+  as every mirrored copy's does. The per-item read entry names no reading person, so no
+  one person's history holds the audience's read.
+- **Explain access names why.** `knowledge.access.explain` with `audience` and the bot
+  as principal answers which binding condition fails, that the group has no grant on the
+  namespace, or that a copy's list leaves out a member or an accountable person, never
+  whom
+  ([explaining access](access-lists.md#explaining-access)).
+- **A lost accountable person stops the binding.** Once SCIM deactivates the accountable
+  person, or a user erasure writes `<erased>` in their place, the binding admits nothing
+  at the next read, and the namespace's worklist lists it as `accountable_person_needed`
+  until an admin names another person or removes it.
+
+- **The enrolment is a person's act.** Only a namespace admin stores one, over HTTP;
+  MCP refuses the field (`OP_NOT_ON_MCP`), so no agent enrols a bot or picks the people
+  it answers for. The accountable person defaults to that admin and must be an active
+  Loom person of the org: an account with a verified address that SCIM has not
+  deactivated, never `<erased>`. A binding with no conversation and no `host_enforced`,
+  or with an accountable person who is not one, answers 422 `binding_incomplete`.
+- **The conversation is private.** It is read from the chat source of the collection
+  that holds it: one its source reports public, joinable or a group conversation
+  answers 422 `conversation_not_private`, and one that no private chat source holds
+  answers `conversation_unverified`, since its members are never read. A binding the
+  source already holds is kept without these checks, so removing another binding is
+  never refused for this one.
+- **A binding that adds is previewed and confirmed.** The dry run answers, per binding,
+  the group's members as the source's evidence holds them within its bound, whether
+  their number lies within `knowledge_audience_admission_min_members` and
+  `knowledge_audience_admission_max_members`, the copies whose stored list admits every
+  member and the accountable person, and on an observed source who of them presents.
+  Per bot it states what a write costs after an admitted read: each write within
+  `labels_token_run_window_s` carries a per-item label naming the items read, or is kept
+  in the person's own scope ([per-item labels](per-item-labels.md)), and the bot's
+  registration with `isolates_contexts`, a platform admin's, narrows that to the reads of
+  the write's own context. The confirm sends the dry run's `preview_sha256`; without it
+  the change answers 409 `preview_required`, and with one that no longer matches the
+  source and the enrolments sent, `preview_changed`. A change that only removes bindings
+  needs none.
+- **Each change is recorded.** The governance journal records each added binding as
+  widening and each removed one as restrictive, naming the bot, group and conversation
+  and the accountable person only by a digest. A digest of a login handle is reversed by
+  guessing the handle, so the field's record is sealed under the month's data key, as a
+  person's ids are ([governance journal](governance-journal.md#sealing)). The audit row
+  names how many bots and bindings, how many are host-enforced and a digest of the
+  whole, never a person.
+- **The enrolments live in the source's options.** A binding is added only once every
+  live process keeps the key, since an older build's rewrite of the source would drop it
+  ([rolling upgrades](rolling-upgrades.md), rule 1053); a removal, which such a rewrite
+  only narrows further, waits for none. A namespace erasure that retires the source
+  clears them with its `reads_as` mapping.
+- **A user erasure takes the accountable person's name.** It writes `<erased>` in place
+  of the user wherever a binding names them as its accountable person, on every source
+  of the org, under each namespace's sources lease, in the registry of the deployment's
+  authority, and under the Postgres authority in the ClickHouse rows its first boot
+  copied (`knowledge_sources.forget_accountable`). Each older ClickHouse version that
+  still names them is then deleted: a merge would drop it, but none is promised. The
+  binding stays, so its admins see that it lost its person, and admits nothing:
+  `<erased>` names no person, and the dry run counts no item for it
+  (`accountable_erased`). Naming another person is an added binding, which the confirm
+  checks. A row whose stored admission does not read (a newer build's, or a corrupt
+  one) may name the user too: the step rewrites every row it reads and then fails, so a
+  run on a build that reads it reaches the rest.
+  Under the Postgres authority the registry rows are heads, and the step runs again
+  whenever the erasure is replayed after a restore.
+
 ## Prompt safety
 
 Everything an agent stores is untrusted input to later prompts. Two mechanisms bound it:
 
 - **Fencing.** Recalled memory in a synthesis or extraction prompt, in the prompts of
-  `memory.ask`'s consistency and premise judges and in `memory.consolidate`'s merge prompt
-  is always wrapped in `<<memory LABEL NONCE>>` and
-  `<</memory NONCE>>` (`fence` in `server/memory/domain/prompt_fence.py`). The nonce is an
-  HMAC over `LOOM_PROMPT_FENCE_SECRET` (`LOOM_JWT_SECRET` when empty) and the prompt
+  `memory.ask`'s consistency and premise judges and of its deep pass's selector, and in
+  `memory.consolidate`'s merge prompt is always wrapped in `<<memory LABEL NONCE>>` and
+  `<</memory NONCE>>` (`fence` in `server/memory/domain/prompt_fence.py`). The nonce is
+  an HMAC over `LOOM_PROMPT_FENCE_SECRET` (`LOOM_JWT_SECRET` when empty) and the prompt
   parts. An identical prompt renders identically, so the response cache still works, but
-  a memory author cannot predict the closing marker; a forged one is neutralised. The
-  consolidation prompts, which nothing caches, draw a random nonce.
+  a memory author cannot predict the closing marker. Text in a fenced body of the exact
+  shape of a marker, an opening or a closing one of any kind under any code, has its
+  code written `_`, so no such text stays in a block's body. Text of another shape
+  (other digits, case or spacing) is left as written, and the block's own code decides
+  where it ends. A text printed on one line with its markers has its line breaks written
+  as blanks before it is fenced, so no text of a marker's shape forms where the line is
+  joined. The consolidation prompts, which nothing caches, draw a random nonce, and a
+  merge whose reply holds text shaped like a marker is refused. The synthesis prompt of
+  `memory.ask` wraps the same way each knowledge passage, each raw conversation turn,
+  each turn of the request's `recent_messages` and each working-memory block it quotes,
+  the last under a `run:` label, and wraps in `<<data LABEL NONCE>>` blocks the text its
+  instructions quote: the names of amount candidates and a premise check's premise and
+  correction. Its blocks draw several codes, so its instructions add that a block ends
+  only at the closing marker that repeats the code of its opening marker. The record of
+  a pull request or of a GitHub item that the code leg read carries the words
+  `read from the code index` in its label, outside its fence, and the instructions on
+  the code plane's records name rows by those words; no other row carries them. The
+  consistency judge reads the answer under audit in a `data` block under its memories'
+  code ([provenance](../features/provenance.md)). In the map, reduce and plan prompts of
+  `knowledge.synthesize` ([knowledge](../features/knowledge.md#reading-a-document)) each
+  chunk a pass reads is wrapped the same way, under its document's address and its
+  index, and `data` blocks hold the notes it folds, the dataset and column names it
+  plans a calculation from, and a refused plan with its reason; the instructions of each
+  say where a block ends. The assistant's system block wraps each namespace guide under
+  a code of its own, beside the catalogue's block under another, and says where a block
+  ends.
 - **Capped priors.** `LOOM_MEMORY_PRIOR_CAP` (0.08) caps `memory.search`'s metadata
   priors (confidence, soft tags, categories), so a writer's self-declared confidence only
   breaks ties. A request's `prior_cap` overrides it.
@@ -5178,21 +5378,24 @@ and the free-text fold's `consolidated_profile` name the memories they read in t
 memory is scrubbed with its key's derived rows, the live one included. The trace names the
 memory and not its version, so a profile built from another version of it is scrubbed too.
 The named version and every profile version reached are scrubbed in one statement per
-version table, so the redaction issues two mutations however many profile versions name the
-memory, and a third when a shared copy promoted from the key holds the text. The cached
-answers and ask precedents whose window held a scrubbed profile key or a shared copy's key
-are deleted with those of the memory's own key. A window records bare keys, and every user's
-profile has the same key, so this reach is org-wide: one redaction clears every cached
-answer and precedent in the org that rendered any user's profile, in every namespace, and
-each profile key reached adds one deletion per table. A profile version whose trace names no
-memory ids (`profile.fold:<label>` alone, as a build that does not record its sources writes
-it, including an older build during a rolling upgrade) is not reached and keeps the text
-until the user is erased. A lock on a profile key reached refuses the redaction before
-anything is scrubbed, as a lock on the memory's own key does. A scrubbed live profile is
-left out of `profile.render`, `profile.structured` and profile search, and so of every pack
-and primer, until the worker rebuilds it from the user's current facts; the fold rebuilds
-`consolidated_profile` only on its own schedule, and never for a user below its minimum
-memory count or in a namespace that has turned the fold off.
+version table, so the redaction issues two mutations however many profile versions name
+the memory, and a third when a shared copy promoted from the key holds the text. The
+cached answers and ask precedents whose window held a scrubbed profile key or a shared
+copy's key are deleted with those of the memory's own key. A window records bare keys, and
+every user's profile has the same key, so this reach is org-wide: one redaction clears
+every cached answer and precedent in the org that rendered any user's profile, in every
+namespace, and each profile key reached adds one deletion per table. A profile version
+whose trace names no memory ids (`profile.fold:<label>` alone, as a build that does not
+record its sources writes it, including an older build during a rolling upgrade) is not
+reached and keeps the text until the user is erased. Nor is a copy of a profile published
+to another target than the profile's own, or stored in the target's shadow because its
+label also names a namespace: each such copy is redacted by itself
+([disclosure](labels.md#disclosure)). A lock on a profile key reached refuses the
+redaction before anything is scrubbed, as a lock on the memory's own key does. A scrubbed
+live profile is left out of `profile.render`, `profile.structured` and profile search, and
+so of every pack and primer, until the worker rebuilds it from the user's current facts;
+the fold rebuilds `consolidated_profile` only on its own schedule, and never for a user
+below its minimum memory count or in a namespace that has turned the fold off.
 
 A structured profile is served only from a row written as `worker:structured-profile`, an
 actor kind no token maps to, so a caller cannot forge one
@@ -5595,7 +5798,9 @@ sends the screened answer or none. An answer for the asker alone is not held.
   `content.screen` answers 503 `screen_unavailable` instead. Health shows each reason
   with what clears it (`outbound_screen_unavailable`), a single answer past
   `outbound_screen_max_chars` included, so that a limit set below what answers reach is
-  seen.
+  seen. The screen of a mirrored answer, which runs as private work, is still run, but
+  ticks no `loom.outbound_screen.*` metric and leaves Health as it was: its verdict and
+  its reason can follow what the mirror holds.
 - **Never quoted.** No screen answer names the term that matched, and no refusal, log
   line, metric or ledger row quotes a term or the screened text. A span names its place
   and kind, and a refused term its index. The ledger keeps the verdict, the span kinds

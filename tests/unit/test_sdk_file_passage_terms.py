@@ -1,0 +1,319 @@
+"""Identify two actions in the same verified checkout or leave the request open."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+import pytest
+from loom import file_headers, file_passage_terms, file_passages
+from loom.file_sources import _digest
+
+from tests.unit.test_sdk_file_sources import _COMMIT, _catalog
+
+_REPORT = (
+    "An expired coupon on my online order still earns a loyalty credit. "
+    "Where does checkout validate the coupon expiration, and where does the wallet "
+    "apply the loyalty credit to the account balance?"
+)
+_CHECKOUT = (
+    "def process(order, coupon):\n"
+    "    if not checkout.validate(coupon.expiration):\n"
+    "        raise ExpiredCoupon()\n"
+    "    return deposit(order, coupon.credit)\n"
+)
+_WALLET = (
+    "def deposit(order, loyalty_credit):\n"
+    "    wallet = order.wallet\n"
+    "    if loyalty_credit:\n"
+    "        wallet.account_balance += loyalty_credit\n"
+    "    else:\n"
+    "        raise ValueError()\n"
+    "    return wallet.account_balance\n"
+)
+_TEXT = {
+    "src/payments.py": _CHECKOUT,
+    "src/ledger.py": _WALLET,
+    "src/audit.py": "def audit(order):\n    return order.id\n",
+    "src/client.py": "def client():\n    return session()\n",
+}
+
+
+def test_the_checkout_must_match_before_an_action_pair_can_use_the_reader() -> None:
+    catalog = _catalog(_TEXT, links=[[0, 1, 0, "calls"]])
+    calls = []
+
+    def read(commit: str, paths: tuple[str, ...]) -> Mapping[str, str]:
+        calls.append((commit, paths))
+        return _TEXT
+
+    deferred = catalog.defer_sources(read, expected_commit=_COMMIT)
+    eager = catalog.with_sources(_TEXT, expected_commit=_COMMIT)
+    assert eager and deferred
+    assert not catalog.shortlist(_REPORT, expected_commit=_COMMIT)
+    assert catalog.source_paths_for(_REPORT, expected_commit=_COMMIT) == tuple(_TEXT)
+    assert not deferred.shortlist(_REPORT, expected_commit="c" * 40)
+    assert not calls
+    for source in (deferred, eager, deferred):
+        assert set(source.shortlist(_REPORT, expected_commit=_COMMIT)) == set(tuple(_TEXT)[:2])
+    assert calls == [(_COMMIT, tuple(_TEXT))]
+    assert len(eager._passage_links) == 1
+    assert "loyalty" not in repr(eager)
+    assert "coupon" not in repr(eager._passage_docs)
+
+
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        " Where are the tests?",
+        " Is this correct?",
+        " Where is the caller?",
+        " Do not read the ledger.",
+        " Then list the users.",
+    ],
+)
+def test_a_third_request_is_not_a_report(suffix: str) -> None:
+    assert not file_passages.actions(_REPORT + suffix)
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        "Exclude the checkout layer.",
+        "I do not want the checkout layer.",
+        "Without the checkout layer.",
+        "Ignore the first operation.",
+        "Compare the two implementations.",
+        "Please give me a summary.",
+        "Use src/ledger.py instead.",
+        "Show me the tests.",
+    ],
+)
+def test_an_instruction_must_not_be_discarded_as_an_observation(context: str) -> None:
+    assert not file_passages.actions(context + " " + _REPORT)
+
+
+def test_a_comment_or_docstring_cannot_supply_the_only_match() -> None:
+    text = {
+        **_TEXT,
+        "src/ledger.py": 'def deposit(order, value):\n    """wallet apply loyalty credit to account balance"""\n    return 0\n',
+    }
+    local = _catalog(text, links=[[0, 1, 0, "calls"]]).with_sources(text, expected_commit=_COMMIT)
+    assert local and not local.shortlist(_REPORT, expected_commit=_COMMIT)
+
+
+def test_terms_include_numeric_values_and_do_not_join_across_clauses() -> None:
+    text = {**_TEXT, "src/ledger.py": _WALLET + "\nLIMIT = 413\n"}
+    docs, links = file_passage_terms.build(_catalog(text), text, _digest)
+    assert docs and links
+    wallet = next(d for d in docs if d.path == "src/ledger.py")
+    assert _digest("#413") in wallet.positions
+    assert _digest("@loyalty_credit") in wallet.positions
+    phrase = file_passage_terms.ranked(docs, ("loyalty credit",), _digest)
+    separate = file_passage_terms.ranked(docs, ("loyalty", "credit"), _digest)
+    assert phrase[0].score > separate[0].score
+    for raw in (b"", b"loyalty_credit", b"loyalty"):
+        assert raw not in wallet.positions
+
+
+def test_invalid_syntax_does_not_leave_a_partial_action_index() -> None:
+    text = {**_TEXT, "src/ledger.py": 'def deposit():\n    """never closed'}
+    docs, links = file_passage_terms.build(_catalog(text), text, _digest)
+    assert not docs and not links
+
+
+@pytest.mark.parametrize("phrase", ["An X-Change header", "An x-change response header"])
+def test_literal_header_stays_on_the_checked_write_path(phrase: str) -> None:
+    question = (
+        phrase
+        + " was added to my response. Where is the filter applied and where does the header disappear?"
+    )
+    assert file_headers._mentions_write(question)
+
+
+def test_a_compound_adjective_in_the_report_is_not_a_header_write() -> None:
+    note = "An extra-long response added a flag. "
+    assert not file_headers._mentions_write(
+        note + "Where does the filter fail and where does the header disappear?"
+    )
+    assert file_headers._mentions_write(
+        note + "Where does the filter run and where does it write the header?"
+    )
+
+
+@pytest.mark.parametrize("limit", ["_MAX_TOKENS", "_MAX_FEATURES"])
+def test_an_incomplete_feature_index_cannot_return_a_partner(
+    limit: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(file_passage_terms, limit, 4)
+    view = _catalog(_TEXT).with_sources(_TEXT, expected_commit=_COMMIT)
+    assert view and not view._passage_docs and not view._passage_links
+    assert not view.shortlist(_REPORT, expected_commit=_COMMIT)
+
+
+def test_an_unsupported_competitor_blocks_the_comparison() -> None:
+    sources = {**_TEXT, "src/another.rb": "refund()\n"}
+    docs, links = file_passage_terms.build(_catalog(_TEXT), sources, _digest)
+    assert not docs and not links
+
+
+_LIMITS = [
+    "Exclude the checkout layer.",
+    "Please exclude the worker.",
+    "Please, exclude the worker.",
+    "Leave the checkout out.",
+    "Please leave the checkout layer out.",
+    "Keep the checkout out of the search.",
+    "Never open the second module.",
+    "I do not want the checkout layer.",
+    "Without the checkout layer.",
+    "Ignore the first operation.",
+    "I don't want the second module.",
+    "Exclude the job queue from this.",
+    "The second module should be excluded.",
+    "The second module is off limits.",
+    "No results from the worker.",
+    "You must skip the second module.",
+    "I want the first module and nothing else.",
+    "I am only interested in the second module.",
+]
+
+
+@pytest.mark.parametrize(
+    "directive",
+    _LIMITS
+    + [
+        "Answer without opening the ledger.",
+        "Work without reading the ledger.",
+        "Reply without mentioning the wallet.",
+        "Only the wallet is in scope.",
+        "I only want the wallet.",
+        "I want the wallet only.",
+        "Focus only on the wallet.",
+        "I need an answer without inspecting my wallet.",
+        "I want only the wallet.",
+        "The search should cover just the ledger.",
+        "The wallet is the only thing in scope.",
+        "Answer without an explanation of the checkout.",
+        "Only search ledger.py.",
+        "Restrict the search to ledger.py.",
+        "Leave out the checkout layer.",
+        "Limit the review to the wallet.",
+        "Just inspect the wallet.",
+        "Stay within the ledger.",
+        "Search the wallet alone.",
+        "Please omit payments.",
+        "Use just the wallet.",
+    ],
+)
+def test_a_directive_cannot_be_dropped_from_the_report(directive: str) -> None:
+    question = directive + " " + _REPORT
+    cat = _catalog(_TEXT, links=[[0, 1, 0, "calls"]])
+    view = cat.with_sources(_TEXT, expected_commit=_COMMIT)
+    assert view
+    assert not view.shortlist(question, expected_commit=_COMMIT)
+    assert not file_passages.actions(question)
+    assert not cat.source_paths_for(question, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "extra", ["", "\n# shipped\n", "\n" * 120 + "# shipped\n", '\n"""the order shipped"""\n']
+)
+@pytest.mark.parametrize(
+    "questions",
+    [
+        "Where does checkout validate an order for coupon expiration, and where is the order shipped?",
+        "Where does checkout validate the coupon before the credit, and where is the credit encrypted before mailing?",
+        "Where is the order shipped, and where does checkout validate an order for coupon expiration?",
+    ],
+)
+def test_a_shared_word_cannot_support_an_unrelated_action(questions: str, extra: str) -> None:
+    text = {**_TEXT, "src/ledger.py": _WALLET + extra}
+    view = _catalog(text, links=[[0, 1, 0, "calls"]]).with_sources(text, expected_commit=_COMMIT)
+    query = _REPORT.partition("Where")[0] + questions
+    assert view and not view.shortlist(query, expected_commit=_COMMIT)
+
+
+def test_wrapping_an_argument_cannot_create_a_second_location() -> None:
+    text = {
+        **_TEXT,
+        "src/payments.py": (
+            "def process(order, coupon):\n    configure(\n        RETRY_LIMIT=3,\n    )\n"
+            "    if not checkout.validate(coupon.expiration):\n        raise ExpiredCoupon()\n"
+            "    return coupon.credit\n"
+        ),
+        "src/ledger.py": _WALLET.replace(
+            "if loyalty_credit:", "if loyalty_credit and RETRY_LIMIT:"
+        ),
+    }
+    local = _catalog(text).with_sources(text, expected_commit=_COMMIT)
+    assert local and not local.shortlist(
+        "Where" + _REPORT.partition("Where")[2], expected_commit=_COMMIT
+    )
+
+
+@pytest.mark.parametrize("prefix", ["", "The service exits after a failed payment. "])
+def test_an_unused_parameter_cannot_complete_a_pair(prefix: str) -> None:
+    text = {
+        **_TEXT,
+        "src/payments.py": _CHECKOUT.replace(
+            "    if not", "    RETRY_LIMIT = 3\n    if not"
+        ).replace("return deposit(order, coupon.credit)", "return coupon.credit"),
+        "src/ledger.py": _WALLET.replace("loyalty_credit):", "loyalty_credit, RETRY_LIMIT):"),
+    }
+    local = _catalog(text).with_sources(text, expected_commit=_COMMIT)
+    assert local and not local.shortlist(
+        prefix + "Where" + _REPORT.partition("Where")[2], expected_commit=_COMMIT
+    )
+
+
+@pytest.mark.parametrize("ext", ["c", "tsx", "swift"])
+@pytest.mark.parametrize("mixed", [True, False])
+def test_an_unusable_action_index_does_not_charge_a_reader(ext: str, mixed: bool) -> None:
+    text = {
+        **(_TEXT if mixed else {}),
+        "src/a." + ext: "void foo(void) {}\n",
+        "src/b." + ext: "void bar(void) {}\n",
+    }
+    catalog = _catalog(text)
+    assert catalog.source_paths
+    # The separate live preview path may still request source later.
+    view = catalog.defer_sources(
+        lambda *_: pytest.fail("unnecessary read"), expected_commit=_COMMIT
+    )
+    assert view and not view.shortlist(_REPORT, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "limit",
+    _LIMITS
+    + [
+        "Only the jobs module is in scope.",
+        "Leave out the checkout layer.",
+        "I only want the first module.",
+        "Use just the jobs module.",
+        "Limit this to jobs.",
+        "I want an answer without opening my worker.",
+    ],
+)
+async def test_a_live_preview_cannot_override_the_requested_scope(limit: str) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    from loom.code import CodeClient
+
+    from tests.unit.test_sdk_file_sources import _QUEUE, _TWO_STEPS, _preview
+
+    q = limit + " " + _TWO_STEPS
+    catalog = _catalog(_QUEUE)
+    read = Mock(return_value=_QUEUE)
+    deferred = catalog.defer_sources(read, expected_commit=_COMMIT)
+    eager = catalog.with_sources(_QUEUE, expected_commit=_COMMIT)
+    assert eager and deferred
+    for local in deferred, eager:
+        agent = Mock(org="org")
+        preview = _preview()
+        agent.transport.post = AsyncMock(return_value=preview)
+        result = await CodeClient(agent).file_selection(q, namespace="code-a", sources=local)
+        assert result.preview is preview
+        assert not result.shortlist
+        read.assert_not_called()
+    assert not catalog.source_paths_for(q, expected_commit=_COMMIT)

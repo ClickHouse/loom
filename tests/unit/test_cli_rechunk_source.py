@@ -294,8 +294,9 @@ def test_an_assigned_source_selects_by_its_prefix_and_a_namespace_source_by_its_
     assert by_prefix["uri_prefixes"] == [assigned_prefix("s-9")]
 
 
-def test_a_mirrored_source_reads_writes_and_books_in_its_mirror(world: _World) -> None:
-    world.source = dataclasses.replace(world.source, access="mirrored", source_id="s-2")
+@pytest.mark.parametrize("access", ["mirrored", "observed"])
+def test_a_mirrored_source_reads_writes_and_books_in_its_mirror(world: _World, access: str) -> None:
+    world.source = dataclasses.replace(world.source, access=access, source_id="s-2")
     row = world.add(
         _row(
             "gdrive:f1#s-2",
@@ -321,8 +322,11 @@ def test_a_mirrored_source_reads_writes_and_books_in_its_mirror(world: _World) -
     ]
 
 
-def test_a_mirrored_source_with_no_mirror_reads_nothing(world: _World) -> None:
-    world.source = dataclasses.replace(world.source, access="mirrored")
+@pytest.mark.parametrize("access", ["mirrored", "observed"])
+def test_a_mirrored_source_with_no_mirror_reads_nothing(world: _World, access: str) -> None:
+    """Fails when a source whose copies live in the mirror, an observed one among them,
+    is refused for the mirror its registry row does not name, or read in its namespace."""
+    world.source = dataclasses.replace(world.source, access=access)
     world.mirror = ""
     counts = _run(source="handbook", dry_run=False)
     assert (counts.home, counts.documents) == (NS, 0)

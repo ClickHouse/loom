@@ -15,8 +15,10 @@ once, as signed notes (`server/core/governance_journal_store.py`):
 4. An outbox day leaves once it ended the longest backup interval plus 7 days ago, so a
    restore of a recent backup still finds every row it may have to journal again, behind
    the watermark, and the journal holds each of its rows: a whole ClickHouse partition, or
-   one fenced Postgres delete. A store outage freezes the watermark, so no undrained row
-   ever leaves.
+   one Postgres delete under the workers term. In Postgres the read of the oldest day, the
+   check and the delete leave out the orgs a move fences at the cell, whose rows stay until
+   the move has ended there. A store outage freezes the watermark, so no undrained row ever
+   leaves.
 
 A pass stops reading new pages once PASS_BUDGET_S has gone, and then leaves the straggler
 and day checks to a later pass. Changes are served while the store is down: their rows wait

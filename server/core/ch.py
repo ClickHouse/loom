@@ -17,14 +17,14 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Set
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Sequence, Set
 from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC
 from importlib.metadata import PackageNotFoundError, version
 from types import FrameType
-from typing import Any, Final, Protocol, cast
+from typing import Any, BinaryIO, Final, Protocol, cast
 
 import clickhouse_connect
 from clickhouse_connect import common as driver_common
@@ -76,7 +76,8 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
-from server.core.slots import acquire_slot
+from server.core.provider_process import client_name
+from server.core.slots import acquire_slot, enter_slot
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
 from server.core.tenant_pool import TenantPool, current_key, no_reserve, share_reserve
@@ -625,6 +626,19 @@ def _written_rows(result: Any) -> int:
         return 0
 
 
+# not a setting: the size of each read of a copied block, which runs off the event loop
+_BLOCK_READ = 1 << 20
+
+
+async def _from_start(block: BinaryIO) -> AsyncIterator[bytes]:
+    """`block` from its start, a chunk at a time. The driver closes a file it is handed once
+    the request ends, so an attempt sends this instead and the file stays open for the
+    next attempt."""
+    await asyncio.to_thread(block.seek, 0)
+    while chunk := await asyncio.to_thread(block.read, _BLOCK_READ):
+        yield chunk
+
+
 # Every statement belongs to a class with its own deadline.
 # `read` is a SELECT-shaped statement (30 s), `write` an INSERT or a
 # lightweight UPDATE (60 s), `ddl` a mutation, table DDL, OPTIMIZE or SYSTEM
@@ -803,11 +817,96 @@ def _driver_release() -> str:
         return ""
 
 
+_DRIVER_RELEASE = _driver_release()
+
+# clickhouse-connect 1.14 runs three Python scans over each statement's text, and each
+# answer depends on the text alone, so `_cache_sql_scans` caches them by text. Delete
+# through the `_cache_sql_scans()` call, with test_ch_sql_scans.py, once the driver caches
+# these answers itself or runs the scans in C.
+_SQL_SCAN_DRIVERS = ("1.14.0",)
+# not a setting: bounds the workaround's memory; deleted with it
+_SQL_SCAN_CACHE_SIZE = 2048
+# not a setting: bounds one entry's memory; deleted with the workaround
+_SQL_SCAN_MAX_CHARS = 16_384
+
+
+def _cacheable(query: Any) -> bool:
+    """Whether a scan's answer for `query` is cached: a str (a bytes text holds binary
+    values) of up to `_SQL_SCAN_MAX_CHARS` characters, sent outside `uncaptured()` (whose
+    texts may hold a secret) and `as_analyst()` (a caller's SQL, rarely sent twice)."""
+    return (
+        type(query) is str
+        and len(query) <= _SQL_SCAN_MAX_CHARS
+        and not _uncaptured_var.get()
+        and _analyst_var.get() is None
+    )
+
+
+def _cached_by_text[T](scan: Callable[[Any], T]) -> Callable[[Any], T]:
+    """`scan` with its answers cached by text (`_cacheable`)."""
+    cached = functools.lru_cache(maxsize=_SQL_SCAN_CACHE_SIZE)(scan)
+
+    @functools.wraps(scan)
+    def scan_cached(query: Any) -> T:
+        return cached(query) if _cacheable(query) else scan(query)
+
+    return scan_cached
+
+
+def _cached_bind_matches(
+    scan: Callable[[str, Collection[str]], list[tuple[str, str]]],
+) -> Callable[[str, Collection[str]], list[tuple[str, str]]]:
+    """`_server_bind_matches` with its answers cached by text (`_cacheable`). The names of
+    binary values change the answer, so a call that has some (Loom sends none) is scanned
+    each time. Each caller gets a list of its own."""
+
+    @functools.lru_cache(maxsize=_SQL_SCAN_CACHE_SIZE)
+    def cached(query: str) -> tuple[tuple[str, str], ...]:
+        return tuple(scan(query, ()))
+
+    @functools.wraps(scan)
+    def bind_matches(query: str, binary_names: Collection[str]) -> list[tuple[str, str]]:
+        if binary_names or not _cacheable(query):
+            return scan(query, binary_names)
+        return list(cached(query))
+
+    return bind_matches
+
+
+def _cache_sql_scans() -> None:
+    """Put the cached scans in each driver module that imported the driver's. Another
+    driver release is left alone."""
+    if _DRIVER_RELEASE not in _SQL_SCAN_DRIVERS:
+        return
+    from clickhouse_connect.driver import _backendclient, asyncclient, binding, client, query
+
+    swaps = {
+        "_server_bind_matches": _cached_bind_matches(binding._server_bind_matches),
+        "_query_is_read_only": _cached_by_text(binding._query_is_read_only),
+        "_strip_trailing_semicolons": _cached_by_text(binding._strip_trailing_semicolons),
+    }
+    # Not `_backend.httpcommon`: it also scans a command's text joined to the command's
+    # data, which must not be cached.
+    for module in (binding, query, client, asyncclient, _backendclient):
+        for name, scan in swaps.items():
+            if name in vars(module):
+                setattr(module, name, scan)
+
+
+_cache_sql_scans()
+
+
 # The driver releases whose own resend of a batch is read and run by a test through the
 # real driver: `_GuardedBatch` counts a resend only as those make it. On any other release
-# a resend could go unseen, so no refused batch counts and its write keeps its fences.
+# a resend could go unseen, so no refused batch counts and its write keeps its fences, and a
+# held job counts each insert as one that may have been sent twice (`_sent_once`).
 _RESEND_COVERED_DRIVERS = ("1.14.0",)
-_DRIVER_RELEASE = _driver_release()
+
+
+def _sent_once(resent: int) -> bool:
+    """Whether the driver is known to have sent a guarded batch once, having sent it again
+    `resent` times that this process could count."""
+    return not resent and _DRIVER_RELEASE in _RESEND_COVERED_DRIVERS
 
 
 def _count_refusal(answer: BaseException, table: str, resent: int) -> None:
@@ -815,7 +914,7 @@ def _count_refusal(answer: BaseException, table: str, resent: int) -> None:
     which the driver had sent again `resent` times: counted as having written nothing
     only when ClickHouse refused it before the statement ran and the driver had not sent
     the batch again. After a resend, the answer says nothing of the sends before it."""
-    if resent or _DRIVER_RELEASE not in _RESEND_COVERED_DRIVERS:
+    if not _sent_once(resent):
         return
     if refused_before_it_ran(answer, insert_into=qualify(table)):
         _count_nothing_written()
@@ -968,7 +1067,8 @@ _POOL_WAITING = _Waiting()
 _SHARE_WAITING = _Waiting()
 # Reads whose body the client pulls at its own pace (`raw_stream`) wait on this
 # gate instead, so slow downloads cannot take the pool's slots. The connector
-# has room for them beside the pool.
+# has room for them beside the pool. The slots keep the tenant reserve, as the
+# pool does, under the tenant key the stream is opened under.
 STREAM_SLOTS = 4
 # Heartbeat statements (`server/core/instances.py`) wait on this gate instead of
 # the request pool, so a busy request pool cannot starve liveness writes and reads.
@@ -1461,12 +1561,19 @@ DEADLINE_MESSAGE = "rmt carry deadline"
 _FENCE_MAX_S = 60
 
 
+def unscoped_write_limit_s() -> float:
+    """The longest any process's write runs on the server: the configured write timeout,
+    or `_FENCE_MAX_S` when it sets none. A bound on another process's write reads this,
+    which no statement bound of the caller's scope shortens."""
+    limit = float(settings.ch_timeout_write_s)
+    return _setting_seconds(limit) if limit > 0 else _FENCE_MAX_S
+
+
 def write_limit_s() -> float:
     """The longest a leased write runs on the server, and a carried one sent with no
-    longer limit of its own: the configured write timeout, or `_FENCE_MAX_S` when it sets
-    none. A positive scoped statement bound can only shorten this receiver limit."""
-    limit = float(settings.ch_timeout_write_s)
-    bound = _setting_seconds(limit) if limit > 0 else _FENCE_MAX_S
+    longer limit of its own: `unscoped_write_limit_s`. A positive scoped statement bound
+    can only shorten this receiver limit."""
+    bound = unscoped_write_limit_s()
     scoped = statement_timeout_var.get()
     return min(bound, _setting_seconds(scoped)) if scoped > 0 else bound
 
@@ -1664,7 +1771,9 @@ async def _make_driver(
         log.warning(
             "clickhouse-connect %s is not a release whose resend of a batch is counted "
             "(%s): a memory write on the ClickHouse authority that ClickHouse refuses keeps "
-            "its fences until they expire",
+            "its fences until they expire, and on the Postgres authority a purge, an "
+            "erasure, a redaction or a demote waits out the sends of the shared rows and "
+            "records just written",
             _DRIVER_RELEASE or "of an unknown release",
             ", ".join(_RESEND_COVERED_DRIVERS),
         )
@@ -1739,7 +1848,7 @@ class CHClient:
     _retired: dict[int, AsyncClient]
     _slots: TenantPool | None
     _share_slots: TenantPool | None
-    _stream_slots: asyncio.Semaphore
+    _stream_slots: TenantPool
     _heartbeat_slots: asyncio.Semaphore
     _proof_slots: asyncio.Semaphore
     # What `server.knowledge.store.mirror_latch` shares between requests: for each kind of
@@ -1776,7 +1885,7 @@ class CHClient:
             share = max(1, limit // 2)
             d["_slots"] = TenantPool(lambda: limit) if limit > 0 else None
             d["_share_slots"] = TenantPool(lambda: share) if limit > 0 else None
-        d.setdefault("_stream_slots", asyncio.Semaphore(STREAM_SLOTS))
+        d.setdefault("_stream_slots", TenantPool(lambda: STREAM_SLOTS))
         d.setdefault("_heartbeat_slots", asyncio.Semaphore(HEARTBEAT_SLOTS))
         d.setdefault("_proof_slots", asyncio.Semaphore(PROOF_SLOTS))
         d.setdefault("proof_waiting", {})
@@ -2358,11 +2467,16 @@ class CHClient:
         params: dict[str, Any] | None = None,
         *,
         settings: dict[str, Any] | None = None,
+        external_data: ExternalData | None = None,
     ) -> AsyncIterator[AsyncIterator[bytes]]:
         """A SELECT's output as raw byte chunks (`FORMAT RawBLOB` for one String value), for
         a body too large to buffer. Opening is retried like any read; the stream holds one
         of the `STREAM_SLOTS` until the block exits, not a pool slot, since the client sets
-        how long that takes. `settings` are this statement's own ClickHouse settings."""
+        how long that takes. The slot counts against the tenant key the stream is opened
+        under (`current_key`): a request's org where its tenant slot or its route set one,
+        else `-`. A stream counts on no scan slot, because it stays open while the rows it
+        yields are checked. `settings` are this statement's own ClickHouse settings;
+        `external_data` sends tables in the request's body (`query_all`)."""
 
         if session := _coordination_session.get():
             session.closed = True
@@ -2370,6 +2484,7 @@ class CHClient:
         bound = driver_params(params)  # refused before the schema guard and the stream slot
         settings = await _guard_statement(sql, None, settings)
         held: list[int] = []  # the generation whose client opened the stream
+        tables: dict[str, Any] = {} if external_data is None else {"external_data": external_data}
 
         async def _open() -> Any:
             # The client and generation this attempt runs on, taken together; the
@@ -2379,6 +2494,7 @@ class CHClient:
                 sql,
                 parameters=bound,
                 settings=self._statement_settings(sql, settings, cls="read"),
+                **tables,
                 **_reader_auth(),
             )
             # Held before `_bounded` drops its count, so the client is never
@@ -2389,7 +2505,8 @@ class CHClient:
 
         self._ensure_state()
         await self._guard_schema("raw_stream", sql, "read")
-        await acquire_slot(self._stream_slots, "streaming read")
+        key = current_key()
+        await enter_slot(self._stream_slots, key, "streaming read")
         try:
             stream = await self._retry_ladder("raw_stream", _open, cls="read")
             async with stream:
@@ -2402,7 +2519,7 @@ class CHClient:
                 for gen in held:
                     await self._retire_if_done(gen)
             finally:
-                self._stream_slots.release()
+                self._stream_slots.give(key)
 
     async def execute(
         self,
@@ -2572,6 +2689,34 @@ class CHClient:
         if refused:
             raise OrgRowsRefused(table, refused)
 
+    async def insert_native(
+        self, table: str, columns: Sequence[str], block: BinaryIO, *, token: str
+    ) -> int:
+        """Insert rows another ClickHouse sent as `FORMAT Native` into `table`, a physical
+        name, as they stand: no stamps, markers or governance journal, which the rows
+        already carry. `block` is a file, sent from its start by every attempt
+        (`_from_start`), under `token` with deduplication on (`dedup_settings`), so a
+        retry after a lost answer lands the block once. Returns the rows written."""
+        if not token:
+            raise ValueError("a copied block needs its own insert_deduplication_token")
+        sql = f"INSERT INTO {table}"
+        wanted = dedup_settings(token, {"async_insert": 0})
+        settings = await _guard_statement(sql, table, wanted) or {}
+
+        async def _q() -> int:
+            _check_attempt()
+            summary = await self._statement_client().raw_insert(
+                table,
+                column_names=list(columns),
+                insert_block=_from_start(block),
+                settings=statement_settings(sql, settings, cls="write"),
+                fmt="Native",
+            )
+            note_result_summary(summary)
+            return _written_rows(summary)
+
+        return int(await self._with_retry("insert_native", _q, cls="write"))
+
     async def _insert_by_org(
         self,
         table: str,
@@ -2648,11 +2793,13 @@ class CHClient:
         stored: frozenset[str] | None,
         settings: dict[str, Any],
         deadline: float,
+        handed: list[_GuardedBatch],
     ) -> Any:
         """A carried or leased batch, sent as `_fenced_statement` in place of the
         driver's plain INSERT (the first block carries the statement). chDB has no
         request body for `input()` to read, so on Lite the chDB client stages the rows
-        and selects them under the same guard (`AsyncChdbClient.fenced_insert`)."""
+        and selects them under the same guard (`AsyncChdbClient.fenced_insert`). The batch
+        handed to the driver is added to `handed`: it counts the driver's resends of it."""
         try:
             ctx = await self.client.create_insert_context(
                 table, columns, column_type_names=type_names, settings=settings
@@ -2685,6 +2832,7 @@ class CHClient:
         ctx.next_block = fenced  # type: ignore[method-assign]
         ctx.data = data
         ctx.__class__ = _GuardedBatch  # once the data is set: from here a reset is a resend
+        handed.append(cast(_GuardedBatch, ctx))
         try:
             return await self.client.data_insert(ctx)
         except Exception as e:
@@ -2795,15 +2943,22 @@ class CHClient:
                 rmt_carry.note_send(
                     str(fenced["query_id"]), deadline, float(fenced["max_execution_time"])
                 )
+                handed: list[_GuardedBatch] = []
                 try:
                     res = await self._fenced_insert(
-                        table, data, columns, type_names, stored, fenced, deadline
+                        table, data, columns, type_names, stored, fenced, deadline, handed
                     )
-                    rmt_carry.note_ended(str(fenced["query_id"]))
+                    rmt_carry.note_ended(
+                        str(fenced["query_id"]),
+                        resent=not all(_sent_once(b.resent) for b in handed),
+                    )
                 except Exception as e:
                     if error_code(e) not in (None, *_NOT_ENDED_CODES):
                         # The server's own error for this query: it is over.
-                        rmt_carry.note_ended(str(fenced["query_id"]))
+                        rmt_carry.note_ended(
+                            str(fenced["query_id"]),
+                            resent=not all(_sent_once(b.resent) for b in handed),
+                        )
 
                     late = late_send(e, f"rmt carry: a write to {table}")
                     if late is not None:
@@ -2993,7 +3148,9 @@ _PROJECTION_WARNED: set[tuple[str, str]] = set()
 
 
 class ExternalCHClient(CHClient):
-    """The statement wrapper for an operator's separately owned record database."""
+    """The statement wrapper for an operator's separately owned record database, or another
+    cell's ClickHouse (`loom cell move`). Its statements carry this process's participant
+    tag as the deployment's do, so a process that takes over another's work can end them."""
 
     def __init__(
         self,
@@ -3015,6 +3172,7 @@ class ExternalCHClient(CHClient):
             database=database,
             username=username,
             password=password,
+            client_name=client_name(),
         )
         self._slots = TenantPool(lambda: 2)
         # no brief reads a record database: its two slots take no share
@@ -3118,6 +3276,40 @@ class AnalystCHClient(CHClient):
 _SHARD_UNREACHABLE = "a content shard's ClickHouse service did not answer; retry shortly"
 # What every statement on a content shard sends: what it reads decides what a read serves.
 _SHARD_SETTINGS: Final = {**decision_settings(), "select_sequential_consistency": 1}
+# What a delete on a content table of compact parts (`heads`, `vectors`, `chunk_terms`)
+# sends: it writes a patch part, never a rewrite of the parts it deletes from, and fails
+# rather than fall back to one (docs/architecture/content-shards.md#partitions-and-parts).
+SHARD_PATCH_DELETE: Final = {"lightweight_delete_mode": "lightweight_update_force"}
+# What a read by key of a content table on object storage adds: 64 KiB cache segments and
+# reads, one read task a key, and the I/O pool's streams, so a miss reads only its keys'
+# blocks (docs/architecture/content-shards.md#statements). A scan keeps the defaults.
+SHARD_KEYED_READ: Final = {
+    "filesystem_cache_boundary_alignment": 65536,
+    "filesystem_cache_prefer_bigger_buffer_size": 0,
+    "max_read_buffer_size_remote_fs": 65536,
+    "remote_read_min_bytes_for_seek": 65536,
+    "merge_tree_min_bytes_per_task_for_remote_reading": 1,
+    "merge_tree_min_read_task_size": 1,
+    "filesystem_prefetch_min_bytes_for_single_read_task": 1,
+    "filesystem_prefetch_step_marks": 1,
+    "allow_asynchronous_read_from_io_pool_for_merge_tree": 1,
+    "max_streams_for_merge_tree_reading": 256,
+}
+# The server's defaults of the same settings, which a scan inside a statement that reads by
+# key sets again in its own subquery's `SETTINGS`, so its reads take long ranges in few
+# requests while the statement's keyed reads keep `SHARD_KEYED_READ`.
+SHARD_SCAN_READ: Final = {
+    "filesystem_cache_boundary_alignment": 0,
+    "filesystem_cache_prefer_bigger_buffer_size": 1,
+    "max_read_buffer_size_remote_fs": 0,
+    "remote_read_min_bytes_for_seek": 4194304,
+    "merge_tree_min_bytes_per_task_for_remote_reading": 2097152,
+    "merge_tree_min_read_task_size": 8,
+    "filesystem_prefetch_min_bytes_for_single_read_task": 2097152,
+    "filesystem_prefetch_step_marks": 0,
+    "allow_asynchronous_read_from_io_pool_for_merge_tree": 0,
+    "max_streams_for_merge_tree_reading": 0,
+}
 
 
 class ContentShardClient(CHClient):

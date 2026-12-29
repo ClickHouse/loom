@@ -61,6 +61,7 @@ from scripts.gates.mixed_version import (  # noqa: E402
     _skip,
     base_tree,
     clickhouse,
+    container,
     mint,
     sql,
 )
@@ -198,27 +199,18 @@ def twice(counts: dict[str, int]) -> list[str]:
 def postgres(keep: bool, name: str) -> Iterator[str]:
     """A throwaway Postgres named `name`, as its DSN; removed by its name unless `keep`."""
     port = _free_port()
-    # Created, then started: a name another container holds fails the create and leaves that
-    # container alone, and a failed start (a port taken since `_free_port`) leaves this one
-    # for the `finally` to remove.
-    subprocess.run(
-        ["docker", "create", "--name", name, "-p", f"127.0.0.1:{port}:5432", *PG_OPTIONS]
+    with container(
+        name,
+        ["--name", name, "-p", f"127.0.0.1:{port}:5432", *PG_OPTIONS]
         + ["-e", "POSTGRES_USER=loom", "-e", f"POSTGRES_PASSWORD={CH_PASSWORD}"]
         + ["-e", "POSTGRES_DB=loom", PG_IMAGE, *PG_SETTINGS],
-        check=True,
-        capture_output=True,
-    )
-    try:
-        subprocess.run(["docker", "start", name], check=True, capture_output=True)
+        keep,
+    ):
         # The image's init serves the socket alone first; TCP answers once it is done.
         ready = ["docker", "exec", name, "pg_isready", "-U", "loom", "-h", "127.0.0.1"]
         if _wait(lambda: subprocess.run(ready, capture_output=True).returncode == 0, 120) is None:
             raise RuntimeError("Postgres did not start")
         yield f"postgres://loom:{CH_PASSWORD}@127.0.0.1:{port}/loom"
-    finally:
-        if not keep:
-            # `-v`: the image declares its data directory as an anonymous volume.
-            subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
 
 
 def _wait(ok: Callable[[], Any], seconds: float, pause: float = 1.0) -> Any:

@@ -64,8 +64,8 @@ it. Every item of a set carries the sampled document's `item_id` as `set_id`.
 
 A draw takes every source that is not rolling and either mines decisions or is mirrored,
 and no other: a source that is not mirrored and whose decision mining is off is not drawn.
-A mirrored source is never mined, and its per-item documents are drawn so that the sample
-also measures the decisions mining leaves in them. A
+A mirrored source's per-item documents are drawn whether or not it mines, so that the
+sample also measures the decisions mining leaves in them. A
 [rolling source](../../architecture/source-governance.md#rolling-sources) is never drawn:
 what it holds expires, and the labels with it.
 

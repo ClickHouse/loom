@@ -4,6 +4,7 @@ of an asked change, and when one waits or is settled (`server.memory.domain.chan
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, nullcontext
@@ -15,8 +16,9 @@ import pytest
 
 from server.auth import reach
 from server.auth.context import set_current_auth
+from server.core import leases
 from server.core.ch import sequential_reads_active
-from server.core.errors import ChangeRequestLimitError
+from server.core.errors import ChangeRequestLimitError, MemoryMovedError, OverloadedError
 from server.core.hashing import sha256_value
 from server.identity.domain.read_scope import clear_request_read_filters
 from server.memory.api.models_change_requests import (
@@ -41,6 +43,7 @@ from server.memory.store.rows import MemoryRow, identity_key
 from server.observability import invocation
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates
+from tests.unit.claims_fake import memory_claims
 from tests.unit.principals import principal
 from tests.unit.schema_ddl import columns
 
@@ -594,6 +597,47 @@ def test_a_card_names_the_class_of_the_memory_it_shows() -> None:
     assert app._current(_head(source_class="")).source_class == "imported"
 
 
+async def _decision(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    listed: bool,
+    moved: bool = False,
+    decision: str = "accept",
+    text: str = "",
+) -> Any:
+    """A person's decision on a change of the memory, sent with the version they read:
+    `listed` when the change waits, `moved` when the memory holds a later version, and
+    `text` the text the change's request stores (JSON)."""
+
+    async def ready(_migration: int) -> None:
+        return None
+
+    async def head(*_: Any) -> MemoryRow:
+        return _head(version=_VERSION + 1) if moved else _head()
+
+    async def waiting(*_: Any, **__: Any) -> Any:
+        return [_group(_MID, "f" * 64, _AT)] if listed else [], {}
+
+    async def texts(*_: Any, **__: Any) -> dict[Any, Any]:
+        return {(_MID, "f" * 64): (text, "")} if text else {}
+
+    monkeypatch.setattr(app, "_decides", lambda: True)
+    monkeypatch.setattr(app, "require_fleet_cached", ready)
+    monkeypatch.setattr(app, "_head", head)
+    monkeypatch.setattr(app, "_open_changes", waiting)
+    monkeypatch.setattr(store, "texts", texts)
+    return await app.decide(
+        ChangeRequestDecideInput(
+            org="o",
+            namespace="n",
+            memory_id=_MID,
+            fingerprint="f" * 64,
+            decision=decision,
+            if_version=_VERSION,
+        )
+    )
+
+
 @pytest.mark.parametrize(
     ("listed", "rows", "state"),
     [
@@ -610,35 +654,186 @@ async def test_a_decision_on_a_change_that_does_not_wait(
     rows: list[dict[str, Any]],
     state: str,
 ) -> None:
+    asked.extend(rows)
+    said = await _decision(monkeypatch, listed=listed)
+    assert (said.decided, said.state) == (False, state)
+
+
+# Fails when an accept sent again after it landed is refused as a memory that moved. The
+# accept revised the memory, so the repeat names the version before it, and the change it
+# names waits no more: it answers the state the first call left, or `closed` where the
+# decision's row is not written.
+@pytest.mark.parametrize(
+    ("rows", "state"),
+    [([_decided("accepted"), _ask()], "accepted"), ([_ask()], "closed")],
+)
+async def test_an_accept_sent_again_answers_the_change_it_settled(
+    asked: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[dict[str, Any]],
+    state: str,
+) -> None:
+    asked.extend(rows)
+    said = await _decision(monkeypatch, listed=False, moved=True)
+    assert (said.decided, said.state) == (False, state)
+
+
+# Fails when a change that still waits is decided on a memory that moved since the person
+# read it: the answer is the memory as it is now, and nothing is written.
+@pytest.mark.parametrize("decision", ["accept", "reject"])
+async def test_a_waiting_change_of_a_memory_that_moved_is_not_decided(
+    monkeypatch: pytest.MonkeyPatch, decision: str
+) -> None:
+    with pytest.raises(MemoryMovedError) as moved:
+        await _decision(
+            monkeypatch, listed=True, moved=True, decision=decision, text=json.dumps(_NEW)
+        )
+    assert moved.value.extra["current"]["version_text"] == str(_VERSION + 1)
+
+
+# ---- rejects in flight together -------------------------------------------------------
+
+_CLAIM = f"memory.change_request/o/n/{_MID}/{'f' * 64}"
+
+
+def _decide(decision: str, memory_id: str = _MID) -> ChangeRequestDecideInput:
+    """A decision on the change that waits, naming the memory as `memory_id` spells it."""
+    return ChangeRequestDecideInput(
+        org="o",
+        namespace="n",
+        memory_id=memory_id,
+        fingerprint="f" * 64,
+        decision=decision,
+        if_version=_VERSION,
+    )
+
+
+def _waiting_change(
+    monkeypatch: pytest.MonkeyPatch, asked: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """One asked change of the memory, which waits until a decision on it is stored. Each
+    read and each write gives way to another call in flight. The decision rows stored and
+    the audit events emitted."""
+    asked.append(_ask())
+    stored: list[dict[str, Any]] = []
+    events: list[str] = []
+
     async def ready(_migration: int) -> None:
         return None
 
     async def head(*_: Any) -> MemoryRow:
+        await asyncio.sleep(0)
         return _head()
 
     async def waiting(*_: Any, **__: Any) -> Any:
-        return [_group(_MID, "f" * 64, _AT)] if listed else [], {}
+        await asyncio.sleep(0)
+        return ([] if stored else [_group(_MID, "f" * 64, _AT)]), {}
 
-    async def no_texts(*_: Any, **__: Any) -> dict[Any, Any]:
-        return {}
+    async def put(rows: list[dict[str, Any]]) -> None:
+        await asyncio.sleep(0)
+        stored.extend(rows)
+        asked.insert(0, _decided(rows[0]["state"]))
 
-    asked.extend(rows)
+    async def emit(event: str, **_: Any) -> None:
+        events.append(event)
+
     monkeypatch.setattr(app, "_decides", lambda: True)
     monkeypatch.setattr(app, "require_fleet_cached", ready)
     monkeypatch.setattr(app, "_head", head)
     monkeypatch.setattr(app, "_open_changes", waiting)
-    monkeypatch.setattr(store, "texts", no_texts)
-    said = await app.decide(
-        ChangeRequestDecideInput(
-            org="o",
-            namespace="n",
-            memory_id=_MID,
-            fingerprint="f" * 64,
-            decision="accept",
-            if_version=_VERSION,
-        )
-    )
-    assert (said.decided, said.state) == (False, state)
+    monkeypatch.setattr(store, "put", put)
+    monkeypatch.setattr(app.audit, "emit", emit)
+    return stored, events
+
+
+# Fails when two rejects of one waiting change in flight together are both recorded. Each
+# read the change as waiting. A reject takes the change's claim and reads the change again
+# before it records, so the second one reads the first one's decision: it answers that
+# state and writes no row and no audit event.
+async def test_two_rejects_in_flight_record_one_decision(
+    asked: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stored, events = _waiting_change(monkeypatch, asked)
+    claims = memory_claims(monkeypatch)
+    said = await asyncio.gather(app.decide(_decide("reject")), app.decide(_decide("reject")))
+    assert [(s.decided, s.state) for s in said] == [(True, "rejected"), (False, "rejected")]
+    assert [row["state"] for row in stored] == ["rejected"]
+    assert events == ["memory.change_request"]
+    assert claims.taken == [_CLAIM, _CLAIM] and not claims.held
+
+
+# Fails when two rejects of one waiting change that spell the memory's id in two ways are
+# both recorded. The reads take each spelling of the id, so the claim is named from the
+# stored change: both rejects take one claim, and the second reads the first one's decision.
+async def test_two_spellings_of_the_memory_id_take_one_claim(
+    asked: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stored, events = _waiting_change(monkeypatch, asked)
+    claims = memory_claims(monkeypatch)
+    upper = _MID.upper()
+    assert upper != _MID
+    said = await asyncio.gather(app.decide(_decide("reject")), app.decide(_decide("reject", upper)))
+    assert [(s.decided, s.state) for s in said] == [(True, "rejected"), (False, "rejected")]
+    assert [row["state"] for row in stored] == ["rejected"]
+    assert events == ["memory.change_request"]
+    assert claims.taken == [_CLAIM, _CLAIM] and not claims.held
+
+
+def _claim_held(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Another call holds every claim past any wait. The names of the claims asked for."""
+    wanted: list[str] = []
+
+    async def held(name: str, **_: Any) -> None:
+        wanted.append(name)
+
+    monkeypatch.setattr(leases, "take", held)
+    return wanted
+
+
+# Fails when a reject that finds the change's claim held past its wait goes on, to record
+# beside the reject that holds it. It answers 503 with the reason of a held claim and
+# writes nothing.
+async def test_a_reject_that_waits_out_another_one_writes_nothing(
+    asked: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stored, events = _waiting_change(monkeypatch, asked)
+    wanted = _claim_held(monkeypatch)
+    with pytest.raises(OverloadedError) as busy:
+        await app.decide(_decide("reject"))
+    refused = busy.value.extra
+    assert (refused["reason"], refused["retry_after_s"]) == ("change_request_busy", 1)
+    assert stored == [] and events == [] and wanted == [_CLAIM]
+
+
+# Fails when an accept of a waiting change asks for the change's claim: held by a reject in
+# flight, the claim would refuse the accept. The accept is decided beside it: its revision,
+# its decision row and its audit event are written.
+async def test_an_accept_of_a_waiting_change_takes_no_claim(
+    asked: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.api.models_crud import MemoryUpdateByIdInput, MemoryUpdateByIdOutput
+    from server.memory.app import update
+
+    stored, events = _waiting_change(monkeypatch, asked)
+    wanted = _claim_held(monkeypatch)
+    revised: list[tuple[str, Any, str]] = []
+
+    async def texts(*_: Any, **__: Any) -> dict[Any, Any]:
+        return {(_MID, "f" * 64): (json.dumps(_NEW), "")}
+
+    async def revise(
+        sent: MemoryUpdateByIdInput, _head: MemoryRow, *, op: str
+    ) -> MemoryUpdateByIdOutput:
+        revised.append((sent.memory_id, sent.value, op))
+        return MemoryUpdateByIdOutput(updated=True)
+
+    monkeypatch.setattr(store, "texts", texts)
+    monkeypatch.setattr(update, "revise_fetched_row", revise)
+    said = await app.decide(_decide("accept"))
+    assert (said.decided, said.state) == (True, "accepted")
+    assert revised == [(_MID, _NEW, "memory.change_request_decide")]
+    assert [row["state"] for row in stored] == ["accepted"]
+    assert events == ["memory.change_request"] and wanted == []
 
 
 # ---- the audit rows that name the memory ----------------------------------------------
@@ -720,6 +915,7 @@ async def test_a_rejected_change_names_a_memory_carrying_a_removal_only_to_its_r
     async def emit(event: str, **row: Any) -> None:
         emitted.append(_stored(event, row["subject"]))
 
+    memory_claims(monkeypatch)
     monkeypatch.setattr(app, "_decides", lambda: True)
     monkeypatch.setattr(app, "require_fleet_cached", ready)
     monkeypatch.setattr(reads, "heads_by_ids_for_write", heads)

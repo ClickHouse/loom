@@ -701,15 +701,25 @@ class MemorySearchHit:
     status_dated: bool | None = field(default=None, kw_only=True)
     withheld: str = field(default="", kw_only=True)
     kind_state: KindState | None = field(default=None, kw_only=True)
-    # On a decision: where it came from (`meeting`, `chat`, `document`, `recorded`),
-    # whether a person stands behind it at its current content (`confirmation`, with its
-    # `state`: `confirmed`, `corrected`, `unconfirmed`, ...) and the words to check against
-    # its recording. A meeting or chat decision whose state is `unconfirmed` is a lead to
-    # check, not a decision to follow. None on any other row, or from a server that
-    # predates them.
+    # On a decision: where it came from (`meeting`, `chat`, `email`, `issue`, `document`,
+    # `recorded`), whether a person stands behind it at its current content
+    # (`confirmation`, with its `state`: `confirmed`, `corrected`, `unconfirmed`, ...) and
+    # the words to check against its recording. A decision from a meeting or a chat, email
+    # or issue thread whose state is `unconfirmed` is a lead to check, not a decision to
+    # follow. None on any other row, or from a server that predates them.
     origin: str | None = field(default=None, kw_only=True)
     confirmation: dict[str, Any] | None = field(default=None, kw_only=True)
     check_flags: list[dict[str, Any]] | None = field(default=None, kw_only=True)
+    # On a decision: who decided, who carries it out and by when (an ISO date), as stored,
+    # each with how it is known (`stated`, `field`, `asserted`, `reviewed` or, for
+    # the decision maker only, `self`). None when no one or no date is known, on any other
+    # row, or from a server that predates them.
+    decision_maker: str | None = field(default=None, kw_only=True)
+    decision_maker_basis: str | None = field(default=None, kw_only=True)
+    owner: str | None = field(default=None, kw_only=True)
+    owner_basis: str | None = field(default=None, kw_only=True)
+    due: str | None = field(default=None, kw_only=True)
+    due_basis: str | None = field(default=None, kw_only=True)
 
 
 class HistoryRows(list[dict[str, Any]]):
@@ -1038,6 +1048,12 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         origin=_opt_str(r.get("origin")),
         confirmation=None if r.get("confirmation") is None else dict(r["confirmation"]),
         check_flags=None if r.get("check_flags") is None else list(r["check_flags"]),
+        decision_maker=_opt_str(r.get("decision_maker")),
+        decision_maker_basis=_opt_str(r.get("decision_maker_basis")),
+        owner=_opt_str(r.get("owner")),
+        owner_basis=_opt_str(r.get("owner_basis")),
+        due=_opt_str(r.get("due")),
+        due_basis=_opt_str(r.get("due_basis")),
     )
 
 

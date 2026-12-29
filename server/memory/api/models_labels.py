@@ -354,3 +354,11 @@ def disclosure_sent(input: object) -> tuple[str, ...]:
     return tuple(
         name for name in ("disclosure", "preview_sha256") if getattr(input, name, None) is not None
     )
+
+
+def no_disclosure(input: object) -> bool:
+    """Whether a call names no `disclosure` (`Operation.keeps_answer`): only a person's own
+    dashboard session discloses, which the handler alone checks with the rights over each
+    item and the target, so a keyed disclosure keeps no stored answer, its preview
+    included, and one sent again is decided again."""
+    return getattr(input, "disclosure", None) is None

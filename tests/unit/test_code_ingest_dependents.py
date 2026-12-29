@@ -28,7 +28,7 @@ from server.code.store.index import CodeRepo, ScipSite
 from server.core.ch import sequential_reads_active
 from server.settings import settings
 from tests.unit import clickhouse_local
-from tests.unit.code_fixtures import repo_config
+from tests.unit.code_fixtures import NODE_SCRIPT, repo_config
 
 SHA = "c" * 40
 
@@ -984,6 +984,47 @@ def test_reextract_skips_missing_paths_and_counts_failures() -> None:
     assert sorted(res.call_sources) == ["caller", "old", "old"]
 
 
+def test_a_dependents_round_reads_as_an_edges_only_round() -> None:
+    """Each re-extraction is edges-only, so its round reads no file row of a path no parser
+    reads: that read serves only the tombstone a full ingest makes."""
+
+    class _Reads:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def __getattr__(self, name: str) -> Any:
+            async def read(*args: Any, **kw: Any) -> dict[str, Any]:
+                self.calls.append(name)
+                return {}
+
+            return read
+
+    async def show_file(git_dir, sha, path, max_bytes=0):
+        return NODE_SCRIPT
+
+    async def ingest_file(repo, org, ns, *, path, source, commit_sha, **kw):
+        assert kw["edges_only"]
+        return SimpleNamespace(skipped=True)
+
+    repo = _Reads()
+    res = asyncio.run(
+        d.reextract_paths(
+            repo,  # type: ignore[arg-type]
+            "o",
+            "n",
+            ["bin/grep"],
+            commit_sha=SHA,
+            git_dir="/g",
+            show_file=show_file,
+            ingest_file=ingest_file,
+            embedding_model="m",
+        )
+    )
+    assert res.skipped == 1
+    assert "live_edges_for_paths" in repo.calls
+    assert "live_files_for_paths" not in repo.calls
+
+
 def test_drain_pending_respects_budget_and_writes_the_rest_back() -> None:
     repo = _Repo()
     repo.state[d.PENDING_KEY] = {
@@ -1732,6 +1773,7 @@ async def test_reconcile_heals_with_the_whole_heal_batch_and_leaves_the_queue_to
     own budget."""
     from server.code.app.index import ingest_pass as w
     from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index.reconcile import HealResult
 
     monkeypatch.setattr(settings, "code_reconcile_enabled", True)
     monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 3600)
@@ -1755,9 +1797,6 @@ async def test_reconcile_heals_with_the_whole_heal_batch_and_leaves_the_queue_to
         retired: dict[str, str] = {}
         missing: dict[str, str] = {}
 
-    class _Healed:
-        files, chunks_moved, symbols_moved, errors = 2, 0, 0, 0
-
     healed_paths: list[str] = []
 
     async def find(*a, **k):
@@ -1765,7 +1804,7 @@ async def test_reconcile_heals_with_the_whole_heal_batch_and_leaves_the_queue_to
 
     async def do_heal(repo_, cfg, head, paths, **k):
         healed_paths.extend(paths)
-        return _Healed()
+        return HealResult(files=2, attempted=len(paths))
 
     async def drain(*a, **k):
         raise AssertionError("the reconcile drains nothing")
@@ -1906,8 +1945,8 @@ async def test_reconcile_resolves_the_names_its_heal_backfill_and_tombstones_cha
     ):
         await w._maybe_reconcile(repo, _Cfg(), SHA, result)
 
-    assert owed_before[0] == {"src/a.cpp": [["kept", "idK"]]}, "recorded before the heal"
-    assert owed_before[1] == {"src/a.cpp": [["kept", "idK"]], "src/new.cpp": []}
+    assert owed_before[0] == {"src/new.cpp": []}, "recorded before the backfill, first"
+    assert owed_before[1] == {"src/new.cpp": [], "src/a.cpp": [["kept", "idK"]]}
     delta = got["delta"]
     assert delta.touched_paths == {"src/a.cpp", "src/new.cpp", "src/old.cpp"}
     assert delta.names_added == {"from_a", "from_new"} and delta.names_removed == {"gone_fn"}

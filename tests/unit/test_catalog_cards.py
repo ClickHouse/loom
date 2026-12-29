@@ -1611,12 +1611,12 @@ def test_following_next_under_a_budget_serves_the_whole_answer_once(world: _Worl
     _with_sets(world)
     answer = _ask()
     whole = _entries(answer)
-    pages = _paged(5000)
+    pages = _paged(5400)
     assert len(pages) >= 3
     served = [e for page in pages for e in _entries(page)]
     assert len(served) == len(set(served)) and sorted(served) == sorted(whole)
     for page in pages:
-        assert units.reply_chars(page.model_dump(mode="json")) <= 5000
+        assert units.reply_chars(page.model_dump(mode="json")) <= 5400
         assert page.set_changed is None
     # A card repeated for its entries is its header: the fields that name it, no other.
     headers = [c for page in pages for c in page.sources if c.continued]
@@ -1653,13 +1653,13 @@ def test_a_page_after_the_answer_changed_says_so_and_serves_nothing_twice(
     world: _World,
 ) -> None:
     world.platform = True
-    with bind_budget(ReplyBudget(4800, "call")):
+    with bind_budget(ReplyBudget(5200, "call")):
         first = _ask()
     assert first.next is not None
     # A source added after the first page: one sorts before the cursor, one after it.
     added = [dataclasses.replace(FOLDERS, name=n, source_id=f"id-{n}") for n in ("alpha", "docs")]
     world.sources[NS] = [added[0], SHARED, added[1], PRIVATE]
-    with bind_budget(ReplyBudget(4800, "call")):
+    with bind_budget(ReplyBudget(5200, "call")):
         second = _ask(cursor=first.next.arguments["cursor"])
     assert second.set_changed is True
     assert not set(_entries(first)) & set(_entries(second))
@@ -1672,7 +1672,7 @@ def test_a_page_after_a_card_was_edited_says_the_answer_changed(world: _World) -
     not move an entry, and each says so on the next page; an unedited chain does not."""
     world.platform = True
     world.cards[("chat", SHARED.source_id)] = {"item_descriptions": {"channel:c": "Policies."}}
-    with bind_budget(ReplyBudget(4800, "call")):
+    with bind_budget(ReplyBudget(5200, "call")):
         first = _ask()
         assert first.next is not None
         cursor = first.next.arguments["cursor"]
@@ -1816,7 +1816,7 @@ def test_a_cursor_older_than_a_chain_may_run_is_refused_as_invalid(world: _World
     """A chain's first page may have read CHAIN_MAX_S before the newest stats a later page
     reads, and no earlier."""
     world.platform = True
-    with bind_budget(ReplyBudget(4800, "call")):
+    with bind_budget(ReplyBudget(5200, "call")):
         cursor = _ask().next.arguments["cursor"]  # type: ignore[union-attr]
         oldest = catalog_page.epoch_ms(WRITTEN) - catalog.CHAIN_MAX_S * 1000
         assert _ask(cursor=_with_time(cursor, oldest)).sources
@@ -1882,7 +1882,7 @@ def test_an_archive_date_reached_or_a_replacement_reached_is_no_card_edit(
         "preferred_sources": [f"{OTHER}/wiki"],
     }
     monkeypatch.setattr(lifecycle, "utc_now", lambda: NOW)
-    with bind_budget(ReplyBudget(4800, "call")):
+    with bind_budget(ReplyBudget(5200, "call")):
         first = _ask()
         assert _card(first, "chat").lifecycle.model_dump() == {
             "status": "current",
@@ -1902,7 +1902,7 @@ def test_a_cursor_forged_past_the_latest_time_is_refused_as_invalid(world: _Worl
     """A cursor the server made, its time moved past what a datetime holds, keeps its
     filters digest and is refused CURSOR_INVALID, never failed as an overflow."""
     world.platform = True
-    with bind_budget(ReplyBudget(4800, "call")):
+    with bind_budget(ReplyBudget(5200, "call")):
         cursor = _ask().next.arguments["cursor"]  # type: ignore[union-attr]
     fields = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
     digest = fields.pop("f")
@@ -1919,7 +1919,7 @@ def test_a_refused_request_is_no_failed_catalogue_read(
     world.platform = True
     recorded: list[str] = []
     monkeypatch.setattr(catalog, "record_catalog_request", recorded.append)
-    with bind_budget(ReplyBudget(4800, "call")):
+    with bind_budget(ReplyBudget(5200, "call")):
         cursor = _ask().next.arguments["cursor"]  # type: ignore[union-attr]
         oldest = catalog_page.epoch_ms(WRITTEN) - catalog.CHAIN_MAX_S * 1000
         with pytest.raises(CursorInvalidError):
@@ -1941,7 +1941,7 @@ def test_a_cursor_is_refused_to_another_caller_and_to_other_filters(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world.platform = True
-    with bind_budget(ReplyBudget(4800, "call")):
+    with bind_budget(ReplyBudget(5200, "call")):
         cursor = _ask().next.arguments["cursor"]  # type: ignore[union-attr]
     with pytest.raises(CursorFiltersChangedError):
         _ask(cursor=cursor, include_items=False)
@@ -1968,13 +1968,13 @@ def test_a_pages_next_names_the_audience_the_request_named_by_header(
     caller alone, where the cursor is refused; or when it names one for the caller
     alone."""
     world.platform = True
-    with bind_budget(ReplyBudget(4800, "call")), _for(sent):
+    with bind_budget(ReplyBudget(5200, "call")), _for(sent):
         first = _ask()
     assert first.next is not None and first.cut is not None and first.cut.next == first.next
     assert first.next.arguments.get("audience") == (sent or None)
     following = {k: v for k, v in first.next.arguments.items() if k != "namespace"}
     # The call as named, sent with no header: it reads for the audience its field names.
-    with bind_budget(ReplyBudget(4800, "call")), _for(following.get("audience", "")):
+    with bind_budget(ReplyBudget(5200, "call")), _for(following.get("audience", "")):
         second = _ask(**following)
     assert second.sources and second.set_changed is None
 
@@ -1986,7 +1986,7 @@ def test_a_cursor_is_refused_under_another_audience_than_its_own(world: _World) 
     world.platform = True
     cursors = {}
     for sent in ("group:g", ""):
-        with bind_budget(ReplyBudget(4800, "call")), _for(sent):
+        with bind_budget(ReplyBudget(5200, "call")), _for(sent):
             cursors[sent] = _ask().next.arguments["cursor"]  # type: ignore[union-attr]
     for minted, read in (("group:g", ""), ("", "group:g"), ("group:g", "group:h")):
         with _for(read), pytest.raises(CursorFiltersChangedError):

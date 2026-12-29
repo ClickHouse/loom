@@ -268,10 +268,10 @@ class _World:
     ) -> int:
         return 0
 
-    async def count_assigned_documents(
-        self, org: str, namespace: str, source_id: str, *, besides: str = ""
-    ) -> int:
-        return 0
+    async def count_assigned_documents_by_partition(
+        self, org: str, namespace: str, source_id: str, *, besides: str, limit: int
+    ) -> tuple[int, dict[str, int]]:
+        return 0, {}
 
     async def assigned_copies(
         self, org: str, namespace: str, source_id: str, after: str, limit: int
@@ -326,6 +326,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(service_accounts, "inheriting_creator", no_creator)
     # Under `fleet_at` and its cached form alike.
     monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state_cached", lambda m: fleet_state(None, m))
     monkeypatch.setattr(ratelimit, "get_limiter", lambda: fake.limiter)
     monkeypatch.setattr(turns, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)
@@ -1511,12 +1512,9 @@ def test_the_claim_lists_upstream_disabled_once_every_process_takes_it(world: _W
     """Fails when a claim lets a worker commit `upstream_disabled` while a live process
     of an older build, which refuses the code, may serve the commit, or never lets it
     once every process takes the code."""
-    from server.core import ttl_cache
-
     world.assign()
     assert "upstream_disabled" not in _claim().server_features
     world.fleet.add(domain.UPSTREAM_DISABLED_MIGRATION)
-    ttl_cache.clear_all()  # the fleet answer a process keeps
     assert _claim().server_features[-1] == "upstream_disabled"
 
 
@@ -2166,6 +2164,8 @@ class _Library:
         self.stored_reads: list[tuple[str, str, int]] = []
         # Each read of the copies at named addresses: the source's id and the addresses.
         self.stored_at_reads: list[tuple[str, list[str]]] = []
+        # How many times the copies were counted by partition.
+        self.partition_counts = 0
         self.embedder = _Embedder()
         # Under the Postgres authority: the copies whose newest commit has not reached
         # ClickHouse yet (`_postgres`).
@@ -2180,8 +2180,15 @@ class _Library:
         )
 
     def seed(self, source_id: str, document_id: str, **fields: Any) -> str:
-        """A searchable copy of `document_id`, as an earlier turn uploaded it."""
+        """A searchable copy of `document_id`, as an earlier turn uploaded it, in the
+        `partition` it names ('' for none)."""
         uri = assigned_uri(source_id, document_id)
+        metadata = {
+            "source_document_id": document_id,
+            "source_revision": fields.pop("revision", "r1"),
+        }
+        if partition := fields.pop("partition", ""):
+            metadata["source_partition"] = partition
         row = documents_repo.build_document_row(
             prior=None,
             org=ORG,
@@ -2190,9 +2197,7 @@ class _Library:
             content=f"The text of {document_id[:40]}.",
             actor=domain.SYNC_WORKER_ACTOR,
             version=1,
-            metadata=json.dumps(
-                {"source_document_id": document_id, "source_revision": fields.pop("revision", "r1")}
-            ),
+            metadata=json.dumps(metadata),
             **fields,
         )
         self.docs[uri] = dict(row)
@@ -2264,14 +2269,30 @@ class _Library:
     ) -> int:
         return sum(uri != besides for uri in self.copies(source_id))
 
-    async def count_assigned_documents(
-        self, org: str, namespace: str, source_id: str, *, besides: str = ""
-    ) -> int:
+    def _partition(self, uri: str) -> str:
+        return str(json.loads(self.docs[uri]["metadata"]).get("source_partition", ""))
+
+    async def count_assigned_documents_by_partition(
+        self, org: str, namespace: str, source_id: str, *, besides: str, limit: int
+    ) -> tuple[int, dict[str, int]]:
         """As the statement counts them: an email thread's later parts left out."""
-        return sum(
-            uri != besides and not email_thread.later_part(json.loads(self.docs[uri]["metadata"]))
+        self.partition_counts += 1
+        documents = [
+            uri
             for uri in self.copies(source_id)
-        )
+            if uri != besides
+            and not email_thread.later_part(json.loads(self.docs[uri]["metadata"]))
+        ]
+        counts: dict[str, int] = {}
+        for uri in documents:
+            counts[self._partition(uri)] = counts.get(self._partition(uri), 0) + 1
+        largest = sorted(counts.items(), key=lambda counted: (-counted[1], counted[0]))
+        return len(documents), dict(largest[:limit])
+
+    async def assigned_partitions(
+        self, org: str, namespace: str, source_id: str, uris: list[str]
+    ) -> dict[str, str]:
+        return {uri: self._partition(uri) for uri in self.copies(source_id) if uri in uris}
 
     async def assigned_copies(
         self, org: str, namespace: str, source_id: str, after: str, limit: int
@@ -2314,6 +2335,7 @@ class _Library:
             "access_checked_at": access.checked_at,
             "document_id": metadata.get("source_document_id", ""),
             "source_revision": metadata.get("source_revision", ""),
+            "source_partition": metadata.get("source_partition", ""),
             "content_sha256": row["content_sha256"],
             # As JSONExtractString and JSONExtractUInt read them: '' and 0 for none.
             "item_type": str(metadata.get("source_item_type", "")),
@@ -2344,7 +2366,8 @@ def library(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Library:
 
     for name in (
         "count_assigned_copies",
-        "count_assigned_documents",
+        "count_assigned_documents_by_partition",
+        "assigned_partitions",
         "assigned_copies",
         "assigned_held",
         "assigned_stored",
@@ -4092,11 +4115,8 @@ def test_a_report_outside_its_bounds_is_refused_without_its_values(world: _World
 def test_the_claim_lists_person_listing_once_every_process_reads_it(world: _World) -> None:
     """Fails when a claim lists `person_listing` while a process that refuses a report
     naming the word may run, or not once none does; a worker sends the word only then."""
-    from server.core import ttl_cache
-
     assert _claim().server_features == list(turns.WORKER_FEATURES)
     world.fleet.add(conformance.PERSON_LISTING_MIGRATION)
-    ttl_cache.clear_all()  # the fleet answer a process keeps
     assert _claim().server_features == [*turns.WORKER_FEATURES, "person_listing"]
 
 

@@ -6,7 +6,7 @@ second member's conversation search, thread list, thread read, ref read and
 `memory.recall` then hold no turn of the first member's, nor does a memory's provenance
 call the first member's conversation live or its evidence name one, and the same reads
 find both once recording is on again (the positive control, so an empty answer cannot
-pass by accident)."""
+pass by accident). A user's saved-message listing and saved status follow the same reach."""
 
 from __future__ import annotations
 
@@ -244,3 +244,43 @@ def test_namespace_get_answers_own_and_the_change_time(team: _Team) -> None:
     got = team.ok(team.ben, "namespace.get", {})
     assert got["own"] is False and got["logging_never_set"] is False
     assert got["conversation_logging_set_at"] > 0
+
+
+def test_the_saved_listing_and_status_follow_the_session_reach(team: _Team) -> None:
+    """Fails when `conversation.list_saved_messages` or `conversation.saved_status` answers
+    from a saved turn outside the caller's session reach: with recording off a member
+    reads only the saved turns they wrote, and with recording on every saved turn of the
+    user. Fails too when a save of a saved turn outside that reach lists it, or an unsave
+    no longer withdraws it."""
+    mine = {"agent": "a", "user_id": f"user-{team.nonce}", "conversation_id": f"saved-{team.nonce}"}
+    both = {"m-ana", "m-ben"}
+
+    def save(token: str, message_id: str) -> dict[str, Any]:
+        text = f"{message_id} keeps the rollout note {team.nonce}"
+        turn = {**mine, "message_id": message_id, "role": "assistant", "content": text}
+        return team.ok(token, "conversation.save_message", turn)
+
+    def answered(token: str) -> tuple[set[str], set[str]]:
+        """(listed, reported saved) message ids."""
+        rows = team.ok(token, "conversation.list_saved_messages", mine)["rows"]
+        status = team.ok(token, "conversation.saved_status", {**mine, "message_ids": sorted(both)})
+        return {row["message_id"] for row in rows}, set(status["saved"])
+
+    save(team.ana, "m-ana")
+    save(team.ben, "m-ben")
+    wait_until(lambda: answered(team.ben) == (both, both), description="both saved turns listed")
+    team.recording(False)
+    assert answered(team.ana) == ({"m-ana"}, {"m-ana"})
+    assert answered(team.ben) == ({"m-ben"}, {"m-ben"})
+    # A save of a turn outside the caller's reach answers as any save, and stays unlisted.
+    again = save(team.ben, "m-ana")
+    assert (again["indexed"], again["reason"]) == (True, "duplicate"), again
+    assert answered(team.ben) == ({"m-ben"}, {"m-ben"})
+    # Such a turn stays stored: its unsave still withdraws it.
+    withdrawn = team.ok(team.ben, "conversation.unsave_message", {**mine, "message_id": "m-ana"})
+    assert withdrawn["found"] is True, withdrawn
+    team.recording(True)
+    wait_until(
+        lambda: answered(team.ana) == ({"m-ben"}, {"m-ben"}),
+        description="the withdrawn turn left the listing",
+    )

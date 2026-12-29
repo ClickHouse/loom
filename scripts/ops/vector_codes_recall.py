@@ -608,6 +608,32 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
         "knowledge_copy measures the same column, codec and multiplier on unstamped rows "
         "(set 0)",
     ),
+    Unprobed(
+        name="shadow_recall_check",
+        file="server/knowledge/store/vector_copy.py",
+        function="shadow_nearest",
+        table="loom.chunk_ivf",
+        resolved="module constant",
+        reason="the recall check of a derived shadow's clusters: it ranks only set 0 and the "
+        "routed clusters of one sampled vector's label set (`shadow_ranges_sql`), codes first, "
+        "against its own exact scan of set 0 and that set, and the build serves the clusters "
+        "only above `vi.RECALL_FLOOR_METHOD`. No search sends it: a search ranks a shadow's "
+        "copy rows with knowledge_scan_copy's statement",
+    ),
+    Unprobed(
+        name="memory_shadow_copy",
+        file="server/memory/store/vector_copy.py",
+        function="shadow_candidates",
+        table="loom.memory_ivf",
+        resolved="module constant",
+        reason="ranks only the copy rows of one derived shadow's scope in the reader's label "
+        "sets (set 0, each set it holds and, within a clustered set, its fresh tier and the "
+        "routed clusters: `shadow_ranges_sql`), codes first at the larger of "
+        "`vector_ivf_codes_multiplier` and the multiplier the shadow's recall check settled "
+        "on (`shadow_clusters.multiplier_of`). The check sends the same statement against its "
+        "exact form over set 0 and one sampled vector's set, and the build serves the "
+        "clusters only above `vi.RECALL_FLOOR_METHOD`",
+    ),
 )
 
 # Reads that send a CODED_READS entry's statement at its LIMIT over other namespaces or label
@@ -618,9 +644,9 @@ SAME_STATEMENT_READS: tuple[Unprobed, ...] = (
         file="server/knowledge/app/search.py",
         function="_nearest_keys",
         table="loom.chunks",
-        reason="knowledge_scan's statement over the readable shadows of the namespaces a "
-        "request's audience cut, and over the rows of readable shadows that its audience "
-        "withheld for their label; it ranks their chunks to count them under "
+        reason="knowledge_scan's statement over the unfilled readable shadows of the "
+        "namespaces a request's audience cut, and over the rows of readable shadows that "
+        "its audience withheld for their label; it ranks their chunks to count them under "
         "`withheld.audience` and `withheld.label` and serves none",
     ),
     Unprobed(
@@ -629,9 +655,10 @@ SAME_STATEMENT_READS: tuple[Unprobed, ...] = (
         function="ranked",
         table="loom.chunk_ivf",
         resolved="module constant",
-        reason="knowledge_scan's statement, and the audience count's, over every namespace "
-        "but a derived shadow, ranked from the copy rows under the same scope: the values "
-        "knowledge_copy probes, under the same codec and multiplier",
+        reason="knowledge_scan's statement, and the audience count's, over every namespace, "
+        "a filled derived shadow's within the reader's label ranges, ranked from the copy rows "
+        "under the same scope: the values knowledge_copy probes, under the same codec and "
+        "multiplier",
     ),
 )
 

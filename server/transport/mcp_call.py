@@ -114,7 +114,6 @@ from server.transport.arg_feedback import (
 )
 from server.transport.lean_results import (
     STRUCTURED_READERS,
-    fit_for_assistant,
     keep_coverage,
     lean_result,
     search_reply_is_places,
@@ -1482,9 +1481,7 @@ async def _idempotency_gate(
         # A cut answer is replayed as it was served, not trimmed (`_success_response`).
         leaned = stored if served_cut(stored) else lean_result(stored, arguments)
         leaned = keep_coverage(op.output_model, stored, leaned)
-        cached = fit_for_assistant(
-            op.name, render_nexts(leaned, continuation_places(op.name), call.listing)
-        )
+        cached = render_nexts(leaned, continuation_places(op.name), call.listing)
         # Timed from the request's start, as a handler's run is.
         elapsed_ms = request_work.ms_since(request_work.request_began())
         request_work.mark_replayed()  # no handler ran: the usage meter bills it once

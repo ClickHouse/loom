@@ -39,6 +39,9 @@ DERIVED_AT_KEY = "derived_at"
 IMPORTED_FROM_KEY = "source_imported_from"  # the archive an imported copy came from
 # The host's stable id of the item a copy holds, which a move or rename upstream keeps.
 DOCUMENT_ID_KEY = "source_document_id"
+# The partition a source worker put the copy with, a container or region the upstream
+# names, in which the absent share judges it; absent for none.
+PARTITION_KEY = "source_partition"
 # What a tracker team's turn records of a copy: the team its issue belongs to, or the data
 # set it came from, how many comments its issue held when it was written, and the newest
 # change among them, archived ones included ('' for none), which a fresh read compares.
@@ -227,6 +230,7 @@ __all__ = [
     "MAX_DATE_CHARS",
     "MAX_LINK_CHARS",
     "MCP_COPY_KIND",
+    "PARTITION_KEY",
     "PARTS_INLINE_KEY",
     "REPO_FILE_KIND",
     "SOURCE_COMMENTED_AT",

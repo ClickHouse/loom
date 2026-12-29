@@ -79,7 +79,8 @@ export const DOCS_TEXT = {
   "ui.memory.resting_more": "and {n} more",
   "ui.ignore.text": "Loom stops marking this section for these anchors until their declaration changes:",
   "ui.still_accurate.parts": "This confirms every open part of the mark:",
-  "ui.still_accurate.text": "Records that this section still holds after the change. It records no stewardship review.",
+  "ui.still_accurate.text":
+    "Records that this section still holds after the change. This does not count as a scheduled review.",
   "ui.still_accurate.note": "Why it still holds (required)",
   "ui.still_accurate.note_required": "Write why the section still holds.",
   "ui.still_accurate.done": "Marked as still accurate.",
@@ -90,7 +91,7 @@ export const DOCS_TEXT = {
   "ui.still_accurate.note_required_document": "Write why the document still holds.",
   // A decision mark's Still accurate.
   "ui.still_accurate.decision_body":
-    "Records that this document still holds after these decision changes. It records no stewardship review.",
+    "Records that this document still holds after these decision changes. This does not count as a scheduled review.",
   "ui.still_accurate.decision_parts_some": "This confirms these parts of the mark:",
   "ui.still_accurate.decision_keeps_superseded":
     'The document keeps resting on "{scenario}" ({key}), which was superseded. A later change to "{successor}" will not mark it.',
@@ -715,7 +716,11 @@ export const DOCS_TEXT = {
     "Saved. The server that answered is older and did not check whether the term changed since you opened it.",
   "ui.structure.undo": "Undo",
   // An Undo pressed while another write of its row runs: a row takes one write at a time.
+  // Its toast offers `undo_retry`, which sends the Undo again.
   "ui.structure.undo_busy": "Another change to {name} is being saved; nothing was undone.",
+  // The action of an Undo that failed short of a refusal, or met another write of its row:
+  // the same Undo, since the Undo's own toast left as it ran.
+  "ui.structure.undo_retry": "Retry",
   "ui.structure.change_failed": "Couldn't change {name}",
   // A row action or a save the term already stood as: nothing was written (`written: false`).
   "ui.structure.unchanged": "{name} is already stored this way; nothing changed.",
@@ -1220,7 +1225,7 @@ export const DOCS_TEXT = {
   // confirm opens once the reach is in.
   "ui.structure.reach_checking": "Checking reach…",
   // That dry run failed short of a refusal: only it was sent. The failure's words follow,
-  // worded as a read; the control that asked is the retry.
+  // worded as a read; the control that asked is the retry, or for an Undo `undo_retry`.
   "ui.structure.reach_failed_named": "Could not check where {name} reaches. Nothing was saved.",
   // The status line after a switch of scope: the vocabulary listed now, and its terms.
   "ui.structure.scope_listed": "{scope}: {n} terms",

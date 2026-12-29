@@ -2428,14 +2428,15 @@ be: **All documents**, the namespace picked at the top, **My files**, the person
 that holds others shows or hides them, which the browser remembers per person and org;
 the one shown and its parents open by themselves), and **Shared with you**
 (`collection.list`); **New collection** at its foot turns into a title field that says
-where the collection goes: inside the collection shown when it is pressed, if the person
-writes there, else at the top level. Under the field it says who reads it, in the words
-**New collection** uses: one inside another inherits its grants, and one at the top level
-belongs to the org, not to the namespace shown, and only the members its maker adds read
-it. Narrower, a select above the list shows **All
+where the collection goes. A nested collection inherits every grant from its
+parent except public access, including grants to agents. With sign-in enabled,
+a new top-level collection starts with one admin grant for its creator.
+Platform administrators can access collections without a grant. Reusing a
+collection for a folder keeps its existing readers. With sign-in off, anyone who can reach
+the server can read it. In a narrower window a select above the list shows **All
 documents**, the namespace or one of the collections, as a tree with each one's title
-and description (its `col-…` address in **About this place**; a title shown twice
-carries its address); `?collection=` names it (`?place=all` names All documents). At
+and description (use **About this place** and **Copy namespace** to get its
+`col-…` address for the CLI, SDK or API); `?collection=` names it (`?place=all` names All documents). At
 every width the browser tab names the place shown.
 
 **All documents** is one list of the documents of every place the person reads on this
@@ -2497,7 +2498,7 @@ and pinned memories at session start (`namespace.list_mine`); one not taken up o
 **My files**, which is in them wherever the knowledge search spans personal collections,
 and **All documents** say nothing of it.
 
-**Share**, beside **Add** (its icon alone on a phone), opens the collection's
+**Share**, beside **Add document** (its icon alone on a phone), opens the collection's
 members in place for its admins (`grants.*`), titled with the collection's title and
 adding a member as a viewer unless another role is picked, with who else can see it through each
 parent listed beneath them, read-only and linked to the parent; anyone else gets **See
@@ -2512,7 +2513,7 @@ onto **Drop here for the top level**, opens that move set to it) and delete it, 
 erases what it holds (`collection.delete`). **New collection** creates one from a title,
 inside the one shown when the person writes there; the server derives its address, and a
 title already used inside the same collection (at the top level, one of the person's
-own) opens that one (with **Choose the address myself**, the title is kept as given)
+own) opens that one (with **Choose a custom namespace**, the title is kept as given)
 ([names and titles](../architecture/sharing.md)). The header's **New** adds to the
 header's namespace, so while the page shows a collection, or a namespace that holds
 no documents, it offers no **Document**: the page's own **Add** adds where
@@ -2521,14 +2522,13 @@ you type.
 
 #### Document sources
 
-**Document sources**, in the rail's **Sources** group (in the phone's **More** sheet),
-opens this page with its Sources panel open for the namespace picked above
-(`/library?namespace=<namespace>&sources=open`); **Documents** in the rail closes the
-panel and keeps the place and document in view. **Sources**, in the header's actions and
-counting them (its icon alone on a phone), opens and closes the same panel in place, with
-the focus kept on it, and Back closes a panel it opened. The rail marks whichever of the
-two entries is the page shown. The panel has three tabs, for every reader, the open one in
-`?sources_tab=`:
+Open **Documents**, select the namespace or collection, then choose **Sources**.
+The count matches the entries on the **Sources** tab, including source workers
+that read live. The **Live** tab lists the connections returned by `live.source.list`. The button opens and closes the panel in place. Back
+closes a panel opened with the button. A link can open it directly
+(`/documents?namespace=<namespace>&sources=open`). Choosing **Documents** in
+the sidebar closes the panel and keeps the current place and document.
+The panel has three tabs. The address records the open tab in `sources_tab`.
 
 - **Sources**: the document sources of the shared namespace or collection in view, each
   row with its name and state, then its kind, mode (how a source worker's registration
@@ -2594,22 +2594,24 @@ last sync, the opt-out line of a Slack source and the documents it wrote) and **
 (how far its import has come). The card shows the description, tags, authority grade and
 archive, and the four clocks and the quality tier from one catalogue read of the source,
 the details' only clocks; a failed read says "Clocks could not be read" with its request
-id. The place's administrator also sees **Contract**, **Access** (who reads
-its copies, the principals its bot mapping reads them as under **Bots read as**, with a
-person target, and one Loom could not check, marked as admitting nothing, its legal
-holds, its retention and the **Excluded** list), **Content** (the source's
-[decision mining](knowledge.md#a-sources-mining-state) and the files a required
-regression suite holds) and **Jobs**, in **Coverage** a Slack source's
-channels with **Read again…** and **Remove from this source**, and in **Overview** when
-a change notification last asked for a sync, with the share of written documents those
-syncs wrote ([change notifications](knowledge.md#change-notifications)). **Access** also
-shows to a reader who may change an assigned source's **Excluded** list: the subject that
-assigned it and a platform administrator. A section a
-reader does not see is not drawn, and one with nothing in it yet says so. **Contract**
-reads the source's mode advice when the details open and shows the Catalogue's
-**Mode advice** panel, with **Apply**, when the card holds any; an applied move moves the
-focus to the **Contract** heading, reads the advice, the details with the Overview's tier
-and the Sources list again.
+id. The place's administrator also sees **Contract**, **Access** (who reads its copies,
+the [acknowledgement](knowledge.md#acknowledging-a-collection-wide-source) of a
+collection-wide source that takes one under **Acknowledgement**, with **Renew**, the
+principals its bot mapping reads them as under **Bots read as**, with a person target, and
+one Loom could not check, marked as admitting nothing, its legal holds, its retention, a
+mirrored source's [disclosure setting](knowledge.md#who-reads-a-sources-copies) under
+**Disclosure** and the **Excluded** list), **Content** (the source's [decision
+mining](knowledge.md#a-sources-mining-state) and the files a required regression suite
+holds) and **Jobs**, in **Coverage** a Slack source's channels with **Read again…** and
+**Remove from this source**, and in **Overview** when a change notification last asked for
+a sync, with the share of written documents those syncs wrote ([change
+notifications](knowledge.md#change-notifications)). **Access** also shows to a reader who
+may change an assigned source's **Excluded** list: the subject that assigned it and a
+platform administrator. A section a reader does not see is not drawn, and one with nothing
+in it yet says so. **Contract** reads the source's mode advice when the details open and
+shows the Catalogue's **Mode advice** panel, with **Apply**, when the card holds any; an
+applied move moves the focus to the **Contract** heading, reads the advice, the details
+with the Overview's tier and the Sources list again.
 
 **Edit card…**, at the end of the Overview's card for the place's administrator and on a
 source's card in the Catalogue, opens one dialog for every text field of the card: the
@@ -3172,11 +3174,11 @@ its inbox after its state. The text comes from one read of the inbox's open ques
 you, which the card shares for 30 seconds; an inbox whose shared read lacks a question
 listed, as one asked since, is read once more. A question whose text could not be read is
 named by its inbox. A memory row names its key, its writer (the agent, and the
-user or session it is filed under) and a high sensitivity. Under the key a steward line
-has one of four forms: "Steward `<name>`", followed by what keeps the steward from acting
-and by "falls to `<name>`" or "nobody can act"; "No steward; the namespace's fallback is
-`<name>`" when a fallback steward can act; "No steward"; or "Steward: not available" when
-the stewards could not be read. A review, a report or another entry about a memory or a
+user or session it is filed under) and a high sensitivity. Under the key, **Review owner**
+names the person or group responsible for following up. If that owner cannot act, the
+row explains why and names the **Backup owner** when one is available. **No review owner**
+means the item has no assigned owner. **Review owner unavailable** means Loom could
+not check the assignment. A review, a report or another entry about a memory or a
 document carries the same line. Two lines of numbers follow. The first holds the window's
 numbers, which are the key's: "Served N× to A agents, of the namespace's M reads in the
 last D days", then the runs the key was served to, "R runs: P passed, F failed, U ungraded
@@ -3964,8 +3966,12 @@ The To decide tabs, in order:
   in the intended namespace and check the ID before deciding.
   **Swap A and B** changes which memory the decision applies to.
   When both entries are loaded and flag each other, **Keep A** retires B and
-  **Allow both** keeps both claims. A new conflict that arrives while you
-  review the pair stays open. The suggested decision covers the same pair.
+  **Allow both** keeps both claims. A kept memory stays in the queue if it
+  disagrees with another memory. For example, allowing A and B leaves both
+  disagreements with C open. A suggestion covers only its pair.
+  Select **Apply to all open conflicts involving A** for a wider decision.
+  Retiring B removes it from every comparison. Swap the two memories to
+  check the other links from B first.
   You can see B's text before its entry loads. Choose **Check next page**
   to look for it. Until Loom finds the pair, it asks before applying a
   decision to every open conflict involving A.
@@ -3975,8 +3981,8 @@ The To decide tabs, in order:
   conflicts that have already been settled and proposals still on trial.
   Those proposals stay on trial. This also applies to **Keep this
   restatement** when a memory repeats a replaced value. Keeping the repeated
-  claim does not restore a deleted memory. Removing the repeated claim also
-  makes any memories still flagged against it active. Only pairs with two
+  claim does not restore a deleted memory. Removing the repeated claim
+  leaves disagreements between other memories open. Only pairs with two
   different, nonempty keys can have a saved exception.
   **Drop A** deletes A after confirmation. **Memories** → **Recently deleted**
   can restore A for 14 days. A restored memory returns to the queue if a live
@@ -4034,15 +4040,21 @@ The To decide tabs, in order:
 - **Skills**: the skill drafts that wait for review.
 - **Document drafts**: for a writer, the agents' document drafts that wait for review,
   each opening its [draft review](#draft-review).
-- **Duplicates**: duplicate memories and documents, with the namespace-wide repairs and,
-  for one agent, its near-duplicates. **Review all duplicate memories** previews which
-  memory to keep in each complete group. Keep the canonical memory or the newest
+- **Duplicates** lets writers and admins with access to the whole namespace preview
+  and merge similar memories from one agent. Select the agent under **Near-duplicates to merge**.
+  If the list fails, choose **Retry**. The dashboard shows duplicate lists and repairs to
+  admins. An admin with access to only part of the namespace can still review duplicate documents.
+  At the limit, **Review the 50 largest groups** previews the loaded groups. Otherwise choose **Review all duplicate memories**. Each selected
+  group lists the memory to keep and the copies to delete. Keep the canonical memory or the newest
   by first write time. Uncheck any group to leave it alone. This needs no model.
-  **Preview merges** asks the model for the merged
-  text of each cluster and writes nothing; under `LOOM_LLM_PROVIDER=none` it is
+  **Preview merges** skips memories in open conflicts and values kept with
+  **Allow both**. It asks the model for the text of each group and writes nothing.
+  Under `LOOM_LLM_PROVIDER=none` it is
   unavailable and says why. **Merge selected** then merges the ticked clusters as
   previewed, with no model call, and a cluster whose memories changed since
-  the preview is skipped until it is previewed again. The preview of one agent's
+  the preview is skipped until it is previewed again. When several sources share a
+  key, open each one by its memory ID. If only some copies were retired, Loom
+  checks the chosen ID before opening it. The preview of one agent's
   near-duplicates takes a **User**; left empty, it reads the agent's memories that belong
   to no user. A duplicate memory's key opens its text beside the text of the memory it
   duplicates, each read by its id (`memory.get_by_id`) when it opens. A sensitive memory
@@ -4177,7 +4189,31 @@ that hold more than what waits, while nothing waits in them.
   row, in a dialog that shows the whole content and records only the hash of the text
   shown; for a document, the dialog says what the review covers and what the extraction
   did not read, and for a correction request it asks what is wrong and files it as a
-  report on the content read before it records the review. An admin chooses
+  report on the content read before it records the review.
+
+  For a memory with a start or end date, check the period above the text. If the writer
+  supplied a start date (`valid_at`), you can see when the memory began to apply.
+  Current searches skip a memory once its end date (`valid_to`) passes. Scheduled
+  reviews continue until an admin stops them. Choose
+  **Accurate for that period** if the historical record is correct. A review leaves the end date
+  in place. When a correction covers the rest of the period, the stored version
+  has the same start and end time. Choose **Confirm stored text** to verify
+  the text alone. Check memory history to see what applied on earlier dates.
+  If the end precedes the start, request a correction to the dates.
+  Even when these dates cover no time, a current search may still show
+  the memory until its end date.
+  If the guidance still applies, choose **Needs a correction** and
+  explain what should change. An agent can read `valid_to` with `memory.get`
+  for the listed key and writer before asking a person to review it.
+  The dashboard checks the displayed period again before sending your choice.
+  If it changed, read the new dates and choose again. The server checks the
+  content hash, which can stay the same after a change to the dates. On the
+  command line, run `loom stewardship show` again after a date correction.
+  The review history shows who reviewed each version of a memory or revision
+  of a document. For a memory, the version includes the review's change to
+  verification.
+
+  An admin chooses
   **Add for review**, finds a shared memory or document, then picks an owner and a
   review interval. For matching memory keys, check the writing agent. The picker
   skips keys starting with `chunk:`, which open passages, and the writer `*`, which
@@ -4191,6 +4227,7 @@ that hold more than what waits, while nothing waits in them.
   reminder](../architecture/stewardship.md#reminders) is posted to, and whoever may
   change the namespace's settings picks one of the namespace's inboxes or turns the
   reminder off.
+
 - **Schema checks** flags saved instructions that rely on a table or column that
   changed. From a shared memory or document, an admin chooses **Attach check**
   and declares what the instructions need in a registered ClickHouse source.
@@ -4204,7 +4241,10 @@ that hold more than what waits, while nothing waits in them.
 - **Curator** checks the namespace when an admin opens the tab, even with the
   schedule off. **Overview** explains why each kind of finding needs attention.
   Select one to see its details. A plus sign means the list reached its display
-  limit. **Full report** includes the schedule and checks with no findings.
+  limit. If a deployment setting prevents scheduled reviews, **Overview** names
+  the missing requirement and who can change it. **Full report** includes the schedule and checks with no findings. When the weekly
+  reminder is waiting for a person, **Open the task** shows what was due
+  when Loom posted it. Open **Owners & review dates** for the current list.
 
 The following sections describe Skills, Reports, Corrections, Proposals, Learnings and Curator.
 
@@ -4819,8 +4859,8 @@ rejected and rewritten in the last 30 days, and, in a namespace with a mirrored 
 source, which searches the curator counts there), **Owners & review dates** (how many
 items are in each review state and how many have nobody to act, the inbox of the
 [weekly reminder](../architecture/stewardship.md#reminders) or that reminders are off or
-not posted, the newest reminder with a link to its task, and a link to the Stewardship
-tab), **Needs a second look**
+not posted, the newest reminder with a link to its task, and a link to
+**Owners & review dates** unless the list is too large to load), **Needs a second look**
 (facts with an open report that they are incorrect or outdated, facts reported harmful,
 and facts used by runs graded fail; a reported fact's count links to its report in
 the Reports tab, or to its reports there when it has several; under a reported fact's

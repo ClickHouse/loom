@@ -206,6 +206,10 @@ NOT_STORING: dict[str, str] = {
     ),
     "knowledge.source.list_org": _READS,
     "knowledge.source.locate": _READS,
+    "knowledge.source.presenter_set": (
+        "stores a person's present to an observed source in "
+        "loom.knowledge_source_presenters, which the table census lists unlabelled"
+    ),
     "knowledge.source.push_confirm": _SOURCE,
     "knowledge.source.remove": "removes a source; its copies are tombstoned with their columns",
     "knowledge.source.rotate": _SOURCE,

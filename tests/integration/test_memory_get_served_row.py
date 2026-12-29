@@ -111,7 +111,7 @@ async def test_a_get_under_no_agent_serves_the_live_row_over_a_newer_retired_one
         in_bulk = bulk["results"]["style"]
         assert in_bulk.pop("conflict_verdict") == ""
         assert in_bulk == {f: v for f, v in live.items() if f in in_bulk}
-        assert set(live) - set(in_bulk) <= {"conflict_verdict", "code"}
+        assert set(live) - set(in_bulk) <= {"conflict_verdict", "code", "applied", "coverage"}
 
         # Read at a time field, the key's history answers the same row: at the record
         # time and at the world time, by memory.get and by memory.bulk_get.
