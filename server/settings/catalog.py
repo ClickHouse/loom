@@ -4308,22 +4308,32 @@ class KnowledgeSettings(BaseModel):
     knowledge_bm25_capped_blocks_max: Annotated[int, LIVE] = Field(
         default=10_000, ge=1, le=1_000_000
     )
-    # Postings the lexical leg over content shards reads of a query term across the whole
-    # search scope, before the read margin: the planner sets one level and key cut-off a
-    # term from the scope's term statistics, and every shard reads its part of them
+    # Postings the lexical leg over content shards reads of a query term in each namespace
+    # of the search scope, before the read margin: the planner sets each namespace's level
+    # and key cut-off of the term from that namespace's term statistics alone, and every
+    # shard that holds the namespace reads its part of them; a list of at most the read
+    # margin times this many is read whole
     # (docs/architecture/content-shards.md#the-lexical-leg).
     knowledge_content_lexical_postings_per_term: Annotated[int, LIVE] = Field(
         default=16_384, ge=1, le=1_000_000
     )
     # The times LOOM_KNOWLEDGE_CONTENT_LEXICAL_POSTINGS_PER_TERM the lexical leg's planner
-    # aims a term's read at, so the read covers the scope's best postings of the term
-    # though the counts between two kept levels are estimated
+    # aims a term's read in a namespace at, so the read covers the namespace's best
+    # postings of the term though the counts between two kept levels are estimated
     # (docs/architecture/content-shards.md#the-lexical-leg).
     knowledge_content_lexical_read_margin: Annotated[float, LIVE] = Field(default=2.0, ge=1, le=16)
     # The share of a search scope's chunks above which a query term draws no lexical
     # candidates on content shards: the leg reads none of its postings, and its IDF stays
     # in the scope's statistics (docs/architecture/content-shards.md#the-lexical-leg).
     knowledge_content_lexical_df_share_cap: Annotated[float, LIVE] = Field(default=0.1, gt=0, le=1)
+    # Key ranges of reads cut at a level one shard's candidate statement holds, whose
+    # planning time grows with them: past them, cut reads of one term on the shard share a
+    # range, read to their deepest cut-off, with the same candidates and more rows read; a
+    # query of more cut terms than this keeps a range a term. 64 keep eight namespaces of
+    # eight cut terms a range each; up to 128, a statement of both legs and five query
+    # terms over 240 namespaces holds the server's default parse limits
+    # (docs/architecture/content-shards.md#the-lexical-leg).
+    knowledge_content_lexical_cut_ranges: Annotated[int, LIVE] = Field(default=64, ge=1, le=128)
     # C for a search of one content namespace: the lexical candidates each shard's
     # candidate statement returns, its best by BM25 over the postings it read, and those
     # the search completes from `chunk_terms`
@@ -4359,15 +4369,15 @@ class KnowledgeSettings(BaseModel):
     knowledge_content_grep_page_chars: Annotated[int, LIVE] = Field(
         default=16 * 1024 * 1024, ge=1024, le=1024 * 1024 * 1024
     )
-    # The share of a search scope a caller can read below which the lexical leg reads more
-    # postings a term: this share over the caller's times as many, at most
-    # LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times
+    # The share of a namespace a caller can read below which the lexical leg reads more
+    # postings of a term in that namespace: this share over the caller's times as many, at
+    # most LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times
     # (docs/architecture/content-shards.md#the-lexical-leg).
     knowledge_content_lexical_widen_below_share: Annotated[float, LIVE] = Field(
         default=0.3, gt=0, le=1
     )
-    # The largest factor by which the lexical leg widens its read of a term for a caller who
-    # can read little of the search scope
+    # The largest factor by which the lexical leg widens its read of a term in a namespace
+    # for a caller who can read little of the namespace
     # (docs/architecture/content-shards.md#the-lexical-leg).
     knowledge_content_lexical_widen_max: Annotated[float, LIVE] = Field(default=8.0, ge=1, le=64)
     # Seconds between passes of the refresh that copies the term counts content shards
