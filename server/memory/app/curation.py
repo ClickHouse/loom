@@ -654,7 +654,7 @@ async def _audit_high_history(
         if str(r.memory_id) in high_ids and r.redacted_at is None and not guard.withholds(r)
     ]
 
-    item_hmac = decision_mirror.item_hmac(input.org, input.namespace, governed_by)
+    item_hmac = decision_mirror.item_hmac(input.namespace, governed_by)
     audited: list[dict[str, Any]] = [
         {
             "memory_key": input.memory_key,

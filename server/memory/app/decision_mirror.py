@@ -608,19 +608,20 @@ async def admitted_items(
     return {key: governing_item(records[key]) for key in sorted(admitted)}
 
 
-def item_hmac(org: str, mirror: str, item: str) -> str:
+def item_hmac(mirror: str, item: str) -> str:
     """The keyed hash the audit row of a read of a per-item decision names `item`, the
     address in `mirror` of the item it governs from, by (`audit_label.item_entry`):
-    `audit.keyed` of the compact JSON `[org, mirror, item]` under the label
-    `ITEM_AUDIT_LABEL`. An address can end in an upstream title's words, a person's name
-    among them, and the row outlives the item and every erasure, so it holds no address;
-    without the root secret a reader of the row can neither reverse the value nor confirm
-    a guessed address, and no reader is served it (`audit_label.without_labels`). A
-    rotated root secret gives every item another value, so a row written before the
-    rotation matches no item and is served to nobody. '' for no item."""
+    `audit.keyed` of the compact JSON `[mirror, item]` under the label `ITEM_AUDIT_LABEL`.
+    An address can end in an upstream title's words, a person's name among them, and the
+    row outlives the item and every erasure, so it holds no address; without the root
+    secret a reader of the row can neither reverse the value nor confirm a guessed
+    address. No op answers the value (`audit_label.without_labels`) and no caller chooses
+    the item, so the value binds no org: an absorb under another org name keeps the row's
+    item. A rotated root secret gives every item another value, so a row written before
+    the rotation matches no item and is served to nobody. '' for no item."""
     if not item:
         return ""
-    scoped = json.dumps([org, mirror, item], separators=(",", ":"), ensure_ascii=False)
+    scoped = json.dumps([mirror, item], separators=(",", ":"), ensure_ascii=False)
     return audit.keyed(ITEM_AUDIT_LABEL, scoped)
 
 
@@ -628,10 +629,16 @@ async def admitted_item_hmacs(
     org: str, collection: str, mirror: str, keys: Sequence[str]
 ) -> dict[str, str]:
     """{key: `item_hmac` of the item its decision governs from} for each of `keys` whose
-    per-item decision in `mirror` the caller is admitted to (`admitted_items`): what the
-    audit row of a read of one is served by (`audit_label.install_decision_items`)."""
+    per-item decision in `mirror` a read of `collection` serves the caller now: `mirror` is
+    the collection's one live mirror read through its items (`item_mirror`), as `by_key`
+    and `collection_of_id` find it, and the decision's own check admits the caller
+    (`admitted_items`). What the audit row of a read of one is served by
+    (`audit_label.install_decision_items`); none, with no record read, for a mirror the
+    collection's reads no longer fold in."""
+    if await item_mirror(org, collection) != mirror:
+        return {}
     items = await admitted_items(org, collection, mirror, keys)
-    return {key: item_hmac(org, mirror, item) for key, item in items.items()}
+    return {key: item_hmac(mirror, item) for key, item in items.items()}
 
 
 async def collection_of_id(org: str, memory_id: str) -> tuple[str, str] | None:

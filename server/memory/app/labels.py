@@ -361,7 +361,8 @@ class EvidenceRef:
 
     @property
     def text(self) -> str:
-        """The reference as the write sends it and its audit row keeps it."""
+        """The reference as the write sends it. Its audit row keeps a memory key's and
+        leaves out a document's (`audit_label.stored_subject`)."""
         return f"{self.kind}:{self.namespace}/{self.key}"
 
 

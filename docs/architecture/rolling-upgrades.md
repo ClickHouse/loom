@@ -27278,8 +27278,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       address of the item the decision governs from
       ([labels](labels.md#audit-rows-of-labelled-rows)). N's `audit.list`,
       `erasure.export`, namespace snapshot audit tail and `memory.lineage` audit chain
-      serve that row only to a caller the decision's own check admits while the decision
-      governs from that item, and never the entry. N-1 writes the row with no entry, which
+      serve that row only to a caller the decision's own check admits through the
+      collection's live mirror while the decision governs from that item, and never the
+      entry; while `decision_gates.per_item_ready` holds no live mirror read through its
+      items, as for the decision itself, N serves the row to nobody. N-1 writes the row with no entry, which
       both builds serve to every reader of the collection, as N-1 serves its own rows. N-1
       judges N's entry by its columns alone, which no label scope admits: it serves N's row
       to nobody and never the entry, so no reader reads on N-1 a row N refuses it, and a
@@ -27291,8 +27293,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`audit_label.stored_subject`). N-1 keeps them all, and both builds serve its rows as
       N-1 does: to a reader the row's labels admit, and from a namespace snapshot's audit
       tail without the document references (`audit_label.without_items`); N-1 serves N's
-      rows as stored, with none to serve. A rollback leaves N's rows stored: N-1 serves its
-      read rows to nobody until N serves again, and its write rows without the references
+      rows as stored, with none to serve. A rollback leaves N's rows stored: N-1 serves N's
+      read rows to nobody until N serves again, and N's write rows without the references
       N never stored. `tests/unit/test_audit_label.py` checks both readings of the entry
       and the stored form of both rows; the mixed-version gate does not check this rule.
 

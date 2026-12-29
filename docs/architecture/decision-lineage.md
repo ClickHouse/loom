@@ -1810,11 +1810,12 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   address (`audit_label.item_entry`, `decision_mirror.item_hmac`). `audit.list`,
   `erasure.export`, a namespace snapshot's audit tail and the audit chain of
   `memory.lineage` serve the row only to a caller the decision's own check admits now, on
-  its own read under no audience, as the decision is read, and only while the decision
-  governs from that item (`decision_mirror.admitted_item_hmacs`, one statement for the
-  records of a page's decisions), so a viewer of the collection the item's list leaves
-  out is served neither the row nor the decision's key or id, and a decision purged or
-  moved out of the mirror serves it to nobody. A page of `audit.list` is still paged by
+  its own read under no audience, as the decision is read through the collection's live
+  mirror, and only while the decision governs from that item
+  (`decision_mirror.admitted_item_hmacs`, which reads the records of a page's decisions
+  in a mirror together), so a viewer of the collection the item's list leaves out is
+  served neither the row nor the decision's key or id, and a decision purged or moved out
+  of the mirror serves it to nobody. A page of `audit.list` is still paged by
   the rows it read, such a row among them, as the paging rule of
   [audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows) says.
 - **Lists.** A list reads the collection's page, then at most twice its `limit` (1,000 at

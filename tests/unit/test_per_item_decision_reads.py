@@ -1614,9 +1614,7 @@ def _item_labels() -> list[dict[str, Any]]:
             "input_namespaces": [],
             "label_set_id": 0,
             "reach_removed": [],
-            "items": [
-                {"mirror": MIRROR, "address_hmac": decision_mirror.item_hmac(ORG, MIRROR, ITEM)}
-            ],
+            "items": [{"mirror": MIRROR, "address_hmac": decision_mirror.item_hmac(MIRROR, ITEM)}],
         }
     ]
 

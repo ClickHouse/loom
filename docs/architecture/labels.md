@@ -2133,20 +2133,24 @@ without a time field, `memory.history`) is filed under the collection. So that r
 `row_labels` carries, beside the decision's own label, the entry of that item
 (`audit_label.item_entry`): the collection's shadow, no label set, and under `items` the
 item's mirror and `address_hmac`, a keyed hash of its address there: the hex HMAC-SHA-256
-of the compact JSON `[org, mirror, address]` under a key that is the HMAC-SHA-256 of the
-label `per-item-read-audit` under the root secret (`LOOM_JWT_SECRET`;
+of the compact JSON `[mirror, address]` under a key that is the HMAC-SHA-256 of the label
+`per-item-read-audit` under the root secret (`LOOM_JWT_SECRET`;
 `decision_mirror.item_hmac`). The row stores no address: an address can end in an upstream
 title's words, a person's name among them, and the audit log outlives the item and every
 erasure. Without the root secret a reader of `loom.audit_log` can neither reverse the value
-nor confirm a guessed address, and no op serves `row_labels`. A reader is served the row
-only while it would be served the decision the subject names by `memory_key`: the audit
-readers run the decision's own check for the caller (`decision_mirror.admitted_item_hmacs`,
-installed by `server.wiring`), which reads the records of every decision a page names in
-one statement per mirror, and serve the row only when the check admits the caller and the
-item the decision governs from has the keyed hash the row holds. A decision purged or moved
-out of the mirror, one that governs from another item now, a check that fails, and a row
-written before a rotation of the root secret, which gives every item another value, serve
-the row to nobody.
+nor confirm a guessed address. No op serves `row_labels` and no caller chooses the item, so
+the value binds no org, and an absorb under another org name keeps the row's item. A reader
+is served the row only while it would be served the decision the subject names by
+`memory_key`: the audit readers run the decision's own check for the caller
+(`decision_mirror.admitted_item_hmacs`, installed by `server.wiring`) through the
+collection's live mirror, as a read of the decision finds it (`decision_mirror.item_mirror`),
+reading the records of every decision a page names in that mirror together (one statement,
+its keys bound a slice at a time), and serve the row only when the check admits the caller
+and the item the decision governs from has the keyed hash the row holds. The check notes no
+item as served, so the reader's run records no read of the item. A decision purged or moved
+out of the mirror, one that governs from another item now, a mirror the collection's reads
+no longer fold in, a check that fails, and a row written before a rotation of the root
+secret, which gives every item another value, serve the row to nobody.
 
 Every other audit row of a request or a worker pass, the transport's row of an audited op
 among them, takes the entries of the rows the request noted that its subject names. The

@@ -35,12 +35,13 @@ shadow with no label set, and the item under `ITEMS` by its mirror and a keyed h
 address there (`decision_mirror.item_hmac`). An address can hold an upstream title's
 words, a person's name among them, and the audit row outlives the item and every erasure,
 so the row stores no address. A reader is served the row only while it would be served the
-decision the subject names (`memory_key`): the decision's own check admits it now
-(`install_decision_items`), for a request that serves the per-item rows its check admits
-and that is its caller's own read under no audience, the one read a per-item decision is
-served to (`install_copies_check`), and the item the decision governs from has the keyed
-hash the entry holds. A decision purged or moved out of the mirror, one that governs from
-another item now, a check that cannot answer, or no check, serves the row to nobody. The
+decision the subject names (`memory_key`): the decision's own check admits it now through
+the collection's live mirror (`install_decision_items`), for a request that serves the
+per-item rows its check admits and that is its caller's own read under no audience, the
+one read a per-item decision is served to (`install_copies_check`), and the item the
+decision governs from has the keyed hash the entry holds. A decision purged or moved out
+of the mirror, one that governs from another item now, a mirror the collection's reads no
+longer fold in, a check that cannot answer, or no check, serves the row to nobody. The
 item rides a label entry so that a build that does not read `ITEMS` judges it by its
 columns, which no label scope admits, serves the row to nobody, and serves no reader the
 entry (`without_labels`).
@@ -360,10 +361,11 @@ _copies_check: Callable[[Sequence[str]], bool] | None = None
 
 # For the keys of the per-item decisions of a collection's mirror whose own check admits
 # the current request (`decision_mirror.admit`), the keyed hash of the address of the item
-# each governs from (`decision_mirror.item_hmac`), every key's record read in one statement:
-# what an entry's item is compared with. The check marks the request as one that read a
-# mirror once it admits a decision, and admits none outside a request. The memory plane
-# installs it at boot (`install_decision_items`); without one no such row is served.
+# each governs from (`decision_mirror.item_hmac`), the keys' records read together (one
+# statement, its keys bound a slice at a time): what an entry's item is compared with. The
+# check marks the request as one that read a mirror once it admits a decision, and admits
+# none outside a request, where no answer can be marked. The memory plane installs it at
+# boot (`install_decision_items`); without one no such row is served.
 DecisionItems = Callable[[str, str, str, Sequence[str]], Awaitable[Mapping[str, str]]]
 _decision_items: DecisionItems | None = None
 
@@ -390,11 +392,12 @@ async def _items_admitted(org: str, named: Sequence[NamedItem]) -> frozenset[Nam
     its check admits (`per_item_scope.current`, `label_scope.request_mode`), and for one a
     per-item decision of their collections is not read by (`_copies_check`). The check runs
     as private work, as a per-item decision's check does (`decision_mirror.admit`), so a
-    refusal adds nothing to the answer's `Server-Timing`; the request is marked as one that
-    read a mirror once a decision is admitted, and none is admitted outside a request,
-    where no answer can be marked. The empty set, too, with no check installed and when the
-    check failed. A decision purged or moved out of its mirror, or one that governs from
-    another item now, is never admitted."""
+    refusal adds nothing to the answer's `Server-Timing`, and notes nothing as served
+    (`request_work.uncollected`): a check serves no item, so the run's record takes none
+    from it. The request is marked as one that read a mirror once a decision is admitted.
+    The empty set, too, with no check installed and when the check failed. A decision
+    purged or moved out of its mirror, one that governs from another item now, and one a
+    read of its collection no longer folds in, are never admitted."""
     decisions, copies = _decision_items, _copies_check
     scope = per_item_scope.current()
     if (
@@ -415,14 +418,12 @@ async def _items_admitted(org: str, named: Sequence[NamedItem]) -> frozenset[Nam
             per_item_scope.bound(replace(scope, checks_rows=True), carries=False),
             label_scope.per_item_ceiling(Rows.NONE),
             private_work(),
+            request_work.uncollected(),
         ):
             for (collection, mirror), held in sorted(keys.items()):
                 found[(collection, mirror)] = await decisions(org, collection, mirror, sorted(held))
     except Exception as e:  # noqa: BLE001 — a decision no check verified lists its rows to no one
         log.warning("audit item check of org %s failed: %s", log_value(org), error_summary(e))
-        return frozenset()
-    # The check marked the request once it admitted a decision; with no request, none.
-    if not request_work.mirror_marked():
         return frozenset()
     return frozenset(
         i for i in named if found[(i.collection, i.mirror)].get(i.memory_key) == i.address_hmac

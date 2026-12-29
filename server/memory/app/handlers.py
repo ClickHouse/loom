@@ -999,7 +999,7 @@ async def _audit_sensitive_get(
                     row,
                     namespace,
                     input.namespace,
-                    decision_mirror.item_hmac(input.org, input.namespace, governed_by),
+                    decision_mirror.item_hmac(input.namespace, governed_by),
                 ),
             },
         )
@@ -3236,7 +3236,7 @@ async def _memory_get_by_id_at(
             "-",
             [(row.memory_key, row)],
             mirror=namespace,
-            item_hmac=decision_mirror.item_hmac(input.org, namespace, item),
+            item_hmac=decision_mirror.item_hmac(namespace, item),
         )
     out = _by_id_output(
         row,
@@ -3385,7 +3385,7 @@ async def handle_memory_get_by_id(
                     row,
                     collection,
                     namespace,
-                    decision_mirror.item_hmac(input.org, namespace, item),
+                    decision_mirror.item_hmac(namespace, item),
                 ),
             },
         )

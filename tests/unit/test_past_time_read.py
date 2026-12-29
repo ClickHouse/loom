@@ -1792,7 +1792,7 @@ async def test_a_past_read_by_id_of_a_per_item_decision_never_names_its_mirror(
                 "items": [
                     {
                         "mirror": _MIRROR,
-                        "address_hmac": decision_mirror.item_hmac("o", _MIRROR, item),
+                        "address_hmac": decision_mirror.item_hmac(_MIRROR, item),
                     }
                 ],
             }

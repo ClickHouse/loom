@@ -640,7 +640,7 @@ def _hmac(item: str) -> str:
     """The keyed hash an entry names `item` of the mirror by (`decision_mirror.item_hmac`)."""
     from server.memory.app import decision_mirror
 
-    return decision_mirror.item_hmac(ORG, MIRROR, item)
+    return decision_mirror.item_hmac(MIRROR, item)
 
 
 def _entry(item: str) -> dict[str, Any]:
@@ -697,8 +697,8 @@ def _decisions(
     each key of `governs`, which governs from the item there, and to none other; each
     call's collection, mirror and keys, whether it ran bound to check rows alone and as
     private work. As the decision's check does, a call that admits a decision marks the
-    request as one that read a mirror. The request is its caller's own read under no
-    audience."""
+    request as one that read a mirror, and admits none outside a request, where no answer
+    can be marked. The request is its caller's own read under no audience."""
     from server.core import diagnostics, per_item_scope
 
     calls: list[tuple[str, str, list[str], bool, bool]] = []
@@ -717,9 +717,7 @@ def _decisions(
         if fails:
             raise RuntimeError("records unread")
         found = {k: _hmac(governs[k]) for k in keys if k in governs}
-        if found:
-            request_work.mark_mirrored()
-        return found
+        return found if found and request_work.mark_mirrored() else {}
 
     monkeypatch.setattr(audit_label, "_decision_items", decisions)
     monkeypatch.setattr(audit_label, "_copies_check", lambda names: list(names) == [COLLECTION])
@@ -769,28 +767,28 @@ def test_the_item_entry_names_the_item_by_a_keyed_hash_of_its_address(
 ) -> None:
     """Fails when the entry names the item by its address or by a hash anyone can compute
     from a guessed address (a bare SHA-256): it is the HMAC-SHA-256 of the compact JSON
-    `[org, mirror, address]` under a key derived from the root secret and the label
-    `per-item-read-audit`, so one address gives another value in another org or mirror,
-    and under another root secret."""
+    `[mirror, address]` under a key derived from the root secret and the label
+    `per-item-read-audit`, so one address gives another value in another mirror and under
+    another root secret. The value binds no org, so an absorb under another org name keeps
+    the row's item."""
     import hashlib
     import hmac
 
     from server.memory.app import decision_mirror
     from server.settings import settings
 
-    def expected(secret: str, org: str, mirror: str) -> str:
+    def expected(secret: str, mirror: str) -> str:
         key = hmac.new(secret.encode(), b"per-item-read-audit", hashlib.sha256).digest()
-        value = json.dumps([org, mirror, ITEM], separators=(",", ":"), ensure_ascii=False)
+        value = json.dumps([mirror, ITEM], separators=(",", ":"), ensure_ascii=False)
         return hmac.new(key, value.encode(), hashlib.sha256).hexdigest()
 
-    digest = decision_mirror.item_hmac(ORG, MIRROR, ITEM)
-    assert digest == expected(settings.jwt_secret, ORG, MIRROR)
+    digest = decision_mirror.item_hmac(MIRROR, ITEM)
+    assert digest == expected(settings.jwt_secret, MIRROR)
     assert digest != hashlib.sha256(ITEM.encode()).hexdigest()
-    assert decision_mirror.item_hmac("other", MIRROR, ITEM) != digest
-    assert decision_mirror.item_hmac(ORG, "acl-fedcba9876543210fedcba98", ITEM) != digest
-    assert decision_mirror.item_hmac(ORG, MIRROR, "") == ""
+    assert decision_mirror.item_hmac("acl-fedcba9876543210fedcba98", ITEM) != digest
+    assert decision_mirror.item_hmac(MIRROR, "") == ""
     monkeypatch.setattr(settings, "jwt_secret", "a-rotated-root-secret-of-32-characters")
-    assert decision_mirror.item_hmac(ORG, MIRROR, ITEM) != digest
+    assert decision_mirror.item_hmac(MIRROR, ITEM) != digest
 
 
 def test_a_build_that_does_not_read_items_serves_a_per_item_read_to_nobody() -> None:
@@ -1066,7 +1064,12 @@ async def test_a_page_reads_the_records_of_its_decisions_in_one_statement(
         admitted_items.append(set(items.values()))
         return {key for key, item in items.items() if item == ITEM}
 
+    async def item_mirror(org: str, collection: str) -> str:
+        assert collection == COLLECTION
+        return MIRROR
+
     monkeypatch.setattr(decision_mirror, "get_client", lambda: client)
+    monkeypatch.setattr(decision_mirror, "item_mirror", item_mirror)
     monkeypatch.setattr(decision_mirror, "_plan", plan)
     monkeypatch.setattr(decision_mirror, "_open_keys", open_keys)
     monkeypatch.setattr(audit_label, "_decision_items", decision_mirror.admitted_item_hmacs)
@@ -1081,7 +1084,45 @@ async def test_a_page_reads_the_records_of_its_decisions_in_one_statement(
         _read_subject(refused_key, OTHER_ID, {**row, "memory_key": refused_key}, OTHER_ITEM),
         ORDINARY_READ,
     ]
-    assert await audit_label.served(ORG, subjects) == [True, False, False, False, True]
+    # Inside a content read, as `audit.list`, `erasure.export` and `memory.lineage` run.
+    with request_work.collect_served() as served:
+        assert await audit_label.served(ORG, subjects) == [True, False, False, False, True]
     assert client.asked == [sorted([DECISION_KEY, OTHER_KEY, gone_key, refused_key])]
     assert admitted_items == [{ITEM, OTHER_ITEM}]
     assert request_work.mirror_marked()
+    # The check serves no item, so the run's record takes none from it.
+    assert served.items == set()
+
+
+@pytest.mark.parametrize("live", ["", "acl-fedcba9876543210fedcba98"])
+async def test_a_per_item_read_whose_mirror_the_collection_no_longer_reads_is_served_to_nobody(
+    monkeypatch: pytest.MonkeyPatch, audit_read: request_work.RequestWork, live: str
+) -> None:
+    """Fails when the audit row of a per-item read is served though a read of the
+    collection no longer folds in the mirror the row names (`decision_mirror.item_mirror`
+    answers no live mirror, before every server reads per-item decisions or with several,
+    or another one), so the decision itself answers as missing, even with its record in
+    the mirror and its item's list admitting the caller; such a check reads no record."""
+    from server.memory.app import decision_mirror
+
+    client = _Records({DECISION_KEY: ITEM})
+
+    async def item_mirror(org: str, collection: str) -> str:
+        return live
+
+    async def plan(org: str, collection: str, *, counting: bool) -> object:
+        return SimpleNamespace(sources={("s1", MIRROR): COLLECTION}, failed=False, unread=False)
+
+    async def open_keys(plan: object, collection: str, mirror: str, items: Any) -> set[str]:
+        return set(items)
+
+    monkeypatch.setattr(decision_mirror, "get_client", lambda: client)
+    monkeypatch.setattr(decision_mirror, "item_mirror", item_mirror)
+    monkeypatch.setattr(decision_mirror, "_plan", plan)
+    monkeypatch.setattr(decision_mirror, "_open_keys", open_keys)
+    monkeypatch.setattr(audit_label, "_decision_items", decision_mirror.admitted_item_hmacs)
+    monkeypatch.setattr(audit_label, "_copies_check", lambda names: list(names) == [COLLECTION])
+    _scope(monkeypatch, READS_EVERY_SET)
+    assert await audit_label.served(ORG, [PER_ITEM_READ, ORDINARY_READ]) == [False, True]
+    assert client.asked == []
+    assert not request_work.mirror_marked()
