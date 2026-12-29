@@ -45,10 +45,12 @@ async def _begin(
     finished: datetime | None,
     *,
     due: bool = False,
+    cut: bool = False,
 ) -> tuple[float, str]:
-    """`_begin_loop` at NOW, the worker's last pass finished at `finished`."""
+    """`_begin_loop` at NOW, the worker's last pass finished at `finished`, cut by a stop
+    when `cut`."""
     monkeypatch.setattr(supervisor.time, "time", ManualClock(t=NOW).time)
-    read = AsyncMock(return_value=status_store.LastPasses(finished, None))
+    read = AsyncMock(return_value=status_store.LastPasses(finished, None, cut=cut))
     monkeypatch.setattr(status_store, "last_passes", read)
     monkeypatch.setattr(status_store, "resume_cursor", AsyncMock(return_value=""))
     monkeypatch.setattr(supervisor, "first_pass_is_due", AsyncMock(return_value=due))
@@ -79,13 +81,22 @@ def test_label_family_spans_the_colours_and_nothing_else() -> None:
 )
 @pytest.mark.asyncio
 async def test_a_known_last_pass_sets_the_first_pass_at_its_due_time(
-    monkeypatch: pytest.MonkeyPatch, spec: WorkerSpec, hours_ago: float, left: float, trigger: str
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    spec: WorkerSpec,
+    hours_ago: float,
+    left: float,
+    trigger: str,
 ) -> None:
     """Fails when a worker whose last pass is known waits its crc32 stagger instead of the
     time left in its interval, starts every due worker in one tick, or names a trigger the
     worker_status row does not keep."""
     stagger = supervisor.first_pass_delay(spec)
     assert stagger > supervisor.DUE_SPREAD_SECONDS and _phase(spec) > 0
+    # Each side of the bug: the old wait was the stagger, shorter or longer than `left`.
+    case = request.node.callspec.id
+    assert case != "due-before-the-stagger" or left < stagger
+    assert case != "due-after-the-stagger" or left > stagger
     delay, got = await _begin(monkeypatch, spec, _ago(hours_ago))
     assert got == trigger and delay == pytest.approx(left + _phase(spec))
     at = datetime.now(UTC)
@@ -120,11 +131,30 @@ async def test_an_unknown_last_pass_keeps_the_stagger(monkeypatch: pytest.Monkey
     assert await _begin(monkeypatch, spec, None) == (supervisor.first_pass_delay(spec), "boot")
 
 
+@pytest.mark.parametrize("hours_ago", [0.1, 24.0], ids=["recent", "a-day-old"])
 @pytest.mark.asyncio
-async def test_a_worker_with_no_stagger_starts_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_pass_a_stop_cut_is_due_at_once(
+    monkeypatch: pytest.MonkeyPatch, hours_ago: float
+) -> None:
+    """Fails when a pass a deploy cut holds the next one for an interval, which a worker on
+    a short behind or retry wait would, or holds it for the crc32 stagger."""
+    spec = _spec()
+    delay, trigger = await _begin(monkeypatch, spec, _ago(hours_ago), cut=True)
+    assert (delay, trigger) == (_phase(spec), "overdue")
+
+
+@pytest.mark.asyncio
+async def test_a_worker_whose_name_hashes_to_no_stagger_still_waits_for_its_due_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     spec = _spec("code_pr_history", 900.0)
     assert supervisor.first_pass_delay(spec) == 0  # its name hashes to 0 mod 900
-    assert await _begin(monkeypatch, spec, _ago(0.1)) == (0.0, "boot")
+    assert await _begin(monkeypatch, spec, _ago(0.1)) == (pytest.approx(540.0), "interval")
+
+
+@pytest.mark.asyncio
+async def test_a_sub_two_second_loop_starts_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert await _begin(monkeypatch, _spec("hot", 1.0), _ago(0.0001)) == (0.0, "boot")
 
 
 @pytest.mark.parametrize(
@@ -226,10 +256,10 @@ _ZERO = "1970-01-01 00:00:00.000"
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-def test_a_pass_a_stop_cut_is_not_the_last_pass() -> None:
-    """Fails when a cancelled pass counts as the last one, which would hold the next pass a
-    whole interval after a deploy cut it, when a timed-out pass does not count, when a pass
-    of another deployment does, or when one host's read takes another host's pass."""
+def test_the_last_pass_read_answers_the_newest_pass_and_how_it_ended() -> None:
+    """Fails when the read misses a pass a stop cut, which is due again at once, takes a
+    pass of another deployment, takes another host's pass for one host, or counts a pass
+    that did not end ok or idle as a success."""
     rows = ", ".join(
         f"('{w}', '{label}', '{process}', '{s}', '{at}')" for w, label, process, s, at in _PASSES
     )
@@ -242,45 +272,59 @@ def test_a_pass_a_stop_cut_is_not_the_last_pass() -> None:
         f"FROM values('w String, l String, p String, s String, t DateTime64(3)', {rows})",
     ]
 
-    def last(worker: str, host: str = "") -> tuple[str, str, str]:
+    def last(worker: str, host: str = "") -> tuple[str, ...]:
         params = {"worker": worker, "family": "deploy:workers:", "host": host}
         (row,) = run(setup, status_store.LAST_PASSES_SQL, params)
-        return row["host_finished"], row["finished"], row["succeeded"]
+        columns = ("host_finished", "host_status", "finished", "last_status", "succeeded")
+        return tuple(row[c] for c in columns)
 
-    nine, eight = "2026-03-02 09:00:00.000", "2026-03-02 08:00:00.000"
-    assert last("w") == (nine, nine, eight)
-    assert last("w", "loom-workers-1:") == ("2026-03-02 07:00:00.000", nine, eight)
+    ten, nine, eight = (f"2026-03-02 {h}:00:00.000" for h in ("10", "09", "08"))
+    family = (ten, "cancelled", eight)
+    assert last("w") == (ten, "cancelled", *family)
+    assert last("w", "loom-workers-0:") == (nine, "timeout", *family)
+    assert last("w", "loom-workers-1:") == (ten, "cancelled", *family)
     # A host with no pass of its own, such as a container renamed at each deploy.
-    assert last("w", "a1b2c3d4e5f6:") == (_ZERO, nine, eight)
-    assert last("cut") == (_ZERO, _ZERO, _ZERO)
+    assert last("w", "a1b2c3d4e5f6:") == (_ZERO, "", *family)
+    assert last("cut") == (ten, "cancelled", ten, "cancelled", _ZERO)
     six = "2026-03-02 06:00:00.000"
     assert [last(w) for w in ("failed", "partial", "idle")] == [
-        (six, six, _ZERO),
-        (six, six, _ZERO),
-        (six, six, six),
+        (six, "failed", six, "failed", _ZERO),
+        (six, "partial", six, "partial", _ZERO),
+        (six, "idle", six, "idle", six),
     ]
 
 
 @pytest.mark.parametrize(
-    ("host_finished", "finished"),
-    [(datetime(2026, 3, 1, 7), datetime(2026, 3, 1, 7)), (datetime(1970, 1, 1), FAMILY_FINISHED)],
-    ids=["this-host", "family"],
+    ("host_finished", "host_status", "finished", "cut"),
+    [
+        (datetime(2026, 3, 1, 7), "ok", datetime(2026, 3, 1, 7), False),
+        (datetime(2026, 3, 1, 7), "cancelled", datetime(2026, 3, 1, 7), True),
+        (datetime(1970, 1, 1), "", FAMILY_FINISHED, True),
+    ],
+    ids=["this-host", "this-host-cut", "family"],
 )
 @pytest.mark.asyncio
 async def test_a_host_with_no_pass_of_its_own_takes_the_familys(
-    host_finished: datetime, finished: datetime
+    host_finished: datetime, host_status: str, finished: datetime, cut: bool
 ) -> None:
     """Fails when a sharded worker on a host with no pass recorded, such as a container
     whose host name changes at each deploy, reads no last pass and so waits its crc32
-    stagger, or when a host with its own pass takes the family's instead."""
+    stagger, when a host with its own pass takes the family's instead, or when the cut
+    mark comes from another pass than the one the time does."""
 
     class _CH:
-        async def query_one(self, *_: object) -> dict[str, datetime]:
+        async def query_one(self, *_: object) -> dict[str, object]:
             family = FAMILY_FINISHED
-            return {"host_finished": host_finished, "finished": family, "succeeded": family}
+            return {
+                "host_finished": host_finished,
+                "host_status": host_status,
+                "finished": family,
+                "last_status": "cancelled",
+                "succeeded": family,
+            }
 
     got = await status_store.last_passes("w", "deploy:workers:", this_host=True, ch=_CH())
-    assert got == (finished.replace(tzinfo=UTC), FAMILY_FINISHED.replace(tzinfo=UTC))
+    assert got == (finished.replace(tzinfo=UTC), FAMILY_FINISHED.replace(tzinfo=UTC), cut)
 
 
 @pytest.mark.asyncio
@@ -289,4 +333,5 @@ async def test_the_store_read_is_fail_quiet() -> None:
         async def query_one(self, *_: object, **__: object) -> None:
             raise RuntimeError("no clickhouse")
 
-    assert await status_store.last_passes("w", "deploy:workers:", ch=_Broken()) == (None, None)
+    got = await status_store.last_passes("w", "deploy:workers:", ch=_Broken())
+    assert got == (None, None, False)

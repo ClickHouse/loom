@@ -649,30 +649,32 @@ async def _begin_loop(spec: WorkerSpec) -> tuple[float, LoopState]:
 
     A worker whose last pass is known runs its first pass when that pass's interval ends
     (`_delay_until_due`). One with none waits `crc32(name) % interval`, so the workers do
-    not all query ClickHouse in the boot tick. A worker whose output is missing runs now —
-    the boot wait spreads a burst, it must not hold a table empty. A worker held for an LLM
-    at boot (`held_for_llm`) looks first within one held wait instead. The resume cursor is
-    read here, once, fail-quiet ('' = start from the beginning), and so are the worker's
-    last pass and last success, which the due time and the success age share; a held
-    worker uses neither and skips that read."""
+    not all query ClickHouse in the boot tick; a sub-2-second loop starts at once
+    (`_has_boot_wait`). A worker whose output is missing runs now — the boot wait spreads
+    a burst, it must not hold a table empty. A worker held for an LLM at boot
+    (`held_for_llm`) looks first within one held wait instead. The resume cursor is read
+    here, once, fail-quiet ('' = start from the beginning), and so are the worker's last
+    pass and last success, which the due time and the success age share; a held worker
+    uses neither and skips that read."""
     stagger = first_pass_delay(spec)
     boot_wait = stagger
+    waits = _has_boot_wait(spec)
     state = LoopState()
     objective = _success_objective(spec)
     held = held_for_llm(spec.needs_llm)
-    reads = not held and (stagger > 0 or objective is not None)
+    reads = not held and (waits or objective is not None)
     last = await _last_passes(spec) if reads else None
     if held:
         # Offset by its name, a phase the held workers keep between looks, so an LLM
         # coming into force does not start them all in one second.
         recheck = _llm_recheck_seconds(spec)
         boot_wait = _name_phase(spec, recheck)
-    elif stagger > 0 and await first_pass_is_due(spec):
+    elif waits and await first_pass_is_due(spec):
         log.info("%s: first pass is due — running now instead of after the boot wait", spec.name)
         boot_wait = 0.0
         state.trigger = "first_pass"
-    elif stagger > 0 and last is not None and last.finished is not None:
-        boot_wait, state.trigger = _delay_until_due(spec, stagger, last.finished)
+    elif waits and last is not None and last.finished is not None:
+        boot_wait, state.trigger = _delay_until_due(spec, stagger, last.finished, cut=last.cut)
     # A workers pod's sharded worker continues where this pod's last pass stopped: each pod
     # runs its own entries.
     state.cursor = await status_store.resume_cursor(spec.name, this_host=_runs_sharded(spec))
@@ -700,24 +702,28 @@ async def _last_passes(spec: WorkerSpec) -> status_store.LastPasses:
 DUE_SPREAD_SECONDS = 300.0
 
 
-def _delay_until_due(spec: WorkerSpec, stagger: float, last: datetime) -> tuple[float, str]:
+def _delay_until_due(
+    spec: WorkerSpec, stagger: float, last: datetime, *, cut: bool
+) -> tuple[float, str]:
     """The first delay of a worker whose last pass (`_last_passes`) finished at `last`, and
     its trigger. The delay is the time left until `last` plus the interval (none once that
     has passed, at most one interval whatever a skewed clock wrote), plus the phase its
     name picks within the shorter of DUE_SPREAD_SECONDS and its crc32 `stagger`. The
-    plain interval counts, not an idle, behind or failed-leg wait the last pass chose. The
+    plain interval counts, not an idle, behind or failed-leg wait the last pass chose. A
+    pass a stop `cut` short is due at once: the next one resumes it from its cursor. The
     trigger is `overdue` when the pass was already due, else `interval`."""
     interval = float(spec.interval_seconds)
     now = time.time()
     age = now - last.timestamp()
-    due = min(last.timestamp(), now) + interval
+    due = now if cut else min(last.timestamp(), now) + interval
     left = max(0.0, due - now)
     delay = left + _name_phase(spec, min(stagger, DUE_SPREAD_SECONDS))
     log.info(
-        "%s: last pass %.0fs ago, next due at %s (%.0fs interval) — "
+        "%s: last pass %.0fs ago%s, next due at %s (%.0fs interval) — "
         "first pass in %.0fs instead of the %.0fs boot stagger",
         spec.name,
         age,
+        ", cut by a stop" if cut else "",
         datetime.fromtimestamp(due, UTC).isoformat(timespec="seconds"),
         interval,
         delay,
@@ -732,10 +738,14 @@ def first_pass_delay(spec: WorkerSpec) -> float:
     0 for sub-2-second intervals so tests and hot loops start at once. The
     stagger keeps every worker's first read from hitting ClickHouse in one
     boot tick."""
-    interval = int(spec.interval_seconds)
-    if interval < 2:
+    if not _has_boot_wait(spec):
         return 0.0
-    return _name_phase(spec, interval)
+    return _name_phase(spec, int(spec.interval_seconds))
+
+
+def _has_boot_wait(spec: WorkerSpec) -> bool:
+    """A worker with an interval of 2 s or more waits at boot; a faster loop starts at once."""
+    return int(spec.interval_seconds) >= 2
 
 
 def _name_phase(spec: WorkerSpec, span: float) -> float:
