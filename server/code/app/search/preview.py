@@ -90,7 +90,9 @@ def _two_operations(query: str) -> bool:
         or re.search(
             r"(?:^|\. )(?:only|show|list|focus|search|consider|include|look|use|find|"
             r"scan|keep|select|read|inspect|check|give|return|pick|prefer)\b|"
-            r"\b(?:please|only(?:$|[.,]| (?:in|at|on|from|for|the|inside|within|under)\b))",
+            r"\b(?:please|want|need|prefer|care|interested|asking|looking)\b|"
+            # Allow an observed effect. Treat other uses of 'only' as restrictions.
+            r"\bonly\b(?! (?:causes?|triggers?|increases?|decreases?|produces?|raises?)\b)",
             report,
             re.I,
         )
