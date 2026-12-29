@@ -3033,14 +3033,15 @@ people:
 A phase brings the per-item rows to 10% of each namespace (a ninth of its base rows) and
 then 50% (as many as its base rows), each writer writing a third with
 `per_item_outcome: labelled`, so they land in the namespace's derived shadow with their
-entries. Each writer writes 100 documents through the server in the first phase, and
-every later per-item document of its share is a copy of those the server stored, label
-columns included. A writer that stores fewer rows than its share leaves the arm
-`unresolved`, naming the writer and the counts. Every per-item row carries a canary. The
-keeper's rows are kept for it as too wide, since 4,096 items is past
-`write_label_max_items`, and are stored as its rows in each namespace's derived shadow;
-the arm raises `kept_label_max_items` to 4,096 for its length when it is lower, and puts
-it back.
+entries. Each writer writes 100 documents through the server in the first phase. Every
+later per-item document of its share is loaded with the label columns of those the
+server stored, and is a copy of the base document of the same number: the same corpus
+text and vectors, with a canary added. A writer that stores fewer rows than its share
+leaves the arm `unresolved`, naming the writer and the counts. A rerun writes each row an
+earlier run left out. Every per-item row carries a canary. The keeper's rows are kept for
+it as too wide, since 4,096 items is past `write_label_max_items`, and are stored as its
+rows in each namespace's derived shadow; the arm raises `kept_label_max_items` to 4,096
+for its length when it is lower, and puts it back.
 
 **Reads.** In a window after each phase, `admitted` and `outsider` each send two calls a
 second for 300 s of `memory.search`, `memory.list` and `memory.get_by_id` on `pi-mem`

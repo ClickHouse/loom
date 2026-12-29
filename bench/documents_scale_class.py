@@ -5162,8 +5162,8 @@ def per_item(run: ClassRun, put: Put) -> None:
     try:
         put("leg", asyncio.run(arms.run_arm(dpi.ARM, run, run.args)))
     except SpendCapReached:
-        if (partial := dpi.row_so_far(run)) is not None:
-            run.result.setdefault("legs", {}).setdefault(dpi.NAME, {})["leg"] = partial
+        if (so_far := dpi.row_so_far(run)) is not None:
+            run.result.setdefault("legs", {}).setdefault(dpi.NAME, {})["leg"] = so_far
         raise
 
 

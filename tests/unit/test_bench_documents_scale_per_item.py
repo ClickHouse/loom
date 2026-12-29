@@ -232,6 +232,10 @@ class _CH:
             return _Result([(sum(k.startswith(p["p"]) for k in w.memories[p["ns"]]),)])
         if "uniqExact(source_uri)" in sql:
             return _Result([(sum(u.startswith(p["p"]) for u in w.docs[p["ns"]]),)])
+        if "DISTINCT memory_key" in sql:
+            return _Result([(k,) for k in w.memories[p["ns"]] if k.startswith(p["p"])])
+        if "DISTINCT source_uri" in sql:
+            return _Result([(u,) for u in w.docs[p["ns"]] if u.startswith(p["p"])])
         if "toString(memory_id)" in sql:
             ids = [i for k, i in w.memories[p["ns"]].items() if k.startswith(p["p"])]
             return _Result([(i,) for i in ids])
@@ -345,12 +349,18 @@ async def _arm(world: _World, args: Any) -> dict[str, Any]:
 # --- the shares ---------------------------------------------------------------------------
 
 
-def test_a_marked_row_shares_its_words_with_no_base_row_and_no_other_row() -> None:
+def test_no_marked_row_repeats_a_base_rows_text_or_another_marked_rows() -> None:
     marked = [dpi.marked(who, n) for who in (*dpi.WRITERS, dpi.KEEPER) for n in range(50)]
     assert marked[0].startswith(f"{dpi.canary('writer1', 0)} ")
     texts = {m.partition(" ")[2] for m in marked}
     assert len(texts) == len(marked)
     assert not texts & {dpi.words(n) for n in range(1_000)}
+
+
+def test_numbers_load_as_runs_of_consecutive_numbers() -> None:
+    assert dpi.spans([]) == []
+    assert dpi.spans(range(5, 9)) == [(5, 4)]
+    assert dpi.spans([0, 1, 2, 7, 9, 10]) == [(0, 3), (7, 1), (9, 2)]
 
 
 def test_ten_and_fifty_percent_of_a_base_are_a_ninth_of_it_and_all_of_it() -> None:
@@ -409,6 +419,47 @@ async def test_a_writer_that_stores_less_than_its_share_leaves_the_phase_unresol
     copies = [e for e in world.events if e.startswith(f"load {shadow} per-item/writer8/")]
     assert copies == [f"load {shadow} per-item/writer8/copy/ {n}" for n in (1, 200)]
     assert row["measured"]["phases"]["per-item-50"]["rows"]["writer8"]["documents"] == 300
+
+
+def _keys(world: _World, who: str) -> list[str]:
+    return [e["memory_key"] for b in world.ops("memory.bulk_set", who) for e in b["entries"]]
+
+
+async def test_a_rerun_writes_exactly_the_rows_an_earlier_run_left_out(
+    world: _World, tmp_path: Path
+) -> None:
+    args = _args(tmp_path, per_item_memory_rows=5 * dpi.BATCH)
+    assert (await _arm(world, args))["verdict"] == "pass"
+    # A run that stopped part way: the second of five base batches, writer8's memories and
+    # documents in the middle of its share, some of its copies and writer1's memory 5.
+    base = [f"base/{n}" for n in range(dpi.BATCH, 2 * dpi.BATCH)]
+    writer8 = [f"per-item/writer8/{n}" for n in range(40, 60)]
+    own = [f"per-item/writer8/doc{n}" for n in range(10, 20)]
+    copies = {f"per-item/writer8/copy/doc{n}" for n in range(50, 70)}
+    base_docs = {f"base/doc{n}" for n in range(300, 400)}
+    for key in base:
+        del world.memories[dpi.MEM_NS][key]
+    for key in [*writer8, "per-item/writer1/5"]:
+        del world.memories[shadow_of(dpi.MEM_NS)][key]
+    world.docs[shadow_of(dpi.DOCS_NS)] -= {*own, *copies}
+    world.docs[dpi.DOCS_NS] -= base_docs
+    world.sent.clear()
+    world.events.clear()
+    given = tmp_path / dpi.BASELINE_FILE
+    row = await _arm(
+        world, _args(tmp_path, per_item_memory_rows=5 * dpi.BATCH, per_item_baseline=given)
+    )
+    assert row["verdict"] == "pass", row["reason"]
+    assert _keys(world, "admin") == base
+    # The probe takes the lowest number nobody stored, not the count of those stored.
+    assert _keys(world, "writer1") == ["per-item/writer1/5"]
+    assert _keys(world, "writer8") == writer8
+    assert [e["source_uri"] for b in world.ops("knowledge.bulk_add") for e in b["entries"]] == own
+    shadow = shadow_of(dpi.DOCS_NS)
+    loads = [e for e in world.events if e.startswith("load")]
+    assert loads == [f"load {dpi.DOCS_NS} base/ 100", f"load {shadow} per-item/writer8/copy/ 20"]
+    assert copies <= world.docs[shadow] and base_docs <= world.docs[dpi.DOCS_NS]
+    assert row["measured"]["base"] == {"documents": 900, "memories": 5 * dpi.BATCH}
 
 
 async def test_an_error_that_stops_the_measure_leaves_the_row_so_far(
@@ -820,6 +871,30 @@ async def test_a_transport_error_is_sent_again_and_withholds_on_the_last_attempt
     assert len(tries) == dpi.ATTEMPTS
 
 
+@pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
+async def test_a_429_or_any_5xx_is_sent_again_and_withholds_on_the_last_attempt(
+    world: _World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    monkeypatch.setattr(dpi, "RETRY_S", 0.0)
+    answers: list[int] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(answers.pop(0), json={"run_id": "run-1"})
+
+    async with httpx.AsyncClient(base_url=BASE, transport=httpx.MockTransport(handle)) as http:
+        pi = _calls(world, tmp_path, http)
+        answers[:] = [status, status, 200]
+        assert (await pi.post_ok(None, "run.begin", {}, "run")).status_code == 200
+        answers[:] = [status] * dpi.ATTEMPTS
+        with pytest.raises(dpi.Withhold, match=f"run.begin as admin answered {status}"):
+            await pi.post_ok(None, "run.begin", {}, "run")
+        # Any other refusal says something of the call: it is not sent again.
+        answers[:] = [404, 200]
+        refused = await pi.post_ok(None, "run.begin", {}, "run", allow=dpi.answered)
+        assert refused.status_code == 404
+    assert answers == [200]
+
+
 async def test_a_refused_batch_cancels_the_batches_still_to_send(
     world: _World, tmp_path: Path
 ) -> None:
@@ -895,6 +970,22 @@ async def test_an_outsiders_by_id_read_shed_under_load_is_no_leak(
         assert f["errors"] == (f["calls"] - f["ok"] if errors else 0)
         missed = [m for m in row["misses"] if m.startswith(f"per-item-10 outsider {kind}:")]
         assert bool(missed) == errors
+
+
+async def test_a_session_that_cannot_be_renewed_in_a_window_is_a_failed_read(
+    world: _World, tmp_path: Path
+) -> None:
+    pi, window = _judged(world, tmp_path)
+    # Expired, with no identity provider served to sign the outsider in again.
+    pi.people = arms.People(pi.run)
+    pi.people.sessions[dpi.email(dpi.OUTSIDER)] = arms.Session("tok", 0.0, dpi.OUTSIDER)
+    await pi.reads(window, [dpi.OUTSIDER])
+    figures = window.figures(dpi.OUTSIDER)
+    # The fixture's window sends 12 reads, two of each kind.
+    assert {k: (f["calls"], f["ok"], f["errors"]) for k, f in figures.items()} == dict.fromkeys(
+        dpi.KINDS, (2, 0, 2)
+    )
+    assert "p memory.search: none of 2 calls was answered" in dpi.read_misses(figures, "p")
 
 
 def _paired(delta: float) -> arms.Paired:

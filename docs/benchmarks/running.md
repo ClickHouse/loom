@@ -2175,10 +2175,11 @@ rate, one after each phase and one for the kept rows, each of 1,300 s: 300 s of 
 and 500 pairs of searches, 250 of each kind, at one call a second. That is about 1.1
 hours of mix, at the base schedule's spend an hour. Before the windows it writes its rows
 through the server: `--per-item-memory-rows` base memories, then as many again by the
-second phase, 300 documents in the first phase (100 for each writer), whose copies make
-every later per-item document, and the keeper's 1,000 rows. Each memory and document it
-writes is embedded once, which spends little next to the mix; every row is kept in the
-bench org, and a rerun writes only what is missing. `--spend-cap-usd` covers the arm too.
+second phase, 300 documents in the first phase (100 for each writer), whose label
+columns every later per-item document is loaded with, and the keeper's 1,000 rows. Each
+memory and document it writes is embedded once, which spends little next to the mix;
+every row is kept in the bench org, and a rerun writes only what is missing.
+`--spend-cap-usd` covers the arm too.
 
 | Flag                     | Default   | What it sets                                                         |
 | ------------------------ | --------- | -------------------------------------------------------------------- |

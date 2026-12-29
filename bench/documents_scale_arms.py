@@ -60,6 +60,8 @@ REQUEST_TIMEOUT_S: Final = 130.0
 PAIRED_IN_FLIGHT: Final = 64
 RUN_HEADER: Final = "X-Loom-Run-Id"  # the one way a read joins a run
 RUN_READ_ADDED_P95_MS: Final = 20.0  # what recording a run's reads may add to a read's p95
+KNOWLEDGE_P95_MS: Final = 1_500  # the knowledge read bars, on every read kind
+KNOWLEDGE_P99_MS: Final = 3_000
 
 Row = dict[str, Any]
 
@@ -566,6 +568,8 @@ __all__ = [
     "IDP_EMAIL",
     "IDP_HOST",
     "IDP_PORT",
+    "KNOWLEDGE_P95_MS",
+    "KNOWLEDGE_P99_MS",
     "PEOPLE_CONCURRENCY",
     "RUN_HEADER",
     "RUN_READ_ADDED_P95_MS",

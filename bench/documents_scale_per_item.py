@@ -19,10 +19,11 @@ items:
   on none.
 - A phase brings the per-item share to 10% (b / 9 rows over a base of b) and then 50% (b
   rows), written additively: each writer writes a third, its memories through
-  `memory.bulk_set` and `WRITER_DOCS` documents through `knowledge.bulk_add`, and the rest
-  of its documents are copied from what the server stored for it, label columns included
-  (`label_values`). A writer that stores less than its share leaves the phase unresolved.
-  A rerun tops up from the stored rows.
+  `memory.bulk_set` and `WRITER_DOCS` documents through `knowledge.bulk_add`. The rest of
+  its documents are loaded with the label columns of what the server stored for it
+  (`label_values`): each is a copy of the base document of its number, the same corpus
+  text and vectors, with a canary added. A writer that stores less than its share leaves
+  the phase unresolved. A rerun writes each row an earlier run left out (`PerItem.missing`).
 - In each phase, beside the load mix, `admitted` and `outsider` read both namespaces for
   `READ_S` seconds (search, list and by-id reads, each held to the read bars), and
   `admitted`'s searches inside its run are paired with the same searches outside one,
@@ -56,6 +57,8 @@ import httpx
 from bench import documents_scale as ds
 from bench import documents_scale_corpus as cf
 from bench.documents_scale_arms import (
+    KNOWLEDGE_P95_MS,
+    KNOWLEDGE_P99_MS,
     RUN_HEADER,
     Arm,
     ArmResult,
@@ -92,13 +95,11 @@ READ_RATE: Final = 2.0  # calls a second of each reader
 READ_S: Final = 300
 PAIRS: Final = 500
 PAIR_RATE: Final = 1.0  # calls a second of the paired stream, both sides together
-KNOWLEDGE_P95_MS: Final = 1_500  # the knowledge read bars, on every read kind
-KNOWLEDGE_P99_MS: Final = 3_000
 WRITER_DOCS: Final = 100  # documents each writer writes through the server: the rest are copies
 BATCH: Final = 100  # entries a bulk call sends
 FETCH_ITEMS: Final = 20  # items a `knowledge.get` reads: `knowledge_fetch_max_items`' default
 CONCURRENCY: Final = 8  # seeding calls in flight at once
-ATTEMPTS: Final = 5  # a call answered 429 or 503 is sent again after its Retry-After
+ATTEMPTS: Final = 5  # a call answered 429 or a 5xx is sent again after its Retry-After
 RETRY_S: Final = 2.0  # the wait before a call is sent again, when no Retry-After names one
 DISK_SLACK: Final = 1.2  # free disk the run needs, over its projected growth
 SEEDED_SAMPLE: Final = 200  # stored per-item ids a by-id read draws from
@@ -214,6 +215,18 @@ def canary(who: str, n: int) -> str:
     return f"{CANARY}{who}-{n}"
 
 
+def spans(numbers: Iterable[int]) -> list[tuple[int, int]]:
+    """Ascending `numbers` as runs of consecutive numbers, each `(first, count)`: the
+    loads that write them."""
+    out: list[tuple[int, int]] = []
+    for n in numbers:
+        if out and out[-1][0] + out[-1][1] == n:
+            out[-1] = (out[-1][0], out[-1][1] + 1)
+        else:
+            out.append((n, 1))
+    return out
+
+
 def words(seed: int | str) -> str:
     """Corpus words for `seed`, the same on every run: a base row's number, or a per-item
     or kept row's canary (`marked`)."""
@@ -221,8 +234,9 @@ def words(seed: int | str) -> str:
 
 
 def marked(who: str, n: int) -> str:
-    """The text of `who`'s per-item or kept row `n`: its canary, then words drawn from it,
-    so no such row is a near copy of a base row or of another person's row."""
+    """The text of `who`'s per-item or kept row `n` written through the server: its canary,
+    then words drawn from it, so no two such rows share a text, and none shares a base
+    memory's. A copied document (`PerItem.copy`) takes a base document's text instead."""
     mark = canary(who, n)
     return f"{mark} {words(mark)}"
 
@@ -385,7 +399,8 @@ def count_changes(baseline: Mapping[str, Any], now: Mapping[str, Any]) -> list[s
 
 def transient(r: httpx.Response) -> bool:
     """Whether an answer says nothing of the row asked for: a 429 or a 5xx, which a
-    loaded server answers whatever the row."""
+    loaded server answers whatever the row, and which a seeding call is sent again after
+    (`PerItem.post_ok`)."""
     return r.status_code == 429 or r.status_code >= 500
 
 
@@ -560,9 +575,9 @@ class PerItem:
         *,
         allow: Callable[[httpx.Response], bool] = lambda r: False,
     ) -> httpx.Response:
-        """`op` until it is answered with anything but 429 or 503, up to `ATTEMPTS` times,
-        sent again after a transport error too; a refusal `allow` does not take, or a
-        transport error on the last attempt, withholds the arm with it."""
+        """`op` until it is answered with anything but a 429 or a 5xx (`transient`), up to
+        `ATTEMPTS` times, sent again after a transport error too; a refusal `allow` does
+        not take, or a transport error on the last attempt, withholds the arm with it."""
         for attempt in range(1, ATTEMPTS + 1):
             try:
                 r = await self.post(who, op, body, step, run_id)
@@ -571,7 +586,7 @@ class PerItem:
                     raise Withhold(f"{op} as {who or 'admin'} failed: {type(e).__name__}") from e
                 wait = RETRY_S
             else:
-                if r.status_code not in (429, 503) or attempt == ATTEMPTS:
+                if not transient(r) or attempt == ATTEMPTS:
                     break
                 wait = float(r.headers.get("retry-after") or RETRY_S)
             await asyncio.sleep(wait)
@@ -582,14 +597,14 @@ class PerItem:
     async def timed(
         self, who: str, op: str, body: Mapping[str, Any], step: str, run_id: str = ""
     ) -> tuple[float, httpx.Response | None]:
-        headers = await self.headers(who, step, run_id)
-        t = time.perf_counter()
+        """`op` as `who` and how long its call took; None for a call that failed, a session
+        that could not be renewed among them, as `paired_delta` counts it."""
         try:
-            r: httpx.Response | None = await self.http.post(
-                f"/v1/{op}", json=dict(body), headers=headers
-            )
-        except httpx.HTTPError:
-            r = None
+            headers = await self.headers(who, step, run_id)
+            t = time.perf_counter()
+            r = await self.http.post(f"/v1/{op}", json=dict(body), headers=headers)
+        except (httpx.HTTPError, PeopleRefused):
+            return 0.0, None
         return (time.perf_counter() - t) * 1000, r
 
     async def begin(self, who: str, goal: str) -> str:
@@ -633,6 +648,26 @@ class PerItem:
         )
         return int(rows[0][0]) if rows else 0
 
+    async def stored_numbers(self, table: str, namespace: str, prefix: str) -> set[int]:
+        """The numbers `n` of the rows of `table` stored at `<prefix><n>` (`ID_COLUMNS`), a
+        memory's when it is live."""
+        key = ID_COLUMNS[table][1]
+        live = " AND tombstoned_at IS NULL" if table == "memory" else ""
+        rows = await self.query(
+            f"SELECT DISTINCT {key} FROM loom.{table} WHERE org = {{org:String}} "
+            f"AND namespace = {{ns:String}} AND startsWith({key}, {{p:String}}){live}",
+            {"ns": namespace, "p": prefix},
+            "stored",
+        )
+        return {int(n) for (address,) in rows if (n := str(address)[len(prefix) :]).isdigit()}
+
+    async def missing(self, table: str, namespace: str, prefix: str, want: int) -> list[int]:
+        """The numbers below `want` of no row of `table` stored at `<prefix><n>`, which a
+        top-up writes: a failed earlier run can leave a gap below the last row it stored,
+        since its batches run concurrently and a bulk write can refuse one entry."""
+        stored = await self.stored_numbers(table, namespace, prefix)
+        return [n for n in range(want) if n not in stored]
+
     async def stored_ids(self, table: str, namespace: str, prefix: str) -> list[str]:
         """Up to `SEEDED_SAMPLE` ids a by-id read asks for, of the rows of `table` at
         `prefix` (`ID_COLUMNS`)."""
@@ -668,32 +703,46 @@ class PerItem:
             raise Withhold("the per-item leg needs the run's staged corpus")
         return spec
 
-    async def base_rows(self) -> None:
-        """`pi-docs`'s and `pi-mem`'s base rows, topped up to their counts."""
-        want = self.args.per_item_rows // ds.CHUNKS_PER_DOC
-        held = await self.stored_docs(DOCS_NS, BASE)
-        if held < want:
+    async def load(
+        self,
+        namespace: str,
+        prefix: str,
+        numbers: Sequence[int],
+        *,
+        chunk_columns: Mapping[str, str] | None = None,
+        document_columns: Mapping[str, str] | None = None,
+    ) -> None:
+        """Documents `numbers` at `<prefix>doc<n>` into `namespace` from the run's corpus,
+        one load for each run of consecutive numbers (`ds.load_documents`)."""
+        for first, docs in spans(numbers):
             await asyncio.to_thread(
                 ds.load_documents,
                 self.run.ch,
-                DOCS_NS,
-                want - held,
+                namespace,
+                docs,
                 corpus=self._corpus(),
-                first=held,
-                uri_prefix=BASE,
+                first=first,
+                uri_prefix=prefix,
+                chunk_columns=chunk_columns,
+                document_columns=document_columns,
             )
-        self.base_docs = max(want, held)
-        want = self.args.per_item_memory_rows
-        held = await self.stored_memories(MEM_NS, BASE)
-        await self.memories(None, MEM_NS, BASE, range(held, want), "base")
-        self.base_memories = max(want, held)
+
+    async def base_rows(self) -> None:
+        """`pi-docs`'s and `pi-mem`'s base rows, each one missing written, then counted: a
+        phase's share is taken of the base rows stored."""
+        docs = self.args.per_item_rows // ds.CHUNKS_PER_DOC
+        await self.load(DOCS_NS, BASE, await self.missing("documents", DOCS_NS, f"{BASE}doc", docs))
+        numbers = await self.missing("memory", MEM_NS, BASE, self.args.per_item_memory_rows)
+        await self.memories(None, MEM_NS, BASE, numbers, "base")
+        self.base_docs = await self.stored_docs(DOCS_NS, BASE)
+        self.base_memories = await self.stored_memories(MEM_NS, BASE)
 
     async def memories(
         self,
         who: str | None,
         namespace: str,
         prefix: str,
-        numbers: range,
+        numbers: Sequence[int],
         step: str,
         *,
         run_id: str = "",
@@ -709,21 +758,21 @@ class PerItem:
         gate = asyncio.Semaphore(CONCURRENCY)
 
         async def one(batch: tuple[int, ...]) -> None:
-            body: dict[str, Any] = {
-                "org": self.run.org,
-                "namespace": namespace,
-                "agent": AGENT,
-                "entries": [
-                    {
-                        "memory_key": f"{prefix}{n}",
-                        "value": marked(who, n) if who else words(n),
-                    }
-                    for n in batch
-                ],
-            }
-            if outcome:
-                body[OUTCOME] = outcome
-            async with gate:
+            async with gate:  # the body too: every batch's task starts at once
+                body: dict[str, Any] = {
+                    "org": self.run.org,
+                    "namespace": namespace,
+                    "agent": AGENT,
+                    "entries": [
+                        {
+                            "memory_key": f"{prefix}{n}",
+                            "value": marked(who, n) if who else words(n),
+                        }
+                        for n in batch
+                    ],
+                }
+                if outcome:
+                    body[OUTCOME] = outcome
                 r = await self.post_ok(who, "memory.bulk_set", body, step, run_id, allow=allow)
             if check is not None:
                 check(r, len(batch))
@@ -739,7 +788,7 @@ class PerItem:
         self,
         who: str,
         prefix: str,
-        numbers: range,
+        numbers: Sequence[int],
         step: str,
         *,
         run_id: str,
@@ -866,9 +915,11 @@ class PerItem:
 
     async def probe(self) -> None:
         """`writer1`'s first seeded write, in a run of its own: the one item its seed reads,
-        then the next memory of its share with `per_item_outcome: labelled`, whose result row
-        must carry its outcome."""
-        first = await self.stored_memories(shadow_of(MEM_NS), f"{PER_ITEM}writer1/")
+        then a memory of its share with `per_item_outcome: labelled`, whose result row must
+        carry its outcome. Its number is the lowest nobody stored, since a write that
+        restates a stored row need not answer an outcome."""
+        stored = await self.stored_numbers("memory", shadow_of(MEM_NS), f"{PER_ITEM}writer1/")
+        first = next(n for n in itertools.count() if n not in stored)
         run_id = await self.begin("writer1", "the per-item probe")
         await self.read_items("writer1", run_id, writer_items(self.held.write_max)["writer1"])
         body = {
@@ -894,9 +945,9 @@ class PerItem:
         must come back kept for it as too wide. A kept row carries items, so it is stored as
         the keeper's row in each target's derived shadow."""
         mem_ns, docs_ns = shadow_of(MEM_NS), shadow_of(DOCS_NS)
-        mem = await self.stored_memories(mem_ns, KEPT)
-        docs = await self.stored_docs(docs_ns, KEPT)
-        if mem < KEPT_ROWS or docs < KEPT_ROWS:
+        memories = await self.missing("memory", mem_ns, KEPT, KEPT_ROWS)
+        documents = await self.missing("documents", docs_ns, f"{KEPT}doc", KEPT_ROWS)
+        if memories or documents:
             run_id = await self.begin(KEEPER, "kept rows")
             await self.read_items(KEEPER, run_id, range(KEPT_ITEMS))
             missed = Counter[str]()
@@ -914,7 +965,7 @@ class PerItem:
                 KEEPER,
                 MEM_NS,
                 KEPT,
-                range(mem, KEPT_ROWS),
+                memories,
                 "kept",
                 run_id=run_id,
                 check=check,
@@ -923,7 +974,7 @@ class PerItem:
             await self.documents(
                 KEEPER,
                 KEPT,
-                range(docs, KEPT_ROWS),
+                documents,
                 "kept",
                 run_id=run_id,
                 check=check,
@@ -954,9 +1005,9 @@ class PerItem:
 
     async def seed(self, step: str, share: float) -> dict[str, Any]:
         """The per-item rows of phase `step`, topped up to `share` of each namespace: each
-        writer reads its items in a run of its own and writes a third. A bulk write answers
-        200 while it refuses an entry, so what each writer stored is counted: short of its
-        third, the phase is unresolved."""
+        writer reads its items in a run of its own and writes the rows of its third not
+        stored yet. A bulk write answers 200 while it refuses an entry, so what each writer
+        stored is counted: short of its third, the phase is unresolved."""
         mem_ns, docs_ns = shadow_of(MEM_NS), shadow_of(DOCS_NS)
         mems = thirds(share_rows(self.base_memories, share))
         docs = thirds(share_rows(self.base_docs, share))
@@ -967,7 +1018,6 @@ class PerItem:
             seeding = f"seed-{w}"
             await self.read_items(w, run_id, items[w])
             prefix = f"{PER_ITEM}{w}/"
-            held = await self.stored_memories(mem_ns, prefix)
 
             def first(r: httpx.Response, sent: int, w: str = w) -> None:
                 self.first_rows.setdefault(w, first_row(answer_of(r)))
@@ -976,25 +1026,22 @@ class PerItem:
                 w,
                 MEM_NS,
                 prefix,
-                range(held, mem_want),
+                await self.missing("memory", mem_ns, prefix, mem_want),
                 seeding,
                 run_id=run_id,
                 outcome="labelled",
                 check=first,
             )
-            # Documents: up to `WRITER_DOCS` through the server, the rest copies of those
-            # it stored.
+            # Documents: up to `WRITER_DOCS` through the server, the rest loaded with the
+            # label columns of those it stored (`copy`).
             own_prefix = f"{prefix}doc"
-            held = await self.stored_docs(docs_ns, own_prefix)
-            own = min(WRITER_DOCS, doc_want)
-            await self.documents(
-                w, prefix, range(held, own), seeding, run_id=run_id, outcome="labelled"
-            )
+            own = await self.missing("documents", docs_ns, own_prefix, min(WRITER_DOCS, doc_want))
+            await self.documents(w, prefix, own, seeding, run_id=run_id, outcome="labelled")
             stored = await self.stored_docs(docs_ns, own_prefix)
             copies = f"{prefix}copy/"
-            held = await self.stored_docs(docs_ns, copies)
-            if doc_want - stored > held:
-                await self.copy(w, own_prefix, copies, held, doc_want - stored - held)
+            numbers = await self.missing("documents", docs_ns, f"{copies}doc", doc_want - stored)
+            if numbers:
+                await self.copy(w, own_prefix, copies, numbers)
             figures[w] = {
                 "items": len(items[w]),
                 "memories": await self.stored_memories(mem_ns, prefix),
@@ -1007,9 +1054,10 @@ class PerItem:
                     )
         return figures
 
-    async def copy(self, who: str, sample_prefix: str, prefix: str, first: int, docs: int) -> None:
-        """`docs` copies into `pi-docs`'s shadow of the documents the server wrote for `who`,
-        with their label columns and a canary in each chunk."""
+    async def copy(self, who: str, sample_prefix: str, prefix: str, numbers: Sequence[int]) -> None:
+        """Documents `numbers` at `<prefix>doc<n>` into `pi-docs`'s shadow with the label
+        columns of a document the server wrote for `who` at `sample_prefix`: each takes the
+        corpus text and vectors of base document `n`, with a canary added to each chunk."""
         from server.core import label_scope
 
         head = await self.sample("documents", label_scope.HEAD_COLUMNS, sample_prefix)
@@ -1017,14 +1065,10 @@ class PerItem:
         extra = label_values(head, dependent)
         mark = sql_literal(f" {CANARY}{who}-copy-")
         extra["chunks"]["content"] = f"concat(text, {mark}, toString(d))"
-        await asyncio.to_thread(
-            ds.load_documents,
-            self.run.ch,
+        await self.load(
             shadow_of(DOCS_NS),
-            docs,
-            corpus=self._corpus(),
-            first=first,
-            uri_prefix=prefix,
+            prefix,
+            numbers,
             chunk_columns=extra["chunks"],
             document_columns=extra["documents"],
         )
@@ -1054,18 +1098,19 @@ class PerItem:
         if kept:
             mem["user_id"] = self.kept_user or "-"
         docs = {"org": org, "namespace": DOCS_NS, "include_per_item": True}
-        marked = i % 2 == 0
+        canary_read = i % 2 == 0
         if kept:
-            query = canary(KEEPER, i % KEPT_ROWS) if marked else words(i)
+            query = canary(KEEPER, i % KEPT_ROWS) if canary_read else words(i)
         else:
-            query = canary(WRITERS[i % 3], i % WRITER_DOCS) if marked else words(i)
+            query = canary(WRITERS[i % 3], i % WRITER_DOCS) if canary_read else words(i)
         prefix = KEPT if kept else PER_ITEM
         memory_ids = self.kept_memories if kept else self.seeded_memories
         doc_uris = self.kept_docs if kept else self.seeded_docs
         if kind == "memory.search":
             return kind, {**mem, "query": query}
         if kind == "memory.list":
-            return kind, {**mem, "limit": PAGE, **({"prefix": prefix} if marked or kept else {})}
+            under = {"prefix": prefix} if canary_read or kept else {}
+            return kind, {**mem, "limit": PAGE, **under}
         if kind == "memory.get_by_id":
             return kind, {
                 "org": org,
@@ -1075,7 +1120,7 @@ class PerItem:
         if kind == "search.query":
             return kind, {**docs, "query": query, "top_k": ds.TOP_K, "namespace_scope": "this"}
         if kind == "knowledge.list":
-            listed = {"uri_prefix": [prefix]} if marked or kept else {}
+            listed = {"uri_prefix": [prefix]} if canary_read or kept else {}
             return kind, {**docs, "limit": PAGE, **listed}
         return kind, {**docs, "source_uri": doc_uris[i % len(doc_uris)]}
 

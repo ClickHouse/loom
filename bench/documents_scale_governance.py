@@ -81,7 +81,14 @@ from bench import documents_scale_load as dsl
 from bench import erasure_compliance
 from bench._gate import Verdict
 from bench.agent_arms import McpSession
-from bench.documents_scale_arms import RUN_HEADER, Paired, paired_delta, run_read_miss
+from bench.documents_scale_arms import (
+    KNOWLEDGE_P95_MS,
+    KNOWLEDGE_P99_MS,
+    RUN_HEADER,
+    Paired,
+    paired_delta,
+    run_read_miss,
+)
 from bench.documents_scale_class import Authority
 from bench.scale_load import (
     _free_gb,
@@ -158,8 +165,6 @@ RECOVERY_WINDOW_S: Final = 30.0
 SYNC_SETTING: Final = "knowledge_source_sync_interval_seconds"
 SYNC_SLACK_S: Final = 300.0  # a sync pass's own time, past the interval that starts it
 SYNC_POLL_S: Final = 30.0
-KNOWLEDGE_P95_MS: Final = 1_500.0  # the knowledge leg's read targets
-KNOWLEDGE_P99_MS: Final = 3_000.0
 PROBE_RATE: Final = 2.0  # probe searches and writes a second beside a stop
 PAIRED_CALLS: Final = 500  # each side of the run-read cost, interleaved at 1 a second
 REPORT_SAMPLE: Final = 20
