@@ -21,7 +21,7 @@ SERVER = Path(step.__file__).parents[2]
 _KEPT = "ReplicatedMergeTree ORDER BY x SETTINGS remove_empty_parts = 0, index_granularity = 8192"
 _BARE = "ReplicatedMergeTree ORDER BY x SETTINGS index_granularity = 8192"
 _ON = "ReplicatedMergeTree ORDER BY x SETTINGS remove_empty_parts = 1"
-# Each module that sends such an insert, and the tables it sends it to.
+# Each module that sends such an insert, and the tables it sends it to, kept by hand.
 WRITERS = {
     "core/audit_keys.py": {"audit_keys"},
     "core/authority_copy.py": {"authority_copy"},
@@ -59,7 +59,8 @@ def _sends(tree: ast.AST) -> bool:
     return False
 
 
-def test_every_table_a_sequential_quorum_insert_writes_is_named() -> None:
+def test_every_module_that_sends_a_sequential_quorum_insert_has_its_tables_named() -> None:
+    """A new module fails here; a new table in one of `WRITERS` is added there by hand."""
     found = {
         str(path.relative_to(SERVER))
         for path in SERVER.rglob("*.py")
