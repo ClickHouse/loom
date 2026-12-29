@@ -57,7 +57,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -249,6 +249,16 @@ class Stores:
         endpoint = f"http://127.0.0.1:{port}"
         _wait(lambda: httpx.get(endpoint, timeout=2).status_code == 200, "the S3 store")
         return endpoint
+
+    @contextlib.contextmanager
+    def source(self) -> Iterator[Stores]:
+        """Retire one source after its cutover checks. If a check raises, leave its
+        stores until the outer cleanup stops the servers and their transfer workers."""
+        team = Stores(self.keep)
+        self._stack.callback(team.close)
+        yield team
+        if not self.keep:
+            team.close()
 
     def close(self) -> None:
         if self.keep:
@@ -1041,7 +1051,7 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
     # three transfers and must serve every org after its source stores are gone.
     for org, tag in (("globex", "g"), ("initech", "i")):
         on_base = org == "initech" and base != "current"
-        with contextlib.closing(Stores(stores.keep)) as source:
+        with stores.source() as source:
             ch = source.clickhouse(org, release_clickhouse(base) if on_base else CH_IMAGE)
             d = Deployment.clickhouse(org, work, ch)
             secret = f"{org}-root-secret-0123456789abcdef"
@@ -1126,7 +1136,7 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
             d.refuses("were absorbed into")
             if org == "globex":
                 _released_absorbed(d, secret)
-    with contextlib.closing(Stores(stores.keep)) as source:
+    with stores.source() as source:
         massive = _merge_one(central, source, work)
     # The teams take their buckets away: the central deployment reads its own copies.
     for org in ("globex", "initech", "hooli"):
@@ -1317,14 +1327,20 @@ def _absorb_api(central: Deployment, body: dict[str, Any], **flags: Any) -> dict
     """`instance.absorb` on the central deployment's servers, followed to its end: the
     transfer, which shows its report and names no credential, and, from a last pass (`apply`
     without `live`), that the orgs landed."""
+    from scripts.gates.deployment_scenario import Api, ApiError
+
     admin = mint(central.env["LOOM_JWT_SECRET"], platform=True)
     t = _call(central.url, admin, "instance.absorb", {**body, **flags})
+    api = Api(central.url, admin)
     deadline = time.monotonic() + 900
     while t["status"] in ("queued", "running"):
         if time.monotonic() > deadline:
             raise GateFailed(f"instance.absorb {flags} did not end: {t['status']}")
         time.sleep(2)
-        t = _call(central.url, admin, "instance.transfer.get", {"transfer_id": t["id"]})
+        try:
+            t = api.retry("instance.transfer.get", {"transfer_id": t["id"]}, tries=4, wait=5)
+        except ApiError as e:
+            raise GateFailed(str(e)) from e
     report = "\n".join(t["result"].get("lines", []))
     if t["status"] != "done":
         raise GateFailed(f"instance.absorb {flags}: {t['status']}: {t['error']}\n{report[-2500:]}")
