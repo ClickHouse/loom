@@ -1745,6 +1745,13 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   a reader of the namespace that list leaves out. The item alone is noted: noted as a
   namespace, the mirror would stand in place of the namespaces a `decision.precedents`
   answer names in the run's record (`run_reads.served_names`).
+- **Run records.** A run is read by every viewer of the namespace, so its record names no
+  per-item decision the namespace does not hold. `run.begin` and `run.complete` leave such
+  a key out of the run's row, its report, its reflection and the audit row, whoever the
+  caller is (`private_notes.split_keys`), and `run.get` and `run.list` serve none that a
+  stored row holds unless the namespace holds a row at it that the caller reads. The coding
+  plugins send no key served with `access: "per_item"` on a close: neither their stash of
+  recalled keys nor their log of likely used ones keeps it (`runMayName`).
 - **The other reads.** They check each decision through `decision_mirror.admit`, which
   plans the namespace's per-item reads (`source_access.prepare`) and admits a decision
   only while the copy of the item it governs from is admitted for the caller, and only for

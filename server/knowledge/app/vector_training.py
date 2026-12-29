@@ -646,6 +646,23 @@ async def _keep_only(
         await store.delete_codes_but(t.shard, org_id, ns_id, model, generation)
 
 
+async def keep_complete(client: ch.ContentShardClient, entry: content_directory.Entry) -> None:
+    """A restored slice's spaces before its namespace serves: under each model only the
+    newest generation whose complete row the restore brought back (generation 0's one
+    list for a space with none), every other generation's centres and code rows deleted.
+    A backup copies `vector_centres` and `vector_codes` at different times, and a training
+    writes both outside any batch, so the restored tables can disagree on the newest
+    complete generation; `cover` then codes what the kept one lacks. Run while the restore
+    holds the namespace's writer leases, so no batch codes meanwhile."""
+    org_id, ns_id = entry.org_id, entry.ns_id
+    found = await store.generations(client, org_id, ns_id)
+    for model in _models(entry):
+        done = vector_lists.newest_complete(found, model)
+        kept = UNTRAINED if done is None else done.generation
+        await store.delete_centres_but(client, org_id, ns_id, model, kept)
+        await store.delete_codes_but(client, org_id, ns_id, model, kept)
+
+
 # -- coverage -------------------------------------------------------------------------------
 
 
@@ -708,6 +725,7 @@ __all__ = [
     "Trainer",
     "check",
     "cover",
+    "keep_complete",
     "live_training",
     "lowest_bucket",
     "recompute",

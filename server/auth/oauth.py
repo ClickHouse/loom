@@ -50,7 +50,7 @@ from server.auth.attempts import (
     Busy,
     address_key,
     admit,
-    admit_all,
+    allow_all_or_busy,
     client_address,
     known_over,
     slot,
@@ -638,7 +638,7 @@ async def authorize_submit(request: Request) -> Response:
     except (OrgSuspendedError, OrgNotFoundError) as e:
         raise OAuthError("access_denied", 403, description=e.message) from None
     # Before the consent page or the code: either leads to a session.
-    await admit_password_session(resolved[1], resolved[0], address)
+    await admit_password_session(resolved, address=address)
     if client_metadata.is_url_client(client_id):
         # A public client reads as the person: they approve what it reads before any code.
         pending = {
@@ -2121,7 +2121,7 @@ async def password_session(identity: Identity, since: int, *, address: str) -> I
     limits could not be read or the session could not be issued in time, which the person
     retries."""
     subject, org, namespaces, roles = identity
-    await admit_password_session(org, subject, address)
+    await admit_password_session(identity, address=address)
     family = new_jti()
     grant: Grant = {
         "client_id": sign_in_client.CLIENT_ID,
@@ -2156,15 +2156,16 @@ async def password_session(identity: Identity, since: int, *, address: str) -> I
     return done
 
 
-async def admit_password_session(org: str, subject: str, address: str) -> None:
+async def admit_password_session(identity: Identity, *, address: str) -> None:
     """Count a good password that starts a session (a dashboard sign-in, a sign-up, the
     authorize form's, the device page's) against its account's and its client address's
     hourly limits, or raise: 429 past either, or while this process checks as many as it
     takes at once; 503 when the counts cannot be read, so an unread limit admits nothing."""
+    subject, org, _namespaces, _roles = identity
     account, by_address = f"{org}/{subject}", address_key(address)
     gates = [(_password_sessions_by_account, account), (_password_sessions_by_address, by_address)]
     try:
-        admitted = await admit_all(gates)
+        admitted = await allow_all_or_busy(gates)
     except Busy:
         raise _sessions_throttled("Too many sign-ins at once; try again in a second.", 1) from None
     except Exception as e:  # a limit that cannot be read admits no session

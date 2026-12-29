@@ -49,7 +49,7 @@ from typing import Any
 from server.code.app.anchor_reads import Cursor
 from server.code.app.index.pass_budget import PassBudget
 from server.core import governance_journal, leases
-from server.core.ch import sequential_reads, statement_timeout
+from server.core.ch import decision_reads, sequential_reads, statement_timeout
 from server.core.datetimes import utc_now
 from server.core.errors import OverloadedError
 from server.erasure.app import ledger_reads
@@ -172,9 +172,10 @@ SourceKey = tuple[str, str, str, str]  # (org, namespace, name, source id)
 
 
 class PassReads:
-    """The deployment-wide reads a governance pass shares between its sources leg and its
-    catalogue leg (`catalog_leg`), each made once: the active sources, and whether each
-    namespace a leg asks about is inactive. A failed read is not kept."""
+    """The deployment-wide reads a governance pass shares between its legs (the sources,
+    rolling, catalogue and advice legs), each made once: the active sources, and whether
+    each namespace a leg asks about is inactive. A failed read is not kept, so the next
+    leg reads it again."""
 
     __slots__ = ("_inactive", "_sources")
 
@@ -183,8 +184,12 @@ class PassReads:
         self._inactive: dict[tuple[str, str], bool] = {}
 
     async def active_sources(self) -> list[KnowledgeSource]:
+        """Every active source, read once a pass: a sequential decision read, since a
+        source it misses is neither governed nor swept in the pass, and the rolling leg
+        does not count it overdue."""
         if self._sources is None:
-            self._sources = await store.all_active_sources()
+            with sequential_reads(), decision_reads():
+                self._sources = await store.all_active_sources()
         return self._sources
 
     async def inactive_namespaces(self, pairs: Collection[tuple[str, str]]) -> set[tuple[str, str]]:
