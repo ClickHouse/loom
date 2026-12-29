@@ -19,6 +19,7 @@ from loom.file_intent import (
     class_roles,
     class_subject,
     command_text,
+    coordinated_actions,
     inline_names,
     location_request,
     pair_text,
@@ -530,6 +531,13 @@ def _competing_declaration(
     action = requests[0]
     if command := _LOCATE.match(action) or _COMMAND.match(action):
         action = action[command.end() :]
+    # A filename can coincide with one of two verbs in a behavior report.
+    if actions := coordinated_actions(action):
+        for step, other in (actions, actions[::-1]):
+            if _root(step.partition(" ")[0]) == _root(stem) and names.isdisjoint(
+                _parts(other) - _parts(step) - _CONNECTIVES
+            ):
+                return True
     words = set(re.findall("[a-z]{4,}", action.lower())) - _COMMON_WORDS
     details = {_root(w) for w in words if not (len(stem) >= 4 and w.startswith(stem))}
     details.discard(_root(stem))

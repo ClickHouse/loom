@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 import pytest
-from loom import file_passages
-from loom.file_sources import _terms
+from loom import file_passage_terms, file_passages
+from loom.file_sources import _digest, _terms
 
 from tests.unit.test_sdk_file_sources import _COMMIT, _catalog
 
@@ -92,6 +92,44 @@ def test_an_equal_implementation_never_wins_by_path_order() -> None:
     for ordered in (texts, dict(reversed(list(texts.items())))):
         local = _catalog(ordered).with_sources(ordered, expected_commit=_COMMIT)
         assert local and not local.shortlist(_REPORT, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("question", "supported"),
+    [
+        ("Who checks the signature and updates the available balance?", False),
+        ("What updates the available balance and checks the signature?", False),
+        ("Who caps the refund and updates the available balance?", True),
+        ("What updates the available balance and the original amount?", True),
+    ],
+)
+def test_a_report_needs_body_evidence_for_both_actions(question: str, supported: bool) -> None:
+    report = "I submit a refund and then receive only the original amount."
+    query = report + " " + question
+    catalog = _catalog(_SOURCES)
+    eager = catalog.with_sources(_SOURCES, expected_commit=_COMMIT)
+    deferred = catalog.defer_sources(lambda *_: _SOURCES, expected_commit=_COMMIT)
+    assert eager and deferred
+    expected = ("src/payments.py",) if supported else ()
+    for index in (eager, deferred):
+        assert index.shortlist(query, expected_commit=_COMMIT) == expected
+    assert file_passage_terms.colocated(eager._passage_docs, report, question, _digest) == (
+        "src/payments.py" if supported else ""
+    )
+
+
+@pytest.mark.parametrize("note", ['print("checks the signature")', "# checks the signature"])
+def test_a_message_cannot_supply_the_missing_action(note: str) -> None:
+    texts = {
+        **_SOURCES,
+        "src/payments.py": _IMPLEMENTATION.replace("    return", f"    {note}\n    return"),
+    }
+    query = (
+        "I submit a refund and then receive only the original amount. "
+        "Who checks the signature and updates the available balance?"
+    )
+    local = _catalog(texts).with_sources(texts, expected_commit=_COMMIT)
+    assert local and not local.shortlist(query, expected_commit=_COMMIT)
 
 
 def test_a_passage_crosses_a_section_boundary_and_skips_empty_sections() -> None:

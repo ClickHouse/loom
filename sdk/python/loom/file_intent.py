@@ -75,11 +75,29 @@ _REPORT_REQUEST = re.compile(
     r"(?:am|are|i'm|we're) after|interested in)\b",
     re.I,
 )
+_DETERMINER = r"an?|the|this|that|these|those|my|our|its"
 _REPORT_START = re.compile(
-    r"^(?:a|an|the|this|that|these|those|my|our|its|it(?:'s)?|"
+    rf"^(?:{_DETERMINER}|it(?:'s)?|"
     r"i(?:'m|'ve)?|(?:we|they)(?:'re|'ve)?) ",
     re.I,
 )
+
+
+_PREDICATE = re.compile(rf"([a-z]+s) +(?:{_DETERMINER}) +([a-z0-9][a-z0-9 -]*)", re.I)
+
+
+def coordinated_actions(question: str) -> tuple[str, str] | None:
+    """Require a verb and its own object on both sides of a shared subject."""
+    subject, _, rest = question.partition(" ")
+    if subject.lower() not in ("who", "what"):
+        return None
+    parts = re.split(r",? +and +", rest.lstrip().removesuffix("?"), flags=re.I)
+    if len(parts) != 2:
+        return None
+    left, right = map(_PREDICATE.fullmatch, parts)
+    if not left or not right:
+        return None
+    return f"{left[1]} {left[2]}", f"{right[1]} {right[2]}"
 
 
 def simple_report(text: str) -> bool:
