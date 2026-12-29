@@ -260,8 +260,9 @@ async def revoke_in_org(
         except TooManySpellings:
             reached = written_spellings(subject)
     if has_aliases(subject):
-        # A handle that stores no address is in no pair, and the verified pairs leave out
-        # a handle whose every pair is unverified.
+        # A handle that stores no address is in no pair, the read of the pairs folds ASCII
+        # letters alone, and the verified pairs leave out a handle whose every pair is
+        # unverified.
         handles, more = await account_handles(org, subject)
         reached += [h for h in handles if h not in reached]
         if more and over is None:
