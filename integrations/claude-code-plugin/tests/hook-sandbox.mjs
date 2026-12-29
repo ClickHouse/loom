@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { cachePathFor } from "../lib/repo-scope.mjs";
 
 // A flusher job, or a payload handed to the recording launcher.
@@ -32,6 +33,9 @@ export async function removeSandbox(box, { timeoutMs = 45000 } = {}) {
   }
   await removeDir(box.dir);
 }
+
+/** The variable that gives a hook's processes 20 times their time limits (unhurried.cjs). */
+export const UNHURRIED = { NODE_OPTIONS: `--require ${fileURLToPath(new URL("unhurried.cjs", import.meta.url))}` };
 
 /** What a hook that had nothing to add leaves: no output, and no error. */
 export const QUIET = { code: 0, stdout: "", stderr: "" };
