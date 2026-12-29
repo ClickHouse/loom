@@ -1775,7 +1775,7 @@ describe("CuratorPanel's Stewardship card", () => {
     await show({ stewardship: stewardship({ by_state: {}, nobody_to_act: 0, reminder_inbox: "", inbox_ok: false }) });
     expect(
       stewardCard().getByText(
-        "No shared memories or documents are scheduled for review. Open Owners & review dates and choose Add for review.",
+        "No shared memories or documents you can see are scheduled for review. Open Owners & review dates and choose Add for review.",
       ),
     ).toBeInTheDocument();
     // No inbox is named: the reminder is off, which is not an inbox that fails.
@@ -1788,14 +1788,17 @@ describe("CuratorPanel's Stewardship card", () => {
     await show({ stewardship: stewardship({ by_state: {}, nobody_to_act: 0, unavailable: "too_large" }) });
     const shown = stewardCard();
     expect(
-      shown.getByText("This namespace has too many items to count in one check. Open the review list to see them."),
+      shown.getByText(
+        "This namespace has too many items to count or list in one check. Open a memory or document to check its review settings.",
+      ),
     ).toBeInTheDocument();
     expect(
       shown.queryByText(
-        "No shared memories or documents are scheduled for review. Open Owners & review dates and choose Add for review.",
+        "No shared memories or documents you can see are scheduled for review. Open Owners & review dates and choose Add for review.",
       ),
     ).toBeNull();
     expect(shown.getByText("Reminders: inbox ops")).toBeInTheDocument();
+    expect(shown.queryByRole("button", { name: "Open Owners & review dates" })).toBeNull();
     cleanup();
     // A reason this build has no words for still says the counts are missing.
     await show({ stewardship: stewardship({ by_state: {}, unavailable: "another_reason" }) });
@@ -1811,7 +1814,7 @@ describe("CuratorPanel's Stewardship card", () => {
     expect(shown.queryByText(/Reminders/)).toBeNull();
     expect(
       shown.queryByText(
-        "No shared memories or documents are scheduled for review. Open Owners & review dates and choose Add for review.",
+        "No shared memories or documents you can see are scheduled for review. Open Owners & review dates and choose Add for review.",
       ),
     ).toBeNull();
   });

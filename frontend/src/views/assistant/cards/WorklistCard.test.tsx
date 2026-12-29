@@ -2094,7 +2094,7 @@ describe("Assistant: the worklist card", () => {
       ),
     );
     expect(stewardOf(rowsOf(card, "Conflicts")[0])).toBe(
-      "Review owner ana@example.com · Review owner needs writer access · Backup owner bo@example.com",
+      "Review owner ana@example.com · Needs writer access · Backup owner bo@example.com",
     );
     cleanup();
     resetInsights();
@@ -2111,13 +2111,14 @@ describe("Assistant: the worklist card", () => {
     expect(stewardOf(rowsOf(able, "Conflicts")[0])).toBe("Review owner ana@example.com");
   });
 
-  it("names the fallback steward", async () => {
-    const card = await openWorklist(evidence({}, { fallback_steward: "bo@example.com" }));
+  it("names the backup owner responsible for a scheduled item without a review owner", async () => {
+    const card = await openWorklist(evidence({ responsible: "bo@example.com", steward_problem: "unassigned" }));
     expect(stewardOf(rowsOf(card, "Conflicts")[0])).toBe("No review owner · Backup owner bo@example.com");
-    cleanup();
-    resetInsights();
-    // A fallback that cannot act is not offered.
+  });
+
+  it("never assigns a namespace backup owner to an item with no schedule", async () => {
     for (const answer of [
+      { fallback_steward: "bo@example.com" },
       { fallback_steward: "bo@example.com", fallback_problem: "steward_no_grant" },
       { fallback_steward: "" },
       { fallback_steward: null, fallback_problem: null },

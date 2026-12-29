@@ -136,7 +136,7 @@ for (const width of [1400, 375]) {
     await expect(page.getByText("Backup owner: lead@example.com", { exact: true })).toBeVisible();
     const unassigned = table.getByRole("row").filter({ hasText: "No review owner" });
     await expect(unassigned.getByText("Backup owner lead@example.com", { exact: true })).toBeVisible();
-    await expect(table.getByText("Review owner needs writer access", { exact: true })).toBeVisible();
+    await expect(table.getByText("Needs writer access", { exact: true })).toBeVisible();
     await expect(table.getByText("Item unavailable", { exact: true })).toBeVisible();
     const team = table.getByRole("row").filter({ hasText: "on-call-rota" });
     await expect(team.getByText("group ops", { exact: true })).toBeVisible();

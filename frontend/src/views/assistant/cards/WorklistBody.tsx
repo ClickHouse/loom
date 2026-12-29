@@ -618,18 +618,12 @@ const periodOf = (answer: NamespaceWorklist) => `the last ${answer.window_days} 
 
 /** Match Owners & review dates. A missing field, an unread owner and an unassigned
  *  item are three different answers. */
-function stewardLine(
-  row: Pick<WorklistItem, "steward" | "responsible" | "steward_problem">,
-  answer: NamespaceWorklist,
-): string | null {
+function stewardLine(row: Pick<WorklistItem, "steward" | "responsible" | "steward_problem">): string | null {
   const { steward, responsible, steward_problem: problem } = row;
   if (steward === undefined) return null;
   if (steward === null) return "Review owner unavailable";
   if (steward === "") {
-    const fallback = answer.fallback_steward;
-    return fallback && !answer.fallback_problem
-      ? `No review owner · Backup owner ${stewardName(fallback)}`
-      : "No review owner";
+    return responsible ? `No review owner · Backup owner ${stewardName(responsible)}` : "No review owner";
   }
   const said = [`Review owner ${stewardName(steward)}`];
   if (problem) said.push(problemLabel(problem));
@@ -883,7 +877,7 @@ export function KindSection({
 }: {
   kind: WorklistKind;
   namespace: string;
-  /** The card's answer: a row reads the fallback steward and the run evidence from it. */
+  /** The card's answer includes evidence from runs. */
   answer: NamespaceWorklist;
   /** The notes the card already shows above its sections. */
   shownNotes: string[];
@@ -982,7 +976,6 @@ export function KindSection({
               entry={row.entry}
               spec={spec}
               namespace={namespace}
-              answer={answer}
               title={spec?.questionText ? texts.get(row.entry.ref) : undefined}
             />
           ),
@@ -1062,7 +1055,7 @@ function Row({
   }
   const runs = runsPart(item, answer.runs_evidence);
   if (runs !== null) windowed.push(runs);
-  const steward = stewardLine(item, answer);
+  const steward = stewardLine(item);
   // What the kind found on the row: it starts the line that holds the row's own facts.
   const state = itemState(item.state);
   const found: ReactNode[] = state === null ? [] : [state];
@@ -1176,21 +1169,18 @@ function EntryRow({
   entry,
   spec,
   namespace,
-  answer,
   title,
 }: {
   rowKey: string;
   entry: WorklistEntry;
   spec: KindSpec | null;
   namespace: string;
-  answer: NamespaceWorklist;
   /** The text of the task the entry names, once its section read it. */
   title?: string;
 }) {
   const linked = useCardLinked();
   // Stewardship addresses a memory or a document: an entry of another target has no line.
-  const steward =
-    entry.target_kind === "memory" || entry.target_kind === "document" ? stewardLine(entry, answer) : null;
+  const steward = entry.target_kind === "memory" || entry.target_kind === "document" ? stewardLine(entry) : null;
   const link = spec?.link?.(entry, namespace) ?? null;
   const fact = spec?.fact?.(entry) ?? null;
   const named = title ?? spec?.name?.(entry);

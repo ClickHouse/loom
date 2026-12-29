@@ -490,6 +490,7 @@ def test_a_waiting_kind_prints_its_whole_reason(
     assert (code, err) == (0, "")
     header, reason = out.split("\n")[:2]
     assert header == "review: 1 waiting, settled by writer (stewardship.review)"
+    assert reason.strip() == BY_NAME["review"].reason
     assert "An admin scheduled a check" in reason
     assert "The review owner follows up." in reason
     assert (

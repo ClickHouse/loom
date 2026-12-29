@@ -894,15 +894,24 @@ describe("the Stewardship tab", () => {
   // Fails when the backup owner's form asks for an interval, which the server refuses
   // for the namespace, or addresses a memory.
   it("an admin names the backup owner, with no interval", async () => {
+    vi.mocked(listStewardship).mockResolvedValueOnce({ ...LIST, fallback_problem: "steward_no_grant" });
     vi.mocked(getStewardship).mockResolvedValue({
       found: true,
-      item: { target_kind: "namespace", target_key: "", steward: "lead@example.com", review_every_days: 0 },
+      item: {
+        target_kind: "namespace",
+        target_key: "",
+        steward: "lead@example.com",
+        review_every_days: 0,
+        problem: "steward_revoked",
+      },
     });
     seed("admin");
     render(<StewardshipPanel />);
     await screen.findByRole("table", { name: "Owners & review dates" });
+    expect(screen.getByText("Needs writer access")).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Change" }));
     const box = await screen.findByRole("dialog", { name: "Backup owner" });
+    expect(await within(box).findByText("Sign-in revoked")).toBeVisible();
     const steward = await within(box).findByRole("combobox", { name: "Backup owner" });
     expect(within(box).getByText("Current backup owner")).toBeVisible();
     expect(steward).toHaveValue("lead@example.com");
@@ -1380,6 +1389,9 @@ describe("the stewardship item dialog", () => {
       "bob@example.com cannot sign in. Choose another review owner.",
     );
     expect(at("group ops is not a live group with a member").text).toBe("Group ops is not a live group with a member.");
+    expect(assignRefusal(refused("bob@example.com cannot sign in; name another steward"), false).text).toBe(
+      "bob@example.com cannot sign in. Choose another backup owner.",
+    );
     // The backup owner is a person: its line suggests no group.
     const ungranted = refused("bob@example.com holds no writer or admin grant on team; grant one with grants.create");
     expect(assignRefusal(ungranted, false).text).toBe(

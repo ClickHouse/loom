@@ -45,8 +45,8 @@ export const STATE_LABEL: Record<string, string> = {
 /** One label per problem the server sends: what keeps the named steward from acting. */
 export const PROBLEM_LABEL: Record<string, string> = {
   unassigned: "No review owner",
-  steward_revoked: "Review owner's sign-in is revoked",
-  steward_no_grant: "Review owner needs writer access",
+  steward_revoked: "Sign-in revoked",
+  steward_no_grant: "Needs writer access",
   group_inactive: "Group inactive",
 };
 
@@ -172,7 +172,11 @@ export function assignRefusal(e: unknown, groups = true, document = false): Assi
       text: `${ungranted[1]} holds no writer or admin grant on this namespace. Grant one under Members${groups ? ", or name a group" : ""}.`,
     };
   const revoked = /^(.+) cannot sign in; name another steward$/.exec(said);
-  if (revoked) return { field: "steward", text: `${revoked[1]} cannot sign in. Choose another review owner.` };
+  if (revoked)
+    return {
+      field: "steward",
+      text: `${revoked[1]} cannot sign in. Choose another ${groups ? "review" : "backup"} owner.`,
+    };
   if (/^a steward is a Loom account or a group; |^group .+ is not a live group/.test(said))
     return { field: "steward", text: sentence(said) };
   return { field: null, text: errorLine(e) };
