@@ -43,13 +43,21 @@ _NON_SOURCE = frozenset(
 )
 
 
-_FORM = re.compile(r"[\w.%+-]+=[^=&\s]*(?:&[\w.%+-]+=[^=&\s]*)+")
+_FIELD = r"[A-Za-z0-9._%+~-]+=[A-Za-z0-9._%+~-]*"
+_FORM = re.compile(rf"{_FIELD}(?:&{_FIELD})+")
 
 
 def _assignment(query: str) -> bool:
-    # Word matching loses the operator and the binding of a setting to
-    # its value. Keep complete, ampersand-separated form data as text.
-    return "=" in query and any("=" in word and not _FORM.fullmatch(word) for word in query.split())
+    # Splitting on punctuation loses the setting and its assigned value.
+    # A single question can still describe the bytes of an encoded form.
+    if "=" not in query:
+        return False
+    values = [word for word in query.split() if "=" in word]
+    return not (
+        len(values) == 1
+        and _FORM.fullmatch(values[0])
+        and re.search(r"\b(?:encoded|submitted|sent) form(?: data| body)?\b", query, re.I)
+    )
 
 
 def question(query: str) -> str:
@@ -171,7 +179,10 @@ def actions(query: str) -> tuple[str, str, str] | None:
         query.count("?") > 2
         or not query.isprintable()
         or any(c in query for c in ("/", "\\", "`"))
-        or _assignment(query)
+        # The encoder check owns two-stage questions about form values.
+        or "=" in query
+        # Identifying a specific callee needs the verified handoff.
+        or re.search(r"\bwhich (?:helper|lookup|method|function|module)\b", query, re.I)
         or _DIFFERENT_REQUEST.search(query)
         or _OTHER_OWNER.search(query)
         or _context_only(query)

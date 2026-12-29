@@ -362,6 +362,11 @@ def test_form_data_is_not_an_assignment_to_a_setting() -> None:
         'policy = "keep all".',
         "option[enabled]=true.",
         "mode=apply&retry.",
+        'label="active&mode=GO".',
+        "'label=GO&mode=WAIT'.",
+        "mode=ON&mode=OFF.",
+        "policy=[]",
+        "policy=DROP&retry=true",
         "mode=apply and flag=yes&flag=no.",
     ],
 )
