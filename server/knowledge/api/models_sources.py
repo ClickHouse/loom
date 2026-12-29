@@ -1359,7 +1359,8 @@ class KnowledgeSourceTranscription(BaseModel):
     estimate when `estimated` is set without `cut`, and a ceiling when
     `meeting_transcripts` alone is; it never blocks an add. A connected source's projection
     counts nothing: it names only a route of none (no transcriber takes its media) or
-    unpriced (a remote one with no price takes some of them, which are not transcribed)."""
+    unpriced (a remote one with no price takes some of them, which are not transcribed), or
+    any route at a daily quota of 0, which transcribes none of them."""
 
     audio_hours_per_window: float | None = Field(
         default=None,
@@ -1384,8 +1385,9 @@ class KnowledgeSourceTranscription(BaseModel):
     )
     files_counted: int = Field(
         default=0,
-        description="The media files or meetings the projection counted; a Drive source "
-        "counts no file its retention or exclusion rules keep out.",
+        description="The media files or meetings the projection counted: none that no "
+        "transcriber or an unpriced remote one takes, and for a Drive source none its "
+        "retention or exclusion rules keep out.",
     )
     estimated: bool = Field(
         default=False,
@@ -1426,9 +1428,10 @@ class KnowledgeSourceTranscription(BaseModel):
     route: Literal["local", "remote", "none", "unpriced", "unread"] = Field(
         description="The transcriber the source's audio and video would go to: local or "
         "remote; none when this deployment has no transcriber for them, so each item is "
-        "counted no_extractor and nothing is transcribed; unpriced for a remote one without "
-        "knowledge_stt_price_per_minute_usd, so each job ends stt_unpriced; unread when its "
-        "capabilities, or the deployment's processes, could not be read."
+        "counted no_extractor and nothing is transcribed; unpriced when a remote one without "
+        "knowledge_stt_price_per_minute_usd takes some of them, whose jobs end stt_unpriced, "
+        "so those files are neither transcribed nor counted; unread when its capabilities, "
+        "or the deployment's processes, could not be read."
     )
     meeting_transcripts: bool = Field(
         default=False,
@@ -1444,8 +1447,8 @@ _TRANSCRIPTION = (
     "including audio or video or a recording source with transcribe: the hours a window "
     "transcribes, the daily quota and what the first sync or backfill takes; null for any "
     "other source and when transcription_unread is set. For a connected source, set only on "
-    "its owner's dry run or check when the route is none or unpriced, with nothing counted; "
-    "null otherwise."
+    "its owner's dry run or check when the route is none or unpriced or the daily quota is "
+    "0, with nothing counted; null otherwise."
 )
 _TRANSCRIPTION_UNREAD = (
     "the source transcribes audio or video but its projection could not be read (a listing "

@@ -1691,6 +1691,12 @@ describe("a transcription projection", () => {
     `No transcriber serves audio or video on this deployment, so nothing is transcribed: each ${item} is ` +
     "counted no_extractor. An operator enables one (the chart's transcriber.enabled, or audio and video " +
     "routes in document_extractors_json).";
+  const unpriced = {
+    text:
+      "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so the files routed to it are " +
+      "not transcribed: each of their jobs ends stt_unpriced. A platform admin sets the price.",
+    warning: true,
+  };
 
   it("says a Drive source's window and first sync", () => {
     expect(transcriptionLines(drive)).toEqual([
@@ -1749,21 +1755,44 @@ describe("a transcription projection", () => {
     expect(none.map((l) => l.warning)).toEqual([false, false, true]);
   });
 
-  it("says only a warning when no transcriber or no price takes the media", () => {
+  it("says only a warning when no transcriber, or only an unpriced one, takes the media", () => {
     expect(transcriptionLines({ ...drive, route: "none" })).toEqual([
       { text: noRoute("audio or video file"), warning: true },
     ]);
     expect(transcriptionLines({ ...recording, route: "none" })).toEqual([
       { text: noRoute("meeting without a transcript"), warning: true },
     ]);
-    expect(transcriptionLines({ ...drive, route: "unpriced" })).toEqual([
-      {
-        text:
-          "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so nothing is transcribed: " +
-          "each job ends stt_unpriced. A platform admin sets the price.",
-        warning: true,
-      },
-    ]);
+    // Every file goes to the unpriced route, or none was counted (a connected source).
+    expect(transcriptionLines({ ...drive, route: "unpriced", files_counted: 0 })).toEqual([unpriced]);
+  });
+
+  // Fails when a connected source's answer at a daily quota of 0, which counts nothing, is
+  // told hours of 0.0 h, or nothing at all: the quota transcribes none of its media.
+  it("says a quota of 0 transcribes nothing when no file was counted", () => {
+    const uncounted = {
+      ...drive,
+      audio_hours_per_window: null,
+      window_days: null,
+      daily_quota_hours: 0,
+      fits: false,
+      files_counted: 0,
+      backfill_hours: 0,
+      backfill_days_at_quota: null,
+    };
+    const noQuota = {
+      text: "This namespace's daily quota is 0, so it transcribes nothing until knowledge_stt_daily_audio_seconds is raised.",
+      warning: true,
+    };
+    expect(transcriptionLines(uncounted)).toEqual([noQuota]);
+    expect(transcriptionLines({ ...uncounted, route: "unpriced" })).toEqual([unpriced, noQuota]);
+  });
+
+  // Fails when a source whose audio goes to a local route and whose video goes to an
+  // unpriced remote one is told nothing is transcribed, or not told the audio's hours.
+  it("says what an unpriced route leaves untranscribed before the hours of the rest", () => {
+    const lines = transcriptionLines({ ...drive, route: "unpriced" });
+    expect(lines).toEqual([unpriced, ...transcriptionLines(drive)]);
+    expect(lines.some((l) => /nothing is transcribed/.test(l.text))).toBe(false);
   });
 
   it("says the hours of an unread route and that its cost is not known", () => {
@@ -1790,7 +1819,7 @@ describe("a transcription projection", () => {
     };
     expect(transcriptionLines(once)).toEqual([
       {
-        text: "Each audio or video file is transcribed once, as it is new or changed; this namespace transcribes up to 1.0 h a day.",
+        text: "An audio or video file is transcribed once, as it is new or changed; this namespace transcribes up to 1.0 h a day.",
         warning: false,
       },
       { text: "First sync: about 30.0 h of audio, about 30 days at the daily quota, about $10.80.", warning: false },

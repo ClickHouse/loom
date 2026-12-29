@@ -6221,11 +6221,14 @@ const projectedCost = (usd: number | null) => (usd == null ? "" : `, about $${_c
  *  hours a window transcribes against the namespace's daily quota (for a Drive source that
  *  transcribes each file once, that it does), the first sync's (Drive) or backfill's
  *  (recording) hours, days and cost, and a warning when the quota does not cover a window;
- *  in place of them one warning when no transcriber, or no price, would take the media.
- *  "At least" in place of "about" for a floor (`cut`), "about" for an estimate
- *  (`estimated`), else "at most" for a recording source that keeps the store's own meeting
- *  transcripts, with a line saying why. With none, the one line saying it could not be
- *  read (`unread`), else []. */
+ *  in place of them one warning when no transcriber takes the media, and before them one
+ *  when a remote transcriber with no price takes some of it, alone when no file was counted
+ *  (`files_counted`): the files it takes are not transcribed and not counted. With no file
+ *  counted at a daily quota of 0, a warning that nothing is transcribed stands in place of
+ *  the hours, after that one when it applies. "At least" in place of "about" for a floor
+ *  (`cut`), "about" for an estimate (`estimated`), else "at most" for a recording source
+ *  that keeps the store's own meeting transcripts, with a line saying why. With none, the
+ *  one line saying it could not be read (`unread`), else []. */
 export function transcriptionLines(
   t: KnowledgeSourceTranscription | null | undefined,
   unread = false,
@@ -6251,23 +6254,38 @@ export function transcriptionLines(
       },
     ];
   }
-  if (t.route === "unpriced")
-    return [
-      {
-        text:
-          "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so nothing is transcribed: " +
-          "each job ends stt_unpriced. A platform admin sets the price.",
-        warning: true,
-      },
-    ];
+  const unpriced: TranscriptionLine[] =
+    t.route === "unpriced"
+      ? [
+          {
+            text:
+              "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so the files routed to it " +
+              "are not transcribed: each of their jobs ends stt_unpriced. A platform admin sets the price.",
+            warning: true,
+          },
+        ]
+      : [];
+  const noQuota = t.backfill_days_at_quota == null;
+  // A connected source's answer counts no file: a warning stands in place of the hours.
+  if (!t.files_counted && (unpriced.length || noQuota))
+    return noQuota
+      ? [
+          ...unpriced,
+          {
+            text: "This namespace's daily quota is 0, so it transcribes nothing until knowledge_stt_daily_audio_seconds is raised.",
+            warning: true,
+          },
+        ]
+      : unpriced;
   const about = t.cut ? "at least" : t.meeting_transcripts && !t.estimated ? "at most" : "about";
   const window = projectedDays(t.window_days ?? 0);
   const quota = `this namespace transcribes up to ${projectedHours(t.daily_quota_hours)} a day.`;
   const lines: TranscriptionLine[] = [
+    ...unpriced,
     {
       text:
         t.audio_hours_per_window == null
-          ? `Each audio or video file is transcribed once, as it is new or changed; ${quota}`
+          ? `An audio or video file is transcribed once, as it is new or changed; ${quota}`
           : `${sentenceCase(about)} ${projectedHours(t.audio_hours_per_window)} of audio to transcribe every ` +
             `${window}${projectedCost(t.cost_usd_per_window)}; ${quota}`,
       warning: false,

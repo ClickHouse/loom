@@ -7,7 +7,11 @@ files fit the quota when it transcribes them all before a copy's expire age
 (server/knowledge/domain/rolling.py); one whose copies are not derived again (a strict
 window, or none) transcribes each file once, so only its first sync is projected. A Drive
 source counts only the files its turns' gate lets through: its retention and exclusion
-rules keep the others from being fetched (server/knowledge/app/source_gate.py).
+rules keep the others from being fetched (server/knowledge/app/source_gate.py). Only the
+media a local or priced remote route takes counts: a format no route takes is counted
+`no_extractor` by a turn, and a job a remote route with no price takes ends `stt_unpriced`
+(`server.knowledge.app.media.admit`). A source whose audio goes to a local route and whose
+video goes to an unpriced remote one is `unpriced`, and counts its audio alone.
 
 The projection runs right after the probe, within what is left of its bound
 (`Probe.deadline`), and starts from what the probe read: a recording source's count of
@@ -30,7 +34,7 @@ import logging
 import math
 import time
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -88,7 +92,7 @@ class _Read:
     cut: bool = False
     scaled: bool = False
     users_read: int = 0
-    routes: Routes = field(default_factory=dict)  # as `_route` read them
+    routes: Routes | None = None  # as `_route` read them; None: not read
 
     def full(self) -> bool:
         """Whether `PROJECTION_FILES` are counted: nothing more is, and the answer is cut."""
@@ -118,8 +122,23 @@ class _Read:
         knowledge_stt_max_media_seconds and its route's bound, as every job path caps it
         (`media.effective_max_seconds`); the setting alone when no route was read for it."""
         setting = int(settings.knowledge_stt_max_media_seconds)
-        caps = self.routes.get((fmt, extractors.endpoint_for(fmt, media_type))) if fmt else None
+        caps = self._caps(fmt, media_type)
         return setting if caps is None else media.effective_max_seconds(setting, caps)
+
+    def transcribes(self, fmt: str, media_type: str) -> bool:
+        """Whether a job of `fmt`, routed by `media_type`, is transcribed: a route takes the
+        format and is local or priced (`_unpriced`). Every format counts when the routes
+        were not read (`unread`, or past the bound before they were)."""
+        if self.routes is None:
+            return True
+        caps = self._caps(fmt, media_type)
+        return caps is not None and not _unpriced(caps)
+
+    def _caps(self, fmt: str, media_type: str) -> MediaCapabilities | None:
+        """The capabilities read of the route a job of `fmt` and `media_type` goes to."""
+        if not (fmt and self.routes):
+            return None
+        return self.routes.get((fmt, extractors.endpoint_for(fmt, media_type)))
 
 
 async def project(
@@ -176,16 +195,23 @@ async def unserved(
     (docs/architecture/document-sources.md#access-follows-the-source): the route alone,
     read as `project` reads it within what is left of the probe's bound, when it is `none`
     (no transcriber takes the media) or `unpriced` (a remote route with no price takes some
-    of them, which are not transcribed), with nothing counted; None for any other route and
-    past the bound."""
+    of them, which are not transcribed), or whatever it is at a daily quota of 0, which
+    transcribes none of them; with nothing counted and no cost. At that quota it answers no
+    days at the quota (`backfill_days_at_quota` null) and, for a source whose copies are
+    derived again, that its media do not fit (`fits` false), as a shared source's answer
+    does. None for any other route and past the bound."""
     try:
         async with asyncio.timeout_at(probe.deadline):
             route = (await _route(src))[0]
     except TimeoutError:
         return None
-    if route not in ("none", "unpriced"):
+    no_quota = not int(settings.knowledge_stt_daily_audio_seconds)
+    if route not in ("none", "unpriced") and not no_quota:
         return None
-    return _answer(_Read(), route, "", backfill_s=0.0, fits=True)
+    window = rolling.rolling_of(src)
+    fits = not (no_quota and window is not None and window.rederive)
+    answer = _answer(_Read(), route, "", backfill_s=0.0, fits=fits)
+    return answer.model_copy(update={"cost_usd_per_window": None, "backfill_cost_usd": None})
 
 
 def _drive_answer(
@@ -251,16 +277,17 @@ def _recording_answer(
     )
 
 
-async def _route(src: KnowledgeSource) -> tuple[Route, str, Routes]:
+async def _route(src: KnowledgeSource) -> tuple[Route, str, Routes | None]:
     """The route the source's media goes to, read once before any listing, the backend
-    its cost is read for, and each format's route capabilities: `none` when no route takes
-    any format it transcribes, or before every live replica transcribes a source's media;
-    `unread` when the replicas or a route's capabilities could not be read; `unpriced` for
-    a remote route with no price set, else `remote` or `local`. A remote route among the
-    formats' routes decides the cost."""
+    its cost is read for, and each format's route capabilities (None when not read):
+    `none` when no route takes any format it transcribes, or before every live replica
+    transcribes a source's media; `unread` when the replicas or a route's capabilities
+    could not be read; `unpriced` when a remote route with no price set takes some format,
+    whose files are not transcribed, whatever the other formats' routes; else `remote` or
+    `local`. A remote route among the formats' routes decides the cost."""
     fleet = await instances.fleet_state_cached(media.SOURCE_MEDIA_MIGRATION)
     if fleet is None:
-        return "unread", "", {}
+        return "unread", "", None
     if not fleet:
         return "none", "", {}
     try:
@@ -270,15 +297,21 @@ async def _route(src: KnowledgeSource) -> tuple[Route, str, Routes]:
             if (r := await extractors.media_route(fmt, mt))
         }
     except extractors.ExtractorUnavailable:
-        return "unread", "", {}
+        return "unread", "", None
     if not routes:
         return "none", "", {}
     remote = next((r.backend for r in routes.values() if r.backend != "local"), None)
     if remote is None:
         return "local", "local", routes
-    if settings.knowledge_stt_price_per_minute_usd is None:
+    if any(_unpriced(r) for r in routes.values()):
         return "unpriced", remote, routes
     return "remote", remote, routes
+
+
+def _unpriced(caps: MediaCapabilities) -> bool:
+    """Whether a route is remote with no price set, so its jobs end `stt_unpriced` and it
+    is never called (`server.knowledge.app.media.admit`)."""
+    return caps.backend != "local" and settings.knowledge_stt_price_per_minute_usd is None
 
 
 def _formats(src: KnowledgeSource) -> list[tuple[str, str]]:
@@ -393,10 +426,10 @@ def _count_files(
     found: Iterable[dict[str, Any]], seen: set[str], read: _Read, gate: source_gate.Gate
 ) -> None:
     """Count each file of `found` not yet `seen` that `gate` lets through, as a turn's
-    does before it fetches the file, and that a job may transcribe (`_transcribable`),
-    until `PROJECTION_FILES`: a video of its own length, any other of its size at
-    `ASSUMED_BYTES_PER_S`, estimated, and one the store gives neither for as none, a floor
-    (`_count_by_size`)."""
+    does before it fetches the file, and that a job transcribes (`_Read.transcribes`,
+    `_transcribable`), until `PROJECTION_FILES`: a video of its own length, any other of
+    its size at `ASSUMED_BYTES_PER_S`, estimated, and one the store gives neither for as
+    none, a floor (`_count_by_size`)."""
     for f in found:
         file_id = str(f.get("id") or "")
         if file_id in seen:
@@ -411,7 +444,11 @@ def _count_files(
         seconds = None if millis is None else millis / 1000
         size = source_sync.listed_size(f)
         mime = str(f.get("mimeType") or "")
-        if not _transcribable(seconds, size, read.max_seconds(media_kind_of(mime), mime)):
+        fmt = media_kind_of(mime)
+        if not (
+            read.transcribes(fmt, mime)
+            and _transcribable(seconds, size, read.max_seconds(fmt, mime))
+        ):
             continue
         if seconds is not None:
             read.add(seconds)
@@ -462,8 +499,9 @@ async def _recording(
 
 def _count_meetings(meetings: Iterable[Mapping[str, Any]], read: _Read) -> None:
     """Count each meeting a transcriber would take: one with a media file and no completed
-    transcript file, that a job may transcribe (`_transcribable`), of its listed length in
-    minutes, else its media file's size at `ASSUMED_BYTES_PER_S` (`_count_by_size`)."""
+    transcript file, that a job transcribes (`_Read.transcribes`, `_transcribable`), of its
+    listed length in minutes, else its media file's size at `ASSUMED_BYTES_PER_S`
+    (`_count_by_size`)."""
     for m in meetings:
         files = source_sync_recording.media_files(m)
         if not files or source_sync_recording.has_transcript(m):
@@ -473,7 +511,10 @@ def _count_meetings(meetings: Iterable[Mapping[str, Any]], read: _Read) -> None:
         minutes = _whole(m.get("duration"))
         seconds = minutes * 60.0 if minutes else None
         fmt, media_type = recording.MEDIA_FILE_TYPES[files[0].file_type]
-        if not _transcribable(seconds, files[0].size, read.max_seconds(fmt, media_type)):
+        if not (
+            read.transcribes(fmt, media_type)
+            and _transcribable(seconds, files[0].size, read.max_seconds(fmt, media_type))
+        ):
             continue
         if seconds is not None:
             read.add(seconds)

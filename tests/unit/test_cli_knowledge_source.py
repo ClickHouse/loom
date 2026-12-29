@@ -4967,6 +4967,24 @@ NO_ROUTE = (
     "each {item} is counted no_extractor. An operator enables one (the chart's "
     "transcriber.enabled, or audio and video routes in document_extractors_json)."
 )
+# A remote route with no price leaves the files it takes untranscribed, never all of them.
+UNPRICED = (
+    "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so the files "
+    "routed to it are not transcribed: each of their jobs ends stt_unpriced. A platform "
+    "admin sets the price."
+)
+NO_QUOTA = (
+    "This namespace's daily quota is 0, so it transcribes nothing until "
+    "knowledge_stt_daily_audio_seconds is raised."
+)
+# What a connected source's answer holds: a route, nothing counted.
+UNSERVED = _projection(
+    audio_hours_per_window=None,
+    window_days=None,
+    files_counted=0,
+    backfill_hours=0.0,
+    backfill_days_at_quota=0,
+)
 
 
 @pytest.mark.parametrize(
@@ -4999,13 +5017,19 @@ NO_ROUTE = (
             _projection(route="none", backfill_days=30),
             [NO_ROUTE.format(item="meeting without a transcript")],
         ),
+        # Every file goes to the unpriced route, or none was counted (a connected source).
+        (_projection(route="unpriced", files_counted=0), [UNPRICED]),
+        # Audio goes to a local route and video to an unpriced remote one: the audio counts.
+        (_projection(route="unpriced"), [UNPRICED, *DRIVE_LINES]),
+        # A daily quota of 0 with nothing counted, as a connected source's answer has it.
         (
-            _projection(route="unpriced"),
-            [
-                "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so "
-                "nothing is transcribed: each job ends stt_unpriced. A platform admin sets "
-                "the price."
-            ],
+            UNSERVED | {"daily_quota_hours": 0.0, "fits": False, "backfill_days_at_quota": None},
+            [NO_QUOTA],
+        ),
+        (
+            UNSERVED
+            | {"route": "unpriced", "daily_quota_hours": 0.0, "backfill_days_at_quota": None},
+            [UNPRICED, NO_QUOTA],
         ),
         (
             _projection(route="unread", estimated=True),
@@ -5026,7 +5050,7 @@ NO_ROUTE = (
                 route="remote",
             ),
             [
-                "Each audio or video file is transcribed once, as it is new or changed; this "
+                "An audio or video file is transcribed once, as it is new or changed; this "
                 "namespace transcribes up to 1.0 h a day.",
                 "First sync: about 30.0 h of audio, about 30 days at the daily quota, about "
                 "$10.80.",
@@ -5080,6 +5104,9 @@ NO_ROUTE = (
         "none",
         "none-recording",
         "unpriced",
+        "unpriced-mixed",
+        "no-quota-uncounted",
+        "no-quota-unpriced-uncounted",
         "unread",
         "once",
         "meeting-transcripts",

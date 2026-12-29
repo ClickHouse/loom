@@ -3945,10 +3945,23 @@ def _asked(body: Mapping[str, Any]) -> list[str]:
 _NO_QUOTA = (
     "and this namespace transcribes nothing until knowledge_stt_daily_audio_seconds is raised"
 )
+# The warning in place of the hours at a daily quota of 0 when no file was counted, as a
+# connected source's answer counts none.
+_NO_QUOTA_WARNING = (
+    "This namespace's daily quota is 0, so it transcribes nothing until "
+    "knowledge_stt_daily_audio_seconds is raised."
+)
 # Why a recording source's hours may be fewer: the meetings counted have no transcript file.
 _MEETING_TRANSCRIPTS = (
     "These hours count meetings without a transcript file; one the store has a meeting "
     "transcript for is written from it and not transcribed (transcripts: all)."
+)
+# The warning of a source some of whose media goes to a remote route with no price: those
+# files are not transcribed, and the hours that follow leave them out.
+_UNPRICED = (
+    "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so the files "
+    "routed to it are not transcribed: each of their jobs ends stt_unpriced. A platform admin "
+    "sets the price."
 )
 # What an answer says of a source that transcribes when its projection could not be read.
 _UNREAD = (
@@ -3972,7 +3985,11 @@ def _transcription_lines(t: object) -> list[str]:
     namespace's daily quota (for a Drive source that transcribes each file once, that it
     does), the first sync's (Drive) or backfill's (recording) hours, days and cost, and a
     warning when the quota does not cover a window; in place of them one warning when no
-    transcriber, or no price, would take the media. "At least" in place of "about" for a
+    transcriber takes the media, and before them one when a remote transcriber with no
+    price takes some of it, alone when no file was counted (`files_counted`): the files
+    it takes are not transcribed and not counted. With no file counted at a daily quota of
+    0, a warning that nothing is transcribed stands in place of the hours, after that one
+    when it applies. "At least" in place of "about" for a
     floor (`cut`), "about" for an estimate (`estimated`), else "at most" for a recording
     source that keeps the store's own meeting transcripts (`meeting_transcripts`), with a
     line saying why. [] for none."""
@@ -3986,11 +4003,10 @@ def _transcription_lines(t: object) -> list[str]:
             f"transcribed: each {item} is counted no_extractor. An operator enables one (the "
             "chart's transcriber.enabled, or audio and video routes in document_extractors_json)."
         ]
-    if t.get("route") == "unpriced":
-        return [
-            "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so "
-            "nothing is transcribed: each job ends stt_unpriced. A platform admin sets the price."
-        ]
+    unpriced = [_UNPRICED] if t.get("route") == "unpriced" else []
+    no_quota = t.get("backfill_days_at_quota") is None
+    if not t.get("files_counted") and (unpriced or no_quota):
+        return [*unpriced, *([_NO_QUOTA_WARNING] if no_quota else [])]
     if t.get("cut"):
         about = "at least"
     else:
@@ -3998,11 +4014,15 @@ def _transcription_lines(t: object) -> list[str]:
     window = _days(t.get("window_days"))
     quota = f"this namespace transcribes up to {_hours(t.get('daily_quota_hours'))} a day."
     if t.get("audio_hours_per_window") is None:
-        lines = [f"Each audio or video file is transcribed once, as it is new or changed; {quota}"]
+        lines = [
+            *unpriced,
+            f"An audio or video file is transcribed once, as it is new or changed; {quota}",
+        ]
     else:
         lines = [
+            *unpriced,
             f"{about.capitalize()} {_hours(t.get('audio_hours_per_window'))} of audio to "
-            f"transcribe every {window}{_cost(t.get('cost_usd_per_window'))}; {quota}"
+            f"transcribe every {window}{_cost(t.get('cost_usd_per_window'))}; {quota}",
         ]
     first = f"{about} {_hours(t.get('backfill_hours'))} of audio"
     if recording:

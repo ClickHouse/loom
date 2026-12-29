@@ -14788,7 +14788,7 @@ export interface KnowledgeSourceTranscription {
   daily_quota_hours: number;
   /** Whether the daily quota transcribes every media file of a rolling Drive source within a copy's life (its window less 24 hours), or a recording window's hours… */
   fits: boolean;
-  /** The media files or meetings the projection counted; a Drive source counts no file its retention or exclusion rules keep out. */
+  /** The media files or meetings the projection counted: none that no transcriber or an unpriced remote one takes, and for a Drive source none its retention or… */
   files_counted?: number;
   /** The hours are an estimate: some lengths were estimated from file size, or a recording scope's count was scaled from the people read. */
   estimated?: boolean;

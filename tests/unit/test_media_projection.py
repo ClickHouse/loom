@@ -49,8 +49,9 @@ MEDIA_ROUTE = extractors.media_route
 @pytest.fixture(autouse=True)
 def routed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """Every replica transcribes a source's media (`gate`; None: the replicas cannot be
-    read), and a route takes each format: the backend it answers (`backend`; None: no
-    route) and the longest media it takes (`max_s`), or ExtractorUnavailable (`down`).
+    read), and a route takes each format: the backend it answers (`backend`, or a dict of
+    it by format; None: no route) and the longest media it takes (`max_s`), or
+    ExtractorUnavailable (`down`).
     `slow` makes the replicas' read a request, which a bound already passed cuts."""
     state: dict[str, Any] = {
         "gate": True,
@@ -72,9 +73,12 @@ def routed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["asked"].append((fmt, media_type))
         if state["down"]:
             raise extractors.ExtractorUnavailable("capabilities unread")
-        if state["backend"] is None:
+        backend = state["backend"]
+        if isinstance(backend, dict):
+            backend = backend.get(fmt)
+        if backend is None:
             return None
-        return SimpleNamespace(backend=state["backend"], max_media_seconds=state["max_s"])
+        return SimpleNamespace(backend=backend, max_media_seconds=state["max_s"])
 
     monkeypatch.setattr(instances, "fleet_state_cached", fleet_state)
     monkeypatch.setattr(extractors, "media_route", media_route)
@@ -434,20 +438,59 @@ def test_the_route_decides_the_cost(
     route: str,
 ) -> None:
     """Ten hours at 0.006 USD a minute cost 3.60 on a priced remote route, and the 10.8
-    hours a window transcribes 3.89; nothing is said of cost on any other route, and the
-    hours are counted whatever the route."""
+    hours a window transcribes 3.89; nothing is said of cost on any other route. The hours
+    count what a local or priced route transcribes, and every file when the route was not
+    read; on `none` and `unpriced` no file is transcribed, and none counts."""
     routed.update(backend=backend, gate=gate, down=down)
     monkeypatch.setattr(settings, "knowledge_stt_price_per_minute_usd", price)
     drive.files = [_video(f"v{n}", HOUR_MS) for n in range(10)]
     got = _project(_drive())
-    assert got is not None and (got.route, got.backfill_hours) == (route, 10.0)
-    assert got.audio_hours_per_window == 10.8
+    counted = route in ("local", "remote", "unread")
+    assert got is not None and (got.route, got.files_counted) == (route, 10 if counted else 0)
+    assert (got.backfill_hours, got.audio_hours_per_window) == (
+        (10.0, 10.8) if counted else (0.0, 0.0)
+    )
     remote = route == "remote"
     assert (got.cost_usd_per_window, got.backfill_cost_usd) == (
         (3.89, 3.6) if remote else (None, None)
     )
     if gate and not down:
         assert routed["asked"] == [("audio", ""), ("video", "")]
+
+
+# Fails when the files an unpriced remote route takes are counted: their jobs end
+# `stt_unpriced`, so a source whose audio goes to a local route and whose video goes to an
+# unpriced remote one is `unpriced` and counts its audio alone, against the quota too: an
+# hour of audio fits a quota of an hour a day, and 31 hours with the video would not. A
+# format no route takes counts nothing either (`no_extractor`); priced, the video counts.
+@pytest.mark.parametrize(
+    ("video", "price", "route", "files", "hours", "fits"),
+    [
+        ("openai_compatible", None, "unpriced", 2, 1.0, True),
+        (None, None, "local", 2, 1.0, True),
+        ("openai_compatible", 0.006, "remote", 32, 31.0, False),
+    ],
+)
+def test_only_the_files_a_route_transcribes_are_counted(
+    drive: Drive,
+    routed: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    video: str | None,
+    price: float | None,
+    route: str,
+    files: int,
+    hours: float,
+    fits: bool,
+) -> None:
+    routed["backend"] = {"audio": "local", "video": video}
+    monkeypatch.setattr(settings, "knowledge_stt_price_per_minute_usd", price)
+    drive.files = [_video(f"v{n}", HOUR_MS) for n in range(30)] + [_audio("a1"), _audio("a2")]
+    got = _project(_drive())
+    assert got is not None and (got.route, got.files_counted) == (route, files)
+    assert (got.backfill_hours, got.backfill_days_at_quota, got.fits) == (hours, int(hours), fits)
+    if route != "remote":
+        assert (got.audio_hours_per_window, got.estimated) == (1.1, True)
+        assert (got.cost_usd_per_window, got.backfill_cost_usd) == (None, None)
 
 
 # Fails when a file a turn never transcribes is counted: one past the byte bound is given
@@ -639,6 +682,8 @@ def _unserved(src: KnowledgeSource, *, left_s: float = 30.0) -> KnowledgeSourceT
         (None, 0.006, True, "none"),
         ("local", 0.006, False, "none"),  # not every replica transcribes a source's media
         ("openai_compatible", None, True, "unpriced"),
+        # Its audio goes to a local route, its video to an unpriced remote one.
+        ({"audio": "local", "video": "openai_compatible"}, None, True, "unpriced"),
         ("local", 0.006, True, None),
         ("openai_compatible", 0.006, True, None),
         ("local", 0.006, None, None),  # the replicas cannot be read
@@ -648,13 +693,15 @@ def test_a_source_that_lists_as_its_owner_is_told_only_a_route_that_leaves_media
     drive: Drive,
     routed: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
-    backend: str | None,
+    backend: str | dict[str, str] | None,
     price: float | None,
     gate: bool | None,
     route: str | None,
 ) -> None:
     """Fails when a connected source's answer lists or counts what its owner's account
-    holds, or says nothing when no transcriber, or only an unpriced one, takes its media."""
+    holds, or says nothing when no transcriber takes its media, or when an unpriced remote
+    one takes some of it, which is then not transcribed, though a local route takes the
+    rest."""
     routed.update(backend=backend, gate=gate)
     monkeypatch.setattr(settings, "knowledge_stt_price_per_minute_usd", price)
     drive.files = [_video("v1", HOUR_MS)]
@@ -669,6 +716,57 @@ def test_a_source_that_lists_as_its_owner_is_told_only_a_route_that_leaves_media
     assert (got.fits, got.cut, got.estimated) == (True, False, False)
     assert (got.cost_usd_per_window, got.backfill_cost_usd) == (None, None)
     assert got.daily_quota_hours == 1.0
+
+
+@pytest.mark.parametrize(
+    ("backend", "price", "route"),
+    [("local", None, "local"), ("openai_compatible", 0.006, "remote")],
+)
+def test_a_quota_of_0_is_told_to_a_connected_source_as_to_a_shared_one(
+    drive: Drive,
+    routed: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+    price: float | None,
+    route: str,
+) -> None:
+    """Fails when a connected source's answer says nothing at a daily quota of 0, which
+    transcribes none of its media whatever the route: as a shared source's answer, it has
+    no days at the quota and its files do not fit, with nothing counted and no cost. A
+    source whose copies are not derived again fits, as a shared one does; above a quota
+    of 0, a route that transcribes tells a connected source nothing."""
+    routed["backend"] = backend
+    monkeypatch.setattr(settings, "knowledge_stt_price_per_minute_usd", price)
+    monkeypatch.setattr(settings, "knowledge_stt_daily_audio_seconds", 0)
+    drive.files = [_video("v1", HOUR_MS), _audio("a1")]
+    shared = _project(_drive())
+    connected = _unserved(_drive(credential_mode="connected"))
+    for got in (shared, connected):
+        assert got is not None and (got.route, got.daily_quota_hours) == (route, 0.0)
+        assert (got.backfill_days_at_quota, got.fits) == (None, False)
+    assert shared is not None and shared.backfill_hours == 1.5
+    assert connected is not None and drive.looked_up == []
+    assert (connected.files_counted, connected.backfill_hours) == (0, 0.0)
+    assert (connected.audio_hours_per_window, connected.window_days) == (None, None)
+    assert (connected.cost_usd_per_window, connected.backfill_cost_usd) == (None, None)
+    strict = {rolling.DAYS_KEY: 14, rolling.REDERIVE_KEY: False}
+    got = _unserved(_drive(credential_mode="connected", kind_options=strict))
+    assert got is not None and (got.backfill_days_at_quota, got.fits) == (None, True)
+    monkeypatch.setattr(settings, "knowledge_stt_daily_audio_seconds", 3600)
+    assert _unserved(_drive(credential_mode="connected")) is None
+
+
+def test_an_unpriced_route_at_a_quota_of_0_tells_a_connected_source_both(
+    drive: Drive, routed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a connected source's unpriced answer at a daily quota of 0 says its
+    media fit or names days at the quota: the local route that takes its audio
+    transcribes none of it at that quota either."""
+    routed["backend"] = {"audio": "local", "video": "openai_compatible"}
+    monkeypatch.setattr(settings, "knowledge_stt_daily_audio_seconds", 0)
+    got = _unserved(_drive(credential_mode="connected"))
+    assert got is not None and (got.route, got.files_counted) == ("unpriced", 0)
+    assert (got.backfill_days_at_quota, got.fits) == (None, False)
 
 
 def test_a_route_read_past_the_probes_bound_tells_a_connected_source_nothing(
@@ -996,6 +1094,23 @@ def test_a_priced_remote_route_costs_each_hour(
         3.6,
     )
     assert routed["asked"] == list(recording.MEDIA_FILE_TYPES.values())
+
+
+def test_a_meeting_an_unpriced_route_takes_is_not_counted(
+    store: Recordings, routed: dict[str, Any]
+) -> None:
+    """Fails when a meeting whose recording goes to an unpriced remote route is counted:
+    its job ends `stt_unpriced`. A meeting with an audio file goes to the local route that
+    takes audio, as a turn sends its audio before its video, and counts."""
+    s = store.store
+    routed["backend"] = {"audio": "local", "video": "openai_compatible"}
+    listed = [_meeting(s, f"m-{n}", 60, transcript=False) for n in range(3)]
+    listed[0]["recording_files"].append({"id": "a-m-0", "file_type": "M4A", "status": "completed"})
+    source = _recording(users=USERS[:1])
+    got = _project(source, credential=ZOOM_KEY, listed=listed, users=1, scope_users=USERS[:1])
+    assert got is not None and (got.route, got.files_counted) == ("unpriced", 1)
+    assert (got.audio_hours_per_window, got.backfill_hours) == (1.0, 1.0)
+    assert (got.cost_usd_per_window, got.backfill_cost_usd) == (None, None)
 
 
 def test_an_id_list_reads_each_listed_meeting_once(store: Recordings) -> None:
