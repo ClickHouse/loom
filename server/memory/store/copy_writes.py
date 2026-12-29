@@ -10,12 +10,13 @@ import asyncio
 from collections.abc import Iterable, Mapping
 from typing import Any, Final
 
+from server.core import naming
 from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import CHUNKS_SCOPE
-from server.core.vectors.index.domain import IndexSpec, asks_clusters
+from server.core.vectors.index.domain import IVF, METHOD, IndexSpec, asks_clusters
 from server.memory.domain.vector_copy import band_of
 from server.memory.domain.vector_index import MEMORY_INDEX
 
@@ -34,7 +35,11 @@ async def ivf_bands(
     in its org's cached state, the orgs read concurrently: those whose `ivf` build is
     asked for (`domain.asks_clusters`), for the memory index one of whose scopes reads
     `ivf`, by its own `method` row or the namespace's, and for the chunk index one whose
-    chunk method is `ivf` (`domain.follows_method`). Every spec of memory reads the
+    chunk method is `ivf` (`domain.follows_method`); and for an index whose plane builds
+    a derived shadow's clusters (`IndexSpec.shadow_slots`) the shadow of each target
+    whose derived `method` row says `ivf`, whose memories `loom.memory_ivf` holds for
+    those clusters (`server/memory/app/shadow_clusters.py`). A shadow holds no row of
+    its own, so its rows take the shared buckets, band 0. Every spec of memory reads the
     memory index's state table. A scope whose `ivf` is the class default has no build and
     takes no copy row. An org whose state cannot be read takes none: the build's audit
     copies what a write left out. The copies take no room in the vector index cache, so
@@ -48,8 +53,17 @@ async def ivf_bands(
     return {
         (org, namespace): band_of(of_org.get((namespace, band_slot), ""))
         for org, namespace in pairs
-        if (of_org := values[org]) is not None and asks_clusters(spec, of_org, namespace)
+        if (of_org := values[org]) is not None and _copied(spec, of_org, namespace)
     }
+
+
+def _copied(spec: IndexSpec, values: Mapping[tuple[str, str], str], namespace: str) -> bool:
+    """Whether the copy of `spec`'s rows takes the namespace's (`ivf_bands`), from the
+    values of its org's rows by (namespace, slot)."""
+    if spec.shadow_slots and naming.is_shadow(namespace):
+        held = values.get((naming.target_of(namespace), f"{METHOD}/{spec.shadow_slots}"))
+        return held == IVF
+    return asks_clusters(spec, values, namespace)
 
 
 async def insert_copy_rows(

@@ -471,6 +471,11 @@ export function SourceDetailsDialog({
                     setNonce((n) => n + 1);
                     onChanged();
                   }}
+                  onAudienceSaved={() => {
+                    // Read again: the stored enrolments replace the draft.
+                    setNonce((n) => n + 1);
+                    onChanged();
+                  }}
                 />
               )}
               {section === "content" && (

@@ -53,6 +53,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.read_envelope import NextCall
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
+from server.memory.api.models_trust import PEOPLE_SERVED
 from server.memory.domain.code_change import UNLINKED
 from server.memory.domain.search_types import (
     PageFilters,
@@ -119,9 +120,11 @@ def split_tail(pool: list[Any], final: list[Any]) -> tuple[int, list[Any]]:
 
 
 # The hit fields a page derives on every read and never parks: the audience label is the
-# reading request's (`hit_labels.label_memory_hits`, from the ops that serve the page).
+# reading request's (`hit_labels.label_memory_hits`, from the ops that serve the page), and
+# a decision's people are its active record's, read with the class they are served under.
 _DERIVED = frozenset(
     {
+        *PEOPLE_SERVED,
         "audience_label",
         "use_guidance",
         "said_by",
@@ -148,10 +151,16 @@ def parked_row(hit: Any) -> dict[str, Any]:
     the row's digest cannot attest that passage. `code_state` holds a link state or none: a
     build that serves the page may not know another value. What a later page derives again
     (the use guidance, `said_by`, `stage`, the scope, whether it is a private note, what it
-    names of a replaced decision and the audience label) is not stored."""
+    names of a replaced decision, a decision's people and the audience label) is not
+    stored, and neither is the class a hit was served under with the people of a copied
+    decision record."""
     if not hasattr(hit, "model_dump"):
         return {key: value for key, value in dict(hit).items() if key not in _DERIVED}
     out: dict[str, Any] = hit.model_dump(exclude=set(_DERIVED))
+    if getattr(hit, "_served_class", ""):
+        # Served under the class of a copied decision record, with its people: the page
+        # stores the row's class, which its head check reads.
+        out["source_class"] = hit.source_class
     # A reply cut can park results after their explanations were hidden.
     # A continuation still needs the basis for the match and its warning.
     if "score_components" not in out:
@@ -208,13 +217,18 @@ def parked_row(hit: Any) -> dict[str, Any]:
 
 def unparked(row: dict[str, Any]) -> _MemorySearchHit | None:
     """A parked row back as a hit, with what `parked_row` kept off the wire and labelled
-    `unlinked` as a search labels one (`code_link_reads.unlinked`); None for a row this
-    build cannot read."""
+    `unlinked` as a search labels one (`code_link_reads.unlinked`), and without a
+    decision's people; None for a row this build cannot read."""
     from server.memory.api.models_search import _MemorySearchHit
     from server.memory.app.code_link_reads import unlinked
 
     r = dict(row)
     r.pop("use_guidance", None)
+    # A page parked by a build that stores a decision's people holds them as its first
+    # page read them. Every page reads the record again, and one whose read fails serves
+    # none, never those under the row's class.
+    for name in PEOPLE_SERVED:
+        r.pop(name, None)
     identity, chunk = r.pop("row_identity", None), r.pop("row_chunk", None)
     stored = str(r.pop("row_namespace", "") or "")
     row_tags = r.pop("row_tags", None)

@@ -357,6 +357,21 @@ async def state_of(src: KnowledgeSource) -> dict[str, str]:
         return await sync.mirror_state(src, mirror)
 
 
+async def channel_entries(src: KnowledgeSource) -> dict[str, dict[str, str]]:
+    """Each channel a slack source's sync state holds an entry for, by id, its defaults
+    filled (`slack_domain.channel_entry`): an explicit channel item once a turn read it,
+    and a followed channel."""
+    return entries_of(domain.json_object((await state_of(src)).get("detail", "")))
+
+
+def entries_of(detail: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """`channel_entries` of a sync state's `detail`, read already."""
+    return {
+        str(cid): slack_domain.channel_entry(raw if isinstance(raw, dict) else None)
+        for cid, raw in _stored_entries(detail).items()
+    }
+
+
 async def follow_states(
     org: str, namespace: str, sources: Sequence[KnowledgeSource]
 ) -> dict[str, dict[str, Any]]:

@@ -1023,32 +1023,38 @@ class PrHistoryMixin(CodeRepoBase):
         )
 
     async def backport_prs_titled(
-        self, org: str, ns: str, upstream: int, *, limit: int = 8
-    ) -> list[dict[str, Any]]:
-        """Merged PRs in THIS namespace's ledger titled as the backport of
-        `upstream` ("Backport #N to X: …") — a release-branch namespace's
-        record of a cherry-pick that landed, with its merge commit (the
-        ledger leg beside the tracker record). The title prefix is a
-        parameter; the ledger holds merged PRs only, so a row is a merge. The
-        aggregates are aliased away from their source columns: `title` is in
-        the WHERE, and `any(title) AS title` is the analyzer's code 184."""
-        n = int(upstream)
-        if n <= 0:
-            return []
-        return await self._ch.query_all(
+        self, org: str, ns: str, upstreams: Sequence[int], *, limit: int = 8
+    ) -> dict[int, list[dict[str, Any]]]:
+        """Upstream PR number -> the merged PRs in THIS namespace's ledger titled as its
+        backport ("Backport #N to X: ..."), newest first, at most `limit` a number (a number
+        with none has no entry): a release-branch namespace's record of a cherry-pick that
+        landed, with its merge commit (the ledger leg beside the tracker record). The number
+        is read from the title, so `#12` never matches `#123`; the ledger holds merged PRs
+        only, so a row is a merge. `title` feeds `upstream`, so the aggregate is aliased
+        away from it: `any(title) AS title` is the analyzer's code 184."""
+        number = "extract(title, '^Backport #([0-9]+) ')"
+        wanted = [str(n) for n in sorted({int(u) for u in upstreams}) if n > 0]
+        rows = await query_all_sliced(
+            self._ch,
             f"""
-            SELECT pr_number, any(title) AS pr_title, any(merge_commit_sha) AS merge_sha,
+            SELECT {number} AS upstream, pr_number,
+                   any(title) AS pr_title, any(merge_commit_sha) AS merge_sha,
                    min(merged_at) AS merged
             FROM loom.code_pr_history FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND tombstoned_at IS NULL AND startsWith(title, {{prefix:String}})
+              AND tombstoned_at IS NULL AND {number} IN {{upstreams:Array(String)}}
               {_head_bound()}
-            GROUP BY pr_number
+            GROUP BY upstream, pr_number
             ORDER BY merged DESC
-            LIMIT {{limit:UInt32}}
+            LIMIT {{limit:UInt32}} BY upstream
             """,
-            {"org": org, "ns": ns, "prefix": f"Backport #{n} ", "limit": max(1, int(limit))},
+            {"org": org, "ns": ns, "upstreams": wanted, "limit": max(1, int(limit))},
+            "upstreams",
         )
+        out: dict[int, list[dict[str, Any]]] = {}
+        for r in rows:
+            out.setdefault(int(r.pop("upstream")), []).append(r)
+        return out
 
     async def pr_file_pairs(
         self, org: str, ns: str, *, min_cooccur: int = 2, limit: int = 20000

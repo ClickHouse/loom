@@ -9,12 +9,15 @@ narrowed audience, another namespace's text, stored content, or a live result re
 one person or for an operation's own audience; and a refusal offers at most three
 records of the same registration over the tables it names, the store order kept, a
 record of another value or registration, classed `high`, or under a label the reader
-does not hold left out, and notes as served only those its bounded rewrite lists."""
+does not hold left out, and notes as served only those its bounded rewrite lists; the
+record of a statement with no parameter is a proven query as a ClickHouse read serves
+it, without its empty `example`."""
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import logging
 from collections.abc import Coroutine, Iterable, Iterator
 from datetime import UTC, datetime
@@ -29,7 +32,7 @@ from server.auth.bot_flags import BotFlags
 from server.auth.context import current_auth, set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import label_scope, naming
-from server.core.ch import current_query_tag, query_tag
+from server.core.ch import JSON_STRINGS_AS_WRITTEN, current_query_tag, query_tag
 from server.core.label_scope import LabelScope
 from server.live.app import proven
 from server.live.domain import digests
@@ -38,6 +41,8 @@ from server.live.domain.proven import (
     EXAMPLE_KEYS_READ,
     EXAMPLES_MAX,
     CitedStatement,
+    ProvenValue,
+    key_shape,
     record_key,
     run_tag,
 )
@@ -46,8 +51,10 @@ from server.live.store import proven as proven_store
 from server.memory import store as memory_store
 from server.memory.app import query as memory_query
 from server.memory.domain.labels import LabelSet
+from server.memory.store.sql import SERVED_VALUE
 from server.operations.base import Role
 from tests.fixtures.live.clickhouse import ch_operation
+from tests.unit import clickhouse_local as local
 from tests.unit._proven_rows import NAME, NS, RUN, proven_value, source_row
 from tests.unit.ch_fake import RecordingCH
 
@@ -510,6 +517,54 @@ def test_a_refusal_offers_the_registration_s_records_in_the_store_s_order(
     assert world.counted == [] and world.noted == []
     # No table of the source named: no read.
     assert asyncio.run(proven.examples(source_row(), [])) == [] and len(asked) == 1
+
+
+def _as_clickhouse_serves(value: dict[str, Any]) -> dict[str, Any]:
+    """`value` as a ClickHouse read serves the row that stores it (`SERVED_VALUE`), under
+    the session settings the client sets."""
+    as_written = ", ".join(f"{name} = {on}" for name, on in JSON_STRINGS_AS_WRITTEN.items())
+    setup = [
+        local.ddl("memory"),
+        "INSERT INTO loom.memory (org, namespace, agent, memory_key, value, value_json) "
+        "VALUES ('acme', 'n', '-', 'k', {v:String}, {v:String})",
+        f"SET {as_written}",
+    ]
+    select = f"SELECT {SERVED_VALUE} AS served FROM loom.memory"
+    [row] = local.run(setup, select, {"v": json.dumps(value)})
+    served: dict[str, Any] = json.loads(row["served"])
+    return served
+
+
+@pytest.mark.skipif(local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_the_record_of_a_statement_with_no_parameter_is_offered_as_clickhouse_serves_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A statement whose one literal shapes it is kept with no parameter and an empty
+    `example`, and a ClickHouse read serves an object without its empty objects. Fails
+    when the record as that read serves it is no proven query to a refusal's offer or to
+    the read of a shape's newest record, so that neither lists it."""
+    _keep(_cited("SELECT sku, count() AS n FROM shop.orders GROUP BY sku LIMIT 10"))
+    [write] = world.writes
+    assert (write.value["params"], write.value["example"]) == ([], {})
+    served = _as_clickhouse_serves(write.value)
+    assert "example" not in served and served["params"] == []
+    assert ProvenValue.model_validate(served) == ProvenValue.model_validate(write.value)
+    record = _record(write.memory_key, served)
+
+    async def keys(*_: Any, **__: Any) -> list[str]:
+        return [write.memory_key]
+
+    async def shared_rows(org: str, ns: str, keys: list[str], **_: Any) -> list[Any]:
+        return [record]
+
+    monkeypatch.setattr(proven.store, "example_keys", keys)
+    monkeypatch.setattr(proven.store, "shape_keys", keys)
+    monkeypatch.setattr(proven, "shared_rows", shared_rows)
+    [(offered, query)] = asyncio.run(proven.examples(source_row(), ["shop.orders"]))
+    assert offered is record and (query.params, query.example) == ([], {})
+    shape12 = key_shape(write.memory_key)
+    newest = asyncio.run(proven.newest_examples(source_row(), [shape12]))
+    assert list(newest) == [shape12] and newest[shape12][1].example == {}
 
 
 def test_only_the_records_a_bounded_rewrite_lists_are_served(world: _World) -> None:

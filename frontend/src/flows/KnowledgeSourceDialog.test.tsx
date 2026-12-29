@@ -26,6 +26,7 @@ import { useStore } from "../lib/state";
 import {
   ATTENDEES_ONLY_TEXT,
   MIRRORED_NOT_MINED,
+  NOT_SHOWN_TO_ALL_NOT_MINED,
   notRemovedForGoodMessage,
   PRIVACY_WORDS,
   RECORDING_PER_ITEM_LINE,
@@ -764,13 +765,25 @@ describe("AddSourceDialog", () => {
   it("sends no mining switch by default, true or false once chosen, and none for a source never mined", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
     renderAdd();
-    // A Drive source is rolling, which is never mined: the reason, and no control.
+    // A Drive source is rolling, mined only once turned on: its switch starts off, and
+    // says what turning it on purges and the shortest window it needs.
     await fill();
-    expect(screen.queryByLabelText(MINING)).toBeNull();
-    expect(screen.getByText(`${MINING}: Off: rolling sources are not mined`)).toBeInTheDocument();
+    const drive = screen.getByRole("switch", { name: MINING });
+    expect(drive).not.toBeChecked();
+    expect(drive).toBeEnabled();
+    expect(
+      screen.getByText(
+        /^On: decisions and what is derived from them are purged with the window, even when confirmed\. Needs a window of at least 4 days\.$/,
+      ),
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     await screen.findByText(/lists 12 documents/);
     expect(sentBody(0)).not.toHaveProperty("mine_decisions");
+    await userEvent.click(drive);
+    expect(drive).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(1)).toMatchObject({ mine_decisions: true, dry_run: true });
     cleanup();
     vi.mocked(addKnowledgeSource).mockClear();
 
@@ -2204,6 +2217,25 @@ describe("AddSourceDialog's Who reads", () => {
     expect(addKnowledgeSource).toHaveBeenCalledTimes(2);
     expect(sentBody(1)).not.toHaveProperty("access");
     expect(vi.mocked(addKnowledgeSource).mock.calls[1]?.[3]).toBe(HASH);
+  });
+
+  // Fails when a per-item pick of a rolling source keeps its mining switch, or sends the
+  // switch turned on before the pick: the server mines only a collection-wide source.
+  it("shows why a per-item rolling source is not mined and sends no switch", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      dryRun ? answer(true, { paths: BOTH }) : answer(false, { access_rule: PER_ITEM_RULE }),
+    );
+    const onAdded = renderAdd();
+    await fill();
+    await userEvent.click(screen.getByRole("switch", { name: MINING }));
+    await check();
+    fireEvent.click(screen.getByRole("radio", { name: "Per item" }));
+    expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
+    expect(screen.getByText(`${MINING}: ${NOT_SHOWN_TO_ALL_NOT_MINED}`)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(sentBody(1)).toMatchObject({ access: "mirrored", dry_run: false });
+    expect(sentBody(1)).not.toHaveProperty("mine_decisions");
   });
 
   it("drops the check and its offers when another field changes after a pick", async () => {

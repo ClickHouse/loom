@@ -48,8 +48,8 @@
   configuration after store proof, with the claimed generation and exact observed pair;
 - `DELETE /cells/v1/operator/cells/<cell>`: `loom cell remove` removes the row of a cell
   that is `attaching` with no placement;
-- `/cells/v1/operator/moves/...`: `loom cell move` checks, opens, reads, takes over, aborts
-  and releases an org's move between cells (`server/router/move_routes.py`);
+- `/cells/v1/operator/moves/...`: `loom cell move` checks, opens, reads, takes over, flips,
+  aborts and releases an org's move between cells (`server/router/move_routes.py`);
 - `GET /livez` and `GET /readyz` (the directory answers, read at most once a second).
 
 Every refusal of a placement writes nothing. A malformed placement body answers 400; the
@@ -1954,8 +1954,19 @@ def build_app(router: Router | None = None) -> Starlette:
             Route(f"{moves_at}/{{move}}", move_routes.get, methods=["GET"]),
             Route(f"{moves_at}/{{move}}/owner", move_routes.owner, methods=["POST"]),
             Route(f"{moves_at}/{{move}}/waited", move_routes.waited, methods=["POST"]),
+            Route(f"{moves_at}/{{move}}/org", move_routes.org, methods=["GET"]),
+            Route(f"{moves_at}/{{move}}/flipping", move_routes.flipping, methods=["POST"]),
+            Route(f"{moves_at}/{{move}}/flipped", move_routes.flipped, methods=["POST"]),
             Route(f"{moves_at}/{{move}}/abort", move_routes.abort, methods=["POST"]),
             Route(f"{moves_at}/{{move}}/release", move_routes.release, methods=["POST"]),
+            Route(f"{moves_at}/{{move}}/backed-up", move_routes.backed_up, methods=["POST"]),
+            Route(f"{moves_at}/{{move}}/removing", move_routes.removing, methods=["POST"]),
+            Route(f"{moves_at}/{{move}}/done", move_routes.done, methods=["POST"]),
+            Route(f"{moves_at}/{{move}}/restored", move_routes.restored, methods=["POST"]),
+            Route(f"{moves_at}/{{move}}/recovered", move_routes.recovered, methods=["POST"]),
+            Route(f"{moves_at}/recovery", move_routes.recovery, methods=["POST"]),
+            Route(f"{moves_at}/placed", move_routes.placed, methods=["POST"]),
+            Route(f"{moves_at}/arrivals", move_routes.arrivals, methods=["POST"]),
             Route(
                 "/cells/v1/operator/cells/{cell}/administration",
                 router.administration_cells,

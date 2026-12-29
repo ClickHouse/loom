@@ -97,9 +97,10 @@ CONTENT_KEYS: Final = frozenset({"content", "text", "title", "summary", "query",
 # its append once the journal takes it (`governance_journal_store`): ids, the governance
 # tables' columns that name who made, holds or owns a row, a requester (an erasure's, a
 # source rule's) and the digest a long one is named by (`text_field`), an erasure's scope,
-# a blacklist pattern, and the person columns of a keep-out entry's row record. A person
-# hash is salted by the org alone, so a guessed email would reverse it; sealed, it reads
-# only while its month key exists.
+# a blacklist pattern, the person columns of a keep-out entry's row record, and a source's
+# audience bindings, whose members hold a digest of their accountable person's login
+# handle. A person hash is salted by the org alone, so a guessed email would reverse it;
+# sealed, it reads only while its month key exists.
 SEALED_KEYS: Final = frozenset(
     {
         "actor",
@@ -139,6 +140,7 @@ SEALED_KEYS: Final = frozenset(
         "uid_sha256",
         "form_sha256",
         "selected",
+        "audience_admission",
     }
 )
 # A keep-out entry's columns that hold document and item address hashes, not a person's:
@@ -631,6 +633,29 @@ _PATHS: dict[str, PathRule] = {
             "deletes the bitmap rows that hold a deleted access group's index and inserts "
             "them again from the groups the namespace keeps: a bitmap only narrows a "
             "search's candidates, and the head check decides what is served"
+        ),
+    ),
+    # A content slice's training deleting every generation of a model's space but the one
+    # it keeps (`vector_codes.delete_centres_but`, `delete_codes_but`).
+    "knowledge.vector_training": PathRule(
+        "housekeeping",
+        frozenset({"content.vector_centres", "content.vector_codes"}),
+        "worker",
+        reason=(
+            "deletes the centres and code rows of a generation no search reads: the one a "
+            "training replaced once the next is complete, or one a stopped training left "
+            "incomplete; the generation kept holds a code row of every chunk"
+        ),
+    ),
+    # A content slice's centre recompute replacing its centres (`vector_codes.replace_centres`).
+    "knowledge.centre_recompute": PathRule(
+        "housekeeping",
+        frozenset({"content.vector_centres"}),
+        "worker",
+        reason=(
+            "deletes the centre rows a recompute replaced with the unit means of what their "
+            "lists keep, after inserting the new ones: a centre is derived from the code "
+            "rows, which stay"
         ),
     ),
     "reembed.delete_old": PathRule(

@@ -13,9 +13,9 @@ row makes an org held.
 
 A move's fence, `tenancy_fence` with `loom.tenancy_fence()` (migration 192), judges every
 session's write of an org's row, marked or not, by the state of the org's tenancy row
-(docs/architecture/cells.md, "Moving an org"). A move puts it on its cell's tables for its
-length (`create_statement`), so no cell pays for it outside a move; `missing` names an
-edited function.
+(docs/architecture/cells.md, "Moving an org"). A move puts it on its cells' tables for its
+length (`put_fence`, `drop_fence`), so no cell pays for it outside a move; `missing` names
+an edited function.
 
 `ensure` creates the triggers on a fully prepared cell in `enforced` at a migrating boot,
 the guard with them, and `missing` names what a cell's triggers lack for `loom doctor`.
@@ -51,6 +51,9 @@ FENCE_TRIGGER = "tenancy_fence"
 # is not outside the first attach: its org scan (`server/cli/cell_scan.py`) reads every
 # table with an `org` column, the registry's replica aside, and places the orgs it finds.
 EXCLUDED = frozenset({"tenancy", "idempotency", "idempotency_fences", "answer_keys", "orgs"})
+# The excluded tables a move's fence still judges: a call's replay row and its fence are
+# written in the call's own transaction.
+FENCED_EXCLUDED = frozenset({"idempotency", "idempotency_fences"})
 # A table's DDL waits this long for its lock a try, LOCK_ATTEMPTS tries LOCK_RETRY_S
 # apart: a boot never queues behind a long transaction (and every write of the table
 # behind it; readers do not wait on its lock).
@@ -288,6 +291,35 @@ async def ensure(conn: Any) -> None:
     for r, names in _planned(tables):
         if sqls := _table_statements(r["relname"], names, present):
             await _run_ddl(conn, r["relname"], sqls)
+
+
+def fenced_names(rows: list[Any]) -> list[str]:
+    """The tables a move puts its fence on, from rows `ORG_TABLES` read: every guarded org
+    table and the idempotency tables."""
+    return [r["relname"] for r in rows if r["relname"] not in EXCLUDED - FENCED_EXCLUDED]
+
+
+async def put_fence(conn: Any) -> list[str]:
+    """Put a move's fence on each table `fenced_names` lists that lacks it (or enable it),
+    each table's DDL run as `ensure` runs it; the tables left without it, whose lock was not
+    taken or which this role cannot alter."""
+    present = await _triggers(conn, (FENCE_TRIGGER,))
+    left = []
+    for table in fenced_names(await conn.fetch(ORG_TABLES)):
+        sqls = _table_statements(table, (FENCE_TRIGGER,), present)
+        if sqls and (await _run_ddl(conn, table, sqls, warn=False)).answer != "applied":
+            left.append(table)
+    return left
+
+
+async def drop_fence(conn: Any) -> list[str]:
+    """Drop a move's fence from every table that carries it; the tables it is left on."""
+    left = []
+    for table, _ in sorted(await _triggers(conn, (FENCE_TRIGGER,))):
+        sql = f"DROP TRIGGER IF EXISTS {FENCE_TRIGGER} ON loom.{_ident(table)}"
+        if (await _run_ddl(conn, table, [sql], warn=False)).answer != "applied":
+            left.append(table)
+    return left
 
 
 async def planned_tables(conn: Any) -> list[str]:
