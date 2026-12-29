@@ -6601,9 +6601,9 @@ async def test_a_rewrite_over_an_edge_that_moved_is_listed_as_left(monkeypatch, 
 async def test_a_run_with_no_edge_to_write_settles_when_writes_stop_after_its_candidates(
     monkeypatch,
 ) -> None:
-    """Fails when the edge step asks `may_write` with no edge to write: a sync run whose
-    lease ends after its last candidate reads as stopped, and the sync mines its
-    document again with a full model run."""
+    """Fails when the edge step asks `may_write` with no edge to write: a mining run whose
+    lease ends after its last candidate reads as stopped, and the decision mining worker
+    mines its document again with a full model run."""
     c = _candidate()
     world = _World(monkeypatch, [c])
     world.record(_key(c), _same_fields(c), files=[HEADER])
@@ -6834,7 +6834,8 @@ async def test_the_authors_of_the_runs_rows_are_read_sequentially(monkeypatch) -
 @pytest.mark.asyncio
 async def test_a_failed_edge_write_is_no_refusal(monkeypatch) -> None:
     """Fails when an edge the run could not write counts as a refused write, which makes
-    the sync mine the document again with a full model run that cannot repair it."""
+    the decision mining worker mine the document again with a full model run that cannot
+    repair it."""
     from server.knowledge.app.decision_mining import counts_as_try
     from server.memory.store import decision_sources
 
