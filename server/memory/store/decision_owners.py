@@ -76,12 +76,13 @@ def open_owned_sql(params: dict[str, Any], owner_tags: Sequence[str] | None) -> 
 # paged by, so a read of them that stops at a row bounds the queue's page there.
 SAID_AT: Final = "toDateTime64(ifNull(valid_at, created_at), 3, 'UTC')"
 # The open owned rows of one namespace, newest said first, each with its owner tags, after
-# the position the cursor binds when the read continues one.
+# the position the cursor binds when the read continues one. The label condition alone
+# names the namespace, so the rows of its derived shadow the condition lets in are read too.
 _OWNED_ROWS: Final = f"""
 SELECT memory_key, toString(memory_id) AS mid, agent, user_id, session_id, source_class,
        {SAID_AT} AS said, arrayFilter(t -> startsWith(t, '{OWNER_TAG}'), tags) AS owners
 FROM loom.memory FINAL
-WHERE org = {{org:String}} AND namespace = {{ns:String}} AND /*label*/ AND /*open*/ /*after*/
+WHERE org = {{org:String}} AND /*label*/ AND /*open*/ /*after*/
 ORDER BY said DESC, memory_key, mid
 LIMIT {{limit:UInt32}}"""
 _OWNED_AFTER: Final = (
@@ -112,10 +113,12 @@ async def open_owned_rows(
     """The open decision rows of `namespace` whose tags hold one of `owner_tags`, or with
     None any owner tag, newest said first (then by key and id, the review queue's order),
     after the `(said, memory_key, memory_id)` position `after`, at most `limit`, under the
-    request's label condition. One statement; none for an empty `owner_tags`."""
+    request's label condition, which lets in the rows of the namespace's derived shadow the
+    request reads, of which a mirror has none: no shadow of a reserved name is read. One
+    statement; none for an empty `owner_tags`."""
     if owner_tags is not None and not owner_tags:
         return []
-    params: dict[str, Any] = {"org": org, "ns": namespace, "limit": limit}
+    params: dict[str, Any] = {"org": org, "limit": limit}
     if after is not None:
         params |= {"ct": after[0], "ck": after[1], "cm": after[2]}
     sql = _OWNED_ROWS.replace("/*open*/", open_owned_sql(params, owner_tags))
