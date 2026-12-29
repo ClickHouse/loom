@@ -96,6 +96,22 @@ def is_item_key(text: str) -> bool:
     return is_decision_key(text) and _ITEM_KEY.search(text) is not None
 
 
+# A per-item decision's key where a text holds it, its `:` and `~` as written or
+# percent-encoded: `addresses.decision_address` writes the key's `:` as `%3A`.
+_ITEM_KEY_WITHIN: Final = re.compile(
+    rf"{SCHEMA_NAME}(?::|%3[Aa])[0-9a-f]{{{KEY_HEX}}}(?:~|%7[Ee])[0-9a-f]{{{ITEM_KEY_HEX}}}"
+)
+
+
+def names_item_key(text: str) -> bool:
+    """Whether `text` holds a per-item decision's key (`is_item_key`), whole or within it:
+    the key, a decision's address (`decision:<collection>/decision%3A<hex>~<hex>`), a
+    citation (`memory:<collection>/<key>`) or a text that quotes one. Each carries the
+    digest of the key's list origin. A key spelled in upper case is no key the server
+    writes or reads."""
+    return _ITEM_KEY_WITHIN.search(text) is not None
+
+
 def may_retire(user_id: str, session_id: str, writer_user_id: str, writer_session_id: str) -> bool:
     """Whether a new decision's writer may retire a decision row of (`user_id`,
     `session_id`) at another key: a team row, or the writer's own, of its user in no

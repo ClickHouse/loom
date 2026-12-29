@@ -2346,7 +2346,7 @@ touched a labelled row, or, in an org that may hold one, of a keyed call refused
 it would (a check of its arguments, a rate tier, the bot's cost, the admission, the history policy, a resend while the
 first send runs, a store that does not answer), withholds its arguments and says so (`args_withheld`;
 [the request ledger of labelled rows](../architecture/labels.md#the-request-ledger-of-labelled-rows)), as does the row
-of a call whose arguments, or the answer fields the row copies, name a per-item decision's key
+of a call whose arguments, the answer fields the row copies or its error message hold a per-item decision's key
 ([per-item decisions](../architecture/decision-lineage.md#per-item-decisions)), and a leaf whose
 `args_equal` resolves cannot tell whether such a call, among those that meet its `success` condition, is one it asks
 about, unless the row keeps every argument the leaf compares: a withheld row keeps closed labels such as `hook_event`,

@@ -1388,7 +1388,7 @@ def _emit_mcp_event(
         impersonated_by=acting_party(current_auth()),
         server_fault=answered_unverified(),
         withhold_args=not connection
-        and ledger_withholds_arguments(raw_args, answer, keep_result_names=keep_names),
+        and ledger_withholds_arguments(raw_args, answer, keep_result_names=keep_names, error=error),
         **sli_columns(op_name, "mcp"),
     )
 

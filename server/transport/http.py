@@ -1367,7 +1367,9 @@ def _emit_event(
         keep_result_names=keep_names,
         answered=answered,
         server_fault=answered_unverified(),
-        withhold_args=ledger_withholds_arguments(raw_body, answer, keep_result_names=keep_names),
+        withhold_args=ledger_withholds_arguments(
+            raw_body, answer, keep_result_names=keep_names, error=error
+        ),
         **sli_columns(op.name, "http"),
     )
 

@@ -2181,9 +2181,7 @@ def _copied_result_field(key: Any, value: Any, names: bool) -> bool:
 
 
 # The answer fields `project_result` may copy, as `model_dump` takes a selection.
-_COPIED_RESULT_FIELDS: Final = MappingProxyType(
-    dict.fromkeys(IDENTIFIER_KEYS - IDENTITY_KEYS, True)
-)
+_COPIED_RESULT_FIELDS: Final[set[str]] = set(IDENTIFIER_KEYS - IDENTITY_KEYS)
 
 
 def result_identifier_texts(result: Any, *, names: bool = True) -> list[str]:
@@ -2194,8 +2192,9 @@ def result_identifier_texts(result: Any, *, names: bool = True) -> list[str]:
     long one or its entry cap drops the field. A nested field, or a top-level field of
     another name, leaves the row a count at most. The other entries `project_result` writes
     hold counts, flags, timings, closed words and a reranker's or a document set's name,
-    whose forms take no `~`, which a per-item decision's key holds
-    (`server.transport._common.ledger_withholds_arguments`)."""
+    whose forms take no `~` and no `%`, so no per-item decision's key
+    (`server.transport._common.ledger_withholds_arguments`). Raises what dumping a model
+    raises: the caller decides what an answer it cannot read means."""
     if hasattr(result, "model_dump"):
         result = result.model_dump(include=_COPIED_RESULT_FIELDS)
     if not isinstance(result, dict):

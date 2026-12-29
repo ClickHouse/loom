@@ -225,9 +225,10 @@ def _payload_free_args(op_name: str, withheld: bool, result: Any) -> dict[str, s
     arguments are `withheld` (`request_work.args_withheld`): one that wrote, removed or
     was served a labelled row is filed under the target, whose every reader reads the
     ledger, and its key, ids, URIs and hashes name that row; one refused before anything
-    could tell repeats a call that may have touched one; and one whose arguments, or the
-    answer fields it copies, name a per-item decision's key (`withhold_args`) would hold a
-    digest of the list its decision was mined from, for readers that list does not admit.
+    could tell repeats a call that may have touched one; and one whose arguments, the
+    answer fields it copies or its error message hold a per-item decision's key, alone or
+    in an address or a text (`withhold_args`), would hold a digest of the list its
+    decision was mined from, for readers that list does not admit.
     Such a row says so (`ARGS_WITHHELD`), so a history policy leaf that compares arguments
     counts it as a call it may ask about."""
     from server.operations.registry import retains_no_payload
@@ -504,8 +505,8 @@ def emit_agent_event(
     refusal recorded without its exception, or an answer given as if refused
     because a read could not be made (`row_in_scope`'s found=False).
     `withhold_args`: the transport's word that a request's row keeps no argument of its
-    call, beside the request's own (`request_work.args_withheld`): its arguments, or the
-    answer fields it copies, name a per-item decision's key
+    call, beside the request's own (`request_work.args_withheld`): its arguments, the
+    answer fields it copies or its error message hold a per-item decision's key
     (`server.transport._common.ledger_withholds_arguments`).
 
     Absent accumulator → zero cost/token attribution. `raw_args` is the
