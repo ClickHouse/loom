@@ -38,6 +38,7 @@ from typing import Any
 
 from server.core.rmt_carry import send_bound_s
 from server.core.write_deadline import DEADLINE_S
+from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
 from server.erasure.domain.scopes import SESSION_NAMESPACE_COLUMNS, session_columns
 
@@ -781,12 +782,28 @@ def gone(w: Write, erasures: Sequence[Erasure]) -> bool:
 
 def owed_version(ws: Sequence[Write], r: Read, erasures: Sequence[Erasure]) -> Write | None:
     """The write of `ws`, the writes of the key `r` asked for, whose version `r` must answer or
-    pass. None when no version was acknowledged before it, or a delete or an erasure may have
-    removed the row."""
+    pass. None when no version was acknowledged before it, a delete or an erasure may have
+    removed the row, or `r` may have been fenced."""
     w = _floor(ws, r)
-    if w is None or gone(w, erasures) or (not r.found and _deleted_since(ws, w, r)):
+    if w is None or gone(w, erasures):
+        return None
+    if not r.found and (_deleted_since(ws, w, r) or _fenced(w, r, erasures)):
         return None
     return w
+
+
+def _fenced(w: Write, r: Read, erasures: Sequence[Erasure]) -> bool:
+    """Whether memory.history withheld `w`'s key: it lists nothing in the scope of an erasure
+    that was unfinished when the read began, or that ended up to LEDGER_CLOCK_MARGIN_S before
+    it. The server counts from the read's whole second, rounded down."""
+    since = r.sent - 1.0 - LEDGER_CLOCK_MARGIN_S
+    return r.op == "memory.history" and any(
+        e.holds(w)
+        and e.state != "refused"
+        and e.t_send <= r.answered
+        and (e.t_done is None or e.t_done >= since)
+        for e in erasures
+    )
 
 
 def _monotonic(
