@@ -1822,8 +1822,10 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   from the mirror's copies. An unreviewed decision another source also supports is
   removed too when one of this source's documents wrote one of its versions, and that
   source's documents are mined again, within its budget, to state it from their own
-  words. Each kept decision is split by version: a version only the source's documents
-  support moves to a decision only each document's readers see, and one another source
+  words; the answer's `degraded` counts those the switch could not ask
+  (`decisions_unasked`), whose decision comes back at their next change. Each kept
+  decision is split by version: a version only the source's documents support moves to
+  a decision only each document's readers see, and one another source
   also supports stays, stated again from that source's words when the source's document
   gave its text; a version that cannot be stated again (no person of that source was told
   a model reads it, or the switch reached its cap) moves too. `decisions.affected` lists
@@ -1837,10 +1839,11 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   or its copy's key holds another decision, does not hold the copies: the answer's
   `decisions_left` note names it, by reason (`edited: <key>; refused: <key>`). Once
   nothing a rerun may split is left, or after a day, the copies go. A split still owed
-  then is run again by the worker that retires copies until it leaves nothing, and a
-  decision left for a person stays readable to the whole collection until a run splits
-  it: that worker's status counts those its passes leave (`narrowed_for_a_person` in the
-  `counts` of `GET /v1/admin/workers.status`, which `loom workers status` and the
+  then is run again by the worker that retires copies until it leaves nothing, once a
+  day while all it leaves waits for a person, and a decision left for a person stays
+  readable to the whole collection until a run splits it: that worker's status counts
+  those its passes leave (`narrowed_for_a_person` in the `counts` of
+  `GET /v1/admin/workers.status`, which `loom workers status` and the
   dashboard's Health page show). The Review queue lists a decision whose
   kept version was stated again as `returned` until a person confirms it, naming who had
   confirmed that version

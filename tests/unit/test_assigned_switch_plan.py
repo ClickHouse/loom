@@ -699,6 +699,31 @@ def test_a_narrowing_names_each_decision_left_for_a_person_with_why(
     ]
 
 
+@pytest.mark.parametrize(
+    ("unasked", "counted"), [(1, "1 document"), (2, "2 documents")], ids=["one", "several"]
+)
+def test_a_narrowing_that_leaves_nothing_counts_the_documents_an_ask_missed(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch, unasked: int, counted: str
+) -> None:
+    """A document another source holds whose decision the switch's run retired, and that
+    the run failed to ask to be mined again, keeps no edge any later run could find. Fails
+    when a run that left no decision answers nothing about such documents, which its
+    private work logs nowhere."""
+    _assign()
+
+    async def split(
+        row: KnowledgeSource, queued_at: str, spent: Callable[[], bool]
+    ) -> decision_narrowing.Narrowed:
+        return decision_narrowing.Narrowed(retired=["decision:a"], unasked=unasked)
+
+    monkeypatch.setattr(assigned.source_narrowing, "split_decisions", split)
+    with degradations.scoped() as noted:
+        asyncio.run(assigned._narrow_decisions(registry.rows["notes"], "2026-03-01T09:00:00+00:00"))
+    assert [str(n) for n in noted] == [
+        f"knowledge.source.worker_assign: decisions_unasked ({counted})"
+    ]
+
+
 def test_a_full_turn_request_writes_its_changes_in_its_own_state_write(
     registry: _Registry, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -9,8 +9,10 @@ rerun may split: one left keeps the source's edges, so the next pass finds it ag
 SPLIT_WAIT_SECONDS the copies retire with such a decision left. The switch marks the split
 owed in the source's sync state (`source_narrowing.SPLIT_OWED`), and so does a pass whose
 run leaves any decision for an entry with no mark, so whichever build retires the copies,
-the copy age scan runs the split again each pass once the entry is gone, until it leaves
-none, one left for a person included. What the runs leave is counted on the pass
+the copy age scan runs the split again once the entry is gone, until it leaves none, one
+left for a person included: each pass, or once a SPLIT_WAIT_SECONDS while its last run
+left only decisions held for a person, which each pass counts from that run's note
+meanwhile (`SPLIT_HELD`). What the runs leave is counted on the pass
 (`narrowed_for_a_person`, `narrowed_unasked`).
 
 An imported copy is a cache of an upstream the namespace reads through one connection.
@@ -131,8 +133,13 @@ SCAN_SECONDS = 15.0  # not a setting: the copy age scan's share of the pass, a q
 # not a setting: how long the entry of a narrowing waits for its source's kept decisions
 # to be split before it retires the copies with some left that a rerun may split; past
 # it, the split stays owed (`source_narrowing.SPLIT_OWED`) rather than holding every
-# document of the source
+# document of the source; and how long the copy age scan counts the decisions an owed
+# split held for a person from its note (`SPLIT_HELD`) before it runs that split again
 SPLIT_WAIT_SECONDS = 86_400.0
+# The key of a narrowed source's sync state under which the copy age scan notes the run of
+# its owed split that left only decisions held for a person (`Narrowed.final`): the switch
+# it ran under, when it ran and how many it left (`_split_owed`).
+SPLIT_HELD = "decisions_split_held"
 # not a setting: the share of the pass that retires a removed org identity source's evidence
 ORPHAN_SECONDS = 10.0
 # not a setting: the share of the pass that stamps grace deadlines; one stamp is one write
@@ -163,9 +170,10 @@ class Expired:
     # alert window of their deadline, and those past it, which serve nothing.
     ack_due_soon: int = 0
     ack_withheld: int = 0
-    # What the pass's runs of a narrowed source's split left (`decision_narrowing.Narrowed`):
-    # decisions left for a person, which stay readable to every reader of the collection,
-    # and other sources' documents left unasked to be mined again.
+    # What the pass's runs of a narrowed source's split left (`decision_narrowing.Narrowed`),
+    # or the last run's note says it left (`SPLIT_HELD`): decisions left for a person, which
+    # stay readable to every reader of the collection, and other sources' documents left
+    # unasked to be mined again.
     narrowed_for_a_person: int = 0
     narrowed_unasked: int = 0
 
@@ -366,10 +374,11 @@ async def _expire_unverified(
     lease before its namespace's sources lease is taken. Each source whose narrowing still
     owes its split costs one read of its registration and of its retirement entries, and,
     once those are gone, a run of that split, which starts no decision past the scan's
-    time (`_split_owed`). A namespace with a mirrored source costs one read of its mirror
-    and one count of the stale lists there (`_stale_lists`). A page, state, copy or lease
-    read that fails ends the scan where it stands and queues nothing more: a state that
-    cannot be read is never taken for one that is missing."""
+    time, unless a run of it in the last SPLIT_WAIT_SECONDS left only decisions held for a
+    person, which costs nothing (`_split_owed`). A namespace with a mirrored source costs
+    one read of its mirror and one count of the stale lists there (`_stale_lists`). A
+    page, state, copy or lease read that fails ends the scan where it stands and queues
+    nothing more: a state that cannot be read is never taken for one that is missing."""
     at = after
     try:
         page = await store.assigned_sources_page(after)
@@ -603,12 +612,20 @@ async def _split_owed(
     mark once the split leaves no decision, or once the source is read by the whole
     namespace again, whose widening moves the mirror's decisions back. A decision left for
     a person keeps the mark, so each scan counts it while it stays readable to the whole
-    namespace and splits it once a person frees it. One source's failure is noted and the
-    scan goes on."""
+    namespace and splits it once a person frees it. A run that leaves only such decisions
+    is noted beside the mark (`SPLIT_HELD`), and until SPLIT_WAIT_SECONDS after it each
+    scan counts them from the note instead of running the split again, which would read
+    each one's review state, gate and history again for nothing until a person acts. One
+    source's failure is noted and the scan goes on."""
     queued_at = str(detail.get(source_narrowing.SPLIT_OWED) or "")
-    if not queued_at or budget.exhausted():
+    if not queued_at:
         return
     try:
+        if row.access == MIRRORED_ACCESS and (held := _held(detail, queued_at)) is not None:
+            found.narrowed_for_a_person += held
+            return
+        if budget.exhausted():
+            return
         with sequential_reads():
             src = await store.get_source(row.org, row.namespace, row.name)
             if src is None or src.source_id != row.source_id:
@@ -624,15 +641,37 @@ async def _split_owed(
                 set_worker_identity(WORKER, org=row.org, namespace=row.namespace)
                 out = await source_narrowing.split_decisions(src, queued_at, budget.exhausted)
             found.add_split(out)
+            if out.final:
+                note = {"switch": queued_at, "ran_at": utc_now().isoformat(), "held": len(out.left)}
+                await _while_owed(src, queued_at, {SPLIT_HELD: note})
             if not out.settled:
                 return
-        async with source_ops.sources_lease(src.org, src.namespace):
-            state = await source_ops._read_state(src)
-            owed = source_narrowing.SPLIT_OWED
-            if json_object(state.get("detail", "")).get(owed) == queued_at:
-                await source_ops._update_state(src, state, {}, dropped=[owed])
+        await _while_owed(src, queued_at, {}, dropped=(source_narrowing.SPLIT_OWED, SPLIT_HELD))
     except Exception:  # noqa: BLE001 — one source's owed split must not stop the scan
         _failure()
+
+
+def _held(detail: Mapping[str, Any], queued_at: str) -> int | None:
+    """How many decisions held for a person the split owed since `queued_at` left, by the
+    note of its last run in the sync state detail `detail` (`SPLIT_HELD`), while that run
+    is younger than SPLIT_WAIT_SECONDS; None when the split is due again."""
+    note = detail.get(SPLIT_HELD)
+    if not isinstance(note, dict) or note.get("switch") != queued_at:
+        return None
+    age = utc_now() - as_aware_utc(datetime.fromisoformat(note["ran_at"]))
+    return int(note["held"]) if age.total_seconds() < SPLIT_WAIT_SECONDS else None
+
+
+async def _while_owed(
+    src: KnowledgeSource, queued_at: str, changes: dict[str, Any], *, dropped: Sequence[str] = ()
+) -> None:
+    """Merge `changes` into `src`'s sync state, without the keys `dropped`, under its
+    namespace's sources lease, while that state still marks owed the split of the switch
+    queued at `queued_at` (`source_narrowing.SPLIT_OWED`)."""
+    async with source_ops.sources_lease(src.org, src.namespace):
+        state = await source_ops._read_state(src)
+        if json_object(state.get("detail", "")).get(source_narrowing.SPLIT_OWED) == queued_at:
+            await source_ops._update_state(src, state, changes, dropped=dropped)
 
 
 def _split_waited(item: queue.Retirement) -> bool:

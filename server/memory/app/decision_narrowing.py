@@ -932,9 +932,9 @@ async def _settle(change: _Change, read: _Read, seen: _Seen) -> tuple[str, froze
     the mirror holding its copy, and the items' edges are dropped (`narrowing_plan`), with
     another source's edge that supports only versions that leave, whose document is then
     asked to be mined again (`decision_moves.mine_again`), as a whole purge asks, each one
-    an ask did not reach counted. ('',
-    the versions that stay), else (why it was left, ()): `busy`, or `changed`, which a
-    decision none of whose versions would stay any more is too."""
+    an ask did not reach counted. ('', the versions that stay), else (why it was left,
+    ()): `busy`, or `changed`, which a decision none of whose versions would stay any more
+    is too."""
     org, key = change.org, extractor_key(change.collection, read.memory_key)
     try:
         async with decision_review.review_lease(org, str(read.head.memory_id)):

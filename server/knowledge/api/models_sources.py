@@ -6101,8 +6101,8 @@ class KnowledgeSourceAssignedItem(BaseModel):
     id: str = Field(..., max_length=MAX_ITEM_ID_BYTES)
 
 
-# The most kept decisions a narrowing's preview lists; not a setting: a wire bound
-# clients validate against.
+# not a setting: the wire bound on the kept decisions a narrowing's preview lists, which
+# clients validate against
 AFFECTED_DECISIONS_MAX = 100
 
 

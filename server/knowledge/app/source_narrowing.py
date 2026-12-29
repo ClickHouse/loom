@@ -22,9 +22,9 @@ from server.memory.app import decision_narrowing
 
 # The key of a source's sync state under which the split of its narrowing is owed: the
 # `queued_at` of the switch's entry, which names the change its re-derivations are queued
-# under (`change_id`). Once the entry is gone the copy age scan runs the split again each
-# pass until a run leaves no decision, one left for a person included, which it counts
-# meanwhile (`source_retirements._split_owed`).
+# under (`change_id`). Once the entry is gone the copy age scan runs the split again until
+# a run leaves no decision, one left for a person included, which it counts meanwhile
+# (`source_retirements._split_owed`).
 SPLIT_OWED = "decisions_split_owed"
 
 

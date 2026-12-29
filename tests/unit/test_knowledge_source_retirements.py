@@ -1056,8 +1056,54 @@ def test_the_copy_age_scan_runs_an_owed_split_until_it_leaves_no_decision(
     assert states[row.source_id]["n"] == 1
     assert (found.narrowed_for_a_person, found.narrowed_unasked) == (kept, 2)
     again = _scan_split(row, states)
-    assert runs == ["T"] * (2 if left else 1)
+    assert runs == ["T"] * (2 if left and not kept else 1)
     assert again.narrowed_for_a_person == kept
+
+
+def test_a_split_that_left_only_decisions_for_a_person_runs_again_only_past_its_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the copy age scan runs again, within SPLIT_WAIT_SECONDS, an owed split
+    whose last run left only decisions held for a person, each run reading every such
+    decision's review state and history again until a person acts; when a scan meanwhile
+    stops counting them, or counts again the documents that run left unasked; or when the
+    split does not run again once the wait is over, which splits one a person freed."""
+    out = decision_narrowing.Narrowed(
+        left={"decision:a": "edited", "decision:b": "refused"}, unasked=1
+    )
+    row, states, runs = _owing(monkeypatch, MIRRORED_ACCESS, out)
+    first = _scan_split(row, states)
+    note = states[row.source_id][cleanup.SPLIT_HELD]
+    assert (note["switch"], note["held"]) == ("T", 2)
+    again = _scan_split(row, states)
+    assert runs == ["T"]
+    assert (first.narrowed_for_a_person, first.narrowed_unasked) == (2, 1)
+    assert (again.narrowed_for_a_person, again.narrowed_unasked) == (2, 0)
+    waited = timedelta(seconds=cleanup.SPLIT_WAIT_SECONDS + 1)
+    ran_at = (datetime.fromisoformat(note["ran_at"]) - waited).isoformat()
+    states[row.source_id][cleanup.SPLIT_HELD] = {**note, "ran_at": ran_at}
+    out.left = {}  # a person freed both
+    _scan_split(row, states)
+    assert runs == ["T", "T"] and states[row.source_id] == {"n": 1}
+
+
+@pytest.mark.parametrize("why", ["another switch", "widened"])
+def test_a_held_splits_note_holds_only_its_own_switch_on_a_narrowed_source(
+    monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """Fails when the scan counts a split's held decisions from the note of an earlier
+    switch's run instead of running the split the later switch owes, or from its own
+    switch's note once a widening made the source read by the whole namespace again,
+    whose mark and note then stay for good."""
+    widened = why == "widened"
+    out = decision_narrowing.Narrowed()
+    row, states, runs = _owing(monkeypatch, NAMESPACE_ACCESS if widened else MIRRORED_ACCESS, out)
+    switch = "T" if widened else "T0"
+    note = {"switch": switch, "ran_at": datetime.now(UTC).isoformat(), "held": 1}
+    states[row.source_id][cleanup.SPLIT_HELD] = note
+    found = _scan_split(row, states)
+    assert found.narrowed_for_a_person == 0
+    assert runs == ([] if widened else ["T"]) and states[row.source_id] == {"n": 1}
 
 
 def test_the_copy_age_scan_leaves_an_owed_split_to_the_entry_still_waiting(

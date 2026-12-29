@@ -2639,7 +2639,8 @@ both call. Each count is what one pass saw: one page of the scan, 1,000 sources 
 seconds, so on a deployment with more assigned sources than a page a single pass is not
 a total.
 
-The other two count what the pass's runs of a narrowed source's split left
+The other two count what the pass's runs of a narrowed source's split left, or what the
+note of a run that left only decisions held for a person says it left
 ([narrowing a source](decision-lineage.md#narrowing-a-source)): `narrowed_for_a_person`,
 kept decisions left for a person, which stay readable to the whole collection, and
 `narrowed_unasked`, other sources' documents left unasked to be mined again.
