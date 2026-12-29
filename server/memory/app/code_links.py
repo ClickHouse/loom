@@ -853,7 +853,7 @@ async def queue_lease(*, wait_s: float = 1.0) -> AsyncIterator[Lease]:
     """The lease on reading the memory queue, renewed for the block, whose writes through the
     code store (the worker's cursors) stop once it is lost; LeaseBusy while another host holds
     it past `wait_s`. A killed holder's lease expires after `entry_lease_ttl_s()`, which
-    outlasts the last cursor write it sent."""
+    outlasts the last cursor insert it sent."""
     ttl_s = entry_lease_ttl_s()
     async with cluster_lease("code_links/queue", ttl_s=ttl_s, wait_s=wait_s) as lease:
         with fenced(lease):
