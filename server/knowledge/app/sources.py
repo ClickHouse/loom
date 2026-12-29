@@ -5485,6 +5485,11 @@ DISCLOSURE_NAMESPACE_TEXT: Final = (
     "source {name!r} is read by every reader of its namespace, so no item's list leaves a "
     "reader out: disclosure is set on a mirrored source"
 )
+DISCLOSURE_UNREADABLE_TEXT: Final = (
+    "Loom couldn't read this source's controls, or they store a value this server does not "
+    "write, so its disclosure option is unchanged. Send the change again in a minute, or "
+    "after the upgrade if they store such a value."
+)
 
 
 async def _set_disclosure(
@@ -5499,7 +5504,10 @@ async def _set_disclosure(
     `off` as a restrictive change before the write (a refused record refuses the call with
     nothing changed), `declassify_role` as a widening one after it (a refused record leaves
     the option stored, named in `degraded`). A value the source already holds writes
-    nothing."""
+    nothing. Controls this build cannot read (a failed read, a row that does not decode, a
+    stored option it does not write) refuse the change 409 `retention_unreadable` with
+    nothing written or journalled: the write would replace values this build cannot carry,
+    and a stored option it does not write, which reads as `off`, is another build's."""
     from server.knowledge.app import source_controls  # it imports this module
 
     if other := sorted(domain.changed_fields(input) - {"disclosure"}):
@@ -5513,7 +5521,12 @@ async def _set_disclosure(
     await machines.require_fleet(ch.get_client(), controls_domain.DISCLOSURE_MIGRATION)
     async with sources_lease(input.org, input.namespace):
         fresh = await fresh_under_lease(src, "knowledge.source.update")
-        stored = await source_controls.stored_controls(fresh)
+        try:
+            stored = await source_controls.stored_controls(fresh)
+        except controls_domain.ControlsUnreadable:
+            raise PreconditionFailedError(
+                DISCLOSURE_UNREADABLE_TEXT, reason=controls_domain.RETENTION_UNREADABLE
+            ) from None
         if stored.controls.disclosure != option:
             change = governance_journal.Change(
                 kind=DISCLOSURE_JOURNAL_KIND,
@@ -5926,12 +5939,17 @@ async def _audience_admission_shown(
     src: KnowledgeSource, viewer: _WorkerViewer
 ) -> list[KnowledgeSourceAudienceEnrolmentStored] | None:
     """The source's enrolments, to the namespace's admin, of a source that takes one or
-    holds some: who answers for each binding is theirs to see; None to anyone else."""
+    holds some: who answers for each binding is theirs to see. As `reads_as`, only on a
+    deployment that requires sign-in and a call that carries a principal, since with
+    sign-in off the grant check passes any role, and, as the owner, only on a request that
+    can be marked. None to anyone else."""
     from server.knowledge.app import audience_admission  # it imports this module
 
     if not src.audience_admission and not audience_admission.admits(src):
         return None
-    if not await viewer.admin(src):
+    if not settings.auth_actually_required() or current_auth() is None:
+        return None
+    if not request_work.mark_mirrored() or not await viewer.admin(src):
         return None
     return audience_admission.stored_shown(src.audience_admission)
 

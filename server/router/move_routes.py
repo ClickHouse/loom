@@ -14,17 +14,32 @@ router's operator credential, which `loom cell move` holds:
 - `POST .../moves/<move>/flipping` and `.../flipped`: the flip's first and last steps
   (`owner`); the first answers the org's directory row and its host at the target;
 - `POST .../moves/<move>/abort` and `.../release`: an open or flipping move aborted, then
-  its cells freed (`owner`).
+  its cells freed (`owner`);
+- `POST .../moves/<move>/backed-up`: the target's backups (`postgres_start`,
+  `postgres_backup`, `clickhouse_start`);
+- `POST .../moves/<move>/removing` and `.../done`: removal's start, then the move's end
+  (`owner`);
+- `POST /cells/v1/operator/moves/recovery`: a restore of `cell` stops the move that names
+  it (`cell`, `owner`), answering it or `null`;
+- `POST .../moves/<move>/restored`: what that restore found (`owner`, `cell`, `row`,
+  `postgres_point`, `clickhouse_point`);
+- `POST .../moves/<move>/recovered`: `recover` ended the move, settling those records,
+  with the target stores it copied again (`owner`, `copied`);
+- `POST /cells/v1/operator/moves/placed` and `.../arrivals`: for a restore of `cell`, each
+  org's placement, its host there, whether an ended move took it from `cell` and when the
+  last ended move that named `cell` opened (`cell`, `orgs`), and the orgs a recent finished
+  move left on a cell (`cell`, `before`).
 
-`owner` is `{"owner": <32 hex>, "kind": "run" | "abort", "process": <participant tag>}`.
-A refusal answers 409 `MOVE_REFUSED` with the reason, a move the directory does not hold
-404 `NO_SUCH_MOVE`, and an unreadable directory 503.
+`owner` is `{"owner": <32 hex>, "kind": "run" | "abort" | "remove" | "restore" | "recover",
+"process": <participant tag>}`. A refusal answers 409 `MOVE_REFUSED` with the reason, a
+move the directory does not hold 404 `NO_SUCH_MOVE`, and an unreadable directory 503.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from starlette.requests import Request
@@ -65,6 +80,18 @@ def _owner(value: Any) -> moves.Owner | str:
 
 def _id(value: Any) -> str | None:
     return value if isinstance(value, str) and _MOVE_ID.fullmatch(value) else None
+
+
+def _cell(value: Any) -> str:
+    if not isinstance(value, str) or not is_cell_name(value):
+        raise _BadRequest("cell names a cell")
+    return value
+
+
+def _instant(value: Any, name: str) -> datetime:
+    if (parsed := moves.instant(value)) is None:
+        raise _BadRequest(f"{name} is not an ISO 8601 time with its offset")
+    return parsed
 
 
 class MoveRoutes:
@@ -198,3 +225,98 @@ class MoveRoutes:
 
     async def release(self, request: Request) -> JSONResponse:
         return await self._ending(request, moves.release)
+
+    async def removing(self, request: Request) -> JSONResponse:
+        return await self._ending(request, moves.removing)
+
+    async def done(self, request: Request) -> JSONResponse:
+        return await self._ending(request, moves.done)
+
+    async def backed_up(self, request: Request) -> JSONResponse:
+        async def work(body: dict[str, Any]) -> dict[str, Any]:
+            if set(body) != {"postgres_start", "postgres_backup", "clickhouse_start"}:
+                raise _BadRequest(
+                    "backed-up names postgres_start, postgres_backup, clickhouse_start"
+                )
+            label = body["postgres_backup"]
+            if not isinstance(label, str) or not 0 < len(label) <= moves.LABEL_MAX:
+                raise _BadRequest(
+                    f"postgres_backup is a label of 1 to {moves.LABEL_MAX} characters"
+                )
+            backups = moves.Backups(
+                _instant(body["postgres_start"], "postgres_start"),
+                label,
+                _instant(body["clickhouse_start"], "clickhouse_start"),
+            )
+            return (await moves.backed_up(self._move_id(request), backups)).answer()
+
+        return await self._call(request, work)
+
+    async def recovery(self, request: Request) -> JSONResponse:
+        async def work(body: dict[str, Any]) -> dict[str, Any]:
+            if set(body) != {"cell", "owner"}:
+                raise _BadRequest("recovery names cell and owner")
+            owner = _owner(body["owner"])
+            if isinstance(owner, str):
+                raise _BadRequest(owner)
+            move = await moves.recovery(_cell(body["cell"]), owner)
+            return {"move": move.answer() if move is not None else None}
+
+        return await self._call(request, work)
+
+    async def restored(self, request: Request) -> JSONResponse:
+        async def work(body: dict[str, Any]) -> dict[str, Any]:
+            fields = {"owner", "cell", "row", "postgres_point", "clickhouse_point"}
+            owner = _id(body.get("owner"))
+            if set(body) != fields or owner is None:
+                raise _BadRequest("restored names " + ", ".join(sorted(fields)))
+            row = body["row"]
+            if row is not None and (
+                not isinstance(row, dict)
+                or set(row) != {"state", "move_id", "owner"}
+                or not all(v is None or isinstance(v, str) for v in row.values())
+            ):
+                raise _BadRequest("row is null or an object of state, move_id and owner")
+            found = {"cell": _cell(body["cell"]), "row": row}
+            for name in ("postgres_point", "clickhouse_point"):
+                point = body[name]
+                found[name] = None if point is None else _instant(point, name).isoformat()
+            return (await moves.restored(self._move_id(request), owner, found)).answer()
+
+        return await self._call(request, work)
+
+    async def recovered(self, request: Request) -> JSONResponse:
+        async def work(body: dict[str, Any]) -> dict[str, Any]:
+            owner, copied = _id(body.get("owner")), body.get("copied")
+            if (
+                set(body) != {"owner", "copied"}
+                or owner is None
+                or not isinstance(copied, list)
+                or not all(c in ("postgres", "clickhouse") for c in copied)
+            ):
+                raise _BadRequest("recovered names owner and copied, a list of target stores")
+            return (await moves.recovered(self._move_id(request), owner, copied)).answer()
+
+        return await self._call(request, work)
+
+    async def placed(self, request: Request) -> JSONResponse:
+        async def work(body: dict[str, Any]) -> dict[str, Any]:
+            orgs = body.get("orgs")
+            if set(body) != {"cell", "orgs"} or not isinstance(orgs, list):
+                raise _BadRequest("placed names cell and orgs, a list of orgs")
+            if not all(isinstance(o, str) and cell_state.named_org(o) is not None for o in orgs):
+                raise _BadRequest("orgs lists orgs")
+            if len(orgs) > moves.SETTLED_MAX:
+                raise _BadRequest(f"a call names at most {moves.SETTLED_MAX} orgs")
+            return {"orgs": await moves.placed(_cell(body["cell"]), orgs)}
+
+        return await self._call(request, work)
+
+    async def arrivals(self, request: Request) -> JSONResponse:
+        async def work(body: dict[str, Any]) -> dict[str, Any]:
+            if set(body) != {"cell", "before"}:
+                raise _BadRequest("arrivals names cell and before")
+            before = None if body["before"] is None else _instant(body["before"], "before")
+            return {"arrivals": await moves.arrivals(_cell(body["cell"]), before)}
+
+        return await self._call(request, work)

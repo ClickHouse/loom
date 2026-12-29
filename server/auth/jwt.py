@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 import jwt
 
 from server.auth import bot_flags, org_host
+from server.auth.answer_tokens import ANSWER_JTI_PREFIX
 from server.auth.authz import ACCOUNT_STATE_UNREAD, Role, grant_role
 from server.auth.bot_flags import NO_FLAGS, BotFlags
 from server.auth.sign_in_client import CLAIM as SIGN_IN_CLIENT_CLAIM
@@ -202,7 +203,9 @@ class AuthorizationClaims:
     # Priority/order lives in `namespaces` (a list), not here.
     ns_roles: tuple[tuple[str, str], ...] = ()
     # Bearer's real subject under X-Loom-On-Behalf-Of (`subject` holds the one it acts
-    # for); the gate refuses a subject it may not act for (`authz.check_acted_for`).
+    # for); the gate refuses a subject it may not act for (`authz.check_acted_for`). An
+    # assistant answer's token keeps the bot of the call it answers in a claim of the same
+    # name (`_impersonated_by_claim`).
     impersonated_by: str = ""
     # `read_scope` claim: the widest read this token may make inside a
     # namespace it holds — "" / "namespace" (every row: membership is the read
@@ -488,6 +491,7 @@ def mint_token(
     aud_principal: str = "",
     delegation_group: str = "",
     credential_kind: str = "",
+    impersonated_by: str = "",
 ) -> str:
     """Mint a JWT for service accounts, user onboarding, and tests.
 
@@ -526,7 +530,9 @@ def mint_token(
     set. `live_accounts`: the token runs live legs of its creator's accounts as its creator
     (`AuthorizationClaims.live_accounts`), only beside `reads_as_creator`.
     `credential_kind`: the kind of credential the token is (`principals.CREDENTIAL_KINDS`),
-    the `ck` claim, written only when set.
+    the `ck` claim, written only when set. `impersonated_by`: on an assistant answer's
+    token, the bot whose call for the subject the answer serves (`_impersonated_by_claim`),
+    written only when set.
     """
     refused = subject_refusal(subject)
     if refused:
@@ -599,6 +605,7 @@ def mint_token(
         ("saves_to", saves_to),
         ("aud_principal", aud_principal),
         ("ck", credential_kind),
+        ("impersonated_by", impersonated_by),
     ):
         if text:
             payload[name] = text
@@ -717,6 +724,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         ns_roles=tuple(ns_roles),
         roles=tuple(roles),
         is_service_account=_bool_claim(decoded, "sa"),
+        impersonated_by=_impersonated_by_claim(decoded),
         read_scope=_read_scope_claim(decoded),
         read_user_id=_optional_str_claim(decoded, "read_user_id"),
         token_id=token_id_of(token, decoded.get("jti")),
@@ -960,6 +968,7 @@ _NOT_FOR_END_USERS = (
     "delegation_group",
     "ns_working",
     "aud_principal",
+    "impersonated_by",
 )
 
 
@@ -1376,6 +1385,30 @@ def _creator_claim(decoded: dict[str, Any]) -> str:
     if creator and (refused := subject_refusal(creator)):
         raise TokenError(f"claim 'creator': {refused}")
     return creator
+
+
+def _impersonated_by_claim(decoded: dict[str, Any]) -> str:
+    """The bot an assistant answer's token reads for its subject through (`sa:<bot>`): the
+    trusted bot whose `X-Loom-On-Behalf-Of` call the answer serves, so each tool call names
+    the bot and the person as that call did; '' for a token that carries none. Any other
+    token carrying it is refused: one that is no answer's (its `jti`), was made from no
+    other token (no `creator`) or is a delegation token (`act`), whose bot reads as the
+    person and never acts for them."""
+    bot = decoded.get("impersonated_by")
+    if bot is None:
+        return ""
+    jti = decoded.get("jti")
+    if (
+        not isinstance(bot, str)
+        or not bot.startswith("sa:")
+        or bot == "sa:"
+        or not isinstance(jti, str)
+        or not jti.startswith(ANSWER_JTI_PREFIX)
+        or not _creator_claim(decoded)
+        or "act" in decoded
+    ):
+        raise TokenError("claim 'impersonated_by' is carried only by an answer for a bot's call")
+    return bot
 
 
 # A consent id: 32 lower-case hex characters (`consent.grant`).

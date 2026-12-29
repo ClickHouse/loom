@@ -12640,10 +12640,11 @@ type KindState struct {
 
 // KnowledgeAccessExplainInput is the request to knowledge.access.explain.
 type KnowledgeAccessExplainInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	Item      string `json:"item"`
-	Principal string `json:"principal"`
+	Org       string  `json:"org"`
+	Namespace string  `json:"namespace"`
+	Item      string  `json:"item"`
+	Principal string  `json:"principal"`
+	Audience  *string `json:"audience,omitempty"`
 }
 
 // KnowledgeAccessExplainOutput is the response from knowledge.access.explain.

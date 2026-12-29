@@ -551,11 +551,13 @@ export async function explainAccess(
   id: Ns,
   item: string,
   principal: string,
-  opts: RequestOpts = {},
+  opts: RequestOpts & { audience?: string } = {},
 ): Promise<AccessExplanation> {
+  // A group audience is sent only when one was typed: the principal is then a bot.
+  const audience = opts.audience ? { audience: opts.audience } : {};
   return post<AccessExplanation>(
     "/v1/knowledge.access.explain",
-    { org: id.org, namespace: id.namespace, item, principal },
+    { org: id.org, namespace: id.namespace, item, principal, ...audience },
     opts.signal,
   );
 }

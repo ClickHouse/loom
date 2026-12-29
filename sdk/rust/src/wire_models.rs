@@ -62083,6 +62083,14 @@ pub enum KnowledgeAccessExplainOutputCodesItem {
     ListUnread,
     #[serde(rename = "list_stale")]
     ListStale,
+    #[serde(rename = "not_presenting")]
+    NotPresenting,
+    #[serde(rename = "listing_in_progress")]
+    ListingInProgress,
+    #[serde(rename = "listing_stale")]
+    ListingStale,
+    #[serde(rename = "single_presenter_not_opted_in")]
+    SinglePresenterNotOptedIn,
     #[serde(rename = "anyone")]
     Anyone,
     #[serde(rename = "listed_owner")]
@@ -62103,6 +62111,26 @@ pub enum KnowledgeAccessExplainOutputCodesItem {
     NotListed,
     #[serde(rename = "not_discoverable")]
     NotDiscoverable,
+    #[serde(rename = "audience_no_namespace_grant")]
+    AudienceNoNamespaceGrant,
+    #[serde(rename = "audience_unbound")]
+    AudienceUnbound,
+    #[serde(rename = "audience_too_large")]
+    AudienceTooLarge,
+    #[serde(rename = "audience_too_small")]
+    AudienceTooSmall,
+    #[serde(rename = "audience_stale")]
+    AudienceStale,
+    #[serde(rename = "conversation_unverified")]
+    ConversationUnverified,
+    #[serde(rename = "conversation_member_outside_group")]
+    ConversationMemberOutsideGroup,
+    #[serde(rename = "accountable_person_inactive")]
+    AccountablePersonInactive,
+    #[serde(rename = "audience_member_not_listed")]
+    AudienceMemberNotListed,
+    #[serde(rename = "accountable_person_not_listed")]
+    AccountablePersonNotListed,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62129,6 +62157,12 @@ pub struct KnowledgeAccessExplainInput {
     pub namespace: Option<String>,
     pub item: String,
     pub principal: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub audience: Option<String>,
 }
 impl KnowledgeAccessExplainInput {
     pub fn new(item: impl Into<String>, principal: impl Into<String>) -> Self {
@@ -62137,6 +62171,7 @@ impl KnowledgeAccessExplainInput {
             namespace: None,
             item: item.into(),
             principal: principal.into(),
+            audience: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -62145,6 +62180,10 @@ impl KnowledgeAccessExplainInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(audience.into());
         self
     }
     pub async fn send(

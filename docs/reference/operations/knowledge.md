@@ -20,11 +20,12 @@ Say why a person can or cannot read one item of the namespace, as reason codes.
 | `namespace` | `str` | required | The namespace whose source holds the item. |
 | `item` | `str` | required | The item's address as its source names it. |
 | `principal` | `str` | required | The person: an email or a sign-in subject. |
+| `audience` | `str` | `''` | A group audience, `group:<id>`: explain the read of the bot `principal` names under it, as the bindings of each copy's source admit it. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `reads` | `bool` | Whether the person can read the item now. |
-| `codes` | `list[Literal['item_not_found', 'namespace_grant', 'org_admin', 'platform_admin', 'no_namespace_grant', 'not_a_person', 'identity_ambiguous', 'no_verified_email', 'copy_withheld', 'list_unread', 'list_stale', 'anyone', 'listed_owner', 'listed_email', 'listed_domain', 'listed_group', 'membership_stale', 'group_cap_exceeded', 'group_cap_unknown', 'not_listed', 'not_discoverable']]` | Why, each code once, in the order the reference lists them. |
+| `codes` | `list[Literal['item_not_found', 'namespace_grant', 'org_admin', 'platform_admin', 'no_namespace_grant', 'not_a_person', 'identity_ambiguous', 'no_verified_email', 'copy_withheld', 'list_unread', 'list_stale', 'not_presenting', 'listing_in_progress', 'listing_stale', 'single_presenter_not_opted_in', 'anyone', 'listed_owner', 'listed_email', 'listed_domain', 'listed_group', 'membership_stale', 'group_cap_exceeded', 'group_cap_unknown', 'not_listed', 'not_discoverable', 'audience_no_namespace_grant', 'audience_unbound', 'audience_too_large', 'audience_too_small', 'audience_stale', 'conversation_unverified', 'conversation_member_outside_group', 'accountable_person_inactive', 'audience_member_not_listed', 'accountable_person_not_listed']]` | Why, each code once, in the order the reference lists them. |
 
 ## `knowledge.add`
 
@@ -2138,7 +2139,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `reads_as_person` | `list[str] \| None` | The `user:` targets of `reads_as` Loom now knows as a person, which admit no bot: a person is read as only through their own consented delegation. |
 | `reads_as_unchecked` | `list[str] \| None` | The `user:` targets of `reads_as` whose lookup failed, which admit no bot until a lookup answers; none of them is known as a person. |
 | `group_evidence` | `KnowledgeSourceGroupEvidenceShown \| None` | Where the source's group entries find their members, with the org's identity source and its freshness when they read its; null for a source whose copies carry no access list. |
-| `audience_admission` | `list[KnowledgeSourceAudienceEnrolmentStored] \| None` | To a namespace admin: the bots enrolled on the source and the group audiences each reads its per-item copies under, [] for none; null to anyone else, and on a source that takes no enrolment and holds none. |
+| `audience_admission` | `list[KnowledgeSourceAudienceEnrolmentStored] \| None` | To a namespace admin, with sign-in on: the bots enrolled on the source and the group audiences each reads its per-item copies under, [] for none. |
 | `identity_stream` | `bool` | Whether the worker of a source assigned to a worker subject also reads its users and groups in identity turns (`identity_stream`, set by `worker_assign`); false for every other source. |
 | `identity_kind` | `str` | With `identity_stream`: the entity kind the source's users are recorded as; '' otherwise. |
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |

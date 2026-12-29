@@ -625,7 +625,7 @@ def _pack(answer: CodeSymbolOutput, read: _Read, budget: int, related: bool) -> 
     _price(answer)
 
 
-async def _snapshot(read: _Read, operation: Callable[[], Awaitable[Row]]) -> Row:
+async def _snapshot(read: _Read, operation: Callable[[], Awaitable[Row | None]]) -> Row:
     repo, org, ns = read.repo, read.org, read.ns
     async with shipments.fan_out_round(repo, org, [ns]) as shipment:
         if shipment is None:
@@ -636,6 +636,8 @@ async def _snapshot(read: _Read, operation: Callable[[], Awaitable[Row]]) -> Row
             return dict(status="drift", stop="shipment_unfinished")
         with sequential_reads():
             flow = await _stable_read(read, operation)
+        if not flow:
+            return {}
         await shipment.settle([ns])
         after = shipments.watch_of(shipment.latest(ns))
         if after.unread or before.moved(after) or ("head" in flow and flow["head"] != after.head):
@@ -643,7 +645,7 @@ async def _snapshot(read: _Read, operation: Callable[[], Awaitable[Row]]) -> Row
         return flow
 
 
-async def _stable_read(read: _Read, operation: Callable[[], Awaitable[Row]]) -> Row:
+async def _stable_read(read: _Read, operation: Callable[[], Awaitable[Row | None]]) -> Row:
     repo, org, ns = read.repo, read.org, read.ns
     generation, (head, gap) = await asyncio.gather(
         repo.state_generation(org, ns), repair_state(repo, org, ns, with_head=True)
@@ -653,6 +655,10 @@ async def _stable_read(read: _Read, operation: Callable[[], Awaitable[Row]]) -> 
     if not generation or not head:
         return dict(status="drift", stop="unpublished")
     flow = await operation()
+    # An optional scan can explicitly discard its result. Every published
+    # answer, including a missing path, still needs a stable snapshot.
+    if flow is None:
+        return {}
     stop = await read.evidence.check(
         flow, read.aliases, read.checked, read.stale, read.remaining_edges
     )

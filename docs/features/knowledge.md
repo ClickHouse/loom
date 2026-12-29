@@ -4126,7 +4126,11 @@ journalled as a widening one after, and a refused record leaves it on and is nam
 `degraded`. It is refused 503 `OVERLOADED` while a live process runs a build that does not
 read it. `knowledge.source.inspect` and `knowledge.source.list` answer it as `disclosure`,
 and as `off`, with `disclosure_unread` in `degraded`, when the source's controls cannot be
-read or store a value this build does not write.
+read or store a value this build does not write. A list carries the note once, for at
+least one of its mirrored sources: `knowledge.source.inspect` of a source says whether its
+`off` is the choice it stores. A change of the option over controls that cannot be read or
+do not decode is refused 409 `PRECONDITION_FAILED` (`retention_unreadable`) and writes
+nothing: a stored value this build does not write is changed by a build that reads it.
 
 #### A shared page store's paths
 
@@ -4428,8 +4432,12 @@ their account and who reads what it stores. `knowledge.source.list` with
 `presentable: true` answers `presentable`, the active observed sources on every
 collection the caller reads, each with `id`, `name`, `kind`, `namespace`, the caller's
 `presenter_state` (`presenting`, `waiting`, `stopped`, or `''` when they never presented)
-and the current `notice_version`, and `presenter_notice`, the notice's text. Each entry
-also answers the caller's `single_presenter_opt_in` and whether the source offers it
+and the current `notice_version`, and `presenter_notice`, the notice's text. The state is
+that of the person the call reads observed copies as: their own session, a token that
+reads as its creator, or a bot's token under their consent, so a chat app reading under a
+person's consent learns which sources they present to. An acting-for call, or any other,
+reads every state as `''`. Each entry also answers the caller's
+`single_presenter_opt_in` and whether the source offers it
 (`single_presenter_offered`), and while they present, their `first_listing_state`
 (`in_progress`, `complete` or `failed`; `''` while they wait or after they stop). While
 they present with a complete listing it answers `readable_from`, when that listing
@@ -4525,13 +4533,18 @@ each bot's write cost after an admitted read and what lowers it, and `preview_sh
 what the confirm sends. Counts read the lists the source holds; `items` and its kin are null
 when a source holds more distinct lists, or its mirror more rows
 (`LOOM_KNOWLEDGE_SOURCE_READS_AS_COUNT_MAX_ROWS_TO_READ`), than one dry run judges.
-`knowledge.source.inspect` shows the stored enrolments to the namespace's admins. A user
+`knowledge.source.inspect` shows the stored enrolments to the namespace's admins, and to
+nobody while sign-in is off, when the dashboard shows no **Answer in team channels**. A user
 erasure writes `<erased>` in place of the accountable person it erases, on every source of
 the org, and deletes the older versions of the registry's rows that still name them: the
 binding stays and admits nothing (`accountable_erased` in its dry run), and naming
-another person is an added binding. This release stores and previews
-enrolments; a read under a group audience still serves no per-item item
+another person is an added binding. A bot's read under a group audience then serves a
+per-item item only while every binding of that bot and group on its source holds, and only
+when the item's list admits every member, every accountable person and the person the bot
+acts for; `knowledge.access.explain` with `audience` says why it does not
 ([security](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)).
+A binding whose accountable person is deactivated waits in the worklist as
+`accountable_person_needed`.
 
 ### Items a shared source already gives you
 
@@ -4617,12 +4630,12 @@ and a registration Duplicates does not list is refused (422, `not_central` or
   grant, and a dry run after it lists no one;
 - `retiring`: per registration, the items it holds, those the survivor holds too and
   those only it holds (`only_here`, each named in `only_here_named` only where its list
-  admits you and a read serves it), and for a per-item copy the labelled and kept rows carrying an item only it
-  holds, which are served to nobody once it retires and listed for deletion
-  (`labelled_rows`, counted among its first 2,000 copies). Then the decisions mined from
-  its copies and those a person confirmed or pinned, which stay (`decisions_kept`),
-  whether `extend` can add its items (`extendable`), and what the confirm does with it
-  (`outcome`);
+  admits you and a read serves it), and for a per-item copy the labelled and kept rows
+  carrying an item only it holds, which are served to nobody once it retires and listed
+  for deletion (`labelled_rows`, counted among its first 2,000 copies). Then the decisions
+  mined from its copies and those a person confirmed or pinned, which stay
+  (`decisions_kept`), whether `extend` can add its items (`extendable`), and what the
+  confirm does with it (`outcome`);
 - `preview_sha256`: the confirm sends it back with `dry_run: false`. It covers the
   registrations with the `outcome` of each, `extend`, `keep_reason` and the live grants on
   every lineage named, so a grant confirmed since, or an outcome that changed, asks for a
@@ -8920,7 +8933,8 @@ answer, so past the age their copies are withheld until the next listing:
 
 1. Any read made for an audience, even one that is only the person an agent reads as, such
    as a delegated or acting-for read: the live re-read answers for no audience. A group
-   audience reads no mirrored copy at all.
+   audience reads a mirrored copy only through a bot's audience admission
+   ([security](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)).
 2. A read of a connected account's copies by anyone but the account's owner: only the
    owner's own session, and the owner's personal agent token that carries
    `live_accounts`, read the account live.

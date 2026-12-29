@@ -206,6 +206,15 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
         "call memory.get_by_id memory_id=REF",
         "; its names_replaced says what was replaced",
     ),
+    # The source's stored bindings; a row's first cell is the bot, its label the group.
+    "accountable_person_needed": (
+        "call knowledge.source.inspect name=SOURCE --namespace {ns}",
+        "SOURCE: a row's target key, listed with `--kind accountable_person_needed`; its"
+        " audience_admission lists each bot's bindings (null while sign-in is off), and a"
+        " namespace admin names a new"
+        " accountable person with `knowledge.source.update` audience_admission after its"
+        " dry run",
+    ),
     # A row's first cell is the labeler; the run is its target key, which the list reads.
     "answer_report": (
         "call assistant.feedback.list run_id=RUN include_notes:=true --namespace {ns}",

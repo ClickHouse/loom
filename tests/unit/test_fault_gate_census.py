@@ -440,7 +440,14 @@ def test_the_shard_tables_are_read_from_every_create_and_drop(tree: Path) -> Non
 
 
 @pytest.mark.parametrize(
-    "worker", ["content_space", "content_metering", "content_retired_purge", "content_term_stats"]
+    "worker",
+    [
+        "content_space",
+        "content_metering",
+        "content_retired_purge",
+        "content_term_stats",
+        "content_recall",
+    ],
 )
 def test_the_reason_rows_pass_their_workers(tree: Path, worker: str) -> None:
     _plant_module(tree, "LEASE_KINDS = ()\n")

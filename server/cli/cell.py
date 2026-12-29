@@ -487,10 +487,12 @@ def _add_cell_parser(sub: Any) -> None:
     from server.cli.cell_place import add_place_parser
     from server.cli.cell_prepare import add_prepare_parser
     from server.cli.cell_restore import add_restore_parser
+    from server.cli.cell_retire import add_retire_parser
     from server.cli.cell_update import add_update_parser
 
     add_place_parser(csub)
     add_move_parser(csub)
+    add_retire_parser(csub)
     add_prepare_parser(csub)
     add_attach_parser(csub)
     add_restore_parser(csub)

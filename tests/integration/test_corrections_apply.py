@@ -695,10 +695,15 @@ async def test_accept_is_not_served_over_mcp(team: _Team) -> None:
 
 
 async def _plan_in_process(
-    monkeypatch: pytest.MonkeyPatch, org: str, *, add: bool = False
+    monkeypatch: pytest.MonkeyPatch,
+    org: str,
+    *,
+    add: bool = False,
+    added: Any = "Refunds are issued within thirty days.",
 ) -> tuple[str, str, Any]:
     """A plan alice submitted, in process: its id, its hash and the fact it is about.
-    The plan revises the fact, and with `add` then adds a row, each resting on a report."""
+    The plan revises the fact, and with `add` then adds a row that holds `added`, each
+    resting on a report."""
     _as(monkeypatch, org, "alice", Role.WRITER)
     memory, report = await _fact_and_report(org)
     cid = (await _open(org, [f"memory:{memory.memory_id}"])).correction.correction_id
@@ -708,7 +713,7 @@ async def _plan_in_process(
             "item": "refund",
             "action": "add",
             "target": {"memory_key": "pricing/refund", "agent": "cli"},
-            "value": "Refunds are issued within thirty days.",
+            "value": added,
             "supports": [f"report:{report}"],
         }
         body = KnowledgeCorrectionsCloseInput(
@@ -780,6 +785,85 @@ async def test_an_accept_killed_between_an_items_write_and_its_outcome_resumes_w
             outcome.version,
             outcome.content_sha256,
         )
+
+
+@pytest.mark.usefixtures("rolled_out")
+async def test_an_accept_killed_after_adding_an_object_the_column_renders_otherwise_resumes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ClickHouse read serves an object as its JSON column renders it: without a null
+    member or an empty object, and a whole float as an integer. Fails when the retry of
+    an accept whose outcome write failed after it added such a value goes `stale` over
+    the row it wrote, or writes the row a second time."""
+    org = unique_org("corrko")
+    added = {"days": 30.0, "note": None, "terms": {}}
+    cid, sha, _ = await _plan_in_process(monkeypatch, org, add=True, added=added)
+    _as(monkeypatch, org, "bob", Role.ADMIN)
+    store = corrections_app.write_version
+    failed = []
+
+    async def dies_once(row: dict[str, Any], *args: Any, **kw: Any) -> None:
+        # The process stops after the added row's write and before its outcome is sent.
+        last = json.loads(row["outcomes"])[-1]["item"]
+        if last == "refund" and not failed:
+            failed.append(last)
+            raise ConnectionError("the process was killed")
+        await store(row, *args, **kw)
+
+    monkeypatch.setattr(corrections_app, "write_version", dies_once)
+    with pytest.raises(ConnectionError):
+        await _apply(org, cid, sha)
+    assert failed == ["refund"]
+    retried = await _apply(org, cid, sha)
+    assert retried.correction.plan_state == "applied"
+    assert [(o.item, o.state) for o in retried.outcomes] == [
+        ("price", "applied"),
+        ("refund", "applied"),
+    ]
+    (written,) = await _history(org, "pricing/refund")
+    outcome = next(o for o in retried.outcomes if o.item == "refund")
+    assert (written["version"], written["source_trace"], written["content_sha256"]) == (
+        outcome.version,
+        f"correction:{cid}:refund",
+        served_content_sha256(added),
+    )
+    # The outcome holds the hash a read of the row serves, as the head it was found by.
+    key = {"org": org, "namespace": NS, "agent": "cli", "memory_key": "pricing/refund"}
+    served = await handle_memory_get(MemoryGetInput(**key))
+    assert (served.version, served.content_sha256) == (outcome.version, outcome.content_sha256)
+
+
+async def test_the_plan_read_serves_no_change_for_published_objects_the_column_renders_otherwise(
+    team: _Team,
+) -> None:
+    """Fails when the plan read after an accept serves `target_changed` for the row a
+    `revise` or an `add` published, where its value holds a null member, an empty object
+    or a whole float: a ClickHouse read serves such a row under another hash than the
+    item's value has."""
+    ann, bob = team.token("ann", "writer"), team.token("bob", "admin")
+    fact = await _fact(team, ann)
+    document = await _handbook(team, ann)
+    cited = [_cite(document)]
+    plan = [
+        _revise(fact, value={"usd": 12.0, "note": None}, citations=cited),
+        _add("pricing/refund", value={"days": 30.0, "note": None, "terms": {}}, citations=cited),
+    ]
+    cid, sha = await _awaiting(team, ann, plan, [f"memory:{fact['memory_id']}"])
+    accepted = await _accept(team, bob, cid, sha)
+    assert accepted.status_code == 200, accepted.text
+    answer = accepted.json()
+    assert [(o["item"], o["state"]) for o in answer["outcomes"]] == [
+        ("price", "applied"),
+        ("refund", "applied"),
+    ]
+    seen = await _read(team, bob, cid)
+    assert [(item["item"], item["target_changed"]) for item in seen["plan"]] == [
+        ("price", False),
+        ("refund", False),
+    ]
+    for key, name in (("pricing/plan", "price"), ("pricing/refund", "refund")):
+        row = await _row(team.org, team.ns, key)
+        assert row["source_trace"] == f"correction:{cid}:{name}"
 
 
 @pytest.mark.usefixtures("rolled_out")
@@ -1491,14 +1575,14 @@ async def test_a_report_on_the_procedure_may_be_named_in_resolves(team: _Team) -
 
 
 async def _kinds_in_process(
-    monkeypatch: pytest.MonkeyPatch, org: str, *, definition: bool = False
+    monkeypatch: pytest.MonkeyPatch, org: str, *, definition: bool = False, value: Any = ARR
 ) -> tuple[str, str]:
-    """A plan alice submitted, in process, of one definition item or one procedure
-    item resting on a report: its id and its hash."""
+    """A plan alice submitted, in process, of one definition item that holds `value` or
+    one procedure item, resting on a report: its id and its hash."""
     _as(monkeypatch, org, "alice", Role.WRITER)
     memory, report = await _fact_and_report(org)
     cid = (await _open(org, [f"memory:{memory.memory_id}"])).correction.correction_id
-    item = _definition(supports=[f"report:{report}"])
+    item = _definition(supports=[f"report:{report}"], value=value)
     if not definition:
         await handle_procedure_add(
             ProcedureAddInput(
@@ -1585,6 +1669,44 @@ async def test_a_definition_item_is_served_only_after_its_promotion_with_the_wri
         outcome.promotion_event,
     )
     assert accepted.correction.plan_state == "applied"
+
+
+@pytest.mark.usefixtures("rolled_out")
+async def test_a_definition_the_column_renders_otherwise_is_promoted_by_one_accept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A definition may hold `aliases: null`, and a ClickHouse read serves its row
+    without the null member, under another hash than `memory.set` answered. Fails when
+    the accept's promotion names a hash no read of the written row serves: the promotion
+    then refuses the item, with its row written."""
+    org = unique_org("corrdn")
+    value = {"term": "ARR", "aliases": None, "body": "Revenue a year."}
+    cid, sha = await _kinds_in_process(monkeypatch, org, definition=True, value=value)
+    _as(monkeypatch, org, "bob", Role.ADMIN)
+    made = _counted_promotions(monkeypatch)
+    accepted = await _apply(org, cid, sha)
+    (outcome,) = accepted.outcomes
+    assert (accepted.correction.plan_state, outcome.state, outcome.code, outcome.promoted) == (
+        "applied",
+        "applied",
+        "",
+        True,
+    )
+    key = {"org": org, "namespace": NS, "agent": "-", "memory_key": "definition/arr"}
+    served = await handle_memory_get(MemoryGetInput(**key))
+    assert made == [served.content_sha256]
+    assert (served.version, served.content_sha256) == (outcome.version, outcome.content_sha256)
+    (written,) = await _history(org, "definition/arr")
+    assert (written["version"], written["source_trace"], written["content_sha256"]) == (
+        outcome.version,
+        f"correction:{cid}:term",
+        served_content_sha256(value),
+    )
+    (shared,) = await _shared(org, NS, "definition/arr")
+    assert (json.loads(shared["value"]), shared["promotion_event"]) == (
+        served.value,
+        outcome.promotion_event,
+    )
 
 
 @pytest.mark.usefixtures("rolled_out")
