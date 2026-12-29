@@ -1484,8 +1484,9 @@ def test_a_redeclaration_of_none_previews_the_change_its_assignment_writes(
     dashboard's Edit assignment then saves, and the assignment stores the source with no
     stamp; a bot, a service account or a person's token over MCP previews none, and the
     assignment keeps the stamp and writes nothing. For a source that holds no stamp, the
-    re-declaration changes nothing for any caller. Driven through the preview and the
-    assignment, the stored row read back."""
+    re-declaration changes nothing for any caller; for one that holds an acknowledgement
+    nothing needs, every caller previews the change, and the assignment stores the source
+    without it. Driven through the preview and the assignment, the stored row read back."""
 
     async def kept() -> bool:
         return True
@@ -1523,6 +1524,17 @@ def test_a_redeclaration_of_none_previews_the_change_its_assignment_writes(
         written = len(registry.written)
         assert redeclared(auth, transport) == (False, False), who
         assert (registry.rows["notes"], len(registry.written)) == (held, written), who
+    for who, (auth, transport) in _CALLERS.items():
+        held = exposure.with_ack(
+            _withheld_none(registry, _subject_of(auth)),
+            ack={"at": "2026-01-01T00:00:00+00:00", "reader_count": 3},
+            due="",
+        )
+        registry.rows["notes"] = held
+        written = len(registry.written)
+        assert redeclared(auth, transport) == (True, True), who
+        assert len(registry.written) == written + 1, who
+        assert registry.rows["notes"] == exposure.with_ack(held, ack={}), who
 
 
 def test_a_bots_switch_to_mirrored_and_back_keeps_the_withhold(
