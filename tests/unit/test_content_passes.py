@@ -1,13 +1,13 @@
 """The masking and compaction passes on content shards
 (server/erasure/app/content_masking.py, server/erasure/app/content_compaction.py,
 server/erasure/store/content_passes.py) without stores: the tables each delete names and how
-its statement reads the run's keys, a restored version left; a run's order, from its one
-staging insert to its watermarks, which advance only after every delete; the deletes of
-deleted versions under their namespaces' writer leases; a live training's hold on the
-watermark and the first run after it; held and dropped namespaces; the compaction's centre
-slices, then its erased heads below what both passes read, group deletion under the writer
-leases and part batches; the worker's interval and its failed shards; and the receipts a
-content scope leaves unstamped.
+its statement reads the run's keys, a version restored or being restored left; a run's
+order, from its one staging insert to its watermarks, which advance only after every delete;
+deleted versions in each table's one delete, with no writer stopped; a live training's hold
+on the watermark and the first run after it; held and dropped namespaces; the compaction's
+centre slices, then its erased heads below what both passes read, group deletion under the
+writer leases and part batches; the worker's interval and its failed shards; and the
+receipts a content scope leaves unstamped.
 tests/integration/test_content_passes_pg.py runs both passes on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -48,6 +48,7 @@ from server.knowledge.app import (
     vector_codes_merge,
     vector_training,
 )
+from server.knowledge.domain import content_batch
 from server.knowledge.store import access_groups, vector_codes
 from server.settings import settings
 from server.workers import pass_context
@@ -128,16 +129,22 @@ def test_each_delete_reads_its_runs_keys_by_kind_with_its_tables_key_first() -> 
         store.mask_sql("segments", (), dropping=False)
 
 
-def test_a_delete_that_takes_deleted_versions_leaves_those_live_again() -> None:
-    # A restore makes a deleted version live again and writes its rows again: each delete
-    # that takes `deleted` reads the heads when it applies and leaves those versions.
+def test_a_delete_that_takes_deleted_versions_leaves_those_restored_or_being_restored() -> None:
+    # A restore makes a deleted version live again and writes its rows again, after its
+    # marker and before its head: each delete that takes `deleted` reads both when it
+    # applies and leaves those versions.
     restored = "NOT IN (\n    SELECT org_id, ns_id, doc_key, content_version FROM heads"
     for table, states in store.MASKED.items():
         sql = store.mask_sql(table, states, dropping=False)
         assert (restored in sql) == (store.DELETED in states), table
         if store.DELETED in states:
             assert "kind = 'deleted')" in sql
-            assert "HAVING toString(argMax(state, head_version)) = 'live')" in sql
+            assert "HAVING toString(argMax(state, head_version)) = 'live'" in sql
+            assert (
+                "OR (org_id, ns_id, doc_key, content_version, max(head_version)) IN (\n"
+                "            SELECT org_id, ns_id, doc_key, content_version, head_version "
+                "FROM pass_sets\n            WHERE run = 0 AND kind = 'restoring'))"
+            ) in sql
     assert {t for t, s in store.MASKED.items() if store.DELETED in s} == {
         "vector_codes",
         "chunk_terms",
@@ -154,9 +161,10 @@ def test_a_rewrite_names_a_content_table_and_batches_parts() -> None:
     assert store._table("heads", store.PATCHED) == "heads"
 
 
-def test_run_numbers_differ_and_fit_a_partition_id() -> None:
+def test_run_numbers_differ_fit_a_partition_id_and_never_take_the_restore_markers() -> None:
     runs = {store.new_run() for _ in range(64)}
-    assert len(runs) == 64 and all(0 <= r < 2**63 for r in runs)
+    assert len(runs) == 64 and all(0 < r < 2**63 for r in runs)
+    assert content_batch.RESTORES_RUN == 0
 
 
 # -- the masking pass ----------------------------------------------------------------------
@@ -179,10 +187,6 @@ class _Shard:
         self.live: set[int] = set()
         self.fail_on: str | None = None
         self.below: list[tuple[int, int]] = []
-        # The namespaces with a deleted version staged, and those whose writers do not hand
-        # their leases over.
-        self.deleted: set[tuple[int, int]] = set()
-        self.refused: set[str] = set()
 
 
 def mark(entry: Entry, pass_: str, at: datetime, **kw: Any) -> store.Mark:
@@ -239,13 +243,8 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> _Shard:
     async def forget_cell_rows(orgs: Any, pairs: Any) -> None:
         calls.append(("forget_cell_rows", (sorted(orgs), sorted(pairs)), {}))
 
-    async def take(_org: str, namespace: str, bucket: int) -> None:
-        if namespace in s.refused:
-            raise RuntimeError("writer_starting")
-        calls.append(("take", (namespace, bucket), {}))
-
-    async def hand_back(_org: str, namespace: str, bucket: int) -> None:
-        calls.append(("hand_back", (namespace, bucket), {}))
+    async def take(*_a: Any) -> None:
+        raise AssertionError("a masking run stops no writer")
 
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
     monkeypatch.setattr(content_directory, "org_entries", org_entries)
@@ -261,11 +260,10 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> _Shard:
     monkeypatch.setattr(store, "forget_cell_rows", forget_cell_rows)
     for name in ("stage", "mask", "drop_run", "write_marks", "forget_placements"):
         monkeypatch.setattr(store, name, recorder(name))
+    monkeypatch.setattr(store, "forget_restores", recorder("forget_restores"))
     monkeypatch.setattr(store, "staged", recorder("staged", lambda: dict(s.kinds)))
-    monkeypatch.setattr(store, "deleted_in", recorder("deleted_in", lambda: set(s.deleted)))
     monkeypatch.setattr(store, "new_run", lambda: 42)
     monkeypatch.setattr(content_writer, "take_for_operation", take)
-    monkeypatch.setattr(content_writer, "hand_back", hand_back)
     return s
 
 
@@ -295,10 +293,11 @@ async def test_a_run_stages_once_deletes_per_table_then_drops_its_run_and_advanc
     assert masks["heads"] == (["head"], True)
     assert masks["segments"] == (["erased"], True)
     assert masks["term_df"] == ([], True)
-    # The dropped namespace's logs, leases and `dropped` row, the run's partition, then the
-    # watermarks, last.
+    # The dropped namespace's restore markers, logs, leases and `dropped` row, the run's
+    # partition, then the watermarks, last.
     after = names[names.index("mask") + len(masks) :]
     assert after == [
+        "forget_restores",
         "forget_cell_rows",
         "forget_leases",
         "placement",
@@ -306,6 +305,8 @@ async def test_a_run_stages_once_deletes_per_table_then_drops_its_run_and_advanc
         "drop_run",
         "write_marks",
     ]
+    [forgotten] = _named(shard.calls, "forget_restores")
+    assert forgotten[1] == ({(7, 10)},)
     [placed] = _named(shard.calls, "placement")
     assert placed[1][0] == [Placed(7, 10, 3, "dropped", 0, "", "")]
     [written] = _named(shard.calls, "write_marks")
@@ -321,69 +322,27 @@ async def test_a_run_stages_once_deletes_per_table_then_drops_its_run_and_advanc
         "dropped": 1,
         "training": 0,
         "held": 0,
-        "unleased": 0,
     }
 
 
-async def test_deleted_versions_go_last_under_their_namespaces_writer_leases(
+async def test_deleted_versions_go_in_each_tables_one_delete_and_stop_no_writer(
     shard: _Shard,
 ) -> None:
     shard.placed = shard.placed[:2]
     shard.kinds = {"deleted": 3, "erased": 1}
-    shard.deleted = {(7, 11), (7, 12)}
-    shard.refused = {"ops"}
-    result = cm.Result()
-    await cm.mask_shard(5, result)
-    names = [c[0] for c in shard.calls]
-    masks = _named(shard.calls, "mask")
-    # The deletes without the leases take no deleted version.
-    first = [m for m in masks if "among" not in m[2]]
-    assert all("deleted" not in m[1][2] for m in first)
-    assert [m[1][0] for m in first] == [
-        t for t in store.DROPPED if "erased" in store.MASKED.get(t, ())
-    ]
-    # `team`'s two buckets on the shard are handed over before the deletes that take its
-    # deleted versions and back after them; `ops`'s writers kept theirs.
-    leased = [m for m in masks if "among" in m[2]]
-    assert [(m[1][0], m[1][2], m[2]["among"]) for m in leased] == [
-        (t, ["deleted"], [(7, 11)]) for t in store.RESTORABLE
-    ]
-    takes = [c[1] for c in _named(shard.calls, "take")]
-    assert takes == [("team", 0), ("team", 1)]
-    start = names.index("take")
-    assert names[:start].count("mask") == len(first)
-    assert names[start : start + 2 + len(leased) + 2] == [
-        "take",
-        "take",
-        *["mask"] * len(leased),
-        "hand_back",
-        "hand_back",
-    ]
-    # `ops` keeps its watermark, so the next run stages its deleted versions again.
-    [written] = _named(shard.calls, "write_marks")
-    assert [r["ns_id"] for r in written[1][0]] == [11]
-    assert result.unleased == 1 and result.deletes == len(first) + len(leased)
-
-
-async def test_a_live_training_keeps_its_namespaces_writers_and_deleted_rows(
-    shard: _Shard,
-) -> None:
-    shard.placed = shard.placed[:2]
-    shard.kinds = {"deleted": 2}
-    shard.deleted = {(7, 11), (7, 12)}
+    # A live training holds `ops`'s watermark, and its deleted versions go all the same.
     shard.marks[(7, 12, store.TRAINING)] = mark(OPS, store.TRAINING, NOW, nonce=NONCE)
     shard.live = {12}
     result = cm.Result()
     await cm.mask_shard(5, result)
-    assert {c[1][0] for c in _named(shard.calls, "take")} == {"team"}
-    assert {tuple(m[2]["among"]) for m in _named(shard.calls, "mask")} == {((7, 11),)}
-    assert result.training == 1 and result.unleased == 0
-
-    # No namespace whose writers stop: no deleted version's delete, and no take.
-    shard.calls.clear()
-    shard.deleted = {(7, 12)}
-    await cm.mask_shard(5, cm.Result())
-    assert not _named(shard.calls, "take") and not _named(shard.calls, "mask")
+    masks = {c[1][0]: c[1][2] for c in _named(shard.calls, "mask")}
+    taken = {"deleted", "erased"}
+    assert list(masks) == [t for t in store.DROPPED if taken & set(store.MASKED.get(t, ()))]
+    assert masks["vector_codes"] == ["deleted", "erased"]
+    assert masks["postings"] == ["deleted", "erased"] and masks["vectors"] == ["erased"]
+    assert result.deletes == len(masks)
+    [written] = _named(shard.calls, "write_marks")
+    assert [r["ns_id"] for r in written[1][0]] == [11] and result.training == 1
 
 
 async def test_a_failed_delete_drops_nothing_and_advances_no_watermark(shard: _Shard) -> None:

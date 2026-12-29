@@ -7,13 +7,12 @@ to a read that skips the patch parts. An erased withdrawn version keeps only the
 its erasure wrote. A superseded version keeps its heads and segments, a deleted one its
 vectors too, and both lose their code rows, chunk terms, postings and queued chunks; a
 version restored while a run deletes keeps the rows its restore wrote, one whose restore was
-between its rows and its head included. A headless version
-that no head insert can still land for loses its segments. A dropped namespace's old id
-loses its rows of every table but its `dropped` `placement` row, and its batch logs, term
-statistics and lease rows. An erased head leaves only once the masking pass and the centre
-recompute have read it, and one whose version kept an earlier row stays. An access group a
-record a day old found unreferenced goes with its members, under the writer leases, which go
-back."""
+between its rows and its head included. A headless version that no head insert can still
+land for loses its segments. A dropped namespace's old id loses its rows of every table but
+its `dropped` `placement` row, its restore markers, and its batch logs, term statistics and
+lease rows. An erased head leaves only once the masking pass and the centre recompute have
+read it, and one whose version kept an earlier row stays. An access group a record a day old
+found unreferenced goes with its members, under the writer leases, which go back."""
 
 from __future__ import annotations
 
@@ -326,15 +325,15 @@ async def test_a_version_restored_while_a_run_deletes_keeps_the_rows_its_restore
     entry = await _namespace("cp-restore")
     shard_id, c = await _shard(entry)
     version, restore = await _deleted_version(entry, c)
-    real_deleted_in = store.deleted_in
+    real_staged = store.staged
     restored: list[Any] = []
 
-    async def deleted_in(c: Any, run: int) -> set[tuple[int, int]]:
+    async def staged(c: Any, run: int) -> dict[str, int]:
         # The restore lands once the run staged the version, before its deletes.
         restored.append(await cw.submit(entry, [restore]))
-        return await real_deleted_in(c, run)
+        return await real_staged(c, run)
 
-    monkeypatch.setattr(store, "deleted_in", deleted_in)
+    monkeypatch.setattr(store, "staged", staged)
     result = await _mask(shard_id)
     assert restored == [[None]] and result.staged >= 1
     assert (await _stored(c, entry, THEIRS)).state == "live"
@@ -350,28 +349,23 @@ async def test_a_restore_between_its_rows_and_its_head_keeps_them_across_a_run(
     shard_id, c = await _shard(entry)
     version, restore = await _deleted_version(entry, c)
     landed, go = asyncio.Event(), asyncio.Event()
-    real_heads, real_ask = cw._insert_heads, writer_client.ask_hand_over
+    real_heads = cw._insert_heads
 
     async def insert_heads(*args: Any, **kw: Any) -> bool:
-        # The restore's rows are in; its head waits.
+        # The restore's marker and rows are in; its head waits for the whole run.
         landed.set()
         await go.wait()
         return await real_heads(*args, **kw)
 
-    async def ask_hand_over(address: str, lease: leases.RowLease, own: str) -> Any:
-        # The run asks for the namespace's leases: the restore's head may land, and its
-        # writer hands its lease over once its batch ends.
-        go.set()
-        return await real_ask(address, lease, own)
-
     monkeypatch.setattr(cw, "_insert_heads", insert_heads)
-    monkeypatch.setattr(writer_client, "ask_hand_over", ask_hand_over)
     restoring = asyncio.create_task(cw.submit(entry, [restore]))
     await asyncio.wait_for(landed.wait(), 30)
-    # The run stages the version while its newest head is still `deleted`.
+    # The run stages the version, still `deleted`, and its deletes read it so: the marker
+    # alone keeps the restore's rows.
     result = await _mask(shard_id)
+    assert result.staged >= 1 and (await _stored(c, entry, THEIRS)).state == "deleted"
     go.set()
-    assert await restoring == [None] and result.staged >= 1 and result.unleased == 0
+    assert await restoring == [None]
     assert (await _stored(c, entry, THEIRS)).state == "live"
     rows = await _version_rows(c, entry, THEIRS, version)
     assert all(rows.values()), rows
@@ -447,11 +441,18 @@ async def test_a_headless_version_no_head_insert_can_still_land_for_loses_its_se
 
 
 async def test_a_dropped_namespaces_old_id_leaves_every_table_but_its_dropped_row(
-    shards: Shards,
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
     old = await _namespace("cp-drop")
     shard_id, c = await _shard(old)
     assert await cw.submit(old, [_write(old, MINE, "dropped with the namespace")]) == [None]
+    # A restore's marker, in the partition no run drops.
+    _, restore = await _deleted_version(old, c)
+    assert await cw.submit(old, [restore]) == [None]
+    where = "WHERE org_id = {o:UInt64} AND ns_id = {n:UInt64}"
+    markers = f"pass_sets {where} AND run = 0"
+    assert await _count(c, markers, o=old.org_id, n=old.ns_id) == 1
 
     async def mark(_conn: Any) -> None:
         return None
@@ -462,7 +463,6 @@ async def test_a_dropped_namespaces_old_id_leaves_every_table_but_its_dropped_ro
     names = {"org": old.org, "namespace": old.namespace, "org_id": old.org_id}
     stat = {"ns_id": old.ns_id, "shard": shard_id, "chunks": 1, "postings": 1, "crossings": []}
     await cell.insert("content_term_stats", [{**names, **stat, "term": 0}])
-    where = "WHERE org_id = {o:UInt64} AND ns_id = {n:UInt64}"
     logs, stats = f"loom.content_batch_logs {where}", f"loom.content_term_stats {where}"
     assert await _count(cell, logs, o=old.org_id, n=old.ns_id)
     assert await _count(cell, stats, o=old.org_id, n=old.ns_id)
@@ -480,6 +480,7 @@ async def test_a_dropped_namespaces_old_id_leaves_every_table_but_its_dropped_ro
             n=old.ns_id,
         )
         assert found == 0, table
+    assert not await _count(c, markers, o=old.org_id, n=old.ns_id)
     placed = await c.query_all(
         "SELECT state, org, namespace FROM placement WHERE org_id = {o:UInt64} "
         "AND ns_id = {n:UInt64}",

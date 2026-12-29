@@ -8,9 +8,9 @@ A masking run stages the keys its deletes name in `pass_sets` under its run numb
 INSERT … SELECT, then sends one lightweight delete per table that reads them back by kind
 (`mask`). Each delete reads its subquery while it applies, so it runs with
 `allow_nondeterministic_mutations`, and nothing changes the run's rows until every delete
-has returned and the run's partition is dropped (`drop_run`). The deletes of deleted
-versions go apart, under the writer leases of their namespaces, and read the versions'
-heads then too, leaving those a restore made live again.
+has returned and the run's partition is dropped (`drop_run`). A delete that takes deleted
+versions reads their heads then too, and leaves each one a restore made live again or is
+making live: a restore inserts its marker before the version's rows (`_RESTORED`).
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from uuid import UUID
 from server.core import ch, governance_journal
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.erasure.store.census import CONTENT_MASKS, CONTENT_SHARD_SUBSTRATES
+from server.knowledge.domain.content_batch import RESTORES_RUN, RESTORING
 
 # The `pass_marks` passes: the masking pass's watermark, a slice's training mark (written by
 # its training), and the compaction pass's two watermarks: erased versions past `compaction`
@@ -52,8 +53,6 @@ DROPPED: Final = tuple(
     for s in CONTENT_SHARD_SUBSTRATES
     if (t := s.table.removeprefix("content.")) not in ("placement", "pass_sets")
 )
-# The tables whose deletes take deleted versions, which go under the writer leases.
-RESTORABLE: Final = tuple(t for t in DROPPED if DELETED in MASKED.get(t, ()))
 # Compact parts with block columns: a delete writes a patch part instead of rewriting them
 # (docs/architecture/content-shards.md#partitions-and-parts).
 PATCHED: Final = frozenset({"heads", "vectors", "chunk_terms"})
@@ -114,23 +113,24 @@ UNION ALL
 SELECT d.1, d.2, {{run:UInt64}}, '{DROPPING}', toFixedString('', 16), 0, 0, '', ''
 FROM (SELECT arrayJoin({{dropping:Array(Tuple(UInt64, UInt64))}}) AS d)
 """
-# The run's deleted versions whose newest head is live again when a delete reads them: a
-# restore since the run staged them wrote their rows again, which the delete leaves. With
-# the namespaces' writer leases held, no restore is between its rows and its head.
+# The run's deleted versions a restore made live again or is making live when a delete
+# reads them, whose rows the delete leaves: those whose newest head is `live`, and those a
+# restore's marker names at their newest head. A restore inserts its marker before the
+# version's rows and its head after them, so a delete that could take those rows, which
+# reads its subquery after the rows it may take were inserted, finds one or the other.
 _RESTORED = f"""(org_id, ns_id, doc_key, content_version) NOT IN (
     SELECT org_id, ns_id, doc_key, content_version FROM heads
     WHERE (org_id, ns_id, doc_key, content_version) IN (
         SELECT org_id, ns_id, doc_key, content_version FROM pass_sets
         WHERE run = {{run:UInt64}} AND kind = '{DELETED}')
     GROUP BY org_id, ns_id, doc_key, content_version
-    HAVING toString(argMax(state, head_version)) = 'live')"""
+    HAVING toString(argMax(state, head_version)) = 'live'
+        OR (org_id, ns_id, doc_key, content_version, max(head_version)) IN (
+            SELECT org_id, ns_id, doc_key, content_version, head_version FROM pass_sets
+            WHERE run = {RESTORES_RUN} AND kind = '{RESTORING}'))"""
 _STAGED = (
     "/* content:masking_staged */ SELECT kind, count() AS n FROM pass_sets "
     "WHERE run = {run:UInt64} GROUP BY kind"
-)
-_DELETED_IN = (
-    "/* content:masking_deleted */ SELECT DISTINCT org_id, ns_id FROM pass_sets "
-    f"WHERE run = {{run:UInt64}} AND kind = '{DELETED}'"
 )
 _DROPPING_PAIRS = (
     f"(org_id, ns_id) IN (SELECT org_id, ns_id FROM pass_sets WHERE run = {{run:UInt64}} "
@@ -163,16 +163,14 @@ def _key(table: str) -> tuple[str, str]:
     return f"({cols})", cols
 
 
-def mask_sql(table: str, states: Collection[str], dropping: bool, *, among: bool = False) -> str:
-    """One of the run's deletes on `table`: the rows of the staged versions of `states`,
-    with `among` those of the namespaces of `{keys}` alone, but those of a deleted version
-    restored since, and with `dropping` every row of the run's dropped namespaces."""
+def mask_sql(table: str, states: Collection[str], dropping: bool) -> str:
+    """The run's one delete on `table`: the rows of the staged versions of `states`, but
+    those of a deleted version a restore made live again or is making live, and with
+    `dropping` every row of the run's dropped namespaces."""
     terms = []
     if states:
         key, read = _key(table)
         staged = "run = {run:UInt64} AND kind IN {states:Array(String)}"
-        if among:
-            staged += f" AND (org_id, ns_id) IN {_KEYS}"
         if DELETED in states:
             staged += f" AND {_RESTORED}"
         terms.append(f"{key} IN (SELECT {read} FROM pass_sets WHERE {staged})")
@@ -314,34 +312,20 @@ async def staged(c: ch.ContentShardClient, run: int) -> dict[str, int]:
 
 
 async def mask(
-    c: ch.ContentShardClient,
-    table: str,
-    run: int,
-    states: Collection[str],
-    dropping: bool,
-    among: Collection[tuple[int, int]] | None = None,
+    c: ch.ContentShardClient, table: str, run: int, states: Collection[str], dropping: bool
 ) -> None:
-    """One of run `run`'s deletes on `table` (`mask_sql`), of the namespaces of `among`
-    alone when given, returned once applied: a patch part on a table of `PATCHED`, a mask
-    every replica has applied on any other."""
-    sql = mask_sql(table, states, dropping, among=among is not None)
-    params: dict[str, Any] = {"run": run, "states": sorted(states)}
-    if among is not None:
-        params["keys"] = sorted(among)
+    """Run `run`'s delete on `table` (`mask_sql`), returned once applied: a patch part on a
+    table of `PATCHED`, a mask every replica has applied on any other."""
+    sql = mask_sql(table, states, dropping)
     with governance_journal.not_journalled("content.masking"):
-        await c.execute(sql, params, settings=mask_settings(table))
-
-
-async def deleted_in(c: ch.ContentShardClient, run: int) -> set[tuple[int, int]]:
-    """The namespaces with a deleted version staged under run `run`."""
-    rows = await c.query_all(_DELETED_IN, {"run": run})
-    return {(int(r["org_id"]), int(r["ns_id"])) for r in rows}
+        await c.execute(sql, {"run": run, "states": sorted(states)}, settings=mask_settings(table))
 
 
 def new_run() -> int:
-    """A run number, drawn at random: a masking run and a compaction run on one shard never
-    share a partition of `pass_sets`."""
-    return secrets.randbits(63)
+    """A run number, drawn at random and never 0, the restore markers' partition
+    (`RESTORES_RUN`): a masking run and a compaction run on one shard never share a
+    partition of `pass_sets`."""
+    return 1 + secrets.randbelow(2**63 - 1)
 
 
 async def drop_run(c: ch.ContentShardClient, run: int) -> None:
@@ -355,6 +339,11 @@ async def drop_run(c: ch.ContentShardClient, run: int) -> None:
 _FORGET_PLACEMENT = (
     "/* content:namespace_dropped */ DELETE FROM placement WHERE org_id = {org_id:UInt64} "
     "AND ns_id IN {ns_ids:Array(UInt64)} AND state != 'dropped'"
+)
+# A dropped namespace's restore markers, in the partition no run drops.
+_FORGET_RESTORES = (
+    f"/* content:restores_dropped */ DELETE FROM pass_sets WHERE run = {RESTORES_RUN} "
+    "AND (org_id, ns_id) IN {pairs:Array(Tuple(UInt64, UInt64))}"
 )
 # A dropped namespace's rows on the cell's service: its batch logs and its term statistics.
 _FORGET_LOGS = (
@@ -384,6 +373,11 @@ async def forget_placements(c: ch.ContentShardClient, org_id: int, ns_ids: Seque
     """Delete the rows below each dropped namespace's `dropped` `placement` row, which stays
     as evidence: a census that counts without FINAL finds that row alone."""
     await c.execute(_FORGET_PLACEMENT, {"org_id": org_id, "ns_ids": sorted(ns_ids)})
+
+
+async def forget_restores(c: ch.ContentShardClient, pairs: Collection[tuple[int, int]]) -> None:
+    """Delete the restore markers of each dropped (org_id, ns_id) of `pairs`."""
+    await c.execute(_FORGET_RESTORES, {"pairs": sorted(pairs)})
 
 
 async def forget_cell_rows(orgs: Collection[str], pairs: Collection[tuple[int, int]]) -> None:

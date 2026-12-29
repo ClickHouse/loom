@@ -90,9 +90,10 @@ past.
   A lease not released by then expires. A release that fails stops the renewals all the
   same: the row expires, and its next take waits the full wait.
 - **Handover.** An operation that needs a namespace's writers stopped (a move, a restore, a
-  change of bucket count, a namespace erasure) asks each holder over the listener to hand
-  its lease over (`take_for_operation`): the holder stops as at a release and writes the
-  successor's holder, nonce and address with a new token (`WRITER_HAND_OVER`). Its answer
+  change of bucket count, a namespace erasure, the compaction pass's deletion of an
+  unreferenced access group) asks each holder over the listener to hand its lease over
+  (`take_for_operation`): the holder stops as at a release and writes the successor's
+  holder, nonce and address with a new token (`WRITER_HAND_OVER`). Its answer
   carries what is left of its take's wait, which the operation waits before its first
   insert: none once the holder's bucket started. The operation reads the row each second and
   asks each holder the row names once, so a write's take that won the row after the
@@ -234,7 +235,10 @@ bug leaves.
    again and seal it under a second key. A change that keeps the content (a metadata change,
    a narrowing, `hidden_visible`) writes one head row and, of these, only the rows of the
    groups it names and the code rows of a version it narrows, widens or restores; a restore
-   that carries its version's segments indexes them again.
+   that carries its version's segments indexes them again. A restore of a deleted version
+   first inserts its marker in `pass_sets` (`content_batch.restore_marker`), answered
+   before any other row goes, so a masking delete that could take the rows it writes
+   leaves the version ([the masking pass](content-shards.md#the-masking-pass)).
 5. **Heads.** The commit point. The insert carries a guard beside the start guard
    (`ch.insert_guard`, `content_placement.head_guard`): it lands only while the
    namespace's `placement` row is `active` at the writer's generation, or, for an erasure

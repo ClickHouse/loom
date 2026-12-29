@@ -1636,30 +1636,30 @@ columns, and every row of a dropped namespace's `(org_id, ns_id)`:
 
 A superseded version keeps its head rows and segments for history reads, and a deleted one
 its vectors and per-document rows, which `knowledge.restore` brings back with the code rows,
-chunk terms and postings it writes again. The deletes that take deleted versions go last,
-under the writer leases of those versions' namespaces' buckets on the shard, all taken at
-once ([leases](content-writers.md#leases)) and handed back once the deletes have returned.
-Each leaves a version whose newest head is `live` again when it reads it: a restore since
-the run staged it wrote those rows again, and it writes them before its head, so with no
-batch running none is between the two. A namespace whose training is live keeps its deleted
-versions' rows until the run after its mark clears, which stages its window again, since a
-take would stop the training; one whose leases are not handed over keeps them and its
-watermark for the next run. Every other table loses rows only with a dropped namespace: term
-counts, centres, access groups and bitmaps hold no document, an original's rows are shared
-by every upload of its bytes, and a head row names no sync entry. The deletes on `heads`,
-`vectors` and `chunk_terms` run with `lightweight_delete_mode = 'lightweight_update_force'`
-and write a patch part ([partitions and parts](#partitions-and-parts)); a posting's delete
-matches the staged keys' first 8 bytes, its `doc_key8`.
+chunk terms and postings it writes again. A delete that takes deleted versions leaves each
+one whose newest head is `live` when it reads it, or that a restore's marker names at its
+newest head. A writer's restore of a deleted version inserts that marker, a `pass_sets` row
+in partition 0, which no run number takes, before the version's rows, and its head after
+them ([the batch](content-writers.md#the-batch)). A delete takes only rows inserted before
+it reads its subquery, so one that could take a restore's rows finds its marker or its head.
+A restore that does not land after its marker leaves the version's rows to the
+retired-version purge, as no later run stages the version until one of its heads changes.
+Every other table loses rows only with a dropped namespace: term counts, centres, access
+groups and bitmaps hold no document, an original's rows are shared by every upload of its
+bytes, and a head row names no sync entry. The deletes on `heads`, `vectors` and
+`chunk_terms` run with `lightweight_delete_mode = 'lightweight_update_force'` and write a
+patch part ([partitions and parts](#partitions-and-parts)); a posting's delete matches the
+staged keys' first 8 bytes, its `doc_key8`.
 
-Once every delete has returned, each dropped namespace's batch logs and term statistics (on
-the cell's service, [the batch log](content-writers.md#the-batch-log), [term
-statistics](#term-statistics)) and the old id's lease rows are deleted, its `placement` row
-turns `dropped` one generation up with its names cleared, and the rows below it are deleted,
-so a count without `FINAL` finds the `dropped` row alone. Then the run's partition is
-dropped (`DROP PARTITION`, not a mutation), and only then do the watermarks advance, to the
-window's end. A run cut short advances nothing: the next one stages the same versions again,
-and an abandoned run's rows leave with the table's 30-day TTL. A `dropped` row whose older
-rows a cut run left is found at the next run's start.
+Once every delete has returned, each dropped namespace's restore markers, its batch logs and
+term statistics (on the cell's service, [the batch log](content-writers.md#the-batch-log),
+[term statistics](#term-statistics)) and the old id's lease rows are deleted, its
+`placement` row turns `dropped` one generation up with its names cleared, and the rows below
+it are deleted, so a count without `FINAL` finds the `dropped` row alone. Then the run's
+partition is dropped (`DROP PARTITION`, not a mutation), and only then do the watermarks
+advance, to the window's end. A run cut short advances nothing: the next one stages the same
+versions again, and an abandoned run's rows leave with the table's 30-day TTL. A `dropped`
+row whose older rows a cut run left is found at the next run's start.
 
 The window ends the settle time before the shard's clock, so an ended version's postings
 stay at least that long, which the recount's check needs ([the daily

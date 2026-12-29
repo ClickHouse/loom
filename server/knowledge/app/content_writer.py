@@ -19,13 +19,14 @@ releases them all at shutdown.
 A batch: (1) reads the heads of its documents and refuses what an erasure removed, what
 moved past the head an entry read and a stale `expected_revision`; (2) reads its keys and
 its namespace's holds in one Postgres statement and refuses what a hold keeps; (3) writes
-its batch log, waited, on the cell's service, while its lease is held; (4) inserts every row
-a version needs, in parallel, then (5) its heads, guarded by the namespace's placement, the
-commit point; (6) re-checks its lease, answering `outcome_unknown` when it was lost; (7)
-inserts its sync entries, whose failure is logged: the batch is committed by then. Every
-insert is sent under the lease (`rmt_carry.under_lease`), and a send left unanswered keeps
-the bucket from running anything else until it can no longer run. A batch whose heads did
-not land is closed by the holder before its next batch or release.
+its batch log, waited, on the cell's service, while its lease is held; (4) inserts the
+marker of each deleted version it restores, then every row a version needs, in parallel,
+then (5) its heads, guarded by the namespace's placement, the commit point; (6) re-checks
+its lease, answering `outcome_unknown` when it was lost; (7) inserts its sync entries, whose
+failure is logged: the batch is committed by then. Every insert is sent under the lease
+(`rmt_carry.under_lease`), and a send left unanswered keeps the bucket from running
+anything else until it can no longer run. A batch whose heads did not land is closed by the
+holder before its next batch or release.
 
 The embedder returns each vector to its bucket's writer (`submit_vectors`), whose next
 batch inserts it as a `vectors` row while its version's head, read in step 1, is `live`,
@@ -1314,6 +1315,8 @@ class _Built:
     # are assigned just before they are sent.
     interned: Interned | None = None
     coded: list[content_vectors.ToCode] = field(default_factory=list)
+    # The markers of the deleted versions it restores, sent before every other row.
+    restoring: list[dict[str, Any]] = field(default_factory=list)
 
     def add(self, other: _Built) -> None:
         for table, found in other.rows.items():
@@ -1652,6 +1655,8 @@ def _head_change(
     built.rows["heads"].append(_moved(b, h, version, state, extra))
     if h.state == "live" and state != "live":
         built.recount = True
+    if e.op is Op.RESTORE and h.state == "deleted":
+        built.restoring.append(cb.restore_marker(b.ids(), b.names(), h))
     if reindexes and e.group is not None:
         _index(b, built, e, e.content_version, e.group, indexes[e.group.id], f"restore:{version}")
 
@@ -1682,11 +1687,12 @@ async def _commit(
 
 
 async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, erasure: bool) -> None:
-    """Steps 4 to 7: the rows a version needs, in parallel, every one answered before the
-    heads, the commit point; the recount mark; the lease re-check; the sync entries. Every
-    send goes under the lease, and one left unanswered blocks the bucket (`_sends_over`).
-    A head insert that fails other than by the placement guard raises OutcomeUnknown. A
-    sync entries insert that fails is logged: the batch is committed by then."""
+    """Steps 4 to 7: the restore markers, then the rows a version needs, in parallel, every
+    one answered before the heads, the commit point; the recount mark; the lease re-check;
+    the sync entries. Every send goes under the lease, and one left unanswered blocks the
+    bucket (`_sends_over`). A head insert that fails other than by the placement guard
+    raises OutcomeUnknown. A sync entries insert that fails is logged: the batch is
+    committed by then."""
     rows = built.rows
     # The generations read just before the code rows go out: a batch that codes into one
     # generation alone was sent before the next one's centres were visible.
@@ -1694,6 +1700,8 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
         b.lists, shard, b.entry.org_id, b.entry.ns_id, built.coded
     )
     with _sending(b):
+        # A masking delete that could take a restored version's rows reads its marker first.
+        await shard_writes.insert(shard, "pass_sets", built.restoring)
         await _send_before_heads(shard, built)
         try:
             # A batch of returned vectors alone has no head: nothing is sent.

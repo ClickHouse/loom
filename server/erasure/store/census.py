@@ -1593,7 +1593,10 @@ CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
     "content.hold_waits": (
         "the documents a step skipped under a legal hold, by hold, erasure and key; ids only"
     ),
-    "content.pass_sets": "the keys a pass run's deletes name, by run; ids only",
+    "content.pass_sets": (
+        "the keys a pass run's deletes name, by run, and the deleted versions restores make "
+        "live again; ids only"
+    ),
 }
 
 # What the hourly masking pass deletes from each content table, by the newest head state of
