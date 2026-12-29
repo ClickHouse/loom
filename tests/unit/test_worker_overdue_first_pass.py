@@ -298,8 +298,8 @@ def test_the_last_pass_read_answers_the_newest_pass_and_how_it_ended() -> None:
     """Fails when the read misses a pass a stop cut, which is due again at once, takes a
     pass of another deployment, takes another host's pass for one host, takes the trigger
     of another pass than the newest, takes an operator's run or a cut pass's late row for
-    the newest pass, resumes from another pass's cursor than the one it counts from, or
-    counts a pass that did not end ok or idle as a success."""
+    the newest pass or that late row's cursor for the newest cursor, or counts a pass that
+    did not end ok or idle as a success."""
     rows = ", ".join(
         f"('{w}', '{label}', '{process}', '{s}', '{g}', '{at}')"
         for w, label, process, s, g, at in _PASSES
@@ -345,7 +345,8 @@ def test_the_last_pass_read_answers_the_newest_pass_and_how_it_ended() -> None:
     half_past = "2026-03-02 09:30:00.000"
     newest = (half_past, "ok", "interval")
     assert last("late") == (*newest, *newest, half_past)
-    # The restart resumes from the cursor of the pass its due time counts from.
+    # Here the newest-started pass with a cursor is the one the due time counts from: the
+    # cut pass's late row loses on both reads.
     (family_row,) = run(setup, status_store.RESUME_CURSOR_SQL, {"worker": "late"})
     host_params = {"worker": "late", "host": "loom-workers-0:"}
     (host_row,) = run(setup, status_store.HOST_RESUME_CURSOR_SQL, host_params)
