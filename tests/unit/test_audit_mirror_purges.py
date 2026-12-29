@@ -12,7 +12,7 @@ own statements on clickhouse-local, over the production tables."""
 from __future__ import annotations
 
 import json
-from datetime import UTC
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -354,3 +354,59 @@ async def test_a_document_check_matches_the_keyed_rows_of_the_namespace_and_its_
         mirrored.document_hmacs or []
     )
     assert address_hmac(ORG, OTHERS, MIRRORED) not in (mirrored.document_hmacs or [])
+
+
+@needs_clickhouse
+async def test_a_day_check_matches_the_keyed_and_the_earlier_rows_of_its_documents(
+    auth_on: None, store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a day's check over a namespace that holds both forms leaves out a
+    document a row of this build names by its keyed hash or one a row of an earlier build
+    names by its sha256, or a later row about either document in the same form, or takes
+    in a document of another day or another source."""
+    monkeypatch.setattr(authz, "row_reach", AsyncMock(return_value=True))
+    day = datetime.now(UTC).date()
+    at = datetime.combine(day, time(9), UTC)
+    keyed, earlier, other_day, other_source = (
+        "zoom://acme/meeting-k",
+        "zoom://acme/meeting-h",
+        "zoom://acme/meeting-d",
+        "zoom://acme/meeting-s",
+    )
+
+    def removal(uri: str, when: datetime, source: str = "zoom") -> RemovedRow:
+        return RemovedRow(ORG, NS, uri, "meeting", when, "retention", source)
+
+    rows = [
+        removal(keyed, at),
+        removal(other_day, at - timedelta(days=1)),
+        removal(other_source, at, "slack"),
+    ]
+    await audit_removed(rows, event_type=REMOVED, pass_id="p_1", actor="sa:sync")
+    await audit_removed(
+        [removal(keyed, at)], event_type=PURGED, pass_id="p_2", actor="sa:retention"
+    )
+    sha = address_sha256(earlier)
+    then = {"item_time": at.isoformat(), "item_type": "meeting", "source": "zoom"}
+    await audit.emit_many(
+        REMOVED,
+        org=ORG,
+        namespace=NS,
+        actor="sa:sync",
+        subjects=[{"address_sha256": sha, "cause": "retention", "pass_id": "p_0", **then}],
+    )
+    await audit.emit_many(
+        PURGED,
+        org=ORG,
+        namespace=NS,
+        actor="sa:retention",
+        subjects=[{"address_sha256": sha, "purge_cause": "retention", "pass_id": "p_3"}],
+    )
+    with acting_as(PLATFORM):
+        out = await handler.handle_audit_list(
+            AuditListInput(org=ORG, namespace=NS, document_source="Zoom", document_day=day)
+        )
+    assert out.document_hmacs == [address_hmac(ORG, NS, keyed)]
+    assert out.document_sha256s == [sha]
+    passes = sorted((r.event_type, json.loads(r.subject)["pass_id"]) for r in out.rows)
+    assert passes == [(PURGED, "p_2"), (PURGED, "p_3"), (REMOVED, "p_0"), (REMOVED, "p_1")]
