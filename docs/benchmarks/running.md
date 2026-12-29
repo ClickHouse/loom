@@ -2152,6 +2152,44 @@ replica that serves the source's add, or the check of a kept source, before any
 credential is written, and from the listing worker at the start of the pass the arm
 times.
 
+#### Audience admission arm
+
+`--arms admission` runs the audience admission arm after the base schedule
+([results](./results.md#audience-admission)), on the source, people and setup of the
+observed arms, so it takes their flags, alone or with `observed,recheck`. Run it first
+with `--dry-run`:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size full \
+    --tokens tokens.json --spend-cap-usd 400 --arms admission \
+    --observed-presenters 200 --observed-access-sets 5 --observed-items 800 \
+    --upstream-cert api-notion.pem --upstream-key api-notion-key.pem --dry-run
+```
+
+Its checks write nothing: the deployment's `knowledge_audience_admission_min_members`
+and `knowledge_audience_admission_max_members` admit a group of the 50 reading
+presenters (the defaults, 2 and 50, do), and the build takes `audience_admission`, asked
+as a dry run of `knowledge.source.update` that enrols nobody. The arm's window is about
+17 minutes after the observed setup, at the base schedule's spend an hour. Run it once
+every server replica runs a release that serves a bot the source's items under a bound
+group audience: a replica of an earlier release answers the bot with no hit, which fails
+the arm as admission not applied.
+
+Before its window the arm writes, in the bench org:
+
+- the group `obs-readers` with the readers' accounts, written in the bench process
+  through the server's own group writer, and its `viewer` grant on `col-obs`, which the
+  `admin` token sends;
+- the source's group evidence, one membership row naming the readers' verified
+  addresses, written again right before the window;
+- the bot `obs-admission-bot`, registered by the `admin` token with a new key on every
+  run, which replaces the key of the run before;
+- the bot's enrolment on the source, sent by the collection admin as a dry run and then
+  as the confirm.
+
+`--observed-teardown` removes the source and the enrolment with it. The bot, the group
+and its grant stay in the bench org, and the next run writes them again.
+
 #### Per-item labelled rows
 
 `--arms per-item` reads two namespaces whose rows carry per-item label entries at 10% and
