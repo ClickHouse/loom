@@ -217,8 +217,34 @@ def competing_caller(edge: Link, others: Iterable[str], links: Links) -> bool:
     return False
 
 
+def _ambiguous_recipient(
+    best: _Partner, others: list[_Partner], links: Links, action: Set[bytes]
+) -> bool:
+    """The same passage can call one helper to store a value and another to send it."""
+    edge = best.edge
+    if not edge or edge.kind != "typed":
+        return False
+    caller = edge.a if edge.from_left else edge.b
+    start, end = (edge.left if edge.from_left else edge.right)[0]
+    for rival in others:
+        path = rival.file.whole.path
+        pair = (caller, path) if caller < path else (path, caller)
+        for call in links.get(pair, ()):
+            if call.kind == "typed" and call.from_left == (caller < path):
+                lo, hi = (call.left if call.from_left else call.right)[0]
+                if max(lo, start) < min(hi, end) and not (edge.terms - call.terms) & action:
+                    return True
+    return False
+
+
 def _choose(
-    lead: _File, partners: list[_Partner], close: bool, weak: bool, observed: bool, links: Links
+    lead: _File,
+    partners: list[_Partner],
+    close: bool,
+    weak: bool,
+    observed: bool,
+    links: Links,
+    recipient_action: Set[bytes] | None,
 ) -> tuple[str, ...]:
     ranked = sorted(partners, key=lambda p: -p.rank)
     if ranked:
@@ -244,6 +270,10 @@ def _choose(
                 return ()
             if _ambiguous_caller(lead, best, ranked[1:], links):
                 return ()
+            if recipient_action is not None and _ambiguous_recipient(
+                best, ranked[1:], links, recipient_action
+            ):
+                return ()
             return lead.whole.path, best.file.whole.path
     if (
         observed
@@ -264,6 +294,8 @@ def select(
     context: list[Match],
     terms: tuple[Set[bytes], Set[bytes]],
     links: Links,
+    *,
+    recipient_action: Set[bytes] | None = None,
 ) -> tuple[str, ...]:
     """Return an empty tuple when either action lacks evidence or the files are ambiguous."""
     if len(whole) < 2 or whole[0].score < 2.5 or not left or not right:
@@ -302,6 +334,7 @@ def select(
             min(left[0].score, right[0].score) < 0.5,
             bool(context and context[0].score > 0),
             links,
+            recipient_action,
         )
     if not chosen:
         return ()

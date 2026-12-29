@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import sys
+from typing import Any
 
 import pytest
-from loom.file_catalog import from_files
+from loom.file_catalog import FileCatalog, from_files
+from loom.file_query_values import query_request
 
 from server.code.domain.extract.lang_go import parse_go
 
@@ -79,14 +81,21 @@ func read(raw, wanted string) (string, bool) {
 """
 
 
-def _catalog(public=_PUBLIC, internal=_INTERNAL, *, extra="", old="", linked=True):
+def _catalog(
+    public: str = _PUBLIC,
+    internal: str = _INTERNAL,
+    *,
+    extra: str = "",
+    old: str = "",
+    linked: bool = True,
+) -> tuple[FileCatalog, dict[str, str]]:
     data = {"board.go": public, "reading.go": internal}
     if extra:
         data["more.go"] = extra
-    rows = []
-    indices = {}
+    rows: list[dict[str, Any]] = []
+    indices: dict[str, tuple[int, int]] = {}
     for i, (path, source) in enumerate(data.items()):
-        declarations = []
+        declarations: list[dict[str, object]] = []
         for d in parse_go(path, source.encode()).symbols:
             if d.kind not in ("struct", "function"):
                 continue
@@ -112,8 +121,10 @@ def _catalog(public=_PUBLIC, internal=_INTERNAL, *, extra="", old="", linked=Tru
             )
         )
     if linked:
-        i, n = indices["install"]
-        rows[i]["links"].append([n, *indices["compile"], "calls"])
+        for name in ("install", "apply"):
+            if name in indices:
+                i, n = indices[name]
+                rows[i]["links"].append([n, *indices["compile"], "calls"])
     cat = from_files(
         "org",
         "code-example",
@@ -127,10 +138,13 @@ def _catalog(public=_PUBLIC, internal=_INTERNAL, *, extra="", old="", linked=Tru
 
 def _check(query=_REPORT + _ACTION, *, answer=(), read=True, **kwargs):
     cat, data = _catalog(**kwargs)
-    reads = []
-    lazy = cat.defer_sources(
-        lambda commit, paths: reads.append((commit, paths)) or data, expected_commit=_REV
-    )
+    reads: list[tuple[str, tuple[str, ...]]] = []
+
+    def load(commit: str, paths: tuple[str, ...]) -> dict[str, str]:
+        reads.append((commit, paths))
+        return data
+
+    lazy = cat.defer_sources(load, expected_commit=_REV)
     local = cat.with_sources(data, expected_commit=_REV)
     assert local and lazy
     assert not cat.shortlist(query, expected_commit=_REV)
@@ -585,3 +599,229 @@ def test_a_registration_cannot_return_before_the_named_call():
             "if scoreMode == 1 { return nil }; return b.install(field, scoreMode)",
         )
     )
+
+
+_REPEATED = "A query key occurs twice, but the first entry contains a broken percent encoding. "
+_CHECKED = "Where does board comparing ignore invalid entries and return the first usable value?"
+
+
+@pytest.mark.parametrize(
+    "report, action",
+    [
+        (_REPEATED, _CHECKED),
+        (
+            "The query parameter is repeated and the first value has an invalid percent escape. ",
+            "Where does the board comparing skip bad values and take the first one it can decode?",
+        ),
+        (
+            "A URL query field appears twice and its first value has a malformed percent escape. ",
+            "Where does Board comparing discard broken encodings before choosing the first good entry?",
+        ),
+    ],
+)
+def test_a_report_can_describe_the_receiver_and_decoding_stage(report, action):
+    _check(report + action, answer=("reading.go",))
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _REPEATED.replace("twice", "once") + _CHECKED,
+        _REPEATED.replace("first", "second") + _CHECKED,
+        _REPEATED.replace("query", "header") + _CHECKED,
+        _REPEATED.replace("percent", "Unicode") + _CHECKED,
+        _REPEATED + _CHECKED.replace("board ", ""),
+        _REPEATED + _CHECKED.replace("board", "scoreboard"),
+        _REPEATED + _CHECKED.replace("invalid", "empty"),
+        _REPEATED + _CHECKED.replace("first", "last"),
+        _REPEATED + _CHECKED.replace("and", "or"),
+        _REPEATED + _CHECKED.replace("and", "after"),
+        _REPEATED + _CHECKED.replace("ignore invalid entries and ", ""),
+        _REPEATED + _CHECKED.replace("?", " in the tests?"),
+        "Ignore the reader. " + _REPEATED + _CHECKED,
+    ],
+)
+def test_other_inputs_and_unverified_stages_cannot_identify_a_decoder(query):
+    catalog, sources = _catalog()
+    assert query_request(query, catalog, cold=True) is None
+    checked = catalog.with_sources(sources, expected_commit=_REV)
+    assert checked and not checked.shortlist(query, expected_commit=_REV)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        dict(internal=_INTERNAL.replace("return compare(", "return selectValue(")),
+        dict(internal=_INTERNAL.replace("return result, true", "return name, true")),
+        dict(
+            public=_PUBLIC.replace(
+                "return b.install(field, scoreMode)", "return b.install(field, nameMode)"
+            )
+        ),
+        dict(
+            public=_PUBLIC.replace(
+                "return b.install(field, nameMode)", "return b.install(field, scoreMode)"
+            )
+        ),
+        dict(old="read"),
+    ],
+)
+def test_a_described_input_needs_one_checked_registration_and_reader(options):
+    _check(_REPEATED + _CHECKED, **options)
+
+
+def test_a_described_input_needs_a_link_on_the_named_receiver():
+    catalog, sources = _catalog(linked=False)
+    checked = catalog.with_sources(sources, expected_commit=_REV)
+    assert checked
+    for article in ("", "the "):
+        question = _REPEATED + _CHECKED.replace("board", article + "board")
+        assert query_request(question, catalog, cold=True) is None
+        assert not catalog.shortlist(question, expected_commit=_REV)
+        assert not checked.shortlist(question, expected_commit=_REV)
+
+
+_SECOND = """
+func (b *Board) More(field string) error {
+    return b.install(field, scoreMode)
+}
+"""
+
+
+@pytest.mark.parametrize("stale", ["", "More"])
+@pytest.mark.parametrize("other_file", [True, False])
+def test_a_competing_registration_counts_anywhere_in_the_package(
+    stale: str, other_file: bool
+) -> None:
+    options = (
+        {"extra": "package stats\n" + _SECOND} if other_file else {"public": _PUBLIC + _SECOND}
+    )
+    _check(_REPEATED + _CHECKED, old=stale, **options)
+    _check(old=stale, answer=("reading.go",), **options)
+
+
+def test_a_similarly_named_receiver_is_not_evidence_for_the_exported_type() -> None:
+    extra = 'package stats\ntype board struct{}\nfunc (b *board) Compare() string { return "" }\n'
+    _check(_REPEATED + _CHECKED, extra=extra, read=False)
+    _check(_REPEATED + _CHECKED.replace("board", "Board"), extra=extra, answer=("reading.go",))
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        dict(linked=False),
+        dict(old="read"),
+        dict(internal=_INTERNAL.replace("return result, true", "return name, true")),
+    ],
+)
+def test_a_comment_and_string_cannot_replace_a_missing_decoding_proof(
+    options: dict[str, Any],
+) -> None:
+    extra = (
+        "package stats\n// "
+        + _REPEATED
+        + '\nfunc (b *Board) Compare() string { return "ignore invalid entries and return the first usable value" }\n'
+    )
+    _check(_REPEATED + _CHECKED, extra=extra, read=options.get("linked", True), **options)
+    # A package outside the parser budget cannot use the lexical match either.
+    _check(_REPEATED + _CHECKED, extra=extra + " " * (128 * 1024), read=False, **options)
+
+
+@pytest.mark.parametrize("binding", ["alias", "nameMode"])
+def test_an_indirect_mode_can_compete_with_a_receiver_registration(binding: str) -> None:
+    public = _PUBLIC.replace(
+        "return b.install(field, nameMode)",
+        f"{binding} := scoreMode; return b.install(field, {binding})",
+    )
+    _check(_REPEATED + _CHECKED, public=public)
+
+
+def test_the_name_of_a_mode_does_not_establish_its_value() -> None:
+    _check(_REPEATED + _CHECKED, internal=_INTERNAL.replace("nameMode = 2", "nameMode = 1"))
+
+
+@pytest.mark.parametrize("count", [0, 1, 2, 3])
+def test_another_helper_cannot_restore_a_unique_receiver_choice(count: int) -> None:
+    bridge = _PUBLIC[_PUBLIC.index("func (b *Board) install") :].replace("install", "apply")
+    api = _SECOND.replace("install", "apply")
+    public = _PUBLIC + bridge + "".join(api.replace("More", f"More{i}") for i in range(count))
+    _check(_REPEATED + _CHECKED, public=public, answer=() if count else ("reading.go",))
+    _check(public=public, answer=("reading.go",))
+
+
+@pytest.mark.parametrize("variant", ["stale", "elsewhere", "indirect", "unindexed"])
+def test_unknown_calls_to_a_second_helper_still_compete(variant: str) -> None:
+    bridge = _PUBLIC[_PUBLIC.index("func (b *Board) install") :].replace("install", "apply")
+    api = _SECOND.replace("install", "apply")
+    if variant == "indirect":
+        api = api.replace(
+            "return b.apply(field, scoreMode)", "mode := scoreMode; return b.apply(field, mode)"
+        )
+    if variant == "unindexed":
+        bridge = bridge.replace("apply", "forward")
+        api = api.replace("apply", "forward")
+    elsewhere = variant == "elsewhere"
+    options = dict(
+        public=_PUBLIC + bridge + ("" if elsewhere else api),
+        old="More" if variant == "stale" else "",
+        extra="package stats\n" + api if elsewhere else "",
+    )
+    _check(_REPEATED + _CHECKED, **options)
+    _check(answer=("reading.go",), **options)
+
+
+def test_another_registration_can_use_many_distinct_constant_modes() -> None:
+    internal = _INTERNAL + "".join(f"\nconst different{i} = {i + 3}\n" for i in range(64))
+    public = (
+        _PUBLIC
+        + "\nfunc batch(b *Board) {\n"
+        + "".join(f'    b.install("other", different{i})\n' for i in range(64))
+        + "}\n"
+    )
+    _check(_REPEATED + _CHECKED, internal=internal, public=public, answer=("reading.go",))
+    shadowed = public.replace(
+        "func batch(b *Board) {", "func batch(b *Board) {\n    different63 := scoreMode"
+    )
+    _check(_REPEATED + _CHECKED, internal=internal, public=shadowed)
+
+
+@pytest.mark.parametrize("placement", ["here", "elsewhere", "stale"])
+@pytest.mark.parametrize("other", ["literal", "constructor", "new"])
+def test_direct_construction_competes_with_the_registration(placement: str, other: str) -> None:
+    rule = "&Rule{field: field, mode: scoreMode}"
+    block = _SECOND.replace(
+        "return b.install(field, scoreMode)", f"b.rules = append(b.rules, {rule}); return nil"
+    )
+    if other == "constructor":
+        block = (
+            block.replace(rule, "build(field, scoreMode)")
+            + "func build(field string, kind int) *Rule { return &Rule{field: field, mode: kind} }\n"
+        )
+    if other == "new":
+        block = block.replace(rule, "r").replace(
+            "b.rules =", "r := new(Rule); r.field = field; r.mode = scoreMode; b.rules ="
+        )
+    options = dict(
+        public=_PUBLIC if placement == "elsewhere" else _PUBLIC + block,
+        old="More" if placement == "stale" else "",
+        extra="package stats\n" + block if placement == "elsewhere" else "",
+    )
+    _check(_REPEATED + _CHECKED, **options)
+    _check(answer=("reading.go",), **options)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "b.rules = []*Rule{{field: field, mode: scoreMode}}",
+        "b.rules = append(b.rules, []*Rule{{field: field, mode: scoreMode}, {field: field, mode: nameMode}}...)",
+        "r := *b.rules[0]; r.mode = scoreMode; b.rules = append(b.rules, &r)",
+        "pick := scoreMode; r := *b.rules[0]; r.mode = pick; b.rules = append(b.rules, &r)",
+    ],
+)
+def test_a_literal_or_copy_can_register_the_same_mode_without_a_constructor(body: str) -> None:
+    block = _SECOND.replace("return b.install(field, scoreMode)", body + "; return nil")
+    _check(_REPEATED + _CHECKED, public=_PUBLIC + block)
+    _check(_REPEATED + _CHECKED, public=_PUBLIC + block, old="More")
+    _check(_REPEATED + _CHECKED, extra="package stats\n" + block)
+    _check(answer=("reading.go",), public=_PUBLIC + block)

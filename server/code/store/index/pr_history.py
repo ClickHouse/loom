@@ -690,8 +690,7 @@ class PrHistoryMixin(CodeRepoBase):
 
     # Merged-PR text scored like the chunk lexical leg: sum idf x tf over the
     # app-tokenized `lexemes` column, idf bound positionally. Bot authors and
-    # reverts do not vote; a PR with no files has nothing to vote for. Plain
-    # WHERE throughout (no PREWHERE in the code plane).
+    # reverts do not vote; a PR with no files has nothing to vote for.
 
     _PR_VOTER_FILTER = (
         "AND tombstoned_at IS NULL AND notEmpty(files)\n"

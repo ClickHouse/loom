@@ -4749,10 +4749,12 @@ and a registration Duplicates does not list is refused (422, `not_central` or
   that holds someone in `losing_reach`, a reader grant on the survivor's own namespace,
   never a child of it, with the other sources at and under it that every reader of their
   namespace reads, in the namespaces you read, and their item counts, those retiring left
-  out, and the acknowledgement renewal `grants.create` takes with it (`renewal`). Each is
-  confirmed on its own, with **Grant** in the dialog after a prompt that says what it
-  opens, or with `grants.create`, which renews and records it as any grant, and a dry run
-  after it lists no one;
+  out, and the acknowledgement renewal `grants.create` takes with it (`renewal`). Sources
+  of a namespace whose grant cannot be verified are left out, and the answer says so in
+  `degraded` (`identity: source_opens_unverified`): the dialog then says a grant may open
+  more sources than listed. Each offer is confirmed on its own, with **Grant** in the
+  dialog after a prompt that says what it opens, or with `grants.create`, which renews
+  and records it as any grant, and a dry run after it lists no one;
 - `retiring`: per registration, the items it holds, those the survivor holds too and
   those only it holds (`only_here`, each named in `only_here_named` only where its list
   admits you and a read serves it), and for a per-item copy the labelled and kept rows
