@@ -14,6 +14,7 @@ import { coveredWords } from "../lib/sourceCovering";
 import { goToAliasProof } from "../lib/aliasProof";
 import { ApiError } from "../lib/errors";
 import { NotAppliedError } from "../lib/notApplied";
+import { dropConnectionRefusal } from "../lib/connectionRefusal";
 import { goToConnectionConsent } from "../lib/navigation";
 import { navigationHref, pathnameView, useStore } from "../lib/state";
 import { renderAsRoles } from "../test/renderAsRoles";
@@ -518,6 +519,78 @@ describe("Connected accounts", () => {
     act(() => useStore.setState({ sessionExpired: true }));
     expect(screen.queryByText("reader@example.com")).toBeNull();
     expect(screen.queryByRole("button", { name: "Disconnect Google Drive" })).toBeNull();
+  });
+});
+
+describe("A provider's refusal of the consent", () => {
+  const leave = (refusal: unknown) => {
+    document.cookie = `loom_connection_refusal=${encodeURIComponent(JSON.stringify(refusal))}; Path=/settings/connected-accounts`;
+  };
+  beforeEach(() => history.replaceState(null, "", "/settings/connected-accounts?kind=notion"));
+  afterEach(() => {
+    dropConnectionRefusal();
+    document.cookie = "loom_connection_refusal=; Max-Age=0; Path=/settings/connected-accounts";
+  });
+
+  // Fails when the reason the callback left is not on its provider's row, with the code and
+  // the hint, when it shows on another row, when it is read as markup, or when it outlives
+  // the page load (its cookie kept).
+  it("says on the provider's row why it refused, once, as plain text", async () => {
+    leave({ kind: "notion", error: "access_denied", description: "<b>Denied</b> by <script>x()</script>" });
+    const { container } = render(<ConnectedAccounts />);
+    const line = await screen.findByText(
+      "Notion refused the connection: <b>Denied</b> by <script>x()</script> (access_denied)",
+    );
+    expect(line.closest("li")).toContainElement(screen.getByRole("heading", { name: "Notion" }));
+    expect(screen.getByText("You or an admin declined the request.")).toBeInTheDocument();
+    expect(container.querySelector("script, b")).toBeNull();
+    expect(screen.getAllByText(/refused the connection/)).toHaveLength(1);
+    expect(document.cookie).not.toContain("loom_connection_refusal");
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("names a workspace admin for an app it does not allow, and the code alone without a description", async () => {
+    leave({ kind: "gdrive", error: "unauthorized_client", description: "" });
+    render(<ConnectedAccounts />);
+    await screen.findByText("Google Drive refused the connection: unauthorized_client");
+    expect(screen.getByText("A workspace admin must allow this app.")).toBeInTheDocument();
+  });
+
+  // Fails when a code outside the registry is shown as if the provider named it.
+  it("shows the description of a code outside the registry without a code or hint", async () => {
+    leave({ kind: "linear", error: "other", description: "Blocked by policy" });
+    render(<ConnectedAccounts />);
+    await screen.findByText("Linear refused the connection: Blocked by policy");
+    cleanup();
+    dropConnectionRefusal();
+    leave({ kind: "linear", error: "other", description: "" });
+    render(<ConnectedAccounts />);
+    await screen.findByText("Linear refused the connection.");
+  });
+
+  // Fails when a cookie the server could not have set (another kind, an unbounded or
+  // non-text description, a code that is no word) puts text on a row.
+  it.each([
+    "not json",
+    encodeURIComponent(JSON.stringify({ kind: "elsewhere", error: "access_denied", description: "x" })),
+    encodeURIComponent(JSON.stringify({ kind: "notion", error: "access denied!", description: "x" })),
+    encodeURIComponent(JSON.stringify({ kind: "notion", error: "access_denied", description: "x".repeat(201) })),
+    encodeURIComponent(JSON.stringify({ kind: "notion", error: "access_denied", description: 7 })),
+  ])("shows nothing for a malformed refusal %#", async (value) => {
+    document.cookie = `loom_connection_refusal=${value}; Path=/settings/connected-accounts`;
+    render(<ConnectedAccounts />);
+    await screen.findByText("reader@example.com");
+    expect(screen.queryByText(/refused the connection/)).toBeNull();
+    expect(document.cookie).not.toContain("loom_connection_refusal");
+  });
+
+  it("drops the refusal when the person connects that provider again", async () => {
+    leave({ kind: "notion", error: "access_denied", description: "" });
+    render(<ConnectedAccounts />);
+    await screen.findByText("Notion refused the connection: access_denied");
+    await userEvent.click(screen.getByRole("button", { name: "Connect Notion" }));
+    await waitFor(() => expect(goToConnectionConsent).toHaveBeenCalled());
+    expect(screen.queryByText(/refused the connection/)).toBeNull();
   });
 });
 

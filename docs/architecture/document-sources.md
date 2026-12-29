@@ -3154,6 +3154,23 @@ the redirect URI registered with the store is built from it, never from a reques
   receive `{"connected": true}` as JSON. Both responses disable caching, carry
   `Referrer-Policy: no-referrer`, vary on `Accept`, and clear the browser binding cookie.
   The dashboard URL carries no code, state, token or caller-supplied return address.
+  When the provider refuses the consent (an `error` in its redirect), the callback spends
+  the `state`, exchanges nothing and stores nothing. It keeps the refusal as a reason a
+  person reads (`provider_refusal` in `server/knowledge/domain/connected_accounts.py`):
+  the `error` when it is a code of RFC 6749 section 4.1.2.1 or OpenID Connect Core
+  section 3.1.2.6, else `other`, and the `error_description` on one line, each control,
+  format or separator character a space, cut to 200 characters, and dropped when it
+  repeats the callback's state, code or browser binding. An `error_uri` is not kept. A
+  browser is redirected to `/settings/connected-accounts?kind=<kind>` with the reason in
+  a cookie of that path (`loom_connection_refusal`: two minutes, `SameSite=Lax`, readable
+  by the page), which the page reads once, clears, and shows on the provider's row as
+  text. The reason never rides the page's address, so a link cannot put text on the page,
+  and no access log or referrer carries it. Another client is answered 422
+  `CONNECTION_UNAVAILABLE` with `reason: provider_refused`, `provider_error` and
+  `provider_error_description`. The reason is not kept on the connection row:
+  `loom.connected_accounts` has no column for it, and a provider's description can name
+  the account's address, which the row seals, so keeping it would take a sealed column
+  under `loom secrets reseal` and in the disconnect's residue check for a notice.
 - Scopes, the narrowest each store has:
   - `gdrive`: `https://www.googleapis.com/auth/drive.readonly`, `openid` and `email`
     (which the token answer spells `https://www.googleapis.com/auth/userinfo.email`).
