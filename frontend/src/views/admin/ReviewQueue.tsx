@@ -47,7 +47,6 @@ import {
   type RevisionAdvice,
   type RevisionMemory,
   type MemoryById,
-  type Identity,
   listAuditLog,
   parseAuditSubject,
   type AuditEntry,
@@ -56,14 +55,8 @@ import {
   type ReviewCounts,
 } from "../../api";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
-import {
-  accessRefused,
-  LABELLED_KIND,
-  readReviewWork,
-  settles,
-  type KindCount,
-  type ReviewWork,
-} from "../../api/reviewWork";
+import { LABELLED_KIND, settles, type KindCount, type ReviewWork } from "../../api/reviewWork";
+import { type EarlierCheck, recheckEarlierCount, usableEarlierCount } from "../../lib/earlierCheck";
 import {
   countSuggestions,
   SUGGESTION_KIND,
@@ -88,11 +81,6 @@ import { ProposalsPanel } from "./Proposals";
 import { restateNoteOf, restateOf, useRestates } from "./restates";
 import {
   readReviewCounts,
-  type EarlierCheck,
-  nextReviewRead,
-  saveWorklist,
-  usableEarlierCount,
-  withEarlierCount,
   reviewDecided,
   STEWARDSHIP_ITEM_KEYS,
   setViewParam,
@@ -642,56 +630,27 @@ function countNotice(
   return `Counts unavailable for ${unknown.join(", ")}. Open ${unknown.length === 1 ? "the list" : "each list"} to check for work.`;
 }
 
-/** A decision or a later conclusive poll supersedes the manual check. */
-async function recheckEarlierCount(
-  id: Pick<Identity, "org" | "namespace">,
-  onCount: (count: KindCount) => void,
-): Promise<void> {
-  const scope = `${id.org}/${id.namespace}`;
-  const { reviewWork, reviewDecisions } = useStore.getState();
-  const initial = reviewWork[scope];
-  if (!initial || initial === "failed" || !initial.counts.names_replaced || initial.hidden.includes("names_replaced"))
-    return;
-  // The same request can still be in flight when the reviewer returns from another page.
-  if (initial.earlierCheck?.phase === "checking" && initial.earlierCheck.decisions === reviewDecisions) return;
-  const order = nextReviewRead();
-  useStore.setState({
-    reviewWork: {
-      ...reviewWork,
-      [scope]: { ...initial, earlierCheck: { order, decisions: reviewDecisions, phase: "checking" } },
-    },
-  });
-  const result = await readReviewWork(id, { fresh: true }, ["names_replaced"]).catch((error: unknown) =>
-    accessRefused(error) ? ("denied" as const) : null,
-  );
-  const state = useStore.getState();
-  if (state.reviewDecisions !== reviewDecisions) return;
-  const poll = state.reviewPolls[scope] ?? 0;
-  const work = state.reviewWork[scope];
-  if (!work || work === "failed" || (work.earlierCheck && work.earlierCheck.order > order)) return;
-  if (result === "denied") {
-    if (poll < order || work.earlierCheck?.order === order) saveWorklist(scope, Math.max(poll, order), "failed");
-    return;
-  }
-  const check = work.earlierCheck;
-  if (check?.order !== order || check.phase !== "checking") return;
-  const hidden = result?.hidden.includes("names_replaced");
-  const count = hidden ? undefined : result?.counts.names_replaced;
-  const answered = hidden || usableEarlierCount(count);
-  const next = withEarlierCount(
-    work,
-    { order, decisions: reviewDecisions, phase: answered ? "answered" : "incomplete" },
-    answered ? count : (check.fallback ?? work.counts.names_replaced),
-  );
-  // Announce the result before replacing the focused button.
-  if (usableEarlierCount(count)) onCount(count);
-  useStore.setState({ reviewWork: { ...state.reviewWork, [scope]: next } });
+/** Announce a manual check once, in the queue that showed it pending. A reviewer can leave
+ * and come back before the answer, so the original button may no longer exist. */
+function useEarlierCountNotice(visible: boolean, check: EarlierCheck | undefined, count: KindCount | undefined) {
+  const watching = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    const pending = watching.current;
+    watching.current = visible && check?.phase === "checking" ? check.order : undefined;
+    if (check?.phase !== "answered" || pending !== check.order || !usableEarlierCount(count)) return;
+    const { n, capped } = count;
+    toast(
+      n
+        ? `Review memories about ${capped ? "at least " : ""}${fmtInt(n)} earlier ${n === 1 ? "decision" : "decisions"}.`
+        : "No memories need review for earlier decisions.",
+      "ok",
+    );
+  }, [check, count, visible]);
 }
 
 /** The search for memories about earlier decisions can run out of time before its first
  * match. Recount just that kind on request, leaving the other counts and every list alone. */
 function RecheckEarlierDecisions({ phase }: { phase?: EarlierCheck["phase"] }) {
-  const mounted = useMounted();
   const { org, namespace } = useIdentity();
   const button = useRef<HTMLButtonElement | null>(null);
   // Either this click or a background poll can remove the focused control.
@@ -699,16 +658,7 @@ function RecheckEarlierDecisions({ phase }: { phase?: EarlierCheck["phase"] }) {
     if (!node && button.current === document.activeElement) focusViewHeading();
     button.current = node;
   }, []);
-  const retry = () =>
-    recheckEarlierCount({ org, namespace }, ({ n, capped }) => {
-      if (!mounted.current || !button.current) return;
-      toast(
-        n
-          ? `Review memories about ${capped ? "at least " : ""}${fmtInt(n)} earlier ${n === 1 ? "decision" : "decisions"}.`
-          : "No memories need review for earlier decisions.",
-        "ok",
-      );
-    });
+  const retry = () => recheckEarlierCount({ org, namespace });
   return (
     <div className="mb-3 flex flex-wrap items-center gap-2">
       <span role="status" className="text-sm text-text-muted">
@@ -1186,6 +1136,13 @@ export function ReviewQueue() {
           canReadCorrections ? corrections : null,
         )
       : null;
+  const earlier =
+    memory && wholeNamespace && held && held !== "failed" && !held.hidden.includes("names_replaced")
+      ? held.counts.names_replaced
+      : undefined;
+  const check = held && held !== "failed" && held.earlierCheck?.decisions === decisions ? held.earlierCheck : undefined;
+  const recheck = !!notice && !!earlier?.capped && !earlier.n;
+  useEarlierCountNotice(recheck, check, earlier);
 
   return (
     <PageContainer>
@@ -1223,19 +1180,7 @@ export function ReviewQueue() {
           {notice}
         </p>
       )}
-      {notice &&
-        memory &&
-        wholeNamespace &&
-        held &&
-        held !== "failed" &&
-        held.counts.names_replaced?.capped &&
-        !held.counts.names_replaced.n &&
-        !held.hidden.includes("names_replaced") && (
-          <RecheckEarlierDecisions
-            key={scopeKey}
-            phase={held.earlierCheck?.decisions === decisions ? held.earlierCheck.phase : undefined}
-          />
-        )}
+      {recheck && <RecheckEarlierDecisions key={scopeKey} phase={check?.phase} />}
       {tab === null ? (
         choose || work === null || first !== null ? (
           <TableSkeleton label="Loading the review queue" />

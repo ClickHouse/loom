@@ -153,27 +153,36 @@ test("the resolver history distinguishes pairs from individual memories", async 
   expect(await page.locator("main").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
 });
 
-for (const [groups, capped, notice] of [
+for (const [groups, capped, notice, via] of [
   [0, false, "No memories need review for earlier decisions."],
   [1, false, "Review memories about 1 earlier decision."],
   [2, false, "Review memories about 2 earlier decisions."],
   [3, true, "Review memories about at least 3 earlier decisions."],
+  [2, false, "Review memories about 2 earlier decisions.", "Browse"],
+  [0, false, "No memories need review for earlier decisions.", "Memories"],
 ] as const) {
-  test(`an admin can recheck the count for earlier decisions without reloading the queue (${groups})`, async ({
+  test(`an admin can recheck the count for earlier decisions without reloading the queue (${groups}${via ? " via " + via : ""})`, async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 375, height: 850 });
+    if (!via) await page.setViewportSize({ width: 375, height: 850 });
     await installApi(page);
     await page.route("**/v1/conflicts.list", (route) =>
       route.fulfill({ json: { rows: [], total: 0, open_conflicts: 0, next_before_version: null } }),
     );
     const attempts: Record<string, unknown>[] = [];
-    await page.route("**/v1/namespace.worklist", (route) => {
+    let finish = () => {};
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    await page.route("**/v1/namespace.worklist", async (route) => {
       const body = posted(route);
       const kinds = body.kinds as string[] | undefined;
       if (!body.count_only || !kinds) return route.fallback();
       const target = kinds.length === 1 && kinds[0] === "names_replaced";
-      if (target) attempts.push(body);
+      if (target) {
+        attempts.push(body);
+        if (via) await pending;
+      }
       return route.fulfill({
         json: {
           kinds: kinds.map((kind) => {
@@ -193,7 +202,26 @@ for (const [groups, capped, notice] of [
     expect(attempts).toHaveLength(0);
     expect(await page.locator("main").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
     expect(await violations(page)).toEqual([]);
-    await retry.press("Enter");
+    try {
+      await retry.press("Enter");
+      if (via) {
+        await expect.poll(() => attempts.length).toBe(1);
+        if (via === "Browse") {
+          await page.getByRole("button", { name: "Browse", exact: true }).click();
+          await expect(retry).toHaveCount(0);
+          await page.getByRole("button", { name: "To decide", exact: true }).click();
+        } else {
+          const nav = page.getByRole("navigation", { name: "Sections" });
+          await nav.getByRole("link", { name: "Memories", exact: true }).click();
+          await expect(page.getByRole("heading", { name: "Memories", level: 1 })).toBeVisible();
+          await nav.getByRole("link", { name: /Review queue/ }).click();
+        }
+        await expect(retry).toHaveAttribute("aria-busy", "true");
+        await retry.press("Enter");
+      }
+    } finally {
+      finish();
+    }
     const upstream = page.getByRole("tab", { name: /Upstream changes/ });
     if (groups) await expect(upstream).toHaveText(new RegExp(`Upstream changes\\s*${groups}${capped ? "\\+" : ""}$`));
     else await expect(upstream).toHaveCount(0);
@@ -220,10 +248,13 @@ for (const scenario of [
   "retry remount last",
   "poll denied first",
   "poll denied last",
+  "role restriction first",
+  "role restriction last",
 ]) {
   test(`the queue keeps earlier decisions current during an older poll (${scenario})`, async ({ page }) => {
     const expired = scenario === "cache expired";
-    const split = scenario.startsWith("poll denied");
+    const restricted = scenario.startsWith("role restriction");
+    const split = restricted || scenario.startsWith("poll denied");
     const fails = split || scenario.startsWith("retry");
     const denied = scenario.includes("denied");
     const remount = scenario.includes("remount");
@@ -258,6 +289,13 @@ for (const scenario of [
       if (split && (poll === 2 || (!single && kinds.includes("conflict") && ++primary === 2))) {
         await resume;
         if (target === scenario.endsWith("first")) await later;
+        if (restricted && !target)
+          return r.fulfill({
+            json: {
+              kinds: [{ kind: "conflict", total: 1, settle_role: "admin" }],
+              not_listed: [{ kind: "duplicate", cause: "role" }],
+            },
+          });
         return r.fulfill({ status: target ? 502 : 403, json: { detail: { message: "Count failed" } } });
       }
       if (poll === 2) await resume;
@@ -276,7 +314,11 @@ for (const scenario of [
             const groups = single ? 2 : poll === 2 ? 7 : 0;
             return kind === "names_replaced"
               ? { kind, total: groups * 3, groups_total: groups, capped: poll === 1, settle_role: "writer" }
-              : { kind, total: kind === "conflict" ? 1 : 0, settle_role: "admin" };
+              : {
+                  kind,
+                  total: kind === "conflict" ? 1 : restricted && kind === "duplicate" ? 8 : 0,
+                  settle_role: "admin",
+                };
           }),
         },
       });
@@ -293,7 +335,8 @@ for (const scenario of [
     const retry = page.getByRole("button", { name: "Recheck count", exact: true });
     const tab = page.getByRole("tab", { name: /Upstream changes/ });
     await expect(retry).toBeVisible();
-    await expect(badge).toHaveText("1");
+    await expect(badge).toHaveText(restricted ? "9" : "1");
+    if (restricted) await expect(page.getByRole("tab", { name: /Duplicates/ })).toHaveText(/Duplicates\s*8/);
     for (let i = 0; i < 5; i++) await page.clock.fastForward(60010);
     await expect.poll(() => polls).toBe(2);
     if (split) {
@@ -304,7 +347,7 @@ for (const scenario of [
             r.request().postDataJSON().kinds?.length > 1 &&
             r.status() === status,
         );
-      const refusal = response(403),
+      const refusal = response(restricted ? 200 : 403),
         failed = response(502);
       try {
         await retry.click();
@@ -317,6 +360,13 @@ for (const scenario of [
         release();
         releaseSecond();
         finishRetry();
+      }
+      if (restricted) {
+        await expect(page.getByText(/count for earlier decisions is still incomplete/)).toBeVisible();
+        await expect(badge).toHaveText("1");
+        await expect(page.getByRole("tab", { name: /Duplicates/ })).toHaveCount(0);
+        await expect(retry).toBeEnabled();
+        return;
       }
       await expect(page.getByText(/Queue counts are unavailable/)).toBeVisible();
       await expect(retry).toHaveCount(0);

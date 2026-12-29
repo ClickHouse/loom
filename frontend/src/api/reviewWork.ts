@@ -85,6 +85,17 @@ interface Answer {
   unknown_kinds?: string[];
 }
 
+/** The read still fails so the next caller can try again. Drop cached counts
+ * when the part that succeeded says the caller can no longer see them. */
+export class RestrictedWorklist extends Error {
+  constructor(
+    readonly partial: ReviewWork,
+    cause: unknown,
+  ) {
+    super("Some queue counts are unavailable.", { cause });
+  }
+}
+
 export function accessRefused(error: unknown) {
   return error instanceof ApiError && (error.status === 401 || error.status === 403);
 }
@@ -110,14 +121,24 @@ export async function readReviewWork(
       }),
     );
   const answers = await Promise.all(reads).catch(async (error: unknown) => {
-    // A network failure in one part of the worklist must not mask a refusal in another.
-    if (!accessRefused(error)) {
-      for (const part of await Promise.allSettled(reads)) {
-        if (part.status === "rejected" && accessRefused(part.reason)) throw part.reason;
+    // A network failure in one call must not mask a refusal in another.
+    if (accessRefused(error)) throw error;
+    const visible: Answer[] = [];
+    for (const [index, part] of (await Promise.allSettled(reads)).entries()) {
+      if (part.status === "fulfilled") visible.push(part.value);
+      else {
+        if (accessRefused(part.reason)) throw part.reason;
+        visible.push({ unknown_kinds: kinds.slice(index * KINDS_PER_READ, (index + 1) * KINDS_PER_READ) });
       }
     }
+    const partial = worklistCounts(visible);
+    if (partial.hidden.length) throw new RestrictedWorklist(partial, error);
     throw error;
   });
+  return worklistCounts(answers);
+}
+
+function worklistCounts(answers: Answer[]): ReviewWork {
   const counts: Record<string, KindCount> = {};
   const hidden: string[] = [];
   const unknown: string[] = [];

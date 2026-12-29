@@ -42,6 +42,31 @@ async function serverKindsBound(): Promise<number> {
 }
 
 describe("readReviewWork", () => {
+  it.each(["duplicate", "names_replaced"])(
+    "retains a role restriction for %s when another worklist call fails",
+    async (kind) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: string, init: RequestInit) => {
+          const kinds = JSON.parse(String(init.body)).kinds as string[];
+          if (kinds.includes(kind))
+            return new Response(
+              JSON.stringify({
+                not_listed: [
+                  { kind, cause: "role" },
+                  { kind: "report", cause: "unavailable" },
+                ],
+              }),
+            );
+          return new Response(JSON.stringify({ detail: { message: "Read failed" } }), { status: 502 });
+        }),
+      );
+      await expect(readReviewWork({ org: "acme", namespace: "team" })).rejects.toMatchObject({
+        partial: { hidden: [kind] },
+        cause: { status: 502 },
+      });
+    },
+  );
   it.each([
     [502, 403],
     [401, 502],
