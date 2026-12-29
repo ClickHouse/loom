@@ -23,12 +23,7 @@ from server.core.errors import (
 from server.core.read_envelope import PAGE_MARGIN_CHARS, ReplyBudget, bind_budget
 from server.knowledge.api.models_knowledge import KnowledgeGetInput, KnowledgeGetOutput
 from server.knowledge.api.ops_knowledge import knowledge_get
-from server.knowledge.app import (
-    document_reads,
-    item_links_read,
-    links_read,
-    source_access,
-)
+from server.knowledge.app import document_reads, item_links_read, links_read, source_access
 from server.knowledge.domain import hidden_text
 from server.knowledge.domain.addresses import key
 from server.knowledge.domain.item_links import (

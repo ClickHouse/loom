@@ -188,12 +188,12 @@ def watch_admitted_items() -> Iterator[set[tuple[str, str]]]:
 def note_admitted_copy(stored: tuple[str, str]) -> None:
     """Note a per-item copy a read admitted for its group audience, by the namespace and
     address that store it, for the caller watching (`watch_admitted_items`); nothing outside
-    a watch. A copy the reply leaves out is no item of it (`note_served_item`)."""
+    a watch. A copy the reply leaves out is no item of it (`note_labelled_item`)."""
     if (seen := _admitted_items.get()) is not None:
         seen.copies.add(stored)
 
 
-def note_served_item(stored: tuple[str, str], namespace: str, ref: str) -> None:
+def note_labelled_item(stored: tuple[str, str], namespace: str, ref: str) -> None:
     """Note the item a reply serves from the row `stored`, under the `namespace` and `ref`
     it names, when that row is a copy the request admitted (`note_admitted_copy`). Two
     copies of one address in a namespace share a name: one served from any other row takes
@@ -357,8 +357,8 @@ __all__ = [
     "look_up",
     "looking_up",
     "note_admitted_copy",
+    "note_labelled_item",
     "note_refined_labelled",
-    "note_served_item",
     "refine",
     "row_label",
     "watch_admitted_items",

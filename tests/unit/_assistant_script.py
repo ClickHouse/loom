@@ -192,7 +192,7 @@ def _mcp(answer: ToolAnswer, reads: ReadAnswer | None = None) -> Starlette:
             audience_label.note_refined_labelled(got.refined)
             for item in got.admitted:
                 audience_label.note_admitted_copy(item)
-                audience_label.note_served_item(item, *item)
+                audience_label.note_labelled_item(item, *item)
             result = {"content": [], "structuredContent": got.result, "_meta": {"ifc": got.ifc}}
         else:
             result = {"content": [], "structuredContent": got}

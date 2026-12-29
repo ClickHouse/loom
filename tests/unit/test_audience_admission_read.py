@@ -621,7 +621,7 @@ async def test_an_admitted_copy_is_noted_for_an_answers_check(
 
     def served() -> None:
         for uri in ("a", "b"):
-            audience_label.note_served_item((MIRROR, f"{uri}#{SOURCE}"), NS, uri)
+            audience_label.note_labelled_item((MIRROR, f"{uri}#{SOURCE}"), NS, uri)
 
     plan = _plan(BOUND)
     plan.listing_starts = {(MIRROR, SOURCE): AT}

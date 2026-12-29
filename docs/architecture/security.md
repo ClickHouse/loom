@@ -4828,7 +4828,7 @@ served past that bound still never reaches the answer:
   The read's check (`ReadPlan.check`) notes each copy it admits
   (`audience_label.note_admitted_copy`), and the read notes, as it labels its reply, each
   item it serves from one, by the namespace and ref the label names
-  (`note_served_item`). Any other `item_access` item, of the same namespace too, is
+  (`note_labelled_item`). Any other `item_access` item, of the same namespace too, is
   withheld, and so are two copies under one name when the read admitted only one.
 
   Whether the audience reads a namespace is looked up once per result for all its
