@@ -82,6 +82,8 @@ import {
   MailSourceFields,
   mailTermsLines,
   mailUnapplied,
+  sendersLine,
+  sendersUnapplied,
   type MailDraft,
 } from "./MailSourceFields";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
@@ -1045,7 +1047,10 @@ export function AssignedSourceCreate({
       // mail source a server a release behind would take as a plain one.
       const refusedMailbox = anyRefused(out.mailboxes);
       const unapplied = mailUnapplied(body, out);
-      const savable = out.created && rule.stated && !refusedMailbox && !unapplied;
+      // Nor one a server that runs the guard but not the sender rules would store with the
+      // default rules in place of those sent.
+      const sendersMissed = unapplied ? [] : sendersUnapplied(body, out);
+      const savable = out.created && rule.stated && !refusedMailbox && !unapplied && !sendersMissed.length;
       setShown({
         key: reviewKey,
         body,
@@ -1064,6 +1069,7 @@ export function AssignedSourceCreate({
                 ...mailTermsLines(out),
                 ...(refusedMailbox ? [MAIL_WORDS.refused] : []),
                 ...(unapplied ? [MAIL_WORDS.unapplied] : []),
+                ...(sendersMissed.length ? [sendersLine(sendersMissed)] : []),
               ],
         savable,
         confirm: out.created ? (out.preview_sha256 ?? "") : "",
@@ -1120,7 +1126,10 @@ export function AssignedSourceCreate({
       const saved = out.name || sent.name;
       // A server a release behind took the mail fields as unknown: the source it made reads
       // its items with no guard, which the admin must hear until they dismiss it.
+      const sendersMissed = sendersUnapplied(sent, out);
       if (mailUnapplied(sent, out)) toast(MAIL_WORDS.unappliedSaved(saved), "error", { stays: true });
+      // Its threads keep what the default rules keep, which may be more than the admin asked.
+      else if (sendersMissed.length) toast(sendersLine(sendersMissed, saved), "error", { stays: true });
       else if (out.created) toast(ASSIGN_WORDS.assigned(saved, sent.worker_subject, sent.paused), "ok");
       // The same assignment was made between the review and the save.
       else toast(out.changed ? ASSIGN_WORDS.assignedMeanwhile(saved) : UNCHANGED, "info");

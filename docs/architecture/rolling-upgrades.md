@@ -26579,7 +26579,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `knowledge.source.worker_assign`, its preview and `knowledge.source.update` only
       past the gate (503 `OVERLOADED`, `reason: "rollout_incomplete"`): N-1 reads the mail
       column without them and rewrites it without them, and drops `outside_bodies` from
-      the terms it writes. From N's deploy, with no gate, N composes a thread with an
+      the terms it writes. An N-1 process takes such a call, stores the source with the
+      default sender rules and names the fields it dropped in `ignored_args`:
+      `loom knowledge source assign` prints the stored-without line and exits 1, the
+      dashboard's review names them as not applied and keeps Save off, and a save answered
+      that way shows the source added without them until the admin dismisses it. From N's
+      deploy, with no gate, N composes a thread with an
       outside sender's body only when the terms in force say `outside_bodies: allow`,
       where N-1 keeps every body, so a thread N-1 writes during the roll keeps its outside
       bodies until N writes it again. A new mail source assigned on N with no `access` is
