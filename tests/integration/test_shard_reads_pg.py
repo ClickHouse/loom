@@ -3,19 +3,20 @@ test's own (LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/content-shards.md#get-lis
 a get serves the written text opened under its source key, and a history read decides
 access by the newest head; a list pages the namespace's heads in key order, leaving out
 what the caller cannot read; a grep narrows by its terms, or pages every document without
-one, returns each matching line and resumes where its last page stopped; the head
-functions answer the written heads; and another org's documents of the same names are
-never read."""
+one, returns each matching line and resumes where its last page stopped, a page holding
+the documents whose text fits it; the head functions answer the written heads; and another
+org's documents of the same names are never read."""
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import replace
+from datetime import timedelta
 from typing import Any
 
 import pytest
 
-from server.core import content_directory
+from server.core import content_directory, past_time
 from server.knowledge.app import content_search, shard_reads
 from server.knowledge.app import content_writer as cw
 from server.knowledge.domain.access_groups import namespace_group, principals
@@ -88,6 +89,15 @@ async def test_a_get_serves_the_written_text_and_history_by_the_newest_head(
     assert sent == [store.GET]
     first = await shard_reads.get(entry.org, entry.namespace, _uri(3), caller, revision=1)
     assert first.document is not None and first.document.text == _text(3)
+    # Read at the time main answers its stamp as, the edit is the version live; a
+    # microsecond before, the first one is.
+    edited = max(h.content_version for h in await _heads(entry, _uri(3)))
+    for at, text in (
+        (past_time.bound_time(edited), "the edited text\n"),
+        (past_time.bound_time(edited) - timedelta(microseconds=1), _text(3)),
+    ):
+        then = await shard_reads.get(entry.org, entry.namespace, _uri(3), caller, known_as_of=at)
+        assert then.document is not None and then.document.text == text
     # Narrowed to ana, the document and its earlier revision leave everyone else's reads.
     narrow = _narrow(entry)
     await _group(entry, _uri(3), narrow)
@@ -143,13 +153,13 @@ async def test_a_grep_narrows_by_its_terms_and_pages_every_document_without_one(
     assert [(f.namespace, f.source_uri, f.line, f.text) for f in found.lines] == [
         ("docs", _uri(3), 2, "the zebra crossing")
     ]
-    assert found.after is None and sent == [store.GREP_TERMS, store.GREP]
+    assert found.after is None and sent == [store.GREP_TERMS, store.GREP_SIZES, store.GREP]
     # A pattern that holds no whole word reads every document, a page at a time.
     sent.clear()
     monkeypatch.setattr(settings, "knowledge_content_grep_page_documents", 3)
     found = await shard_reads.grep(entry.org, [entry.namespace], caller, "ebra")
     assert [(f.source_uri, f.line) for f in found.lines] == [(_uri(3), 2)]
-    assert found.scanned == 8 and set(sent) == {store.GREP} and len(sent) == 3
+    assert found.scanned == 8 and sent == [store.GREP_SIZES, store.GREP] * 3
     # A limit stops at its line and the next page resumes after it.
     found = await shard_reads.grep(entry.org, [entry.namespace], caller, "text", limit=2)
     assert len(found.lines) == 2 and found.after is not None
@@ -183,6 +193,46 @@ async def test_a_narrowed_grep_resumes_past_each_page_and_narrows_again(
     by_key = sorted((doc_address(_uri(i)), _uri(i)) for i in range(8) if i != 3)
     assert seen == [(uri, 1) for _, uri in by_key]
     assert sent.count(store.GREP_TERMS) >= 4
+
+
+async def test_a_grep_page_holds_the_documents_whose_text_fits(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Documents longer than a page's text are read one a page, narrowed or not: every
+    match once, in key order, across calls that each resume where the last stopped."""
+    entry = await _namespace(shards, "sr-grep-fit")
+    body = "filler line\n" * 120
+    writes = [_write(entry, f"plain text {i}\n{body}", uri=_uri(i)) for i in range(6)]
+    assert await cw.write(entry.org, entry.namespace, 0, writes) == [None] * 6
+    monkeypatch.setattr(settings, "knowledge_content_grep_page_chars", 1024)
+    monkeypatch.setattr(settings, "knowledge_content_grep_page_documents", 4)
+    monkeypatch.setattr(settings, "knowledge_content_grep_candidates", 3)
+    pages: list[int] = []
+    real = store.run
+
+    async def run(client: Any, sql: str, params: Any, s: Any) -> Any:
+        if sql.startswith(store.GREP):
+            pages.append(len(params["g_docs"]))
+        return await real(client, sql, params, s)
+
+    monkeypatch.setattr(store, "run", run)
+    caller = principals()
+    by_key = [uri for _, uri in sorted((doc_address(_uri(i)), _uri(i)) for i in range(6))]
+    # "plain text " narrows by the whole word "text"; "lain tex" holds none.
+    for pattern in ("plain text ", "lain tex"):
+        pages.clear()
+        seen: list[tuple[str, int]] = []
+        after = None
+        for _ in range(10):
+            found = await shard_reads.grep(
+                entry.org, [entry.namespace], caller, pattern, limit=2, after=after
+            )
+            seen += [(f.source_uri, f.line) for f in found.lines]
+            after = found.after
+            if after is None:
+                break
+        assert seen == [(uri, 1) for uri in by_key]
+        assert pages and set(pages) == {1}
 
 
 async def test_the_head_functions_answer_the_written_heads(shards: Shards) -> None:

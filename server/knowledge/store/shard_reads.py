@@ -16,9 +16,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final
 
-from server.core import ch, content_directory, content_placement
+from server.core import ch, content_directory, content_placement, past_time
 from server.core.content_directory import Entry, Resolution
 from server.core.content_placement import Placed, Verdict
+from server.core.datetimes import as_aware_utc
 from server.core.errors import BackendUnavailableError, ErasureRunningError
 from server.knowledge.domain.access_groups import AccessScope
 from server.knowledge.domain.content_postings import full_keys
@@ -28,6 +29,7 @@ from server.knowledge.store.content_search import HeadCheck, head_terms
 GET: Final = "/* content:get */"
 LIST: Final = "/* content:list */"
 GREP_TERMS: Final = "/* content:grep_terms */"
+GREP_SIZES: Final = "/* content:grep_sizes */"
 GREP: Final = "/* content:grep */"
 
 # The columns of a head row a read answers, each its newest row's.
@@ -299,10 +301,11 @@ def _picked(params: dict[str, Any], pick: Pick) -> list[str]:
     if pick.known_as_of is not None:
         # A version's `content_version` is its writer's clock in nanoseconds, which merges
         # keep: the version live at T is the newest one written by T, unless its newest head
-        # row deleted it by T. Merges keep only each version's newest head row, so a deletion
-        # a later write or restore replaced is not seen.
-        params["g_at"] = pick.known_as_of
-        params["g_at_ns"] = round(pick.known_as_of.timestamp() * 1_000_000) * 1000
+        # row deleted it by T. Merges keep only each version's newest head row, so a restore
+        # hides the deletion before it, and a metadata change of a deleted head dates the
+        # deletion at that change.
+        params["g_at"] = as_aware_utc(pick.known_as_of)
+        params["g_at_ns"] = past_time.record_bound_ns(pick.known_as_of)
         return [
             "at AS (SELECT * FROM v WHERE content_version <= {g_at_ns:UInt64} "
             "ORDER BY content_version DESC LIMIT 1)",
@@ -490,7 +493,7 @@ def _ranges(params: dict[str, Any], docs: Sequence[tuple[int, int]]) -> str:
     return f" AND ({' OR '.join(ranges)})"
 
 
-def grep_sql(
+def grep_sizes_sql(
     org_id: int,
     ns_ids: Sequence[int],
     scope: AccessScope,
@@ -500,22 +503,15 @@ def grep_sql(
     start: tuple[int, bytes] | None = None,
     inclusive: bool = True,
     window: int = 0,
-    max_bytes: int,
 ) -> tuple[str, dict[str, Any]]:
-    """Grep's text on one shard: the newest heads of `docs`, (ns_id, posting key) pairs its
-    narrowing found, or else of the `window` documents of `ns_ids`, in key order from
-    `start` (ns_id, doc_key; past it unless `inclusive`), each passing when it is live and
-    passes the head check. It keeps the documents in key order while the passing ones
-    before each hold under `max_bytes` of sealed segments, sizes read from the segments'
-    key and lengths alone, then reads the kept passing ones' segments. One row a segment of
-    a kept passing document beside its head columns, and one of the last kept document
-    (`last`), with `read`, the documents read, and `scanned`, those kept."""
-    params: dict[str, Any] = {
-        "org_id": org_id,
-        "ns": list(ns_ids),
-        "window": window,
-        "g_bytes": max_bytes,
-    }
+    """Grep's page on one shard, before its text: the newest heads of `docs`, (ns_id,
+    posting key) pairs its narrowing found, or else of the `window` documents of `ns_ids`,
+    in key order from `start` (ns_id, doc_key; past it unless `inclusive`), each passing
+    when it is live and passes the head check, and each passing one's `size`: its version's
+    last window end, a plain measure of its text in characters, read from `segments`' key
+    and window ends alone. One row a passing head, and one of the last head read (`last`),
+    passing or not, with `read`, the heads read."""
+    params: dict[str, Any] = {"org_id": org_id, "ns": list(ns_ids), "window": window}
     past = _past(params, "doc_key", start, inclusive=inclusive)
     if docs:
         heads = _heads(f"{_ranges(params, docs)}{past}")
@@ -526,33 +522,47 @@ def grep_sql(
     items = [
         heads,
         f"ok AS (SELECT h.*, toUInt8({' AND '.join(terms)}) AS passed FROM h)",
-        "sizes AS (SELECT ns_id, doc_key, content_version, sum(size) AS bytes FROM ("
-        "SELECT ns_id, doc_key, content_version, chunk, any(length(enc)) AS size FROM segments "
+        "sizes AS (SELECT ns_id, doc_key, content_version, max(window_end) AS size FROM segments "
         f"WHERE org_id = {{org_id:UInt64}} AND ns_id IN {{ns:Array(UInt64)}} AND {version} IN "
         f"(SELECT {version[1:-1]} FROM ok WHERE passed = 1) "
-        "GROUP BY ns_id, doc_key, content_version, chunk) "
         "GROUP BY ns_id, doc_key, content_version)",
-        "cut AS (SELECT * FROM (SELECT ok.*, sum(s.bytes) OVER (ORDER BY ok.ns_id, ok.doc_key "
-        "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) - s.bytes AS before, "
-        "count() OVER () AS read FROM ok LEFT JOIN sizes AS s ON s.ns_id = ok.ns_id "
-        "AND s.doc_key = ok.doc_key AND s.content_version = ok.content_version) "
-        "WHERE before < {g_bytes:UInt64})",
-        "kept AS (SELECT *, tuple(ns_id, doc_key) = max(tuple(ns_id, doc_key)) OVER () AS last, "
-        "count() OVER () AS scanned FROM cut)",
+        "w AS (SELECT ok.ns_id AS ns_id, ok.doc_key AS doc_key, ok.passed AS passed, "
+        "s.size AS size, tuple(ok.ns_id, ok.doc_key) = max(tuple(ok.ns_id, ok.doc_key)) OVER () "
+        "AS last, count() OVER () AS read FROM ok LEFT JOIN sizes AS s ON s.ns_id = ok.ns_id "
+        "AND s.doc_key = ok.doc_key AND s.content_version = ok.content_version)",
     ]
+    data = (
+        f"WITH {', '.join(items)} SELECT 1 AS found, ns_id, hex(doc_key) AS doc_key_hex, "
+        "passed, size, last, read FROM w WHERE passed = 1 OR last"
+    )
+    return f"{GREP_SIZES} {placed(data)}", params
+
+
+def grep_sql(
+    org_id: int,
+    ns_ids: Sequence[int],
+    scope: AccessScope,
+    check: HeadCheck,
+    docs: Sequence[tuple[int, bytes]],
+) -> tuple[str, dict[str, Any]]:
+    """Grep's text on one shard: the segments of `docs`, (ns_id, doc_key) pairs its sizes
+    statement kept, whose newest heads are live and pass the head check, read again here.
+    One row a segment beside its head's columns."""
+    params: dict[str, Any] = {"org_id": org_id, "ns": list(ns_ids), "g_docs": list(docs)}
+    keys = " AND (ns_id, doc_key) IN {g_docs:Array(Tuple(UInt64, FixedString(16)))}"
+    terms = ["h.state = 'live'", *head_terms(params, scope, check, org_id=org_id)]
+    version = "(content_version, org_id, ns_id, doc_key)"
     segments = (
         f"SELECT {_SEGMENT_COLUMNS} FROM segments WHERE org_id = {{org_id:UInt64}} "
-        f"AND ns_id IN {{ns:Array(UInt64)}} AND {version} IN "
-        f"(SELECT {version[1:-1]} FROM kept WHERE passed = 1) "
+        f"AND ns_id IN {{ns:Array(UInt64)}} AND {version} IN (SELECT {version[1:-1]} FROM ok) "
         "LIMIT 1 BY ns_id, doc_key, content_version, chunk"
     )
     data = (
-        f"WITH {', '.join(items)} SELECT 1 AS found, k.ns_id AS ns_id, "
-        "hex(k.doc_key) AS doc_key_hex, k.content_version AS content_version, "
-        f"{_columns('k')}, k.passed AS passed, k.last AS last, k.read AS read, "
-        f"k.scanned AS scanned, {_SEGMENT} FROM kept AS k LEFT JOIN ({segments}) AS s "
-        "ON s.ns_id = k.ns_id AND s.doc_key = k.doc_key "
-        "AND s.content_version = k.content_version WHERE k.passed = 1 OR k.last"
+        f"WITH {_heads(keys)}, ok AS (SELECT * FROM h WHERE {' AND '.join(terms)}) "
+        "SELECT 1 AS found, k.ns_id AS ns_id, hex(k.doc_key) AS doc_key_hex, "
+        f"k.content_version AS content_version, {_columns('k')}, {_SEGMENT} FROM ok AS k "
+        f"INNER JOIN ({segments}) AS s ON s.ns_id = k.ns_id AND s.doc_key = k.doc_key "
+        "AND s.content_version = k.content_version"
     )
     return f"{GREP} {placed(data)}", params
 
@@ -560,6 +570,7 @@ def grep_sql(
 __all__ = [
     "GET",
     "GREP",
+    "GREP_SIZES",
     "GREP_TERMS",
     "HEAD_COLUMNS",
     "LIST",
@@ -569,6 +580,7 @@ __all__ = [
     "Read",
     "ShardRows",
     "get_sql",
+    "grep_sizes_sql",
     "grep_sql",
     "grep_terms_sql",
     "keyed",

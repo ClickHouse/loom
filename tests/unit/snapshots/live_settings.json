@@ -217,7 +217,7 @@
  "knowledge_connected_sources_max_per_person",
  "knowledge_content_fusion_depth",
  "knowledge_content_grep_candidates",
- "knowledge_content_grep_page_bytes",
+ "knowledge_content_grep_page_chars",
  "knowledge_content_grep_page_documents",
  "knowledge_content_lexical_completion_more_namespaces",
  "knowledge_content_lexical_completion_one_namespace",

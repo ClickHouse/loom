@@ -23,7 +23,7 @@ from server.core.content_directory import Entry, Resolution
 from server.core.label_scope import LabelScope
 from server.core.naming import is_mirror_name
 from server.core.read_envelope import LegCoverage
-from server.knowledge.app import access_scope, document_rules
+from server.knowledge.app import access_scope, document_rules, hidden_reads
 from server.knowledge.app.content_search import hedged
 from server.knowledge.app.grep import GREP_DEADLINE_S, passage_lines
 from server.knowledge.app.source_access import ReadPlan
@@ -47,6 +47,7 @@ from server.settings import settings
 GET_KIND: Final = "get"
 LIST_KIND: Final = "list"
 GREP_TERMS_KIND: Final = "grep_terms"
+GREP_SIZES_KIND: Final = "grep_sizes"
 GREP_KIND: Final = "grep"
 # `knowledge.get`'s budget shape for a content namespace (`OP_SHAPE_BUDGETS_P99_MS`).
 GET_SHAPE: Final = "content"
@@ -273,7 +274,11 @@ async def get(
     opened = _opened(entry, head, rows, keys.get(ref))
     if opened is None:
         return ContentGet(None, coverage)
-    text = domain.served(opened, head["visible"], include_hidden=include_hidden)
+    text = hidden_reads.counted(
+        domain.served(opened, head["visible"], include_hidden=include_hidden),
+        op="knowledge.get",
+        include=include_hidden,
+    )
     document = ContentDocument(
         namespace=namespace,
         source_uri=str(head["source_uri"]),
@@ -421,7 +426,8 @@ class ContentGrep:
 @dataclass
 class _Grep:
     """A grep's request: its namespaces, access scope and head check, its deadline, the
-    namespaces its reads left out so far, and whether no page was read yet."""
+    namespaces its reads left out so far, and `first`, which `grep` alone clears once it
+    has scanned the first page."""
 
     org: str
     resolution: Resolution
@@ -432,7 +438,7 @@ class _Grep:
     first: bool = True
 
     def seconds(self) -> float | None:
-        """A text statement's time limit: none on the first page, which a call reads
+        """A page statement's time limit: none on the first page, which a call reads
         whatever the clock says so it moves past its cursor; then the time left."""
         return None if self.first else self.deadline - time.monotonic()
 
@@ -523,26 +529,33 @@ async def _narrow(
     return domain.merged(windows, lambda c: c.key)
 
 
-async def _texts(
-    g: _Grep, start: _Key | None, inclusive: bool, candidates: Sequence[_Candidate] = ()
-) -> _Page:
-    """One text statement a shard: of the shards holding `candidates`, their documents;
+def _row_key(row: Mapping[str, Any]) -> _Key:
+    return (int(row["ns_id"]), bytes.fromhex(str(row["doc_key_hex"])))
+
+
+class _Sized(NamedTuple):
+    """A passing document a page's sizes statement found: its key and its text's size."""
+
+    key: _Key
+    size: int
+
+
+async def _sizes(
+    g: _Grep, start: _Key | None, inclusive: bool, candidates: Sequence[_Candidate]
+) -> tuple[list[_Sized], _Key | None]:
+    """One sizes statement a shard: of the shards holding `candidates`, their documents;
     with none, the next `knowledge_content_grep_page_documents` documents from `start` on
-    every shard. Each shard keeps documents while their text is within its share of
-    `knowledge_content_grep_page_bytes`. The passing documents in key order up to the least
-    last key of a shard that stopped short, and that cut (None: each shard's were read)."""
+    every shard. The passing documents in key order up to the least last key of a full
+    window, and that cut (None: each shard's were read)."""
     window = settings.knowledge_content_grep_page_documents
     seconds = g.seconds()
     wanted: dict[int, list[tuple[int, int]]] = {}
     for c in candidates:
         wanted.setdefault(c.shard, []).append(c.key)
-    placed = g.resolution.placed.values()
-    shares = len(wanted) if candidates else len({s for e in placed for s in e.shard_ids()})
-    max_bytes = max(settings.knowledge_content_grep_page_bytes // max(shares, 1), 1)
 
     async def statement(shard: int, held: Sequence[Entry]) -> ShardRows:
         ns_ids = [e.ns_id for e in held]
-        sql, params = store.grep_sql(
+        sql, params = store.grep_sizes_sql(
             held[0].org_id,
             ns_ids,
             g.scope,
@@ -551,11 +564,10 @@ async def _texts(
             start=start,
             inclusive=inclusive,
             window=window,
-            max_bytes=max_bytes,
         )
         return await hedged(
             shard,
-            GREP_KIND,
+            GREP_SIZES_KIND,
             lambda client, qid: store.run(
                 client, sql, params, store.keyed(qid, in_order=True, seconds=seconds)
             ),
@@ -568,23 +580,59 @@ async def _texts(
         g.org, g.resolution, statement, shards=shards if candidates else None
     )
     g.left_out |= set(read.left_out)
-    by_id = {e.ns_id: e for e in read.entries.values()}
-    windows: list[Window[_Key, _Doc]] = []
+    windows: list[Window[_Key, _Sized]] = []
     for shard, answered in read.answers.items():
         # The window's end is the statement's, a namespace's not read among its rows.
         last = next((r for r in answered if r["last"]), None)
-        end = (
-            None if last is None else (int(last["ns_id"]), bytes.fromhex(str(last["doc_key_hex"])))
-        )
-        short = last is not None and int(last["scanned"]) < int(last["read"])
-        full = short or (not candidates and last is not None and int(last["read"]) >= window)
-        docs: dict[_Key, _Doc] = {}
-        for r in read.rows(shard):
-            if r["passed"]:
-                key = (int(r["ns_id"]), bytes.fromhex(str(r["doc_key_hex"])))
-                docs.setdefault(key, _Doc(by_id[key[0]], key[1], [])).rows.append(r)
-        windows.append(Window(list(docs.values()), end, full))
+        full = not candidates and last is not None and int(last["read"]) >= window
+        found = [_Sized(_row_key(r), int(r["size"])) for r in read.rows(shard) if r["passed"]]
+        windows.append(Window(found, None if last is None else _row_key(last), full))
     return domain.merged(windows, lambda d: d.key)
+
+
+async def _texts(g: _Grep, kept: Sequence[_Key]) -> list[_Doc]:
+    """One text statement a shard holding a document of `kept`: the passing ones in key
+    order, each with its rows."""
+    if not kept:
+        return []
+    seconds = g.seconds()
+
+    async def statement(shard: int, held: Sequence[Entry]) -> ShardRows:
+        ids = {e.ns_id: e for e in held}
+        docs = [(ns, key) for ns, key in kept if ns in ids and ids[ns].shard_of(key) == shard]
+        sql, params = store.grep_sql(held[0].org_id, list(ids), g.scope, g.check, docs)
+        return await hedged(
+            shard,
+            GREP_KIND,
+            lambda client, qid: store.run(client, sql, params, store.keyed(qid, seconds=seconds)),
+        )
+
+    def shards(e: Entry) -> set[int]:
+        return {e.shard_of(key) for ns, key in kept if ns == e.ns_id}
+
+    read = await store.read_shards(g.org, g.resolution, statement, shards=shards)
+    g.left_out |= set(read.left_out)
+    by_id = {e.ns_id: e for e in read.entries.values()}
+    docs: dict[_Key, _Doc] = {}
+    for r in read.all_rows():
+        key = _row_key(r)
+        docs.setdefault(key, _Doc(by_id[key[0]], key[1], [])).rows.append(r)
+    return [docs[key] for key in sorted(docs)]
+
+
+async def _page(
+    g: _Grep, start: _Key | None, inclusive: bool, candidates: Sequence[_Candidate] = ()
+) -> _Page:
+    """A page from `start` (past it unless `inclusive`), of `candidates` when given: the
+    documents its sizes statements found, in key order while their text fits
+    `knowledge_content_grep_page_chars`, all shards together, and at least the first, read
+    by the text statements. The page ends at the sizes' cut, or at its last document when
+    the next did not fit."""
+    sized, cut = await _sizes(g, start, inclusive, candidates)
+    kept = domain.fitted(sized, lambda d: d.size, settings.knowledge_content_grep_page_chars)
+    if len(kept) < len(sized):
+        cut = kept[-1].key
+    return await _texts(g, [d.key for d in kept]), cut
 
 
 async def _doc_texts(g: _Grep, docs: Sequence[_Doc]) -> list[DocText]:
@@ -593,13 +641,18 @@ async def _doc_texts(g: _Grep, docs: Sequence[_Doc]) -> list[DocText]:
     rows are not all there is passed over and not counted."""
     refs = {_key_ref(d.entry.namespace, d.head) for d in docs if d.head["wrapped_key"]}
     keys = await _source_keys(g.org, refs)
+    include = g.check.include_hidden
     out = []
     for d in docs:
         opened = _opened(d.entry, d.head, d.rows, keys.get(_key_ref(d.entry.namespace, d.head)))
         if opened is None:
             out.append(DocText(d.entry.namespace, d.uri, b"", hit=False, counted=False))
             continue
-        s = domain.served(opened, d.head["hidden_visible"], include_hidden=g.check.include_hidden)
+        s = hidden_reads.counted(
+            domain.served(opened, d.head["hidden_visible"], include_hidden=include),
+            op="knowledge.grep",
+            include=include,
+        )
         out.append(
             DocText(
                 d.entry.namespace,
@@ -617,10 +670,9 @@ async def _scan(g: _Grep, start: _Key | None, inclusive: bool) -> AsyncGenerator
     """Pages of every document in key order from `start` (past it unless `inclusive`). Ends
     without its last page when a statement ran out of time."""
     while True:
-        page = await _in_time(_texts(g, start, inclusive))
+        page = await _in_time(_page(g, start, inclusive))
         if page is None:
             return
-        g.first = False
         yield page
         _, cut = page
         if cut is None:
@@ -637,13 +689,13 @@ async def _narrowed(
     instead; a later statement's ends the pages without their last."""
     size = settings.knowledge_content_grep_page_documents
     while True:
-        at, past = None, inclusive
+        at, with_key = None, inclusive
         if start is not None:
             at = (start[0], content_postings.doc_key8(start[1]))
             # Two documents may share a posting key: narrow from `start`'s own posting key
             # unless no document key of it lies past `start`.
-            past = inclusive or start[1] != content_postings.full_keys(at[1])[1]
-        found = await _in_time(_narrow(g, branches, at, past))
+            with_key = inclusive or start[1] != content_postings.full_keys(at[1])[1]
+        found = await _in_time(_narrow(g, branches, at, with_key))
         if found is None:
             if g.first:
                 async for scanned in _scan(g, start, inclusive):
@@ -652,17 +704,17 @@ async def _narrowed(
         candidates, narrowed = found
         while candidates:
             batch = candidates[:size]
-            page = await _in_time(_texts(g, start, inclusive, batch))
+            page = await _in_time(_page(g, start, inclusive, batch))
             if page is None:
                 return
-            g.first = False
             docs, cut = page
             if cut is None:
                 # The next page starts past every key the batch's last posting key names.
                 cut = (batch[-1].ns_id, content_postings.full_keys(batch[-1].key8)[1])
                 candidates = candidates[size:]
             else:
-                # A shard stopped at its bytes: the candidates from its last document read on.
+                # The batch's text did not fit the page: the candidates from the posting key
+                # of the page's last document on.
                 last = (cut[0], content_postings.doc_key8(cut[1]))
                 candidates = [c for c in candidates if c.key >= last]
             done = not candidates and narrowed is None
@@ -698,9 +750,10 @@ async def grep(
     `after`, at most `limit`, each with `context` lines either side, numbered in each
     document's served text, as a caller of `principals` reads them. A pattern that requires
     whole words pages through the documents its narrowing finds; any other pages through
-    every document. No page starts after `GREP_DEADLINE_S`, and every statement after the
-    first page's text stops there. `include_hidden` is refused before any read unless a
-    person asks over HTTP."""
+    every document. No page starts after `GREP_DEADLINE_S`. The first page's statements and
+    scan run whatever the clock says, so a call moves past its cursor, and every other
+    statement, a first narrowing too, stops at that deadline. `include_hidden` is refused
+    before any read unless a person asks over HTTP."""
     if include_hidden:
         document_rules.require_person("include_hidden")
     matcher = grep_match.build(pattern, mode, ignore_case)
@@ -721,7 +774,6 @@ async def grep(
     found: list[Found] = []
     scanned = 0
     place = after
-    first = True
 
     def answer(at: GrepPlace | None) -> ContentGrep:
         return ContentGrep(found[:limit], at, scanned, _coverage(g.left_out))
@@ -737,8 +789,9 @@ async def grep(
                 resume=resumed,
                 room=limit + 1 - len(found),
                 # The first page scans whatever the clock says, so a call moves on.
-                deadline=None if first else deadline,
+                deadline=None if g.first else deadline,
             )
+            g.first = False
             found += result.found
             scanned += result.counted
             if result.stopped_by == "room":
@@ -754,7 +807,7 @@ async def grep(
             place = GrepPlace(*cut, PAST)
             if time.monotonic() >= deadline:
                 return answer(place)
-            resume, first = None, False
+            resume = None
     return answer(place)
 
 

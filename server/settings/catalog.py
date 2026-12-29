@@ -4338,13 +4338,14 @@ class KnowledgeSettings(BaseModel):
     # their text; a grep that reads past them narrows again from the last
     # (docs/architecture/content-shards.md#get-list-and-grep). Not measured.
     knowledge_content_grep_candidates: Annotated[int, LIVE] = Field(default=1000, ge=1, le=100_000)
-    # Documents one page of a content grep reads the text of, in one statement a shard
+    # Documents one page of a content grep sizes on each shard, or candidates of its
+    # narrowing, before it reads the text of those that fit the page
     # (docs/architecture/content-shards.md#get-list-and-grep). Not measured.
     knowledge_content_grep_page_documents: Annotated[int, LIVE] = Field(default=64, ge=1, le=1000)
-    # Bytes of sealed text one page of a content grep reads, an even share a shard: each
-    # shard keeps its documents in key order while their text fits its share, and at least
-    # its first (docs/architecture/content-shards.md#get-list-and-grep). Not measured.
-    knowledge_content_grep_page_bytes: Annotated[int, LIVE] = Field(
+    # Characters of text one page of a content grep holds, all shards together: a page keeps
+    # its documents in key order while their text, sized before any is read, fits, and at
+    # least its first (docs/architecture/content-shards.md#get-list-and-grep). Not measured.
+    knowledge_content_grep_page_chars: Annotated[int, LIVE] = Field(
         default=16 * 1024 * 1024, ge=1024, le=1024 * 1024 * 1024
     )
     # The share of a search scope a caller can read below which the lexical leg reads more

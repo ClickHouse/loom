@@ -3,28 +3,31 @@
 On clickhouse-local: get's one statement decides access from the newest head whatever
 version it serves, finds the version live at a time after merges, and passes over a
 withdrawn version; list's window passes heads in key order under the withholding terms;
-grep's narrowing finds the documents whose readable postings hold a branch's terms, and
-its text statement reads documents by posting key or a window within a byte bound; the
-head functions answer their Postgres twins' shapes. On fakes: statement counts, the merge
-of shards' windows, a moved namespace's retry, a restoring one's coverage, a cursor whose
-namespace is left out, statements past their time, and `include_hidden` refused before
-any read. tests/integration/test_shard_reads_pg.py runs the reads on ClickHouse and
+grep's narrowing finds the documents whose readable postings hold a branch's terms, its
+sizes statement sizes documents by posting key or a window, and its text statement reads
+the kept ones; the head functions answer their Postgres twins' shapes. On fakes:
+statement counts, the merge of shards' windows, pages cut by their text, a moved
+namespace's retry, a restoring one's coverage, a cursor whose namespace is left out,
+statements past their time, hidden reads counted, and `include_hidden` refused before any
+read. tests/integration/test_shard_reads_pg.py runs the reads on ClickHouse and
 Postgres."""
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Sequence
+from dataclasses import astuple
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from server.core import ch, content_directory
+from server.core import ch, content_directory, past_time
 from server.core.content_directory import Entry, Resolution, ShardRange
 from server.core.content_placement import Placed
 from server.core.errors import AuthInsufficientError, BackendUnavailableError, ErasureRunningError
-from server.knowledge.app import access_scope
+from server.knowledge.app import access_scope, document_rules
 from server.knowledge.app import content_search as search_app
 from server.knowledge.app import shard_reads as app
 from server.knowledge.app.copy_freshness import StampsUnread
@@ -51,6 +54,7 @@ from server.knowledge.store import shard_heads
 from server.knowledge.store import shard_reads as store
 from server.knowledge.store.content_search import HeadCheck
 from server.knowledge.store.shard_reads import ListFilter, Pick, ShardRows
+from server.observability import metrics
 from server.settings import settings
 from tests.unit.embedder_tokens import window_spec
 from tests.unit.test_content_search import (
@@ -204,6 +208,7 @@ async def test_the_version_live_at_a_time_is_found_after_merges(shard: SearchSha
     content version, the writer's clock, and a deletion is its newest row's time."""
     _members(shard)
     jan, feb, mar = (datetime(2026, m, 1, tzinfo=UTC) for m in (1, 2, 3))
+    stamp = _ns(jan) + 123_456_789
     shard.insert(
         "heads",
         [
@@ -214,11 +219,13 @@ async def test_the_version_live_at_a_time_is_found_after_merges(shard: SearchSha
             # Doc 2: written Jan 1, deleted Mar 1.
             _version(2, _ns(jan), ins_time=jan),
             _version(2, _ns(jan), version=2, state="deleted", ins_time=mar),
+            # Doc 3: written inside a microsecond, as a writer's clock stamps a version.
+            _version(3, stamp, ins_time=jan),
         ],
     )
     shard.insert(
         "segments",
-        [_seg(1, _ns(jan), 0), _seg(1, _ns(feb), 0), _seg(2, _ns(jan), 0)],
+        [_seg(1, _ns(jan), 0), _seg(1, _ns(feb), 0), _seg(2, _ns(jan), 0), _seg(3, stamp, 0)],
     )
 
     async def live(doc: int, at: datetime) -> list[int]:
@@ -232,12 +239,32 @@ async def test_the_version_live_at_a_time_is_found_after_merges(shard: SearchSha
             await live(1, feb + timedelta(days=14)),
             await live(2, feb),
             await live(2, mar + timedelta(days=14)),
+            # Read at its stamp's time, as main answers a stamp, the version is live; a
+            # microsecond before, it was not written yet.
+            await live(3, past_time.bound_time(stamp)),
+            await live(3, past_time.bound_time(stamp) - timedelta(microseconds=1)),
         ]
 
-    expected = [[], [_ns(jan)], [_ns(feb)], [_ns(jan)], []]
+    expected = [[], [_ns(jan)], [_ns(feb)], [_ns(jan)], [], [stamp], []]
     assert await answers() == expected
     shard.run("OPTIMIZE TABLE heads FINAL")
     assert await answers() == expected
+
+
+def test_a_time_bounds_versions_by_the_last_nanosecond_of_its_microsecond_naive_as_utc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A naive time is UTC whatever the process's zone, as main's reads take one."""
+    monkeypatch.setenv("TZ", "Asia/Kolkata")
+    time.tzset()
+    try:
+        at = datetime(2026, 1, 1, 0, 0, 0, 123456)
+        _, params = store.get_sql(ORG, NS, _doc(1), _scope(ANA), HeadCheck(), Pick(known_as_of=at))
+        assert params["g_at_ns"] == _ns(at.replace(tzinfo=UTC)) + 999
+        assert params["g_at"] == at.replace(tzinfo=UTC)
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 @needs_ch
@@ -268,9 +295,12 @@ async def test_a_withdrawn_newer_version_leaves_the_acknowledged_head_in_place(
     )
     listed = (await store.run(client, sql, params, store.keyed())).rows
     assert [(r["content_version"], r["passed"]) for r in listed] == [(11, 1)]
-    sql, params = store.grep_sql(ORG, [NS], scope, HeadCheck(), window=10, max_bytes=1 << 20)
+    sql, params = store.grep_sizes_sql(ORG, [NS], scope, HeadCheck(), window=10)
+    sized = (await store.run(client, sql, params, store.keyed())).rows
+    assert [(r["passed"], r["size"]) for r in sized] == [(1, 10)]
+    sql, params = store.grep_sql(ORG, [NS], scope, HeadCheck(), [(NS, key)])
     grepped = (await store.run(client, sql, params, store.keyed())).rows
-    assert [(r["content_version"], r["passed"], r["chunk"]) for r in grepped] == [(11, 1, 0)]
+    assert [(r["content_version"], r["chunk"]) for r in grepped] == [(11, 0)]
 
     monkeypatch.setattr(content_directory, "resolve", _resolver([_entry("docs", NS, 1)]))
     monkeypatch.setattr(content_directory, "search_client", _client_of(shard))
@@ -408,7 +438,7 @@ async def test_grep_narrows_to_readable_documents_holding_a_branchs_terms(
 
 
 @needs_ch
-async def test_grep_text_reads_documents_by_posting_key_or_a_window_within_its_bytes(
+async def test_grep_sizes_documents_by_posting_key_or_a_window_and_reads_the_kept_ones_text(
     shard: SearchShard,
 ) -> None:
     _members(shard)
@@ -418,33 +448,37 @@ async def test_grep_text_reads_documents_by_posting_key_or_a_window_within_its_b
     )
     shard.insert("segments", [_segment(1, 0, 0, 10), _segment(1, 1, 10, 20), _segment(4, 0, 0, 5)])
     client: Any = shard
-    sealed = {1: len(b"sealed 1.0") + len(b"sealed 1.1")}
 
-    async def read(**kw: Any) -> tuple[dict[int, list[int]], int, int, int]:
-        kw.setdefault("max_bytes", 1 << 20)
-        sql, params = store.grep_sql(ORG, [NS], _scope(ANA), HeadCheck(), **kw)
-        assert sql.startswith(store.GREP)
+    async def sized(**kw: Any) -> tuple[dict[int, int], int, int]:
+        sql, params = store.grep_sizes_sql(ORG, [NS], _scope(ANA), HeadCheck(), **kw)
+        assert sql.startswith(store.GREP_SIZES)
         answer = await store.run(client, sql, params, store.keyed(in_order=True))
-        docs: dict[int, list[int]] = {}
-        for r in answer.rows:
-            if r["passed"]:
-                docs.setdefault(_number(r), []).append(int(r["chunk"]))
-        [last] = {(_number(r), int(r["read"]), int(r["scanned"])) for r in answer.rows if r["last"]}
-        return {d: sorted(c) for d, c in docs.items()}, *last
+        passed = {_number(r): int(r["size"]) for r in answer.rows if r["passed"]}
+        [last] = {(_number(r), int(r["read"])) for r in answer.rows if r["last"]}
+        return passed, *last
 
-    # By posting key: doc 2 is bob's and doc 3 deleted, so docs 1 and 4 pass.
+    # By posting key: doc 2 is bob's and doc 3 deleted, so docs 1 and 4 pass, each sized by
+    # its last window's end.
     keys = [(NS, postings.doc_key8(_doc(n))) for n in (1, 2, 3, 4)]
-    assert await read(docs=keys) == ({1: [0, 1], 4: [0]}, 4, 4, 4)
-    assert await read(docs=keys, start=(NS, _doc(1)), inclusive=False) == ({4: [0]}, 4, 3, 3)
+    assert await sized(docs=keys) == ({1: 20, 4: 5}, 4, 4)
+    assert await sized(docs=keys, start=(NS, _doc(1)), inclusive=False) == ({4: 5}, 4, 3)
     # A window of two from doc 2 reads docs 2 and 3, and passes neither.
-    assert await read(start=(NS, _doc(2)), window=2) == ({}, 3, 2, 2)
-    assert await read(start=(NS, _doc(3)), inclusive=False, window=2) == ({4: [0]}, 4, 1, 1)
-    # The byte bound keeps documents while the passing ones before them hold less than it,
-    # and the first whatever its size: the last kept ends the window short.
-    assert await read(window=4, max_bytes=1) == ({1: [0, 1]}, 1, 4, 1)
-    assert await read(window=4, max_bytes=sealed[1]) == ({1: [0, 1]}, 1, 4, 1)
-    assert await read(window=4, max_bytes=sealed[1] + 1) == ({1: [0, 1], 4: [0]}, 4, 4, 4)
-    assert await read(docs=keys, max_bytes=1) == ({1: [0, 1]}, 1, 4, 1)
+    assert await sized(start=(NS, _doc(2)), window=2) == ({}, 3, 2)
+    assert await sized(start=(NS, _doc(3)), inclusive=False, window=2) == ({4: 5}, 4, 1)
+
+    async def text(*docs: int) -> dict[int, list[int]]:
+        asked = [(NS, _doc(n)) for n in docs]
+        sql, params = store.grep_sql(ORG, [NS], _scope(ANA), HeadCheck(), asked)
+        assert sql.startswith(store.GREP)
+        answer = await store.run(client, sql, params, store.keyed())
+        found: dict[int, list[int]] = {}
+        for r in answer.rows:
+            found.setdefault(_number(r), []).append(int(r["chunk"]))
+        return {d: sorted(c) for d, c in found.items()}
+
+    # The text statement reads the documents asked alone, their heads checked again.
+    assert await text(1, 2, 3, 4) == {1: [0, 1], 4: [0]}
+    assert await text(4) == {4: [0]}
 
 
 # -- the domain ---------------------------------------------------------------------------
@@ -522,6 +556,13 @@ def test_grep_terms_are_the_words_a_match_holds_whole() -> None:
     assert domain.grep_terms(both, "regex", False) == [ids("alpha"), ids("beta")]
     assert domain.grep_terms(r"(x = alpha\(\);|y = b\(\);)", "regex", False) is None
     assert domain.grep_terms(r"\w+", "regex", False) is None
+
+
+def test_a_page_keeps_the_leading_documents_that_fit_and_at_least_the_first() -> None:
+    assert domain.fitted([5, 5, 5], lambda n: n, 10) == [5, 5]
+    assert domain.fitted([5, 5, 5], lambda n: n, 9) == [5]
+    assert domain.fitted([20, 1], lambda n: n, 10) == [20]
+    assert domain.fitted([], lambda n: n, 10) == []
 
 
 def test_windows_merge_in_key_order_up_to_the_least_full_windows_last_key() -> None:
@@ -764,17 +805,25 @@ def _key(row: dict[str, Any], marker: str) -> tuple[int, Any]:
     return (int(row["ns_id"]), bytes.fromhex(str(row["doc_key_hex"])))
 
 
+def _marker(sql: str) -> str:
+    return next(m for m in (store.GREP_TERMS, store.GREP_SIZES, store.GREP) if sql.startswith(m))
+
+
 def _grep_statements(docs: dict[int, list[dict[str, Any]]]) -> Answer:
-    """The shards' grep statements as `grep_terms_sql` and `grep_sql` answer them over each
-    shard's documents `docs`, each holding the pattern's terms and passing the head check:
-    the window from the statement's place, its limit or page, and its last row."""
+    """The shards' grep statements as `grep_terms_sql`, `grep_sizes_sql` and `grep_sql`
+    answer them over each shard's documents `docs`, each holding the pattern's terms and
+    passing the head check: the narrowing's and the sizes' window from the statement's
+    place, its limit or page, each document sized by its `size` (default: its text's
+    length), and the sizes' last row; the text of the documents asked."""
 
     def answer(shard: int, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        marker = store.GREP_TERMS if sql.startswith(store.GREP_TERMS) else store.GREP
+        marker = _marker(sql)
         rows = sorted(
             (r for r in docs.get(shard, []) if r["ns_id"] in params["ns"]),
             key=lambda r: _key(r, marker),
         )
+        if marker == store.GREP:
+            return [r for r in rows if _key(r, marker) in params["g_docs"]]
         if "p_ns" in params:
             at = (params["p_ns"], params["p_key"])
             inclusive = ">= {p_key" in sql
@@ -784,7 +833,7 @@ def _grep_statements(docs: dict[int, list[dict[str, Any]]]) -> Answer:
         if marker == store.GREP_TERMS:
             return rows[: params["limit"]]
         if "d_ns0" in params:
-            ranges = []
+            ranges: list[tuple[int, bytes, bytes]] = []
             while f"d_ns{len(ranges)}" in params:
                 i = len(ranges)
                 ranges.append((params[f"d_ns{i}"], params[f"d_lo{i}"], params[f"d_hi{i}"]))
@@ -796,7 +845,10 @@ def _grep_statements(docs: dict[int, list[dict[str, Any]]]) -> Answer:
         else:
             rows = rows[: params["window"]]
         n = len(rows)
-        return [{**r, "last": int(i == n - 1), "read": n, "scanned": n} for i, r in enumerate(rows)]
+        return [
+            {"size": len(r["text"]), **r, "last": int(i == n - 1), "read": n}
+            for i, r in enumerate(rows)
+        ]
 
     return answer
 
@@ -944,12 +996,14 @@ async def test_a_grep_narrows_once_a_shard_then_reads_a_page_with_one_key_read(
     fakes.answer = _grep_statements(docs)
     uris = [f"doc://{n << 60}" for n in range(1, 9)]
     found = await app.grep("acme", ["docs"], frozenset({ANA}), " needle ", limit=100)
-    # The narrowing goes to every shard of the namespace, the page to those holding a
-    # document it found, the first page's text with no time limit.
+    # The narrowing goes to every shard of the namespace, the page's sizes and text to those
+    # holding a document it found, the first page's with no time limit.
     assert sorted(fakes.statements(store.GREP_TERMS)) == [1, 2]
+    assert sorted(fakes.statements(store.GREP_SIZES)) == [1, 2]
     assert sorted(fakes.statements(store.GREP)) == [1, 2]
     assert all("max_execution_time" in s for s in fakes.settings_of(store.GREP_TERMS))
-    assert not any("max_execution_time" in s for s in fakes.settings_of(store.GREP))
+    for marker in (store.GREP_SIZES, store.GREP):
+        assert not any("max_execution_time" in s for s in fakes.settings_of(marker))
     assert fakes.keys == 1
     assert [(f.source_uri, f.line) for f in found.lines] == [(u, 1) for u in uris]
     assert found.after is None and found.scanned == 8
@@ -969,12 +1023,14 @@ async def test_a_grep_with_no_term_pages_through_the_documents_in_key_order(
     monkeypatch.setattr(settings, "knowledge_content_grep_page_documents", 2)
     fakes.answer = _grep_statements({1: [_wide(NS, n, f"x{n}\n") for n in (1, 2, 3)]})
     found = await app.grep("acme", ["docs"], frozenset({ANA}), "x", limit=10)
-    assert not fakes.statements(store.GREP_TERMS) and fakes.statements(store.GREP) == [1, 1]
+    assert not fakes.statements(store.GREP_TERMS)
+    assert fakes.statements(store.GREP_SIZES) == [1, 1] and fakes.statements(store.GREP) == [1, 1]
     assert [f.source_uri for f in found.lines] == ["doc://1", "doc://2", "doc://3"]
     assert found.after is None
     # A page after the first stops at the time left.
-    [first, later] = fakes.settings_of(store.GREP)
-    assert "max_execution_time" not in first and 0 < later["max_execution_time"] <= 2
+    for marker in (store.GREP_SIZES, store.GREP):
+        [first, later] = fakes.settings_of(marker)
+        assert "max_execution_time" not in first and 0 < later["max_execution_time"] <= 2
 
 
 async def test_a_grep_resumes_in_place_when_its_cursors_namespace_is_left_out(
@@ -1005,7 +1061,7 @@ async def test_a_window_a_namespace_not_read_filled_is_full(
     fakes.placed[NS] = (1, "restoring")
     found = await app.grep("acme", ["a", "b"], frozenset({ANA}), "x", limit=10)
     assert [f.source_uri for f in found.lines] == ["doc://4"] and found.after is None
-    assert len(fakes.statements(store.GREP)) == 3
+    assert len(fakes.statements(store.GREP_SIZES)) == 3 and len(fakes.statements(store.GREP)) == 1
 
 
 def _timed_out(fakes: _Reads, marker: str, nth: int) -> None:
@@ -1036,13 +1092,15 @@ async def test_statements_past_their_time_end_the_call_where_it_can_resume(
     found = await app.grep("acme", ["docs"], frozenset({ANA}), " needle ", limit=10)
     assert [f.source_uri for f in found.lines] == ["doc://1", "doc://2", "doc://3"]
     assert found.after is None and fakes.statements(store.GREP) == [1, 1]
-    assert all("d_ns0" not in p for _, sql, p, _ in fakes.sent if sql.startswith(store.GREP))
-    # A later page past its time ends the call at the page before it.
-    fakes.answer = _grep_statements({1: rows})
-    _timed_out(fakes, store.GREP, 2)
-    found = await app.grep("acme", ["docs"], frozenset({ANA}), "needle", limit=10)
-    assert [f.source_uri for f in found.lines] == ["doc://1", "doc://2"]
-    assert found.after == app.GrepPlace(NS, (2).to_bytes(8, "big") + bytes(8), app.PAST)
+    sizes = [p for _, sql, p, _ in fakes.sent if sql.startswith(store.GREP_SIZES)]
+    assert len(sizes) == 2 and all("d_ns0" not in p for p in sizes)
+    # A later page's sizes or text past its time ends the call at the page before it.
+    for marker in (store.GREP_SIZES, store.GREP):
+        fakes.answer = _grep_statements({1: rows})
+        _timed_out(fakes, marker, 2)
+        found = await app.grep("acme", ["docs"], frozenset({ANA}), "needle", limit=10)
+        assert [f.source_uri for f in found.lines] == ["doc://1", "doc://2"]
+        assert found.after == app.GrepPlace(NS, (2).to_bytes(8, "big") + bytes(8), app.PAST)
 
     # Any other failure is raised.
     def broken(shard: int, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1051,3 +1109,88 @@ async def test_statements_past_their_time_end_the_call_where_it_can_resume(
     fakes.answer = broken
     with pytest.raises(RuntimeError):
         await app.grep("acme", ["docs"], frozenset({ANA}), "x", limit=10)
+
+
+async def test_a_page_keeps_the_documents_whose_text_fits_all_shards_together(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The page's text is cut once for every shard: a page keeps documents in key order
+    while their sizes fit, and at least the first, and the next page starts past the last
+    one kept, so no shard's document is read twice and none is skipped."""
+    fakes = _Reads(monkeypatch, [_entry("docs", NS, 1, 2)])
+    shard_of = fakes.entries[0].shard_of
+    monkeypatch.setattr(settings, "knowledge_content_grep_page_chars", 2048)
+    docs: dict[int, list[dict[str, Any]]] = {}
+    for n in range(1, 9):
+        row = {**_wide(NS, n << 60, f"a needle in {n}\n"), "size": 1000}
+        docs.setdefault(shard_of(bytes.fromhex(row["doc_key_hex"])), []).append(row)
+    assert sorted(docs) == [1, 2]
+    uris = [f"doc://{n << 60}" for n in range(1, 9)]
+    keys = [(NS, (n << 60).to_bytes(8, "big") + bytes(8)) for n in range(1, 9)]
+    fakes.answer = _grep_statements(docs)
+
+    def read() -> list[tuple[int, bytes]]:
+        return [k for _, sql, p, _ in fakes.sent if sql.startswith(store.GREP) for k in p["g_docs"]]
+
+    # Without a term: each page sizes every shard's window, and reads two documents.
+    found = await app.grep("acme", ["docs"], frozenset({ANA}), "needle", limit=100)
+    assert [f.source_uri for f in found.lines] == uris and found.after is None
+    assert len(fakes.statements(store.GREP_SIZES)) == 8 and sorted(read()) == keys
+    # With a term: the batch's candidates from the page's last document on are sized again.
+    fakes.sent.clear()
+    found = await app.grep("acme", ["docs"], frozenset({ANA}), " needle ", limit=100)
+    assert [f.source_uri for f in found.lines] == uris and found.after is None
+    assert len(fakes.statements(store.GREP_TERMS)) == 2 and sorted(read()) == keys
+    # A document larger than the page is read alone.
+    for rows in docs.values():
+        for r in rows:
+            r["size"] = 5000
+    fakes.sent.clear()
+    found = await app.grep("acme", ["docs"], frozenset({ANA}), "needle", limit=100)
+    assert [f.source_uri for f in found.lines] == uris
+    pages = [len(p["g_docs"]) for _, sql, p, _ in fakes.sent if sql.startswith(store.GREP)]
+    assert pages == [1] * 8
+
+
+async def test_a_served_text_is_counted_as_main_counts_hidden_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A text whose spans do not verify is served whole and counted stale; a person's read
+    with hidden text that lists passages is counted too."""
+    fakes = _Reads(monkeypatch, [_entry("docs", NS, 1)])
+    counted: list[tuple[str, bool]] = []
+    monkeypatch.setattr(
+        metrics, "record_hidden_read", lambda *, op, stale: counted.append((op, stale))
+    )
+    text = "hello\nsecret\n"
+    good = _span(text, "secret", "markup_comment")
+    spans = [HiddenSpan(hidden_text.passage_sha256("other"), *astuple(good)[1:])]
+
+    def opened(entry: Entry, head: Any, rows: Any, source: Any) -> list[Segment]:
+        return [_text(0, text, 0, spans=spans)]
+
+    monkeypatch.setattr(app, "_opened", opened)
+    uri = "doc://1"
+    fakes.rows[1] = [_wide(NS, 1, text)]
+    grep_answer = _grep_statements(fakes.rows)
+
+    def answer(shard: int, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return fakes.rows[shard] if sql.startswith(store.GET) else grep_answer(shard, sql, params)
+
+    fakes.answer = answer
+    got = await app.get("acme", "docs", uri, frozenset({ANA}))
+    assert got.document is not None and got.document.text == text
+    found = await app.grep("acme", ["docs"], frozenset({ANA}), "secret")
+    assert [f.text for f in found.lines] == ["secret"]
+    assert counted == [("knowledge.get", True), ("knowledge.grep", True)]
+    # Spans that verify: a default read cuts the passage and counts nothing; a person's read
+    # with hidden text keeps it and is counted.
+    spans[0] = good
+    counted.clear()
+    got = await app.get("acme", "docs", uri, frozenset({ANA}))
+    assert got.document is not None and "secret" not in got.document.text and counted == []
+    monkeypatch.setattr(document_rules, "require_person", lambda act, **kw: None)
+    got = await app.get("acme", "docs", uri, frozenset({ANA}), include_hidden=True)
+    assert got.document is not None and got.document.text == text
+    await app.grep("acme", ["docs"], frozenset({ANA}), "secret", include_hidden=True)
+    assert counted == [("knowledge.get", False), ("knowledge.grep", False)]

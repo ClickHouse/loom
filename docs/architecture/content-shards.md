@@ -1156,14 +1156,15 @@ reads no version. The served version is the current one (a deleted one too with
 an erased or withdrawn one. A version's `content_version` is its writer's clock in
 nanoseconds, which merges keep, so the version live at a time is the newest one written by
 then, unless its newest head row deleted it by then; merges keep only each version's newest
-head row, so a deletion that a later write or restore replaced is not seen. The same
-statement reads the served version's segments by `segments`' key. A version whose rows are
-not each of its chunks once from 0, or whose key is gone, reads as missing. The served text
-is cut of the hidden passages its segments carry, by their exact spans, as the cell's reads
-cut a document's (`hidden_text.served`): a passage is cut unless the newest head shows it or
-a person's call over HTTP sets `include_hidden`, which is refused before any read otherwise,
-and a hidden slide or sheet is kept and listed. A mirrored copy is served only when the
-mirror leg's plan admits the stored list of its newest head's group as a read by address.
+head row, so a restore hides the deletion before it, and a metadata change of a deleted head
+dates the deletion at that change. The same statement reads the served version's segments by
+`segments`' key. A version whose rows are not each of its chunks once from 0, or whose key
+is gone, reads as missing. The served text is cut of the hidden passages its segments carry,
+by their exact spans, as the cell's reads cut a document's (`hidden_text.served`): a passage
+is cut unless the newest head shows it or a person's call over HTTP sets `include_hidden`,
+which is refused before any read otherwise, and a hidden slide or sheet is kept and listed.
+A mirrored copy is served only when the mirror leg's plan admits the stored list of its
+newest head's group as a read by address.
 
 A list is one statement a shard holding the namespace, over heads alone: it reads
 `knowledge_content_list_scan_heads` documents' newest heads in key order from its cursor,
@@ -1180,18 +1181,24 @@ is a whole word lowered, while grep matches any substring, so a word of a litera
 only when the pattern bounds it by separators on both sides (`shard_reads.grep_terms`); a
 pattern with no such word narrows nothing. The postings key holds the term and level before
 the document, so a narrowing that resumes prunes only within each term and level's range.
-Then a page at a time, `knowledge_content_grep_page_documents` documents, one text statement
-a shard reads the documents' newest heads, checks them, and reads the passing ones'
-segments, and one Postgres statement reads their source keys; each document's served text is
-cut as a get cuts it and scanned line by line in key order. A pattern that narrows nothing
-pages through every document in key order the same way. Each shard keeps a page's documents
-in key order while their sealed text, sized from the segments' lengths before any is read,
-fits its even share of `knowledge_content_grep_page_bytes`, and at least its first. No page
-starts after grep's deadline. Every statement after the first page's text has the time left
-as its limit: a first narrowing past it pages every document instead, and a later statement
-past it ends the call at the last page read. The answer names where the next page resumes,
-by the namespace's id and the document key, so a grep resumes in place though a namespace it
-read is left out now.
+Then a page at a time, of `knowledge_content_grep_page_documents` candidates, one sizes
+statement a shard holding them reads their documents' newest heads, checks them, and sizes
+each passing one by its version's last window end, a plain measure of its text read from
+`segments`' key and window ends alone. A pattern that narrows nothing pages through every
+document in key order the same way, each shard sizing its next
+`knowledge_content_grep_page_documents` documents, and the page ends at the least last key
+of a shard that read that many. The page keeps the documents in key order while their text,
+all shards together, fits `knowledge_content_grep_page_chars`, and at least the first, so a
+page holds that much text however many shards it reads; then one text statement a shard
+holding a kept document reads the kept documents' newest heads, checks them again and reads
+the passing ones' segments, and one Postgres statement reads their source keys. Each
+document's served text is cut as a get cuts it and scanned line by line in key order. No
+page starts after grep's deadline. The first page's statements and scan run whatever the
+clock says, so a call moves past its cursor; every other statement, the first narrowing too,
+has the time left as its limit: a first narrowing past it pages every document instead, and
+a later statement past it ends the call at the last page read. The answer names where the
+next page resumes, by the namespace's id and the document key, so a grep resumes in place
+though a namespace it read is left out now.
 
 A list and a grep answer in key order, a hash of the address, and keep none of the cell's
 orders: neither `knowledge.list`'s `order` (`ingested`, `recent`, `stale_since`) nor its

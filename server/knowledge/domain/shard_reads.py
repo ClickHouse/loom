@@ -1,7 +1,7 @@
 """The pure steps of a content namespace's reads by address on its shards
 (docs/architecture/content-shards.md#get-list-and-grep): a document's served text from its
-opened segments, the terms grep's narrowing reads, and the merge of shards' windows read in
-key order. No I/O.
+opened segments, the terms grep's narrowing reads, the merge of shards' windows read in
+key order, and the documents that fit a grep page. No I/O.
 """
 
 from __future__ import annotations
@@ -31,8 +31,7 @@ def served(found: Sequence[Segment], visible: Collection[int], *, include_hidden
     spans = [h for s in found for h in s.spans]
     ids = set(visible)
     shown = {h.passage_sha256 for h in spans if segments.passage_id(h.passage_sha256) in ids}
-    stored = hidden_text.spans_json(spans, checked=True)
-    return hidden_text.served(segments.join(found), stored, shown, include=include_hidden)
+    return hidden_text.served_checked(segments.join(found), spans, shown, include=include_hidden)
 
 
 def _interior(literal: str) -> list[str]:
@@ -86,6 +85,18 @@ class Window[K, R]:
     full: bool
 
 
+def fitted[R](rows: Sequence[R], size: Callable[[R], int], room: int) -> list[R]:
+    """The leading `rows` whose sizes add up to at most `room`, and at least the first."""
+    out: list[R] = []
+    total = 0
+    for r in rows:
+        total += size(r)
+        if out and total > room:
+            break
+        out.append(r)
+    return out
+
+
 def merged[K: SupportsDunderLT[Any], R](
     windows: Sequence[Window[K, R]], key: Callable[[R], K]
 ) -> tuple[list[R], K | None]:
@@ -100,4 +111,4 @@ def merged[K: SupportsDunderLT[Any], R](
     return rows, cut
 
 
-__all__ = ["Window", "grep_terms", "merged", "served"]
+__all__ = ["Window", "fitted", "grep_terms", "merged", "served"]

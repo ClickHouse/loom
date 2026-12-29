@@ -809,7 +809,7 @@
  "knowledge_connected_stop_timeout_s": 20.0,
  "knowledge_content_fusion_depth": 100,
  "knowledge_content_grep_candidates": 1000,
- "knowledge_content_grep_page_bytes": 16777216,
+ "knowledge_content_grep_page_chars": 16777216,
  "knowledge_content_grep_page_documents": 64,
  "knowledge_content_lexical_completion_more_namespaces": 1600,
  "knowledge_content_lexical_completion_one_namespace": 800,
