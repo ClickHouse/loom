@@ -42,6 +42,15 @@ from server.memory.domain.prompt_fence import (
     new_nonce,
 )
 
+# The seconds one synthesis may run: its handler cancels what is still in flight then and
+# abstains `timed_out`.
+BUDGET_S = 240  # not a setting: the SDK timeout in the generated tables is set from it
+# The seconds a client waits for the op (`Operation.client_timeout_s`): the budget and a
+# reserve for the steps between the handler's answer and its send, the longest one step
+# of them may take (`request_tail.REQUIRED_STEP_TIMEOUT_S`). No longer than Node's `fetch`
+# waits for response headers (`PUBLISHER_WAIT_TIMEOUT_S`).
+CLIENT_TIMEOUT_S = BUDGET_S + 60  # not a setting: the budget and that reserve
+
 # not a setting: longer than any chunk index, short enough for int() to parse safely
 _MAX_INDEX_DIGITS = 9
 # The characters a printed address holds at most: with `#` and an index of
