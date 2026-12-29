@@ -62,13 +62,14 @@ const RECALLS: Recall[] = [
     },
   },
   {
-    // It reads one user's memories, which name no key: a memory is known by its text.
+    // It reads one user's memories, which name no key: a memory is known by its text, a hit's
+    // excerpt as Loom stores it: the row's text as a JSON string, then its key.
     name: "Google ADK's memory service",
     reaches: (row, w) => row.user_id === w.user,
     keys: async (agent, query, w) => {
       const service = new LoomMemoryService(agent, { appName: "recall", topK: 10, honourAbstain: false });
       const { memories } = await service.searchMemory({ appName: "recall", userId: w.user, query });
-      const keyOf = new Map(w.rows.map((r) => [r.text, r.key]));
+      const keyOf = new Map(w.rows.map((r) => [`${JSON.stringify(r.text)} (#${r.key})`, r.key]));
       return memories.flatMap((m) => keyOf.get(m.content?.parts?.[0]?.text ?? "") ?? []);
     },
   },
