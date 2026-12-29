@@ -746,11 +746,10 @@ async def stream(loc: Location) -> AsyncGenerator[bytes, None]:
     under the caller's tenant key; none when it is gone. A store that fails partway
     raises, as a failed read does."""
     lease = await _lease(_STREAMS, STREAM_SLOTS, "document bucket stream")
-    job: Future[Any] = _submit(
-        lambda: _client().get_object(Bucket=loc.bucket, Key=loc.key)["Body"], lease
-    )
+    job: Future[Any] | None = None
     body: Any = None
     try:
+        job = _submit(lambda: _client().get_object(Bucket=loc.bucket, Key=loc.key)["Body"], lease)
         try:
             body = await asyncio.wrap_future(job)
         except _store_errors() as e:
@@ -767,11 +766,14 @@ async def stream(loc: Location) -> AsyncGenerator[bytes, None]:
         except _store_errors() as e:
             raise _failed("read", loc.uri(), e) from e
     finally:
-        # Shielded: a server cancels a gone client's response more than once, and a
-        # second cancel must stop only this wait, never the close or the release.
-        cleanup = asyncio.ensure_future(_close_after(job, body, lease))
-        cleanup.add_done_callback(_retrieve)
-        await asyncio.shield(cleanup)
+        if job is None:
+            lease.close()  # no call was started: nothing to wait for or to close
+        else:
+            # Shielded: a server cancels a gone client's response more than once, and a
+            # second cancel must stop only this wait, never the close or the release.
+            cleanup = asyncio.ensure_future(_close_after(job, body, lease))
+            cleanup.add_done_callback(_retrieve)
+            await asyncio.shield(cleanup)
 
 
 def _retrieve(task: asyncio.Future[Any]) -> None:

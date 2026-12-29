@@ -5,8 +5,8 @@ import { getExposureSummary, type ExposureRow, type ExposureSummary } from "../.
 import { useIdentity } from "../../lib/state";
 import { useAbortableEffect } from "../../lib/hooks";
 import { AgentBadge, NameBadge } from "../../components/AgentBadge";
-import { ListState } from "../../components/ui/ListState";
-import { ListTime } from "../../components/ui/ListTime";
+import { focusInMain, ListState } from "../../components/ui/ListState";
+import { utcTime } from "../../lib/format";
 import { ListToolbar } from "../../components/ui/ListToolbar";
 import { TableSkeleton } from "../../components/Skeleton";
 import { OwnerReportSection } from "./OwnerReport";
@@ -20,28 +20,27 @@ const WINDOWS = [
 const HEADERS = [
   { label: "Reader" },
   { label: "Agent" },
-  { label: "Memories read", width: "130px" },
-  { label: "Of the namespace", width: "130px" },
+  { label: "Distinct keys", width: "130px" },
+  { label: "Vs. current size", width: "130px" },
   { label: "Reads", width: "90px" },
-  { label: "Last read", width: "120px" },
+  { label: "Last read hour (UTC)", width: "140px" },
 ];
 
-// The widest readers the summary is asked for; the toolbar says when there may be more.
+// The count says when the summary may omit some readers.
 const LIMIT = 200;
 
-/** A share of the namespace, never rounded to 0% when something was read nor to 100% when
- *  something was not. Keys read include memories deleted since, so the fraction can pass 1,
- *  and a namespace emptied since answers 0 for any read: both read as all. */
-function share({ fraction, distinct_keys }: ExposureRow, namespaceRows: number): string {
-  if (fraction >= 1 || (namespaceRows === 0 && distinct_keys > 0)) return "all";
+/** Compare historical keys with the live row count. A key can have disappeared
+ *  since the read, and the server sends zero when there is no denominator. */
+function share({ fraction }: ExposureRow, namespaceRows: number): string {
+  if (!namespaceRows) return "No live memories";
+  if (fraction > 1) return ">100%";
+  if (fraction === 1) return "100%";
   if (fraction > 0 && fraction < 0.005) return "<1%";
   return `${Math.min(99, Math.round(fraction * 100))}%`;
 }
 
-/** Which readers (a principal through one agent) read how much of the namespace
- *  (memory.exposure_summary): one that has read most of it is the first to look at when a
- *  token leaks. */
-export function ExposurePanel() {
+/** One row per reader and agent, with historical reads and the current namespace size. */
+export function ExposurePanel({ showReads = false }: { showReads?: boolean }) {
   const identity = useIdentity();
   const [hours, setHours] = useState(24);
   const [data, setData] = useState<ExposureSummary | null>(null);
@@ -61,7 +60,7 @@ export function ExposurePanel() {
 
   return (
     <>
-      <ListToolbar label="Time window" search={false} count={data ? readerCount(data) : undefined}>
+      <ListToolbar label="Time window" search={false}>
         <ButtonGroup
           aria-label="Time window"
           options={WINDOWS}
@@ -69,14 +68,37 @@ export function ExposurePanel() {
           onClick={(v) => setHours(Number(v))}
         />
       </ListToolbar>
+      <div role="status" className="text-sm tabular text-text-muted">
+        {data && <p className="m-0 mb-2">{rowCount(data)}</p>}
+      </div>
       {!!error && <ListState kind="error" things="reads" error={error} onRetry={() => setReload((n) => n + 1)} />}
       {!error && data?.rows.length === 0 && (
         <ListState
           kind="empty"
           icon="eye"
-          title="No reads in this window"
-          description="Each search or read of this namespace's memories counts here, per reader and agent."
+          title="No recorded reads in this window"
+          description="Only recorded reads that returned memories appear here. For a recent read, wait a minute and refresh the summary. You can also try a longer window or check whether the exposure ledger is enabled."
+          action={{
+            label: "Refresh summary",
+            type: "secondary",
+            onClick: () => {
+              focusInMain(null);
+              setReload((n) => n + 1);
+            },
+          }}
         />
+      )}
+      {!error && data && data.rows.length > 0 && (
+        <div className="mb-3 space-y-1 text-sm text-text-muted">
+          <p className="m-0">
+            Each row pairs a reader with an agent. Reading the same key twice counts as one key and two reads.
+            {showReads && " To check individual keys, open Reads and filter by namespace and reader."}
+          </p>
+          <p className="m-0">
+            The percentage compares keys read with the current number of live memories. It can exceed 100% if keys were
+            removed after the read.
+          </p>
+        </div>
       )}
       {!error && (data === null || data.rows.length > 0) && (
         <Table
@@ -93,7 +115,7 @@ export function ExposurePanel() {
               { label: <span className="tabular">{r.distinct_keys.toLocaleString()}</span> },
               { label: <span className="tabular">{share(r, data?.namespace_rows ?? 0)}</span> },
               { label: <span className="tabular">{r.calls.toLocaleString()}</span> },
-              { label: <ListTime time={r.last_hour} quiet /> },
+              { label: <span className="tabular">{utcTime(r.last_hour, { day: true })}</span> },
             ],
           }))}
         />
@@ -103,8 +125,9 @@ export function ExposurePanel() {
   );
 }
 
-function readerCount({ rows, namespace_rows }: ExposureSummary): string {
-  const widest =
-    rows.length >= LIMIT ? `the ${LIMIT} widest readers` : `${rows.length} reader${rows.length === 1 ? "" : "s"}`;
-  return `${widest} of ${namespace_rows.toLocaleString()} memories`;
+function rowCount({ rows, namespace_rows }: ExposureSummary): string {
+  const count =
+    rows.length >= LIMIT ? `Top ${LIMIT} rows by distinct keys` : `${rows.length} row${rows.length === 1 ? "" : "s"}`;
+  const memories = namespace_rows === 1 ? "1 memory" : `${namespace_rows.toLocaleString()} memories`;
+  return `${count} · ${memories} in this namespace`;
 }

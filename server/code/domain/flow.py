@@ -8,6 +8,7 @@ from typing import Any
 
 from server.code.domain.anchor import bare_name
 from server.code.domain.declaration import Declarations, _name_node
+from server.code.domain.dispatch_selection import selection
 from server.code.domain.extract.edges_treesitter import _CALL_NODE_BY_LANG, _call_name, _is_call
 from server.code.domain.extract.tree_walk import named_descendants
 from server.code.domain.symbol_body import retained_source_lines
@@ -151,6 +152,11 @@ def inspect_body(row: Row, text: str) -> Facts:
         name = bare_name(_call_name(node, parsed.source))
         form, key = _boundary(node, name, lang)
         if form:
+            extra = (
+                selection(body, node, start)
+                if lang == "python" and form == "keyed_dispatch" and key
+                else {}
+            )
             facts.boundaries.append(
                 dict(
                     path=row["path"],
@@ -158,6 +164,7 @@ def inspect_body(row: Row, text: str) -> Facts:
                     form=form,
                     key=key,
                     snippet=facts.lines[line].rstrip("\r\n")[:200],
+                    **extra,
                 )
             )
         elif name:

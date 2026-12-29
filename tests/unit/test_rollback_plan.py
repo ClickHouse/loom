@@ -285,7 +285,7 @@ async def test_the_answer_counts_what_was_applied(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(memory_rollback, "apply_rollback", _apply)
     monkeypatch.setattr(memory_rollback, "refuse_before_writes", _no_refusal)
     monkeypatch.setattr("server.observability.audit.emit", _emit)
-    monkeypatch.setattr("server.identity.app.namespace.resolve_subject", lambda: "human:t")
+    monkeypatch.setattr("server.identity.app.namespace.resolve_subject", lambda _org: "human:t")
     out = await handler.handle_namespace_rollback(
         NamespaceRollbackInput(org="o", namespace="n", as_of=datetime.now(UTC), dry_run=False)
     )
@@ -365,7 +365,7 @@ async def test_a_rollback_a_503_cuts_off_is_audited_with_what_landed(
     monkeypatch.setattr(memory_rollback, "apply_rollback", _apply)
     monkeypatch.setattr(memory_rollback, "refuse_before_writes", _no_refusal)
     monkeypatch.setattr("server.observability.audit.emit", _emit)
-    monkeypatch.setattr("server.identity.app.namespace.resolve_subject", lambda: "human:t")
+    monkeypatch.setattr("server.identity.app.namespace.resolve_subject", lambda _org: "human:t")
     with pytest.raises(AdmissionContendedError):
         await handler.handle_namespace_rollback(
             NamespaceRollbackInput(org="o", namespace="n", as_of=datetime.now(UTC), dry_run=False)
@@ -535,7 +535,7 @@ def _rollback(monkeypatch: pytest.MonkeyPatch, rows: list[dict], ch: object = No
     monkeypatch.setattr(memory_rollback, "earliest_version", _earliest)
     monkeypatch.setattr(memory_rollback, "change_rows", _rows)
     monkeypatch.setattr("server.observability.audit.emit", _emit)
-    monkeypatch.setattr("server.identity.app.namespace.resolve_subject", lambda: "human:t")
+    monkeypatch.setattr("server.identity.app.namespace.resolve_subject", lambda _org: "human:t")
     return audited
 
 

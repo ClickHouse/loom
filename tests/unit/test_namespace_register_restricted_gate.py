@@ -59,7 +59,7 @@ def restricted_row(monkeypatch):
         return grants.get((org, ns, subject))
 
     monkeypatch.setattr(authz, "grant_role_for", _grant)
-    monkeypatch.setattr(h, "resolve_subject", lambda: "ops@x")
+    monkeypatch.setattr(h, "resolve_subject", lambda _org: "ops@x")
     yield client, grants
     nc.reset()
     set_current_auth(None)

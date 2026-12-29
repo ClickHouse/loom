@@ -53,7 +53,7 @@ from server.core.errors import (
 from server.core.label_scope import GrantChange
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
-from server.core.principals import PUBLIC
+from server.core.principals import PUBLIC, subject_in
 from server.identity.api.models_grants import WithheldTarget
 
 log = logging.getLogger(__name__)
@@ -195,7 +195,7 @@ async def validate_change(
     if auth is None or not change.added:
         return change
     admin = authz.org_wide_admin(auth, cfg.org)
-    if restricted and not (admin and await holds_own_admin(auth.subject)):
+    if restricted and not (admin and await holds_own_admin(subject_in(auth, cfg.org))):
         raise AuthInsufficientError(
             f"{quoted_name(cfg.namespace)} is restricted: only an org admin who holds a "
             "direct admin grant on it names a group"

@@ -88,15 +88,9 @@ async def _full_sha(cfg: Any, commit: str) -> str:
     return full
 
 
-def _caller_subject() -> str:
-    from server.auth.context import current_auth
-
-    auth = current_auth()
-    return str(auth.subject) if auth is not None and auth.subject else ""
-
-
 async def handle_code_coverage_watch(input: CodeCoverageWatchInput) -> CodeCoverageWatchOutput:
     """Ask for a task-inbox message when the index covers a commit, instead of polling for it."""
+    from server.auth.context import caller_in
     from server.code.store.index import CodeRepo
 
     require_code_intel()
@@ -104,7 +98,7 @@ async def handle_code_coverage_watch(input: CodeCoverageWatchInput) -> CodeCover
     await _authorize(org, ns, input.inbox)
     cfg = _repo_cfg(org, ns)
     sha = await _full_sha(cfg, input.commit)
-    watch = await svc.watch(org, ns, sha, input.inbox, _caller_subject())
+    watch = await svc.watch(org, ns, sha, input.inbox, caller_in(org))
     states = await svc.read_states(CodeRepo(), [(org, ns)], [cfg])
     coverage = await svc.coverage_for(cfg, sha, states.get((org, ns)) or {})
     emitted = False

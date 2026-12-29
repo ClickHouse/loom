@@ -777,7 +777,8 @@ async def _link(
     no live row. A link whose bound row lacks its kind answers `needs_kind`, and an outcome link
     from a planned experiment `planned_has_outcome`. A live edge is accepted as it stands:
     writing it again would settle its note."""
-    from server.memory.app.ops import edge_author, edge_row, link_edge
+    from server.auth.context import caller_in
+    from server.memory.app.ops import edge_row, link_edge
 
     batch: list[Mapping[str, Any]] = []
     for r in group:
@@ -789,7 +790,7 @@ async def _link(
         else:
             batch.append(r)
     if new := [r for r in batch if edges[r["id"]] not in live]:
-        author = edge_author()
+        author = caller_in(call.org)
         try:
             await link_edge(
                 *(

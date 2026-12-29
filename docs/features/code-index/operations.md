@@ -1338,6 +1338,13 @@ For example, `table["paid"]()` gives the key `paid`. With `table[event]()` the
 `key` is empty. Sites suggest where to look. They leave edges, counts and
 verdicts unchanged.
 
+For a Python function that only builds a literal dictionary and calls
+one entry, the site can include `selection`. Its `name` and one-based `line`
+identify the expression in the dictionary. For example, if the dictionary
+maps `"paid"` to `notify`, the name is `notify`. An inline dictionary works too.
+Inspect the name's definition to check what runs. Duplicate or computed
+keys, updates and indirect values leave the selection out.
+
 The scan reads up to four current indexed function bodies, starting with
 the requested functions. It shows up to eight sites and counts additional
 sites it found in `boundaries_more`. It skips overlays, impact summaries
