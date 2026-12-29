@@ -802,22 +802,77 @@ async def test_a_running_namespace_erasure_or_an_unread_ledger_stores_nothing(
     assert world.records == []
 
 
+async def _past_the_read(org: str, subject: str) -> list[str]:
+    raise dr.aliases.TooManySpellings
+
+
+# A user erasure of the org that names another person than the upgrade record's actor.
+_ANOTHER_USER = {"scope_type": "user_id", "scope_value": "dave"}
+
+
 async def test_an_attester_past_the_spellings_read_stores_nothing_and_answers_409(
     world: _World, ledger: _Ledger, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An upgrade record whose actor more pairs of handle and address name than the
-    spellings read takes is not stored: a request path answers 409 `too_many_spellings`
-    with what to do next, which no retry clears, and a worker path skips the record."""
-
-    async def past_the_read(org: str, subject: str) -> list[str]:
-        raise dr.aliases.TooManySpellings
-
-    monkeypatch.setattr(dr.aliases, "spellings", past_the_read)
+    spellings read takes is not stored while the ledger holds a user erasure of the org,
+    whoever it names: a request path answers 409 `too_many_spellings` with what to do
+    next, which no retry clears, and a worker path skips the record."""
+    ledger.users = [_ANOTHER_USER]
+    monkeypatch.setattr(dr.aliases, "spellings", _past_the_read)
     assert await dr.persist_adopted("o", "ns", _decision(), _upgrade(), on_unread="skip") is None
+    ledger.calls.clear()  # the next call's reads are a first round again
     with pytest.raises(PreconditionFailedError) as e:
         await dr.persist_adopted("o", "ns", _decision(), _upgrade(), on_unread="refuse")
     assert e.value.extra["reason"] == "too_many_spellings"
     assert "`loom claim-release`" in e.value.message and world.records == []
+
+
+@pytest.mark.parametrize("on_unread", ["skip", "refuse"])
+async def test_an_attester_past_the_spellings_read_is_stored_where_no_user_is_erased(
+    world: _World, ledger: _Ledger, monkeypatch: pytest.MonkeyPatch, on_unread: Any
+) -> None:
+    """Fails when an upgrade record whose actor is past the spellings read is refused or
+    skipped in an org whose ledger holds no user erasure: no erasure could name the actor,
+    so the record is stored as it is, on a request path and on a worker path."""
+    monkeypatch.setattr(dr.aliases, "spellings", _past_the_read)
+    stored = await dr.persist_adopted("o", "ns", _decision(), _upgrade(), on_unread=on_unread)
+    assert stored == _upgrade() and world.records == [_upgrade()]
+    assert world.deleted == []
+
+
+async def test_a_namespace_erasure_is_answered_before_an_attester_past_the_spellings_read(
+    world: _World, ledger: _Ledger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a running namespace erasure answers the 409 of an actor past the
+    spellings read: the erasure ends, so the request path answers the retryable 503."""
+    ledger.users = [_ANOTHER_USER]
+    ledger.namespaces = [{"scope_type": "namespace", "scope_value": "ns"}]
+    monkeypatch.setattr(dr.aliases, "spellings", _past_the_read)
+    with pytest.raises(OverloadedError):
+        await dr.persist_adopted("o", "ns", _decision(), _upgrade(), on_unread="refuse")
+    assert world.records == []
+
+
+@pytest.mark.parametrize("on_unread", ["skip", "refuse"])
+async def test_a_user_erasure_that_began_meanwhile_removes_the_record_of_an_attester_past_the_read(
+    world: _World, ledger: _Ledger, monkeypatch: pytest.MonkeyPatch, on_unread: Any
+) -> None:
+    """Fails when the read after the insert leaves the record of an actor past the
+    spellings read stored beside a user erasure that began since the first read: the
+    record is deleted, a request path answers 409 `too_many_spellings` and a worker path
+    skips it."""
+    ledger.later_users = [_ANOTHER_USER]
+    monkeypatch.setattr(dr.aliases, "spellings", _past_the_read)
+    if on_unread == "skip":
+        stored = await dr.persist_adopted("o", "ns", _decision(), _upgrade(), on_unread="skip")
+        assert stored is None
+    else:
+        with pytest.raises(PreconditionFailedError) as e:
+            await dr.persist_adopted("o", "ns", _decision(), _upgrade(), on_unread="refuse")
+        assert e.value.extra["reason"] == "too_many_spellings"
+    assert world.deleted == [[_upgrade().review_id]] and world.records == []
+    # The second read reaches back to the first read's start, not the ledger's.
+    assert [since for _ns, since in ledger.calls[2:]] == [ledger.calls[1][1]] * 2
 
 
 async def test_a_process_attestation_is_stored_as_is_during_a_persons_erasure(

@@ -397,19 +397,26 @@ async def _records(row: MemoryRow) -> list[ReviewRecord]:
     return _decision_records(read, str(row.memory_id))
 
 
-async def _spellings(org: str, subject: str) -> list[str]:
-    return await aliases.spellings(org, subject) if subject else []
+async def _spellings(org: str, subject: str) -> list[str] | None:
+    """The spellings of `subject` (`aliases.spellings`), none for no subject; None when
+    more pairs of handle and address name it than that read takes."""
+    try:
+        return await aliases.spellings(org, subject) if subject else []
+    except aliases.TooManySpellings:
+        return None
 
 
 async def _erasure_reaching(
     org: str, namespace: str, actor: str, *, users_since: int, namespaces_since: int
-) -> Literal["user", "namespace", "unreadable", "unnamed"] | None:
+) -> Literal["user", "namespace", "unreadable", "past_bound"] | None:
     """Which erasure an upgrade record by `actor` in `namespace` meets: a namespace erasure
     running since `namespaces_since`, else a user erasure of the actor in the ledger since
-    `users_since`; "unreadable" when the ledger or the directory cannot be read, and
-    "unnamed" when more pairs of handle and address name the actor than the spellings
-    read takes (`aliases.TooManySpellings`), so no read says whether an erasure names
-    them."""
+    `users_since`; "unreadable" when the ledger or the directory cannot be read.
+    "past_bound" when more pairs of handle and address name the actor than the spellings
+    read takes (`aliases.TooManySpellings`) and the ledger holds a user erasure of the
+    org since `users_since`: no read says whether it names the actor. The ledger's rows
+    are read whatever the spellings read answers, so an actor past that read meets no
+    erasure in an org whose ledger holds no user erasure since `users_since`."""
     margin = ledger_reads.LEDGER_CLOCK_MARGIN_S
     subject = trust.subject_of(actor) if actor.startswith(HUMAN_PREFIX) else ""
     try:
@@ -418,8 +425,6 @@ async def _erasure_reaching(
             ledger_reads.unfinished_reaching(org, namespace, None, namespaces_since, margin),
             _spellings(org, subject),
         )
-    except aliases.TooManySpellings:
-        return "unnamed"
     except Exception as e:  # noqa: BLE001 — an unread ledger refuses the store
         log.warning("decision reviews: erasure ledger unread: %s", type(e).__name__)
         return "unreadable"
@@ -429,20 +434,18 @@ async def _erasure_reaching(
         for r in others
     ):
         return "namespace"
-    names = {s.casefold() for s in spellings}
-    if any(
-        r["scope_type"] == "user_id" and str(r["scope_value"]).casefold() in names for r in users
-    ):
-        return "user"
-    return None
+    erased = {str(r["scope_value"]).casefold() for r in users if r["scope_type"] == "user_id"}
+    if spellings is None:
+        return "past_bound" if erased else None
+    return "user" if erased & {s.casefold() for s in spellings} else None
 
 
 def _refused(on_unread: Literal["skip", "refuse"], hit: str | None) -> None:
     """Refuse the store on a request path (`refuse`): 409 for an actor past the spellings
-    read (`unnamed`), which no retry clears, else a retryable 503."""
+    read (`past_bound`), which no retry clears, else a retryable 503."""
     if on_unread != "refuse":
         return
-    if hit == "unnamed":
+    if hit == "past_bound":
         raise PreconditionFailedError(
             f"more than {aliases.WHOLE_TIE_ROWS:,} pairs of handle and address name the "
             "person whose confirmation this decision holds, more than the check for their "
@@ -470,14 +473,18 @@ async def persist_adopted(
     not rewrite `verified_by` left the name there until the re-verify repair rewrites
     it); nothing while a namespace erasure runs or the ledger cannot be read (`refuse`:
     503, `skip`: None), or for an actor that more pairs of handle and address name than
-    the spellings read takes (`refuse`: 409 `too_many_spellings`, `skip`: None). The
-    ledger is read again after the insert, so an erasure that began meanwhile deletes or
-    scrubs what was stored."""
+    the spellings read takes while the ledger holds a user erasure of the org (`refuse`:
+    409 `too_many_spellings`, `skip`: None). The first read takes every user erasure the
+    ledger holds, so the record of such an actor is stored as it is only where none could
+    name them. The ledger is read again after the insert, from the first read's start, so
+    an erasure that began meanwhile deletes or scrubs what was stored: the ledger holds
+    an erasure before its first step runs, and one that begins after the second read
+    finds the record stored."""
     started = int(time.time())
     hit = await _erasure_reaching(
         org, namespace, record.actor, users_since=0, namespaces_since=started
     )
-    if hit in ("namespace", "unreadable", "unnamed"):
+    if hit in ("namespace", "unreadable", "past_bound"):
         _refused(on_unread, hit)
         return None
     stored = replace(record, actor=ERASED) if hit == "user" else record
@@ -516,7 +523,8 @@ async def _store_adopted(
     """`records`, the row's stored records, with the upgrade record of an attestation no
     record explains stored and added: a review never writes over a confirmation it does
     not hold as a record. An erasure that forbids storing it refuses the review (503),
-    and so does a confirmer past the spellings read (409, `persist_adopted`)."""
+    and so does a confirmer past the spellings read while the ledger holds a user erasure
+    of the org (409, `persist_adopted`)."""
     extra = _unstored(records, adopted(records, facts))
     if extra is None:
         return records
