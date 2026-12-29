@@ -284,7 +284,7 @@ async def add(
             source_id=str(uuid.uuid4()),
             config=config,
             items=items,
-            # Mirrored, so never mined: no default applies.
+            # A rolling kind that takes no kind options, so never mined: no default applies.
             mine_decisions=False,
             access=domain.MIRRORED_ACCESS,
             credential_mode="crawl",
@@ -364,8 +364,9 @@ async def update(
             and input.crawl_options is None
             and not ops._names_items(input)
         ):
-            # A crawl source is never mined, so the switch alone is no change, and an
-            # update registers the source again: its approval and sync state would go.
+            # A crawl source copies a rolling kind and is never mined, so the switch alone
+            # is no change, and an update registers the source again: its approval and
+            # sync state would go.
             raise BadConfigError("name an item, a link, include or crawl_options to change")
         added = ops._items_of("gdrive", input.add_items, input.add_links, "add_", held=source)
         removed = ops._as_held(

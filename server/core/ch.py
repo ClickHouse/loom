@@ -3291,6 +3291,21 @@ SHARD_KEYED_READ: Final = {
     "allow_asynchronous_read_from_io_pool_for_merge_tree": 1,
     "max_streams_for_merge_tree_reading": 256,
 }
+# The server's defaults of the same settings, which a scan inside a statement that reads by
+# key sets again in its own subquery's `SETTINGS`, so its reads take long ranges in few
+# requests while the statement's keyed reads keep `SHARD_KEYED_READ`.
+SHARD_SCAN_READ: Final = {
+    "filesystem_cache_boundary_alignment": 0,
+    "filesystem_cache_prefer_bigger_buffer_size": 1,
+    "max_read_buffer_size_remote_fs": 0,
+    "remote_read_min_bytes_for_seek": 4194304,
+    "merge_tree_min_bytes_per_task_for_remote_reading": 2097152,
+    "merge_tree_min_read_task_size": 8,
+    "filesystem_prefetch_min_bytes_for_single_read_task": 2097152,
+    "filesystem_prefetch_step_marks": 0,
+    "allow_asynchronous_read_from_io_pool_for_merge_tree": 0,
+    "max_streams_for_merge_tree_reading": 0,
+}
 
 
 class ContentShardClient(CHClient):

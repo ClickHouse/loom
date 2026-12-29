@@ -24,7 +24,7 @@ import json
 import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +37,7 @@ from server.clients._checked_access import CheckedAccess
 from server.core import instances
 from server.core.ch import get_client, own_write_reads, sequential_reads, set_query_tag
 from server.identity.app import collection_readers
-from server.knowledge.app import connected_accounts, source_sync
+from server.knowledge.app import connected_accounts, source_sync, source_sync_notion_unshare
 from server.knowledge.app import presenters as presenting
 from server.knowledge.domain import access_list, observed
 from server.knowledge.domain.native_proof import NativePersonListing
@@ -110,7 +110,8 @@ def _page_store() -> PageStore:
         "database_parent": at_workspace(),
     }
     for n in (21, 22, 23):
-        store.add_row(oid(n), REQUESTS)
+        store.add_row(oid(n), REQUESTS, url=_link(oid(n)))
+        store.blocks[oid(n)] = [paragraph(f"Request number {n}.")]
     return store
 
 
@@ -157,6 +158,7 @@ class Wiki:
             roles=["viewer"],
             subject=person,
             is_service_account=False,
+            first_party=True,
             session_id=uuid.uuid4().hex,
             ttl_seconds=1800,
         )
@@ -186,6 +188,8 @@ async def wiki(
     try:
         async with _in_process.served(monkeypatch) as http:
             await add_namespace(get_client(), org, ns, classification="restricted")
+            # A restricted namespace requires a grant even for the org admin running the preview.
+            await add_grant(get_client(), org, ns, ADMIN, "admin")
             for reader, role in READERS:
                 await add_grant(get_client(), org, ns, reader, role)
             admin = mint_test_token(
@@ -228,12 +232,40 @@ async def test_a_pathless_add_is_refused_before_its_probe_naming_collection_wide
     # Observed access is refused for the word the release has not proved.
     unproven = _detail(await w.add(access="observed"), 422)
     assert (unproven["reason"], unproven["word"]) == ("capability_missing", PERSON_LISTING)
+    unsupported = await w.add(access="mirrored")
+    assert unsupported.status_code == 422, unsupported.text[:400]
     assert (await w.dry_run())["paths"] == [COLLECTION_WIDE]
     assert await _stored(w) is None
 
 
-async def test_the_dry_run_s_hash_stores_the_acknowledgement_and_another_is_refused(
+async def _turn(src: KnowledgeSource, *, partial: bool = False) -> source_sync.TurnResult:
+    run = source_sync.Pass(budget=source_sync._budget(), left=2 if partial else 40)
+    ended = await source_sync._sync_one(src, run, source_sync.PassResult())
+    assert ended is not None
+    if partial:
+        assert ended.cut, ended
+    else:
+        assert ended.status == "ok" and not ended.cut, ended
+    return ended
+
+
+async def test_an_excluded_database_keeps_its_rows_out_of_the_collection(wiki: Wiki) -> None:
+    items = [{"type": "workspace"}, {"type": "exclude_data_source", "id": REQUESTS}]
+    preview = await wiki.add(items=items, dry_run=True)
+    assert preview.status_code == 200, preview.text[:400]
+    added = await wiki.add(items=items, collection_wide_ack=preview.json()["ack_hash"])
+    assert added.status_code == 200, added.text[:400]
+    await _turn(await _stored(wiki))
+    listed = await wiki.read(BEN, "knowledge.list", {})
+    assert listed.status_code == 200, listed.text[:400]
+    uris = {row["source_uri"] for row in listed.json()["rows"]}
+    assert {_link(P), _link(Q)} <= uris
+    assert not uris.intersection(_link(oid(n)) for n in (21, 22, 23))
+
+
+async def test_a_reader_sees_the_acknowledged_workspace_until_a_page_is_unshared(
     wiki: Wiki,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     w = wiki
     readers = (await collection_readers.readers(w.org, w.ns)).count
@@ -259,6 +291,24 @@ async def test_the_dry_run_s_hash_stores_the_acknowledgement_and_another_is_refu
     assert held.collection_wide_ack["reader_count"] == readers
     assert held.collection_wide_ack["preview_sha256"] == shown["ack_hash"]
 
+    await _turn(held, partial=True)
+    await _turn(held)
+    pages = {**WORDS, **{oid(n): f"Request number {n}" for n in (21, 22, 23)}}
+    for page, text in pages.items():
+        read = await w.read(BEN, "knowledge.get", {"source_uri": stored_uri(held, _link(page))})
+        assert read.status_code == 200 and text in read.json()["content"], read.text[:400]
+
+    # Both pages disappear from search. Only a direct lookup can tell which was unshared.
+    w.upstream.unshared.add(P)
+    w.upstream.unlisted.add(Q)
+    later = datetime.now(UTC) + timedelta(hours=4)
+    monkeypatch.setattr(source_sync_notion_unshare, "_now", lambda: later)
+    await _turn(held)
+    gone = await w.read(BEN, "knowledge.get", {"source_uri": _link(P)})
+    kept = await w.read(BEN, "knowledge.get", {"source_uri": _link(Q)})
+    assert gone.status_code == 200 and gone.json()["found"] is False
+    assert kept.status_code == 200 and WORDS[Q] in kept.json()["content"]
+
 
 async def test_a_proven_verdict_offers_observed_and_its_pass_stores_copies_no_other_reader_reads(
     wiki: Wiki, monkeypatch: pytest.MonkeyPatch
@@ -280,8 +330,10 @@ async def test_a_proven_verdict_offers_observed_and_its_pass_stores_copies_no_ot
     copies = await _listed_by_presenters(w, held, monkeypatch)
     uri = {page: stored_uri(held, _link(page)) for page in WORDS}
     assert copies == {uri[P]: _set_of(XENA), uri[Q]: _set_of(XENA, ZANE)}
-    # No read names P's copy to zane, who does not list P, nor either copy to ben, who
-    # presents nothing.
+    accessible = await w.read(ZANE, "knowledge.get", {"source_uri": _link(Q)})
+    assert accessible.status_code == 200 and WORDS[Q] in accessible.json()["content"], (
+        accessible.text[:400]
+    )
     await _reads_none(w, ZANE, [P])
     await _reads_none(w, BEN, [P, Q])
 
@@ -326,9 +378,7 @@ async def _listed_by_presenters(
             for person in OPENS
         ]
     )
-    run = source_sync.Pass(budget=source_sync._budget(), left=40)
-    ended = await source_sync._sync_one(src, run, source_sync.PassResult())
-    assert ended is not None and ended.status == "ok", ended
+    ended = await _turn(src)
     with sequential_reads():
         found = await sources.every_copy(w.org, ended.mirror, source_id_tag(src.source_id))
     return {c["source_uri"]: access_list.from_json(c["access_json"]) for c in found}
@@ -354,8 +404,8 @@ def _reads(uris: Sequence[str]) -> list[tuple[str, dict[str, Any]]]:
 async def _reads_none(w: Wiki, person: str, pages: Sequence[str]) -> None:
     """Fails when a read of `person` names the word or the copy's address of any of
     `pages` in any value but an echo of one the call sent."""
-    held = await _stored(w)
-    uris = [stored_uri(held, _link(page)) for page in pages]
+    # Readers address a mirrored copy by its public link.
+    uris = [_link(page) for page in pages]
     hidden = [*uris, *(WORDS[page] for page in pages)]
     for op, body in _reads(uris):
         seen = await w.read(person, op, body)

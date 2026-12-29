@@ -20,6 +20,7 @@ import pytest
 
 from server.auth import authz, machines, reader_identity, scim
 from server.auth.authz import Role
+from server.auth.jwt import AuthInfo
 from server.auth.reader_identity import ReaderIdentity
 from server.core import diagnostics, request_work
 from server.core.errors import LoomServerError
@@ -167,9 +168,6 @@ def world(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _World:
     async def bot_row(name: str) -> Any:
         return w.bots.get(name)
 
-    async def resolve_reader(org: str, subject: str, **_: Any) -> ReaderIdentity | None:
-        return w.people.get(subject.strip().lower())
-
     async def resolve_readers(org: str, subjects: Any, **_: Any) -> dict[str, Any]:
         return {s: w.people.get(s.strip().lower()) for s in subjects}
 
@@ -188,7 +186,6 @@ def world(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _World:
         return w.lists
 
     monkeypatch.setattr(authz, "bot_row", bot_row)
-    monkeypatch.setattr(reader_identity, "resolve_reader", resolve_reader)
     monkeypatch.setattr(reader_identity, "resolve_readers", resolve_readers)
     monkeypatch.setattr(scim, "any_deactivated", any_deactivated)
     monkeypatch.setattr(admission_app, "source_store", fake)
@@ -280,14 +277,17 @@ def test_an_observed_source_counts_the_fresh_presenters_its_sets_name(
             person=person, state=state, complete_pass="p1", last_complete_listing_at=at
         )
 
-    async def source_rows(org: str, source_id: str) -> list[Any]:
+    async def people_rows(org: str, source_id: str, persons: Any) -> list[Any]:
+        # Only the rows of the people asked about are read.
         stale = AT - timedelta(seconds=settings.knowledge_source_acl_stale_seconds + 1)
-        return [presenter(ANN, listed), presenter(BO, listed), presenter(CY, stale)]
+        rows = [presenter(ANN, listed), presenter(BO, listed), presenter(CY, stale)]
+        rows.append(presenter("outsider@example.com", listed))
+        return [r for r in rows if r.person in persons]
 
     async def sets_holding(org: str, mirror: str, ids: Any, spellings: Any) -> Any:
         return {i: sets[i] & set(spellings) for i in ids}
 
-    monkeypatch.setattr(admission_app.presenter_store, "source_rows", source_rows)
+    monkeypatch.setattr(admission_app.presenter_store, "people_rows", people_rows)
     monkeypatch.setattr(admission_app.presenter_store, "sets_holding", sets_holding)
     (binding,) = _run(_admit(dry_run=True)).audience_admission.bindings
     assert (binding.items, binding.items_members, binding.items_accountable) == (7, 0, 4)
@@ -354,8 +354,8 @@ def test_the_accountable_people_resolve_in_one_read_and_are_checked_together(
 ) -> None:
     """Fails when each accountable person costs reads of their own, which the confirm
     runs under the sources lease: the people resolve in one batch and their addresses are
-    checked in one read, and only a deactivated one is looked for person by person, to
-    name them."""
+    checked in one read, and only when one is deactivated are they looked for person by
+    person, to name them."""
     asked: list[list[str]] = []
     checked: list[list[str]] = []
 
@@ -377,7 +377,7 @@ def test_the_accountable_people_resolve_in_one_read_and_are_checked_together(
     world.deactivated.add(BO)
     e = _refusal(_admit(*teams, dry_run=True))
     assert _reason(e) == "binding_incomplete" and BO in str(e) and ANN not in str(e)
-    assert asked == [[ANN, BO, CY]] and checked == [[ANN, BO, CY], [ANN], [BO]]
+    assert asked == [[ANN, BO, CY]] and checked == [[ANN, BO, CY], [ANN], [BO], [CY]]
 
 
 def test_an_unknown_key_of_a_binding_is_refused_by_name() -> None:
@@ -597,13 +597,35 @@ def test_a_dry_run_past_the_judgements_it_makes_counts_no_copy(
     assert "items_uncounted" in binding.warnings
 
 
+_INSPECT = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+
+
+def _signed_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The call carries a principal on a deployment that requires sign-in."""
+    monkeypatch.setattr(settings, "auth_required", True)
+    auth = AuthInfo(
+        subject="ann@example.com",
+        org=ORG,
+        namespaces=(NS,),
+        roles=(Role.ADMIN,),
+        is_service_account=False,
+    )
+    monkeypatch.setattr(app, "current_auth", lambda: auth)
+
+
+def _enrolled_and_signed_in(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`_signed_in`, and the source holds one binding."""
+    held = (Enrolment(BOT, (ENG,)),)
+    world.store.rows[KEY] = dataclasses.replace(world.store.rows[KEY], audience_admission=held)
+    _signed_in(monkeypatch)
+
+
 def test_inspect_shows_the_enrolments_to_a_namespace_admin_alone(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    held = (Enrolment(BOT, (ENG,)),)
-    world.store.rows[KEY] = dataclasses.replace(world.store.rows[KEY], audience_admission=held)
-    inspect = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
-    seen = asyncio.run(app.handle_knowledge_source_inspect(inspect))
+    _enrolled_and_signed_in(world, monkeypatch)
+    with request_work.bind(request_work.RequestWork()):
+        seen = asyncio.run(app.handle_knowledge_source_inspect(_INSPECT))
     assert [e.model_dump() for e in seen.audience_admission or []] == [
         {"bot": BOT, "bindings": [ENG.stored()]}
     ]
@@ -612,7 +634,26 @@ def test_inspect_shows_the_enrolments_to_a_namespace_admin_alone(
         return role != Role.ADMIN
 
     monkeypatch.setattr(authz, "row_in_scope", reader)
-    assert asyncio.run(app.handle_knowledge_source_inspect(inspect)).audience_admission is None
+    with request_work.bind(request_work.RequestWork()):
+        seen = asyncio.run(app.handle_knowledge_source_inspect(_INSPECT))
+    assert seen.audience_admission is None
+
+
+@pytest.mark.parametrize("missing", ["sign-in", "principal", "request"])
+def test_inspect_shows_no_enrolment_where_no_admin_is_known(
+    world: _World, monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    """Fails when inspect names an accountable person with sign-in off or to a call that
+    carries no principal, where the grant check passes any role, or on a request that
+    cannot be marked."""
+    _enrolled_and_signed_in(world, monkeypatch)
+    if missing == "sign-in":
+        monkeypatch.setattr(settings, "auth_required", False)
+    elif missing == "principal":
+        monkeypatch.setattr(app, "current_auth", lambda: None)
+    with request_work.bind(None if missing == "request" else request_work.RequestWork()):
+        seen = asyncio.run(app.handle_knowledge_source_inspect(_INSPECT))
+    assert seen.audience_admission is None
 
 
 @pytest.mark.parametrize(
@@ -624,15 +665,19 @@ def test_inspect_shows_the_enrolments_to_a_namespace_admin_alone(
     ],
 )
 def test_inspect_offers_no_enrolment_on_a_source_that_takes_none(
-    world: _World, changes: dict[str, Any]
+    world: _World, monkeypatch: pytest.MonkeyPatch, changes: dict[str, Any]
 ) -> None:
     """Fails when an admin is shown Answer in team channels on a source whose every check
     is refused: one read collection-wide, through its owner or by a source worker's own
     registration."""
-    world.store.rows[KEY] = dataclasses.replace(world.store.rows[KEY], **changes)
-    assert not admission_app.admits(world.store.rows[KEY])
-    inspect = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
-    assert asyncio.run(app.handle_knowledge_source_inspect(inspect)).audience_admission is None
+    _signed_in(monkeypatch)
+    with request_work.bind(request_work.RequestWork()):
+        seen = asyncio.run(app.handle_knowledge_source_inspect(_INSPECT))
+        assert seen.audience_admission == []  # the same caller, on a source that takes one
+        world.store.rows[KEY] = dataclasses.replace(world.store.rows[KEY], **changes)
+        assert not admission_app.admits(world.store.rows[KEY])
+        seen = asyncio.run(app.handle_knowledge_source_inspect(_INSPECT))
+    assert seen.audience_admission is None
 
 
 def test_the_audit_row_counts_the_bindings_and_names_no_person(world: _World) -> None:

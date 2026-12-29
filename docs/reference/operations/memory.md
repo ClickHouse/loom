@@ -253,7 +253,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `stated_dates_only` | `bool` | `False` | With a time field: leave out a memory whose world start was not stated by its writer (the coverage counts it). |
 | `include_superseded` | `bool` | `False` | Forwarded to the retrieval leg; the retired rows then stay in the synthesis window, each line labelled `[superseded <date>; replaced by <key>]`, so the answer can say what a value was before and what replaced it. |
 | `precedents` | `bool \| None` | `None` | Precedent reuse: serve the earlier synthesized answer to this question+shape when the synthesis window is byte-identical (same keys, same content hashes) to the one it was written from; no LLM call. |
-| `llm_cache` | `bool \| None` | `None` | Exact-prompt LLM response cache: every synthesis-path call is read from loom.llm_response_cache by the sha256 of its full prompt before the provider is called. |
+| `llm_cache` | `bool \| None` | `None` | Exact-prompt LLM response cache for the synthesis-path calls, except a call whose prompt holds a raw session turn, a source passage (`bodies: "source"`), `recent_messages` or a run's notes, and the consistency judge of an ask that sent one. |
 | `depth` | `Literal['auto', 'excerpt', 'raw']` | `'auto'` | Reading depth. "excerpt" answers from fact excerpts only (the default behaviour). "raw" also opens the source turns behind the most relevant facts (one selection call, a bounded evidence read, one more synthesis) on every call. "auto"… |
 | `deep_select` | `Literal['llm', 'top'] \| None` | `None` | How the raw read chooses what to open: "llm" (one selection call over the pool) or "top" (the top-ranked memories, no LLM — a deterministic descent from the ranked facts to their source turns). |
 | `deep_first` | `bool \| None` | `None` | When the deep pass is known upfront, synthesize once with the raw turns (None/True) or run the excerpt synthesis beside the selector, then the deep one (False). |
@@ -296,8 +296,8 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `synth_model` | `str` | Synthesis routing (two-tier cascade, LOOM_MEMORY_ASK_SYNTH_MODEL_CHEAP). |
 | `route_tier` | `Literal['', 'cheap', 'mid', 'strong']` | The synthesis tier that answered: cheap, mid or strong; empty when nothing was synthesized. |
 | `route_reason` | `str` | The routing rule that chose `route_tier` ("single_tier" when the cascade is off); empty when nothing was synthesized. |
-| `llm_cache_hits` | `int` | How many of this ask's LLM calls the exact-prompt response cache served (no provider call, nothing spent) and how many went to the provider. |
-| `llm_cache_misses` | `int` | LLM calls this ask sent to the provider past the response cache. |
+| `llm_cache_hits` | `int` | How many of this ask's LLM calls the exact-prompt response cache served (no provider call, nothing spent); a call kept out of the cache goes to the provider and counts as neither a hit nor a miss. |
+| `llm_cache_misses` | `int` | LLM calls of this ask that read the response cache, found no row and went to the provider; a call kept out of the cache is not counted. |
 | `llm_cache` | `bool` | Whether the cache wrapped this ask at all — the request pin, the traffic class's policy or the deployment default, whichever applied — and the dollars the hits did not spend at the price table (the stored token counts of the served rows). |
 | `llm_cache_saved_usd` | `float` | Dollars the cache hits did not spend, at the price table. |
 | `temporal_consistency` | `float \| None` | What the answer cited, scored without a model call (`cited_sessions` above is the list these are computed on). temporal_consistency: mean window score of the cited rows' dates against the question's bounded window (None = no window / no… |

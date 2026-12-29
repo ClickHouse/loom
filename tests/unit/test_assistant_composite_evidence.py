@@ -307,9 +307,11 @@ def test_the_live_block_lists_the_approved_composites_by_name_alone() -> None:
     assert plain["function"]["description"] == context.LIVE_DESCRIPTION
     native.live_composites = True
     (described,) = native.descriptors({"live.query"})
-    assert described["function"]["description"] == (
-        f"{context.LIVE_DESCRIPTION[:-1]}; {context.COMPOSITE_DESCRIPTION}."
-    )
+    told = described["function"]["description"]
+    assert told == context.live_description(sql=False, composites=True)
+    plain_clauses = f"{context.LIVE_DESCRIPTION[:-1]}; "
+    assert told.startswith(plain_clauses) and told.endswith(".") and ". " not in told
+    assert "<namespace>/composite/<name>" in told.removeprefix(plain_clauses)
 
 
 def test_the_composites_follow_the_operations_under_the_same_bound() -> None:

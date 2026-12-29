@@ -499,7 +499,7 @@ async def test_a_connected_add_stores_mining_off_and_takes_no_default(
     stored = source_store._source(source_store._row(saved, source_store._raw_columns(saved)))
     assert stored.mine_decisions is False
     assert (added.applied, added.mining_origin) == ([], "")
-    with pytest.raises(BadConfigError, match="shown to every reader"):
+    with pytest.raises(BadConfigError, match="connected account is never mined"):
         await _admin_add(world, monkeypatch, mine_decisions=True)
     assert len(state.source_writes) == 1
 

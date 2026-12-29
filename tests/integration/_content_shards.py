@@ -3,7 +3,8 @@ as shards in the content directory, with the content migrations applied, then cl
 dropped afterwards. The pooled shards' warehouse has a writer and a search service, the test
 ClickHouse under its two loopback names (`127.0.0.1` and `localhost`), as a warehouse's
 services share its storage; on any other host, which has no second name, and for the
-dedicated shard, the warehouse has one service in both roles. `shards` registers them in the
+dedicated shard, the warehouse has one service in both roles. The pooled warehouse's search
+service has 2 to 4 replicas, the dedicated one's 1. `shards` registers them in the
 Postgres the process is configured with; `own_shards` first gives the test a Postgres
 database of its own (LOOM_PG_DSN) as the cell's."""
 
@@ -13,7 +14,7 @@ import contextlib
 import os
 import random
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -30,6 +31,12 @@ from server.core import (
     pg_registry,
 )
 from server.core.schema import content_migrate
+from server.knowledge.app import vector_leg
+from server.knowledge.domain.access_groups import AccessScope
+from server.knowledge.domain.vector_lists import Candidate, Rescored
+from server.knowledge.store import content_search as search_store
+from server.knowledge.store import vector_codes
+from server.knowledge.store.vector_codes import LegQuery
 from server.settings import settings
 from tests.integration._pg_database import own_database
 
@@ -57,6 +64,9 @@ class Shards:
             await conn.close()
 
 
+# The pooled warehouse's search service's least and most replicas.
+SEARCH_REPLICAS = (2, 4)
+
 # The test ClickHouse's other name, the pooled warehouse's search service.
 _LOOPBACK = {"127.0.0.1": "localhost", "localhost": "127.0.0.1"}
 # A namespace's term counts, by term: its chunks, postings and crossings.
@@ -76,7 +86,9 @@ async def shards(dsn: str) -> AsyncIterator[Shards]:
     found = None
     try:
         async with content_directory.writing() as w:
-            await content_directory.register_warehouse(w, f"{prefix}-pooled", writer, search)
+            await content_directory.register_warehouse(
+                w, f"{prefix}-pooled", writer, search, search_replicas=SEARCH_REPLICAS
+            )
             await content_directory.register_warehouse(w, f"{prefix}-dedicated", writer, writer)
             for kind, org, warehouse, database in (
                 ("pooled", "", "pooled", databases[0]),
@@ -253,3 +265,44 @@ async def writer_shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards
         finally:
             await cw.shut_down()
             await cell.disconnect()
+
+
+async def vector_leg_search(
+    shard: int,
+    org_id: int,
+    planned: vector_leg.Plan,
+    queries: Mapping[str, LegQuery],
+    scope: AccessScope,
+) -> tuple[vector_leg.ShardCandidates, list[Rescored]]:
+    """The vector leg of one shard's candidate statement over `planned`'s slices, with no
+    lexical reads, run with the candidate settings, and its rescoring rounds, as a search
+    of one shard sends them on the shard's search service."""
+    client = await content_directory.search_client(shard)
+    keep = vector_leg.keep(1)
+    ns_ids = [s.ns_id for s in planned.slices]
+    sql, params, run_with = search_store.candidate_sql(
+        org_id,
+        ns_ids,
+        planned.slices,
+        queries,
+        scope,
+        [],
+        {},
+        0.0,
+        keep=keep,
+        lexical=0,
+        coarse=planned.coarse,
+    )
+    found = search_store.candidate_settings(
+        threads=settings.content_candidate_threads, min_rows=0, query_id=""
+    )
+    answer = await search_store.candidates(
+        client, shard, org_id, sql, params, {**found, **run_with}
+    )
+    candidates = vector_leg.shard_candidates(shard, answer.vector, keep, set(ns_ids))
+
+    async def send(_: int, part: Sequence[Candidate]) -> list[Rescored]:
+        return await vector_codes.rescore(client, org_id, part, queries)
+
+    rescoring = await vector_leg.rescore_rounds([candidates], send=send)
+    return candidates, rescoring.rescored

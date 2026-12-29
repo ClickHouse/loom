@@ -401,10 +401,67 @@ def test_the_chat_route_answers_for_the_audience_once_every_replica_reads_it(
         [NS],
         0,
     )
-    # The token carries the audience, and reads no mirror under it: none is admitted.
+    # The token carries the audience. The mirror admission runs over the readable names
+    # as for an answer to the asker alone, so the answer is marked; its token reads no
+    # mirror for a caller that declares no session protection.
     assert world.minted.aud_principal == "group:g"
-    assert world.delegated["answer_mirrors"] is False and world.source_queries == 0
-    assert "mirrored" not in body
+    assert world.mirror_reads == [[NS]] and body["mirrored"] is True
+    assert world.delegated["answer_mirrors"] is False
+
+
+@pytest.mark.parametrize("protected", [False, True])
+def test_an_answer_for_an_audience_admits_mirrors_as_one_for_the_asker(
+    world: Any, protected: bool
+) -> None:
+    """Fails when an answer under a group audience skips the mirror admission, reads it
+    over other names than the readable ones, or mints a token that reads mirrors for a
+    caller that declares no session protection. Which copies the token reads under the
+    audience is the read plan's call at each tool call, not the answer's."""
+    from server.auth.session_protection import request_declaration
+
+    world.mirror_sources = [{"namespace": NS, "source_id": "source"}]
+    headers = [(b"x-loom-session-protection", b"v1")] if protected else []
+
+    async def run() -> runtime.Ticket:
+        request_work.begin()
+        with request_declaration({"headers": headers}):
+            ticket = await runtime.open_answer(
+                _caller(), ORG, NS, answer_reach=dataclasses.replace(GROUP, recorded=True)
+            )
+        ticket.release()
+        return ticket
+
+    ticket = asyncio.run(run())
+    assert world.mirror_reads == [[NS]]
+    assert ticket.mirrored and world.minted.aud_principal == "group:g"
+    assert ticket.reads_mirrors is world.delegated["answer_mirrors"] is protected
+    assert runtime._running == {}
+
+
+def test_an_unread_mirror_admission_refuses_an_answer_for_an_audience_marked(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mirror admission that cannot be read lets an answer under an audience
+    go on as an ordinary one, or refuses it unmarked."""
+    from server.knowledge.app import source_access
+
+    async def unread(*_: Any) -> bool:
+        raise ConnectionError("the source registry is down")
+
+    monkeypatch.setattr(source_access, "has_active_per_item_sources", unread)
+
+    async def run() -> request_work.RequestWork:
+        bag = request_work.begin()
+        with pytest.raises(BackendUnavailableError) as refused:
+            await runtime.open_answer(
+                _caller(), ORG, NS, answer_reach=dataclasses.replace(GROUP, recorded=True)
+            )
+        assert "could not be checked" in refused.value.message
+        return bag
+
+    bag = asyncio.run(run())
+    assert bag.mirror_marked
+    assert "minted" not in world.delegated and runtime._running == {}
 
 
 def test_assistant_ask_answers_for_the_audience_through_the_op_gate(

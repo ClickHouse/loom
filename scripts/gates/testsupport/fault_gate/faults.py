@@ -559,8 +559,7 @@ class Runner:
                         cwd=ROOT,
                         stdout=out,
                         stderr=subprocess.STDOUT,
-                        # Past the phase's budget, and within the job's timeout.
-                        timeout=1.1 * 60 * schedule.LEAKAGE_MIN,
+                        timeout=60 * schedule.LEAKAGE_KILL_MIN,
                     ).returncode
                 )
             )

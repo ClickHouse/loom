@@ -1032,16 +1032,17 @@ class PrHistoryMixin(CodeRepoBase):
         is read from the title, so `#12` never matches `#123`; the ledger holds merged PRs
         only, so a row is a merge. `title` feeds `upstream`, so the aggregate is aliased
         away from it: `any(title) AS title` is the analyzer's code 184."""
+        number = "extract(title, '^Backport #([0-9]+) ')"
         wanted = [str(n) for n in sorted({int(u) for u in upstreams}) if n > 0]
         rows = await query_all_sliced(
             self._ch,
             f"""
-            SELECT extract(title, '^Backport #([0-9]+) ') AS upstream, pr_number,
+            SELECT {number} AS upstream, pr_number,
                    any(title) AS pr_title, any(merge_commit_sha) AS merge_sha,
                    min(merged_at) AS merged
             FROM loom.code_pr_history FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND tombstoned_at IS NULL AND upstream IN {{upstreams:Array(String)}}
+              AND tombstoned_at IS NULL AND {number} IN {{upstreams:Array(String)}}
               {_head_bound()}
             GROUP BY upstream, pr_number
             ORDER BY merged DESC

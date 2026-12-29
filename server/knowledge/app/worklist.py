@@ -1,8 +1,9 @@
 """What the knowledge plane lists in a namespace's worklist: the open problem reports,
 the regression suites whose draft cases wait, the Slack channels waiting for their
 notice (the one that names decision mining among them), the ones a propose item offered,
-the source extractor versions whose links serve as leads and the observed sources where
-people wait to be listed, to its admins, the
+the source extractor versions whose links serve as leads, the observed sources where
+people wait to be listed and the sources due an acknowledgement or a declaration, to its
+admins, the
 corrections that stopped or whose change plan waits for review and the agents' document
 drafts waiting for a person, to its writers, and the document sections that may be stale,
 to every reader, each with the open drafts of its document to a writer."""
@@ -19,22 +20,25 @@ from server.core.ch import own_write_reads
 from server.core.datetimes import parse_iso_aware, to_naive_utc, utc_now
 from server.core.error_summary import error_summary
 from server.knowledge.app import (
+    collection_wide_ack,
     copy_freshness,
     drafts,
+    mining_view,
     observed_cadence,
     slack_sources,
     suite_stores,
 )
 from server.knowledge.app.report_counts import open_report_counts
-from server.knowledge.domain import slack_follow
+from server.knowledge.domain import exposure, slack_follow
 from server.knowledge.domain.correction_plan import PARTLY_APPLIED
 from server.knowledge.domain.drafts import OpenRow
 from server.knowledge.domain.marks import section_address
-from server.knowledge.domain.mining import served_mines
+from server.knowledge.domain.mining import mines
 from server.knowledge.domain.reports import OPEN_STATES
 from server.knowledge.domain.sections import SectionLookup, from_record
 from server.knowledge.domain.slack import MINING_PENDING_NOTICE
 from server.knowledge.domain.sources import (
+    KnowledgeSource,
     follow_item,
     is_observed,
     propose_item,
@@ -49,8 +53,11 @@ from server.knowledge.store import sources as sources_store
 from server.memory.app.provenance import acting_actor
 from server.memory.domain.provenance import is_pipeline_actor
 from server.memory.domain.worklist import (
+    ACCOUNTABLE_PERSON_NEEDED,
+    ACKNOWLEDGEMENT_DUE,
     CHANNEL_PENDING_NOTICE,
     CHANNEL_PROPOSED,
+    DECLARATION_DUE,
     DOCUMENT_DRAFT,
     EXTRACTOR_AUDIT_DUE,
     LISTING_ROLES,
@@ -296,7 +303,7 @@ async def _channels(
             for s in slack
             if (item := waiting.item(s.items)) is not None
         ]
-        mined = [s for s in slack if mining and served_mines(s)]
+        mined = await _mining(org, namespace, slack) if mining else []
         if not found and not mined:
             return 0, False, []
         read = {s.source_id: s for s in [*(s for s, _ in found), *mined]}
@@ -315,7 +322,7 @@ async def _channels(
                 if (at := parse_iso_aware(since)) is not None
             ]
         for s in mined:
-            unmined = slack_sources.mining_waiting(s, states.get(s.source_id, {}))
+            unmined = slack_sources.mining_waiting(s, states.get(s.source_id, {}), mines=True)
             rows += [
                 (at, s.name, cid, w.name, MINING_PENDING_NOTICE)
                 for cid, w in unmined.items()
@@ -339,6 +346,69 @@ async def _channels(
         for at, source, cid, name, state in rows[:limit]
     ]
     return len(rows), False, entries
+
+
+async def accountable_people_needed(
+    org: str, namespace: str, limit: int, caller: Caller
+) -> tuple[int, bool, list[Entry]]:
+    """The audience bindings of the namespace's active sources whose accountable person
+    is no active person of the org (`audience_admission.inactive_people`, each person
+    read once however many sources name them), one entry a source, bot and group, by
+    source, bot and group: the whole count, and at most `limit` of them. The kind's
+    listing role already asked the caller for admin, the role that names a new
+    accountable person. An entry names the source, the bot (its ref) and the group
+    audience, and waits since the source's registration was last written; never the
+    person. The count is exact: a source holds a bounded set of bindings."""
+    # Imported here: the bindings' check reads the read plan, which imports this plane.
+    from server.knowledge.app import audience_admission
+
+    with own_write_reads():
+        bound = [
+            s
+            for s in await sources_store.list_sources(org, namespace)
+            if s.active and s.audience_admission
+        ]
+    inactive = await audience_admission.inactive_people(
+        org, {b.accountable for s in bound for e in s.audience_admission for b in e.bindings}
+    )
+    rows: list[tuple[str, str, str, Any]] = []
+    for s in bound:
+        since = s.updated_at or s.created_at or utc_now()
+        rows += sorted(
+            {
+                (s.name, e.bot, b.group, since)
+                for e in s.audience_admission
+                for b in e.bindings
+                if b.accountable in inactive
+            }
+        )
+    entries = [
+        Entry(
+            kind=ACCOUNTABLE_PERSON_NEEDED,
+            target_kind="binding",
+            # The source whose bindings `knowledge.source.update` rewrites.
+            target_key=source,
+            agent="-",
+            # The bot the binding enrols.
+            ref=bot,
+            revision=None,
+            state="accountable_person_inactive",
+            label=group[:LABEL_CHARS],
+            waiting_since=to_naive_utc(since),
+        )
+        for source, bot, group, since in rows[:limit]
+    ]
+    return len(rows), False, entries
+
+
+async def _mining(org: str, namespace: str, slack: list[KnowledgeSource]) -> list[KnowledgeSource]:
+    """The sources among `slack` that mine now (`mining.mines`): by their row's switch, or
+    by the one in their controls for a source that keeps it there (a per-item one), the
+    controls of every such source read in one statement (`mining_view.stored_options`). A
+    failed read reads their switch off, as an unreadable row does, and is noted in
+    `degraded`."""
+    stored = await mining_view.stored_options(org, namespace, slack, op="namespace.worklist")
+    return [s for s in slack if mines(s, stored.get(s.name, ""))]
 
 
 async def extractors_due(
@@ -412,6 +482,80 @@ async def observed_waiting(
         for since, name, smallest in rows[:limit]
     ]
     return len(rows), False, entries
+
+
+async def acknowledgements_due(
+    org: str, namespace: str, limit: int, caller: Caller
+) -> tuple[int, bool, list[Entry]]:
+    """The namespace's sources due an acknowledgement of what they expose, or withheld
+    past its deadline (`_due_sources`)."""
+    return await _due_sources(org, namespace, limit, ACKNOWLEDGEMENT_DUE)
+
+
+async def declarations_due(
+    org: str, namespace: str, limit: int, caller: Caller
+) -> tuple[int, bool, list[Entry]]:
+    """The namespace's sources assigned to a worker due a declaration of their upstream's
+    rights, or withheld past its deadline (`_due_sources`)."""
+    return await _due_sources(org, namespace, limit, DECLARATION_DUE)
+
+
+async def _due_sources(
+    org: str, namespace: str, limit: int, kind: str
+) -> tuple[int, bool, list[Entry]]:
+    """The namespace's sources read by every reader of it that lack what `kind` names, a
+    declaration for a source assigned to a worker that has not declared its upstream's
+    rights and an acknowledgement for any other, one entry a source, the earliest
+    deadline first and those with none yet last: the whole count, and at most `limit` of
+    them. The kind's listing role already asked the caller for admin, the role that
+    acknowledges or declares. An entry names the source, its state (`ack_due`,
+    `declaration_due` or `withheld`) and, in its label, its deadline; never what it
+    holds. A source assigned to a worker due only for the mail its card names counts once
+    the stamp pass gave it a deadline. The count is exact: one read of the namespace's
+    sources."""
+    rows: list[tuple[datetime, str, str, datetime]] = []
+    # An acknowledgement a person just stored counts on the next read.
+    with own_write_reads():
+        for src in await sources_store.list_sources(org, namespace):
+            state = collection_wide_ack.state(src)
+            if state is None or state == "ok":
+                continue
+            if exposure.needs_declaration(src) != (kind == DECLARATION_DUE):
+                continue
+            due = exposure.due_at(src.ack_due_at) if src.ack_due_at else None
+            # The row keeps no time it fell due, so the entry waits since the registration,
+            # as the kind's reason says.
+            since = to_naive_utc(src.created_at or utc_now())
+            rows.append((to_naive_utc(due) if due else datetime.max, src.name, state, since))
+    rows.sort()
+    entries = [
+        Entry(
+            kind=kind,
+            target_kind="source",
+            # The source knowledge.source.update acknowledges or declares.
+            target_key=name,
+            agent="-",
+            ref="",
+            revision=None,
+            state=state,
+            label=_due_label(state, None if due == datetime.max else due),
+            waiting_since=since,
+        )
+        for due, name, state, since in rows[:limit]
+    ]
+    return len(rows), False, entries
+
+
+def _due_label(state: str, due: datetime | None) -> str:
+    """What an entry of a due source says of its deadline: when it was withheld, when it
+    will be, or that a later retirement pass sets one: the first after every live process
+    keeps acknowledgements, or one that reaches a source the last passed over."""
+    if due is not None:
+        when = due.strftime("%Y-%m-%d %H:%M UTC")
+        return f"withheld since {when}" if state == "withheld" else f"due by {when}, then withheld"
+    if state == "withheld":
+        return "withheld: its deadline cannot be read"
+    return "due; a later retirement pass sets its deadline"
 
 
 def _waiting_label(smallest: int, ceiling: int, *, bound_helps: bool) -> str:

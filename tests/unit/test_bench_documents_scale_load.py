@@ -20,6 +20,7 @@ import pytest
 from bench import documents_scale as ds
 from bench import documents_scale_arms as arms
 from bench import documents_scale_load as dsl
+from bench import documents_scale_per_item as dpi
 from bench.scale_load import LoopResult
 
 
@@ -302,15 +303,17 @@ def test_the_mirror_is_listed_before_the_probe_searches_it(monkeypatch: pytest.M
     async def listed(server: str, mirror: str, readers: list[Any]) -> None:
         wrote.append(("listing", server, mirror, [r.name for r in readers]))
 
-    monkeypatch.setattr(remedy, "served_store", lambda docs: "")
+    monkeypatch.setattr(remedy, "served_store", lambda base_url, env: "")
     monkeypatch.setattr(dsl.cf, "random_corpus", lambda *args: "spec")
     monkeypatch.setattr(dsl.cf, "stage", lambda ch, spec: None)
     monkeypatch.setattr(remedy, "install_mirror", lambda ch, kind, rows, spec: "mirror")
     monkeypatch.setattr(remedy, "write_principals", lambda ch, m, readers: wrote.append(m))
     monkeypatch.setattr(remedy, "refresh_listing", listed)
     monkeypatch.setattr(remedy, "with_server_client", lambda write: asyncio.run(write("server")))
-    mirror, reader = dsl.mirror_reader(_run(), 10)
+    run = _run()
+    mirror, reader = dsl.mirror_reader(run, 10)
     assert (mirror, reader.name) == ("mirror", dsl.MIRROR_READER)
+    assert run.corpus == "spec", "the arms read the corpus the mirror holds"
     # Written before it returns, so before `Listing`'s thread and the probe start.
     assert wrote == ["mirror", ("listing", "server", "mirror", [dsl.MIRROR_READER])]
 
@@ -797,7 +800,26 @@ def test_arms_parse_as_a_comma_list_beside_the_identity_providers_address() -> N
     plain = dsl.parser().parse_args(_argv())
     assert plain.arms == [] and not plain.dry_run
     assert (plain.idp_host, plain.idp_port) == (arms.IDP_HOST, arms.IDP_PORT)
-    assert set(dsl.ARMS) == {"observed", "recheck"}
+    assert set(dsl.ARMS) == {"observed", "recheck", "admission", "per-item"}
+    assert dsl.ARMS["per-item"] is dpi.ARM
+    assert (plain.per_item_rows, plain.per_item_baseline) == (dpi.DEFAULT_ROWS, None)
+
+
+@pytest.mark.parametrize("named", ["per-item", "recheck,per-item"])
+def test_the_per_item_arm_is_refused_under_the_postgres_authority_before_any_call(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], named: str
+) -> None:
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "authority", lambda: "postgres")
+    monkeypatch.setattr(ds, "free_server", pytest.fail)
+    monkeypatch.setattr(dsl, "harness_env", pytest.fail)
+    assert dsl.main(_argv("--arms", named, "--dry-run")) == 2
+    assert dsl.main(_argv("--arms", named)) == 2
+    assert dpi.AUTHORITY_REFUSAL in capsys.readouterr().err
+    monkeypatch.setattr(pg, "authority", lambda: "clickhouse")
+    assert dsl.main(_argv("--arms", "per-item", "--dry-run")) == 0
+    assert "4. arm per-item: 1.1 h under the mix\n" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -805,6 +827,10 @@ def test_arms_parse_as_a_comma_list_beside_the_identity_providers_address() -> N
     [
         (["--arms", "nope"], "no such arm: nope"),
         (["--arms", "observed"], "--upstream-cert must name a readable file"),
+        (
+            ["--arms", "admission"],
+            "--upstream-cert must name a readable file for the arms admission",
+        ),
         (
             ["--arms", "recheck", "--upstream-cert", "{cert}"],
             "--upstream-key must name a readable file",
@@ -846,7 +872,8 @@ def test_the_dry_run_prints_the_order_the_checks_and_each_arms_wall_time(
     key.write_text("k")
     files = ["--upstream-cert", str(cert), "--upstream-key", str(key)]
     cap = ["--observed-presenters", "10000"]
-    assert dsl.main(_argv("--arms", "recheck,observed", *files, *cap, "--dry-run")) == 0
+    requested = "recheck,observed,admission"
+    assert dsl.main(_argv("--arms", requested, *files, *cap, "--dry-run")) == 0
     out = capsys.readouterr().out
     assert "the identity provider on 127.0.0.1:7787" in out
     # The deployment's rate model of the default workload, read in this process.
@@ -856,6 +883,7 @@ def test_the_dry_run_prints_the_order_the_checks_and_each_arms_wall_time(
     assert "the deployment lists 10,000 presenters of 442 requests each" in shared
     assert "4. arm recheck: 17 min under the mix, after the observed setup" in out
     assert "5. arm observed: 2.0 h under the mix\n" in out
+    assert "6. arm admission: 17 min under the mix\n" in out
 
 
 def _arm_world(order: list[str], *, shared_why: str | None = None) -> dict[str, arms.Arm]:

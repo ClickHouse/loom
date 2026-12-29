@@ -2,16 +2,21 @@
 counts each fault's refusals and resumption within its own window, the late-send check
 reads each replica off the loop the workload sends on, and a replica that has not copied
 the only entry of a table's log has not caught up. The restarts around the leakage file
-publish the embedder while no server runs."""
+publish the embedder while no server runs, and the file runs in the seed's order."""
 
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
+import pytest
+
+from scripts.gates.testsupport.fault_gate import faults, schedule
 from scripts.gates.testsupport.fault_gate.deployment import (
     ClickHouseDeployment,
+    PostgresDeployment,
     ReplicatedDeployment,
     behind,
 )
@@ -168,3 +173,35 @@ async def test_the_leakage_restarts_publish_the_embedder_while_no_server_runs() 
         *(("start", n, "auto", "stub") for n in "BC"),
         ("sender stopped",),
     ]
+
+
+@pytest.mark.parametrize("profile", [ClickHouseDeployment, PostgresDeployment])
+async def test_the_leakage_file_runs_in_the_seeds_order_with_no_case_left_out_unnamed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, profile: type[ReplicatedDeployment]
+) -> None:
+    """The profiles on Postgres deselect the cases that need ClickHouse's own authority, by
+    name; a file that fails is a violation."""
+
+    class _Deployment(profile):  # type: ignore[misc, valid-type]
+        def __init__(self) -> None:  # no container, no process
+            self.logs = tmp_path
+
+        def leakage_env(self) -> dict[str, str]:
+            return {}
+
+    ran: list[tuple[list[str], float]] = []
+
+    def run(argv: list[str], *, timeout: float, **_: Any) -> Any:
+        ran.append((argv, timeout))
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(faults.subprocess, "run", run)
+    runner = Runner(_Deployment(), cast(Workload, None), 31)
+    await runner.leakage()
+    ((argv, timeout),) = ran
+    assert timeout == 60 * schedule.LEAKAGE_KILL_MIN
+    assert "--randomly-seed=31" in argv and argv[argv.index("randomly") - 1] == "-p"
+    left_out = [a.split("::")[1] for a in argv if a.startswith("--deselect=")]
+    alone = profile is PostgresDeployment
+    assert left_out == (list(schedule.LEAKAGE_CLICKHOUSE_ALONE) if alone else [])
+    assert [v.invariant for v in runner.violations] == ["I3"]

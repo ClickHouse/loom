@@ -311,8 +311,8 @@ APPLIES = frozenset(
         "knowledge.app.citations._compared",
         "knowledge.app.citations._identified",
         "knowledge.app.citations.first_unshared",
-        "knowledge.app.consolidate._name",
         "knowledge.app.citations.served_revision_heads",
+        "knowledge.app.consolidate._name",
         "knowledge.app.covering._read_page",
         "knowledge.app.covering._rows",
         "knowledge.app.covering.covering_rows",
@@ -420,7 +420,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.consolidate._blocked": "count",
     "knowledge.app.consolidate._opened": "count",
     "knowledge.app.consolidate._repoint": "retirement and sync",
-    "knowledge.app.consolidate._require_repointable": "retirement and sync",
+    "knowledge.app.consolidate._require_repointable": "count",
     "knowledge.app.consolidate._retiring": "count",
     # it splits a retiring copy's addresses, whose names go through `_name`'s bound
     "knowledge.app.consolidate._shown": "retirement and sync",

@@ -1441,13 +1441,17 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   document passed the removals on, from a document unchanged since, gains them when this command runs on that
   document. When the label names a namespace (the document's own label does, or the document is outside the namespace
   the rows go to and not every reader there reads its namespace), nothing is mined and the run exits 1 before any
-  model call, since a decision is stored only where every reader of its namespace may read it. Nor is a document of an
-  access mirror mined. A decision that would carry removals also waits until every live build keeps them on its
-  record, and a document written again while the run read it waits for the next run, which reads the new revision and
-  its label: the run exits 1 before any model call and says what it waits for. A candidate whose found decisions'
-  label cannot be derived or kept yet is left for the next run, which the run reports on its line and by exit 2. So is
-  the link of a candidate to a decision of a link scope whose label cannot be derived or kept yet: the candidate is
-  written, or left as it is, and the next run compares it again.
+  model call, since a decision is stored only where every reader of its namespace may read it. A document of an access
+  mirror is mined into the mirror, where only the people its item's current list admits read its decisions
+  ([per-item decisions](../architecture/decision-lineage.md#per-item-decisions)); the run exits 1 for one sent with
+  `--repo` or `--into`, for one run before every live server reads a decision in a mirror, and for a copy of a source
+  that may not mine, such as a person's connected account, or that no active source keeps in its namespace's live
+  mirror. A decision that would carry removals also waits until every live build keeps them on its record, and a
+  document written again while the run read it waits for the next run, which reads the new revision and its label: the
+  run exits 1 before any model call and says what it waits for. A candidate whose found decisions' label cannot be
+  derived or kept yet is left for the next run, which the run reports on its line and by exit 2. So is the link of a
+  candidate to a decision of a link scope whose label cannot be derived or kept yet: the candidate is written, or left
+  as it is, and the next run compares it again.
 
 - **Windows**: the document's live chunks for the current embedding model, grouped by section, at most `--window-chars`
   per call (default `LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS`, 24,000): a document that fits is read whole, so a
@@ -1679,14 +1683,16 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   with no API key set, or no provider configured at all. `LOOM_LLM_PROVIDER=fake` set explicitly runs on it on purpose.
   A run whose every window's model call failed or came back unreadable, or answered nothing and failed when read
   again, reads nothing and retires nothing. The command exits 1 when it could not run on the document (no document, a
-  document of an access mirror, a label under **Labels** above that names a namespace, cannot be computed, or cannot be
-  stored or read yet, the document written again while the run read it, no chunks, no usable model, a refusal under
+  document of an access mirror sent with `--repo` or `--into`, one run before every live server reads a decision in a
+  mirror, a copy of a source that may not mine, such as a person's connected account, or that no active source keeps
+  in its namespace's live mirror, a label under **Labels** above that names a namespace, cannot be computed, or cannot
+  be stored or read yet, the document written again while the run read it, no chunks, no usable model, a refusal under
   **Repository** above, the extractor's own rows unreadable before any model call, or in a dry run without their
-  lineage edge yet, no window read), 2 when a write, or a read it needed, was refused or failed (a dry run's reads
-  count too, and so does a window or a support check the model could not answer readably while others were read), or
-  a candidate waits for the label of the decisions its placement or its link scopes' search found, or for the decision
-  it would be placed onto while that decision's remaining sources state it again after a privacy removal, else 0; a race
-  or an unwritten lineage edge does not change the exit code.
+  lineage edge yet, the keys its decisions stand at unreadable, no window read), 2 when a write, or a read it needed, was
+  refused or failed (a dry run's reads count too, and so does a window or a support check the model could not answer
+  readably while others were read), or a candidate waits for the label of the decisions its placement or its link
+  scopes' search found, or for the decision it would be placed onto while that decision's remaining sources state it
+  again after a privacy removal, else 0; a race or an unwritten lineage edge does not change the exit code.
 
 The quotes ground the claims: the record keeps the decision in the model's words and cites the document's section,
 and the row's lineage edge keeps the quotes ([decision lineage](../architecture/decision-lineage.md)). An extracted

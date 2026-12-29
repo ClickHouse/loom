@@ -121,6 +121,9 @@ def test_the_servers_name_the_model_whose_vectors_the_stub_answers(profile: str)
 def test_the_phase_budgets_fit_the_job_timeout(profile: str, minutes: float) -> None:
     total = schedule.total_budget_min(schedule.timeline(7, profile))
     assert total == minutes and total < schedule.JOB_TIMEOUT_MIN[profile]
+    if profile != "lite":  # a leakage file that hangs ends the phase, not the job
+        past = schedule.LEAKAGE_KILL_MIN - schedule.LEAKAGE_MIN
+        assert past > 0 and total + past < schedule.JOB_TIMEOUT_MIN[profile]
 
 
 def test_each_profile_has_a_job_with_its_timeout_and_profile() -> None:

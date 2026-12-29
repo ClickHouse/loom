@@ -12,6 +12,7 @@ import pytest
 import server.insights.app.agents as agents
 from server.code.app import index_status
 from server.core import ttl_cache
+from server.core.tenant_pool import TenantPool
 from server.insights.api.models_agents import AgentsConnectedInput
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock, idle_time
@@ -104,25 +105,6 @@ async def _settled() -> None:
 
     for _ in range(10):
         await asyncio.sleep(0)
-
-
-def _counted_slots(size: int) -> Any:
-    """`size` status slots, as a semaphore that counts the ones held in `held`."""
-    import asyncio
-
-    class _Slots(asyncio.Semaphore):
-        held = 0
-
-        async def acquire(self) -> bool:
-            got = await super().acquire()
-            self.held += 1
-            return got
-
-        def release(self) -> None:
-            self.held -= 1
-            super().release()
-
-    return _Slots(size)
 
 
 @pytest.mark.asyncio
@@ -435,9 +417,9 @@ async def test_a_computation_with_no_slot_within_the_ttl_fails_its_callers_and_s
 
     index_status.reset_repo_status_cache()
     n = _counted_statuses(monkeypatch)
-    slots = asyncio.Semaphore(1)
-    await slots.acquire()  # every slot is held
-    monkeypatch.setattr(index_status, "_status_sem", slots)
+    slots = TenantPool(lambda: 1)
+    assert slots.take("held")  # every slot is held
+    monkeypatch.setattr(index_status, "_status_slots", slots)
     cfg = SimpleNamespace(org="acme", namespace="code-x")
     with idle_time(asyncio.get_running_loop(), clock):
         call = asyncio.create_task(index_status._repo_status_cached(cfg))
@@ -450,7 +432,7 @@ async def test_a_computation_with_no_slot_within_the_ttl_fails_its_callers_and_s
         assert call.done() and isinstance(call.exception(), OverloadedError)
         refusal = str(call.exception())
         assert "acme" not in refusal and "code-x" not in refusal and n["calls"] == 0
-        slots.release()
+        slots.give("held")
         assert (await index_status._repo_status_cached(cfg)).v == 1 and n["calls"] == 1
     index_status.reset_repo_status_cache()
 
@@ -467,67 +449,69 @@ async def test_a_key_has_one_computation_waiting_for_a_slot_per_ttl(
 
     from server.core.errors import OverloadedError
 
-    class _Held(asyncio.Semaphore):
-        """No free slot, and the count of the computations that wait for one."""
-
-        waiting = 0
-
-        async def acquire(self) -> bool:
-            self.waiting += 1
-            try:
-                return await super().acquire()
-            finally:
-                self.waiting -= 1
-
     index_status.reset_repo_status_cache()
     n = _counted_statuses(monkeypatch)
-    slots = _Held(0)
-    monkeypatch.setattr(index_status, "_status_sem", slots)
+    slots = TenantPool(lambda: 1)
+    assert slots.take("held")  # no free slot
+    monkeypatch.setattr(index_status, "_status_slots", slots)
     cfg = SimpleNamespace(org="acme", namespace="code-x")
     calls: list[asyncio.Task[Any]] = []
     with idle_time(asyncio.get_running_loop(), clock):
         for _ in range(4):
             calls.append(asyncio.create_task(index_status._repo_status_cached(cfg)))
             await _settled()
-            assert slots.waiting == 1
+            assert slots.waiters == 1
             clock.advance(settings.code_status_ttl_s)
         await _settled()
-    assert slots.waiting == 0 and n["calls"] == 0
+    assert slots.waiters == 0 and n["calls"] == 0
     assert all(isinstance(call.exception(), OverloadedError) for call in calls)
     index_status.reset_repo_status_cache()
 
 
 @pytest.mark.asyncio
-async def test_a_slot_freed_as_a_wait_for_it_runs_out_goes_back_whole(
+async def test_a_slot_freed_as_a_wait_for_it_runs_out_is_taken_once(
     monkeypatch, clock: ManualClock
 ) -> None:
-    """A slot can be handed to a waiting computation in the loop turn its wait runs out.
-    The computation is refused and gives the slot back: afterwards the semaphore holds
-    exactly its one slot, none lost and none released twice, and the next call takes it."""
+    """A slot handed to a waiting computation in the loop turn its wait runs out is taken
+    once. The computation holds the one slot under its org while it computes and its
+    caller is answered from its one read; the pool then counts no slot, and the next
+    taker takes one, not two. That status is a TTL old, so it is neither kept nor
+    published: the next call computes its own."""
     import asyncio
 
-    from server.core.errors import OverloadedError
-
     index_status.reset_repo_status_cache()
-    n = _counted_statuses(monkeypatch)
-    slots = asyncio.Semaphore(1)
-    await slots.acquire()  # the one slot is held
-    monkeypatch.setattr(index_status, "_status_sem", slots)
+    slots = TenantPool(lambda: 1)
+    assert slots.take("held")  # the one slot is held
+    held: list[dict[str, int]] = []  # what the pool counts as each computation reads
+    published: list[int] = []
+
+    async def _status(cfg: Any, *, state: Any = None):
+        held.append(dict(slots.held))
+        return SimpleNamespace(org=cfg.org, namespace=cfg.namespace, v=len(held))
+
+    async def _publish(cfg: Any, st: Any, began: float) -> None:
+        published.append(st.v)
+
+    monkeypatch.setattr(index_status, "_repo_status", _status)
+    monkeypatch.setattr(index_status, "_publish_status_snapshot", _publish)
+    monkeypatch.setattr(index_status, "_status_slots", slots)
     cfg = SimpleNamespace(org="acme", namespace="code-x")
     loop = asyncio.get_running_loop()
     with idle_time(loop, clock):
         call = asyncio.create_task(index_status._repo_status_cached(cfg))
         await _settled()
         clock.advance(settings.code_status_ttl_s)  # the wait's timer is due
-        loop.call_soon(slots.release)  # runs first in the next turn, the timer after it
+        loop.call_soon(slots.give, "held")  # runs first in the next turn, the timer after it
         await _settled()
-        assert isinstance(call.exception(), OverloadedError) and n["calls"] == 0
-        assert not slots.locked()
-        await slots.acquire()
-        assert slots.locked()  # one slot, not two
-        slots.release()
-        assert (await index_status._repo_status_cached(cfg)).v == 1
-    assert not slots.locked()
+        assert call.done() and call.result().v == 1 and held == [{"acme": 1}]
+        assert published == []
+        await asyncio.sleep(0)  # a publish would be a task of its own
+        assert published == []
+        assert slots.in_use == 0 and slots.held == {}
+        assert slots.take("held") and not slots.has_room()  # one slot, not two
+        slots.give("held")
+        assert (await index_status._repo_status_cached(cfg)).v == 2
+    assert slots.in_use == 0 and slots.held == {}
     index_status.reset_repo_status_cache()
 
 
@@ -546,9 +530,9 @@ async def test_a_first_caller_cancelled_during_the_slot_wait_leaves_it_to_the_ca
 
     index_status.reset_repo_status_cache()
     n = _counted_statuses(monkeypatch)
-    slots = asyncio.Semaphore(1)
-    await slots.acquire()  # the one slot is held
-    monkeypatch.setattr(index_status, "_status_sem", slots)
+    slots = TenantPool(lambda: 1)
+    assert slots.take("held")  # the one slot is held
+    monkeypatch.setattr(index_status, "_status_slots", slots)
     cfg = SimpleNamespace(org="acme", namespace="code-x")
     with idle_time(asyncio.get_running_loop(), clock):
         first = asyncio.create_task(index_status._repo_status_cached(cfg))
@@ -559,7 +543,7 @@ async def test_a_first_caller_cancelled_during_the_slot_wait_leaves_it_to_the_ca
         with pytest.raises(asyncio.CancelledError):
             await first
         if slot == "freed":
-            slots.release()
+            slots.give("held")
             assert (await joined).v == 1 and n["calls"] == 1
         else:
             with pytest.raises(OverloadedError):
@@ -591,8 +575,8 @@ async def test_a_key_whose_computation_hangs_holds_one_slot_and_refuses_its_late
         return SimpleNamespace(org=cfg.org, namespace=cfg.namespace)
 
     monkeypatch.setattr(index_status, "_repo_status", _status)
-    slots = _counted_slots(2)
-    monkeypatch.setattr(index_status, "_status_sem", slots)
+    slots = TenantPool(lambda: 2)
+    monkeypatch.setattr(index_status, "_status_slots", slots)
     stuck = SimpleNamespace(org="acme", namespace="code-x")
     other = SimpleNamespace(org="acme", namespace="code-y")
     with idle_time(asyncio.get_running_loop(), clock):
@@ -601,7 +585,7 @@ async def test_a_key_whose_computation_hangs_holds_one_slot_and_refuses_its_late
         clock.advance(settings.code_status_ttl_s)
         later = asyncio.create_task(index_status._repo_status_cached(stuck))
         await _settled()
-        assert asked == ["code-x"] and slots.held == 1
+        assert asked == ["code-x"] and slots.in_use == 1
         assert (await index_status._repo_status_cached(other)).namespace == "code-y"
         clock.advance(settings.code_status_ttl_s - 1)
         await _settled()
@@ -614,10 +598,10 @@ async def test_a_key_whose_computation_hangs_holds_one_slot_and_refuses_its_late
         assert later.exception().message == index_status._TURN_BUSY
         assert "slot" not in index_status._TURN_BUSY
         assert any("acme/code-x" in r.getMessage() for r in caplog.records)
-        assert asked == ["code-x", "code-y"] and slots.held == 1
+        assert asked == ["code-x", "code-y"] and slots.in_use == 1
         hung.set()
         assert (await first).namespace == "code-x"
-    assert slots.held == 0
+    assert slots.in_use == 0
     index_status.reset_repo_status_cache()
 
 
@@ -631,24 +615,24 @@ async def test_an_externally_indexed_entry_asked_twice_at_once_is_computed_in_tu
     import asyncio
 
     index_status.reset_repo_status_cache()
-    slots = _counted_slots(2)
+    slots = TenantPool(lambda: 2)
     held: list[int] = []  # the slots held as each computation starts and as it ends
     n = {"calls": 0}
 
     async def _status(cfg: Any, *, state: Any = None):
         n["calls"] += 1
         mine = n["calls"]
-        held.append(slots.held)
+        held.append(slots.in_use)
         await _settled()  # a computation that ran beside this one would start here
-        held.append(slots.held)
+        held.append(slots.in_use)
         return SimpleNamespace(org=cfg.org, namespace=cfg.namespace, v=mine)
 
     monkeypatch.setattr(index_status, "_repo_status", _status)
-    monkeypatch.setattr(index_status, "_status_sem", slots)
+    monkeypatch.setattr(index_status, "_status_slots", slots)
     cfg = SimpleNamespace(org="acme", namespace="code-x", indexer="external")
     answers = await asyncio.gather(*(index_status._repo_status_cached(cfg) for _ in range(2)))
     assert [st.v for st in answers] == [1, 2] and held == [1, 1, 1, 1]
-    assert slots.held == 0
+    assert slots.in_use == 0
     index_status.reset_repo_status_cache()
 
 
@@ -675,20 +659,19 @@ async def test_a_caller_of_an_externally_indexed_entry_cancelled_in_its_wait_hol
         return SimpleNamespace(org=cfg.org, namespace=cfg.namespace, v=mine)
 
     monkeypatch.setattr(index_status, "_repo_status", _status)
-    slots = _counted_slots(2)
-    monkeypatch.setattr(index_status, "_status_sem", slots)
+    slots = TenantPool(lambda: 2)
+    monkeypatch.setattr(index_status, "_status_slots", slots)
     cfg = SimpleNamespace(org="acme", namespace="code-x", indexer="external")
     with idle_time(asyncio.get_running_loop(), clock):
         if waits_for == "turn":  # an earlier call computes: it holds the turn and a slot
             earlier = asyncio.create_task(index_status._repo_status_cached(cfg))
             await _settled()
         else:  # every slot is held: the call takes its key's turn and waits for a slot
-            for _ in range(2):
-                await slots.acquire()
-        before = (n["calls"], slots.held)
+            assert slots.take("held", 2)
+        before = (n["calls"], slots.in_use)
         call = asyncio.create_task(index_status._repo_status_cached(cfg))
         await _settled()
-        assert not call.done() and (n["calls"], slots.held) == before  # it waits
+        assert not call.done() and (n["calls"], slots.in_use) == before  # it waits
         call.cancel()
         with pytest.raises(asyncio.CancelledError):
             await call
@@ -696,12 +679,11 @@ async def test_a_caller_of_an_externally_indexed_entry_cancelled_in_its_wait_hol
         if waits_for == "turn":
             assert (await earlier).v == 1
         else:
-            for _ in range(2):
-                slots.release()
-        assert slots.held == 0
+            slots.give("held", 2)
+        assert slots.in_use == 0
         began = clock.t
         assert (await index_status._repo_status_cached(cfg)).v == n["calls"]
-        assert clock.t == began and slots.held == 0
+        assert clock.t == began and slots.in_use == 0
     index_status.reset_repo_status_cache()
 
 
@@ -721,7 +703,9 @@ def test_the_slot_refusal_reaches_the_caller_as_a_capacity_refusal_to_retry(
 
     async def _refused() -> OverloadedError:
         index_status.reset_repo_status_cache()
-        monkeypatch.setattr(index_status, "_status_sem", asyncio.Semaphore(0))
+        slots = TenantPool(lambda: 1)
+        assert slots.take("held")  # no free slot
+        monkeypatch.setattr(index_status, "_status_slots", slots)
         cfg = SimpleNamespace(org="acme", namespace="code-x")
         with idle_time(asyncio.get_running_loop(), clock):
             with pytest.raises(OverloadedError) as refused:
@@ -771,7 +755,7 @@ async def test_a_listing_builds_an_externally_indexed_entry_on_its_state_read_or
     shipped = repo_config(org="acme", namespace="shipped", repo="acme/shipped", indexer="external")
     reads: list[tuple[list[str], bool]] = []  # (the namespaces asked, sequentially consistent)
     built: list[tuple[str, str, bool]] = []  # (namespace, the head handed, in a slot)
-    slots = asyncio.Semaphore(1)
+    slots = TenantPool(lambda: 1)
 
     class _Repo:
         async def all_state_many(self, asked: list[tuple[str, str]]) -> dict[Any, Any]:
@@ -780,14 +764,14 @@ async def test_a_listing_builds_an_externally_indexed_entry_on_its_state_read_or
 
     async def _status(cfg: Any, *, state: Any = None):
         head = state["git_head"]["value"] if state is not None else "its own state read"
-        built.append((cfg.namespace, head, slots.locked()))
+        built.append((cfg.namespace, head, not slots.has_room()))
         return SimpleNamespace(org=cfg.org, namespace=cfg.namespace)
 
     async def _no_branches(_entries: Any) -> dict[Any, str]:
         return {}
 
     monkeypatch.setattr(index_status, "_repo_status", _status)
-    monkeypatch.setattr(index_status, "_status_sem", slots)
+    monkeypatch.setattr(index_status, "_status_slots", slots)
     monkeypatch.setattr(listing, "CodeRepo", _Repo)
     monkeypatch.setattr(listing, "_default_branches", _no_branches)
     with idle_time(asyncio.get_running_loop(), clock):
@@ -799,7 +783,7 @@ async def test_a_listing_builds_an_externally_indexed_entry_on_its_state_read_or
             ("shipped", "head-1", True),
             ("shipped", "head-2", True),
         ]
-        await slots.acquire()  # the one slot is held
+        assert slots.take("held")  # the one slot is held
         refused = asyncio.create_task(listing._warm_statuses([local, shipped]))
         await _settled()
         clock.advance(settings.code_status_ttl_s - 1)
@@ -833,18 +817,18 @@ async def test_an_externally_indexed_entry_asked_without_a_state_reads_its_own_i
         return SimpleNamespace(org=cfg.org, namespace=cfg.namespace)
 
     monkeypatch.setattr(index_status, "_repo_status", _status)
-    slots = asyncio.Semaphore(1)
-    await slots.acquire()  # the one slot is held
-    monkeypatch.setattr(index_status, "_status_sem", slots)
+    slots = TenantPool(lambda: 1)
+    assert slots.take("held")  # the one slot is held
+    monkeypatch.setattr(index_status, "_status_slots", slots)
     cfg = SimpleNamespace(org="acme", namespace="code-x", indexer="external")
     with idle_time(asyncio.get_running_loop(), clock):
         call = asyncio.create_task(index_status._repo_status_cached(cfg))
         await _settled()
         order.append("slot freed")
-        slots.release()
+        slots.give("held")
         await call
         assert order == ["slot freed", "its own state read"]
-        await slots.acquire()
+        assert slots.take("held")
         refused = asyncio.create_task(index_status._repo_status_cached(cfg))
         await _settled()
         clock.advance(settings.code_status_ttl_s - 1)
@@ -1038,7 +1022,9 @@ async def test_a_listing_whose_warm_up_finds_no_slot_is_refused_whole_after_one_
 
     monkeypatch.setattr(listing, "CodeRepo", _Repo)
     monkeypatch.setattr(listing, "_default_branches", _no_branches)
-    monkeypatch.setattr(index_status, "_status_sem", asyncio.Semaphore(0))
+    slots = TenantPool(lambda: 1)
+    assert slots.take("held")  # no free slot
+    monkeypatch.setattr(index_status, "_status_slots", slots)
     began = clock.t
     with idle_time(asyncio.get_running_loop(), clock):
         with pytest.raises(OverloadedError) as refused:
@@ -1230,7 +1216,7 @@ async def test_a_listing_whose_state_read_failed_dates_each_status_when_it_start
     monkeypatch.setattr(index_status, "_repo_status", _status)
     monkeypatch.setattr(listing, "CodeRepo", _Repo)
     monkeypatch.setattr(listing, "_default_branches", _no_branches)
-    monkeypatch.setattr(index_status, "_status_sem", asyncio.Semaphore(1))
+    monkeypatch.setattr(index_status, "_status_slots", TenantPool(lambda: 1))
     entries = [repo_config(org="acme", namespace=ns, repo=f"acme/{ns}") for ns in ("a", "b")]
     with idle_time(asyncio.get_running_loop(), clock):
         warming = asyncio.create_task(listing._warm_statuses(entries))

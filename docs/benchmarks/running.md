@@ -2065,6 +2065,9 @@ embedder the first ingest takes hours and spends nothing. Everything is kept in 
 bench org, so a later run with the same workload passes `--observed-reuse` and skips it.
 A later run without it keeps the source an earlier run added: the add answers
 `SOURCE_EXISTS`, and a `knowledge.source.check` of the source sends the same probe.
+The collection `col-obs` belongs to the subject of the `admin` token that made it, and a
+later run's `collection.create` answers it again only for that subject, so mint every
+run's `admin` token in a bench org for one subject (`sa:bench-admin` above).
 A kept source that states another cadence than `--observed-cadence-s` is set to it by
 the collection admin's `knowledge.source.update`, so every run lists at its own flag.
 `--observed-teardown` removes the source and revokes the presenters' `viewer` grants
@@ -2151,6 +2154,100 @@ process. The route is checked from the bench host before anything is written, fr
 replica that serves the source's add, or the check of a kept source, before any
 credential is written, and from the listing worker at the start of the pass the arm
 times.
+
+#### Audience admission arm
+
+`--arms admission` runs the audience admission arm after the base schedule
+([results](./results.md#audience-admission)), on the source, people and setup of the
+observed arms, so it takes their flags, alone or with `observed,recheck`. Run it first
+with `--dry-run`:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size full \
+    --tokens tokens.json --spend-cap-usd 400 --arms admission \
+    --observed-presenters 200 --observed-access-sets 5 --observed-items 800 \
+    --upstream-cert api-notion.pem --upstream-key api-notion-key.pem --dry-run
+```
+
+Its checks write nothing: the deployment's `knowledge_audience_admission_min_members`
+and `knowledge_audience_admission_max_members` admit a group of the 50 reading
+presenters (the defaults, 2 and 50, do), and the build takes `audience_admission`, asked
+as a dry run of `knowledge.source.update` that enrols nobody. The arm's window is about
+17 minutes after the observed setup, at the base schedule's spend an hour. Run it once
+every server replica runs a release that serves a bot the source's items under a bound
+group audience: a replica of an earlier release answers the bot with no hit, which fails
+the arm as admission not applied.
+
+Before its window the arm writes, in the bench org:
+
+- a present for each reader the source holds as stopped, after which the arm waits up
+  to an hour for the reader's first complete listing, since admission counts a member
+  only while they present with one;
+- the group `obs-readers`, with each reader as the end-user principal
+  `user:<address>`, written in the bench process through the server's own group writer,
+  and its `viewer` grant on `col-obs`, which the `admin` token sends;
+- the source's group evidence, one membership row naming the readers' verified
+  addresses, stamped as read a minute before it is written, so a replica whose clock
+  trails the bench host's still reads it as fresh, and written again right before the
+  window;
+- the bot `obs-admission-bot`, registered by the `admin` token with a new key on every
+  run, which replaces the key of the run before, and its `viewer` grant on `col-obs`,
+  which the `admin` token sends: a collection opens to its grants alone, and the bot's
+  namespace roles only cap its token;
+- the bot's enrolment on the source, sent by the collection admin as a dry run and then
+  as the confirm. A dry run that counts fewer than the 50 members, or not the
+  accountable person, presenting with a fresh listing withholds the arm before the
+  confirm, naming the dry run's warnings.
+
+Then the bot sends one search under the audience: a refusal withholds the arm before the
+window, so a gap in the setup does not spend the window.
+
+`--observed-teardown` removes the source and the enrolment with it. The bot, the group
+and their grants stay in the bench org, and the next run writes them again.
+
+#### Per-item labelled rows
+
+`--arms per-item` reads two namespaces whose rows carry per-item label entries at 10% and
+then 50% of each, and a person's kept rows of 4,096 items
+([results](./results.md#per-item-labelled-rows)). The arm needs a deployment of the
+ClickHouse authority: its source's rows are loaded straight into ClickHouse, which the
+Postgres authority does not read a mirror's items from, so `--arms per-item` on a
+Postgres-authority deployment exits 2 before anything is loaded. Its checks run before
+the base schedule and write nothing, in this order: both per-item limits served by
+`settings.list`, the server's own ClickHouse client the run's, the run's corpus at least
+`--per-item-rows` rows, and free disk for 1.2 times the rows the arm adds by its second
+phase.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size full \
+    --tokens tokens.json --spend-cap-usd 400 --arms per-item
+```
+
+**Wall time and spend.** The arm reads in three windows beside the mix at the design
+rate, one after each phase and one for the kept rows, each of 1,300 s: 300 s of reads
+and 500 pairs of searches, 250 of each kind, at one call a second. That is about 1.1
+hours of mix, at the base schedule's spend an hour. Before the windows it writes its rows
+through the server: `--per-item-memory-rows` base memories, then as many again by the
+second phase, 300 documents in the first phase (100 for each writer), whose label
+columns every later per-item document is loaded with, and the keeper's 1,000 rows. Each
+memory and document it writes is embedded once, which spends little next to the mix;
+every row is kept in the bench org, and a rerun writes only what is missing.
+`--spend-cap-usd` covers the arm too.
+
+| Flag                     | Default   | What it sets                                                         |
+| ------------------------ | --------- | -------------------------------------------------------------------- |
+| `--per-item-rows`        | 1,000,000 | chunks of `pi-docs`' base rows, from the run's corpus                |
+| `--per-item-memory-rows` | 100,000   | memories of `pi-mem`'s base rows                                     |
+| `--per-item-baseline`    | none      | an earlier run's `per_item_baseline.json`, for a rerun's count check |
+
+**Sign-in.** The arm's six people sign in through the bench's identity provider, as the
+observed arms' people do, with the same deployment settings and the same `--idp-host` and
+`--idp-port` ([sign-in](#observed-and-recheck-arms)).
+
+**Reruns.** The outsider's counts are compared with a baseline taken before any per-item
+row is stored, which the run saves as `per_item_baseline.json` beside its report. A
+rerun that finds per-item rows already stored passes that file as
+`--per-item-baseline`; without it the count check is `unresolved`.
 
 ### Documents scale ladder
 
@@ -2592,6 +2689,20 @@ tokens a row, besides the extractor's model calls over the seeded meetings. The 
 holds the spend against `--spend-cap-usd`, read before and after each mix window of
 every leg, so a leg stops at the cap, its seeding counted, and is withheld with what it
 measured until then.
+
+#### Per-item leg
+
+`--leg per-item` runs the load test's per-item arm as a leg
+([per-item labelled rows](#per-item-labelled-rows)), before the governance leg when both
+run, and stores the arm's row under `legs.per-item.leg`. It is not a leg of the class, so
+`--leg all` leaves it out and an admission never needs it; a run that names it counts its
+row. It takes the load test's `--per-item-*` flags. Its people sign in through the
+identity provider the class run serves on `--idp-host` and `--idp-port` while it runs,
+so start the deployment with the sign-in settings the load test's arms need and pass
+the class run the same `--idp-host` and `--idp-port`. A provider that cannot serve, or a
+deployment whose `oidc_issuer` names another issuer, withholds the leg before its first
+write. On a Postgres-authority deployment `--leg per-item` exits 2 before any leg runs,
+and `--dry-run` names the same refusal.
 
 ### Web CPU a call
 

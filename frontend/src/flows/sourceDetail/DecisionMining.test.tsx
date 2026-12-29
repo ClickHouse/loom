@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { ConfirmViewport } from "../../components/ConfirmDialog";
 import { type MiningView, ROLLING_MINING_WARNING } from "../../lib/decisionMining";
-import type { KnowledgeSourceDetail } from "../../lib/knowledgeSources";
+import { type KnowledgeSourceDetail, PER_ITEM_MINING_LINE } from "../../lib/knowledgeSources";
 import { useStore } from "../../lib/state";
 import { axeViolations, unlabeledControls } from "../../test/axe";
 import { ROLE_NAMESPACE, renderAsRoles, roleState } from "../../test/renderAsRoles";
@@ -408,15 +408,30 @@ describe("DecisionMining", () => {
   it("shows why a source that cannot mine is not mined, with no switch or other line", () => {
     shown(
       source(
-        { not_mined: "Decisions are mined only from a source shown to every reader of its namespace." },
+        { not_mined: "A person's connected account is never mined for decisions." },
         { credential_mode: "connected", access: "mirrored" },
       ),
     );
     expect(
-      screen.getByText("Not mined: Decisions are mined only from a source shown to every reader of its namespace."),
+      screen.getByText("Not mined: A person's connected account is never mined for decisions."),
     ).toBeInTheDocument();
     expect(screen.queryByRole("switch")).toBeNull();
     expect(screen.queryByText(/^Daily budget|^Quiet period|^Mines/)).toBeNull();
+    expect(screen.queryByText(PER_ITEM_MINING_LINE)).toBeNull();
+  });
+
+  // Fails when a mirrored or observed source's block hides its switch, or does not say that
+  // only the people each item's list admits read its decisions.
+  it("gives a mirrored or observed source its switch and says who reads its decisions", () => {
+    shown(source({ mine_decisions: true, origin: "chat" }, { kind: "slack", access: "mirrored" }));
+    expect(screen.getByRole("switch", { name: SWITCH })).toBeChecked();
+    expect(screen.getByText(PER_ITEM_MINING_LINE)).toBeInTheDocument();
+    cleanup();
+    shown(source({ mine_decisions: false }, { access: "observed" }));
+    expect(screen.getByText(PER_ITEM_MINING_LINE)).toBeInTheDocument();
+    cleanup();
+    shown(source({ mine_decisions: true }));
+    expect(screen.queryByText(PER_ITEM_MINING_LINE)).toBeNull();
   });
 
   it("shows nothing for an answer without the view", () => {

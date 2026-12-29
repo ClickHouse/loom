@@ -77,9 +77,9 @@ def _dead_letters() -> dict[str, Any]:
 
 
 def _key(c: dict[str, Any]) -> str:
-    from server.memory.app import decisions as svc
+    from server.memory.domain.decision_scope import decision_key
 
-    return svc.decision_key(c["category"], c["scenario"])
+    return decision_key(c["category"], c["scenario"])
 
 
 class _Model:

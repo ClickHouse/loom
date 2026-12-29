@@ -258,8 +258,9 @@ async def delete_working_memory_by_user(
 # that `UNPLACED_ROW_KEYS` does not class as a measurement, a count, a flag, a mode or a
 # fixed word; a text key (a digest and a length); and the names of the last three of the
 # four sets below. Each stands under its own name and under the result prefix. The entry
-# under `source_id`, the first set, stays as written, whatever the call sent there: the
-# cost reports and a source's spend group by it. A key that leaves `IDENTIFIER_KEYS` or
+# under `source_id`, the first set, is the ledger's own, the source a request proved or a
+# worker pass ran for, never an argument of the call, and stays as written: the cost
+# reports and a source's spend group by it. A key that leaves `IDENTIFIER_KEYS` or
 # `TEXT_KEYS` leaves this list, and an entry derived from an answer or the request's work,
 # or one the ledger adds itself, is kept unless one of the sets names it.
 _ARGS_KEPT = frozenset({"source_id"})

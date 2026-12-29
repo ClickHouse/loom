@@ -105,6 +105,14 @@ for (const width of [1400, 375]) {
     ]) {
       await page.getByLabel(label, { exact: true }).fill(value);
     }
+    // The toggle moves between the header and the toolbar without replacing the form.
+    for (const next of [width === 375 ? 1400 : 375, width]) {
+      await page.setViewportSize({ width: next, height: 900 });
+      const inHeader = page.locator("[data-page-header]").getByRole("button", { name: "Query history" });
+      await expect(inHeader).toHaveCount(next === 375 ? 1 : 0);
+      await expect(page.getByLabel("Source name", { exact: true })).toHaveValue(source.name);
+      await expect(page.getByLabel("Databases (comma separated)", { exact: true })).toBeFocused();
+    }
     await expect(page.getByLabel("Password", { exact: true })).toHaveAttribute("type", "password");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     await page.screenshot({ path: `/tmp/gaps-query-history-${width}.png`, fullPage: true });

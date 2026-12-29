@@ -66,7 +66,7 @@ import { reviewDecided, setViewParam, urlParam, useIdentity, useStore } from "..
 import { RUNS_SERVED_THIS } from "../lib/runsWords";
 import { PageLink } from "../components/PageLink";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
-import { PHONE_QUERY, useMedia } from "../lib/useMedia";
+import { useMedia } from "../lib/useMedia";
 import { useOpReason } from "../lib/useOpReason";
 import { useRowNav } from "../lib/useRowNav";
 import { useUrlParam } from "../lib/useUrlParam";
@@ -192,7 +192,7 @@ function pageOf(answer: SkillListResponse) {
 function SkillList() {
   const identity = useIdentity();
   const navigate = useStore((s) => s.navigate);
-  const phone = useMedia(PHONE_QUERY);
+  const compact = useMedia("(max-width: 679px)");
   const whoami = useStore((s) => s.whoami);
   const mine = useStore((s) => s.myNamespaces);
   const [query, setQuery] = useState("");
@@ -339,10 +339,15 @@ function SkillList() {
   const newSkill = () => setEditing({ namespace: identity.namespace, name: null });
   const reload = () => setReads((n) => n + 1);
 
-  // The empty state of a writer's namespace offers New skill: the header's copy of it
-  // leaves while that one shows.
+  // Only a complete list can say the namespace has no skills.
   const noneHeld =
-    !!current && current.error === null && !filtering && !current.skills.some((r) => r.kind !== "builtin");
+    !!current &&
+    current.error === null &&
+    !filtering &&
+    !current.nextCursor &&
+    current.skipped === 0 &&
+    (current.total === null || current.total === current.skills.length) &&
+    !current.skills.some((r) => r.kind !== "builtin");
   const offeredBelow = noneHeld && holdsSkills && newReason === null;
   const header = (action: boolean) => (
     <PageHeader
@@ -377,17 +382,13 @@ function SkillList() {
     );
   }
 
-  const count =
-    current && current.error === null && current.total !== null && current.skills.length > 0
-      ? countText(current.skills.length, current.total)
-      : undefined;
   const filter = (
     <>
       <Select
         value={within}
         onSelect={(value) => setWithin(oneOf(SCOPES, value) ?? "this")}
         triggerProps={{ "aria-label": "Namespace" }}
-        className="w-auto"
+        className="w-auto max-w-full"
       >
         <Select.Item value="this">{identity.namespace} only</Select.Item>
         <Select.Item value="all_mine">All namespaces</Select.Item>
@@ -468,6 +469,10 @@ function SkillList() {
   ];
   const builtin = shown?.skills.filter((r) => r.kind === "builtin") ?? [];
   const held = shown?.skills.filter((r) => r.kind !== "builtin") ?? [];
+  const count =
+    current && shown === current && current.error === null && current.total !== null && current.skills.length > 0
+      ? skillCount(current.skills.length, current.total, builtin.length, !!current.nextCursor)
+      : undefined;
 
   return (
     <PageContainer>
@@ -481,15 +486,16 @@ function SkillList() {
             key={searchBox}
             onSearch={(text) => setQuery(text.trim())}
             settle={{ debounceMs: SEARCH_DEBOUNCE_MS }}
-            placeholder="Search skills by name or description"
+            placeholder={compact ? "Search skills" : "Search skills by name or description"}
             aria-label="Search skills"
             maxLength={MAX_SEARCH_CHARS}
           />
         </ListToolbarSearch>
-        {!phone && filter}
       </ListToolbar>
-      {/* A phone's toolbar has room for the search only: the filters sit under it. */}
-      {phone && <div className="mb-3 flex flex-wrap items-center gap-2">{filter}</div>}
+      {/* A long namespace can fill the toolbar. Keep the filters in one place as results change. */}
+      <fieldset aria-label="Skill filters" className="mb-3 flex min-w-0 flex-wrap items-center gap-2">
+        {filter}
+      </fieldset>
       {!holdsSkills && (
         <div className="mb-3">
           <Alert
@@ -515,14 +521,18 @@ function SkillList() {
       {current && current.error === null && current.skills.length === 0 && filtering && (
         <ListState kind="filtered" things="skills" filter={query || undefined} onClear={clearFilters} />
       )}
-      {/* No namespace of the caller holds a skill: said above the built-in ones. */}
+      {/* Only the current namespace, before applying any filters. */}
       {noneHeld && holdsSkills && (
         <div className="mb-4">
           <ListState
             kind="empty"
             icon="puzzle-piece"
-            title="No skills yet"
-            description={`A skill is a folder of instructions an agent loads by its description. Choose All namespaces to find a skill elsewhere. You can copy a published skill into this namespace.${signInOff(whoami) ? ` ${STAYS_DRAFT}` : ""}`}
+            title={offeredBelow ? "No skills saved in this namespace" : "No published skills in this namespace"}
+            description={
+              offeredBelow
+                ? `A skill is a folder of instructions an agent loads by its description. Choose All namespaces to find a skill elsewhere. You can copy a published skill into this namespace.${signInOff(whoami) ? ` ${STAYS_DRAFT}` : ""}`
+                : "Choose All namespaces to find a published skill elsewhere. A writer or admin can copy one into this namespace."
+            }
             action={offeredBelow ? { label: "New skill", onClick: newSkill } : undefined}
           />
         </div>
@@ -541,9 +551,7 @@ function SkillList() {
             <section aria-labelledby="skills-builtin">
               <SectionHeading id="skills-builtin" level={2} label="Built into this server" />
               <div className="mb-2 text-sm text-text-muted">
-                <p className="m-0">
-                  These are the skills this server holds. Each one's page says how the server serves it.
-                </p>
+                <p className="m-0">These skills come with the server. Open one to see how to use it in a session.</p>
                 {/* On a line of its own: in the sentence, only its colour would tell it from the text. */}
                 <div>
                   <ExternalLink href={docsUrl("features/integrations/standalone-skills.md")}>
@@ -606,13 +614,24 @@ function SkillList() {
   );
 }
 
-/** The toolbar's count, from the server's total: "73 skills", or "50 of 73 skills" while
- *  the rows drawn are fewer than match. */
-function countText(shown: number, total: number): string {
+/** The total can shrink while paging. A cursor always means more rows are coming. */
+function skillCount(shown: number, total: number, builtIn: number, more: boolean) {
   const noun = total === 1 ? "skill" : "skills";
-  return shown < total
-    ? `${shown.toLocaleString()} of ${total.toLocaleString()} ${noun}`
-    : `${total.toLocaleString()} ${noun}`;
+  if (shown < total) return `${shown.toLocaleString()} of ${total.toLocaleString()} ${noun}`;
+  if (more || shown > total) return `${shown.toLocaleString()} ${shown === 1 ? "skill" : "skills"} loaded`;
+  if (!builtIn) return `${total.toLocaleString()} ${noun}`;
+  const included = `${builtIn.toLocaleString()} built-in ${builtIn === 1 ? "skill" : "skills"}`;
+  const saved = total - builtIn;
+  if (!saved) return included;
+  return (
+    <span className="flex flex-col items-end leading-tight @min-[544px]:flex-row @min-[544px]:gap-1">
+      <span>{`${saved.toLocaleString()} saved ${saved === 1 ? "skill" : "skills"}`}</span>
+      <span aria-hidden="true" className="hidden @min-[544px]:inline">
+        ·
+      </span>
+      <span>{included}</span>
+    </span>
+  );
 }
 
 /** The rows of one group. A namespace's skill also shows its state, the revision that is

@@ -353,7 +353,7 @@ class _BranchLedgers:
     the fix, or a backport indexed since would leave the fix's lines present with no
     backport to name."""
 
-    code_repo: Any
+    index: Any  # the pass's `CodeRepo`
     org: str
     result: BackportGapsResult
     read_under: _Bounds = field(default_factory=dict)
@@ -375,7 +375,7 @@ class _BranchLedgers:
             bounds = await self._read_bounds(branches)
             if bounds is None:
                 return
-        answered = await read_ledger_backports(self.code_repo, self.org, branches, numbers)
+        answered = await read_ledger_backports(self.index, self.org, branches, numbers)
         self.result.statements += len(answered)
         self.held.update(answered)
         self.read_under.update(bounds)
@@ -398,9 +398,7 @@ class _BranchLedgers:
     async def _read_bounds(self, branches: list[str]) -> _Bounds | None:
         keys = ["git_head", HISTORY_UNTIL_KEY]
         try:
-            rows, _ = await self.code_repo.state_rows_for_keys(
-                keys, [(self.org, b) for b in branches]
-            )
+            rows, _ = await self.index.state_rows_for_keys(keys, [(self.org, b) for b in branches])
         except Exception as e:  # noqa: BLE001 — the fixes read these branches alone instead
             logger.warning("code_backport_gaps: head bounds of %s unread: %s", branches, e)
             return None

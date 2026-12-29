@@ -22,7 +22,7 @@ _BOUND_S = 0.25  # not a setting: optional diagnostics share the request deadlin
 MAX_OWNERS = 4  # not a setting: body reads shared by seeds and the end of a failed walk
 
 
-async def _sites(read: _Read, seeds: list[Row], frontier: dict[str, str]) -> Row:
+async def _sites(read: _Read, seeds: list[Row], frontier: dict[str, str]) -> Row | None:
     # The parser span can have a different ID. Only use IDs of this definition,
     # never compiler IDs borrowed from another overload.
     groups = [
@@ -44,10 +44,10 @@ async def _sites(read: _Read, seeds: list[Row], frontier: dict[str, str]) -> Row
                 or _extent(current) != _extent(seed)
                 or (revision and _revision(current) != revision)
             ):
-                return {}
+                return None
             owners.append(sid)
     if not owners:
-        return {}
+        return None
     for sid, name in frontier.items():
         row = read.nodes.get(sid)
         if row and row["qualified_name"] == name:
@@ -59,9 +59,11 @@ async def _sites(read: _Read, seeds: list[Row], frontier: dict[str, str]) -> Row
         await read.evidence.definition_stop(ids)
         or await read.evidence.freshness_stop(read.checked, read.stale)
     ):
-        return {}
+        return None
     return (
-        dict(boundaries=sites[:MAX_SITES], boundaries_more=len(sites[MAX_SITES:])) if sites else {}
+        dict(boundaries=sites[:MAX_SITES], boundaries_more=len(sites[MAX_SITES:]))
+        if sites
+        else None
     )
 
 

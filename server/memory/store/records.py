@@ -717,10 +717,11 @@ async def scoped_record_rows(
     entry the request does not hold, whose `valid_to` has passed (a kind's excepted,
     `record_kinds.current_record_sql`), or that only the namespace's derived shadow holds,
     is absent, as one with no active record. With `for_write`, the namespaces' own records
-    whatever the request's label scope hides or their `valid_to`: a record write links the
-    record it stored. Under Postgres the namespaces' heads, judged as the record write
-    judges the head it folds onto (`pg_records.scoped_heads`). The keys go in parts of
-    `ch_params.chunks`, each one keyed read."""
+    whatever the request's label scope hides or their `valid_to`, as a write decides on
+    them: a record write links the record it stored, and the decision extractor reads the
+    key a decision of its scope stands at. Under Postgres the namespaces' heads, judged as
+    the record write judges the head it folds onto (`pg_records.scoped_heads`). The keys
+    go in parts of `ch_params.chunks`, each one keyed read."""
     wanted = sorted(set(refs))
     if not wanted:
         return []
@@ -734,7 +735,7 @@ async def scoped_record_rows(
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = []
     scoped = _SCOPED_RECORD_ROWS.replace("/*held*/", "" if for_write else _HELD_NOW)
-    with query_step_tag("knowledge.links.records"):
+    with query_step_tag("record_heads"):
         for part in chunks(wanted):
             params: dict[str, Any] = {"org": org, "keys": part}
             sql = label_scope.fill(scoped, label, params)
@@ -1019,6 +1020,21 @@ async def active_decision_records(
         )
         for r in rows
     ]
+
+
+async def any_decision_record(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether the namespace holds a decision record of any status or writer: one read on
+    the sort key's (org, namespace, schema_name) prefix that stops at the first row; under
+    Postgres, on the heads' primary key. Read without FINAL: a record retired since may
+    still answer, which costs its caller one read that finds none."""
+    if pg.enabled():
+        return await pg_records.any_head(org, namespace, SCHEMA_NAME)
+    rows = await (ch or _default_client()).query_all(
+        "SELECT 1 AS found FROM loom.memory_records WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND schema_name = {schema:String} LIMIT 1",
+        params={"org": org, "ns": namespace, "schema": SCHEMA_NAME},
+    )
+    return bool(rows)
 
 
 async def decision_record_versions(

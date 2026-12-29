@@ -889,6 +889,8 @@ class _SiteCH(_RMTCH):
     other loom.memory read empty."""
 
     async def query_all(self, sql, params=None):
+        if "FROM loom.conflict_allowlist" in sql or "AS peer_hash" in sql:
+            return []
         if "embeddings_status" in sql:
             return [{**_LIVE, "status": "superseded", "invalid_at": None}]
         return await super().query_all(sql, params)
@@ -1059,10 +1061,18 @@ async def _site_consolidate_merge(ch, mp):
     await consolidate._retire_merged(
         ch,
         MemoryConsolidateInput(org="o", namespace="n", agent="a", user_id="u", session_id="s"),
-        [{"memory_id": "mid", "namespace": "n", "memory_key": "k", "session_id": "s"}],
-        canonical_key="canon",
+        [
+            {
+                "memory_id": "mid",
+                "namespace": "n",
+                "memory_key": "k",
+                "session_id": "s",
+                "version": 1,
+                "content_sha256": sha256_value("text"),
+            }
+        ],
+        summary=_memory_row(memory_id="summary", memory_key="canon"),
         now_naive=datetime.now(),
-        namespace="n",
     )
 
 
@@ -1682,37 +1692,40 @@ async def test_a_merge_retires_only_the_rows_still_holding_the_text_it_read(monk
     monkeypatch.setattr("server.memory.store.tombstone_embeddings_for_key", tombstone)
     monkeypatch.setattr("server.memory.app.set_chunks.tombstone_set_chunks_fail_open", no_chunks)
     await consolidate._retire_merged(
-        object(),
+        _SiteCH(),
         MemoryConsolidateInput(org="o", namespace="n", agent="a", user_id="u", session_id="s"),
         [
             {
                 "memory_id": "m-same",
                 "namespace": "n",
+                "version": 1,
                 "memory_key": "k-same",
                 "content_sha256": sha256_value("text"),
             },
             {
                 "memory_id": "m-rewritten",
                 "namespace": "n",
+                "version": 1,
                 "memory_key": "k-rewritten",
                 "content_sha256": sha256_value("text"),
             },
             {
                 "memory_id": "m-pinned",
                 "namespace": "n",
+                "version": 1,
                 "memory_key": "k-pinned",
                 "content_sha256": sha256_value("text"),
             },
             {
                 "memory_id": "m-locked",
                 "namespace": "n",
+                "version": 1,
                 "memory_key": "k-locked",
                 "content_sha256": sha256_value("text"),
             },
         ],
-        canonical_key="canon",
+        summary=_memory_row(memory_id="summary", memory_key="canon"),
         now_naive=datetime.now(),
-        namespace="n",
     )
     assert asked["strong"] is True and retired == ["k-same"]
 

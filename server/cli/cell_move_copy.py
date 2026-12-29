@@ -15,7 +15,7 @@ from __future__ import annotations
 import hashlib
 import re
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
@@ -313,18 +313,32 @@ async def drop_pg_unit(target: Any, move: Move, table: PgTable, namespace: str) 
         await target.execute(_UNRECORD, move.org, move.move_id, table.name, namespace, "")
 
 
-async def clear_pg(target: Any, move: Move, name: str, *, batch: int = 5000) -> int:
-    """Delete the org's rows of `name` at C2 in batches, each its own transaction; its
-    children's go by their cascade. Returns the rows deleted."""
+async def clear_pg(
+    target: Any,
+    move: Move,
+    name: str,
+    *,
+    batch: int = 5000,
+    before: Callable[[], Awaitable[None]] | None = None,
+    then: Callable[[Any, str], Awaitable[None]] | None = None,
+) -> int:
+    """Delete the org's rows of `name` at a cell (C2, or C1 at removal) in batches, each
+    its own transaction, after `before()` and followed in the transaction by
+    `then(conn, org)` when given; its children's go by their cascade. Returns the rows
+    deleted."""
     sql = (
         f"DELETE FROM loom.{_pg_ident(name)} WHERE (tableoid, ctid) IN ("
         f"SELECT tableoid, ctid FROM loom.{_pg_ident(name)} WHERE org = $1 LIMIT $2)"
     )
     deleted = 0
     while True:
+        if before is not None:
+            await before()
         async with target.transaction():
             await as_move(target, move)
             status = await target.execute(sql, move.org, batch)
+            if then is not None:
+                await then(target, move.org)
         n = int(str(status).rsplit(" ", 1)[-1])
         deleted += n
         if n < batch:
@@ -737,10 +751,18 @@ async def drop_staging(target: Any, physical: str) -> None:
     )
 
 
-async def clear_ch(target: Any, table: ChTarget, org: str, partition: str = "") -> bool:
-    """Delete the org's rows of `table` at C2, of one partition when one is named, done
-    before it returns, where a read finds one; whether it found one. A table that carries
-    a projection takes a mutation."""
+async def clear_ch(
+    target: Any,
+    table: ChTarget,
+    org: str,
+    partition: str = "",
+    *,
+    before: Callable[[], Awaitable[None]] | None = None,
+) -> bool:
+    """Delete the org's rows of `table` at a cell (C2, or C1 at removal), of `partition`
+    alone when one is named, if a read finds one. `before()`, when given, runs between that
+    read and the delete. The delete is done before it returns; a table with a projection
+    takes a mutation. Returns whether the read found a row."""
     where, params = "WHERE org = {org:String}", {"org": org}
     if partition:
         where, params = where + " AND _partition_id = {p:String}", {**params, "p": partition}
@@ -751,6 +773,8 @@ async def clear_ch(target: Any, table: ChTarget, org: str, partition: str = "") 
     )
     if found is None or not int(found["n"]):
         return False
+    if before is not None:
+        await before()
     if table.projected:
         await target.execute(
             f"ALTER TABLE {table.physical} DELETE {where}", params, settings={"mutations_sync": 2}

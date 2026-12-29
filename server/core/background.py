@@ -35,7 +35,7 @@ import contextvars
 import inspect
 import math
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
-from typing import Any, Literal, overload
+from typing import Any, Literal, cast, overload
 
 _registered_tasks: set[asyncio.Task[Any]] = set()
 _buffer_drainers: dict[str, Callable[[], Awaitable[None]]] = {}
@@ -125,6 +125,37 @@ async def gather_or_cancel[T](*aws: Awaitable[T]) -> list[T]:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def gather_pair_or_cancel[A, B](first: Awaitable[A], second: Awaitable[B]) -> tuple[A, B]:
+    """`gather_or_cancel` of two awaitables, each result typed as its own awaitable's."""
+    one, two = await gather_or_cancel(first, second)
+    return cast(A, one), cast(B, two)
+
+
+async def read_beside[T, S](
+    base: Awaitable[T], side: Coroutine[Any, Any, S], *, name: str
+) -> tuple[T, S]:
+    """`base`'s answer and `side`'s, `side` read as a task beside it. A failure of `base`,
+    its cancellation included, cancels `side`, waits for it to stop (its cleanup task named
+    `name`) and propagates."""
+    from server.core.shielded import to_its_end  # it imports this module
+
+    extra = asyncio.create_task(side)
+
+    async def stopped() -> None:
+        await asyncio.gather(extra, return_exceptions=True)
+
+    try:
+        found = await base
+    except BaseException:
+        extra.cancel()
+        try:
+            await to_its_end(stopped(), name=name)
+        except asyncio.CancelledError:
+            pass  # Preserve the base read's first failure after its sibling stops.
+        raise
+    return found, await extra
 
 
 class _NotStarted(Exception):
