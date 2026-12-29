@@ -87,14 +87,25 @@ _WORD_CATEGORIES = frozenset({"Lu", "Ll", "Lt", "Lm", "Lo", "Nd", "Nl"})
 
 # Soft hyphen, word joiner and byte order mark. U+200C and U+200D affect spelling.
 _INVISIBLE = dict.fromkeys(map(ord, "\u00ad\u2060\ufeff"))
-# Keep an explicit word boundary between characters of scripts such as Thai.
-_STRAY_SPACE = re.compile(rf"(?<!{_UNSPACED.pattern})\u200b|\u200b(?!{_UNSPACED.pattern})")
+_ZERO_WIDTH_SPACES = re.compile("\u200b+")
 
 
 def query_text(text: str) -> str:
     """Remove invisible formatting inside a pasted search term before splitting or stemming."""
     text = (text or "").translate(_INVISIBLE)
-    return _STRAY_SPACE.sub("", text) if "\u200b" in text else text
+    if "\u200b" not in text:
+        return text
+
+    def boundary(match: re.Match[str]) -> str:
+        # An explicit word break can separate Thai words or a Thai word and a Latin one.
+        if not match.start() or match.end() == len(text):
+            return ""
+        left, right = text[match.start() - 1], text[match.end()]
+        if is_separator(left) or is_separator(right):
+            return ""
+        return match[0] if has_unspaced(left + right) else ""
+
+    return _ZERO_WIDTH_SPACES.sub(boundary, text)
 
 
 def is_separator(ch: str) -> bool:

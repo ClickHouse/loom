@@ -22,10 +22,12 @@ def test_joined_words_ignore_invisible_characters(char: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("left", "right"), [("ตา", "กลม"), ("ភាសា", "ខ្មែរ"), ("ພາສາ", "ລາວ"), ("မြန်မာ", "စာ")]
+    ("left", "right"),
+    [("ตา", "กลม"), ("ភាសា", "ខ្មែរ"), ("ພາສາ", "ລາວ"), ("မြန်မာ", "စာ"), ("ใช้", "clickhouse")],
 )
-def test_zero_width_space_marks_a_word_boundary(left: str, right: str) -> None:
-    text = f"{left}\u200b{right}"
+@pytest.mark.parametrize("separator", ["\u200b", "\u200b\u200b"])
+def test_zero_width_space_marks_a_word_boundary(left: str, right: str, separator: str) -> None:
+    text = f"{left}{separator}{right}"
     assert bm25.query_tokens(text, min_len=3) == [left, right]
     assert bm25.joined_words(text, min_len=3) == [left, right]
     # Session search uses splitByNonAlpha, which keeps the whole run.
