@@ -4135,6 +4135,33 @@ async def assigned_held(
     return [str(r["source_uri"]) for r in rows]
 
 
+async def mailbox_access(
+    org: str, namespace: str, source_id: str, mailbox: str, *, ch: _CHClient | None = None
+) -> str | None:
+    """The `access_json` of the newest live email thread copy the assigned source
+    `source_id` owns at `namespace` (`assigned_copies`) read from `mailbox`; None when it
+    holds none. One row: the list is compared in Python, never hashed here. A decision
+    read: its answer decides whether an upload is written."""
+    with decision_reads():
+        row = await (ch or _default_client()).query_one(
+            f"SELECT access_json {_ASSIGNED_COPIES} "
+            "AND JSONExtractString(metadata, {item_type_key:String}) = {thread:String} "
+            "AND JSONExtractString(metadata, {mailbox_key:String}) = {mailbox:String} "
+            "ORDER BY ingested_at DESC, version DESC LIMIT 1",
+            params={
+                "org": org,
+                "ns": namespace,
+                "prefix": assigned_prefix(source_id),
+                "actor": SYNC_WORKER_ACTOR,
+                "item_type_key": ITEM_TYPE_KEY,
+                "thread": email_thread.FORMAT,
+                "mailbox_key": email_thread.MAILBOX_KEY,
+                "mailbox": mailbox,
+            },
+        )
+    return None if row is None else str(row.get("access_json") or "")
+
+
 async def count_mailbox_threads(
     org: str, namespace: str, source_id: str, *, ch: _CHClient | None = None
 ) -> dict[str, int]:
@@ -4436,6 +4463,7 @@ __all__ = [
     "latest_source",
     "lent_by",
     "list_sources",
+    "mailbox_access",
     "member_entry",
     "page_addresses",
     "pending_delete_sources",

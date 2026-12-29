@@ -239,11 +239,17 @@ class _Submit:
 @pytest.fixture
 def submit(world: World, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Submit]:
     s = _Submit()
-    real_fleet_state = instances.fleet_state
+    real_fleet_state, real_cached = instances.fleet_state, instances.fleet_state_cached
 
     async def fleet_state(ch: Any, migration: int) -> bool | None:
         if migration != rules.MAIL_UPLOAD_MIGRATION:
             return await real_fleet_state(ch, migration)
+        return s.fleet
+
+    async def fleet_state_cached(migration: int) -> bool | None:
+        # The formats list reads the gate from the process's cached fleet answer.
+        if migration != rules.MAIL_UPLOAD_MIGRATION:
+            return await real_cached(migration)
         return s.fleet
 
     async def get_source(org: str, namespace: str, name: str, **_: Any) -> Any:
@@ -256,7 +262,8 @@ def submit(world: World, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Submit]:
 
     instances._fleet.clear()
     monkeypatch.setattr(instances, "fleet_state", fleet_state)
-    monkeypatch.setattr(own_namespace, "person_behind", lambda auth: s.person)
+    monkeypatch.setattr(instances, "fleet_state_cached", fleet_state_cached)
+    monkeypatch.setattr(own_namespace, "person_behind", lambda auth, org: s.person)
     monkeypatch.setattr(sources_store, "get_source", get_source)
     monkeypatch.setattr(mail_guard, "config_of", config_of)
     yield s
@@ -883,8 +890,8 @@ def box(monkeypatch: pytest.MonkeyPatch) -> _Box:
             yield
 
     class Gate:
-        def __init__(self, src: Any, detail: Any, terms: Any) -> None:
-            pass
+        def __init__(self, src: Any, detail: Any, terms: Any, *, members: bool) -> None:
+            assert members
 
         async def rule(self, mailbox: str) -> str:
             assert mailbox == HELP

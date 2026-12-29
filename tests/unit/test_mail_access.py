@@ -1,8 +1,9 @@
 """A mail source is read per thread by its mailbox's delegates or members, every reader of
 its namespace reads it only once its preview confirms that, and it keeps of each message
-what its provider's terms allow: the member check a thread's list is held to, the sender
-rules, the terms' `outside_bodies`, the Terms line and the gate each new field waits for.
-The registry, the turns and the documents are the worker ops' in memory."""
+what its provider's terms allow: the member check a thread's list is held to, the list a
+later upload is stored with, the sender rules, the terms' `outside_bodies`, the Terms line
+and the gate each new field waits for. The registry, the turns and the documents are the
+worker ops' in memory."""
 
 from __future__ import annotations
 
@@ -40,6 +41,7 @@ from server.knowledge.domain.mail_guard import MailConfig
 from server.knowledge.domain.source_contract import Terms, looser_terms, tighter_terms
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, mirror_uri_suffix
 from server.knowledge.store import catalog as catalog_store
+from server.knowledge.store import sources as source_store
 from server.settings import settings
 from tests.unit import test_source_worker_ops as ops
 from tests.unit._fleet import lowest_live
@@ -162,6 +164,48 @@ async def test_a_turn_whose_claim_did_not_list_the_word_holds_no_list_to_a_repor
 
 async def _answer(value: Any) -> Any:
     return value
+
+
+async def test_the_list_for_an_upload_is_the_newest_threads_while_the_report_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an upload is stored with a list its mailbox's report no longer names,
+    or when the list is read with more than one row."""
+    reads: list[tuple[str, ...]] = []
+    held = {"access_json": access_list.to_json(AccessList(emails=(A, B)))}
+
+    async def mailbox_access(org: str, home: str, source_id: str, mailbox: str) -> Any:
+        reads.append((home, source_id, mailbox))
+        return held["access_json"]
+
+    monkeypatch.setattr(mail_access.store, "mailbox_access", mailbox_access)
+    src = cast(Any, SimpleNamespace(org=ops.ORG, source_id="s-1", access=MIRRORED_ACCESS))
+    found = await mail_access.list_for(src, "mirror", _entries(A, B), HELP)
+    assert found is not None and found.emails == (A, B)
+    assert reads == [("mirror", "s-1", HELP)]
+    # The report changed: none until a thread with the new list is stored.
+    assert await mail_access.list_for(src, "mirror", _entries(A), HELP) is None
+    held["access_json"] = access_list.to_json(AccessList(emails=(A,)))
+    assert (await mail_access.list_for(src, "mirror", _entries(A), HELP)) is not None
+    # No report: none, and nothing is read.
+    reads.clear()
+    assert await mail_access.list_for(src, "mirror", {}, HELP) is None
+    assert reads == []
+
+
+async def test_the_newest_threads_list_is_one_row() -> None:
+    seen: dict[str, Any] = {}
+
+    class _Client:
+        async def query_one(self, sql: str, *, params: Any) -> Any:
+            seen.update(sql=sql, params=params)
+            return None
+
+    found = await source_store.mailbox_access(ops.ORG, "mirror", "s-1", HELP, ch=_Client())
+    assert found is None
+    assert seen["sql"].endswith("ORDER BY ingested_at DESC, version DESC LIMIT 1")
+    assert "sha256" not in seen["sql"].lower()
+    assert seen["params"]["mailbox"] == HELP
 
 
 # ---- what a thread keeps of each message ----

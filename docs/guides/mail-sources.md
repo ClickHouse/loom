@@ -414,8 +414,9 @@ loom call knowledge.ingest --namespace support upload_id=<upload_id> \
   only a namespace admin sends one: anyone else is refused 403. On a mirrored source each
   thread takes the list of the mailbox's newest copy, and a turn of the source renews it
   once that mailbox's list moves, so the upload waits for the source's next sync of the
-  mailbox when its members changed or nothing of it is synced yet: the job fails
-  `mailbox_members_unknown` and writes nothing. A mailbox the guard no longer admits
+  mailbox when its members changed or nothing of it is synced yet, and for a worker that
+  reports members (`mail_members`): the job fails `mailbox_members_unknown` and writes
+  nothing. A mailbox the guard no longer admits
   fails it `mailbox_refused`. A thread the source's exclusion list names is not written
   (`excluded` in the job's coverage), nor one its retention or first-run window keeps
   out (`retention`), and one a write refuses is named by the refusal's code, such as

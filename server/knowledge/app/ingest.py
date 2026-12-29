@@ -406,7 +406,7 @@ async def _mail_options(input: KnowledgeIngestInput) -> mail_rules.MailOptions:
             reason="mailbox_needs_source",
         )
     if not input.mailbox:
-        return mail_rules.MailOptions(person=person_behind(current_auth()).lower())
+        return mail_rules.MailOptions(person=person_behind(current_auth(), input.org).lower())
     # The threads become the source's copies, which every member of the mailbox reads.
     await source_ops.require_source_admin(
         input.org, input.namespace, "a namespace administrator uploads mail for a mailbox"

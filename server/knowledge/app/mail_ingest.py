@@ -331,7 +331,12 @@ async def _write_mailbox(
     thread's write stopped later leaves no stored part without its row. A thread a write
     refuses is named by its refusal (`_refused_as`)."""
     src, mailbox = turn.src, plan.mailbox
-    gate = mail_guard.ThreadGate(src, turn.detail, functools.partial(turns.turn_terms, turn))
+    gate = mail_guard.ThreadGate(
+        src,
+        turn.detail,
+        functools.partial(turns.turn_terms, turn),
+        members=True,  # each list the job writes is held to its mailbox's report (`list_for`)
+    )
     if rule := await gate.rule(mailbox):
         raise JobFailed(rules.REFUSED, rules.refused_text(mailbox, rule))
     access: access_list.AccessList | None = None
