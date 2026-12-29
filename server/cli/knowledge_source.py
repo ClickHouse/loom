@@ -4398,10 +4398,10 @@ def _affected_lines(out: Mapping[str, Any]) -> list[str]:
         f" re-derived {_record_ids(d.get('rederive'))}"
         for d in listed
     ]
-    if total > len(listed):
+    if (more := total - len(listed)) > 0:
         lines.append(
-            f"…and {total - len(listed)} more kept decisions whose versions move or are "
-            "stated again."
+            f"…and {more} more kept {'decision' if more == 1 else 'decisions'} whose versions "
+            "move or are stated again."
         )
     return lines
 

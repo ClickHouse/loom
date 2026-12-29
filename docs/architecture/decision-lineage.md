@@ -2081,20 +2081,21 @@ reader still reads, so it is split by version rather than moved whole.
 
 - **Which decisions.** The source's unreviewed decisions retire as on a widening: the
   mirror mines them again from the copies. So does an unreviewed decision another source
-  supports too when a document of the source wrote one of its versions that the other
-  source keeps live (`decision_moves.retire_shared`): left in the collection, that
-  document's words would stay readable to every reader of it. Once it is withdrawn, the
-  other source's documents whose live edges it dropped are asked to be mined again at
-  their revision (`decision_moves.mine_again`, through the mining row's compare keys), so
-  they state the decision again from their own words; each is a whole mining billed to
-  its source's budget. An ask not sent leaves the decision to come back at that
-  document's next change, and the run counts that document (`Narrowed.unasked`): no
-  later run finds it, since its edges left with the decision, so the switch's own run
-  names the count `documents_unasked` in the answer's `degraded`, and a retirement pass
-  adds it to its `narrowed_unasked`. Each decision the frozen rule keeps and that a live
-  or kept own edge from the source's documents supports is split, whatever its other
-  sources. A run finds all of them in one read of the source's lineage
-  (`decision_moves.narrowing_of`).
+  supports too that holds words only the source's documents gave
+  (`decision_moves.retire_shared`): a version no other source supports, one a document
+  of the source wrote that the other source keeps live, or versions that read none, when
+  which of them came from the source is not known. Left in the collection, those words
+  would stay readable to every reader of it. Once it is withdrawn, the other source's
+  documents whose live edges it dropped are asked to be mined again at their revision
+  (`decision_moves.mine_again`, through the mining row's compare keys), so they state
+  the decision again from their own words; each is a whole mining billed to its source's
+  budget. An ask not sent leaves the decision to come back at that document's next
+  change, and the run counts that document (`Narrowed.unasked`): no later run finds it,
+  since its edges left with the decision, so the switch's own run names the count
+  `documents_unasked` in the answer's `degraded`, and a retirement pass adds it to its
+  `narrowed_unasked`. Each decision the frozen rule keeps and that a live or kept own
+  edge from the source's documents supports is split, whatever its other sources. A run
+  finds all of them in one read of the source's lineage (`decision_moves.narrowing_of`).
 - **The split.** Each version is judged by its own live lineage (`decision_split.split`).
   One no other source supports moves to the mirror, into one decision for each list
   origin of the items that support it. One another source supports stays; when an item
@@ -2215,51 +2216,52 @@ reader still reads, so it is split by version rather than moved whole.
   judges alone.
 - **Left and run again.** One run of a source's split works at a time, under its lease:
   the switch's and its retirement's never split the same decisions together, and a run
-  that finds another holding the lease does nothing. A run starts no decision's retire or
-  split once its time is spent (the request's `decision_moves.SWITCH_BUDGET_S`, or the
-  retirement pass's budget), and a split once started runs to its end. A decision whose
-  mutations are behind, whose split changed under the lease, whose copy's key was
+  that finds another holding the lease does nothing. A run starts no decision's retire
+  or split once its time is spent (the request's `decision_moves.SWITCH_BUDGET_S`, or
+  the retirement pass's budget), and a split once started runs to its end. A decision
+  whose mutations are behind, whose split changed under the lease, whose copy's key was
   refused, whose purge was not confirmed, whose writer's own edit the split would lose
-  (`edited`), whose versions read none, the extractor holding no active record of it
-  (`unread`), that a person stood behind since the run's read (`kept`) or that the run
-  had no time to start (`later`) is named in `decisions_left` in the answer's `degraded`,
-  and keeps the source's edges. The retirement of the copies the switch left in the
-  collection (`source_retirements`) splits the source's decisions again first and holds
-  the retirement while a decision a rerun may split is left, so their edges still name
-  the source's documents. While it holds, the source's next full turn, which waits for
-  the retirement, sends no document to the mirror, and another switch of the source's
-  `access` answers `SOURCE_RETIRING`. A decision left `edited` or `refused` waits for a
-  person, not a rerun (`decision_narrowing.FINAL_REASONS`), so once every decision left
-  is one of those the copies retire at once, each such decision staying in the collection
-  with its versions. Otherwise the hold lasts a day at most (`SPLIT_WAIT_SECONDS`), past
-  which the copies retire. The switch marks the split owed in the source's sync state
-  (`source_narrowing.SPLIT_OWED`, the entry's time, which names the change) in the state
-  write that queues its full turn, under the lease that queues the entry. Once no
-  retirement entry of the source waits, each pass of the copy age scan runs the split
-  again, within the scan's time, and clears the mark once a run leaves no decision, or
-  once the source is read by the whole collection again; while the entry waits, its own
-  pass runs the split instead. A decision left for a person keeps the mark, so each scan
-  counts it again while it stays readable to the whole collection. A run that leaves
-  only such decisions is noted beside the mark (`source_retirements.SPLIT_HELD`: the
-  switch, when it ran and how many it left), and for an hour after it
-  (`SPLIT_HELD_SECONDS`) each scan counts them from the note instead of running the
-  split, which would read each one's review state and history again while nothing
-  changes until a person acts; the first scan past that hour runs the split, which
-  splits one a person freed meanwhile. A retirement run that leaves any decision, or
-  raises, writes the mark when the switch did not (an entry a build N-1 switch queued), reading the state before it takes
-  the sources lease. The split's lease keeps the scan's run and the retirement's apart.
-  A decision so left keeps its edges from the source's documents, `kept` once the copies
-  retire, which the split counts as it counts a live edge. The switch's
-  `decisions_left` note names each decision its run left for a person, by
-  reason (`edited: <key>; refused: <key>`), so the admin who made the switch learns
-  which decisions stay readable to the whole collection. The retirement worker's runs
-  are private work, whose log lines are dropped, so each pass counts what they leave,
-  with no key or address, in its status row (the `counts` of the
-  `knowledge_source_retire` entry of `GET /v1/admin/workers.status`):
-  `narrowed_for_a_person`, the decisions left for a person, and `narrowed_unasked`, the
-  documents left unasked to be mined again. Each run queues under the same change id
-  (the switch's source id and when its retirement entry was queued), so a version queued
-  once is not queued twice.
+  (`edited`), that a person stands behind and whose versions read none, the extractor
+  holding no active record of it (`unread`), that a person stood behind since the run's
+  read (`kept`) or that the run had no time to start (`later`) is named in
+  `decisions_left` in the answer's `degraded`, and keeps the source's edges. The
+  retirement of the copies the switch left in the collection (`source_retirements`)
+  splits the source's decisions again first and holds the retirement while a decision a
+  rerun may split is left, so their edges still name the source's documents. While it
+  holds, the source's next full turn, which waits for the retirement, sends no document
+  to the mirror, and another switch of the source's `access` answers `SOURCE_RETIRING`.
+  A decision left `edited`, `refused` or `unread` waits for a person, or for a record of
+  its versions, not a rerun (`decision_narrowing.FINAL_REASONS`), so once every decision
+  left is one of those the copies retire at once, each such decision staying in the
+  collection with its versions. Otherwise the hold lasts a day at most
+  (`SPLIT_WAIT_SECONDS`), past which the copies retire. The switch marks the split owed
+  in the source's sync state (`source_narrowing.SPLIT_OWED`, the entry's time, which
+  names the change) in the state write that queues its full turn, under the lease that
+  queues the entry. Once no retirement entry of the source waits, each pass of the copy
+  age scan runs the split again, within the scan's time, and clears the mark once a run
+  leaves no decision, or once the source is read by the whole collection again; while
+  the entry waits, its own pass runs the split instead. A decision left for a person
+  keeps the mark, so each scan counts it again while it stays readable to the whole
+  collection. A run that leaves only such decisions is noted beside the mark
+  (`source_retirements.SPLIT_HELD`: the switch, when it ran and how many it left), and
+  for an hour after it (`SPLIT_HELD_SECONDS`) each scan counts them from the note
+  instead of running the split, which would read each one's review state and history
+  again while nothing changes until a person acts; the first scan past that hour runs
+  the split, which splits one a person freed meanwhile. A retirement run that leaves any
+  decision, or raises, writes the mark when the switch did not (an entry a build N-1
+  switch queued), reading the state before it takes the sources lease. The split's lease
+  keeps the scan's run and the retirement's apart. A decision so left keeps its edges
+  from the source's documents, `kept` once the copies retire, which the split counts as
+  it counts a live edge. The switch's `decisions_left` note names each decision its run
+  left for a person, by reason (`edited: <key>; refused: <key>; unread: <key>`), so the
+  admin who made the switch learns which decisions stay readable to the whole
+  collection. The retirement worker's runs are private work, whose log lines are
+  dropped, so each pass counts what they leave, with no key or address, in its status
+  row (the `counts` of the `knowledge_source_retire` entry of
+  `GET /v1/admin/workers.status`): `narrowed_for_a_person`, the decisions left for a
+  person, and `narrowed_unasked`, the documents left unasked to be mined again. Each run
+  queues under the same change id (the switch's source id and when its retirement entry
+  was queued), so a version queued once is not queued twice.
 - **Rollout.** Nothing is split before every live server reads a scoped key (migration
   519, rule 1059): until then a run reads only whether a decision holds a live or kept
   edge from the source's documents (one key at most). When one does, it answers

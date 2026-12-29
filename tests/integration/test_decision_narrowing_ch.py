@@ -11,8 +11,9 @@ leaves, said later, revises it; parts with no version in common each become a ne
 decision and the collection's is purged, a version the extractor retired before the
 narrowing being no writer's edit to keep; a part of two versions is copied oldest first;
 a version no source can state again leaves with its item; an unreviewed decision another
-source supports retires when an item of the source wrote its words, and the other
-source's document is asked to be mined again, which states the decision again from that
+source supports retires when an item of the source wrote its words, a version the
+other source keeps live or a later one only the item supports, and the other source's
+document is asked to be mined again, which states the decision again from that
 document's words alone. The decision that keeps its id leaves without the proposal and
 the edge another document of the source gave it; a copy cut off after its first version
 goes on from it; a version another source states again is queued under the change, and
@@ -241,26 +242,33 @@ async def _precedents(org: str, subject: str) -> list[DecisionRow]:
     return await asyncio.create_task(call())
 
 
+@pytest.mark.parametrize(
+    "said",
+    [
+        [("We retry three times.", [(dm.SOURCE, ITEM), (dm.OTHER, WIDE)])],
+        [
+            ("We retry three times.", [(dm.OTHER, WIDE)]),
+            ("We retry five times.", [(dm.SOURCE, ITEM)]),
+        ],
+    ],
+    ids=["a version both state", "a later version only the item states"],
+)
 async def test_an_unreviewed_decision_another_source_supports_retires_when_an_item_wrote_it(
-    org: str,
+    org: str, said: list[tuple[str, list[tuple[str, str]]]]
 ) -> None:
     # WIDE's words state the decision the fake model mines from them, under its key.
     await lineage.add(org, dm.COLLECTION, WIDE, v.doc(v.THREE))
-    key, _ids = await dm.versioned(
-        org,
-        v.SECTION,
-        [("We retry three times.", [(dm.SOURCE, ITEM), (dm.OTHER, WIDE)])],
-        pinned=False,
-    )
+    key, _ids = await dm.versioned(org, v.SECTION, said, pinned=False)
     assert key == v.key()
     counts, listed = await decision_narrowing.preview(org, dm.COLLECTION, dm.SOURCE)
     assert (counts.move, counts.retire, listed) == (0, 1, [])
     mined = await _mined_rows(org, [WIDE, ITEM])
 
-    # Nobody reviewed it and ITEM wrote its words: it retires, every edge dropped, WIDE's
-    # too, so the collection keeps none of ITEM's words; nothing goes to the mirror, which
-    # mines ITEM's copy again. WIDE's mining row turns pending, asking for the key, so its
-    # next mining states the decision again from WIDE's words; ITEM's row is left as it is.
+    # Nobody reviewed it and ITEM wrote words of it, a version WIDE keeps live or one only
+    # ITEM supports: it retires, every edge dropped, WIDE's too, so the collection keeps
+    # none of ITEM's words; nothing goes to the mirror, which mines ITEM's copy again.
+    # WIDE's mining row turns pending, asking for the key, so its next mining states the
+    # decision again from WIDE's words; ITEM's row is left as it is.
     out = await dm.narrow(org)
     assert (out.retired, out.moved, out.split, out.left) == ([key], [], [], {})
     assert (await lineage.rows(org, dm.COLLECTION))[key]["tombstoned_at"] is not None

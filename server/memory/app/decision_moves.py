@@ -485,8 +485,8 @@ async def narrowing_of(
     the unreviewed ones only those documents support (key to memory id), which retire whole
     (`retire_unreviewed`), and the ones it judges by version (`decision_narrowing`): each a
     person or a process stands behind, whatever else supports it, and each unreviewed one
-    another source supports too, which retires when a document of the source wrote one of
-    its versions (`retire_shared`)."""
+    another source supports too, which retires when it holds words only those documents
+    gave (`retire_shared`)."""
     docs = _docs(namespace, source_name, "")
     judged = await _judge(org, docs, await _source_keys(org, docs), whole=False)
     found = _found(judged, docs)
@@ -649,7 +649,7 @@ async def retire_shared(
 ) -> tuple[list[str], dict[str, str]]:
     """Retire the unreviewed decisions `ids` (key to memory id) of `namespace` that
     `source_name`'s documents there support while another source supports them too, as a
-    narrowing does with one of whose versions a document of the source wrote
+    narrowing does with one that holds words only the source's documents gave
     (`decision_narrowing`): every live or kept own edge dropped, the other source's too,
     whose documents are then asked to be mined again (`mine_again`), so the decision is
     stated again from their words alone; each one an ask did not reach is added to

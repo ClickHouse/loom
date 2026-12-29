@@ -683,6 +683,7 @@ def test_a_narrowing_names_each_decision_left_for_a_person_with_why(
         "decision:a": "edited",
         "decision:c": "busy",
         "decision:d": "edited",
+        "decision:e": "unread",
     }
 
     async def split(
@@ -695,7 +696,7 @@ def test_a_narrowing_names_each_decision_left_for_a_person_with_why(
         asyncio.run(assigned._narrow_decisions(registry.rows["notes"], "2026-03-01T09:00:00+00:00"))
     assert [str(n) for n in noted] == [
         "knowledge.source.worker_assign: decisions_left "
-        "(edited: decision:a, decision:d; refused: decision:b)"
+        "(edited: decision:a, decision:d; refused: decision:b; unread: decision:e)"
     ]
 
 

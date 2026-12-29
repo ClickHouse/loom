@@ -910,10 +910,9 @@ async def test_nothing_is_split_before_every_server_reads_a_scoped_key(
 
 @pytest.fixture
 def narrowing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """`narrow` with its reads replaced: the decisions read (`reads`), each a person
-    stands behind unless `frozen` names it with '', those found whose versions read none
-    (`unread`), the mirrors made, the unreviewed ones
-    retired whole (`unreviewed`, with whether the run's time was spent then) and those
+    """`narrow` with its reads replaced: the decisions read (`reads`) and those found
+    whose versions read none (`unread`), each a person stands behind unless `frozen` names
+    it with '', the mirrors made, the unreviewed ones retired whole (`unreviewed`, with whether the run's time was spent then) and those
     another source supports (`shared`, likewise), the splits started, and each decision's
     outcome and the documents its split leaves unasked (`unasked`) by key, and those the
     shared retire leaves unasked (`shared_unasked`). A person stood behind
@@ -940,7 +939,7 @@ def narrowing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             for k, r in held["reads"].items()
         }
         unread: Any = SimpleNamespace(memory_id="m-u")
-        found |= {k: Found(unread, [], "pinned") for k in held["unread"]}
+        found |= {k: Found(unread, [], held["frozen"].get(k, "pinned")) for k in held["unread"]}
         unreviewed = {"decision:gone": "m-gone", "decision:held": "m-held", "decision:since": "m-s"}
         return unreviewed, found
 
@@ -1095,32 +1094,39 @@ async def test_no_retire_or_split_starts_once_the_runs_time_is_spent(
 async def test_an_unreviewed_decision_another_source_supports_retires_when_an_item_wrote_it(
     narrowing: dict[str, Any],
 ) -> None:
-    """An unreviewed decision one of whose versions an item wrote while another source
-    keeps it live retires, never split, so the collection keeps none of the item's words;
-    one whose version the item only supports, in the other source's words, is left as it
-    is. A document the retire's ask did not reach is counted, with no split to run."""
+    """An unreviewed decision another source supports retires, never split, so the
+    collection keeps none of an item's words, when an item wrote a version the other source
+    keeps live, when a later version only an item supports would move, or when its versions
+    read none, so which of them an item gave is not known; one whose version the item only
+    supports, in the other source's words, is left as it is. A document the retire's ask
+    did not reach is counted, with no split to run."""
     wrote = SplitPlan((_split("r1", "rederive", "a", wide=(WIDE,)),), (_part("a", "r1"),), "a")
+    revised = SplitPlan(
+        (_split("r1", "stay", wide=(WIDE,)), _split("r2", "move", "a")), (_part("a", "r2"),), None
+    )
     supports = SplitPlan((_split("r1", "stay", "a", wide=(WIDE,)),), (_part("a", "r1"),), None)
-    narrowing["reads"] = {
-        "decision:wrote": dataclasses.replace(_read(wrote), memory_key="decision:wrote"),
-        "decision:supports": dataclasses.replace(_read(supports), memory_key="decision:supports"),
-    }
-    narrowing["frozen"] = {"decision:wrote": "", "decision:supports": ""}
+    plans = {"decision:wrote": wrote, "decision:revised": revised, "decision:supports": supports}
+    narrowing["reads"] = {k: dataclasses.replace(_read(p), memory_key=k) for k, p in plans.items()}
+    narrowing["unread"] = ["decision:unread"]
+    narrowing["frozen"] = dict.fromkeys([*plans, "decision:unread"], "")
     narrowing["shared_unasked"] = [WIDE]
     out = await _narrow(narrowing)
-    assert narrowing["shared"] == [({"decision:wrote": "m-1"}, False)]
-    assert out.retired == ["decision:gone", "decision:wrote"]
+    shared = {"decision:revised": "m-1", "decision:unread": "m-u", "decision:wrote": "m-1"}
+    assert narrowing["shared"] == [(shared, False)]
+    assert out.retired == ["decision:gone", *sorted(shared)]
+    assert out.left == {"decision:held": "left", "decision:since": "kept"}
     assert out.unasked == 1
     assert (narrowing["started"], narrowing["made"]) == ([], [])
 
 
-async def test_a_decision_whose_versions_read_none_is_left_for_a_later_run(
+async def test_a_kept_decision_whose_versions_read_none_is_left_for_a_person(
     narrowing: dict[str, Any],
 ) -> None:
-    """A decision the run's read of the lineage found whose versions read none, the
-    extractor holding no active record of it, keeps the source's edges: it is named
-    `unread`, which holds the copies the switch left for a later run, never passed over
-    as though nothing were left."""
+    """A decision a person stands behind that the run's read of the lineage found whose
+    versions read none, the extractor holding no active record of it, keeps the source's
+    edges: it is named `unread`, never passed over as though nothing were left, and no
+    rerun splits it until a record of it is written, so it is final, as a decision left
+    for a person is, never holding the copies or running the owed split each scan."""
     narrowing["unread"] = ["decision:unread"]
     out = await _narrow(narrowing)
     assert out.left == {
@@ -1128,14 +1134,15 @@ async def test_a_decision_whose_versions_read_none_is_left_for_a_later_run(
         "decision:since": "kept",
         "decision:unread": "unread",
     }
-    assert narrowing["started"] == []
-    assert not dn.Narrowed(left={"decision:unread": "unread"}).final
+    assert narrowing["started"] == [] and narrowing["shared"] == []
+    left = dn.Narrowed(left={"decision:unread": "unread"})
+    assert left.final and not left.rerun_may_split and not left.settled
 
 
 @pytest.mark.parametrize(
     ("left", "final"),
     [
-        ({"decision:a": "edited", "decision:b": "refused"}, True),
+        ({"decision:a": "edited", "decision:b": "refused", "decision:c": "unread"}, True),
         ({"decision:a": "edited", "decision:b": "busy"}, False),
         ({}, False),
     ],

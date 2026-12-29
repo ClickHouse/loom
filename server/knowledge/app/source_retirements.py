@@ -579,16 +579,16 @@ async def _decisions_split(
     the pass's time, which finds only what an earlier run left and leaves the decisions it
     had no time to start for the next pass; or each decision it left was left for a reason
     no rerun changes (`Narrowed.final`: a writer's own edit the split would lose, a copy's
-    key the mirror holds otherwise), which stays in the namespace with its versions; or
-    the entry waited SPLIT_WAIT_SECONDS. Short of those, the entry waits, so a decision
-    left while the namespace's mutations were behind, or every one while not every live
-    server reads a scoped decision key (`waiting`), is split before the copies go; it
-    waits for a split another run holds whatever its age. What the run leaves is counted
-    into `found` (`Expired.add_split`), and a run that raises is noted on the pass. A run
-    that leaves any decision, or raises, marks the split owed when the switch did not
-    (`source_narrowing.owe_split`), before the copies may retire, so the copy age scan
-    runs it again however the copies retire: by this entry, or at once by a build whose
-    retirement runs no split."""
+    key the mirror holds otherwise, versions no active record holds), which stays in the
+    namespace with its versions; or the entry waited SPLIT_WAIT_SECONDS. Short of those,
+    the entry waits, so a decision left while the namespace's mutations were behind, or
+    every one while not every live server reads a scoped decision key (`waiting`), is
+    split before the copies go; it waits for a split another run holds whatever its age.
+    What the run leaves is counted into `found` (`Expired.add_split`), and a run that
+    raises is noted on the pass. A run that leaves any decision, or raises, marks the
+    split owed when the switch did not (`source_narrowing.owe_split`), before the copies
+    may retire, so the copy age scan runs it again however the copies retire: by this
+    entry, or at once by a build whose retirement runs no split."""
     rerun = True  # a run that raised waits as one that left a decision a rerun may split
     try:
         out = await source_narrowing.split_decisions(src, item.queued_at, run.budget.exhausted)

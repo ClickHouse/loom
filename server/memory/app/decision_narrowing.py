@@ -89,9 +89,10 @@ CAUSE: Final = "narrowed"
 # renewing it; a live run renews it
 LEASE_TTL_S: Final = 60.0
 # The reasons a decision is left that no later run changes, since each waits for a
-# person: a writer's own edit the split would lose, and a copy's key the mirror holds
-# otherwise.
-FINAL_REASONS: Final = frozenset({"edited", "refused"})
+# person: a writer's own edit the split would lose, a copy's key the mirror holds
+# otherwise, and a decision a person stands behind whose versions read none, the
+# extractor holding no active record of it, which no run splits until one is written.
+FINAL_REASONS: Final = frozenset({"edited", "refused", "unread"})
 
 Outcome = Literal["moved", "split", "none"]
 # A decision's head version and review count, as its copies were made from it.
@@ -216,11 +217,15 @@ def _scenario(versions: Sequence[VersionRead]) -> str:
     return "" if held is None else str(held.texts.get("scenario") or "")
 
 
-def _retires(found: Found, read: _Read) -> bool:
+def _retires(found: Found, read: _Read | None) -> bool:
     """Whether a narrowing retires the unreviewed decision `found` another source supports
-    too: a document of the source wrote a version the other source keeps live, whose words
-    would otherwise stay readable to every reader of the collection (`rederive`)."""
-    return not found.frozen and bool(read.plan.rederived)
+    too, whose item's words would otherwise stay readable to every reader of the
+    collection: a version only the source's documents support (`move`), or one a document
+    of the source wrote that the other source keeps live (`rederive`); or its versions read
+    none (`read` None), so which of them a document of the source gave is not known."""
+    if found.frozen:
+        return False
+    return read is None or bool(read.plan.moving or read.plan.rederived)
 
 
 async def preview(org: str, collection: str, source_name: str) -> tuple[MoveCounts, list[Affected]]:
@@ -235,7 +240,7 @@ async def preview(org: str, collection: str, source_name: str) -> tuple[MoveCoun
     scenario. A preview of this moment: mining changes it."""
     counts, found = await decision_moves.narrowing_preview(org, collection, source_name)
     reads = await _read(org, collection, source_name, found) if found else {}
-    retiring = sum(1 for k, r in reads.items() if _retires(found[k], r))
+    retiring = sum(1 for k, f in found.items() if _retires(f, reads.get(k)))
     held = await label_scope.scope(org, [collection])
     affected = [
         Affected(
@@ -265,7 +270,7 @@ async def narrow(
 ) -> Narrowed:
     """A source of `collection` read by the whole collection is now read per item: its
     unreviewed decisions retire, and so does each unreviewed one another source supports
-    one of whose versions a document of it wrote (`_retires`), and each kept decision an
+    that holds words only a document of it gave (`_retires`), and each kept decision an
     item of it supports is split (`_narrow_one`) into the collection's mirror, which
     `mirror_of` answers (made when the collection has none and a decision is split), as the
     sync worker. `source_id` names the source's copies in the mirror
@@ -307,9 +312,9 @@ async def _narrow(
 ) -> Narrowed:
     """`narrow`'s run, under the source's lease, from one read of the source's lineage
     (`decision_moves.narrowing_of`). An unreviewed decision that a person stood behind
-    since that read is left `kept`, for the next run to split, and one that read found
-    whose versions read none (`_read`) is left `unread`, keeping the source's edges, so
-    the copies the switch left wait for a later run."""
+    since that read is left `kept`, for the next run to split, and one a person stands
+    behind whose versions read none (`_read`) is left `unread`, keeping the source's
+    edges, until a run reads them; an unreviewed one retires (`_retires`)."""
     out = Narrowed()
     unasked: set[DocRef] = set()  # `_Change.unasked`, which the run's retires add to too
     with acting_as(SYNC_WORKER_ACTOR):
@@ -318,8 +323,9 @@ async def _narrow(
             org, collection, source_name, unreviewed, spent=spent
         )
         reads = await _read(org, collection, source_name, found) if found else {}
-        out.left |= dict.fromkeys(sorted(found.keys() - reads.keys()), "unread")
-        shared = {k: str(r.head.memory_id) for k, r in reads.items() if _retires(found[k], r)}
+        unread = sorted(k for k, f in found.items() if f.frozen and k not in reads)
+        out.left |= dict.fromkeys(unread, "unread")
+        shared = {k: str(f.row.memory_id) for k, f in found.items() if _retires(f, reads.get(k))}
         if shared:
             retired, held = await decision_moves.retire_shared(
                 org, collection, source_name, shared, spent=spent, unasked=unasked

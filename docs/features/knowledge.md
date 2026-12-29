@@ -1820,10 +1820,11 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   `Loses reach:` and `Decisions kept:` lines, and the dashboard's review shows them before
   the save. Once the switch is stored, the unreviewed ones are removed and mined again
   from the mirror's copies. An unreviewed decision another source also supports is
-  removed too when one of this source's documents wrote one of its versions, and that
-  source's documents are mined again, within its budget, to state it from their own
-  words; the answer's `degraded` counts those the switch could not ask
-  (`documents_unasked`), whose decision comes back at their next change. Each kept
+  removed too when it holds words only this source's documents gave (a version no other
+  source supports, or one this source's document wrote), and the other source's
+  documents are mined again, within its budget, to state it from their own words; the
+  answer's `degraded` counts those the switch could not ask (`documents_unasked`), whose
+  decision comes back at their next change. Each kept
   decision is split by version: a version only the source's documents support moves to
   a decision only each document's readers see, and one another source
   also supports stays, stated again from that source's words when the source's document
@@ -1835,10 +1836,11 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   leaves because it changed while its copies were made or the store was busy is split
   again before the copies the switch retires are removed; meanwhile the source sends
   nothing to the mirror and another switch of it answers `SOURCE_RETIRING`. One a rerun
-  cannot split, because a writer's own edit through `memory.update_by_id` would be lost
-  or its copy's key holds another decision, does not hold the copies: the answer's
-  `decisions_left` note names it, by reason (`edited: <key>; refused: <key>`). Once
-  nothing a rerun may split is left, or after a day, the copies go. A split still owed
+  cannot split, because a writer's own edit through `memory.update_by_id` would be lost,
+  its copy's key holds another decision or the extractor holds no record of its
+  versions, does not hold the copies: the answer's `decisions_left` note names it, by
+  reason (`edited: <key>; refused: <key>; unread: <key>`). Once nothing a rerun may
+  split is left, or after a day, the copies go. A split still owed
   then is run again by the worker that retires copies until it leaves nothing, once an
   hour while all it leaves waits for a person, and a decision left for a person stays
   readable to the whole collection until a run splits it: that worker's status counts

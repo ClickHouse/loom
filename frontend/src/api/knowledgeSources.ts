@@ -980,7 +980,7 @@ export interface MailboxVerdict {
  *  stay, and those of them re-derived from the collection's other sources. */
 export interface AffectedDecision {
   memory_key: string;
-  /** "" for a sensitive decision. */
+  /** "" for a sensitive decision, and for one whose row the caller does not read. */
   scenario: string;
   moving: string[];
   staying: string[];

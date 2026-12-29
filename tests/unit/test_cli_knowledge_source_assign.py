@@ -217,25 +217,33 @@ def _affected(n: int) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("tty", [False, True])
+@pytest.mark.parametrize(
+    ("total", "more"),
+    [(103, "100 more kept decisions"), (4, "1 more kept decision")],
+    ids=["many past the list", "one past the list"],
+)
 def test_a_narrowing_that_moves_kept_decisions_lists_them_and_changes_nothing(
     server: _Server,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     tty: bool,
+    total: int,
+    more: str,
 ) -> None:
     """Fails when a narrowing whose preview lists kept decisions is sent without
     `--move-decisions`, at a terminal or not, or does not print each decision with its key
     and record ids (a sensitive one's with no scenario and no stray space), the line for
-    those past the list, the move line and that nothing was changed, and exit 2."""
+    those past the list, singular for one, the move line and that nothing was changed, and
+    exit 2."""
     monkeypatch.setattr("sys.stdin.isatty", lambda: tty)
-    server.previewed = _affected(103)
+    server.previewed = _affected(total)
     assert run_source([*ASSIGN, "--access", "mirrored"]) == 2
     assert [op for op, _ in server.requests] == ["knowledge.source.worker_assign_preview"]
     assert capsys.readouterr().err.splitlines() == [
         "decision:storage storage retries: moving r1, r2; staying r3; re-derived r3",
         "decision:cache cache size: moving r4; staying none; re-derived none",
         "decision:payroll: moving none; staying r5; re-derived r5",
-        "…and 100 more kept decisions whose versions move or are stated again.",
+        f"…and {more} whose versions move or are stated again.",
         "These versions move to decisions only each document's readers see, or are stated again "
         "from the collection's other sources. Run it again with --move-decisions to apply it.",
         "Nothing was changed.",
