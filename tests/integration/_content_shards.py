@@ -83,7 +83,6 @@ async def shards(dsn: str) -> AsyncIterator[Shards]:
     databases = (f"{prefix}_a", f"{prefix}_b", f"{prefix}_c")
     dedicated_org = f"it-cd-dedicated-{uuid.uuid4().hex[:8]}"
     registered: list[int] = []
-    found = None
     try:
         async with content_directory.writing() as w:
             await content_directory.register_warehouse(
@@ -103,16 +102,13 @@ async def shards(dsn: str) -> AsyncIterator[Shards]:
         for shard in registered:
             await content_migrate.apply_shard(shard)
         a, b, c = registered
-        found = Shards(dsn, writer, search, (a, b), c, dedicated_org, databases)
-        yield found
+        yield Shards(dsn, writer, search, (a, b), c, dedicated_org, databases)
     finally:
-        if found is not None:
-            # A shared database keeps the rows: replaced, no later placement picks them, and no
-            # pass, backup or boot looks for their dropped databases.
-            await found.fetch(
-                "UPDATE loom.content_shards SET state = 'replaced' WHERE shard = ANY($1::bigint[])",
-                registered,
-            )
+        # A shared database keeps the rows, also of a setup that failed: replaced, no later
+        # placement picks them, and no pass, backup or boot looks for their dropped databases.
+        async with content_directory.writing() as w:
+            for shard in registered:
+                await content_directory.set_shard_state(w, shard, content_directory.REPLACED)
         host, _, port = writer.rpartition(":")
         admin = ch.ContentShardClient(host, int(port), "default")
         await admin.connect_once()
