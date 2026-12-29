@@ -3129,7 +3129,7 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `name` | `str` | The source's name as the assignment would store it. |
 | `source_id` | `str` | The stored source's id when the assignment would change it or leave it as it is; '' when it would make the source, whose id the assignment makes. |
 | `created` | `bool` | Whether the assignment would make the source. |
-| `changed` | `bool` | Whether the assignment would write a row; false when the stored assignment is already as sent. |
+| `changed` | `bool` | Whether the assignment would write a row; false when the stored assignment is already as sent and the caller's assignment clears nothing it holds. |
 | `access_rule` | `KnowledgeSourceAccessRule` | Who will read the copies, as knowledge.source.list and knowledge.source.inspect then answer it for the source. |
 | `stores_copy` | `bool` | Whether a copy of each document is stored; true for an assigned source. |
 | `includes_later_matches` | `bool` | Whether documents the items do not name now are included later: true for `listed`, whose container the worker lists on each pass; false for `selected`. |

@@ -6489,7 +6489,7 @@ class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
     # Whether the assignment would make the source.
     created: bool
     # Whether the assignment would write a row; false when the stored assignment is
-    # already as sent.
+    # already as sent and the caller's assignment clears nothing it holds.
     changed: bool
     # Who will read the copies, as knowledge.source.list and knowledge.source.inspect
     # then answer it for the source.

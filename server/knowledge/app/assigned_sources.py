@@ -1546,8 +1546,8 @@ async def handle_knowledge_source_worker_assign_preview(
         # A new source's id is made by the assignment.
         source_id="" if plan.created else plan.row.source_id,
         created=plan.created,
-        # A declaration the source does not hold, or a due stamp the caller's assignment
-        # clears, is a change the assignment writes.
+        # A declaration the source does not hold, or an acknowledgement or due stamp the
+        # caller's assignment clears (`_ack_moved`), is a change the assignment writes.
         changed=plan.changed or card or switched or _ack_moved(plan, as_stored),
         access_rule=rule,
         stores_copy=rule.stores_copy is True,

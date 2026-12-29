@@ -1471,7 +1471,7 @@ its bound: `permission_lag_bound_min_s`, `permission_lag_bound_max_s` and
 `permission_lag_bound_default_s` (0 for a namespace source). Its `changed` counts what
 the same caller's assignment clears, so a person's preview over HTTP of an assignment
 sent again answers `changed: true` where that assignment clears a due stamp, and the
-dashboard's **Edit assignment** saves it. It writes no row, no sync
+dashboard's **Edit assignment** saves it. The preview writes no row, no sync
 state, no audit entry and no idempotency record. It takes no lease either, so it
 describes the moment it read: the assignment makes every check again under the lease,
 and a source another call changed in between is answered by the assignment, not by the
