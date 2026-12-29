@@ -8752,8 +8752,9 @@ copies and lists the others in `alternates`, in rank order, each with its `ref`,
 answer's [read receipts](../architecture/read-receipts.md) name each alternate's passage
 beside the hit's. When its text is the text of
 the copy in that place, it takes that copy's ranking (`similarity`, `distance`, `score`,
-`lexical_score`, `matched_by`, `rerank_score`, `ranked_by`); a hit of other text, such as
-a replacement, keeps its own, so `matched_by` describes the text served. `search.query`'s
+`lexical_score`, `matched_by`, `rerank_score`, `ranked_by`). A [linked passage](#following-links-from-search-results)
+keeps `ranked_by: "link_graph"` and its `link_score` even when the text is identical.
+A hit with different text keeps its own ranking so `matched_by` describes the text served. `search.query`'s
 similarity floor keeps a hit when one of its copies clears it. The answer's
 `dedupe_collapsed` counts the alternates of the hits it serves by `why`, and is absent
 when none has one. A reply a reply budget cuts in its hits leaves the count out, and the
