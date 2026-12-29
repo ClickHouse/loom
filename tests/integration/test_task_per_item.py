@@ -32,6 +32,7 @@ from server.auth.bearer import verify_bearer_header
 from server.auth.context import set_current_auth
 from server.core import per_item_scope, request_work
 from server.core.label_scope import KEPT_PRIVATE_TEXT
+from server.identity.app.per_item_facts import request_facts
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.domain.access_list import AccessList
 from server.operations.registry import ALL_OPERATIONS
@@ -254,10 +255,16 @@ async def test_a_labelled_task_reaches_no_notice_and_a_cursor_reads_past_its_eve
     pages: dict[str, tuple[dict[str, set[str]], int]] = {}
     try:
         for who in ("l", "r"):
-            set_current_auth(await verify_bearer_header(f"Bearer {w.tokens[who]}"))
-            # A request's own work: the check of a labelled line's items marks it, and
-            # admits none where there is none to mark.
-            with request_work.bind(request_work.RequestWork()):
+            auth = await verify_bearer_header(f"Bearer {w.tokens[who]}")
+            set_current_auth(auth)
+            # The per-item scope the op endpoint resolves for a `task.updates` call, in
+            # place of the one this process's earlier calls left bound, and a request's
+            # own work: the check of a labelled line's items marks it, and admits none
+            # where there is none to mark.
+            facts = request_facts("task.updates", auth, transport="http")
+            scope = per_item_scope.resolve(per_item_scope.CensusClass.READ, None, facts)
+            per_item_scope.clear()
+            with per_item_scope.bound(scope), request_work.bind(request_work.RequestWork()):
                 pages[who] = await read(functools.partial(lines.events_served, w.org))
     finally:
         set_current_auth(None)
