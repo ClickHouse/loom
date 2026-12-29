@@ -1807,16 +1807,16 @@ every scope erased while a fault holds; one the server refuses for its content, 
 server takes for two minutes, fails the run. Under the Postgres authority the servers check
 the first ten entries of a bulk call for conflicts and store the rest unchecked
 (`LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES`), since that check ranks the namespace's vectors for
-each entry and would take most of the preload's time. Then the writers and the readers send a request
-a second each over the four orgs, beside a search for the erased text of each erasure
-completed so far, about once a second. The four CPUs of the runner answer that while the
-workers run: past what they answer, the servers refuse most writes and the checks below have
-fewer acknowledged ones to judge. Before each kill of a store the gate sends twelve bulk writes
-over six seconds, so the kill cuts some, or on ClickHouse-only, where no server writes to
-replica 2, leaves parts it has yet to copy. Half of the reads of a key ask for one of its
-org's latest acknowledged writes, since a key drawn at random has seldom been written; the
-report counts, for each fault, the reads whose version the first check below judged
-(`key_reads_judged`).
+each entry and would take most of the preload's time. Then the writers and the readers send
+a request a second each over the four orgs, beside a search for the erased text of each
+erasure completed so far, about once a second. The four CPUs of the runner answer that while
+the workers run: past what they answer, the servers refuse most writes and the checks below
+have fewer acknowledged ones to judge. Before each kill of a store the gate sends twelve
+bulk writes over six seconds, so the kill cuts some, or on ClickHouse-only, where no server
+writes to replica 2, leaves parts it has yet to copy. Half of the reads of a key ask for one
+of its org's latest acknowledged writes, since a key drawn at random has seldom been
+written; the report counts, for each fault, the reads whose version the first check below
+judged (`key_reads_judged`).
 
 Each profile runs one fixed timeline with one seed, both recorded in its artifact with the
 build. The timelines and each phase's budget are in
