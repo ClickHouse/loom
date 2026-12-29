@@ -282,6 +282,7 @@ from server.memory.app import (
     decision_current,
     decision_ends,
     decision_gates,
+    decision_lineage,
     decision_lineage_links,
     decision_lineage_write,
     decision_mirror,
@@ -3122,14 +3123,92 @@ async def _rolling_pass_states(client: _SettingsRecorder) -> None:
     """The rolling leg's read, once a pass, of its sources' sync states, which decide each
     one's window and whether it is swept (`rolling_sweep.run_once`). The fleet gate and the
     removed sources are stood in, and the pass starts past its deadline, so it sweeps
-    nothing."""
+    nothing. The one statement is checked to be the sync-state read by its text: the count
+    alone holds only because the unit suite stands in for the card read
+    (`catalog.read_cards`, `tests/unit/conftest.py`), and would pass for a pass that sent
+    the card read in its place."""
     reads: Any = SimpleNamespace(active_sources=AsyncMock(return_value=[_ASSIGNED]))
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(rolling_sweep, "get_client", lambda: client)
         patch.setattr(machines, "fleet_at", AsyncMock(return_value=True))
         patch.setattr(source_store, "removed_sources", AsyncMock(return_value=[]))
         await rolling_sweep.run_once(stop_at=0.0, reads=reads)
-    assert len(client.sent) == 1
+    states = f"SELECT state_key, state_value, detail FROM {source_store.STATE_TABLE} FINAL"
+    assert [sql.startswith(states) for sql, _ in client.sent] == [True], client.sent
+
+
+async def _rolling_homes(client: _SettingsRecorder) -> None:
+    """The rolling pass's read of the live mirror a mirrored source's copies live in
+    (`rolling_sweep._homed`): a mirror it misses leaves the source with no home, neither
+    swept nor counted overdue."""
+    from server.knowledge.domain.sources import MIRRORED_ACCESS
+
+    src = KnowledgeSource("acme", "docs", "drive", "gdrive", "s3", access=MIRRORED_ACCESS)
+    assert await rolling_sweep._homed([src]) == [src]
+    assert len(client.sent) == 1 and "FROM loom.knowledge_mirrors FINAL" in client.sent[0][0]
+
+
+async def _rolling_heartbeats(client: _SettingsRecorder) -> None:
+    """The rolling leg's read of the older builds' heartbeats
+    (`rolling_sweep._Heartbeats.older_until`), which decides whether a source's decisions
+    are stamped by revision or once a window, and which reads of its edges count. The
+    recorder's row names a live older process."""
+    now = datetime(2026, 6, 1, tzinfo=UTC)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(rolling_sweep, "get_client", lambda: client)
+        bounds = await rolling_sweep._Heartbeats().older_until(now)
+    assert bounds is not None and bounds[0] > now
+    assert len(client.sent) == 1 and "AS newest_age_ms" in client.sent[0][0]
+
+
+async def _rolling_stamp(client: _SettingsRecorder) -> None:
+    """The rolling leg's stamp of the decisions citing a source's copies
+    (`decision_lineage.mark_source`): its read of the source's edges a page at a time, its
+    read of those of the addresses a hold left, and its write's read back, which decide
+    what is stamped and whether the stamping is complete. The first page answers one live
+    edge, which the recorder's read back finds unwritten."""
+    edge = LineageEdge(
+        org="acme",
+        key=_DECISION,
+        doc_namespace="docs",
+        source_uri="https://example.com/a",
+        memory_id="00000000-0000-0000-0000-0000000000d1",
+        section="",
+        doc_revision=1,
+        origin="document",
+        item_type="",
+        item_time=None,
+        quotes=(),
+        outcome_quote_sha256="",
+        check_flags=(),
+        state="live",
+        cause="",
+        kept_by="",
+        pass_id="",
+        source_name="notes",
+        version=1,
+    )
+    real = decision_sources.edges_of_source
+
+    async def page(*args: Any, **kwargs: Any) -> list[LineageEdge]:
+        await real(*args, **kwargs)
+        return [edge]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(decision_sources, "edges_of_source", page)
+        for uris in (None, [edge.source_uri]):
+            marked = await decision_lineage.mark_source(
+                "acme",
+                "docs",
+                "notes",
+                cause=rolling_sweep.CAUSE,
+                pass_id="p1",
+                held=lambda _uri: False,
+                uris=uris,
+            )
+            assert marked.marked == 0
+    # The page, the rewrite, its read back, and the addresses' edges.
+    assert len(client.sent) == 4
 
 
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
@@ -4821,6 +4900,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # sweep's read again under its leases, at sequential consistency.
     "rolling pass's sync states": _rolling_pass_states,
     "rolling sweep's sync state": _sequential(lambda c: rolling_sweep._read_state(_ASSIGNED)),
+    # The rolling leg's other reads that decide what it sweeps and stamps: the removed
+    # sources, the mirrors its sources' copies live in, the older builds' heartbeats, and
+    # the edges it stamps.
+    "rolling leg's removed sources": lambda c: source_store.removed_sources(
+        rolling_sweep.ROLLING_KINDS,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "rolling pass's mirrors": _rolling_homes,
+    "rolling leg's heartbeats": _rolling_heartbeats,
+    "rolling stamp's edges": _rolling_stamp,
     # A declassification's confirm widens exactly the rows its selection reads, and a
     # reviewed confirm settles the writes these read.
     "declassify selection": lambda c: declassify_store.select(

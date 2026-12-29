@@ -209,12 +209,16 @@ async def run_once(*, stop_at: float, reads: PassReads) -> Tally:
 
 
 async def _homed(sources: Sequence[KnowledgeSource]) -> list[KnowledgeSource]:
-    """Each source naming its namespace's live mirror (`mirrors.homed_all`), one read an
-    org."""
+    """Each source naming its namespace's live mirror (`mirrors.homed_all`), one decision
+    read an org: a mirror it misses leaves a mirrored source with no home, neither swept
+    nor counted overdue."""
     by_org: dict[str, list[KnowledgeSource]] = defaultdict(list)
     for s in sources:
         by_org[s.org].append(s)
-    return [s for org, some in sorted(by_org.items()) for s in await mirrors.homed_all(org, some)]
+    with decision_reads():
+        return [
+            s for org, some in sorted(by_org.items()) for s in await mirrors.homed_all(org, some)
+        ]
 
 
 def _state_key(src: KnowledgeSource) -> tuple[str, str, str]:
@@ -681,12 +685,14 @@ class _Heartbeats:
         `MAIL_TERMS_MIGRATION`, may have written: the newest heartbeat of such a process,
         kept after it stopped (`instances.read_below_both`), or `now` while one is live,
         plus the live window and the shutdown drain it may still write in. None while the
-        heartbeats cannot be read."""
+        heartbeats cannot be read. A decision read: it decides whether the edges are
+        stamped by revision or once a window, and which reads of them count."""
         if self._read is None:
             try:
-                below = await instances.read_below_both(
-                    get_client(), ROLLING_MINING_MIGRATION, MAIL_TERMS_MIGRATION
-                )
+                with decision_reads():
+                    below = await instances.read_below_both(
+                        get_client(), ROLLING_MINING_MIGRATION, MAIL_TERMS_MIGRATION
+                    )
             except Exception as e:  # noqa: BLE001 — unread heartbeats stamp no decision, and the sweep goes on
                 log.warning(
                     "rolling decisions not stamped: heartbeats unread: %s", type(e).__name__
