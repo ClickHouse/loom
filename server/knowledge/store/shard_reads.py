@@ -508,8 +508,8 @@ def grep_sizes_sql(
     posting key) pairs its narrowing found, or else of the `window` documents of `ns_ids`,
     in key order from `start` (ns_id, doc_key; past it unless `inclusive`), each passing
     when it is live and passes the head check, and each passing one's `size`: its version's
-    last window end, a plain measure of its text in characters, read from `segments`' key
-    and window ends alone. One row a passing head, and one of the last head read (`last`),
+    text length in characters, its last segment's end, read from `segments`' key and plain
+    `text_end` alone. One row a passing head, and one of the last head read (`last`),
     passing or not, with `read`, the heads read."""
     params: dict[str, Any] = {"org_id": org_id, "ns": list(ns_ids), "window": window}
     past = _past(params, "doc_key", start, inclusive=inclusive)
@@ -522,7 +522,7 @@ def grep_sizes_sql(
     items = [
         heads,
         f"ok AS (SELECT h.*, toUInt8({' AND '.join(terms)}) AS passed FROM h)",
-        "sizes AS (SELECT ns_id, doc_key, content_version, max(window_end) AS size FROM segments "
+        "sizes AS (SELECT ns_id, doc_key, content_version, max(text_end) AS size FROM segments "
         f"WHERE org_id = {{org_id:UInt64}} AND ns_id IN {{ns:Array(UInt64)}} AND {version} IN "
         f"(SELECT {version[1:-1]} FROM ok WHERE passed = 1) "
         "GROUP BY ns_id, doc_key, content_version)",
@@ -543,12 +543,12 @@ def grep_sql(
     ns_ids: Sequence[int],
     scope: AccessScope,
     check: HeadCheck,
-    docs: Sequence[tuple[int, bytes]],
+    doc_keys: Sequence[tuple[int, bytes]],
 ) -> tuple[str, dict[str, Any]]:
-    """Grep's text on one shard: the segments of `docs`, (ns_id, doc_key) pairs its sizes
-    statement kept, whose newest heads are live and pass the head check, read again here.
-    One row a segment beside its head's columns."""
-    params: dict[str, Any] = {"org_id": org_id, "ns": list(ns_ids), "g_docs": list(docs)}
+    """Grep's text on one shard: the segments of `doc_keys`, (ns_id, doc_key) pairs its
+    sizes statement kept, whose newest heads are live and pass the head check, read again
+    here. One row a segment beside its head's columns."""
+    params: dict[str, Any] = {"org_id": org_id, "ns": list(ns_ids), "g_docs": list(doc_keys)}
     keys = " AND (ns_id, doc_key) IN {g_docs:Array(Tuple(UInt64, FixedString(16)))}"
     terms = ["h.state = 'live'", *head_terms(params, scope, check, org_id=org_id)]
     version = "(content_version, org_id, ns_id, doc_key)"

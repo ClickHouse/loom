@@ -343,6 +343,7 @@ def _segment(doc: int, chunk: int, start: int, end: int, *, count: int = 2) -> d
         "enc": f"sealed {doc}.{chunk}".encode(),
         "window_start": start,
         "window_end": end,
+        "text_end": end,
         "chunk_count": count,
     }
 

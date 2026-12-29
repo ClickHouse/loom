@@ -14,8 +14,9 @@ A segment's row (`seal`) holds its text sealed under its version's document key 
 heading path, its speakers and the hidden passages that start in it, so any one segment
 opens alone and a read of a whole version cuts each passage by its exact span, and plain:
 its window's start and end, so a read picks the segments a window reaches into without
-opening any, its version's chunk count, so a read knows whether its shard holds them all
-(`whole`), and its chunk's hidden-text mark.
+opening any, where its text ends, so a read sizes its version's text by the last one, its
+version's chunk count, so a read knows whether its shard holds them all (`whole`), and its
+chunk's hidden-text mark.
 """
 
 from __future__ import annotations
@@ -74,6 +75,11 @@ class Segment:
     def start(self) -> int:
         """Where the segment starts in the document's text."""
         return 0 if self.chunk == 0 else self.window_start
+
+    @property
+    def end(self) -> int:
+        """Where the segment ends in the document's text, exclusive."""
+        return self.start + len(self.text)
 
 
 def passage_id(passage_sha256: str) -> int:
@@ -216,9 +222,10 @@ def seal(
 ) -> list[dict[str, Any]]:
     """Each of a version's segments as its `segments` row holds it beside the version's key
     and identity columns: its chunk, the version's chunk count, its window's start and end,
-    its chunk's hidden-text mark, and `enc`, its text sealed under `key` at its own place
-    (`content_seal.seal_bytes`) with its heading path, its speakers, the spans it blanks and
-    the hidden passages that start in it, each left out when empty."""
+    where its text ends, its chunk's hidden-text mark, and `enc`, its text sealed under
+    `key` at its own place (`content_seal.seal_bytes`) with its heading path, its speakers,
+    the spans it blanks and the hidden passages that start in it, each left out when
+    empty."""
     rows: list[dict[str, Any]] = []
     for s in segments:
         payload: dict[str, Any] = {"text": s.text}
@@ -237,6 +244,7 @@ def seal(
                 "chunk_count": s.chunk_count,
                 "window_start": s.window_start,
                 "window_end": s.window_end,
+                "text_end": s.end,
                 "enc": content_seal.seal_bytes(payload, key, at),
                 "hidden": s.hidden,
                 "hidden_reason": s.hidden_reason,

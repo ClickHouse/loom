@@ -19,8 +19,10 @@ import pytest
 from server.core import content_directory, past_time
 from server.knowledge.app import content_search, shard_reads
 from server.knowledge.app import content_writer as cw
+from server.knowledge.domain import segments
 from server.knowledge.domain.access_groups import namespace_group, principals
-from server.knowledge.domain.content_batch import Read
+from server.knowledge.domain.chunking import chunk_document
+from server.knowledge.domain.content_batch import Entry, Read
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.store import shard_heads
 from server.knowledge.store import shard_reads as store
@@ -28,6 +30,7 @@ from server.settings import settings
 from tests.integration._content_shards import Shards, writer_shards
 from tests.integration.test_content_writers_pg import _heads, _namespace, _narrow, _write
 from tests.integration.test_vector_leg_pg import _group
+from tests.unit.embedder_tokens import window_spec
 
 pytestmark = pytest.mark.asyncio
 
@@ -195,14 +198,22 @@ async def test_a_narrowed_grep_resumes_past_each_page_and_narrows_again(
     assert sent.count(store.GREP_TERMS) >= 4
 
 
+def _chunked(entry: content_directory.Entry, text: str, uri: str) -> Entry:
+    """A write of `text` whose segments the text chunker cut."""
+    found = segments.of_chunks(text, chunk_document(text, spec=window_spec(40, 0.82)))
+    return replace(_write(entry, text, uri=uri), segments=tuple(found), contexts=("",) * len(found))
+
+
 async def test_a_grep_page_holds_the_documents_whose_text_fits(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Documents longer than a page's text are read one a page, narrowed or not: every
-    match once, in key order, across calls that each resume where the last stopped."""
+    match once, in key order, across calls that each resume where the last stopped. Their
+    heading lines sit past their last window, which sizes no text."""
     entry = await _namespace(shards, "sr-grep-fit")
-    body = "filler line\n" * 120
-    writes = [_write(entry, f"plain text {i}\n{body}", uri=_uri(i)) for i in range(6)]
+    tail = "# Filler heading\n" * 80
+    writes = [_chunked(entry, f"plain text {i}\n{tail}", _uri(i)) for i in range(6)]
+    assert all(max(s.window_end for s in w.segments) < 200 for w in writes)
     assert await cw.write(entry.org, entry.namespace, 0, writes) == [None] * 6
     monkeypatch.setattr(settings, "knowledge_content_grep_page_chars", 1024)
     monkeypatch.setattr(settings, "knowledge_content_grep_page_documents", 4)

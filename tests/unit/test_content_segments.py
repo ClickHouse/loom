@@ -274,12 +274,14 @@ def test_a_row_carries_its_offsets_and_mark_plain_and_its_text_sealed() -> None:
             "chunk_count",
             "window_start",
             "window_end",
+            "text_end",
             "enc",
             "hidden",
             "hidden_reason",
             "hidden_passage",
         }
         assert (r["window_start"], r["window_end"]) == (s.window_start, s.window_end)
+        assert r["text_end"] == s.start + len(s.text)
         assert r["chunk_count"] == len(chunks) == s.chunk_count
         assert (r["hidden"], r["hidden_reason"], r["hidden_passage"]) == (
             s.hidden,
@@ -287,6 +289,16 @@ def test_a_row_carries_its_offsets_and_mark_plain_and_its_text_sealed() -> None:
             s.hidden_passage,
         )
         assert s.text.encode() not in r["enc"]
+
+
+def test_the_last_rows_text_end_is_the_texts_length_past_a_heading_tail() -> None:
+    """Heading lines no window holds sit in the segment before them, so the last window
+    ends well short of the text, and the last row's `text_end` still reaches its end."""
+    text = "".join(f"body line {i}\n" for i in range(20)) + "# Heading\n" * 50
+    found = sg.of_chunks(text, chunk_document(text, spec=window_spec(40, 0.82)))
+    rows = sg.seal(found, cs.new_document_key(), ORG_ID, NS_ID, DOC, VERSION)
+    assert max(r["window_end"] for r in rows) < len(text) // 2
+    assert [r["text_end"] for r in rows] == [*(s.window_start for s in found[1:]), len(text)]
 
 
 def test_the_hidden_passages_ride_the_payload_of_the_segment_each_starts_in() -> None:

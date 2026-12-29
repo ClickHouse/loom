@@ -93,7 +93,7 @@ rebuilds them on its target.
 | Table                                                | Engine and key                                                                                                                       | Read                                                                                                                                                     |
 | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `heads`                                              | ReplacingMergeTree(`head_version`), `(org_id, ns_id, doc_key, content_version)`                                                      | one row per document version: state, address, access group, wrapped document key and `key_no`, sealed metadata `enc`, label head columns, person columns |
-| `segments`                                           | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk)`                                                                        | the sealed [segment](#segments), its window's span, its version's chunk count and its chunk's `hidden`, `hidden_passage` and `hidden_reason`             |
+| `segments`                                           | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk)`                                                                        | the sealed [segment](#segments), its window's span, its end, its version's chunk count and its chunk's `hidden`, `hidden_passage` and `hidden_reason`    |
 | `vectors`                                            | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk, model)`                                                                 | rescoring and the masking pass, by key                                                                                                                   |
 | `vector_codes`                                       | ReplacingMergeTree(`ins_time`), `(…, model, list, doc_key, content_version, chunk)`                                                  | the code scan, one list's rows at a time                                                                                                                 |
 | `vector_centres`                                     | MergeTree, `(…, model, generation, level, list)`                                                                                     | the list choice; a row marks a generation complete                                                                                                       |
@@ -393,9 +393,11 @@ and no overlap: segment 0 runs from 0 to window 1's start, segment i from window
 to window i + 1's start, and the last to the end of the text. So the text is the segments
 joined in chunk order, and text no window holds, such as a heading line or a preamble, is in
 the segment before it. A row keeps plain its window's `window_start` and `window_end`, in
-characters, `window_end` exclusive, its version's `chunk_count`, and its chunk's `hidden`,
-`hidden_reason` and `hidden_passage`, so a read picks the segments a window reaches into,
-knows when it holds all of a version, and leaves out hidden chunks, without opening any.
+characters, `window_end` exclusive, where its segment ends (`text_end`), its version's
+`chunk_count`, and its chunk's `hidden`, `hidden_reason` and `hidden_passage`, so a read
+picks the segments a window reaches into, sizes a version's text by its last segment's end,
+knows when it holds all of a version, and leaves out hidden chunks, without opening any. The
+last window's end does not size the text: a heading tail sits past it, in the last segment.
 Text no window holds is marked by no chunk, so a read of a whole version cuts hidden text by
 the document's hidden passages, which ride the sealed payload instead: each passage's hash,
 reason, place and offsets in the text, kept by the segment it starts in. A write passes them
@@ -1183,22 +1185,22 @@ pattern with no such word narrows nothing. The postings key holds the term and l
 the document, so a narrowing that resumes prunes only within each term and level's range.
 Then a page at a time, of `knowledge_content_grep_page_documents` candidates, one sizes
 statement a shard holding them reads their documents' newest heads, checks them, and sizes
-each passing one by its version's last window end, a plain measure of its text read from
-`segments`' key and window ends alone. A pattern that narrows nothing pages through every
-document in key order the same way, each shard sizing its next
+each passing one by its version's text length, its last segment's `text_end`, read from
+`segments`' key and that plain column alone. A pattern that narrows nothing pages through
+every document in key order the same way, each shard sizing its next
 `knowledge_content_grep_page_documents` documents, and the page ends at the least last key
 of a shard that read that many. The page keeps the documents in key order while their text,
 all shards together, fits `knowledge_content_grep_page_chars`, and at least the first, so a
-page holds that much text however many shards it reads; then one text statement a shard
-holding a kept document reads the kept documents' newest heads, checks them again and reads
-the passing ones' segments, and one Postgres statement reads their source keys. Each
-document's served text is cut as a get cuts it and scanned line by line in key order. No
-page starts after grep's deadline. The first page's statements and scan run whatever the
-clock says, so a call moves past its cursor; every other statement, the first narrowing too,
-has the time left as its limit: a first narrowing past it pages every document instead, and
-a later statement past it ends the call at the last page read. The answer names where the
-next page resumes, by the namespace's id and the document key, so a grep resumes in place
-though a namespace it read is left out now.
+page holds at most that much text, or one document, however many shards it reads; then one
+text statement a shard holding a kept document reads the kept documents' newest heads,
+checks them again and reads the passing ones' segments, and one Postgres statement reads
+their source keys. Each document's served text is cut as a get cuts it and scanned line by
+line in key order. No page starts after grep's deadline. The first page's statements and
+scan run whatever the clock says, so a call moves past its cursor; every other statement,
+the first narrowing too, has the time left as its limit: a first narrowing past it pages
+every document instead, and a later statement past it ends the call at the last page read.
+The answer names where the next page resumes, by the namespace's id and the document key, so
+a grep resumes in place though a namespace it read is left out now.
 
 A list and a grep answer in key order, a hash of the address, and keep none of the cell's
 orders: neither `knowledge.list`'s `order` (`ingested`, `recent`, `stale_since`) nor its

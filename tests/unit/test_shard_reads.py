@@ -4,10 +4,10 @@ On clickhouse-local: get's one statement decides access from the newest head wha
 version it serves, finds the version live at a time after merges, and passes over a
 withdrawn version; list's window passes heads in key order under the withholding terms;
 grep's narrowing finds the documents whose readable postings hold a branch's terms, its
-sizes statement sizes documents by posting key or a window, and its text statement reads
-the kept ones; the head functions answer their Postgres twins' shapes. On fakes:
-statement counts, the merge of shards' windows, pages cut by their text, a moved
-namespace's retry, a restoring one's coverage, a cursor whose namespace is left out,
+sizes statement sizes documents by posting key or a window, each by its whole text, and
+its text statement reads the kept ones; the head functions answer their Postgres twins'
+shapes. On fakes: statement counts, the merge of shards' windows, pages cut by their text,
+a moved namespace's retry, a restoring one's coverage, a cursor whose namespace is left out,
 statements past their time, hidden reads counted, and `include_hidden` refused before any
 read. tests/integration/test_shard_reads_pg.py runs the reads on ClickHouse and
 Postgres."""
@@ -46,7 +46,7 @@ from server.knowledge.domain.access_groups import (
 )
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.chunking import chunk_document
-from server.knowledge.domain.content_seal import doc_address
+from server.knowledge.domain.content_seal import doc_address, new_document_key
 from server.knowledge.domain.hidden_text import HiddenSpan
 from server.knowledge.domain.segments import Segment, passage_id
 from server.knowledge.domain.shard_reads import Window
@@ -458,7 +458,7 @@ async def test_grep_sizes_documents_by_posting_key_or_a_window_and_reads_the_kep
         return passed, *last
 
     # By posting key: doc 2 is bob's and doc 3 deleted, so docs 1 and 4 pass, each sized by
-    # its last window's end.
+    # its last segment's end.
     keys = [(NS, postings.doc_key8(_doc(n))) for n in (1, 2, 3, 4)]
     assert await sized(docs=keys) == ({1: 20, 4: 5}, 4, 4)
     assert await sized(docs=keys, start=(NS, _doc(1)), inclusive=False) == ({4: 5}, 4, 3)
@@ -479,6 +479,26 @@ async def test_grep_sizes_documents_by_posting_key_or_a_window_and_reads_the_kep
     # The text statement reads the documents asked alone, their heads checked again.
     assert await text(1, 2, 3, 4) == {1: [0, 1], 4: [0]}
     assert await text(4) == {4: [0]}
+
+
+@needs_ch
+async def test_grep_sizes_a_document_by_its_whole_text_past_a_heading_tail(
+    shard: SearchShard,
+) -> None:
+    """Heading lines no window holds sit in the last segment, past the last window's end:
+    a document sealed as the writer seals it is sized by its whole text."""
+    _members(shard)
+    shard.insert("heads", [_head(1)])
+    text = "".join(f"body line {i}\n" for i in range(20)) + "# Heading\n" * 500
+    found = sg.of_chunks(text, chunk_document(text, spec=window_spec(40, 0.82)))
+    assert max(s.window_end for s in found) < len(text) // 10
+    ids = {"org_id": ORG, "ns_id": NS, "doc_key": _doc(1), "content_version": 101}
+    rows = sg.seal(found, new_document_key(), ORG, NS, _doc(1), 101)
+    shard.insert("segments", [{**ids, "org": "acme", "namespace": "docs", **r} for r in rows])
+    sql, params = store.grep_sizes_sql(ORG, [NS], _scope(ANA), HeadCheck(), window=10)
+    client: Any = shard
+    answer = await store.run(client, sql, params, store.keyed(in_order=True))
+    assert [(r["passed"], int(r["size"])) for r in answer.rows] == [(1, len(text))]
 
 
 # -- the domain ---------------------------------------------------------------------------

@@ -534,10 +534,12 @@ def _row_key(row: Mapping[str, Any]) -> _Key:
 
 
 class _Sized(NamedTuple):
-    """A passing document a page's sizes statement found: its key and its text's size."""
+    """A passing document a page's sizes statement found: its key, its text's size and the
+    shard that found it."""
 
     key: _Key
     size: int
+    shard: int
 
 
 async def _sizes(
@@ -585,22 +587,27 @@ async def _sizes(
         # The window's end is the statement's, a namespace's not read among its rows.
         last = next((r for r in answered if r["last"]), None)
         full = not candidates and last is not None and int(last["read"]) >= window
-        found = [_Sized(_row_key(r), int(r["size"])) for r in read.rows(shard) if r["passed"]]
+        found = [
+            _Sized(_row_key(r), int(r["size"]), shard) for r in read.rows(shard) if r["passed"]
+        ]
         windows.append(Window(found, None if last is None else _row_key(last), full))
     return domain.merged(windows, lambda d: d.key)
 
 
-async def _texts(g: _Grep, kept: Sequence[_Key]) -> list[_Doc]:
-    """One text statement a shard holding a document of `kept`: the passing ones in key
-    order, each with its rows."""
+async def _texts(g: _Grep, kept: Sequence[_Sized]) -> list[_Doc]:
+    """One text statement a shard whose sizes statement found a document of `kept`: the
+    passing ones in key order, each with its rows."""
     if not kept:
         return []
     seconds = g.seconds()
+    by_shard: dict[int, list[_Key]] = {}
+    for d in kept:
+        by_shard.setdefault(d.shard, []).append(d.key)
 
     async def statement(shard: int, held: Sequence[Entry]) -> ShardRows:
-        ids = {e.ns_id: e for e in held}
-        docs = [(ns, key) for ns, key in kept if ns in ids and ids[ns].shard_of(key) == shard]
-        sql, params = store.grep_sql(held[0].org_id, list(ids), g.scope, g.check, docs)
+        ns_ids = [e.ns_id for e in held]
+        keys = [k for k in by_shard.get(shard, ()) if k[0] in ns_ids]
+        sql, params = store.grep_sql(held[0].org_id, ns_ids, g.scope, g.check, keys)
         return await hedged(
             shard,
             GREP_KIND,
@@ -608,7 +615,7 @@ async def _texts(g: _Grep, kept: Sequence[_Key]) -> list[_Doc]:
         )
 
     def shards(e: Entry) -> set[int]:
-        return {e.shard_of(key) for ns, key in kept if ns == e.ns_id}
+        return {s for s, keys in by_shard.items() if any(k[0] == e.ns_id for k in keys)}
 
     read = await store.read_shards(g.org, g.resolution, statement, shards=shards)
     g.left_out |= set(read.left_out)
@@ -632,7 +639,7 @@ async def _page(
     kept = domain.fitted(sized, lambda d: d.size, settings.knowledge_content_grep_page_chars)
     if len(kept) < len(sized):
         cut = kept[-1].key
-    return await _texts(g, [d.key for d in kept]), cut
+    return await _texts(g, kept), cut
 
 
 async def _doc_texts(g: _Grep, docs: Sequence[_Doc]) -> list[DocText]:
