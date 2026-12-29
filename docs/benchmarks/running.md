@@ -2297,8 +2297,8 @@ verdict exits 1.
 Postgres authority, at 10^6 documents on a stack of its own (rung `L`), fits each figure's
 growth and judges every gate of a rung against its pass and fail line. The hosted rungs
 `H1`, `H2` and `H3` (10^8, 10^9 and 10^10 documents) refuse to start without their
-services' endpoints and `--approve-spend`, and create nothing. Rung `H1`'s legs are in
-the harness ([below](#rung-h1)); those of `H2` and `H3` are not yet.
+services' endpoints and `--approve-spend`, and create nothing. The harness holds the legs
+of rungs `H1` ([below](#rung-h1)) and `H2` ([below](#rung-h2)), not yet those of `H3`.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale plan --rung L
@@ -2465,6 +2465,68 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   the loaded rung run on them; `drop` then stops and deletes them and adds the hours they
   were kept to the results' spend, and a service it leaves standing stays kept for the
   next `drop`.
+
+#### Rung H2
+
+Rung `H2` loads 10^9 documents of real text onto one warehouse of the ladder's own, each
+of the ladder's eight namespaces on a shard of its own, so the first namespace's slice
+reaches a full shard's 10^9 rows and a whole-org search reaches every shard. A namespace
+takes no more documents once it holds a full shard's rows: dealt 3 documents in 10, the
+first namespace would reach about 2.6 full shards. The documents left out are not
+embedded, and the results count them. The cap counts the ladder's own rows, and the
+neighbour orgs' copies of a namespace (below) are on its shard beside them: at the default
+`--neighbour-documents`, the eight neighbours' copies of the first namespace add about 2%
+of a full shard to its shard. It spends as rung `H1` does and takes the same arguments,
+with `--corpus real` only and, for the latency leg, the rate of the 3x peak
+(`--peak-rate`, searches a second), which it refuses below the model's `peak_rate`, and at
+least one held-out query for each neighbour org (`--queries`). It refuses to start until
+the build holds the masking and compaction passes, erasure at petabyte scale and the
+content shards' backup and restore; `plan --rung H2` names what is missing.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H2 \
+    --writer <insert-host:port> --search <search-host:port> --approve-spend \
+    --cloud-org <org-id> --service <insert-id> --service <search-id> --hourly-usd <usd> \
+    --texts corpus.jsonl --model model.json --peak-rate <3x peak> \
+    --out bench/out/content_scale/h2.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
+    --results bench/out/content_scale/h2.json --model model.json
+```
+
+- `growth` and `filtered` run as at rung `H1`, the checkpoints at 10^6 to 10^9 rows. The
+  vectors are the content embedder's alone, so the growth line checks no generator slope.
+- The latency and org legs' reader reads every group of the fixed layout, so all of each
+  namespace dealt that way, and as many of the last namespace's groups as hold 0.001 of
+  it, the narrowest share the design serves: all of its groups would be a principal a
+  group, ten million at this rung.
+- `org`: at each checkpoint, each class searched one search at a time after a pass that
+  warms it, then warm and fully cold: each search's time, whether it came back complete,
+  the shards in its scope, and its candidate statements' CPU, hedges and refills included,
+  over the shards that answered, from every replica's query log. The judge needs every
+  warm whole-org answer complete and records the fully cold ones cut at their deadline; it
+  needs the largest checkpoint at a full shard's rows and, there, every class's warm
+  answers complete and within its warm targets, and it records each class's p99 and the
+  CPU a shard fitted over a shard's rows, no further than the full shard. Past a full
+  shard an org grows by shards, and the rung's 1, 5 and 8 shards span less than the decade
+  a fit needs, so the org sizes are the model's: the CPU a shard must be at or below the
+  model's, and each class's p99 the model derives at the largest org it names must be
+  within its warm target; its figures at 20 and 50 PB are recorded.
+- `latency`, on partitions of at least the design's 11 parts: searches arriving at random
+  at `--peak-rate` for `--peak-seconds`, each class drawn by the E6 mix and again with 30%
+  whole-org searches, a one- or five-namespace search over the namespaces the reader reads
+  whole, and each query at random from every held-out one. The judge holds the rate
+  offered to the model's peak and records the rate answered, which a random stream's count
+  and the pass's drain set below it, and how late the arrivals left the harness's loop; it
+  needs every search answered and complete and each class within its warm targets, and
+  records the contention model's estimate the run is nearer, the search service's replicas
+  and its busiest replica's CPU a second from every replica's metric log. Then the
+  ladder's own org searched beside 1, 2, 4 and 8 neighbour orgs, its queries drawn the
+  same way. Each neighbour holds the first `--neighbour-documents` documents of the load
+  (10^6 by default) and keeps `--neighbour-concurrency` whole-org searches running in a
+  process of its own, over a share of the held-out queries no other neighbour searches, so
+  the victim's searches alone run on the loop that times them.
+- The restore and backup gates have their lines; their legs come with the content shards'
+  backup and restore, and until then the judge holds them.
 
 ### Documents class run
 

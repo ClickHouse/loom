@@ -21,6 +21,10 @@ H2, H3), fits each figure's growth and judges every gate against its line.
                                   (`content_scale_hosted`): the filtered-rows, latency and
                                   spend sections, and the growth points in F's .npz, each
                                   saved as it is measured
+    run    --rung H2 ... --peak-rate R
+                                  rung H2's, a shard a namespace and neighbour orgs beside
+                                  its own: the filtered-rows, whole-org, latency at the 3x
+                                  peak and victim, and spend sections, and the growth points
     drop   --results F            the services a run kept for the rung's suites
                                   (`--keep-services`) stopped and deleted, and the hours
                                   they were kept added to F's spend
@@ -37,8 +41,8 @@ H2, H3), fits each figure's growth and judges every gate against its line.
 
 A hosted rung refuses to start without its services' endpoints, the approval of its spend
 and what its spend and its services' drop need, and creates nothing; this harness runs
-rungs L and H1, and each later rung's legs come with its own change. Every run, the local
-one included, reads and writes only a stack of the ladder's own. `rig` and `run` measure:
+rungs L, H1 and H2, and H3's legs come with its own change. Every run, the local one
+included, reads and writes only a stack of the ladder's own. `rig` and `run` measure:
 they are benchmark runs, not tests.
 
 The model file holds the lines measured or priced before this harness
@@ -71,6 +75,10 @@ HELD_OUT = 363_254
 # The generator's nested sizes at rung L, up to its 8.6 x 10^6 chunks.
 GENERATOR_SIZES = (363_254, 1_000_000, 3_000_000, 8_600_000)
 RIG_QUERIES = 400
+# Each H2 neighbour org's documents: their first namespace's 3 in 10, at 8.6 chunks each,
+# are 2.6 x 10^6 rows on that namespace's shard, so the eight neighbours' copies add about
+# 2% of a full shard to the one the ladder fills.
+NEIGHBOUR_DOCUMENTS = 10**6
 TARGET_RECALLS = (0.95, 0.90)
 # The figures a size's records give, by name, with the records each reads: the IVF path's
 # rows scanned for each target recall, and the codes' recall at each top N.
@@ -353,7 +361,7 @@ def run(args: argparse.Namespace) -> int:
 
     out, points = Path(args.out), points_path(args.out)
     asyncio.run(
-        content_scale_hosted.rung_h1(args, _saver(out), lambda found: save_points(points, found))
+        content_scale_hosted.rung(args, _saver(out), lambda found: save_points(points, found))
     )
     print(f"wrote {args.out} and {points}")
     return 0
@@ -470,9 +478,14 @@ def parser() -> argparse.ArgumentParser:
     h = s.add_argument_group("a hosted rung (content_scale_hosted)")
     h.add_argument("--corpus", choices=("real", "generator"), default="real")
     h.add_argument("--texts", help='the real corpus: a JSONL file of {"text": ...} documents')
-    h.add_argument("--leg", action="append", choices=gates.LEGS["H1"], help="every leg by default")
+    h.add_argument(
+        "--leg",
+        action="append",
+        choices=sorted({leg for found in gates.LEGS.values() for leg in found}),
+        help="every leg of the rung by default",
+    )
     h.add_argument("--checkpoints", type=_checkpoints, help="the growth slice's rows, a,b,...")
-    h.add_argument("--model", help="the model file: rung L's draw count at f = 0.001")
+    h.add_argument("--model", help="the model file: rung L's draw count at f = 0.001, H2's peak")
     h.add_argument("--training-wait", type=float, default=6 * 3600.0, help="seconds")
     h.add_argument(
         "--embed-concurrency", type=int, default=8, help="embedding calls at once a batch"
@@ -483,6 +496,20 @@ def parser() -> argparse.ArgumentParser:
     h.add_argument("--hourly-usd", type=float, help="the services' and the embedder's price")
     h.add_argument("--cloud-org", help="the ClickHouse Cloud organization of the services")
     h.add_argument("--service", action="append", help="a service id dropped on exit")
+    h.add_argument("--peak-rate", type=float, help="H2: searches a second at the 3x peak")
+    h.add_argument("--peak-seconds", type=float, default=600.0, help="H2: each mix's pass")
+    h.add_argument(
+        "--neighbour-documents",
+        type=int,
+        default=NEIGHBOUR_DOCUMENTS,
+        help="H2: each neighbour org's",
+    )
+    h.add_argument(
+        "--neighbour-concurrency",
+        type=int,
+        default=4,
+        help="H2: whole-org searches each neighbour keeps running",
+    )
     h.add_argument(
         "--keep-services",
         action="store_true",

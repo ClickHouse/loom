@@ -1,11 +1,13 @@
 """bench/content_scale_gates.py: each gate line's pass and fail and what follows the fail,
 the remedies' order by the path a search took, every row of a cell judged, a figure no
-section holds failing as not measured, and the rung table: which gates each rung judges,
-holds back or points elsewhere, and when a rung refuses to start. Pure: no server."""
+section holds failing as not measured, the hosted rungs' own lines, and the rung table:
+which gates each rung judges, holds back or points elsewhere, and when a rung refuses to
+start. Pure: no server."""
 
 from __future__ import annotations
 
 import copy
+import math
 from pathlib import Path
 from typing import Any
 
@@ -161,7 +163,45 @@ def passing_results() -> dict[str, Any]:
             "merge_rates": {"vectors": 1.0e6},
         },
         "migration": {"hours": 20.0, "trained": True, "codes_written": True},
+        "org_fanout": {"shards": 8, "points": [_org_point(n) for n in ORG_CHUNKS]},
+        "restore": {
+            "serving_s": 3 * 3600.0,
+            "cold_p99_ms": {"one": 1200.0, "five": 1800.0, "org": 4000.0},
+            "acknowledged_lost": 0,
+            "erased_back": 0,
+            "replica_serving_s": 300.0,
+        },
+        "backup": {
+            "hours": 20.0,
+            "acknowledged_lost": 0,
+            "erased_back": 0,
+            "shard_recovery_hours": 2.0,
+        },
     }
+
+
+ORG_CHUNKS = (8.6e6, 8.6e7, 8.6e8, 8.6e9)
+ORG_QUERIES = 12
+
+
+def _org_ms(cls: str, chunks: float) -> list[float]:
+    """A class's warm times at `chunks`, growing as chunks ** 0.05, each query apart."""
+    base = {"one": 100.0, "five": 150.0, "org": 200.0}[cls] * (chunks / 8.6e6) ** 0.05
+    return [base * (1 + 0.01 * q) for q in range(ORG_QUERIES)]
+
+
+def _org_point(chunks: float, shards: int = 8) -> dict[str, Any]:
+    def searches(cls: str, cache: str) -> dict[str, Any]:
+        ms = _org_ms(cls, chunks) if cache == "warm" else [3 * x for x in _org_ms(cls, chunks)]
+        return {
+            "ms": ms,
+            "cpu_s": [0.01 * (chunks / 8.6e6) ** 0.5] * ORG_QUERIES,
+            "complete": ORG_QUERIES,
+            "shards": {"one": 1, "five": 5, "org": shards}[cls],
+        }
+
+    classes = {c: {cache: searches(c, cache) for cache in ("warm", "cold")} for c in gates.CLASSES}
+    return {"rows": int(chunks / 8), "chunks": chunks, "classes": classes}
 
 
 NARROWEST_DRAWS = 50
@@ -234,6 +274,61 @@ def passing_h1() -> dict[str, Any]:
     return results
 
 
+def _mix() -> dict[str, Any]:
+    return {
+        "offered_rate": 100.0,
+        "sent": 59_920,
+        "answered_rate": 99.8,
+        "late_p99_ms": 2.0,
+        "errors": 0,
+        "classes": {
+            c: {"p50_ms": 150.0, "p99_ms": 500.0, "searches": 900, "incomplete": 0}
+            for c in gates.CLASSES
+        },
+        "replicas": [2, 3, 4],
+        "replica_cpu_s": 6.0,
+    }
+
+
+def _victim(k: int, p99: float = 500.0) -> dict[str, Any]:
+    return {
+        "neighbours": k,
+        "p50_ms": {c: 150.0 for c in gates.CLASSES},
+        "p99_ms": {c: p99 for c in gates.CLASSES},
+        "incomplete": {c: 0 for c in gates.CLASSES},
+        "errors": 0,
+        "neighbour_errors": 0,
+    }
+
+
+def passing_h2() -> dict[str, Any]:
+    """A rung H2 whose every gate with a line on this build passes."""
+    results = passing_results()
+    results["vector_growth"]["fit"]["points"] = [
+        ["self-hosted", 1e6, 900.0],
+        ["self-hosted", 1e9, 9e4],
+    ]
+    results["vector_growth"]["parts"] = [
+        {"source": "self-hosted", "n": 1e6, "parts": 11},
+        {"source": "self-hosted", "n": 1e9, "parts": 9},
+    ]
+    results["latency"] = {
+        "parts": 11,
+        "mixes": [{"mix": name, **_mix()} for name in gates.MIXES],
+        "victim": [_victim(k) for k in (0, *gates.NEIGHBOUR_COUNTS)],
+    }
+    results["spend"] = [{"what": "rung H2, real corpus", "hours": 200.0, "dollars": 30_000.0}]
+    return results
+
+
+def _estimates(idle: float, busy: float) -> dict[str, dict[str, list[float]]]:
+    """Each class's p50 and p99 under the idle-thread and busy-thread estimates."""
+    return {
+        "idle threads": {c: [150.0 * idle, 500.0 * idle] for c in gates.CLASSES},
+        "busy threads": {c: [150.0 * busy, 500.0 * busy] for c in gates.CLASSES},
+    }
+
+
 def passing_model() -> dict[str, Any]:
     return {
         "planning": {
@@ -258,12 +353,27 @@ def passing_model() -> dict[str, Any]:
         "masking_cpu_s": 12.0,
         "part_versions": 4,
         "merge_rates": {"vectors": 1.1e6},
-        "spend": {"H1": 10_000.0},
+        "spend": {"H1": 10_000.0, "H2": 40_000.0},
+        "peak_rate": 100.0,
+        "contention": {name: _estimates(0.7, 1.1) for name in gates.MIXES},
+        "replica_cpu": {"E6": 20.0, "whole org at 30%": 29.0},
+        "neighbours": 2,
+        "largest_org_pb": 5.0,
+        "org_classes": {
+            "5": {"one": 500.0, "five": 600.0, "org": 800.0},
+            "20": {c: 700.0 for c in gates.CLASSES},
+        },
+        "org_cpu_s_a_shard": 0.35,
     }
 
 
 def _h1_line(name: str, results: dict[str, Any], model: dict[str, Any] | None = None):
     line = gates.line_of(name, "H1")
+    return line(results, gates.Model.from_json(passing_model() if model is None else model))
+
+
+def _h2_line(name: str, results: dict[str, Any], model: dict[str, Any] | None = None):
+    line = gates.line_of(name, "H2")
     return line(results, gates.Model.from_json(passing_model() if model is None else model))
 
 
@@ -631,7 +741,7 @@ def test_answers_needs_enough_queries_and_the_margin() -> None:
     assert checks[f"{way}: worse"].verdict == "fail"
 
 
-@pytest.mark.parametrize("name", sorted({gate for gate, _ in gates.RUNG_LINES}))
+@pytest.mark.parametrize("name", sorted({gate for gate, rung in gates.RUNG_LINES if rung == "H1"}))
 def test_every_h1_line_passes_a_passing_rung_and_fails_one_not_measured(name: str) -> None:
     found = _h1_line(name, passing_h1())
 
@@ -675,6 +785,368 @@ def test_h1_vector_growth_records_each_checkpoints_parts_and_judges_none_on_them
     found = _h1_line("vector_growth", results)
     assert {c.name: c for c in found.checks}[name].detail == "not measured"
     assert found.verdict == "fail"
+
+
+# --- rung H2 ------------------------------------------------------------------------------
+@pytest.mark.parametrize("name", sorted({gate for gate, rung in gates.RUNG_LINES if rung == "H2"}))
+def test_every_h2_line_passes_a_passing_rung_and_fails_one_not_measured(name: str) -> None:
+    found = _h2_line(name, passing_h2())
+
+    assert found.verdict == "pass", [c for c in found.checks if c.verdict == "fail"]
+    assert _h2_line(name, {}).verdict == "fail"
+
+
+def test_h2_vector_growth_needs_slices_of_a_full_shard_and_no_generator() -> None:
+    results = passing_h2()
+    checks = {c.name: c for c in _h2_line("vector_growth", results).checks}
+
+    assert checks["slices reach 1e+09 rows"].verdict == "pass"
+    assert "the generator's slope against the self-hosted vectors'" not in checks
+
+    results["vector_growth"]["fit"]["points"] = [["self-hosted", 1e8, 9e3]]
+    checks = {c.name: c for c in _h2_line("vector_growth", results).checks}
+    assert checks["slices reach 1e+09 rows"].detail == "largest 1e+08"
+    assert checks["slices reach 1e+09 rows"].verdict == "fail"
+
+
+@pytest.mark.parametrize(
+    ("change", "check", "then"),
+    [
+        (
+            lambda m: m["classes"]["one"].update(p99_ms=800.0),
+            "E6: one",
+            "raise the search service's replica bounds and reprice the cost gate",
+        ),
+        (
+            lambda m: m["classes"]["org"].update(incomplete=2),
+            "E6: every answer complete",
+            "raise the search service's replica bounds and reprice the cost gate",
+        ),
+        (lambda m: m.update(offered_rate=80.0), "E6: searches a second", ""),
+        (lambda m: m.update(errors=3), "E6: every search answered", ""),
+    ],
+)
+def test_h2_latency_fails_a_mix_off_its_line(change, check, then) -> None:
+    results = passing_h2()
+    change(results["latency"]["mixes"][0])
+
+    found = _h2_line("latency", results)
+
+    assert [c.name for c in found.checks if c.verdict == "fail"] == [check]
+    assert found.then == then
+
+
+def test_h2_latency_judges_the_rate_offered_and_records_the_rate_answered() -> None:
+    results = passing_h2()
+    # A Poisson stream at the model's rate sends fewer searches than the rate gives about
+    # half the time, and the pass's drain lowers the rate answered further.
+    results["latency"]["mixes"][0].update(answered_rate=97.5, sent=58_700, late_p99_ms=31.0)
+
+    found = _h2_line("latency", results)
+
+    checks = {c.name: c for c in found.checks}
+    assert found.verdict == "pass"
+    assert checks["E6: searches a second"].detail == "100.0 against 100.0"
+    assert (
+        checks["E6: searches answered a second"].verdict,
+        checks["E6: searches answered a second"].detail,
+    ) == ("recorded", "97.5 a second; 58,700 sent, the drain included; arrivals p99 31 ms late")
+    del results["latency"]["mixes"][0]["late_p99_ms"]
+    checks = {c.name: c for c in _h2_line("latency", results).checks}
+    assert checks["E6: searches answered a second"].detail == "not measured"
+
+
+def test_h2_latency_runs_on_partitions_of_at_least_the_designs_parts() -> None:
+    results = passing_h2()
+    results["latency"]["parts"] = 14
+    checks = {c.name: c for c in _h2_line("latency", results).checks}
+    assert checks[f"at least {gates.PARTS} parts a partition"].verdict == "pass"
+
+    results["latency"]["parts"] = 1  # merged down: fewer parts read than the targets assume
+    found = _h2_line("latency", results)
+
+    assert [c.name for c in found.checks if c.verdict == "fail"] == [
+        f"at least {gates.PARTS} parts a partition"
+    ]
+    assert found.then == f"run the leg again once the partition holds {gates.PARTS} parts"
+    del results["latency"]["parts"]
+    found = _h2_line("latency", results)
+    checks = {c.name: c for c in found.checks}
+    assert checks[f"at least {gates.PARTS} parts a partition"].detail == "not measured"
+    assert found.then == ""
+
+
+def test_h2_latency_records_the_estimate_the_classes_follow_and_the_replicas_load() -> None:
+    results = passing_h2()
+    results["latency"]["mixes"][1]["classes"] = {
+        c: {"p50_ms": 100.0, "p99_ms": 340.0, "searches": 9} for c in gates.CLASSES
+    }
+
+    checks = {c.name: c for c in _h2_line("latency", results).checks}
+
+    # The estimates are 0.7x and 1.1x of 150 / 500 ms: E6's 150 / 500 lies nearer the
+    # busy-thread one, the other mix's 100 / 340 nearer the idle-thread one.
+    assert checks["E6: the contention estimate"].detail.startswith("the busy threads estimate")
+    assert checks["whole org at 30%: the contention estimate"].detail.startswith(
+        "the idle threads estimate"
+    )
+    assert checks["E6: the busiest replica"].detail == (
+        "6.0 vCPU-s a second against the model's 20.0"
+    )
+    assert checks["E6: replicas"].detail == "2 to 4"
+    assert checks[f"at least {gates.PARTS} parts a partition"].detail == "11 parts"
+    model = passing_model()
+    del model["contention"]["E6"]["busy threads"]
+    del model["replica_cpu"]["E6"]
+    checks = {c.name: c for c in _h2_line("latency", results, model).checks}
+    assert checks["E6: the contention estimate"].verdict == "fail"
+    assert checks["E6: the busiest replica"].detail.endswith("no line in the model")
+
+
+def test_nearer_estimate_is_the_one_of_least_squared_log_ratio() -> None:
+    classes = {c: {"p50_ms": 100.0, "p99_ms": 400.0} for c in gates.CLASSES}
+    estimates = {
+        "idle threads": {c: (50.0, 200.0) for c in gates.CLASSES},  # half: log 2 off
+        "busy threads": {c: (300.0, 1200.0) for c in gates.CLASSES},  # thrice: log 3 off
+    }
+
+    chosen, distance = gates.nearer_estimate(classes, estimates)
+
+    assert chosen == "idle threads"
+    assert distance["idle threads"] == pytest.approx(math.log(2) ** 2)
+    assert distance["busy threads"] == pytest.approx(math.log(3) ** 2)
+
+
+def test_the_victim_is_judged_up_to_the_models_neighbours_and_recorded_past_them() -> None:
+    results = passing_h2()
+    results["latency"]["victim"][-1] = _victim(8, p99=1500.0)  # past every target at K = 8
+    results["latency"]["victim"][-1]["incomplete"]["org"] = 3
+
+    found = _h2_line("latency", results)
+
+    assert found.verdict == "pass"
+    checks = {c.name: c for c in found.checks}
+    assert checks["the victim's one beside 8"].verdict == "recorded"
+    assert checks["the victim's answers beside 8 complete"].verdict == "recorded"
+    assert checks["the victim's one beside 2"].verdict == "pass"
+    assert checks["the victim alone"].verdict == "recorded"
+
+    model = passing_model()
+    del model["neighbours"]  # no tenants' traffic yet: every count is judged
+    found = _h2_line("latency", results, model)
+    assert found.verdict == "fail"
+    assert found.then == "give each org a lower share of a pooled shard's search service"
+    checks = {c.name: c for c in found.checks}
+    assert (
+        checks["the victim's answers beside 8 complete"].verdict,
+        checks["the victim's answers beside 8 complete"].detail,
+    ) == ("fail", "incomplete: one 0, five 0, org 3")
+    results["latency"]["victim"] = results["latency"]["victim"][:2]
+    checks = {c.name: c for c in _h2_line("latency", results, model).checks}
+    assert checks["the victim beside 4"].detail == "not measured"
+
+
+def test_a_victims_failed_searches_fail_it_and_a_class_none_answered_is_not_measured() -> None:
+    results = passing_h2()
+    alone, beside_1, beside_2 = results["latency"]["victim"][:3]
+    alone["p99_ms"]["org"] = None
+    beside_1.update(errors=2)
+    beside_2.update(neighbour_errors=1)
+    beside_2["p50_ms"]["five"] = beside_2["p99_ms"]["five"] = None
+
+    found = _h2_line("latency", results)
+
+    checks = {c.name: c for c in found.checks}
+    assert found.verdict == "fail"
+    assert checks["the victim alone"].detail == (
+        "one p99 500 ms, five p99 500 ms, org p99 none answered; incomplete: one 0, five 0, org 0"
+    )
+    assert (
+        checks["the searches beside 1 answered"].verdict,
+        checks["the searches beside 1 answered"].detail,
+    ) == (
+        "fail",
+        "2 of the victim's and 0 of the neighbours' failed",
+    )
+    assert checks["the searches beside 2 answered"].verdict == "fail"
+    assert checks["the victim's five beside 2"].detail == "not measured"
+    assert checks["the searches beside 4 answered"].verdict == "recorded"
+    del results["latency"]["victim"][0]
+    checks = {c.name: c for c in _h2_line("latency", results).checks}
+    assert checks["the victim alone"].detail == "not measured"
+
+
+def test_org_fanout_judges_the_largest_checkpoint_and_the_models_org_sizes() -> None:
+    found = _line("org_fanout", passing_results())
+
+    checks = {c.name: c for c in found.checks}
+    assert found.verdict == "pass", [c for c in found.checks if c.verdict == "fail"]
+    # 200 ms at 8.6e6 chunks growing as chunks ** 0.05, over the org's 8 shards
+    assert checks["org at the largest checkpoint"].detail.endswith(
+        "against 300 / 900; shards in scope: 8"
+    )
+    assert checks["five at the largest checkpoint"].detail.endswith("shards in scope: 5")
+    growth = checks["one warm p99 over a shard's rows"]
+    assert growth.verdict == "recorded"
+    assert growth.detail.startswith("b 0.05 (") and growth.detail.endswith("up to 1.08e+09 rows")
+    assert checks["whole-org CPU a shard"].detail == "0.316 CPU-s against the model's 0.350"
+    assert checks["whole-org CPU a shard over a shard's rows"].detail.startswith("b 0.5 (")
+    assert checks["org at 5 PB, as the model derives it"].detail == "p99 800 ms against 900"
+    assert checks["the classes at 20 PB, as the model derives them"].detail == (
+        "one p99 700 ms, five p99 700 ms, org p99 700 ms"
+    )
+    assert checks["the classes at 50 PB, as the model derives them"].detail == (
+        "one none, five none, org none"
+    )
+    assert checks["whole-org cold answers complete"].verdict == "recorded"
+
+
+def test_org_fanout_extrapolates_nothing_past_a_full_shard() -> None:
+    results = passing_results()
+    # One query's time grows steeply with a shard's rows: the class is within its targets at
+    # the largest checkpoint, no fit carries it further, and the org sizes are the model's.
+    for point in results["org_fanout"]["points"]:
+        slow = 100.0 * (point["chunks"] / 8.6e6) ** 0.25
+        point["classes"]["one"]["warm"]["ms"] = [100.0] * (ORG_QUERIES - 1) + [slow]
+
+    found = _line("org_fanout", results)
+
+    assert found.verdict == "pass", [c for c in found.checks if c.verdict == "fail"]
+    checks = {c.name: c for c in found.checks}
+    assert checks["one at the largest checkpoint"].detail.startswith("p50 100 / p99 511 ms")
+    assert checks["one warm p99 over a shard's rows"].detail.startswith("b 0.2364 (")
+    assert checks["one at 5 PB, as the model derives it"].detail == "p99 500 ms against 600"
+
+
+@pytest.mark.parametrize(
+    ("change", "check", "detail"),
+    [
+        (
+            lambda r, m: r["points"][-1].update(_org_point(8.6e9, shards=7)),
+            "whole-org searches reach every shard",
+            "7 of 8",
+        ),
+        (
+            lambda r, m: r["points"][0]["classes"]["org"]["warm"].update(complete=ORG_QUERIES - 2),
+            "whole-org warm answers complete",
+            "2 incomplete",
+        ),
+        (
+            lambda r, m: r["points"][-1]["classes"]["one"]["warm"].update(ms=[700.0] * ORG_QUERIES),
+            "one at the largest checkpoint",
+            "p50 700 / p99 700 ms against 200 / 600; shards in scope: 1",
+        ),
+        (
+            # A search too slow for a full shard comes back cut at its deadline, within it.
+            lambda r, m: r["points"][-1]["classes"]["one"]["warm"].update(complete=ORG_QUERIES - 2),
+            "warm answers at the largest checkpoint complete",
+            "incomplete: one 2, five 0, org 0",
+        ),
+        (
+            lambda r, m: r["points"][-1]["classes"]["five"]["warm"].update(
+                complete=ORG_QUERIES - 1
+            ),
+            "warm answers at the largest checkpoint complete",
+            "incomplete: one 0, five 1, org 0",
+        ),
+        (
+            lambda r, m: m.update(org_cpu_s_a_shard=0.2),
+            "whole-org CPU a shard",
+            "0.316 CPU-s against the model's 0.200",
+        ),
+        (
+            lambda r, m: m.pop("org_cpu_s_a_shard"),
+            "whole-org CPU a shard",
+            "the model gives no line",
+        ),
+        (
+            lambda r, m: m["org_classes"]["5"].update(five=750.0),
+            "five at 5 PB, as the model derives it",
+            "p99 750 ms against 700",
+        ),
+        (
+            lambda r, m: m["org_classes"]["5"].pop("org"),
+            "org at 5 PB, as the model derives it",
+            "the model derives none",
+        ),
+        (lambda r, m: m.pop("largest_org_pb"), "the largest org", "the model gives no org size"),
+    ],
+)
+def test_org_fanout_fails_each_check_off_its_line(change, check, detail) -> None:
+    results, model = passing_results(), passing_model()
+    change(results["org_fanout"], model)
+
+    found = _line("org_fanout", results, model)
+
+    checks = {c.name: c for c in found.checks}
+    assert (checks[check].verdict, checks[check].detail) == ("fail", detail)
+    assert found.then.startswith("derive the classes at the org sizes again")
+
+
+def test_org_fanout_needs_the_largest_checkpoint_at_a_full_shard() -> None:
+    results = passing_results()
+    checks = {c.name: c for c in _line("org_fanout", results).checks}
+    assert checks["the largest checkpoint at a full shard"].verdict == "pass"
+    # A load that stopped short, or a run at smaller checkpoints: every class within its
+    # targets on a tenth of a shard is no evidence for a full one.
+    results["org_fanout"]["points"] = results["org_fanout"]["points"][:3]
+
+    found = _line("org_fanout", results)
+
+    assert [c.name for c in found.checks if c.verdict == "fail"] == [
+        "the largest checkpoint at a full shard"
+    ]
+    checks = {c.name: c for c in found.checks}
+    assert checks["the largest checkpoint at a full shard"].detail == (
+        "1.08e+08 rows against 1e+09"
+    )
+    assert checks["one at the largest checkpoint"].verdict == "pass"
+    assert found.then.startswith(
+        "run the org leg again until the first namespace's shard is full; derive the classes"
+    )
+
+
+def test_org_fanout_records_the_fully_cold_answers_cut_at_their_deadline() -> None:
+    results = passing_results()
+    # At a shard's full rows a fully cold whole-org search cut at its deadline is the
+    # design's outcome: the whole org has no cold target.
+    results["org_fanout"]["points"][-1]["classes"]["org"]["cold"].update(complete=ORG_QUERIES - 4)
+
+    found = _line("org_fanout", results)
+
+    checks = {c.name: c for c in found.checks}
+    assert found.verdict == "pass"
+    assert (
+        checks["whole-org cold answers complete"].verdict,
+        checks["whole-org cold answers complete"].detail,
+    ) == ("recorded", "4 incomplete")
+
+
+def test_org_fanout_needs_the_cpu_a_shard_and_its_points() -> None:
+    results = passing_results()
+    results["org_fanout"]["points"][-1]["classes"]["org"]["warm"]["cpu_s"][0] = None
+
+    checks = {c.name: c for c in _line("org_fanout", results).checks}
+
+    assert checks["whole-org CPU a shard"].detail == "not measured"
+    results["org_fanout"]["points"] = results["org_fanout"]["points"][:2]
+    checks = {c.name: c for c in _line("org_fanout", results).checks}
+    assert checks["one warm p99 over a shard's rows"].detail == "not fit: 2 points, 3 needed"
+    assert _line("org_fanout", {}).checks[0].detail == "not measured"
+
+
+def test_restore_records_the_whole_orgs_cold_answers_and_judges_the_others() -> None:
+    results = passing_results()
+    results["restore"]["cold_p99_ms"]["one"] = 1600.0
+
+    checks = {c.name: c for c in _line("restore", results).checks}
+
+    assert checks["one cold after the restore"].verdict == "fail"
+    assert checks["org cold after the restore"].verdict == "recorded"
+    del results["restore"]["replica_serving_s"]
+    found = _line("restore", results)
+    assert found.then == "content_shard_target_bytes falls until the restore fits"
+    assert {c.name: c for c in found.checks}["a lost replica serving"].detail == "not measured"
 
 
 @pytest.mark.parametrize(
@@ -951,6 +1423,12 @@ def test_erasure_passes_fail_each_check_past_its_line(key, value, check) -> None
             },
         ),
         ("migration", "migration", {"hours": 30.0, "trained": True, "codes_written": True}),
+        ("restore", "restore", {**passing_results()["restore"], "serving_s": 5 * 3600.0}),
+        ("restore", "restore", {**passing_results()["restore"], "acknowledged_lost": 1}),
+        ("restore", "restore", {**passing_results()["restore"], "replica_serving_s": 900.0}),
+        ("backup", "backup", {**passing_results()["backup"], "hours": 30.0}),
+        ("backup", "backup", {**passing_results()["backup"], "erased_back": 2}),
+        ("backup", "backup", {**passing_results()["backup"], "shard_recovery_hours": 25.0}),
     ],  # fmt: skip
 )
 def test_lines_fail_a_measured_figure_past_them(name, key, value) -> None:
@@ -974,7 +1452,8 @@ def test_the_rung_table() -> None:
 
     assert set(local.gates) - {"dimensions", "vocabulary"} <= set(gates.LINES)
     assert all(gates.line_of(name, "H1") is not None for name in h1.gates)
-    assert {gate for gate, _ in gates.RUNG_LINES} <= set(h1.gates)
+    assert all(gates.line_of(name, "H2") is not None for name in h2.gates)
+    assert {gate for gate, rung in gates.RUNG_LINES} <= set(h1.gates) | set(h2.gates)
     assert {"cost", "lexical", "restore", "backup", "org_fanout"} <= set(h2.gates)
     assert "cost" not in h1.gates and "cost" not in h3.gates
     assert "latency" in h2.gates and "latency" not in h3.gates
@@ -1016,6 +1495,12 @@ def test_a_gate_whose_need_is_missing_is_held_back(monkeypatch) -> None:
 
 def test_rungs_refuse_to_start_without_what_they_need() -> None:
     assert gates.refusal(gates.RUNGS["L"]) is None
+    h2 = gates.RUNGS["H2"]
+    assert {gates.MASKING, gates.ERASURE_AT_SCALE, gates.BACKUPS} <= set(h2.needs)
+    why = gates.refusal(h2)
+    assert why is not None
+    for need in h2.needs:  # each need the build lacks named, and none it holds
+        assert (need.label in why) is not need.held()
     why = gates.refusal(gates.RUNGS["H3"])
     assert why is not None
     assert gates.CUTOVER.label in why and gates.MOVES.label in why and gates.BACKUPS.label in why
@@ -1046,11 +1531,33 @@ def test_judge_fails_a_rung_with_nothing_measured_and_passes_a_measured_one(monk
 
 
 def test_judge_fails_a_gate_this_harness_has_no_line_for() -> None:
-    found = {r.gate: r for r in gates.judge(gates.RUNGS["H2"], passing_results(), gates.Model())}
+    found = {r.gate: r for r in gates.judge(gates.RUNGS["H3"], passing_results(), gates.Model())}
 
-    assert found["org_fanout"].verdict == "fail"
-    assert found["org_fanout"].checks[0].detail == "this harness has no line for it yet"
-    assert found["backup"].verdict == "fail"
+    assert found["moves"].verdict == "fail"
+    assert found["moves"].checks[0].detail == "this harness has no line for it yet"
+    assert found["org_deletion"].verdict == "fail"
+
+
+def test_judge_h2_on_its_own_lines_with_restore_and_backup_held_until_they_exist(
+    monkeypatch,
+) -> None:
+    model = gates.Model.from_json(passing_model())
+    monkeypatch.setattr(gates.Need, "held", lambda self: self is not gates.BACKUPS)
+
+    found = {r.gate: r for r in gates.judge(gates.RUNGS["H2"], passing_h2(), model)}
+
+    assert {found[g].verdict for g in ("restore", "backup")} == {"held"}
+    assert found["restore"].checks[0].detail == f"waits for {gates.BACKUPS.label}"
+    monkeypatch.setattr(gates.Need, "held", lambda self: True)
+    found = {r.gate: r for r in gates.judge(gates.RUNGS["H2"], passing_h2(), model)}
+    assert gates.rung_verdict(list(found.values())) == "pass", [
+        (r.gate, c) for r in found.values() for c in r.checks if c.verdict == "fail"
+    ]
+    assert found["org_fanout"].verdict == "pass"
+    assert "E6: one" in {c.name for c in found["latency"].checks}
+    assert found["spend"].checks[0].detail == (
+        "$30,000 over 200.0 h against the line's $40,000 (rung H2, real corpus: $30,000)"
+    )
 
 
 def test_judge_h1_on_its_own_lines_with_the_spend_beside_them(monkeypatch) -> None:
@@ -1102,5 +1609,8 @@ def test_model_reads_its_file() -> None:
     assert model.filtered_rows[0.001] == 1100.0
     assert (model.narrowest_draws, model.part_versions) == (NARROWEST_DRAWS, 4)
     assert model.merge_rates == {"vectors": 1.1e6}
-    assert model.spend == {"H1": 10_000.0}
+    assert model.spend == {"H1": 10_000.0, "H2": 40_000.0}
+    assert model.contention["E6"]["busy threads"]["org"] == (165.0, 550.0)
+    assert model.org_classes[20.0] == {c: 700.0 for c in gates.CLASSES}
+    assert (model.peak_rate, model.neighbours, model.largest_org_pb) == (100.0, 2, 5.0)
     assert gates.Model.from_json({}) == gates.Model()

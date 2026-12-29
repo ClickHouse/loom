@@ -1683,13 +1683,14 @@ async def _scrub_document_people(org: str, spellings: Sequence[str], sleep: _Sle
     the step waits out the writes of the addresses it rewrote (`_wait_out_writes`), looks
     again, and rewrites again, until a read finds no name. StepClaimBusy, with no holder,
     when the read after `_PEOPLE_PASSES` rewrites still finds one: the saga runs the step
-    again, and the server log names how many addresses and which namespaces. A run that
-    finds no name waits out no write, a resumed one too; its Postgres rewrite still waits
-    out the publishers an earlier run left (`scrub_pg_document_people`). Recovery's
-    stale threshold counts from the saga's last checkpoint, not from the end of a rewrite,
-    and `loom erasure-re-verify --resume` and a legal hold's release leg run the step
-    under no threshold: a write the run before met less than a claim's TTL and the margin
-    before the resume can store the name after this run ends, and a later
+    again, and the server log names how many addresses and which namespaces, the leading
+    ones within the bound on listed names and the count of the rest (`leading_names`). A
+    run that finds no name waits out no write, a resumed one too; its Postgres rewrite
+    still waits out the publishers an earlier run left (`scrub_pg_document_people`).
+    Recovery's stale threshold counts from the saga's last checkpoint, not from the end
+    of a rewrite, and `loom erasure-re-verify --resume` and a legal hold's release leg
+    run the step under no threshold: a write the run before met less than a claim's TTL
+    and the margin before the resume can store the name after this run ends, and a later
     `loom erasure-re-verify --completed-since` with `--resume` rewrites it. The versions
     rewritten."""
     rewritten, step = 0, current_saga()[1]
@@ -1716,12 +1717,14 @@ async def _scrub_document_people(org: str, spellings: Sequence[str], sleep: _Sle
         with sequential_reads(), step_scope(f"{step}#{run}.{rewrites}"):
             rewritten += await living_steps.scrub_document_people(org, spellings)
         await _wait_out_writes(org, named, sleep)
+    scopes, more = leading_names(sorted({quoted_scope(org, ns) for ns, _ in named}))
     log.warning(
-        "erasure %s: %d document addresses still name the user after %d rewrites, in %s",
+        "erasure %s: %d document addresses still name the user after %d rewrites, in %s%s",
         current_saga()[0],
         len(named),
         _PEOPLE_PASSES,
-        ", ".join(sorted({quoted_scope(org, ns) for ns, _ in named})),
+        scopes,
+        f" and {more} more namespaces" if more else "",
     )
     raise StepClaimBusy(
         f"documents still name the user after {_PEOPLE_PASSES} rewrites: writes in flight"

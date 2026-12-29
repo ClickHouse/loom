@@ -55,7 +55,8 @@ def test_plan_names_what_each_rung_judges_holds_and_points_to(capsys) -> None:
         ([], "name their endpoints"),
         (["--writer", "w:1", "--search", "s:1"], "the spend's approval"),
         (["--writer", "w:1", "--search", "s:1", "--approve-spend"], "--cloud-org and --service"),
-        (["--rung", "H2", "--writer", "w:1", "--search", "s:1", "--approve-spend"], "not in this"),
+        (["--rung", "H2", "--writer", "w:1", "--search", "s:1", "--approve-spend"], "3x peak"),
+        (["--rung", "H3", "--writer", "w:1", "--search", "s:1", "--approve-spend"], "not in this"),
     ],
 )
 def test_a_hosted_rung_is_refused_before_anything_is_created(
@@ -65,13 +66,39 @@ def test_a_hosted_rung_is_refused_before_anything_is_created(
         raise AssertionError("a refused rung runs nothing")
 
     monkeypatch.setattr(run, "rung_l", no_run)
-    monkeypatch.setattr(hosted, "rung_h1", no_run)
+    monkeypatch.setattr(hosted, "rung", no_run)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     out = tmp_path / "h1.json"
 
     assert cli.main(["run", "--rung", "H1", "--out", str(out), *extra]) == 2
 
     assert why in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_h2_with_every_argument_is_refused_until_the_build_has_its_needs(
+    tmp_path, capsys, monkeypatch
+) -> None:
+    def no_run(*args: Any) -> None:
+        raise AssertionError("a refused rung runs nothing")
+
+    for name in hosted.CLOUD_KEY:
+        monkeypatch.setenv(name, "key")
+    monkeypatch.setattr(hosted, "rung", no_run)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(gates.Need, "held", lambda self: self is not gates.BACKUPS)
+    out = tmp_path / "h2.json"
+    model = tmp_path / "model.json"
+    model.write_text(json.dumps({"narrowest_draws": 40, "peak_rate": 300.0}))
+    argv = [
+        *("run", "--rung", "H2", "--out", str(out), "--writer", "w:1", "--search", "s:1"),
+        *("--approve-spend", "--cloud-org", "o", "--service", "s", "--hourly-usd", "9"),
+        *("--texts", "c.jsonl", "--model", str(model), "--peak-rate", "300"),
+    ]
+
+    assert cli.main(argv) == 2
+
+    assert f"rung H2 needs {gates.BACKUPS.label}" in capsys.readouterr().err
     assert not out.exists()
 
 
@@ -218,7 +245,7 @@ def test_judge_merges_results_files_and_exits_on_the_rungs_verdict(tmp_path, mon
     assert cli.main(["judge", *paths]) == 1  # no model: the lines it gives fail
 
 
-def test_rung_h1_saves_its_results_and_its_points_as_it_measures_them(
+def test_a_hosted_rung_saves_its_results_and_its_points_as_it_measures_them(
     tmp_path, monkeypatch
 ) -> None:
     for name in hosted.CLOUD_KEY:
@@ -229,7 +256,7 @@ def test_rung_h1_saves_its_results_and_its_points_as_it_measures_them(
     model = tmp_path / "model.json"
     model.write_text(json.dumps({"narrowest_draws": 40}))
 
-    async def rung_h1(args: Any, save: Any, keep: Any) -> dict[str, Any]:
+    async def rung(args: Any, save: Any, keep: Any) -> dict[str, Any]:
         assert hosted.model_of(args).narrowest_draws == 40
         save({"rung": "H1", "loaded": {"documents": 10}})
         assert json.loads(out.read_text())["loaded"] == {"documents": 10}
@@ -238,7 +265,7 @@ def test_rung_h1_saves_its_results_and_its_points_as_it_measures_them(
         save(results)
         return results
 
-    monkeypatch.setattr(hosted, "rung_h1", rung_h1)
+    monkeypatch.setattr(hosted, "rung", rung)
     argv = [
         *("run", "--rung", "H1", "--out", str(out), "--writer", "w:1", "--search", "s:1"),
         *("--approve-spend", "--cloud-org", "o", "--service", "s", "--hourly-usd", "9"),

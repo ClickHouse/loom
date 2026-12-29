@@ -4726,14 +4726,14 @@ its answers to the group, and the person accountable for it.
   (`accountable_erased`). Naming another person is an added binding, which the confirm
   checks. A row whose stored admission does not read (a newer build's, or a corrupt
   one) may name the user too: the step rewrites every row it reads and then fails, so a
-  run on a build that reads it reaches the rest. The erasure's status names the step
-  and counts the sources whose admission did not read, and names none of them: an admin
-  of the org reads a user erasure's status, and an org-wide read hides some namespaces
-  from that admin ([what an org admin reaches](#what-an-org-admin-reaches)). The server
-  log names them, each by its namespace and name, as many as one line holds, and counts
-  the rest.
-  Under the Postgres authority the registry rows are heads, and the step runs again
-  whenever the erasure is replayed after a restore.
+  run on a build that reads it reaches the rest. The ledger's `failure_reason` and the
+  `erasure.failed` audit row name the step and count the sources whose admission did
+  not read, and name none of them: an admin of the org reads a user erasure through
+  `erasure.status`, and an org-wide read hides some namespaces from that admin
+  ([what an org admin reaches](#what-an-org-admin-reaches)). The server log names them,
+  each by its namespace and name, as many as one line holds, and counts the rest. Under
+  the Postgres authority the registry rows are heads, and the step runs again whenever
+  the erasure is replayed after a restore.
 
 ## Prompt safety
 

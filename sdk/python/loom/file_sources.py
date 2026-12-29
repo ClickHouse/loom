@@ -24,6 +24,7 @@ from loom import (
     file_cached_filters,
     file_call_values,
     file_checked_arguments,
+    file_claims,
     file_class_choices,
     file_class_handlers,
     file_class_operands,
@@ -1010,12 +1011,25 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
             and bool(_locations(query, paths[:2]))
         )
         or (all(p.endswith(".py") for p in paths) and can_pair(catalog, query, _terms))
-        or (len(paths) >= 2 and bool(_report_question(query)))
-        or (
-            (file_passages.actions(query) is not None or bool(_aligned_question(query)))
-            and file_passage_links.covers(paths)
-        )
+        or _can_rank_report(query, paths, catalog)
     )
+
+
+def _claimed(query: str, catalog: FileCatalog) -> bool:
+    return _limit_request(catalog, query) is not None or file_claims.claimed(catalog, query, _terms)
+
+
+def _can_rank_report(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    """Word ranking reads the checkout only for a request that no strict check claims. The
+    spelling check needs the same read and runs before a claim."""
+    pair = file_passages.actions(query)
+    covered = (pair is not None or bool(_aligned_question(query))) and file_passage_links.covers(
+        paths
+    )
+    if pair and covered and file_spelling_pairs.reported(pair[0]):
+        return True
+    ranks = covered or (len(paths) >= 2 and bool(_report_question(query)))
+    return ranks and not _claimed(query, catalog)
 
 
 def can_use_sources(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
@@ -2583,23 +2597,22 @@ class SourceCatalog:
             return _locations(query, (chosen,))
         return self._report_paths(query)
 
+    def _spelling_paths(self, pair: tuple[str, str, str]) -> tuple[str, ...] | None:
+        if not file_spelling_pairs.reported(pair[0]):
+            return None
+        ranked = file_passage_terms.ranked(self._passage_docs, pair, _digest)
+        return file_spelling_pairs.select(pair, self._spellings, ranked)
+
     def _action_paths(self, query: str, actions: tuple[str, str, str]) -> tuple[str, ...]:
         context, left, right = actions
 
         def ranked(*text: str) -> list[file_passages.Match]:
             return file_passage_terms.ranked(self._passage_docs, text, _digest)
 
-        whole = ranked(*actions)
-        if (
-            self._spellings
-            and (spelling := file_spelling_pairs.select(actions, self._spellings, whole))
-            is not None
-        ):
-            return spelling
         first = file_passage_terms.terms(left, _digest)
         second = file_passage_terms.terms(right, _digest)
         selected = file_passage_pairs.select(
-            whole,
+            ranked(*actions),
             ranked(left),
             ranked(right),
             ranked(context) if context else [],
@@ -2640,10 +2653,20 @@ class SourceCatalog:
     def _report_paths(self, query: str) -> tuple[str, ...]:
         """Try source-specific evidence before ranking a behavior report."""
         paths = self._rank_sources(query)
-        if not paths and (pair := file_passages.actions(query)):
+        pair = None if paths else file_passages.actions(query)
+        question = "" if pair else _report_question(query)
+        aligned = "" if paths or pair or question else _aligned_question(query)
+        if not (pair or question or aligned):
+            return paths
+        if pair and (spelling := self._spelling_paths(pair)) is not None:
+            return spelling
+        # The strict checks have all declined by now. Ranking cannot overrule the one that owns it.
+        if not paths and _claimed(query, self.catalog):
+            return ()
+        if pair:
             return self._action_paths(query, pair)
-        if not (question := _report_question(query)):
-            return paths or self._aligned_path(query, _aligned_question(query))
+        if aligned:
+            return self._aligned_path(query, aligned)
         if paths:
             if len(paths) == 1 and _source_query(query, self.catalog):
                 # A comment can repeat a report verbatim. Require a match in the body.

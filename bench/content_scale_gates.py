@@ -27,6 +27,9 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+import numpy as np
+
+from bench import content_scale_fit as fits
 from bench.content_scale_fit import PlanningLine
 
 Verdict = Literal["pass", "fail", "recorded", "held"]
@@ -119,14 +122,16 @@ THREADS = (1, 2, 4)
 # The hosted rungs' lines.
 HOSTED_THREADS = (1, 2, 4, 8, 16, 32)
 # The legs of each hosted rung this harness runs (`content_scale_hosted`).
-LEGS = {"H1": ("growth", "filtered", "latency")}
+LEGS = {"H1": ("growth", "filtered", "latency"), "H2": ("growth", "filtered", "org", "latency")}
 THREAD_EFFICIENCY = 0.5  # the model's speed-up a thread, which the measured one replaces
 ROUND_SLACK = 2.0  # a keyed round's cold p99 on Cloud within this many times the rig's
 # The share of a burst's answers its p99 leaves above it: a class whose answers lost a part,
 # to its deadline or a failure, past this share has no p99 within its target.
 BURST_TAIL = 0.01
 HOSTED_ROUNDS = ("vectors", "heads", "postings, 1 term", "postings, 3 terms")
-SLICE_REACH = {"H1": 1e8, "H2": 1e9}  # the largest slice the scanned rows' fit reaches
+FULL_SHARD_ROWS = 10**9  # a full 2.7 TB shard's rows
+# The largest slice the scanned rows' fit reaches: at H2, a full shard's.
+SLICE_REACH = {"H1": 1e8, "H2": float(FULL_SHARD_ROWS)}
 # The filtered rows: the shares judged, the draws a share needs for its mean's standard
 # error to stay under 8% at the rig's worst spread (the narrowest from rung L's spread, in
 # the model), a draw's readable share within 5% of f, the mean within 25% of the model's.
@@ -150,6 +155,18 @@ FEED_DRAIN_S = 3600.0
 MASKING_BAND = 0.5
 MERGE_RATE_BAND = 0.5
 MIGRATION_HOURS = 24.0
+# Rung H2's lines. The mixes the load runs at the 3x peak: E6's, and whole-org searches at
+# 30% of them; a mix's classes are set beside the contention model's two estimates.
+MIXES = {
+    "E6": {"one": 0.70, "five": 0.25, "org": 0.05},
+    "whole org at 30%": {"one": 0.52, "five": 0.18, "org": 0.30},
+}
+VARIANTS = ("idle threads", "busy threads")
+NEIGHBOUR_COUNTS = (1, 2, 4, 8)  # neighbour orgs whose whole-org load a victim org meets
+ORG_SIZES_PB = (20.0, 50.0)  # the org sizes whose classes the model derives, recorded
+RESTORE_SERVING_S = 4 * 3600.0
+REPLICA_SERVING_S = 600.0
+RECOVERY_HOURS = 24.0
 
 
 @dataclass(frozen=True)
@@ -180,6 +197,20 @@ class Model:
     part_versions: int | None = None  # new part versions a (shard, table)-hour
     merge_rates: Mapping[str, float] = field(default_factory=dict)  # rows a thread-second
     spend: Mapping[str, float] = field(default_factory=dict)  # each hosted rung's dollars
+    # Rung H2's: the 3x peak's searches a second; each mix's classes (p50 and p99) under
+    # each of the contention model's estimates, and the vCPU-seconds a second a serving
+    # replica runs at; how many neighbours the first tenants' traffic shows; the largest
+    # org every class must hold at, each class's p99 the model derives there and at each of
+    # `ORG_SIZES_PB`, and the whole-org search's CPU a shard it derives them from.
+    peak_rate: float | None = None
+    contention: Mapping[str, Mapping[str, Mapping[str, tuple[float, float]]]] = field(
+        default_factory=dict
+    )
+    replica_cpu: Mapping[str, float] = field(default_factory=dict)
+    neighbours: int | None = None
+    largest_org_pb: float | None = None
+    org_classes: Mapping[float, Mapping[str, float]] = field(default_factory=dict)
+    org_cpu_s_a_shard: float | None = None
 
     @classmethod
     def from_json(cls, d: Mapping[str, Any]) -> Model:
@@ -203,6 +234,22 @@ class Model:
             part_versions=d.get("part_versions"),
             merge_rates={k: float(v) for k, v in (d.get("merge_rates") or {}).items()},
             spend={k: float(v) for k, v in (d.get("spend") or {}).items()},
+            peak_rate=d.get("peak_rate"),
+            contention={
+                mix: {
+                    variant: {c: (float(x[0]), float(x[1])) for c, x in classes.items()}
+                    for variant, classes in variants.items()
+                }
+                for mix, variants in (d.get("contention") or {}).items()
+            },
+            replica_cpu={k: float(v) for k, v in (d.get("replica_cpu") or {}).items()},
+            neighbours=d.get("neighbours"),
+            largest_org_pb=d.get("largest_org_pb"),
+            org_classes={
+                float(pb): {c: float(v) for c, v in classes.items()}
+                for pb, classes in (d.get("org_classes") or {}).items()
+            },
+            org_cpu_s_a_shard=d.get("org_cpu_s_a_shard"),
         )
 
 
@@ -536,14 +583,15 @@ def vector_growth(results: Results, model: Model) -> GateResult:
     return outcome("vector_growth", checks, then)
 
 
-def hosted_vector_growth(reach: float) -> Line:
+def hosted_vector_growth(reach: float, *, generator: bool) -> Line:
     """The vector growth of a hosted rung: rung L's checks, with the fit's slices reaching
-    `reach` rows, and the generator's slope against the self-hosted vectors' over the same
-    nested sizes recorded: it decides whether the largest rung's gates may rest on the
-    generator, and no gate of this rung does. Each checkpoint's parts a partition are
-    recorded beside the slope: the rows scanned and the recall come from the lists' rows and
-    the exact top 10, which do not depend on how the partition's rows are split into
-    parts, so no verdict rests on a count the merges set."""
+    `reach` rows. With `generator`, the generator's slope against the self-hosted vectors'
+    over the same nested sizes is recorded: it decides whether the largest rung's gates may
+    rest on the generator, and no gate of this rung does; H2 runs on real vectors alone.
+    Each checkpoint's parts a partition are recorded beside the slope: the rows scanned and
+    the recall come from the lists' rows and the exact top 10, which do not depend on how
+    the partition's rows are split into parts, so no verdict rests on a count the merges
+    set."""
 
     def line(results: Results, model: Model) -> GateResult:
         section = results.get("vector_growth") or {}
@@ -566,17 +614,20 @@ def hosted_vector_growth(reach: float) -> Line:
             if sizes
             else _missing(name)
         )
-        slope = section.get("generator_slope")
-        name = "the generator's slope against the self-hosted vectors'"
-        if slope is None:
-            checks.append(_missing(name))
-        else:
-            counts = "may rest on it" if slope["verdict"] == "pass" else "are unproven"
-            detail = f"{slope['verdict']}: {slope['detail']}; the largest rung's gates {counts}"
-            checks.append(Check(name, "recorded", detail))
+        if generator:
+            checks.append(_generator_slope(section.get("generator_slope")))
         return outcome("vector_growth", checks, then)
 
     return line
+
+
+def _generator_slope(slope: Mapping[str, Any] | None) -> Check:
+    name = "the generator's slope against the self-hosted vectors'"
+    if slope is None:
+        return _missing(name)
+    counts = "may rest on it" if slope["verdict"] == "pass" else "are unproven"
+    detail = f"{slope['verdict']}: {slope['detail']}; the largest rung's gates {counts}"
+    return Check(name, "recorded", detail)
 
 
 def _growth(
@@ -1299,6 +1350,394 @@ def migration(results: Results, model: Model) -> GateResult:
     )
 
 
+# --- rung H2 ------------------------------------------------------------------------------
+def peak_latency(results: Results, model: Model) -> GateResult:
+    """At H2, on partitions of at least `PARTS` parts, as many as the design prices a
+    partition at: fewer would read fewer parts than the classes' targets assume. Each mix
+    of `MIXES` offered at the model's 3x peak rate, every search answered and complete, and
+    each class's p50 and p99 within its warm targets; the rate answered over the pass and
+    how late the arrivals left the harness's loop recorded; the classes set beside the
+    contention model's two estimates, the one they follow recorded; the busiest serving
+    replica's CPU a second beside the model's and the search service's replicas recorded.
+    Then a victim org's classes beside each count of `NEIGHBOUR_COUNTS` neighbours'
+    whole-org load, answered and complete within the warm targets at every count up to the
+    one the first tenants' traffic shows (every count while the model gives none),
+    recorded past it."""
+    section = results.get("latency") or {}
+    parts = section.get("parts")
+    name = f"at least {PARTS} parts a partition"
+    checks = [_missing(name) if parts is None else _check(name, parts >= PARTS, f"{parts} parts")]
+    then: list[str] = []
+    by = {m["mix"]: m for m in section.get("mixes") or []}
+    for name in MIXES:
+        mix = by.get(name)
+        if mix is None:
+            checks.append(_missing(f"{name} at the peak"))
+            continue
+        found, missed = _peak_mix(name, mix, model)
+        checks += found
+        if missed:
+            then.append("raise the search service's replica bounds and reprice the cost gate")
+    victims = _victims(section.get("victim") or [], model)
+    checks += victims
+    if any(c.verdict == "fail" for c in victims):
+        then.append("give each org a lower share of a pooled shard's search service")
+    if parts is not None and parts < PARTS:
+        then.append(f"run the leg again once the partition holds {PARTS} parts")
+    return outcome("latency", checks, then)
+
+
+def _warm(cls: str, p50: float, p99: float) -> tuple[bool, str]:
+    t = TARGETS[cls]
+    ok = p50 <= t.warm_p50_ms and p99 <= t.warm_p99_ms
+    return ok, f"p50 {p50:.0f} / p99 {p99:.0f} ms against {t.warm_p50_ms:.0f} / {t.warm_p99_ms:.0f}"
+
+
+def _complete(incomplete: Mapping[str, int]) -> tuple[bool, str]:
+    """No class's answer incomplete: one cut at its deadline met no target."""
+    detail = ", ".join(f"{c} {incomplete.get(c, 0)}" for c in CLASSES)
+    return not any(incomplete.values()), f"incomplete: {detail}"
+
+
+def _peak_mix(name: str, mix: Mapping[str, Any], model: Model) -> tuple[list[Check], bool]:
+    """One mix's checks, and whether a class missed its targets. The rate judged is the
+    one offered: the searches a Poisson stream sends in a pass fall short of it about half
+    the time, so the rate answered is recorded beside it."""
+    out = [
+        _measured_against(
+            mix.get("offered_rate"), model.peak_rate, f"{name}: searches a second", "", above=True
+        )
+    ]
+    rate, late = mix.get("answered_rate"), mix.get("late_p99_ms")
+    out.append(
+        _missing(f"{name}: searches answered a second")
+        if rate is None or late is None
+        else Check(
+            f"{name}: searches answered a second",
+            "recorded",
+            f"{rate:,.1f} a second; {mix.get('sent', 0):,} sent, the drain included; "
+            f"arrivals p99 {late:.0f} ms late",
+        )
+    )
+    errors = int(mix.get("errors", 0))
+    out.append(_check(f"{name}: every search answered", errors == 0, f"{errors} failed"))
+    classes: Mapping[str, Mapping[str, float]] = mix.get("classes") or {}
+    whole, detail = _complete({c: int(v.get("incomplete", 0)) for c, v in classes.items()})
+    out.append(_check(f"{name}: every answer complete", whole, detail))
+    missed = not whole
+    for cls in CLASSES:
+        c = classes.get(cls)
+        if c is None:
+            out.append(_missing(f"{name}: {cls}"))
+            continue
+        ok, detail = _warm(cls, c["p50_ms"], c["p99_ms"])
+        missed |= not ok
+        out.append(_check(f"{name}: {cls}", ok, detail))
+    out.append(_estimate(name, classes, model.contention.get(name) or {}))
+    cpu, line = mix.get("replica_cpu_s"), model.replica_cpu.get(name)
+    if cpu is None:
+        out.append(_missing(f"{name}: the busiest replica"))
+    else:
+        beside = (
+            f" against the model's {line:.1f}" if line is not None else ", no line in the model"
+        )
+        out.append(
+            Check(f"{name}: the busiest replica", "recorded", f"{cpu:.1f} vCPU-s a second{beside}")
+        )
+    replicas = mix.get("replicas") or []
+    out.append(
+        Check(f"{name}: replicas", "recorded", f"{min(replicas)} to {max(replicas)}")
+        if replicas
+        else _missing(f"{name}: replicas")
+    )
+    return out, missed
+
+
+def nearer_estimate(
+    classes: Mapping[str, Mapping[str, float]],
+    estimates: Mapping[str, Mapping[str, tuple[float, float]]],
+) -> tuple[str, dict[str, float]]:
+    """The contention model's estimate the measured classes follow: the one whose p50s and
+    p99s lie nearest them, by the mean squared log ratio; and each one's distance."""
+    distance = {}
+    for variant in VARIANTS:
+        predicted = estimates[variant]
+        logs = [
+            math.log(classes[c][key] / predicted[c][i])
+            for c in CLASSES
+            for i, key in enumerate(("p50_ms", "p99_ms"))
+        ]
+        distance[variant] = sum(x * x for x in logs) / len(logs)
+    return min(distance, key=lambda v: distance[v]), distance
+
+
+def _estimate(
+    name: str,
+    classes: Mapping[str, Mapping[str, float]],
+    estimates: Mapping[str, Mapping[str, tuple[float, float]]],
+) -> Check:
+    check = f"{name}: the contention estimate"
+    if not all(v in estimates and set(CLASSES) <= set(estimates[v]) for v in VARIANTS):
+        return Check(check, "fail", "the model gives no classes for the mix")
+    if not set(CLASSES) <= set(classes):
+        return _missing(check)
+    chosen, distance = nearer_estimate(classes, estimates)
+    apart = " against ".join(f"{distance[v]:.3f}" for v in VARIANTS)
+    return Check(check, "recorded", f"the {chosen} estimate ({apart})")
+
+
+def _victims(rows: Sequence[Mapping[str, Any]], model: Model) -> list[Check]:
+    by = {int(r["neighbours"]): r for r in rows}
+    alone = by.get(0)
+    if alone is None:
+        out = [_missing("the victim alone")]
+    else:
+        detail = ", ".join(f"{c} p99 {_ms(alone['p99_ms'].get(c))}" for c in CLASSES)
+        detail += f"; {_complete(alone.get('incomplete') or {})[1]}"
+        out = [Check("the victim alone", "recorded", detail)]
+    for k in NEIGHBOUR_COUNTS:
+        r = by.get(k)
+        if r is None:
+            out.append(_missing(f"the victim beside {k}"))
+            continue
+        judged = model.neighbours is None or k <= model.neighbours
+        mine, theirs = int(r.get("errors", 0)), int(r.get("neighbour_errors", 0))
+        detail = f"{mine} of the victim's and {theirs} of the neighbours' failed"
+        out.append(_up_to(judged, f"the searches beside {k} answered", mine == theirs == 0, detail))
+        whole, detail = _complete(r.get("incomplete") or {})
+        out.append(_up_to(judged, f"the victim's answers beside {k} complete", whole, detail))
+        for cls in CLASSES:
+            name = f"the victim's {cls} beside {k}"
+            p50, p99 = r["p50_ms"].get(cls), r["p99_ms"].get(cls)
+            if p50 is None or p99 is None:
+                out.append(_missing(name))
+            else:
+                out.append(_up_to(judged, name, *_warm(cls, p50, p99)))
+    return out
+
+
+def _up_to(judged: bool, name: str, ok: bool, detail: str) -> Check:
+    """A victim's check, judged up to the model's neighbours and recorded past them."""
+    return _check(name, ok, detail) if judged else Check(name, "recorded", detail)
+
+
+def _ms(value: float | None) -> str:
+    return "none answered" if value is None else f"{value:.0f} ms"
+
+
+def _p99(records: np.ndarray) -> float:
+    return float(np.quantile(records, 0.99))
+
+
+def org_fanout(results: Results, model: Model) -> GateResult:
+    """Whole-org searches reaching every shard of the rung, each warm answer complete; the
+    whole org has no cold target, so a fully cold answer cut at its deadline is recorded.
+    The largest checkpoint at a full shard's rows (`FULL_SHARD_ROWS`), and there each
+    class's warm answers complete and its warm p50 and p99 within its targets: an answer cut
+    at its deadline came back within it. Each class's warm p99 and the whole org's CPU a
+    shard are fitted against a shard's rows over the checkpoints and recorded, no further
+    than the full shard.
+
+    Past a full shard an org grows by shards, not by rows a shard, and the rung's 1, 5 and
+    8 shards span less than the decade a fit needs, so the org sizes are the model's,
+    derived from the CPU a shard: the whole org's CPU a shard at the largest checkpoint at
+    or below the model's, and each class's p99 the model derives at the largest org every
+    class must hold at within its warm target; its p99s at `ORG_SIZES_PB` are recorded."""
+    section = results.get("org_fanout") or {}
+    points = sorted(section.get("points") or [], key=lambda p: p["rows"])
+    if not points:
+        return outcome("org_fanout", [_missing("whole-org searches")])
+    org = [p["classes"]["org"] for p in points]
+    reached, shards = org[-1]["warm"]["shards"], section.get("shards")
+    checks = [
+        _check("whole-org searches reach every shard", reached == shards, f"{reached} of {shards}"),
+    ]
+    short = {
+        cache: sum(len(c[cache]["ms"]) - c[cache]["complete"] for c in org)
+        for cache in ("warm", "cold")
+    }
+    checks.append(
+        _check("whole-org warm answers complete", short["warm"] == 0, f"{short['warm']} incomplete")
+    )
+    checks.append(
+        Check("whole-org cold answers complete", "recorded", f"{short['cold']} incomplete")
+    )
+    rows = points[-1]["rows"]
+    full = rows >= FULL_SHARD_ROWS
+    checks.append(
+        _check(
+            "the largest checkpoint at a full shard",
+            full,
+            f"{rows:.3g} rows against {FULL_SHARD_ROWS:.3g}",
+        )
+    )
+    last = points[-1]["classes"]
+    whole, detail = _complete(
+        {c: len(last[c]["warm"]["ms"]) - last[c]["warm"]["complete"] for c in CLASSES}
+    )
+    checks.append(_check("warm answers at the largest checkpoint complete", whole, detail))
+    for cls in CLASSES:
+        checks += _org_class(cls, points)
+    checks += _org_cpu(points, model)
+    checks += _org_sizes(model)
+    then = [] if full else ["run the org leg again until the first namespace's shard is full"]
+    then.append(
+        "derive the classes at the org sizes again from the measured CPU a shard and "
+        "reprice the org-size line from them; an org above it takes the choice between a "
+        "whole-org target that grows with the org and a per-org rate of whole-org searches "
+        "before it is placed"
+    )
+    return outcome("org_fanout", checks, then)
+
+
+def _org_class(cls: str, points: Sequence[Mapping[str, Any]]) -> list[Check]:
+    """`cls`'s warm p50 and p99 at the largest checkpoint against its targets, and its warm
+    p99 fitted against a shard's rows, recorded."""
+    warm = points[-1]["classes"][cls]["warm"]
+    name = f"{cls} at the largest checkpoint"
+    if not warm["ms"]:
+        return [_missing(name)]
+    ms = np.asarray(warm["ms"], dtype=np.float64)
+    ok, detail = _warm(cls, float(np.quantile(ms, 0.5)), _p99(ms))
+    growth = _shard_growth(
+        f"{cls} warm p99", points, lambda p: p["classes"][cls]["warm"]["ms"], _p99
+    )
+    return [_check(name, ok, f"{detail}; shards in scope: {warm['shards']}"), growth]
+
+
+def _shard_growth(
+    name: str,
+    points: Sequence[Mapping[str, Any]],
+    values: Callable[[Mapping[str, Any]], Sequence[float]],
+    statistic: fits.Statistic,
+) -> Check:
+    """`name`'s fit against a shard's rows over the checkpoints, recorded: its slope and
+    interval up to the rows of the largest checkpoint, past which it says nothing."""
+    found = [
+        fits.Point(fits.SELF_HOSTED, float(p["rows"]), np.asarray(values(p), dtype=np.float64))
+        for p in points
+    ]
+    fit = fits.fit(name, found, statistic=statistic)
+    rows = points[-1]["rows"]
+    detail = (
+        f"b {fit.b} ({fit.interval}) up to {rows:.3g} rows" if fit.b is not None else fit.status
+    )
+    return Check(f"{name} over a shard's rows", "recorded", detail)
+
+
+def _org_cpu(points: Sequence[Mapping[str, Any]], model: Model) -> list[Check]:
+    """The whole org's CPU a shard at the largest checkpoint at or below the model's, which
+    the classes it derives at the org sizes rest on, and its fit over a shard's rows."""
+    name = "whole-org CPU a shard"
+    cpu = [p["classes"]["org"]["warm"].get("cpu_s") or [] for p in points]
+    if not cpu[-1] or any(None in c for c in cpu):
+        return [_missing(name)]
+    got, line = float(np.mean(cpu[-1])), model.org_cpu_s_a_shard
+    found = (
+        Check(name, "fail", "the model gives no line")
+        if line is None
+        else _check(name, got <= line, f"{got:.3f} CPU-s against the model's {line:.3f}")
+    )
+    growth = _shard_growth(name, points, lambda p: p["classes"]["org"]["warm"]["cpu_s"], fits.mean)
+    return [found, growth]
+
+
+def _org_sizes(model: Model) -> list[Check]:
+    """Each class's p99 the model derives at the largest org every class must hold at,
+    within its warm target; and at `ORG_SIZES_PB`, recorded."""
+    largest = model.largest_org_pb
+    if largest is None:
+        return [Check("the largest org", "fail", "the model gives no org size")]
+    out = []
+    for cls in CLASSES:
+        derived, line = (model.org_classes.get(largest) or {}).get(cls), TARGETS[cls].warm_p99_ms
+        name = f"{cls} at {largest:g} PB, as the model derives it"
+        out.append(
+            Check(name, "fail", "the model derives none")
+            if derived is None
+            else _check(name, derived <= line, f"p99 {derived:.0f} ms against {line:.0f}")
+        )
+    for pb in ORG_SIZES_PB:
+        classes = model.org_classes.get(pb) or {}
+        detail = ", ".join(
+            f"{c} p99 {classes[c]:.0f} ms" if c in classes else f"{c} none" for c in CLASSES
+        )
+        out.append(
+            Check(f"the classes at {pb:g} PB, as the model derives them", "recorded", detail)
+        )
+    return out
+
+
+def restore(results: Results, model: Model) -> GateResult:
+    """A service of the rung's shards restored and a day of batch log replayed while
+    erasures and ingestion go on: serving again within `RESTORE_SERVING_S` of the restore's
+    start, each class then within its cold target, no acknowledged write lost and no erased
+    row back; with two replicas lost at once, a lost replica serving within
+    `REPLICA_SERVING_S`."""
+    section = results.get("restore")
+    if not section:
+        return outcome("restore", [_missing("the restore")])
+    checks = [
+        _measured_against(
+            section.get("serving_s"), RESTORE_SERVING_S, "serving again", " s", above=False
+        )
+    ]
+    cold = section.get("cold_p99_ms") or {}
+    for cls in CLASSES:
+        name, got, line = f"{cls} cold after the restore", cold.get(cls), TARGETS[cls].cold_p99_ms
+        if got is None or line is None:
+            checks.append(
+                _missing(name) if got is None else Check(name, "recorded", f"p99 {got:.0f} ms")
+            )
+        else:
+            checks.append(_check(name, got <= line, f"p99 {got:.0f} ms against {line:.0f}"))
+    checks += _nothing_lost(section)
+    checks.append(
+        _measured_against(
+            section.get("replica_serving_s"),
+            REPLICA_SERVING_S,
+            "a lost replica serving",
+            " s",
+            above=False,
+        )
+    )
+    return outcome("restore", checks, ["content_shard_target_bytes falls until the restore fits"])
+
+
+def _nothing_lost(section: Mapping[str, Any]) -> list[Check]:
+    out = []
+    for key, name in (
+        ("acknowledged_lost", "acknowledged writes lost"),
+        ("erased_back", "erased rows back"),
+    ):
+        got = section.get(key)
+        out.append(_missing(name) if got is None else _check(name, got == 0, str(got)))
+    return out
+
+
+def backup(results: Results, model: Model) -> GateResult:
+    """A namespace of the rung restored and its batch log replayed within `RECOVERY_HOURS`,
+    nothing acknowledged lost and nothing erased back, and a full shard's recovery from the
+    measured copy, postings rebuild and merge rates within the same hours."""
+    section = results.get("backup")
+    if not section:
+        return outcome("backup", [_missing("the restore of a namespace")])
+    checks = [
+        _measured_against(
+            section.get("hours"), RECOVERY_HOURS, "restore and replay", " h", above=False
+        ),
+        *_nothing_lost(section),
+        _measured_against(
+            section.get("shard_recovery_hours"),
+            RECOVERY_HOURS,
+            "a full shard's recovery",
+            " h",
+            above=False,
+        ),
+    ]
+    return outcome("backup", checks, ["more restore parallelism"])
+
+
 def spend(rung: str, results: Results, model: Model) -> GateResult:
     """A hosted rung's spend, summed over every run of it whose results the judge reads and
     the hours its services were kept for its suites, recorded beside its line: the rung's
@@ -1338,13 +1777,18 @@ LINES: dict[str, Line] = {
     "permissions": permissions,
     "erasure_passes": erasure_passes,
     "migration": migration,
+    "org_fanout": org_fanout,
+    "restore": restore,
+    "backup": backup,
 }
 # A gate whose line differs on a rung: its line there.
 RUNG_LINES: dict[tuple[str, str], Line] = {
-    ("vector_growth", "H1"): hosted_vector_growth(SLICE_REACH["H1"]),
+    ("vector_growth", "H1"): hosted_vector_growth(SLICE_REACH["H1"], generator=True),
     ("latency", "H1"): hosted_latency,
     ("answers", "H1"): hosted_answers,
     ("embedder", "H1"): hosted_embedder,
+    ("vector_growth", "H2"): hosted_vector_growth(SLICE_REACH["H2"], generator=False),
+    ("latency", "H2"): peak_latency,
 }
 
 
@@ -1373,7 +1817,7 @@ class Need:
 SHARD_SEARCH = Need("one candidate statement a shard", "server.knowledge.app.content_search")
 TRAINING = Need("IVF lists trained on the shards", "server.knowledge.app.vector_training")
 MASKING = Need("the masking and compaction passes", "server.erasure.app.content_masking")
-BACKUPS = Need("content shards' backup and restore", None)
+BACKUPS = Need("content shards' backup and restore", "server.knowledge.app.content_restore")
 PERMISSION_FEEDS = Need("permission feeds with evidence", None)
 ERASURE_AT_SCALE = Need("erasure at petabyte scale", None)
 CUTOVER_COPY = Need("the content tier's migration copy", None)
@@ -1417,8 +1861,8 @@ GATES = {
         Gate("erasure_passes", ("H1",), (MASKING, ERASURE_AT_SCALE)),
         Gate("migration", ("H1",), (CUTOVER_COPY,)),
         Gate("org_fanout", ("H2",)),
-        Gate("restore", ("H2",)),
-        Gate("backup", ("H2",)),
+        Gate("restore", ("H2",), (BACKUPS,)),
+        Gate("backup", ("H2",), (BACKUPS,)),
         Gate("moves", ("H3",)),
         Gate("org_deletion", ("H3",)),
     )
@@ -1446,12 +1890,12 @@ class Rung:
 
 _L_NEEDS = (SHARD_SEARCH, TRAINING)
 _H1_NEEDS = _L_NEEDS
+# H2 restores, erases and backs up while it serves.
+_H2_NEEDS = (*_H1_NEEDS, MASKING, ERASURE_AT_SCALE, BACKUPS)
 RUNGS = {
     "L": Rung("L", 10**6, 8_600_000, False, _L_NEEDS, LEAKAGE_BASE),
     "H1": Rung("H1", 10**8, 860_000_000, True, _H1_NEEDS, LEAKAGE_BASE),
-    "H2": Rung(
-        "H2", 10**9, 8_600_000_000, True, (*_H1_NEEDS, BACKUPS), (*LEAKAGE_BASE, LEAKAGE_RESTORE)
-    ),
+    "H2": Rung("H2", 10**9, 8_600_000_000, True, _H2_NEEDS, (*LEAKAGE_BASE, LEAKAGE_RESTORE)),
     "H3": Rung(
         "H3", 10**10, 86_000_000_000, True, (*_H1_NEEDS, BACKUPS, CUTOVER, MOVES),
         (*LEAKAGE_BASE, LEAKAGE_RESTORE),
