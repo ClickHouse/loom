@@ -264,7 +264,7 @@ async def test_a_paged_capture_records_each_row_of_one_unpaged_read_once(
 ):
     """Paged one or two rows at a time, each source records the rows one unpaged read
     returns: both `scope` values, evidence sharing an `observed_at`, the arrayJoin rows
-    of one chunk or summary, which share a key, and chunks that differ only in hash. So
+    of one chunk or summary, which share a key, and chunks that differ only in hash or importer. So
     does a native erasure's capture of chunks and search documents by parent key, which
     writes each page's refusal rows to the twin too."""
     import json
@@ -318,6 +318,7 @@ async def test_a_paged_capture_records_each_row_of_one_unpaged_read_once(
             "session_id": s,
             "chunk_index": i,
             "content_sha256": sha * 64,
+            "import_user_id": "",
             "parent_memory_key": parent,
             "content": f"chunk {s} {i} {sha}",
             "caption": f"caption {s} {i}",
@@ -334,6 +335,7 @@ async def test_a_paged_capture_records_each_row_of_one_unpaged_read_once(
             ("other", "u", "s1", 0, "a", "k"),
         )
     ]
+    chunks.append({**chunks[0], "import_user_id": "u"})
     embeddings = [
         {
             **ident,
