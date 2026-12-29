@@ -1965,17 +1965,18 @@ no move route: the step's outcome is unknown (exit 4), not refused.
   cells' rows, refuses an org that is not active or not placed on the source, a cell that
   is not serving, a closed or full target, and adds the org to the target's `placed`; an
   abort takes it back. A takeover names the owner it replaces; an abort's owner is replaced
-  by no run, and only an abort's or a `recover`'s owner aborts the move or releases its
-  cells. The operator routes live under `/cells/v1/operator/moves` (check, open, list,
-  newest first, read, `recovery`, `placed`, `arrivals`, and a move's `owner`, `waited`,
-  `org`, `flipping`, `flipped`, `abort`, `release`, `backed-up`, `removing`, `done`,
-  `restored` and `recovered`), refused 404 `NO_SUCH_MOVE` or 409 `MOVE_REFUSED`. Every
-  change writes an audit row (`move_open`, `move_owner`, `move_waited`, `move_flipping`,
-  `move_flipped`, `move_abort`, `move_release`, `move_backed_up`, `move_removing`,
-  `move_done`, `move_restore`, `move_restored`, `move_recovered`). A placement changes only
-  by an `UPDATE` of its cell while a `flipping` move of the org names both cells and the
-  transaction's `loom_router.move_owner` is that move's owner; `loom_router.placement_moves`
-  keeps each flip, appended once.
+  only by another `abort`'s, a `recover`'s or a `restore`'s, and only an `abort`'s or a
+  `recover`'s owner aborts the move or releases its cells. The operator routes live under
+  `/cells/v1/operator/moves` (check, open, list, newest first, read, `recovery`, `placed`,
+  `arrivals`, and a move's `owner`, `waited`, `org`, `flipping`, `flipped`, `abort`,
+  `release`, `backed-up`, `removing`, `done`, `restored` and `recovered`), refused 404
+  `NO_SUCH_MOVE` or 409 `MOVE_REFUSED`. Every change writes an audit row (`move_open`,
+  `move_owner`, `move_waited`, `move_flipping`, `move_flipped`, `move_abort`,
+  `move_release`, `move_backed_up`, `move_removing`, `move_done`, `move_restore`,
+  `move_restored`, `move_recovered`). A placement changes only by an `UPDATE` of its cell
+  while a `flipping` move of the org names both cells and the transaction's
+  `loom_router.move_owner` is that move's owner; `loom_router.placement_moves` keeps each
+  flip, appended once.
 - **The org's directory row.** While a move of the org is flipping, `org.update` to a state
   other than `active` answers 503 `ORG_MOVING` with `Retry-After`, and while any move of the
   org is unfinished, or aborted and still holding its cells, `org.delete` answers 409
