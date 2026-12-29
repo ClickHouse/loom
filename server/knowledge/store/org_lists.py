@@ -145,6 +145,7 @@ _DROP_MODEL = (
     "/* content:org_lists_drop */ DELETE FROM loom.content_org_lists "
     "WHERE org_id = {org_id:UInt64} AND model = {model:String}"
 )
+_DROP_ORGS = "/* content:org_lists_drop */ DELETE FROM loom.content_org_lists WHERE {orgs_in}"
 _DROP_EVERY = "/* content:org_lists_drop */ DELETE FROM loom.content_org_lists WHERE 1"
 # Some namespaces' records on a shard under a model, every generation: their re-lists, the
 # sums that added them, their sweep, coverage and subtractions. No other row names a
@@ -536,6 +537,20 @@ async def drop_model(org: str, org_id: int, model: str) -> None:
     """Delete the org's set under `model`, every generation."""
     with governance_journal.not_journalled("knowledge.org_lists"):
         await ch.mutate_org([org], _DROP_MODEL, {"org_id": org_id, "model": model})
+
+
+async def drop_orgs(orgs: Mapping[int, str], *, client: Any = None) -> None:
+    """Delete the sets of `orgs` (org id to name) under every model, in one statement: after
+    a restore of their rows on a content shard, whose sums may count members the restored
+    rows lack."""
+    if not orgs:
+        return
+    params: dict[str, Any] = {}
+    sql = _DROP_ORGS.replace(
+        "{orgs_in}", _one_of(params, "org_id", orgs.keys(), "org_ids", "UInt64")
+    )
+    with governance_journal.not_journalled("knowledge.org_lists"):
+        await ch.mutate_org(sorted(orgs.values()), sql, params, form_params=True, client=client)
 
 
 async def drop_every(client: Any = None) -> None:
@@ -1160,6 +1175,7 @@ __all__ = [
     "drop_model",
     "drop_moved",
     "drop_namespace_model",
+    "drop_orgs",
     "drop_other",
     "drop_relisted",
     "drop_versions",

@@ -904,6 +904,21 @@ async def after_restore() -> None:
     _LEAVES.clear()
 
 
+async def after_shard_restore(orgs: Mapping[int, str]) -> None:
+    """After a restore of `orgs`' rows (org id to name) on a content shard: the sets of
+    those that hold one go, since their sums may count members the restored rows lack, and
+    the restore waits until every writer and search has read the state again; each org
+    trains again. A check or a masking run that wrote to a set meanwhile leaves rows of no
+    generation, which the org's next check deletes."""
+    held = await store.holders(orgs.keys())
+    if not held:
+        return
+    await store.drop_orgs({org_id: orgs[org_id] for org_id in held})
+    for org_id in held:
+        _STATES.pop(org_id)
+    await asyncio.sleep(_wait_s())
+
+
 async def space_deleted(entry: Entry, model: str) -> None:
     """A namespace's space under a model its directory row retired went: its org rows of
     that model, which no set holds (`holds`), go on each of its shards."""
@@ -915,6 +930,7 @@ async def space_deleted(entry: Entry, model: str) -> None:
 __all__ = [
     "LEASE_KINDS",
     "after_restore",
+    "after_shard_restore",
     "assign",
     "cached_state",
     "check",

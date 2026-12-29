@@ -177,6 +177,7 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.org_lists:drop_model": "knowledge.org_lists",
     "server.knowledge.store.org_lists:drop_moved": "knowledge.org_lists",
     "server.knowledge.store.org_lists:drop_namespace_model": "knowledge.org_lists",
+    "server.knowledge.store.org_lists:drop_orgs": "knowledge.org_lists",
     "server.knowledge.store.org_lists:drop_other": "knowledge.org_lists",
     "server.knowledge.store.org_lists:drop_relisted": "knowledge.org_lists",
     "server.knowledge.store.org_lists:drop_versions": "knowledge.org_lists",

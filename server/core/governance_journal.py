@@ -692,12 +692,13 @@ _PATHS: dict[str, PathRule] = {
     ),
     # An org's IVF lists (`server/knowledge/store/org_lists.py`): a generation no writer
     # codes into and no search reads, a re-list's or a move's rows of versions that ended,
-    # a namespace's rows and records under a model it no longer serves, and every org's
-    # sets after a restore of the cell's ClickHouse.
+    # a namespace's rows and records under a model it no longer serves, every org's sets
+    # after a restore of the cell's ClickHouse, and an org's after a restore of its rows on
+    # a content shard.
     "knowledge.org_lists": PathRule(
         "housekeeping",
         frozenset({"loom.content_org_lists", "content.vector_codes_org"}),
-        "worker",
+        ("worker", "cli"),
         reason=(
             "deletes centre sets and org list rows no search reads: a generation a newer one "
             "replaced or a stopped training left, the rows a cut re-list left, the copies a "

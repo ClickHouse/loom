@@ -22,7 +22,10 @@ namespace it brought back is `active` again, so a run started again picks up the
    still places on the lost shard, are deleted before anything serves, and the rest are
    fenced as on the lost shard. One org: the backup restored into a scratch database of the
    run's own on the shard's service, the org's rows deleted from the shard and copied back
-   from it, but for its `writer_epochs` and `metering` rows, which stay.
+   from it, but for its `writer_epochs` and `metering` rows, which stay. Either way the org
+   lists' sets of this cell's orgs with rows in the backup go, since their sums may count
+   members the restored rows lack, and each org trains again
+   (`org_lists.after_shard_restore`).
 3. Each namespace in turn, smallest first: its writer buckets' batch logs since an hour
    before the backup started are replayed a page at a time, every bucket's in the order
    they were logged (`content_replay`), and a user erasure that may have missed a batch of
@@ -70,6 +73,7 @@ from server.knowledge.app import (
     content_vectors,
     content_writer,
     model_switch,
+    org_lists,
     vector_training,
 )
 from server.knowledge.domain import content_batch as cb
@@ -934,14 +938,19 @@ async def _restore_database(
     await content_migrate.apply_shard(run.target)
     c = await content_directory.writer_client(run.target)
     entries = await _on(lost.shard)
-    report.dropped = await _keep_placed(c, lost.shard, entries)
+    dropped = await _keep_placed(c, lost.shard, entries)
+    report.dropped = len(dropped)
+    this_cells = {p.org_id: p.org for p in dropped if p.cell == settings.cell_number}
+    await org_lists.after_shard_restore({e.org_id: e.org for e in entries} | this_cells)
     # The backup's `placement` rows say `active`: until the namespace serves again, the
     # passes that read them leave it alone.
     await _fence(c, [e for e in entries if e.state == "restoring"])
     return await store.finish(run, "restored")
 
 
-async def _keep_placed(c: ch.ContentShardClient, lost: int, entries: Sequence[Entry]) -> int:
+async def _keep_placed(
+    c: ch.ContentShardClient, lost: int, entries: Sequence[Entry]
+) -> list[content_placement.Placed]:
     """Delete from the restored shard behind `c` the rows of each namespace its `placement`
     holds that is not one of `entries`, whose rows come back. Its `placement` row stays,
     `dropped` with its names cleared: an id of this cell no directory row names any more (an
@@ -949,7 +958,7 @@ async def _keep_placed(c: ch.ContentShardClient, lost: int, entries: Sequence[En
     lists' records on shard `lost` and leases; an id a directory row places on another
     shard keeps them, and so does another cell's namespace, which that cell's directory
     still places on the lost shard. Each of `entries` is checked against its row
-    (`content_placement.check_target`). The namespaces dropped."""
+    (`content_placement.check_target`). Returns the namespaces it dropped."""
     kept = {(e.org_id, e.ns_id): e for e in entries}
     placed = await content_placement.every(c)
     for p in placed:
@@ -958,7 +967,7 @@ async def _keep_placed(c: ch.ContentShardClient, lost: int, entries: Sequence[En
     # A `dropped` row's rows may be in the backup still: it copies the tables one at a time.
     gone = [p for p in placed if (p.org_id, p.ns_id) not in kept]
     if not gone:
-        return 0
+        return []
     pairs = {(p.org_id, p.ns_id) for p in gone}
     await store.delete_pairs(
         c, content_masking.DROPPED_TABLES, pairs, content_masking.PATCHED_TABLES
@@ -973,7 +982,7 @@ async def _keep_placed(c: ch.ContentShardClient, lost: int, entries: Sequence[En
         await content_masking.finish_drops(c, lost, forgotten)
     if elsewhere:
         await content_masking.finish_drops(c, lost, elsewhere, cell_rows=False)
-    return len(dropping)
+    return dropping
 
 
 # -- one org ------------------------------------------------------------------------------
@@ -1023,6 +1032,7 @@ async def restore_org(shard_id: int, org: str, *, backup: str = "") -> Report:
         entries = await _again(entries)
         if not run.past("restored"):
             await _copy_back(c, shard, run, entries)
+            await org_lists.after_shard_restore({e.org_id: e.org for e in entries})
             run = await store.finish(run, "restored")
         await _bring_back_all(c, run, entries, leases, report, lost=shard_id, into=shard_id)
     finally:

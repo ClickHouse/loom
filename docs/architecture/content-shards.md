@@ -1238,9 +1238,13 @@ rows with its `vectors` rows and a dropped namespace's with its other rows, afte
 them out of the sums, then deletes the dropped namespace's records on the shard. A restore
 of the cell's ClickHouse drops every set (`loom reconcile`, `org_lists_reset`), since its
 sums may predate subtractions whose records are gone; whole-org searches read the slices'
-own lists until each org trains again. A cell move refuses an org whose documents live in
-content shards, so a set never moves. The deletes of sets and org rows run under the
-housekeeping path `knowledge.org_lists` of the governance journal.
+own lists until each org trains again. A [restore](#restore) of a content shard, whole or
+one org, drops the sets of this cell's orgs with rows in its backup before any of them
+serves again, and waits until every writer and search has read the state again
+(`org_lists.after_shard_restore`): their sums may count members the restored rows lack, and
+the restored org list rows lack the chunks the replay brings back. A cell move refuses an
+org whose documents live in content shards, so a set never moves. The deletes of sets and
+org rows run under the housekeeping path `knowledge.org_lists` of the governance journal.
 
 ## A content search
 
@@ -2465,13 +2469,13 @@ A whole shard restores into a new shard:
    the backup holds, those the directory no longer places on the shard (an erased
    namespace's old id, a deleted org's, one moved away) have their rows deleted, and their
    `placement` rows stay `dropped` with their names cleared; an id no directory row names
-   also loses its batch logs, term statistics, [org lists](#org-lists)' records and leases. Each namespace that comes back is
-   checked against its `placement` row (`content_placement.check_target`) and fenced
-   `restoring` one generation up, as on the lost shard, so the passes that read the `active`
-   row the backup brought leave it alone until it serves. Another cell's namespaces, which
-   that cell's directory still places on the lost shard, have their rows deleted too, and
-   their `placement` rows turn `dropped` with their cell kept: no directory, pass or erasure
-   of either cell would reach that copy.
+   also loses its batch logs, term statistics, [org lists](#org-lists)' records and leases.
+   Each namespace that comes back is checked against its `placement` row
+   (`content_placement.check_target`) and fenced `restoring` one generation up, as on the
+   lost shard, so the passes that read the `active` row the backup brought leave it alone
+   until it serves. Another cell's namespaces, which that cell's directory still places on
+   the lost shard, have their rows deleted too, and their `placement` rows turn `dropped`
+   with their cell kept: no directory, pass or erasure of either cell would reach that copy.
 3. Each namespace comes back on its own, smallest first, as below.
 4. The new shard takes new namespaces, and the lost one is `replaced`: no pass, backup or
    check reaches it again, and it is not restored again. Where its service still answers,
@@ -2505,6 +2509,10 @@ order, so the parts stay in write order), and drops it. The org's `metering` row
 count the usage that happened, and its running counts are moved to exact reads (below). A
 ClickHouse Cloud backup restores only into a new service, so one org of a shard on
 ClickHouse Cloud is refused: such a shard restores whole.
+
+Either way, once the rows are back and before any namespace serves, the sets of [org
+lists](#org-lists) of this cell's orgs with rows in the backup are dropped, and each org
+trains again.
 
 Each namespace, under its writer leases:
 

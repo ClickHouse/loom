@@ -39,7 +39,7 @@ import numpy as np
 import pytest
 
 from server.cli import restore as cli_restore
-from server.core import ch_params, pg
+from server.core import ch, ch_params, pg
 from server.core.content_directory import Entry, ShardRange
 from server.erasure.app import content_masking
 from server.erasure.store import content_passes
@@ -1460,6 +1460,39 @@ def test_a_clickhouse_restore_drops_every_set_under_the_postgres_authority_alone
     assert asyncio.run(cli_restore._org_lists_reset(steps)) == 0
     assert dropped == ([True] if enabled else [])
     assert [s.step for s in steps] == (["org_lists_reset"] if enabled else [])
+
+
+@needs_ch
+async def test_a_shard_restore_drops_the_sets_of_the_orgs_it_names_that_hold_one(
+    cell: Cell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ORG holds a set and a count, ORG + 1 holds none and ORG + 2 is not restored: a
+    restore of ORG's and ORG + 1's rows on a shard drops ORG's every row and keeps ORG + 2's,
+    forgets ORG's cached state, and waits once for the readers; one of ORG + 1's alone
+    drops and waits for nothing."""
+    tree, rows = _tree()
+    other = store.tree_rows("p", ORG + 2, "m", tree, generation=1, rows=240)
+    await store.insert(
+        [*rows, store.record_row("o", ORG, "", 0, COUNT, shard=3, rows=300), *other],
+        client=cell,
+    )
+    waits: list[float] = []
+
+    def wait_s() -> float:
+        waits.append(0.0)
+        return 0.0
+
+    monkeypatch.setattr(ch, "get_client", lambda: cell)
+    monkeypatch.setattr(app, "_wait_s", wait_s)
+    app._STATES.put(ORG, OrgState(ORG, {}, {}))
+    await app.after_shard_restore({ORG + 1: "q"})
+    assert waits == [] and await store.holders([ORG, ORG + 2], client=cell) == {ORG, ORG + 2}
+    await app.after_shard_restore({ORG: "o", ORG + 1: "q"})
+    assert waits == [0.0]
+    assert await store.holders([ORG, ORG + 2], client=cell) == {ORG + 2}
+    left = await cell.query_all("SELECT DISTINCT org_id FROM loom.content_org_lists")
+    assert {int(r["org_id"]) for r in left} == {ORG + 2}
+    assert app._STATES.get(ORG) is None
 
 
 def test_the_cells_rows_are_the_levels_the_state_reads() -> None:
