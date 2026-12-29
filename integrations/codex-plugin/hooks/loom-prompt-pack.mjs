@@ -13,8 +13,8 @@
 // names the checkout's remotes and no prompt text). `on`: the prompt is searched in
 // whatever index the lookup matched to the checkout. `off`: no request.
 //
-// Select one bounded lookup for a qualifying indexed-code question: symbol,
-// callers or impact for a clear named target, otherwise search. Self-contained
+// Select a bounded lookup for a qualifying indexed-code question. A compact
+// traceback comparison needs two symbols under the same deadline. Self-contained
 // and local-only tasks skip it. In compact mode LOOM_PROMPT_FOCUS=on
 // allows recent files to break ties and a verified inline read to retire
 // its exact location pointer. LOOM_PROMPT_OVERLAP=on lets reads break
@@ -126,6 +126,7 @@ import {
   pointerBlock,
   PROMPT_TIMEOUT_MS,
   renderPack,
+  tracebackEvidence,
 } from "../lib/prompt-pack.mjs";
 import { symbolAnswerText } from "../lib/code-shunt.mjs";
 import { renderBlast } from "../lib/blast-radius.mjs";
@@ -197,6 +198,27 @@ function requestLookup(op, body, options) {
   if (op === "code.callers") return postBounded("code.callers", body, options);
   if (op === "code.impact") return postBounded("code.impact", body, options);
   return postBounded("code.search", body, options);
+}
+
+async function tracebackText(lookup, response, repo, options, until) {
+  const first = tracebackEvidence(lookup, response, repo, options.token);
+  if (!first) return "";
+  const other = { ...lookup, name: lookup.other };
+  const body = lookupBody(repo, other, options);
+  const timeoutMs = until - Date.now();
+  if (!body || timeoutMs <= 0) return "";
+  const reply = await requestLookup("code.symbol", body, { ...options, timeoutMs });
+  const second = tracebackEvidence(other, reply, repo, options.token);
+  if (
+    !second ||
+    Date.now() >= until ||
+    first.id === second.id ||
+    first.path === second.path ||
+    first.matches === second.matches
+  )
+    return "";
+  const hit = first.matches ? first : second;
+  return `Loom traceback candidate. Verify the indexed line locally.\n- ${hit.name} ${hit.path}:${lookup.traceback.line}`;
 }
 
 function renderLookup(lookup, body, response, repo, token) {
@@ -364,7 +386,11 @@ async function main() {
           overlap: focus.overlap,
         })
       : null;
-  let text = sent ? sent.text : renderLookup(lookup, body, res, repo, token);
+  let text = lookup.traceback
+    ? await tracebackText(lookup, res, repo, options, until)
+    : sent
+      ? sent.text
+      : renderLookup(lookup, body, res, repo, token);
   if (body.connectivity && text && (res.partial || res.epistemic === "partial")) text = `Partial search. ${text}`;
   // Drop an oversized pointer whole. Truncating can change the path or hide uncertainty.
   if (lookup.compact) {
