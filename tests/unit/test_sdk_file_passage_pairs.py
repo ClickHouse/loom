@@ -7,6 +7,7 @@ from dataclasses import replace
 from hashlib import sha256
 
 import pytest
+from loom import file_linked_preview as preview
 from loom.file_passage_links import Link, Links
 from loom.file_passage_pairs import select
 from loom.file_passages import Match
@@ -228,3 +229,41 @@ def test_a_link_to_one_action_cannot_explain_a_distant_match_on_the_other(caller
     assert select(whole, left, right, whole, _TERMS, _links(edge)) == (_A, _B)
     left[1] = replace(left[1], windows={8: 8})
     assert not select(whole, left, right, whole, _TERMS, _links(edge))
+
+
+def test_a_winning_link_needs_action_support_at_each_endpoint() -> None:
+    def ranks(a: float, b: float, c: float) -> preview._Ranks:
+        return preview._Ranks({m.path: m for m in _rank(a, b, c)}, 1)
+
+    survey = preview._Survey(ranks(1, 0.9, 0.8), ranks(1, 0.7, 0.6), ranks(0.5, 0.7, 1))
+    edge = replace(_call(_B, _C, _SHARED), right=((1, 2),))
+    # A high scoring report window at the target is unrelated to either action.
+    whole = dict(survey.whole.files)
+    whole[_C] = replace(whole[_C], windows={0: 0.7, 1: 0.8})
+    trial = survey._replace(whole=preview._Ranks(whole, 1))
+    assert preview._connection(trial, edge, {_A, _B, _C}, _A, set()) is None
+    assert preview._connection(survey, _call(_B, _C, _SHARED), {_A, _B, _C}, _A, set())
+
+
+@pytest.mark.parametrize("target, caller", [(_A, _B), (_B, _A)])
+def test_an_unmentioned_shared_helper_must_identify_the_call(target: str, caller: str) -> None:
+    def ranks(peak: str) -> preview._Ranks:
+        files = {
+            p: Match(p, 1 if p == peak else 0.5, 2, {0: 1 if p == peak else 0.5})
+            for p in (_A, _B, _C)
+        }
+        return preview._Ranks(files, 1)
+
+    survey = preview._Survey(ranks(target), ranks(caller), ranks(target))
+    edge = _call(caller, target, _SHARED)
+    competitor = _call(_C, target, _SHARED)
+    links = _links(edge, competitor)
+    assert not preview._ambiguous(survey, edge, links, set())
+    first = dict(survey.first.files)
+    first[caller] = replace(first[caller], windows={0: 0.6, 2: 1})
+    first[target] = replace(first[target], windows={5: 0.5})
+    separate = survey._replace(first=preview._Ranks(first, 1))
+    assert preview._ambiguous(separate, edge, links, set())
+    assert not preview._ambiguous(separate, edge, links, {_SHARED})
+    assert not preview._ambiguous(separate, edge, _links(edge), set())
+    assert not preview._ambiguous(separate._replace(whole=ranks(caller)), edge, links, set())
