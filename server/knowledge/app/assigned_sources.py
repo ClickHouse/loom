@@ -117,6 +117,7 @@ from server.knowledge.app.catalog_admin import CardContext
 from server.knowledge.app.worker_spec import spec_summaries
 from server.knowledge.domain import contract_choice, exposure, mining, mining_defaults
 from server.knowledge.domain import source_controls as controls_domain
+from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.access_list import DISCOVERABILITY_MIGRATION
 from server.knowledge.domain.assigned_source import (
@@ -1117,15 +1118,20 @@ async def _move_decisions(row: KnowledgeSource) -> None:
     when a person stood behind them, move into the namespace with their ids and keys
     (`decision_moves.widen`), so a widening moves them and a later assignment moves what
     an earlier one left. The widening starts its retires and moves within a budget
-    (`decision_moves.WIDEN_BUDGET_S`) and leaves the rest `later`. One left, for that or
-    any other reason, the mirror unread included, is logged and named `decisions_left` in
-    `degraded`: the assignment stands, and the next one tries it again."""
+    (`decision_moves.WIDEN_BUDGET_S`) and leaves the rest `later`, as it does a decision
+    whose documents may still be on their way to the namespace (`_copies_in_transit`).
+    One left, for that or any other reason, the mirror unread included, is logged and
+    named `decisions_left` in `degraded`: the assignment stands, and the next one tries
+    it again."""
     try:
         mirror = await mirrors.live_mirror(row.org, row.namespace)
         # The moves read and write the mirror's rows: only on a request marked as one
         # that does.
         if not mirror or not request_work.mark_mirrored():
             return
+        # Read before the widening reads the copies, so a switch still sending them is
+        # never taken for one that has sent them.
+        in_transit = await _copies_in_transit(row)
         with private_work():
             out = await decision_moves.widen(
                 row.org,
@@ -1133,6 +1139,7 @@ async def _move_decisions(row: KnowledgeSource) -> None:
                 collection=row.namespace,
                 source_name=row.name,
                 source_id=row.source_id,
+                in_transit=in_transit,
             )
     except Exception as e:  # noqa: BLE001 — the assignment is stored; its decisions stay put
         log.warning("source %s: decisions not moved: %s", row.name, e)
@@ -1141,6 +1148,18 @@ async def _move_decisions(row: KnowledgeSource) -> None:
     if out.left:
         log.warning("source %s: decisions left in the mirror: %s", row.name, sorted(out.left))
         degradations.partial("knowledge.source.worker_assign", "decisions_left")
+
+
+async def _copies_in_transit(row: KnowledgeSource) -> bool:
+    """Whether `row`'s copies may still be on their way to its namespace: the retirement
+    of those at its previous home is queued, which the full turn a switch asks for waits
+    for, or that turn has not completed its listing (`schedule.full_listing_owed`).
+    Until then a document with a copy in neither store may be one not sent yet, not one
+    that left the source."""
+    with sequential_reads():
+        if await source_ops._retirement_pending(row):
+            return True
+    return schedule.full_listing_owed(schedule.turn_state(await source_ops.sync_detail(row)))
 
 
 async def handle_knowledge_source_worker_assign_preview(

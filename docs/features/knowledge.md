@@ -1803,19 +1803,22 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   source holds, of those the `access_stale` ones, the people who then read them through
   grants on the namespace and on each collection above it (`readers`), and a
   `preview_sha256` over the live grants made on the namespace itself. The assignment
-  sent with that hash confirms it. Without it, the call answers
-  `PRECONDITION_FAILED` (409, `reason: preview_required`). If a grant on the namespace
-  or the source changed since the preview, the call answers `PRECONDITION_FAILED` (409,
+  sent with that hash confirms it. Without it, the call answers `PRECONDITION_FAILED`
+  (409, `reason: preview_required`). If a grant on the namespace or the source changed
+  since the preview, the call answers `PRECONDITION_FAILED` (409,
   `reason: preview_changed`): preview again. The preview's `decisions` says what happens
-  to the decisions mined from the mirror's copies: once the switch is stored, the
-  `move` ones a person confirmed, pinned or edited move into the namespace with their
-  ids, keys and history, and the `retire` ones nobody reviewed are removed and mined
-  again from the namespace's copies. A confirmed decision whose documents were all
-  removed before the switch is in neither count and stays out of the namespace, read by
-  no one. A decision that could not move yet is named
-  `decisions_left` in the answer's `degraded`, and assigning the source again moves it.
-  The counts are not part of the hash, so ingestion or mining between the preview and
-  the confirm does not refuse it.
+  to the decisions mined from the mirror's copies: once the switch is stored, the `move`
+  ones a person confirmed, pinned or edited move into the namespace with their ids, keys
+  and history, and the `retire` ones nobody reviewed are removed and mined again from
+  the namespace's copies. A confirmed decision whose documents were all removed before
+  the switch is in neither count and stays out of the namespace, read by no one. A
+  decision that could not move yet is named `decisions_left` in the answer's `degraded`,
+  and assigning the source again moves it. Until the worker has sent the copies to the
+  namespace, which it starts once the mirror's copies are retired and finishes with its
+  next complete full sync, a confirmed decision whose documents have a copy in neither
+  place is named `decisions_left` too: an assignment after that sync moves it, or leaves
+  it out when its documents were removed. The counts are not part of the hash, so
+  ingestion or mining between the preview and the confirm does not refuse it.
 
 ```bash
 loom knowledge source assign --namespace docs --name notes --worker-subject sa:docs-sync \

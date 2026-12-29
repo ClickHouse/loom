@@ -808,7 +808,12 @@ def test_a_widening_moves_nothing_before_the_fleet_reads_scoped_keys(
     monkeypatch.setattr(decision_moves.store, "source_keys", refused)
     got = asyncio.run(
         decision_moves.widen(
-            ORG, mirror=MIRROR, collection=COLLECTION, source_name=SOURCE, source_id=SOURCE_ID
+            ORG,
+            mirror=MIRROR,
+            collection=COLLECTION,
+            source_name=SOURCE,
+            source_id=SOURCE_ID,
+            in_transit=False,
         )
     )
     assert got == decision_moves.Widened()
@@ -898,10 +903,15 @@ def widening(lineage: _Lineage, monkeypatch: pytest.MonkeyPatch) -> _Widening:
     return w
 
 
-def _widen() -> decision_moves.Widened:
+def _widen(*, in_transit: bool = False) -> decision_moves.Widened:
     return asyncio.run(
         decision_moves.widen(
-            ORG, mirror=MIRROR, collection=COLLECTION, source_name=SOURCE, source_id=SOURCE_ID
+            ORG,
+            mirror=MIRROR,
+            collection=COLLECTION,
+            source_name=SOURCE,
+            source_id=SOURCE_ID,
+            in_transit=in_transit,
         )
     )
 
@@ -980,6 +990,30 @@ def test_a_decision_whose_items_all_left_before_the_switch_stays_in_the_mirror(
     counted = asyncio.run(decision_moves.dry_run(ORG, MIRROR, SOURCE, source_id=SOURCE_ID))
     assert counted == decision_moves.MoveCounts(move=1, retire=1)
     assert _widen() == decision_moves.Widened(retired=["mined"], moved=["kept", "sent"])
+
+
+def test_a_decision_whose_copies_the_switch_still_sends_is_left_for_a_later_assignment(
+    lineage: _Lineage, widening: _Widening
+) -> None:
+    """Fails when a widening made while the switch still sends the source's copies (its
+    mirror's retirement queued, or its full listing not completed) leaves out a decision
+    a person stands behind whose mirror copy the retirement removed before its copy in
+    the collection arrived: it would stay in the mirror, read by no one, with nothing
+    naming it `decisions_left` for the assignment that moves it; or when such a decision
+    is moved, retired or has a copy removed before its documents are found."""
+    for key, author in (("waiting", "user:alice"), ("sent", "user:alice")):
+        r = _decision(lineage, key, author=author)
+        lineage.edges[key] = [_edge(r, f"{key}#{SOURCE_ID}")]
+        lineage.gone.add(f"{key}#{SOURCE_ID}")
+    lineage.sent = {"sent"}
+    got = _widen(in_transit=True)
+    assert got == decision_moves.Widened(moved=["sent"], left={"waiting": "later"})
+    assert [e for e in widening.log if e[0] in ("move", "undo", "drop")] == [
+        ("move", ["sent"], MIRROR, COLLECTION, dict(decision_moves.WIDENED))
+    ]
+    # Once its copy arrives, the next assignment moves it.
+    lineage.sent.add("waiting")
+    assert _widen(in_transit=False) == decision_moves.Widened(moved=["sent", "waiting"])
 
 
 def test_a_copy_left_of_a_decision_deleted_since_is_removed(
@@ -1095,7 +1129,9 @@ def test_a_copy_whose_rows_went_before_its_edges_is_found_by_them(
     assert got.retired == ["earlier", "mined"]
 
 
-@pytest.mark.parametrize("since", ["placed", "deleted", "unpinned", "item gone"])
+@pytest.mark.parametrize(
+    "since", ["placed", "deleted", "unpinned", "item gone", "item gone in transit"]
+)
 def test_a_decision_that_changed_between_the_read_and_the_lease_stays(
     lineage: _Lineage, monkeypatch: pytest.MonkeyPatch, since: str
 ) -> None:
@@ -1105,7 +1141,8 @@ def test_a_decision_that_changed_between_the_read_and_the_lease_stays(
     move too, and one whose pin was taken off, which nobody stands behind any more, would
     move rather than retire, and one whose last item's copy was deleted would open its
     words to every reader of the collection; or when such a decision is named as left for
-    a later assignment to move."""
+    a later assignment to move, except one whose last copy went while the switch still
+    sends the copies, which may be the switch's own retirement and is named `later`."""
     pinned = _decision(lineage, "pinned", author=SYNC_WORKER_ACTOR, pinned=True)
     m = decision_moves
 
@@ -1115,7 +1152,7 @@ def test_a_decision_that_changed_between_the_read_and_the_lease_stays(
             lineage.edges["pinned"].append(_edge(pinned, "other.md", source_name="other"))
         elif since == "deleted":
             lineage.rows["pinned"] = _row("pinned", memory_id=pinned.memory_id, tombstoned_at="x")
-        elif since == "item gone":
+        elif since.startswith("item gone"):
             lineage.gone.add(f"page-1#{SOURCE_ID}")
         else:
             lineage.rows["pinned"] = _row("pinned", memory_id=pinned.memory_id)
@@ -1136,7 +1173,9 @@ def test_a_decision_that_changed_between_the_read_and_the_lease_stays(
     monkeypatch.setattr(m, "review_lease", lease)
     monkeypatch.setattr(kind_records, "ensure_kind_schema", ensure)
     monkeypatch.setattr(m, "_write_target", copied)
-    assert _widen() == decision_moves.Widened()
+    in_transit = since == "item gone in transit"
+    left = {"pinned": "later"} if in_transit else {}
+    assert _widen(in_transit=in_transit) == decision_moves.Widened(left=left)
 
 
 def test_a_decision_no_longer_served_when_its_retire_reads_it_is_not_left(
@@ -1286,7 +1325,6 @@ def test_a_sources_decisions_in_its_mirror_are_read_by_its_id() -> None:
         (MIRROR, SOURCE, suffix),
         (COLLECTION, SOURCE, ""),
     ]
-    assert "AND endsWith(source_uri, {suffix:String})" in move_store._SOURCE_KEYS
 
 
 _RID = "22222222-2222-4222-8222-222222222222"

@@ -512,11 +512,10 @@ async def erase_purged(
     set of every decision whose `restates` or `revises` link names one of them, with
     `erase`, under its lease (`_relink_holders`): without that link, or, with `moved_to`,
     the namespace that holds each purged decision once its rows here are gone, with the
-    link naming it there. The caller holds the leases
-    whose memory ids `leased` names, and none of those is taken again. The keys whose
-    rows are gone, each with no rows to delete before the link writers ran; a key whose
-    delete failed (its lease busy, the gates closed, a write error) is left out, so the
-    purge reads it again."""
+    link naming it there. The caller holds the leases whose memory ids `leased` names,
+    and none of those is taken again. The keys whose rows are gone, each with no rows to
+    delete before the link writers ran; a key whose delete failed (its lease busy, the
+    gates closed, a write error) is left out, so the purge reads it again."""
     from server.knowledge.app.item_links_write import may_hold_rows
 
     if not await may_hold_rows():

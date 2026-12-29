@@ -7,6 +7,7 @@ says move or retire, and the moves a stored widening runs."""
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -48,9 +49,10 @@ class _World:
     first) and the caller's role on each, the people they admit (`readers`), the decisions
     mined from the source's copies that people stand behind (`frozen`) and that nobody
     reviewed (`unreviewed`), the places their dry run read (`counted`), each widening's
-    moves (`widened`) and the keys it leaves (`left`), whether the request may read a
-    mirror (`marked`), each `decisions_left` noted, its mirror ('' for none), each full turn
-    asked for, each source whose pending retention change was cancelled, the stale copies
+    moves with whether the source's copies were in transit (`widened`) and the keys it
+    leaves (`left`), whether the request may read a mirror (`marked`), each
+    `decisions_left` noted, its mirror ('' for none), each full turn asked for, each
+    source whose pending retention change was cancelled, the stale copies
     `count_stale_lists` answers per source, and how many times the lineage's grants were
     read."""
 
@@ -63,7 +65,7 @@ class _World:
     frozen: int = 0
     unreviewed: int = 0
     counted: list[tuple[str, str]] = field(default_factory=list)
-    widened: list[tuple[str, str, str, str]] = field(default_factory=list)
+    widened: list[tuple[str, str, str, str, bool]] = field(default_factory=list)
     grant_reads: int = 0
     left: dict[str, str] = field(default_factory=dict)
     marked: bool = True
@@ -108,9 +110,15 @@ def world(registry: _Registry, monkeypatch: pytest.MonkeyPatch) -> _World:
         return decision_moves.MoveCounts(move=state.frozen, retire=state.unreviewed)
 
     async def widen(
-        org: str, *, mirror: str, collection: str, source_name: str, source_id: str
+        org: str,
+        *,
+        mirror: str,
+        collection: str,
+        source_name: str,
+        source_id: str,
+        in_transit: bool,
     ) -> decision_moves.Widened:
-        state.widened.append((mirror, collection, source_name, source_id))
+        state.widened.append((mirror, collection, source_name, source_id, in_transit))
         return decision_moves.Widened(left=dict(state.left))
 
     def partial(op: str, reason: str, *_: Any) -> None:
@@ -227,7 +235,7 @@ def test_a_widening_needs_the_hash_of_its_preview(registry: _Registry, world: _W
     entry = registry.queue[held.source_id]
     assert (entry.home, entry.reason) == (MIRROR, ACCESS_CHANGED)
     assert world.retention_cancelled == []
-    assert world.widened == [(MIRROR, HOME, "notes", held.source_id)]
+    assert world.widened == [(MIRROR, HOME, "notes", held.source_id, True)]
 
 
 def test_an_assignment_after_a_widening_moves_the_decisions_it_left(
@@ -242,17 +250,42 @@ def test_an_assignment_after_a_widening_moves_the_decisions_it_left(
     preview = _preview(access="namespace")
     _assign(access="namespace", preview_sha256=preview.preview_sha256)
     # By the source's id, which the switch keeps: the mirror's documents are its own by it.
-    assert world.widened == [(MIRROR, HOME, "notes", held.source_id)]
+    assert world.widened == [(MIRROR, HOME, "notes", held.source_id, True)]
     assert world.noted == [("knowledge.source.worker_assign", "decisions_left")]
     world.left = {}
     _assign()
-    assert world.widened == [(MIRROR, HOME, "notes", held.source_id)] * 2
+    assert world.widened == [(MIRROR, HOME, "notes", held.source_id, True)] * 2
     assert len(world.noted) == 1
     world.marked = False
     _assign()
     world.marked, world.mirror = True, ""
     _assign()
     assert len(world.widened) == 2
+
+
+def test_the_copies_are_in_transit_until_the_switch_has_sent_them(
+    registry: _Registry, world: _World
+) -> None:
+    """Fails when a widening is told the source's copies have arrived in the namespace
+    while the retirement of its mirror copies is queued, or while the full listing the
+    switch asked for has not completed: a decision a person stands behind whose mirror
+    copy went before its namespace copy came would be taken for one whose items left and
+    named nowhere; or when it is told they are in transit once that listing completed."""
+    held = _mirrored(registry, world)
+    preview = _preview(access="namespace")
+    _assign(access="namespace", preview_sha256=preview.preview_sha256)
+    assert registry.queue[held.source_id].home == MIRROR
+    registry.queue.clear()
+    asked = {"requested_at": "2026-12-01T10:00:00+00:00", "full": True}
+    for detail in (
+        {**asked, "last_full_at": "2026-12-01T09:00:00+00:00"},
+        # A full listing that ended short leaves none recorded.
+        {"last_full_at": ""},
+        {"last_full_at": "2026-12-01T11:00:00+00:00"},
+    ):
+        registry.states["notes"] = {"state_value": "", "detail": json.dumps(detail)}
+        _assign()
+    assert [w[4] for w in world.widened] == [True, True, True, False]
 
 
 def test_a_widening_whose_mirror_cannot_be_read_for_its_moves_still_answers(

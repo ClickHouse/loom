@@ -51,6 +51,7 @@ async def _widen(org: str) -> decision_moves.Widened:
         collection=dm.COLLECTION,
         source_name=dm.SOURCE,
         source_id=dm.SOURCE_ID,
+        in_transit=False,
     )
 
 

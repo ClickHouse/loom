@@ -1709,12 +1709,16 @@ what an earlier one left.
   stay where they are. Each is judged by the frozen rule (`decision_frozen_reason`): one
   a person confirmed, pinned or edited, one whose outcome is recorded, and one whose
   author was not read move; the others retire. A decision that moves needs one of those
-  documents to have a copy now: live in the mirror, or at the address the switch sends
-  it to in the namespace (its mirror address without the source's suffix). One whose
-  items all left before the switch neither moves nor retires: no reader is admitted to
-  it in the mirror, and the switch, which carries none of its items to the namespace,
-  must not open it to every reader there. One whose mirror copies the switch retired
-  before the namespace's copies arrived moves at a later assignment.
+  documents to have a copy now: live in the mirror, or at the address the switch sends it
+  to in the namespace (its mirror address without the source's suffix). One whose items
+  all left before the switch neither moves nor retires: no reader is admitted to it in
+  the mirror, and the switch, which carries none of its items to the namespace, must not
+  open it to every reader there. While the switch still sends the copies (the retirement
+  of the mirror's copies is queued, or the worker has not completed the full listing the
+  switch asks for), one with a copy in neither place may be one whose mirror copy the
+  retirement removed before its namespace copy arrived: it is named `later`, so the
+  assignment answers `decisions_left`, and an assignment made once the copies arrived
+  moves it, or leaves it out when its items left.
 - **Retire.** Under the decision's review lease, read again there, its live own edges are
   dropped and its row withdrawn at the version read (`memory.delete_version` with
   `withdraw_version`, so no refusal is recorded), then its pending proposals are
@@ -1731,17 +1735,18 @@ what an earlier one left.
   past its budget: a key whose lease another call holds is `busy`, one not tried in time
   `later`), and judges the decision again there by the rule above: one placed onto by
   another source's item, deleted by a person, no longer frozen or left with no copy of
-  its items since the widening's read stays in the mirror, where the cascade judges it
-  as the mirror's copies retire, and is not named. While the namespace holds no head of the key but still a history of
-  it, a history left by a removed copy whose delete still runs, the key is `busy`: the
-  version copy would take those versions for copied. Otherwise it writes the target
-  first: every extractor record of the key with its record id, status, validity and
-  field rows, the record's `scope` and `origin_item` emptied (`records.copy_records`;
-  under the Postgres authority the key's record lock is taken in both namespaces, the
-  head copied as the target's head and the copies sent through a held `record.publish`
-  job, and a key a job still owes ClickHouse a row of waits, a history version the
-  authority has not published yet included); every memory version as stored, with its
-  memory id, key, version, trace and expiry reason, through
+  its items since the widening's read stays in the mirror, where the cascade judges it as
+  the mirror's copies retire, and is not named, unless the switch still sends the copies:
+  one left with no copy then is named `later`. While the namespace holds no head of the
+  key but still a history of it, a history left by a removed copy whose delete still
+  runs, the key is `busy`: the version copy would take those versions for copied.
+  Otherwise it writes the target first: every extractor record of the key with its record
+  id, status, validity and field rows, the record's `scope` and `origin_item` emptied
+  (`records.copy_records`; under the Postgres authority the key's record lock is taken in
+  both namespaces, the head copied as the target's head and the copies sent through a
+  held `record.publish` job, and a key a job still owes ClickHouse a row of waits, a
+  history version the authority has not published yet included); every memory version as
+  stored, with its memory id, key, version, trace and expiry reason, through
   `inserts.insert_memory_versions`, one at a time; the search documents and a long
   value's chunks through the paths that write their index copies; the proposals, their
   record JSON restamped as the records'; the review records, lexical statistics,
@@ -1752,23 +1757,22 @@ what an earlier one left.
   the lineage link set is sent under the decision's owner in the namespace, with the
   scope links it held. Only for a key whose set was sent (else `busy`) the decision purge
   removes every row of the key from the mirror with cause `moved`, which also erases the
-  links the mirror's owner held. A decision's address names the namespace that stores
-  it, so it changes from `decision:<mirror>/<key>` to `decision:<namespace>/<key>`: the
-  purge sends the set of each decision linking to the mirror address once, that link
-  naming the namespace address by the same relation (`purge_keys`'s `moved_to`), under
-  the review lease the move holds when it is one of its own and under one it takes
-  otherwise. So a link between two decisions of one source holds whether the other one
-  moves with it, in a later purge or assignment, or stays in the mirror: one that moves
-  later carries the namespace address with it, and its own purge names it in the
-  namespace in the set of the one that moved first. The purge's names are pruned and its
-  deletes run only while the mirror's head stands at the newest version the copy read,
-  checked before the prune and again inside the fence that holds the key's writes back:
-  a pin or an outcome, which take no review lease, written since the copy leaves the key
-  `busy`.
-  The purge is called again while its mutations run, for up to 30 seconds or the rest of
-  the widening's budget (else `purging`). A confirmed move leaves one hash-only
-  `decision.version` audit row in the namespace (action `moved`). A key left is named
-  `decisions_left` in the assignment's `degraded`.
+  links the mirror's owner held. A decision's address names the namespace that stores it,
+  so it changes from `decision:<mirror>/<key>` to `decision:<namespace>/<key>`: the purge
+  sends the set of each decision linking to the mirror address once, that link naming the
+  namespace address by the same relation (`purge_keys`'s `moved_to`), under the review
+  lease the move holds when it is one of its own and under one it takes otherwise. So a
+  link between two decisions of one source holds whether the other one moves with it, in
+  a later purge or assignment, or stays in the mirror: one that moves later carries the
+  namespace address with it, and its own purge names it in the namespace in the set of
+  the one that moved first. The purge's names are pruned and its deletes run only while
+  the mirror's head stands at the newest version the copy read, checked before the prune
+  and again inside the fence that holds the key's writes back: a pin or an outcome, which
+  take no review lease, written since the copy leaves the key `busy`. The purge is called
+  again while its mutations run, for up to 30 seconds or the rest of the widening's
+  budget (else `purging`). A confirmed move leaves one hash-only `decision.version` audit
+  row in the namespace (action `moved`). A key left is named `decisions_left` in the
+  assignment's `degraded`.
 - **Copies left behind.** A move that stops after its copy began and before the mirror's
   deletes ran removes, under the same leases, what it copied: the decision purge of the
   namespace's rows of the key that carry a memory id or record id the mirror's rows of
@@ -1778,14 +1782,14 @@ what an earlier one left.
   there since the copy, keeps its rows. A link another decision holds to the copy names
   the decision at its mirror address again, where it stays. The removal is purged again
   while it is not confirmed, as the mirror's purge is. A widening also looks for such a
-  copy of a decision that stays in the mirror (one about to retire, one a person
-  deleted, one another source also supports, one whose items all left) and removes it
-  under the decision's review lease, so no copy a move is still writing is taken for
-  one. A decision whose copy is
-  not removed by the end of the widening (its removal unconfirmed, or its lease busy)
-  does not retire yet, since the retire drops the edges by which the next widening finds
-  the copy, and is named `purging`. A key with no row in the mirror whose namespace edges
-  have no head beside them is such a removal, finished there, never a landed move.
+  copy of a decision that stays in the mirror (one about to retire, one a person deleted,
+  one another source also supports, one whose items all left) and removes it under the
+  decision's review lease, so no copy a move is still writing is taken for one. A
+  decision whose copy is not removed by the end of the widening (its removal unconfirmed,
+  or its lease busy) does not retire yet, since the retire drops the edges by which the
+  next widening finds the copy, and is named `purging`. A key with no row in the mirror
+  whose namespace edges have no head beside them is such a removal, finished there, never
+  a landed move.
 - **Budget.** A widening starts retires and moves for 20 seconds (`WIDEN_BUDGET_S`) and
   names the rest `later` in its `left`, so an assignment's call does not wait for every
   decision of a large source; the next assignment moves them.

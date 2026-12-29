@@ -67,6 +67,7 @@ async def test_a_moved_decision_keeps_its_ids_in_the_authority(org: str) -> None
         collection=dm.COLLECTION,
         source_name=dm.SOURCE,
         source_id=dm.SOURCE_ID,
+        in_transit=False,
     )
     assert (out.retired, out.moved, out.left) == ([w.unreviewed], [w.kept], {})
 

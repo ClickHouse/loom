@@ -12,7 +12,9 @@ is. In the mirror a document is its source's by the source's id, which ends its 
 so the decisions of an earlier source of the same name stay where they are. A decision a
 person stood behind moves only while one of those documents has a copy, in the mirror or
 sent to the collection: one whose items all left before the switch stays in the mirror,
-read by no one, as the switch carries none of them to the collection's readers.
+read by no one, as the switch carries none of them to the collection's readers. While the
+switch still sends the copies, one with a copy in neither store may be one whose copies
+are on their way, and is left `later` for the next assignment.
 
 A move holds the decision's review lease from its first copy to the source's purge, so a
 review, an attestation, a placement, the cascade or mining waits for it; a widening's move
@@ -278,7 +280,8 @@ class Moved:
     found the decision, under its lease, no longer served, no longer the source's alone,
     no longer one a person stands behind or with none of its documents' copies left),
     `purging` (a purge, of the source or of a copy left at the target, not yet
-    confirmed), `failed`, or `later` (past the call's budget)."""
+    confirmed), `failed`, or `later` (past the call's budget, or, in a widening, with
+    none of its documents' copies found while the switch still sends them)."""
 
     memory_key: str
     left: str = ""
@@ -291,8 +294,8 @@ class Widened:
     longer served or, at its move, no longer one a person stands behind (`stays`) is left
     in the mirror, where the cascade judges it as the source's copies there retire, and
     so is one a person stands behind none of whose documents has a copy, in the mirror or
-    sent to the collection; one with no row anywhere (`gone`) leaves nothing to move. None
-    of them is in any list."""
+    sent to the collection, once the switch sent them (else it is left `later`); one with
+    no row anywhere (`gone`) leaves nothing to move. None of them is in any list."""
 
     retired: list[str] = field(default_factory=list)
     moved: list[str] = field(default_factory=list)
@@ -304,11 +307,14 @@ class _Docs:
     """A source's documents in one store, as the decisions mined from them cite them: those
     of `namespace` the source `name` wrote and, in its mirror, only those whose address
     ends in `suffix`, its id's (`mirror_uri_suffix`): there a document is its source's by
-    the source's id, so a later source of the same name owns none of an earlier one's."""
+    the source's id, so a later source of the same name owns none of an earlier one's.
+    `in_transit`: a switch still sends their copies to another store, so one with a copy
+    in neither may be one not sent yet."""
 
     namespace: str
     name: str
     suffix: str = ""
+    in_transit: bool = False
 
     def cite(self, edge: LineageEdge) -> bool:
         """Whether `edge` cites one of these documents."""
@@ -319,10 +325,10 @@ class _Docs:
         )
 
 
-def _docs(namespace: str, name: str, source_id: str) -> _Docs:
+def _docs(namespace: str, name: str, source_id: str, *, in_transit: bool = False) -> _Docs:
     """The documents of the source `name` in `namespace`, its mirror when `source_id` is
     given."""
-    return _Docs(namespace, name, mirror_uri_suffix(source_id) if source_id else "")
+    return _Docs(namespace, name, mirror_uri_suffix(source_id) if source_id else "", in_transit)
 
 
 @dataclass(frozen=True, slots=True)
@@ -418,14 +424,16 @@ async def _judge(org: str, docs: _Docs, keys: Collection[str]) -> dict[str, _Jud
 
 async def _carried(
     org: str, docs: _Docs, judged: Mapping[str, _Judged], *, sent_to: str = ""
-) -> dict[str, _Judged]:
+) -> tuple[dict[str, _Judged], set[str]]:
     """`judged` without each decision a person stands behind none of whose documents has
     a copy now: live in `docs.namespace` or, with `sent_to`, at the address the switch
     sends it to there (its address without `docs.suffix`). Its items left before the
-    switch, which takes none of them to new readers, so it neither moves nor retires."""
+    switch, which takes none of them to new readers, so it neither moves nor retires.
+    Beside it, the keys of those decisions while `docs.in_transit`: their copies may be
+    on their way rather than gone, so they wait for a later call."""
     uris = {e.source_uri for j in judged.values() if j.frozen for e in j.edges}
     if not uris:
-        return dict(judged)
+        return dict(judged), set()
     with decision_reads():
         here = await document_state.head_facts(org, docs.namespace, uris)
         live = {uri for uri, head in here.items() if not head.deleted}
@@ -433,11 +441,12 @@ async def _carried(
             sent = {uri.removesuffix(docs.suffix): uri for uri in rest}
             there = await document_state.head_facts(org, sent_to, sent)
             live |= {sent[uri] for uri, head in there.items() if not head.deleted}
-    return {
+    carried = {
         k: j
         for k, j in judged.items()
         if not j.frozen or any(e.source_uri in live for e in j.edges)
     }
+    return carried, (set(judged) - carried.keys() if docs.in_transit else set())
 
 
 async def dry_run(org: str, namespace: str, source_name: str, *, source_id: str = "") -> MoveCounts:
@@ -448,7 +457,7 @@ async def dry_run(org: str, namespace: str, source_name: str, *, source_id: str 
     edited (or whose author was not read) while one of those documents has a copy,
     `retire` the unreviewed. A count of this moment: mining changes it."""
     docs = _docs(namespace, source_name, source_id)
-    judged = await _carried(org, docs, await _judge(org, docs, await _source_keys(org, docs)))
+    judged, _ = await _carried(org, docs, await _judge(org, docs, await _source_keys(org, docs)))
     move = sum(1 for j in judged.values() if j.frozen)
     return MoveCounts(move=move, retire=len(judged) - move)
 
@@ -951,9 +960,14 @@ async def _move_held(
     if docs is not None:
         # Placement, a person's delete, a review withdrawn or the last item gone since the
         # widening's read keeps it in the source: it moves only while the rule a widening
-        # judges by holds.
-        judged = await _carried(org, docs, await _judge(org, docs, todo), sent_to=to_store)
-        out |= {k: "stays" for k in todo if k not in judged or not judged[k].frozen}
+        # judges by holds. While the switch still sends the copies, one with none left
+        # waits for them (`later`).
+        judged, waiting = await _carried(org, docs, await _judge(org, docs, todo), sent_to=to_store)
+        out |= {
+            k: "later" if k in waiting else "stays"
+            for k in todo
+            if k not in judged or not judged[k].frozen
+        }
         todo = {k: row for k, row in todo.items() if k not in out}
     there = await _heads(org, to_store, todo)
     got = await bounded_gather(
@@ -1100,7 +1114,13 @@ async def move(
 
 
 async def widen(
-    org: str, *, mirror: str, collection: str, source_name: str, source_id: str
+    org: str,
+    *,
+    mirror: str,
+    collection: str,
+    source_name: str,
+    source_id: str,
+    in_transit: bool,
 ) -> Widened:
     """The source `source_name` (id `source_id`) of `collection`, whose per-item copies
     lived in its `mirror`, is now read by the whole collection: its unreviewed decisions
@@ -1109,19 +1129,23 @@ async def widen(
     under its lease), a move an earlier call left with no row at the mirror is purged
     there, and a copy an earlier move left of a decision that stays in the mirror is
     removed, as the sync worker; a decision whose copy is not yet removed is left
-    `purging` and does not retire. A repeat finishes what an earlier call left; what is
-    not started within `WIDEN_BUDGET_S` is left `later`. Nothing before every live server
-    reads a scoped decision key (`decision_gates.scope_ready`), when no decision is mined
-    into a mirror."""
+    `purging` and does not retire. `in_transit`: the switch still sends the source's
+    copies to the collection, so a decision a person stood behind with a copy in
+    neither store is left `later`, not left out as one whose items left. A repeat
+    finishes what an earlier call left; what is not started within `WIDEN_BUDGET_S` is
+    left `later`. Nothing before every live server reads a scoped decision key
+    (`decision_gates.scope_ready`), when no decision is mined into a mirror."""
     out = Widened()
     if not await decision_gates.scope_ready():
         return out
     until = time.monotonic() + WIDEN_BUDGET_S
-    docs = _docs(mirror, source_name, source_id)
+    docs = _docs(mirror, source_name, source_id, in_transit=in_transit)
     with acting_as(SYNC_WORKER_ACTOR):
         keys = await _source_keys(org, docs)
-        judged = await _carried(org, docs, await _judge(org, docs, keys), sent_to=collection)
-        unjudged = [k for k in keys if k not in judged]
+        judged, waiting = await _carried(
+            org, docs, await _judge(org, docs, keys), sent_to=collection
+        )
+        unjudged = [k for k in keys if k not in judged and k not in waiting]
         present = await _heads(org, mirror, unjudged)
         removing = await _remove_strays(
             org,
@@ -1135,6 +1159,7 @@ async def widen(
         retiring = {k: j for k, j in judged.items() if k not in removing}
         out.retired, others = await _retire_judged(org, docs, retiring, until=until)
         out.left = dict.fromkeys(sorted(removing), "purging")
+        out.left |= dict.fromkeys(sorted(waiting), "later")
         out.left |= {k: why for k, why in others.items() if why != "kept"}
         gone = [k for k in unjudged if k not in present]
         residue: set[str] = set()

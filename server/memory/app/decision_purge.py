@@ -13,13 +13,13 @@ too, and only for the keys with nothing left, once each one's lineage links are 
 under the review lease of the row it held (`decision_lineage_links.erase_purged`, which
 also sends the set of each decision that links to it without that link, or with the link
 naming the namespace that holds it once its rows here are gone), are the lineage edges
-written `deleted`. A key whose rows
-are still readable (a running mutation, a fence that was busy, a delivery that landed
-during the deletes) or whose links were not deleted keeps its edges and is answered
-unconfirmed, for the caller's next call, as is the group while a content send of its
-namespace may still land. No content refusal is recorded: a purged decision is not
-refused. Under Postgres the keys' content keys go with their rows and mark the org owed a
-retirement: they are unreadable after its next one, which no edge waits for.
+written `deleted`. A key whose rows are still readable (a running mutation, a fence that
+was busy, a delivery that landed during the deletes) or whose links were not deleted
+keeps its edges and is answered unconfirmed, for the caller's next call, as is the group
+while a content send of its namespace may still land. No content refusal is recorded: a
+purged decision is not refused. Under Postgres the keys' content keys go with their rows
+and mark the org owed a retirement: they are unreadable after its next one, which no edge
+waits for.
 
 `purge_derived` runs the same group steps over the rows any writer derived from a decision
 a provider's terms purge (`removals.TERMS_CAUSES`), each group one identity's keys, with
