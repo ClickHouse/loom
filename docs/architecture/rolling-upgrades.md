@@ -27556,13 +27556,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `source_worker/tests/test_table_contract.py` the worker's report in every commit and
       before the first upload; the mixed-version gate does not check this rule.
 
-1041. **A review of a per-item decision stores text drawn from its own item, and a
+1083. **A review of a per-item decision stores text drawn from its own item, and a
       correction previews with `dry_run`** (no migration;
       `labels.refuse_drawn_from_other_items`). N stores a correction, note or reason for
       a per-item decision in place when the reviewer's per-item reads hold only its own
       item, and refuses text drawn from any other item 422 `derived_from_mirror` with
       `items` and `items_total`. N-1 refuses such text from a reviewer with any per-item read
-      (`labels.refuse_drawn_from_items`), or answers the id as missing (rule 1040), so a
+      (`labels.refuse_drawn_from_items`), or answers the id as missing (rule 1081), so a
       review that lands on N-1 refuses where N stores: it writes nothing, and neither
       build stores text drawn from an item the decision's reads do not check. N-1 has no
       `dry_run` on `decision.review` and refuses the key 422 `UNKNOWN_ARGUMENT`

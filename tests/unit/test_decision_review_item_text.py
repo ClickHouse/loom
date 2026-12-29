@@ -74,7 +74,7 @@ def mined(m: _Marks, text: _Text, monkeypatch: pytest.MonkeyPatch) -> _Marks:
     m.op.held.clear()  # no namespace a grant reaches holds the id
     m.op.world.heads[MID] = _decision(namespace=MIRROR)
 
-    async def by_id(org: str, memory_id: str, **kw: Any) -> tuple[str, str] | None:
+    async def collection_of_id(org: str, memory_id: str) -> tuple[str, str] | None:
         return (COLLECTION, MIRROR) if memory_id == MID else None
 
     async def admitted_keys(org: str, collection: str, mirror: str, keys: Any, **kw: Any) -> Any:
@@ -93,7 +93,7 @@ def mined(m: _Marks, text: _Text, monkeypatch: pytest.MonkeyPatch) -> _Marks:
         identity = (head.agent, head.user_id, head.session_id)
         return WriterRecord(*identity, json.dumps(ITEM_RECORD), T0, "derived")
 
-    monkeypatch.setattr(dr.decision_mirror, "by_id", by_id)
+    monkeypatch.setattr(dr.decision_mirror, "collection_of_id", collection_of_id)
     monkeypatch.setattr(dr.decision_mirror, "admitted_keys", admitted_keys)
     monkeypatch.setattr(dr, "active_decision_records", active_records)
     monkeypatch.setattr(dr, "live_writer_record", live_writer_record)
