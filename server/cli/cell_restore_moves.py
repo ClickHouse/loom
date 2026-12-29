@@ -143,7 +143,9 @@ def points_iso(value: datetime | None) -> str | None:
 
 class Settle:
     """The tenancy rows a restore no move names settles by placement, and the leftovers of
-    ended moves, at this cell, given the points of the stores the restore restored."""
+    ended moves, at this cell, given the points of the stores the restore restored.
+    `moved` names every org it settled moved away, `emptied_again` those whose removal
+    deletes it ran again."""
 
     def __init__(
         self,
@@ -159,6 +161,7 @@ class Settle:
         self.points = points
         self.held = 0
         self.moved: list[str] = []
+        self.emptied_again: list[str] = []
 
     async def placements(self, orgs: list[str]) -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = {}
@@ -190,10 +193,13 @@ class Settle:
                 )
             if cell == settings.cell:
                 await self._held(org)
-            elif self.emptied(came_back[org], placed[org]["last_opened"]):
+                continue
+            if self.emptied(came_back[org], placed[org]["last_opened"]):
                 await self._peer(came_back[org], cell, placed[org]["host"])
             else:
                 await self._moved(org, cell, placed[org]["host"])
+                self.emptied_again.append(org)
+            self.moved.append(org)
 
     def emptied(self, row: Any, last_opened: str | None) -> bool:
         """Whether removal's deletes need not run again: the row came back `moved` with no
@@ -264,7 +270,6 @@ class Settle:
             org,
             the.move_id,
         )
-        self.moved.append(org)
 
     async def leftovers(self, keep: str | None) -> list[str]:
         """Drop the constraints and delete the move records of every move but `keep`, a
