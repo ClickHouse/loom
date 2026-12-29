@@ -100,16 +100,18 @@ async def placed_elsewhere(router: httpx.URL, cell: str, held: list[str]) -> lis
 
 async def deleted_rows(orgs: list[str]) -> dict[str, list[str]]:
     """Each deleted org's tables still holding its rows, read as its deletion's count step
-    reads them: every ClickHouse table the deletion empties and every Postgres batch table."""
+    reads them: every ClickHouse table of its census (`org_scope.census_tables`), each
+    counted as the deletion counts it (`org_scope.count_held`), the batch logs by the org's
+    id in the content directory, then every Postgres batch table."""
     from server.erasure.store import org_scope
 
     left: dict[str, list[str]] = {}
     with decision_reads():  # a short count would retire a cell with rows live
-        tables = [*await org_scope.org_tables(), "loom.instance_transfer_orgs"]
+        tables = await org_scope.census_tables()
         for i in range(0, len(orgs), _BATCH):
             batch = orgs[i : i + _BATCH]
             for table in tables:
-                for org in await org_scope.count_orgs(table, batch):
+                for org in await org_scope.count_held(table, batch):
                     left.setdefault(org, []).append(table)
     for org in orgs:
         if found := await org_scope.pg_counts(org):
@@ -195,7 +197,7 @@ def cmd_retire(args: argparse.Namespace) -> int:
     name = "loom cell retire"
     if args.cell != settings.cell:
         print(
-            f"{name}: run it with cell {args.cell!r}'s own configuration (LOOM_CELL={args.cell})",
+            f"{name}: run it with the configuration of cell {args.cell!r} (LOOM_CELL={args.cell})",
             file=sys.stderr,
         )
         return 2

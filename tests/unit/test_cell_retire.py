@@ -16,6 +16,7 @@ import pytest
 from server.cli import cell_control, cell_move, cell_move_remove, cell_retire
 from server.cli import cell_move_inventory as inventory
 from server.core import cell, ch, ch_names, object_store, pg
+from server.erasure.store import org_scope
 from server.router import directory, moves
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
@@ -218,6 +219,48 @@ async def test_deleted_rows_count_each_table_once_a_batch_as_decision_reads(
     counted = fake.statements("SELECT org, count() AS n FROM")
     assert [s.params["orgs"] for s in counted] == [["a", "b"], ["a", "b"], ["c"], ["c"]]
     assert decision == [True] * len(counted)
+
+
+async def test_deleted_rows_count_the_batch_logs_by_content_directory_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority, which every cell runs, the census also lists the batch
+    logs, which have no `org` column: they are counted by the ids of the batch's orgs in the
+    content directory, and not at all for a batch with none there."""
+    decision: list[bool] = []
+
+    def counts(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        assert org_scope.BATCH_LOGS not in sql  # no `org` column: UNKNOWN_IDENTIFIER
+        return [{"org": "b", "n": 2}] if "agent_events" in sql and "b" in params["orgs"] else []
+
+    def logs(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        decision.append(ch.decision_reads_var.get())
+        return [{"org_id": i, "n": 4} for i in params["org_ids"]]
+
+    fake = RecordingCH()
+    fake.on(
+        "FROM system.tables",
+        [{"database": ch_names.database(), "name": "agent_events", "engine": "MergeTree"}],
+    )
+    fake.on("SELECT org, count() AS n FROM", counts)
+    fake.on(f"SELECT org_id, count() AS n FROM {org_scope.BATCH_LOGS}", logs)
+    fake.install(monkeypatch)
+
+    async def fetch(sql: str, arg: Any) -> list[dict[str, Any]]:
+        if "FROM loom.content_orgs" in sql:
+            return [{"org": o, "org_id": 9} for o in arg if o == "c"]
+        return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(cell_retire, "_BATCH", 2)
+    assert await cell_retire.deleted_rows(["a", "b", "c"]) == {
+        "b": ["loom.agent_events"],
+        "c": [org_scope.BATCH_LOGS],
+    }
+    read = fake.statements(f"FROM {org_scope.BATCH_LOGS}")
+    assert [s.params["org_ids"] for s in read] == [[9]]
+    assert decision == [True]
 
 
 class _Pg:

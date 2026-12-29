@@ -224,8 +224,8 @@ async def configured_refusal(conn: Any, cell: str, org: str, *, opening: bool = 
     if opening:
         return ""
     return (
-        f"cell {cell!r}'s configuration names org {quoted_name(org)}: run `loom cell update "
-        f"--cell {cell} --config` without it, then `--finish`"
+        f"the configuration of cell {cell!r} names org {quoted_name(org)}: run `loom cell "
+        f"update --cell {cell} --config` without it, then `--finish`"
     )
 
 

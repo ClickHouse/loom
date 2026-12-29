@@ -2245,7 +2245,7 @@ def retire_refusal(cell_name: str, row: Mapping[str, Any]) -> str:
     if named := sorted(fingerprints.configured_orgs([row["current_fp"], row["next_fp"]])):
         shown = ", ".join(quoted_name(org) for org in named[:3])
         return (
-            f"cell {cell_name!r}'s configuration names org(s) {shown}: run "
+            f"the configuration of cell {cell_name!r} names org(s) {shown}: run "
             f"`loom cell update --cell {cell_name} --config` without them, then `--finish`"
         )
     return ""
