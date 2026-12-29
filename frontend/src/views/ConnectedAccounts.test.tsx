@@ -531,16 +531,22 @@ describe("A provider's refusal of the consent", () => {
   });
 
   // Fails when the reason the callback left is not on its provider's row, with the code and
-  // the hint, when it shows on another row, when it is read as markup, or when it outlives
-  // the page load (its cookie kept).
+  // the hint, when it shows on another row, when it is read as markup, when the heading that
+  // takes the focus does not read it and its hint, when it is also an alert that the focus
+  // move cuts off, or when it outlives the page load (its cookie kept).
   it("says on the provider's row why it refused, once, as plain text", async () => {
     leave({ kind: "notion", error: "access_denied", description: "<b>Denied</b> by <script>x()</script>" });
     const { container } = render(<ConnectedAccounts />);
-    const line = await screen.findByText(
-      "Notion refused the connection: <b>Denied</b> by <script>x()</script> (access_denied)",
+    const words = "Notion refused the connection: <b>Denied</b> by <script>x()</script> (access_denied)";
+    const line = await screen.findByText(words);
+    const heading = screen.getByRole("heading", { name: "Notion" });
+    expect(line.closest("li")).toContainElement(heading);
+    expect(heading).toHaveFocus();
+    expect(heading).toHaveAccessibleDescription(
+      `${words} You, an admin or the provider may have declined the request.`,
     );
-    expect(line.closest("li")).toContainElement(screen.getByRole("heading", { name: "Notion" }));
-    expect(screen.getByText("You, an admin or the provider may have declined the request.")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Google Drive" })).not.toHaveAttribute("aria-describedby");
     expect(container.querySelector("script, b")).toBeNull();
     expect(screen.getAllByText(/refused the connection/)).toHaveLength(1);
     expect(document.cookie).not.toContain("loom_connection_refusal");
@@ -560,6 +566,39 @@ describe("A provider's refusal of the consent", () => {
     await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() => expect(api.listConnections).toHaveBeenCalledTimes(2));
     expect(screen.getByText("Google Drive refused the connection: unauthorized_client")).toBeInTheDocument();
+  });
+
+  // Fails when a provider that failed to finish the sign-in reads as having refused it.
+  it.each([
+    ["server_error", "", "Notion could not finish the sign-in: server_error"],
+    [
+      "temporarily_unavailable",
+      "Down for maintenance",
+      "Notion could not finish the sign-in: Down for maintenance (temporarily_unavailable)",
+    ],
+  ])("says the provider could not finish the sign-in on %s", async (error, description, words) => {
+    leave({ kind: "notion", error, description });
+    render(<ConnectedAccounts />);
+    await screen.findByText(words);
+    expect(screen.getByRole("heading", { name: "Notion" })).toHaveAccessibleDescription(`${words} Try again later.`);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/refused/)).toBeNull();
+  });
+
+  // Fails when the list drawn again by Retry after a failed Refresh announces the line as an
+  // alert, or loses it from the heading's description.
+  it("keeps the line on the heading's description, not an alert, after Retry", async () => {
+    leave({ kind: "linear", error: "other", description: "Blocked by policy" });
+    render(<ConnectedAccounts />);
+    const words = "Linear refused the connection: Blocked by policy";
+    await screen.findByText(words);
+    vi.mocked(api.listConnections).mockRejectedValueOnce(new Error("read failed"));
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("Couldn't load connected accounts")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText(words);
+    expect(screen.getByRole("heading", { name: "Linear" })).toHaveAccessibleDescription(words);
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   // Fails when the refusal shows again on a later visit in the same page load.

@@ -9,13 +9,7 @@ import { ConfirmViewport } from "../components/ConfirmDialog";
 import { axeViolations } from "../test/axe";
 import { cleanup, render, screen, within } from "../test/rtl";
 import type { PlaceNoun } from "../lib/knowledgeSources";
-import {
-  adminRoleNeeded,
-  CatalogueComposites,
-  COMPOSITES_EMPTY,
-  REMOVE_MESSAGE,
-  SERVING_UNCHANGED,
-} from "./CatalogueComposites";
+import { adminRoleNeeded, CatalogueComposites, REMOVE_MESSAGE, SERVING_UNCHANGED } from "./CatalogueComposites";
 
 // The dialogs have their own tests: here they only have to open.
 vi.mock("../flows/CompositeApproveDialog", () => ({
@@ -125,15 +119,20 @@ describe("the Composite reads section", () => {
   });
 
   // Fails when an admin's empty section does not say how one is added, naming the op in
-  // code.
-  it("tells an admin how a composite read is added when there is none", async () => {
-    listed = list([]);
-    show(true);
-    const op = await screen.findByText("knowledge.composite.set", {}, WAIT);
-    expect(op.tagName).toBe("CODE");
-    expect(op.parentElement).toHaveTextContent(`${COMPOSITES_EMPTY} knowledge.composite.set.`);
-    expect(screen.getByRole("button", { name: "Add from file" })).toBeInTheDocument();
-  });
+  // code, or names the wrong place.
+  it.each(["namespace", "collection"] as const)(
+    "tells an admin how a composite read is added when there is none (%s)",
+    async (noun) => {
+      listed = list([]);
+      show(true, noun);
+      const op = await screen.findByText("knowledge.composite.set", {}, WAIT);
+      expect(op.tagName).toBe("CODE");
+      expect(op.parentElement).toHaveTextContent(
+        `No composite read in this ${noun} yet. Add one from a file, or call knowledge.composite.set.`,
+      );
+      expect(screen.getByRole("button", { name: "Add from file" })).toBeInTheDocument();
+    },
+  );
 
   // Fails when the section offers a change to a caller the tab took as admin and the list
   // did not, does not say why, names the wrong place, hides itself or tells that caller how

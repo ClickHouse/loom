@@ -261,10 +261,18 @@ function OwnConnections({
             // A stored connection the server cannot use now is still the one a connect replaces.
             const kept = !!entry && (entry.connected || !!entry.stored);
             const refused = refusal?.kind === kind ? refusalWords(PROVIDER_LABELS[kind], refusal) : null;
+            const refusalId = `connection-${kind}-refusal`;
+            const hintId = `connection-${kind}-refusal-hint`;
             return (
               <li key={kind} className="flex flex-wrap items-center gap-3 py-4">
                 <div className="min-w-0 flex-1 basis-40">
-                  <SectionHeading id={`connection-${kind}`} label={PROVIDER_LABELS[kind]} level={2} focusable />
+                  <SectionHeading
+                    id={`connection-${kind}`}
+                    label={PROVIDER_LABELS[kind]}
+                    level={2}
+                    focusable
+                    describedBy={refused ? (refused.hint ? `${refusalId} ${hintId}` : refusalId) : undefined}
+                  />
                   {entry?.connected && entry.account_email && (
                     <p className="m-0 break-all text-sm text-text-muted">{entry.account_email}</p>
                   )}
@@ -294,8 +302,17 @@ function OwnConnections({
                   {unavailable && <p className="m-0 mt-1 text-sm text-text-muted">{unavailable}</p>}
                   {refused && (
                     <>
-                      <p className="m-0 mt-1 break-words text-sm text-danger">{refused.line}</p>
-                      {refused.hint && <p className="m-0 mt-1 text-sm text-text-muted">{refused.hint}</p>}
+                      {/* Not an alert: focus moves to the heading as the list draws, which cuts an
+                          alert off, and a list drawn again after Retry would repeat it. The heading's
+                          description reads the line and its hint when it takes focus. */}
+                      <p id={refusalId} className="m-0 mt-1 break-words text-sm text-danger">
+                        {refused.line}
+                      </p>
+                      {refused.hint && (
+                        <p id={hintId} className="m-0 mt-1 text-sm text-text-muted">
+                          {refused.hint}
+                        </p>
+                      )}
                     </>
                   )}
                 </div>
