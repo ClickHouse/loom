@@ -28,7 +28,7 @@ CASES = (
 )
 
 # Each profile's job timeout in .github/workflows/fault-gate.yml, past its budget.
-JOB_TIMEOUT_MIN = {"postgres": 320, "clickhouse": 285, "lite": 80, "content": 225}
+JOB_TIMEOUT_MIN = {"postgres": 320, "clickhouse": 285, "lite": 80, "content": 235}
 # The leakage file, serial, and the servers stopped and started before and after it: the
 # file took 66 minutes against a cell, and the whole tenant-isolation job, which runs it and
 # one short file on the gate's runner, 41 to 65.
@@ -491,7 +491,7 @@ def _f4(*, registry: bool) -> Phase:
 
 def _leakage() -> Phase:
     """tests/integration/test_cross_principal_leakage.py, against servers restarted as the
-    tenant-isolation job runs its own."""
+    tenant-isolation job runs its own, and with acting-for on, which that job leaves off."""
     return Phase(
         "leakage",
         LEAKAGE_MIN,
