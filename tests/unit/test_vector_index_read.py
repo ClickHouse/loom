@@ -2667,7 +2667,7 @@ async def test_a_past_time_over_a_complete_copy_ranks_the_copy_rows_live_then(
         "AND embedding_model = {model:String} AND "
     )
     # The copy rows' own liveness at the past time decides, and no copy cluster is read.
-    assert live_copy_at_sql(namespace="ns_at", model="model") in sql
+    assert live_copy_at_sql(namespaces="nss", model="model") in sql
     assert "FROM loom.chunks" not in sql and "cid" not in sql
     assert "ORDER BY distance ASC LIMIT {n:UInt32}" in sql
     assert params["nss"] == ["kb"] and params["n"] == 10 + docs.CANDIDATE_SPARE_KEYS
