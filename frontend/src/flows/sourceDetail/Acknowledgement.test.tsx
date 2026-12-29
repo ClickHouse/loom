@@ -42,9 +42,13 @@ function card(rule: AccessRule, admin: boolean, onRenewed = vi.fn(), declares = 
 const DUE = "2026-12-20T08:00:00Z";
 // The update command the card names for the source it shows.
 const UPDATE = "loom knowledge source update --namespace docs --name handbook --upstream-rights";
-const DECLARE = `${UPDATE} <none|per_item>`;
-// What a person with the admin role runs to declare it: the dry run, then its hash.
-const STEPS = `runs \`${DECLARE} --dry-run\`, then the same command with \`--collection-wide-ack <hash>\` in place of \`--dry-run\` (or with neither, where the dry run finds nothing to acknowledge)`;
+// What a person with the admin role runs to declare it: the dry run, then its hash, for a
+// declaration that needs the acknowledgement; `none` alone where it needs none.
+const CONFIRM = "then the same command with `--collection-wide-ack <hash>` in place of `--dry-run`";
+const NEEDED = `runs \`${UPDATE} <none|per_item> --dry-run\`, ${CONFIRM}`;
+const NONE_ALONE = `runs \`${UPDATE} none\`, or \`${UPDATE} per_item --dry-run\` and ${CONFIRM}`;
+// A rule that does not say whether the source needs the acknowledgement.
+const STEPS = `${NEEDED} (or with neither, where the dry run finds nothing to acknowledge)`;
 
 afterEach(() => {
   cleanup();
@@ -77,8 +81,9 @@ describe("Acknowledgement", () => {
 
   // Fails when a missing declaration names only Edit assignment, which only the source's
   // assigner can save, and not the update command a person with the admin role runs, or
-  // names that command without its dry run and hash: sent alone, a declaration that needs
-  // the acknowledgement is refused.
+  // names that command without its dry run and hash where the declaration needs the
+  // acknowledgement (refused sent alone), or with a dry run that previews nothing for a
+  // `none` that needs none.
   it("says a widened acknowledgement is due, and a missing declaration with no Renew", () => {
     card({ ...WIDE, acknowledgement: "ack_due" }, true);
     expect(
@@ -92,6 +97,20 @@ describe("Acknowledgement", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Renew" })).toBeNull();
+    // Whether the source needs the acknowledgement as it stands decides how `none` is sent.
+    for (const [needed, steps] of [
+      [true, NEEDED],
+      [false, NONE_ALONE],
+    ] as const) {
+      cleanup();
+      const rule: AccessRule = { ...WIDE, acknowledged_at: null, acknowledgement: "declaration_due" };
+      card({ ...rule, acknowledgement_needed: needed }, true);
+      expect(
+        screen.getByText(
+          `Upstream rights not declared: its assigner declares them in Edit assignment, or a person with the admin role ${steps}`,
+        ),
+      ).toBeInTheDocument();
+    }
   });
 
   // Fails when a due source hides its deadline from a reader, shows a banner with no
@@ -115,7 +134,7 @@ describe("Acknowledgement", () => {
         `Declaration due by ${listTimeTitle(DUE)}: from then it serves nothing until its assigner declares its upstream rights in Edit assignment, or a person with the admin role ${STEPS}.`,
       ),
     ).toBeInTheDocument();
-    expect(screen.getByText(declarationDueWords(DECLARE, ` by ${listTimeTitle(DUE)}`))).toBeInTheDocument();
+    expect(screen.getByText(declarationDueWords(STEPS, ` by ${listTimeTitle(DUE)}`))).toBeInTheDocument();
     cleanup();
     // A due source with no deadline yet serves on: a reader is told nothing.
     card({ ...due, acknowledgement_due_at: null }, false);
