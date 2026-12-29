@@ -713,10 +713,10 @@ def _delay_until_due(
     at most one interval whatever a skewed clock wrote), plus the phase its name picks
     within the shorter of DUE_SPREAD_SECONDS and its crc32 `stagger`. The plain interval
     counts, not an idle, behind or failed-leg wait the last pass chose. A pass a stop cut
-    is due at once, and the rerun resumes from the cursor `resume_cursor` reads (none for
-    a sharded worker on a host that left none), unless it was a rerun itself: a pass that
-    loses the workers lease by holding the loop past a renewal would otherwise stop every
-    worker again within minutes, at each boot. The trigger is `rerun` for a rerun,
+    is due at once unless it was a rerun itself: a pass that loses the workers lease by
+    holding the loop past a renewal would otherwise stop every worker again within
+    minutes, at each boot. The rerun resumes from the cursor `resume_cursor` reads (none
+    for a sharded worker on a host that left none). The trigger is `rerun` for a rerun,
     `overdue` when the pass was already due, else `interval`."""
     interval = float(spec.interval_seconds)
     now = time.time()

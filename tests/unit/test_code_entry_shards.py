@@ -1053,7 +1053,6 @@ async def test_the_supervisor_reads_a_sharded_workers_cursor_by_host_on_a_worker
         asked.append((worker, this_host))
         return ""
 
-    monkeypatch.setattr(sup, "boot_stagger", lambda spec: 0.0)
     monkeypatch.setattr(status_store, "resume_cursor", resume_cursor)
     code, other = WorkerSpec("code", 1, AsyncMock(), sharded=True), WorkerSpec("o", 1, AsyncMock())
     await sup._begin_loop(code)
