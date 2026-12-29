@@ -664,6 +664,27 @@ async def test_f4_sends_the_quiet_erasures_once_both_contended_sagas_are_registe
     assert min(len(users), len(writes) - len(users)) >= 4
 
 
+@pytest.mark.parametrize(
+    ("holder", "report"),
+    [
+        ("B", []),
+        ("C", ["F4.kill: B ran the erasures, C held the workers lease"]),
+        ("", ["F4.kill: B ran the erasures, no server held the workers lease"]),
+    ],
+)
+async def test_f4_kills_the_server_that_runs_the_erasures_wherever_the_lease_is(
+    holder: str, report: list[str], tmp_path: Path
+) -> None:
+    load = Workload(7, {"A": "http://a", "B": "http://b"}, tmp_path)
+    killed: list[str] = []
+    d = SimpleNamespace(holder=lambda: holder, kill_server=killed.append)
+    runner = Runner(cast("Any", d), load, 7)
+    runner.killed_target = "B"
+    await runner.kill_eraser()
+    await load.client.close()
+    assert killed == ["B"] and runner.report["unproven"] == report
+
+
 async def test_the_report_tells_a_list_that_did_not_answer_from_no_saga(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -951,6 +972,18 @@ async def test_a_read_after_the_quiesce_waits_out_a_rate_limit(
             await load._retry(call)
     await load.client.close()
     assert len(answers) == 38  # one every 2 s, for 120 s and once past it
+
+
+async def test_a_read_that_failed_once_is_sent_again(tmp_path: Path) -> None:
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    answers = [Answer(500, None, "INTERNAL"), Answer(200, {"results": {}})]
+
+    async def call() -> Answer:
+        return answers.pop(0)
+
+    with idle_time(asyncio.get_running_loop(), ManualClock()):
+        assert (await load._retry(call)).status == 200
+    await load.client.close()
 
 
 async def test_the_readback_asks_for_a_document_of_each_namespace_in_turn(

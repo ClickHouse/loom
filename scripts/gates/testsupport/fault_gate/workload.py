@@ -1339,11 +1339,11 @@ class Workload:
 
     async def _retry(self, call: Callable[[], Awaitable[Answer]]) -> Answer:
         """A read the run cannot go on without, sent again for RESEND_S while the servers refuse
-        it for now, such as for its rate; the last answer. One whose caller is refused says
-        nothing of what it asked for, so it raises."""
+        it for now, such as for its rate, or fail; the last answer. One whose caller is refused,
+        or that no server answered by then, says nothing of what it asked for, so it raises."""
         end = time.monotonic() + RESEND_S
         a = await call()
-        while a.refused_for_now and time.monotonic() <= end:
+        while (a.refused_for_now or a.status >= 500) and time.monotonic() <= end:
             await asyncio.sleep(2.0)
             a = await call()
         if a.refused_for_now or a.status in (401, 403) or a.status >= 500:

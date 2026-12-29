@@ -529,14 +529,17 @@ def _elsewhere(
         idents = [w.ident(k) for k in candidates]
         if any(_overwritten(i, w, writes) for i in idents):
             continue
-        # A write to that key still open when `w` was sent may have landed on it since.
+        found = {i: readback.get(i, ReadBack(False)) for i in idents}
+        # A write to that key still open when `w` was sent may have landed on it since, as in
+        # `_memory_key`.
+        since = w.version or (w.sent - 1.0) * 1e9
         if any(
-            u.sentinel in readback.get(i, ReadBack(False)).sentinels
-            for i in idents
+            rb.version > since and u.sentinel in rb.sentinels
+            for i, rb in found.items()
             for u in open_after(by_ident.get(i, ()), w)
         ):
             continue
-        if not any(w.sentinel in readback.get(i, ReadBack(False)).sentinels for i in idents):
+        if not any(w.sentinel in rb.sentinels for rb in found.values()):
             report.add(
                 "I1", request_ref(w), f"its content is not at {', '.join(candidates) or 'a peer'}"
             )

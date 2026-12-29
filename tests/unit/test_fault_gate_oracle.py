@@ -348,6 +348,9 @@ def test_a_write_given_up_on_may_land_over_a_merge() -> None:
     _fails(world, "I1", "request 4")
     slow.given_up = True
     _passes(world)
+    # One that landed before the merge does not explain why its text is gone.
+    world.stored(slow, version=70_000_000_000)
+    _fails(world, "I1", "request 4")
 
 
 def test_a_duplicate_read_back_under_another_status_fails() -> None:

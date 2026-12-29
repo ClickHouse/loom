@@ -30,7 +30,12 @@ from scripts.gates.testsupport.fault_gate.deployment import (
     answers,
     wait_for,
 )
-from scripts.gates.testsupport.fault_gate.workload import TAKEN_S, TIMEOUT_S, Workload
+from scripts.gates.testsupport.fault_gate.workload import (
+    RESEND_S,
+    TAKEN_S,
+    TIMEOUT_S,
+    Workload,
+)
 from server.core.errors import error_class
 from server.erasure.store import org_deletions
 
@@ -186,10 +191,10 @@ class Runner:
         self.fact("sagas_before_kill", await self._registered_sagas())
 
     async def _registered_sagas(self) -> dict[str, str]:
-        """The status of each saga this phase asked for, by scope type, once all have one:
-        for as long as a refused request is sent again, and then as long as a status read may
-        take, so one that no server took is `refused` by the end."""
-        bound = TAKEN_S + TIMEOUT_S
+        """The status of each saga this phase asked for, by scope type, once all have one, or
+        until a request that no server took is `refused` (`Workload._request`): its last send
+        and its last list read may each take TIMEOUT_S."""
+        bound = TAKEN_S + RESEND_S + 2 * TIMEOUT_S
         end = time.monotonic() + bound
         while True:
             erasures = self.wl.ledger.erasures[self.erasures_from :]
@@ -430,6 +435,17 @@ class Runner:
         if not holder:
             raise GateError(f"{self.phase}: no server holds the workers lease")
         await self.kill_server(holder)
+
+    async def kill_eraser(self) -> None:
+        """SIGKILL the server that runs the erasures. A lease that moved since they were sent
+        leaves the holder's kill untested, which the report says (`unproven`)."""
+        holder = await self.blocking(self.d.holder)
+        if holder != self.killed_target:
+            self.report["unproven"].append(
+                f"F4.kill: {self.killed_target} ran the erasures, "
+                f"{holder or 'no server'} held the workers lease"
+            )
+        await self.kill_server(self.killed_target)
 
     async def kill_server(self, name: str) -> None:
         """SIGKILL `name`'s process group, which ends the sagas it runs: a contended scope's
