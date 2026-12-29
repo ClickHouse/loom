@@ -2098,11 +2098,13 @@ MergeTree table with `org_id` and `ns_id` columns), `vectors`, `vector_codes`,
 on disk, summed over them, as the hour's level: each active part's `bytes_on_disk` times the
 share of its rows that are the namespace's, as the usage reads apportion a part. Each
 table's read runs at most `content_metering_scan_seconds` (at most 600, below the 900
-seconds a pass runs) and starts only while the pass has that long left. An hour whose read
-fails is not metered and is tried again the next hour. An hour the pass has no time left for
-stays due for the next pass, which starts after the first shard the pass ran out of time on,
-so a shard whose reads take longer than a pass leaves the others theirs. Either measure is
-metered whatever the other does.
+seconds a pass runs) and starts only while the pass has that long left, as the read of the
+chunks the search CPU split needs does. An hour whose read fails is not metered and is tried
+again the next hour. What a pass has no time left for stays due for the next pass, which
+starts after the first shard the pass ran out of time on and reads only the tables of the
+hour the process has not read yet: a shard whose reads take longer than a pass leaves the
+others theirs and is metered over several passes, and its search hours wait rather than
+split evenly. Either measure is metered whatever the other does.
 
 Each hour's rows of a measure go out in one insert with the worker's own marker row of that
 hour (`org_id` and `ns_id` 0, metric `metered:<measure>`), under a token of the shard,
@@ -2128,16 +2130,17 @@ committed since: its live documents, the running count of its content namespaces
 count `loom.org_usage_counts` keeps of its other namespaces; its stored bytes at each
 shard's newest metered hour; and the bytes it wrote in the current UTC hour, from 0 once the
 hour turns. A deletion makes room for the entries after it in its batch. A batch adds its
-`metering` rows' change once its commit returns, an erasure's included; one that raises adds
-nothing, and the next read counts what of it landed. Content namespaces write no
-`loom.org_usage_counts` row. A process reads an org's usage, one statement on each shard
-that holds its namespaces, all at once, every `content_quota_read_seconds`: a writer
-bucket's start waits for the read, and a batch that finds it due starts the next one and
-checks the last, so a batch sends no statement for it and keeps its two Postgres statements,
-the key read and the lease re-check. An org can pass a limit by what other processes write
-in that time. Until a first read lands, as when the shards do not answer, a process checks
-nothing. A failed read is logged and tried again after `content_quota_retry_seconds`, twice
-that after each further failure, up to the read interval.
+`metering` rows' change once its commit returns, an erasure's included, unless a read landed
+while it committed, which may count it already; one that raises adds nothing, and the next
+read counts what of it landed. Content namespaces write no `loom.org_usage_counts` row. A
+process reads an org's usage, one statement on each shard that holds its namespaces, all at
+once, every `content_quota_read_seconds`: a writer bucket's start waits for the read, and a
+batch that finds it due starts the next one and checks the last, so a batch sends no
+statement for it and keeps its two Postgres statements, the key read and the lease re-check.
+An org can pass a limit by what other processes write in that time. Until a first read
+lands, as when the shards do not answer, a process checks nothing. A failed read is logged
+and tried again after `content_quota_retry_seconds`, twice that after each further failure,
+up to the read interval.
 
 These quotas replace `knowledge_source_max_documents` in content namespaces: a source there
 holds any number of documents, since its sync reads its stored copies by key. A Notion

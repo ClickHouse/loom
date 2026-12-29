@@ -1056,8 +1056,10 @@ async def _batch(
         with _unsent(b, "batch"):
             results, landed, plan = await _plan(b, [entries[i] for i in order], vectors)
         if plan is not None:
+            # A read of the org's usage that lands from here on may count the batch.
+            read_before = content_quotas.last_read(b.entry.org)
             await _commit(b, plan.shard, plan.built, plan.version, erasure=plan.erasure)
-            content_quotas.committed(b.entry.org, plan.documents, plan.wrote)
+            content_quotas.committed(b.entry.org, plan.documents, plan.wrote, read_before)
             _observe_vectors(b, plan.kept)
             _check_training(b, plan.shard)
     out: list[Refusal | None] = [None] * len(entries)

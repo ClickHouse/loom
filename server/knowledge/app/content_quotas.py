@@ -18,6 +18,7 @@ by what other processes write in that time. A read that fails is tried again aft
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import math
 import time
@@ -34,6 +35,10 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
+# Numbers each read that lands, whatever its org: a number names one read in the process,
+# also after its org left `_orgs` and came back.
+_reads = itertools.count(1)
+
 
 @dataclass
 class _Org:
@@ -41,6 +46,8 @@ class _Org:
 
     # As last read plus what its batches committed since; None until a read lands.
     usage: cm.Usage | None = None
+    # The number of the read that landed last (`last_read`); 0 until one lands.
+    read: int = 0
     # The UTC hour whose bytes `usage.written_bytes` counts.
     hour: datetime | None = None
     # When the next read is due, on the monotonic clock.
@@ -102,6 +109,7 @@ async def _refresh(org: str, state: _Org) -> None:
         log.warning("content quotas: usage of an org unread: %s: %s", type(e).__name__, e)
         return
     state.usage, state.hour, state.backoff = usage, hour, 0.0
+    state.read = next(_reads)
     state.due = time.monotonic() + settings.content_quota_read_seconds
 
 
@@ -164,15 +172,23 @@ def refused(
     return cm.past_quota(usage, limits(org), adds)
 
 
-def committed(org: str, documents: int, wrote: int) -> None:
+def last_read(org: str) -> int:
+    """The number of the last read of `org`'s usage that landed in this process: what a
+    batch takes before its first insert and gives `committed`."""
+    return _of(org).read
+
+
+def committed(org: str, documents: int, wrote: int, read_before: int) -> None:
     """Add what a committed batch changed to this process's view of `org`'s usage, kept
     until the next read: `documents` more live documents (fewer when negative) and `wrote`
-    more text bytes, stored and written this hour. A batch that raises adds nothing, so its
-    retry is checked as it was; whatever of it landed counts from the next read."""
+    more text bytes, stored and written this hour. `read_before` is `last_read` as the batch
+    took it before its first insert: a read that landed since may count the batch already,
+    so then nothing is added, which errs toward admitting. A batch that raises adds nothing,
+    so its retry is checked as it was; whatever of it landed counts from the next read."""
     state = _of(org)
     hour = store.this_hour()
     usage = _usage_in(state, hour)
-    if usage is None:
+    if usage is None or state.read != read_before:
         return
     state.usage = cm.Usage(
         usage.documents + documents, usage.stored_bytes + wrote, usage.written_bytes + wrote
@@ -183,5 +199,5 @@ def committed(org: str, documents: int, wrote: int) -> None:
 def seed(org: str, usage: cm.Usage) -> None:
     """Test hook: `usage` as this process's read of `org`, made now."""
     state = _of(org)
-    state.usage, state.hour = usage, store.this_hour()
+    state.usage, state.hour, state.read = usage, store.this_hour(), next(_reads)
     state.due = time.monotonic() + settings.content_quota_read_seconds

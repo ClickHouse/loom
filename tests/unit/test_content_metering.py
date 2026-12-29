@@ -452,8 +452,10 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> Iterator[Shard]:
     monkeypatch.setattr(settings, "content_metering_backfill_hours", 2)
     monkeypatch.setattr(settings, "content_metering_scan_seconds", 120)
     app._stored_failed.clear()
+    app._stored_read.clear()
     yield s
     app._stored_failed.clear()
+    app._stored_read.clear()
 
 
 def _now(monkeypatch: pytest.MonkeyPatch, at: datetime) -> None:
@@ -532,6 +534,72 @@ async def test_a_pass_with_too_little_time_for_a_read_leaves_the_hour_due(
     monkeypatch.setattr(app.pass_context, "time_left", lambda: 900.0)
     result = await app.meter([3])
     assert result.stored_hours == 1 and shard.reads[-1] == ("shares", "segments", 120)
+
+
+async def test_a_shard_whose_reads_take_longer_than_a_pass_is_metered_over_several(
+    shard: Shard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass that runs out of time keeps the tables it read for the next pass in the hour,
+    which reads only the rest: each table is read once in the hour, and the hour's level
+    sums them all. What a cut pass read is not kept into the next hour."""
+    shard.marked[cm.SEARCH_CPU] = HOUR + timedelta(hours=5)
+    for table, n in (("heads", 1), ("postings", 2), ("vectors", 3)):
+        shard.shares[table] = [store.TableShare(5, 1, n, n * 100)]
+    left = [0.0]
+    table_shares = store.table_shares
+
+    async def slow(c: Any, table: str) -> list[store.TableShare]:
+        left[0] -= 100  # each read takes 100 of the pass's seconds
+        return await table_shares(c, table)
+
+    monkeypatch.setattr(store, "table_shares", slow)
+    monkeypatch.setattr(app.pass_context, "time_left", lambda: left[0])
+
+    async def run_pass(at: datetime) -> app.Result:
+        _now(monkeypatch, at)
+        left[0] = 250.0
+        app.pass_context.begin("content_metering")
+        try:
+            return await app.meter([3])
+        finally:
+            app.pass_context.clear()
+
+    assert (await run_pass(HOUR + timedelta(minutes=10))).stored_hours == 0
+    assert shard.inserts == []
+    assert (await run_pass(HOUR + timedelta(minutes=20))).stored_hours == 1
+    tables = ["heads", "postings", "segments", "vectors"]
+    assert [r[1] for r in shard.reads if r[0] == "shares"] == tables
+    [(rows, _)] = shard.inserts
+    assert rows[0]["value"] == 100 + 200 + 400 + 300
+    shard.reads.clear()
+    await run_pass(HOUR + timedelta(hours=1, minutes=55))
+    await run_pass(HOUR + timedelta(hours=2, minutes=5))
+    assert [r[1] for r in shard.reads if r[0] == "shares"] == tables[:2] * 2
+
+
+async def test_a_pass_short_of_time_for_the_chunks_read_leaves_the_search_hours_due(
+    shard: Shard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chunks read the search CPU split needs starts only with the scan bound left, so a
+    pass short of it writes no hour split evenly for want of time: its hours wait for the
+    next pass, which splits them by chunks."""
+    shard.placed.append(store.Placed(5, 2, "active", "acme", "docs-2"))
+    shard.shares["segments"] = [store.TableShare(5, 1, 90, 900), store.TableShare(5, 2, 10, 100)]
+    shard.cpu = [store.SearchCpu("acme", "", 1_000)]
+    shard.marked[cm.STORED_BYTES] = HOUR
+    _now(monkeypatch, HOUR + timedelta(minutes=10))
+    monkeypatch.setattr(app.pass_context, "time_left", lambda: 5.0)
+    ctx = app.pass_context.begin("content_metering")
+    try:
+        result = await app.meter([3])
+    finally:
+        app.pass_context.clear()
+    assert shard.reads == [] and shard.inserts == [] and result.search_hours == 0
+    assert json.loads(ctx.cursor) == {"cut": 3}
+    monkeypatch.setattr(app.pass_context, "time_left", lambda: 900.0)
+    assert (await app.meter([3])).search_hours == 2
+    cpu = [r for rows, _ in shard.inserts for r in rows if r["metric"] == cm.SEARCH_CPU]
+    assert [(r["ns_id"], r["value"]) for r in cpu] == [(1, 900), (2, 100)] * 2
 
 
 async def test_a_pass_starts_after_the_shard_the_last_one_ran_out_of_time_on(
@@ -677,6 +745,11 @@ def quotas(monkeypatch: pytest.MonkeyPatch) -> Iterator[Quotas]:
     org_quota.reset()
 
 
+def _committed(documents: int, wrote: int) -> None:
+    """A batch of acme's that committed with no read landing while it did."""
+    content_quotas.committed("acme", documents, wrote, content_quotas.last_read("acme"))
+
+
 async def test_an_orgs_usage_is_read_once_an_hour_and_a_batch_never_waits_for_it(
     quotas: Quotas,
 ) -> None:
@@ -690,10 +763,10 @@ async def test_an_orgs_usage_is_read_once_an_hour_and_a_batch_never_waits_for_it
     assert quotas.reads == ["acme"]
     # An entry already refused is not counted: the eleventh document is admitted.
     assert content_quotas.refused("acme", entries, [Refusal.MOVED, None, None], {}) == {}
-    content_quotas.committed("acme", 1, 4)
+    _committed(1, 4)
     # Its batch counts: the twelfth fits, the thirteenth does not.
     assert content_quotas.refused("acme", entries, [None] * 3, {}) == {1: Refusal.QUOTA_DOCUMENTS}
-    content_quotas.committed("acme", 1, 4)
+    _committed(1, 4)
     assert quotas.reads == ["acme"]
     quotas.clock.advance(3600)
     quotas.usage = cm.Usage(documents=11)
@@ -724,17 +797,39 @@ async def test_what_the_batches_commit_counts_until_the_next_read(
     for _ in range(50):
         answers.append(content_quotas.refused("acme", write, [None], {}))
         if not answers[-1]:
-            content_quotas.committed("acme", 1, 50)
+            _committed(1, 50)
     assert answers[0] == {} and all(a == {0: Refusal.QUOTA_DOCUMENTS} for a in answers[1:])
     live = {KEY: [_stored(1, "live")]}
     assert content_quotas.refused("acme", [_entry(Op.DELETE, 1)], [None], live) == {}
-    content_quotas.committed("acme", -1, 0)
+    _committed(-1, 0)
     assert content_quotas.refused("acme", write, [None], {}) == {}
-    content_quotas.committed("acme", 1, 50)
+    _committed(1, 50)
     # 900 bytes read and two writes of 50 committed: the next write passes the 1,000.
     org_quota.set_limit("acme", org_quota.DOCUMENTS, 100)
     assert content_quotas.refused("acme", write, [None], {}) == {0: Refusal.QUOTA_STORED_BYTES}
     assert quotas.reads == []
+
+
+async def test_a_batch_adds_nothing_to_a_read_that_landed_while_it_committed(
+    quotas: Quotas,
+) -> None:
+    """A read that lands after the batch took `last_read`, before its first insert, may
+    count the batch already, so the batch adds nothing to it; the next batch adds to it. A
+    read's number names it also after its org left the cache and came back."""
+    content_quotas.seed("acme", cm.Usage(documents=9))
+    before = content_quotas.last_read("acme")
+    quotas.usage = cm.Usage(documents=10, written_bytes=25)
+    quotas.clock.advance(3600)
+    await content_quotas.prime("acme")
+    content_quotas.committed("acme", 1, 25, before)
+    assert content_quotas._of("acme").usage == cm.Usage(documents=10, written_bytes=25)
+    _committed(1, 25)
+    assert content_quotas._of("acme").usage == cm.Usage(11, 25, 50)
+    before = content_quotas.last_read("acme")
+    content_quotas._orgs.clear()
+    content_quotas.seed("acme", cm.Usage(documents=1))
+    content_quotas.committed("acme", 1, 0, before)
+    assert content_quotas._of("acme").usage == cm.Usage(documents=1)
 
 
 async def test_the_written_bytes_count_the_current_hour(
@@ -748,12 +843,12 @@ async def test_the_written_bytes_count_the_current_hour(
     content_quotas.seed("acme", cm.Usage(written_bytes=40))
     write = [_entry(Op.WRITE, text="y" * 40)]
     assert content_quotas.refused("acme", write, [None], {}) == {}
-    content_quotas.committed("acme", 1, 40)
+    _committed(1, 40)
     assert content_quotas.refused("acme", write, [None], {}) == {0: Refusal.QUOTA_WRITTEN_BYTES}
     hour[0] = HOUR + timedelta(hours=1)
     assert content_quotas.refused("acme", write, [None], {}) == {}
-    content_quotas.committed("acme", 1, 40)
-    content_quotas.committed("acme", 1, 40)
+    _committed(1, 40)
+    _committed(1, 40)
     assert content_quotas.refused("acme", write, [None], {}) == {0: Refusal.QUOTA_WRITTEN_BYTES}
     assert content_quotas._of("acme").usage == cm.Usage(3, 120, 80)
 

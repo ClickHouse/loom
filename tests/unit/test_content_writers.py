@@ -988,6 +988,35 @@ async def test_a_batch_counts_toward_its_orgs_quota_once_it_commits(
     assert await cw.run(b, [_write("doc://b")]) == [Refusal.QUOTA_DOCUMENTS]
 
 
+async def test_a_batch_adds_nothing_to_a_read_that_lands_while_it_commits(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read due at the batch's check runs beside its commit: one that lands after the
+    batch's `metering` rows may count them already, so the batch adds nothing to it."""
+    org_quota.set_limit("acme", org_quota.DOCUMENTS, 10)
+    content_quotas.seed("acme", cm.Usage(documents=9))
+    content_quotas._of("acme").due = 0.0
+    size = cm.entry_bytes(_write())
+    metered = asyncio.Event()
+    insert = shard_writes.insert
+
+    async def read(org: str, hour: datetime) -> cm.Usage:
+        await metered.wait()
+        return cm.Usage(documents=10, written_bytes=size)
+
+    async def heads_after_the_read(c: Any, table: str, rows: Any, token: str = "") -> None:
+        if table == "heads":
+            await content_quotas._of("acme").reading
+        await insert(c, table, rows, token)
+        if table == "metering":
+            metered.set()
+
+    monkeypatch.setattr(content_quotas, "read", read)
+    monkeypatch.setattr(shard_writes, "insert", heads_after_the_read)
+    assert await cw.run(_bucket(), [_write()]) == [None]
+    assert content_quotas._of("acme").usage == cm.Usage(documents=10, written_bytes=size)
+
+
 async def test_the_byte_quota_refuses_a_write_and_admits_a_deletion(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
