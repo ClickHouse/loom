@@ -13,7 +13,8 @@ C2's registry is written; a failed flip call lifting only when the router refuse
 refusal after the router's flip exiting as unfinished; a re-run past the router's flip
 skipping the copy's checks; a flip that writes nothing at C2 unless C1 is sealed; C1's row
 `moved` checked after the flip; the seq lock before C2's row lock; database names quoted;
-the write pause, stopped at C2's switch; and the command's limits, exit codes and lift
+the write pause, stopped at C2's switch; a read of C1's row whose reply is lost lifting the
+run, before the drain as before the seal; and the command's limits, exit codes and lift
 advice."""
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ from typing import Any
 import httpx
 import pytest
 
-from server.cli import cell_move, cell_move_copy
+from server.cli import cell_control, cell_move, cell_move_copy
 from server.cli import cell_move_apply as apply
 from server.cli._proc import Terminated
 from server.core import org_registry
@@ -483,11 +484,11 @@ async def test_a_lift_drops_the_constraints_before_c1_serves_the_org_again(
 class _Router:
     """The router for a run whose org a suspension stops: active before the drain, the
     flip refused after the last pass. `configured` lists the org in C1's configuration from
-    that read of C1's row on, and the router refuses the reads from `refused` on (0 for
-    never)."""
+    that read of C1's row on, the router refuses the reads from `refused` on, and their
+    replies are lost from `lost` on (0 for never)."""
 
-    def __init__(self, configured: int = 0, refused: int = 0) -> None:
-        self.configured, self.refused, self.reads = configured, refused, 0
+    def __init__(self, configured: int = 0, refused: int = 0, lost: int = 0) -> None:
+        self.configured, self.refused, self.lost, self.reads = configured, refused, lost, 0
 
     async def check(self, org: str, from_cell: str, to_cell: str) -> dict[str, Any]:
         move = {"move_id": MOVE.move_id, "from_cell": "eu-1", "to_cell": "eu-2", "state": "open"}
@@ -500,6 +501,9 @@ class _Router:
 
     async def cell(self, name: str) -> dict[str, Any]:
         self.reads += 1
+        if 0 < self.lost <= self.reads:
+            # `Directory.cell` passes a timeout or a 503 on as the plain `cell_ch.Refused`.
+            raise cell_control.refused("router reply unknown (ReadTimeout): stop and rerun")
         if 0 < self.refused <= self.reads:
             # As `Directory.cell` passes on a router refusal; a 503 stays `cell_ch.Refused`.
             raise cell_move.Refused(
@@ -615,6 +619,8 @@ async def test_the_fences_last_try_lifts_without_another_drain(
         ("configured", 1, cell_move.Refused),
         ("configured", 2, cell_move.Lifted),
         ("unread", 2, cell_move.Lifted),
+        ("lost", 1, cell_move.Lifted),
+        ("lost", 2, cell_move.Lifted),
         ("issuer", 1, cell_move.Refused),
     ],
 )
@@ -623,13 +629,15 @@ async def test_what_keeps_the_org_at_c1_refuses_the_drain_or_lifts_at_the_seal(
 ) -> None:
     """C1's configuration naming the org, or an end-user issuer C1 trusts for it that this
     cell does not, refuses before the drain. An update pending at C1 found only after the
-    drain, or the router refusing that read of C1's row, lifts the run before the seal; the
-    issuers, read from this command's `--source-env` and settings, are checked once."""
+    drain, or the router refusing that read of C1's row, lifts the run before the seal. A
+    read of C1's row whose reply is lost lifts the run, before the drain as before the seal.
+    The issuers, read from this command's `--source-env` and settings, are checked once."""
     done: list[str] = []
     run = _run()
     configured = from_check if cause == "configured" else 0
     refused = from_check if cause == "unread" else 0
-    router = _Router(configured=configured, refused=refused)
+    lost = from_check if cause == "lost" else 0
+    router = _Router(configured=configured, refused=refused, lost=lost)
     run.directory = router  # type: ignore[assignment]
     run.cells = _cells_of(source_pg=_Source([]), target_pg=None)
     _steps_to_the_flip(monkeypatch, run, done)
@@ -645,10 +653,13 @@ async def test_what_keeps_the_org_at_c1_refuses_the_drain_or_lifts_at_the_seal(
     said = {
         "configured": "run `loom cell update --cell eu-1 --config`",
         "unread": "cell control: router refused the read",
+        "lost": "cell control: router reply unknown",
         "issuer": "end-user issuer",
     }[cause]
     if from_check == 2:
         said = f"before the seal: {said}"
+    elif cause == "lost":
+        said = f"before the drain: {said}"
     with pytest.raises(error, match=said):
         await apply.apply(run.cells, router, "x", run.limits, threads=1)  # type: ignore[arg-type]
     assert ("drain" in done) is (from_check == 2)
@@ -1132,3 +1143,25 @@ def test_a_lift_prints_the_next_step_its_cause_names(
     assert cell_move._run(args, _step) == 3
     said = "lifted: the prediction is past --max-window; run `precopy` again\n"
     assert capsys.readouterr().err == f"loom cell move apply: {said}"
+
+
+def test_a_lost_read_before_the_flip_exits_as_a_lift(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The run lifted and C1 serves the org: exit 3, not an unknown outcome's 4.
+    _wire(monkeypatch)
+    done: list[str] = []
+    run = _run()
+    run.directory = router = _Router(lost=1)  # type: ignore[assignment]
+    run.cells = _cells_of(source_pg=_Source([]), target_pg=None)
+    _steps_to_the_flip(monkeypatch, run, done)
+
+    async def _apply(cells: Any, directory: Any) -> dict[str, Any]:
+        return await apply.apply(run.cells, router, "x", run.limits, threads=1)  # type: ignore[arg-type]
+
+    args = argparse.Namespace(move_cmd="apply", source_env="s.env", org="x", to="eu-2")
+    assert cell_move._run(args, _apply) == 3
+    err = capsys.readouterr().err
+    assert err.startswith("loom cell move apply: lifted: before the drain: cell control: ")
+    assert err.endswith("stop and rerun; run it again\n")
+    assert done[-1] == "lift"

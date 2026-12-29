@@ -39,20 +39,21 @@ while C1 trusts an end-user issuer for the org that this cell does not.
    placement to C2.
 10. **C1.** C1's row `sealed -> moved`, naming C2 and the org's host there.
 
-Before 9a a passed `--max-window` or a failed check lifts the run: C1's constraints dropped,
-C1's row back to `held`, its dirty and claimed rows deleted, C2's verified units and the
-move kept (exit 3). Any other stop there lifts the same way and exits by its cause: a
-refusal 2, a blocker 5, SIGTERM or an unknown error 4, with "run the same command again",
-which Ctrl-C prints too before it ends the command. A reader whose row is older than its own
-quiet bound (it stopped reading) lifts the run when the seal's wait (a C1 reader) or 9c's (a
-C2 reader, checked in 7 and 9a) would hold it past `--max-window`; one that keeps reading is
-waited for, at the seal until `--max-window`. A refused call at 9a lifts too; any other
-failed call there leaves C1 sealed (exit 4), since the router may still commit the flip.
-From 9a on no failure lifts, and every one, a router's refusal included, leaves C1 sealed
-(exit 4 or 5). A re-run's takeover is ordered after that call: a re-run of a crashed apply
-lifts what it finds before 9a, before any check that may refuse it, and starts again from
-the drain; from 9a on it finishes the flip, once C1's row reads `sealed` or `moved`, and
-runs none of the copy's checks.
+Before 9a a passed `--max-window` or a failed check, a read of C1's directory row the router
+did not answer included, lifts the run: C1's constraints dropped, C1's row back to `held`,
+its dirty and claimed rows deleted, C2's verified units and the move kept (exit 3). Any
+other stop there lifts the same way and exits by its cause: a refusal 2, a blocker 5,
+SIGTERM or an unknown error 4, with "run the same command again", which Ctrl-C prints too
+before it ends the command. A reader whose row is older than its own quiet bound (it stopped
+reading) lifts the run when the seal's wait (a C1 reader) or 9c's (a C2 reader, checked in 7
+and 9a) would hold it past `--max-window`; one that keeps reading is waited for, at the seal
+until `--max-window`. A refused call at 9a lifts too; any other failed call there leaves C1
+sealed (exit 4), since the router may still commit the flip. From 9a on no failure lifts,
+and every one, a router's refusal included, leaves C1 sealed (exit 4 or 5). A re-run's
+takeover is ordered after that call: a re-run of a crashed apply lifts what it finds before
+9a, before any check that may refuse it, and starts again from the drain; from 9a on it
+finishes the flip, once C1's row reads `sealed` or `moved`, and runs none of the copy's
+checks.
 """
 
 from __future__ import annotations
@@ -71,8 +72,7 @@ from server.cli import cell_move_fence as fence
 from server.cli import cell_move_inventory as inventory
 from server.cli.cell_move import Blocked, Lifted, Refused, Unfinished
 from server.cli.copy_units import FORM
-from server.core import ch_names, org_move, org_registry, pg, pg_generations
-from server.core.cell_ch import Refused as WaitRefused
+from server.core import cell_ch, ch_names, org_move, org_registry, pg, pg_generations
 from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 from server.settings import settings
 
@@ -227,7 +227,7 @@ async def wait_out(run: Run, step: str) -> None:
     seconds = min(run.limits.wait, run.pause.left())
     try:
         await cell_attach_pg.wait_transactions(conn, xmax, cell_attach_pg.Wait(seconds))
-    except WaitRefused as e:
+    except cell_ch.Refused as e:
         named = ", ".join(r.subject for r in e.refusals)
         raise Lifted(f"{step}: C1's transactions did not end within --wait: {named}") from None
 
@@ -1032,7 +1032,12 @@ async def to_the_flip(run: Run, seq_before: int) -> None:
     # only C1's configuration is checked again before the seal.
     if reason := cell_move.issuer_refusal(cells.source, org):
         raise Refused(reason)
-    if reason := await cell_move.configured_step(run.directory, str(cells.source.cell), org):
+    try:
+        reason = await cell_move.configured_step(run.directory, str(cells.source.cell), org)
+    except cell_ch.Refused as e:
+        # The router did not answer the read (a timeout, a 503): the run lifts.
+        raise Lifted(f"before the drain: {e}") from None
+    if reason:
         raise Refused(reason)
     last = await drain(run)
     predicted = last + LEDGER_CLOCK_MARGIN_S
@@ -1058,7 +1063,7 @@ async def to_the_flip(run: Run, seq_before: int) -> None:
     await recheck(run, "before the seal")
     try:
         reason = await cell_move.configured_step(run.directory, str(cells.source.cell), org)
-    except Refused as e:
+    except (Refused, cell_ch.Refused) as e:
         reason = str(e)
     if reason:
         raise Lifted(f"before the seal: {reason}")
