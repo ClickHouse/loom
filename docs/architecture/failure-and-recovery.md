@@ -240,7 +240,7 @@ nothing applied or more than 25 pending files, the guard goes idle with one warn
   worker stops exporting it. A worker held for an LLM under `LOOM_LLM_PROVIDER=none`
   exports none until its first look once an LLM is in force, where its age starts.
 - **Shutdown.** `stop_all` cancels the tasks, waits for each to exit, logging a warning past
-  T/6 of the lease TTL (at most 10 s), then flushes status rows.
+  a sixth of the lease TTL (at most 10 s), then flushes status rows.
 
 A worker's exceptions stay in its task. Workers write absolute values or new versions, so
 a pass that runs twice converges.
@@ -918,7 +918,7 @@ published configuration, the provider participant sweep). With T =
 | Renew  | every T/6; a failed renewal is retried every T/12                            | Several failures fit before the holder gives up                                                                      |
 | Lose   | T/2 after the last renewal that landed was sent                              | Measured from the send, so the server's stamp is never earlier                                                       |
 | Stop   | at that deadline, even while a renewal call is still blocked                 | A hung call cannot keep the workers running; each call is sent once, cut at max(1, T/24) s (a Postgres call at T/12) |
-| Drain  | up to T/6, so the workers are stopped by 2T/3                                | A workers child still running then is killed                                                                         |
+| Drain  | up to T/6, so a workers child is stopped by 2T/3                             | A workers child still running then is killed; in-process workers are cancelled again and awaited                     |
 | Expiry | T after the server stamped the last renewal; then another process takes over | T/3 of margin after the drain                                                                                        |
 
 A holder that missed its renewals starts no new pass until it renews (a paused process

@@ -14,8 +14,9 @@ The timings, all from the TTL T (`supervisor_lease_ttl_s`, `lease_config`):
   renew   every T/6; a failed renewal is retried every T/12
   lose    T/2 after the last renewal that landed was sent: the workers stop,
           even while a renewal call is still blocked (`keep_lease`'s deadline)
-  drain   T/6: in-process workers get that long, and a workers child is
-          killed then (`child.py`), so the workers are stopped by 2T/3
+  drain   T/6: a workers child is killed then (`child.py`), so its workers are
+          stopped by 2T/3; in-process workers are cancelled again then and
+          awaited until they end, with a warning
   expiry  T after the server stamped that renewal; only then can another
           process take over, so T/3 is the margin
 
@@ -620,7 +621,9 @@ async def decide_supervisor(mode: str) -> SupervisorLease:
 
 
 def drain_timeout_s() -> float:
-    """How long a holder that lost the lease waits for its workers (T/6)."""
+    """How long a holder that lost the lease gives its workers to stop (T/6, at most 10 s):
+    a workers child is killed then, and in-process workers are cancelled again and awaited
+    until they end."""
     return min(10.0, float(settings.supervisor_lease_ttl_s) / 6)
 
 
