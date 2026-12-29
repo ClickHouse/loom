@@ -848,13 +848,14 @@ async def update_card(
             if ctx.mail is not None
             else ([], [])
         )
+        if ctx.mail is not None:
+            # A mailbox added to what an acknowledgement covered stamps the source due,
+            # before the card names it.
+            await collection_wide_ack.stamp_mailboxes(live, ctx.mail.before, ctx.mail.after)
         # A withdrawal is recorded before the card stops naming it, an attestation after.
         await governance_journal.record(restrictive)
         row = await write_changes(live, stored, changes)
         await governance_journal.record(widening)
-        if ctx.mail is not None:
-            # A mailbox added to what an acknowledgement covered stamps the source due.
-            await collection_wide_ack.mailboxes_written(live, ctx.mail.before, ctx.mail.after)
     if row is not None:
         _after(live, stored or CARD_DEFAULTS, row)
     if modes := sent.get("modes"):

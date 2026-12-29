@@ -47,10 +47,11 @@ from server.knowledge.domain.mail_guard import (
     MAIL_TERMS_MIGRATION,
     MailConfig,
     external_senders_effective,
+    member_report,
     terms_line,
 )
 from server.knowledge.domain.source_contract import Terms
-from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource, json_object
+from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import sources as store
 
 log = logging.getLogger(__name__)
@@ -118,9 +119,8 @@ def members_sha256(emails: Iterable[str]) -> str:
 
 def _report(entries: Mapping[str, Mapping[str, Any]], mailbox: str) -> str:
     """The members hash of `mailbox`'s latest complete report; '' for none."""
-    entry = entries.get(mailbox) or {}
-    sha = entry.get("members_sha256")
-    return sha if entry.get("complete") is True and isinstance(sha, str) else ""
+    report = member_report(entries.get(mailbox))
+    return report.sha256 if report is not None else ""
 
 
 def _matches(access: AccessList, reported: str) -> bool:
@@ -168,16 +168,15 @@ async def exposure(src: KnowledgeSource, mailboxes: Sequence[str], *, adding: bo
     the members its worker last reported in a complete listing, from the source's sync
     state, and the threads a stored source every reader of its namespace reads holds from
     it (not counted while `adding`). A sequential read of each; one that fails raises."""
-    from server.knowledge.app.mail_guard import stored_entries  # it imports this module
+    # Both import this module.
+    from server.knowledge.app.mail_guard import stored_entries
+    from server.knowledge.app.sources import sync_detail
 
-    with sequential_reads():
-        states = await store.read_states(src.org, src.namespace, {src.name: src.source_id})
-        threads = (
-            None
-            if adding or src.access != NAMESPACE_ACCESS
-            else await store.count_mailbox_threads(src.org, src.namespace, src.source_id)
-        )
-    detail = json_object((states.get(src.name) or {}).get("detail", ""))
+    detail = await sync_detail(src)
+    threads = None
+    if not adding and src.access == NAMESPACE_ACCESS:
+        with sequential_reads():
+            threads = await store.count_mailbox_threads(src.org, src.namespace, src.source_id)
     return exposure_rules.mailbox_exposure(mailboxes, stored_entries(detail), threads)
 
 

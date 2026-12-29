@@ -3156,7 +3156,7 @@ async def handle_knowledge_source_inspect(
 
 
 def _fill_lagging(
-    src: KnowledgeSource, output: KnowledgeSourceInspectOutput, detail: Mapping[str, Any]
+    src: KnowledgeSource, output: KnowledgeSourceInspectOutput, detail: dict[str, Any]
 ) -> None:
     """An inspected source's `lagging_container`, when its sync state counts containers
     (`detail`). Inspect serves no health: the bound is the one list judges by."""
@@ -6617,11 +6617,11 @@ async def _set_mining(
     """Set a source's mining options (`mining`, merged into the stored ones by
     `merge_mining`) and, for a source assigned to a worker subject, turn its mining on
     or off with the reason that an admin set it (a switch it holds already keeps its
-    reason, `mining_defaults.set_switch`), sent with no other change, for a namespace
-    administrator. Both live in the source's controls row (`mining_json`), since every
-    assignment rewrites its registration row's options: written under the sources lease
-    with its other controls and every stored mining key it does not change carried, once
-    every live process runs DECISION_MINING_MIGRATION, and for options
+    reason unless a window holds it off, `merged_mining`), sent with no other change, for
+    a namespace administrator. Both live in the source's controls row (`mining_json`),
+    since every assignment rewrites its registration row's options: written under the
+    sources lease with its other controls and every stored mining key it does not change
+    carried, once every live process runs DECISION_MINING_MIGRATION, and for options
     MINING_SPEND_MIGRATION (503 `rollout_incomplete` before: an older build mines without
     them, and its controls write drops them); what the source holds writes nothing.
     Turning mining on, or setting options, is refused for a source whose documents are
@@ -6660,33 +6660,56 @@ async def _set_mining(
     return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
 
 
+# Reads the window a source's copies are kept under once a call is made.
+WindowRead = Callable[[], Awaitable[rolling.Rolling | None]]
+
+
 async def merged_mining(
-    src: KnowledgeSource, sent: KnowledgeSourceMiningOptions | None, switch: bool | None
+    src: KnowledgeSource,
+    sent: KnowledgeSourceMiningOptions | None,
+    switch: bool | None,
+    window: WindowRead | None = None,
 ) -> tuple[controls_domain.StoredControls, dict[str, Any]] | None:
     """`src`'s stored controls and its mining options with the options `sent` merged over
     them (`merge_mining`) and the `switch` an admin sent (`mining_defaults.set_switch`),
-    either None for none; None when they hold both already."""
+    either None for none; None when they hold both already. A switch on that the source
+    holds on by a default is the admin's when a window then bounds its copies
+    (`mining.window_holds`): read only then, by `window` for a call that changes it, else
+    as stored (`source_windows.windows`)."""
     from server.knowledge.app import source_controls  # it imports this module
 
     stored = await source_controls.stored_controls(src)
-    before = controls_domain.mining_options(stored.controls.mining_json)
+    raw = stored.controls.mining_json
+    before = controls_domain.mining_options(raw)
     after = before
     if sent is not None:
         after = controls_domain.merge_mining(before, sent.sent(), sent.reset)
     if switch is not None:
-        after = mining_defaults.set_switch(after, switch)
+        # A window bears only on a switch on that the source holds on by a default.
+        held = switch and before.get("mine_decisions") is True and mining.window_holds(src, raw)
+        if held:
+            held = await (window() if window is not None else _stored_window(src)) is not None
+        after = mining_defaults.set_switch(after, switch, held=held)
     return None if after == before else (stored, after)
 
 
+async def _stored_window(src: KnowledgeSource) -> rolling.Rolling | None:
+    """The window `src`'s copies are kept under as stored now (`source_windows.windows`)."""
+    return (await source_windows.windows([src]))[src.source_id]
+
+
 async def write_mining(
-    src: KnowledgeSource, sent: KnowledgeSourceMiningOptions | None, switch: bool | None
+    src: KnowledgeSource,
+    sent: KnowledgeSourceMiningOptions | None,
+    switch: bool | None,
+    window: WindowRead | None = None,
 ) -> bool:
     """Write `merged_mining`'s options to `src`'s controls row with its other controls
     kept, under the sources lease the caller holds, and whether that wrote: a row that
     holds them already writes nothing."""
     from server.knowledge.app import source_controls  # it imports this module
 
-    merged = await merged_mining(src, sent, switch)
+    merged = await merged_mining(src, sent, switch, window)
     if merged is None:
         return False
     stored, after = merged
@@ -7194,7 +7217,7 @@ async def _queue_rolling_purge(src: KnowledgeSource, at: datetime) -> bool:
     that is not rolling, or until every live process finishes such an entry without
     reading the removed source's mode again (TERMS_ATTESTATION_MIGRATION): the rolling
     sweep removes the copies of a source removed before that at their expiry age."""
-    if not _purged_on_removal(src, (await source_windows.windows([src]))[src.source_id]):
+    if not _purged_on_removal(src, await _stored_window(src)):
         return False
     if not await machines.fleet_at(ch.get_client(), domain.TERMS_ATTESTATION_MIGRATION):
         return False

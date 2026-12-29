@@ -2432,6 +2432,11 @@ export function readerPolicyShort(rule: AccessRule | null | undefined): string {
   return [short, readers, at ? `acknowledged ${listTimeTitle(at)}` : ""].filter(Boolean).join(" · ");
 }
 
+/** Whether `exposure` is a mail source's: its roots are mailboxes. */
+export function namesMailboxes(exposure: SourceExposure | null): boolean {
+  return exposure?.roots.some((r) => r.kind === "mailbox") ?? false;
+}
+
 /** A root as the Renew confirm names it: its title, and a mailbox's members when its worker
  *  listed them in full. */
 function renewRoot(r: SourceExposure["roots"][number]): string {
@@ -2445,7 +2450,7 @@ function renewRoot(r: SourceExposure["roots"][number]): string {
 export function renewMessage(readers: number, exposure: SourceExposure | null): string {
   const roots = (exposure?.roots.length ?? 0) + (exposure?.more_roots ?? 0);
   const named = exposure?.roots.slice(0, 5).map(renewRoot).join("; ");
-  const [one, many] = exposure?.roots.some((r) => r.kind === "mailbox") ? ["mailbox", "mailboxes"] : ["root", "roots"];
+  const [one, many] = namesMailboxes(exposure) ? ["mailbox", "mailboxes"] : ["root", "roots"];
   const noun = roots === 1 ? one : many;
   return [
     `Every reader of this source's collection reads its copies: ${fmtInt(readers)} ${readers === 1 ? "reader" : "readers"} now.`,

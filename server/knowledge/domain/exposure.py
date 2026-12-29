@@ -20,6 +20,7 @@ from typing import Any, Final, Literal
 from server.core.hashing import sha256_text
 from server.knowledge.domain.assigned_source import with_ack_options
 from server.knowledge.domain.kinds.base import Exposure, ExposureRoot, Support, exposure_of
+from server.knowledge.domain.mail_guard import member_report
 from server.knowledge.domain.source_contract import Word
 from server.knowledge.domain.sources import (
     MIRROR_ACCESS,
@@ -159,10 +160,9 @@ def mailbox_exposure(
 
 
 def _members(entry: Mapping[str, Any] | None) -> int | None:
-    """A mailbox's member count from its last complete report; None with none."""
-    entry = entry or {}
-    count = entry.get("members_n")
-    return count if entry.get("complete") is True and type(count) is int else None
+    """A mailbox's member count from its latest complete report; None with none."""
+    report = member_report(entry)
+    return report.count if report is not None else None
 
 
 def stored_exposure(roots: Iterable[ExposureRoot], *, counted: int) -> Exposure:

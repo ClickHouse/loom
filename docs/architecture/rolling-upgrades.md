@@ -26429,28 +26429,38 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       bodies until N writes it again. A new mail source assigned on N with no `access` is
       mirrored, and one sent `access: namespace` needs its preview's `preview_sha256`; N-1
       makes either one every reader of the namespace reads, confirmed by the
-      collection-wide acknowledgement alone (rule 1044). A mirrored mail source writes no
-      thread until the gate, since its puts carry no list. N's rolling leg sweeps a
-      worker-fed source whose terms in force bound its copies, purging each copy past its
-      expire age with no fetch, and N writes a put of such a copy past its re-derive age
-      anew; N-1's leg skips worker-fed sources and N-1 answers such a put `unchanged`, so
-      a copy N-1 kept is purged by N's next sweep and written again by the worker's next
-      put. A copy of such a source a legal hold kept gets a deferred record from N's
-      sweep, which N's release leg judges by the source's window and N-1's removes
-      whatever the copy's age, since N-1 reads no window for a worker-fed source; the
-      worker's next put writes it again. The answer fields `mail_terms_line`,
-      `external_senders_effective` and, on list and inspect, the stored sender fields, the
-      commit counts and a thread part's `omitted_bodies`, `external_left_out` and
-      `excluded_left_out` are additive. A rollback leaves the sender fields and
-      `outside_bodies` stored, which N-1 ignores and drops at its next write of the card,
-      and the member reports in the sync state, which N-1's commit keeps or replaces. N-1
-      ignores the whole sender block, so a thread it writes after the rollback keeps
-      outside bodies, the messages of `sender_exclusions` senders and of outside senders
-      under `external_senders: exclude`, and attachment names under
-      `attachment_names: off`, until N writes it again; N-1 also stops sweeping worker-fed
-      sources. `tests/unit/test_mail_access.py`, `tests/unit/test_rolling_sweep.py` and
-      `source_worker/tests/test_mail_members.py` check the gate, and the mixed-version
-      gate does not check this rule.
+      collection-wide acknowledgement alone (rule 1044). N hashes a mail source's
+      acknowledgement over the mailboxes its card names, where N-1 hashes its items, so a
+      preview one build answered and a confirmation the other checks differ: the
+      confirmation is refused 409 `preview_changed` and the client previews again. N
+      stamps a mail source due before a card edit that adds a mailbox; N-1's card edit
+      stamps nothing, so its acknowledgement stands for a mailbox N-1 added during the
+      roll. A mirrored mail source writes no thread until the gate, since its puts carry
+      no list. N's rolling leg sweeps a worker-fed source whose terms in force bound its
+      copies, purging each copy past its expire age with no fetch, and N writes a put of
+      such a copy past its re-derive age anew; N-1's leg skips worker-fed sources and N-1
+      answers such a put `unchanged`, so a copy N-1 kept is purged by N's next sweep and
+      written again by the worker's next put. A copy of such a source a legal hold kept
+      gets a deferred record from N's sweep, which N's release leg judges by the source's
+      window and N-1's removes whatever the copy's age, since N-1 reads no window for a
+      worker-fed source; the worker's next put writes it again. N mines a worker-fed
+      source under a window only on a switch an admin set; N-1 reads no window when it
+      mines, so during the roll it mines such a source on its origin's default and records
+      no copy range for it, and N's next sweep stamps those decisions due at once, since
+      no range keeps them: model calls spent on decisions N removes. A switch on that N-1
+      takes over that default writes nothing, so N mines the source only once an admin
+      sends it to N. The answer fields `mail_terms_line`, `external_senders_effective`
+      and, on list and inspect, the stored sender fields, the commit counts and a thread
+      part's `omitted_bodies`, `external_left_out` and `excluded_left_out` are additive. A
+      rollback leaves the sender fields and `outside_bodies` stored, which N-1 ignores and
+      drops at its next write of the card, and the member reports in the sync state, which
+      N-1's commit keeps or replaces. N-1 ignores the whole sender block, so a thread it
+      writes after the rollback keeps outside bodies, the messages of `sender_exclusions`
+      senders and of outside senders under `external_senders: exclude`, and attachment
+      names under `attachment_names: off`, until N writes it again; N-1 also stops
+      sweeping worker-fed sources. `tests/unit/test_mail_access.py`,
+      `tests/unit/test_rolling_sweep.py` and `source_worker/tests/test_mail_members.py`
+      check the gate, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -5,6 +5,7 @@ how a failed read refuses, and what `knowledge.source.worker_assign`, its previe
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 from collections.abc import Iterator
@@ -38,7 +39,13 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWorkerAssignPreviewInput,
 )
 from server.knowledge.app import assigned_sources as assigned
-from server.knowledge.app import catalog_admin, document_rules, mail_guard, org_identity
+from server.knowledge.app import (
+    catalog_admin,
+    collection_wide_ack,
+    document_rules,
+    mail_guard,
+    org_identity,
+)
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import mail_guard as rules
 from server.knowledge.domain.mail_guard import (
@@ -937,6 +944,34 @@ async def test_an_attestation_sent_again_writes_and_records_nothing(
         out = await catalog_admin.update_card(mail_world.sources["team-chat"], sent)
     assert w.order == []
     assert [m.verdict for m in out.mailboxes or []] == ["ok"]
+
+
+@pytest.mark.source_controls
+async def test_a_mailbox_added_stamps_the_source_due_before_the_card_names_it(
+    mail_world: CardWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a card edit that adds a mailbox to an acknowledged mail source stamps it
+    due only after its card row: a card write that lands and then fails would leave the
+    mailbox named under the acknowledgement, and a retry, which finds it named already,
+    stamps nothing."""
+    ack = {"at": AT, "reader_count": 3}
+    held = dataclasses.replace(mail_world.sources["team-chat"], collection_wide_ack=ack)
+    mail_world.sources["team-chat"] = held
+    _store_mail(mail_world, _config(A), **{A: _evidence("shared")})
+    stamped: list[KnowledgeSource] = []
+
+    async def stamp(row: KnowledgeSource) -> None:
+        stamped.append(row)
+
+    async def card_fails(table: str, rows: list[dict[str, Any]], **_: Any) -> None:
+        raise OverloadedError("the card write did not answer")
+
+    monkeypatch.setattr(collection_wide_ack, "_write", stamp)
+    monkeypatch.setattr(mail_world.ch, "insert", card_fails)
+    with pytest.raises(OverloadedError):
+        await catalog_admin.update_card(held, update(mailboxes=[A, B]))
+    [row] = stamped
+    assert row.ack_due_at and row.collection_wide_ack == ack
 
 
 @pytest.mark.source_controls

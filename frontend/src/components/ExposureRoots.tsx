@@ -58,11 +58,6 @@ export function ExposureRoots({ exposure }: { exposure: SourceExposure }) {
   );
 }
 
-/** Whether `exposure` is a mail source's: its roots are mailboxes. */
-export function namesMailboxes(exposure: SourceExposure | null): boolean {
-  return exposure?.roots.some((r) => r.kind === "mailbox") ?? false;
-}
-
 /** What a mail source exposes, as its acknowledgement shows it: each mailbox with the
  *  people its worker last listed as reading it and the threads the source holds from it,
  *  the largest first as the server orders them. */

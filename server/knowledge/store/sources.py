@@ -80,8 +80,6 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
 )
 from server.knowledge.domain.audience_admission import AUDIENCE_ADMISSION
-from server.knowledge.domain.email_thread import FORMAT as EMAIL_THREAD_FORMAT
-from server.knowledge.domain.email_thread import MAILBOX_KEY
 from server.knowledge.domain.live_chunks import (
     has_live_chunks_sql,
     live_chunk_keys_sql,
@@ -3976,7 +3974,7 @@ async def mailbox_access(
     with decision_reads():
         row = await (ch or _default_client()).query_one(
             f"SELECT access_json {_ASSIGNED_COPIES} "
-            "AND JSONExtractString(metadata, {item_key:String}) = {item_type:String} "
+            "AND JSONExtractString(metadata, {item_type_key:String}) = {thread:String} "
             "AND JSONExtractString(metadata, {mailbox_key:String}) = {mailbox:String} "
             "ORDER BY ingested_at DESC, version DESC LIMIT 1",
             params={
@@ -3984,9 +3982,9 @@ async def mailbox_access(
                 "ns": namespace,
                 "prefix": assigned_prefix(source_id),
                 "actor": SYNC_WORKER_ACTOR,
-                "item_key": ITEM_TYPE_KEY,
-                "item_type": EMAIL_THREAD_FORMAT,
-                "mailbox_key": MAILBOX_KEY,
+                "item_type_key": ITEM_TYPE_KEY,
+                "thread": email_thread.FORMAT,
+                "mailbox_key": email_thread.MAILBOX_KEY,
                 "mailbox": mailbox,
             },
         )
@@ -4003,15 +4001,14 @@ async def count_mailbox_threads(
         "SELECT JSONExtractString(metadata, {mailbox_key:String}) AS mailbox, count() AS n "
         f"{_ASSIGNED_COPIES} "
         "AND JSONExtractString(metadata, {item_type_key:String}) = {thread:String} "
-        "AND JSONExtractUInt(metadata, {part_key:String}) = 0 GROUP BY mailbox",
+        f"AND NOT {_LATER_PART} GROUP BY mailbox",
         params={
             "org": org,
             "ns": namespace,
             "prefix": assigned_prefix(source_id),
             "actor": SYNC_WORKER_ACTOR,
-            "mailbox_key": MAILBOX_KEY,
-            "item_type_key": ITEM_TYPE_KEY,
-            "part_key": email_thread.PART_KEY,
+            "mailbox_key": email_thread.MAILBOX_KEY,
+            **_THREAD_KEYS,
             "thread": email_thread.FORMAT,
         },
     )

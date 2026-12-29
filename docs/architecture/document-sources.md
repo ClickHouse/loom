@@ -5478,8 +5478,9 @@ registers again, as a new one would, and its preview states the acknowledgement
 `ack_due`, as the row is stored until a person sends the hash. An update that does (a
 native source's item change, a chat source's channels) stamps the source due in the same
 row (`regrown`), since an update takes no acknowledgement beside another change; a card
-edit that adds a mailbox stamps it under the same lease as its card write
-(`mailboxes_written`). Removing roots keeps the acknowledgement.
+edit that adds a mailbox stamps it under the same lease, before its card write
+(`stamp_mailboxes`), so a card write that fails after the stamp leaves the source due.
+Removing roots keeps the acknowledgement.
 
 `access_rule.acknowledgement` (`collection_wide_ack.card_state`) states, from the stored
 row, whether a collection-wide source takes an acknowledgement and whether it is due;

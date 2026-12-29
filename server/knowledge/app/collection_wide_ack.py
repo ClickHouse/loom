@@ -406,12 +406,11 @@ async def register(
 ) -> Registered:
     """`src` as a registration that `needs` the acknowledgement stores it. A person's call
     over HTTP with the hash the source takes now (a mail source's over the `mailboxes` it
-    names) stores the acknowledgement. Once every
-    live process keeps acknowledgements, a person's call over HTTP is refused without a
-    needed declaration (422 upstream_rights_missing) or acknowledgement (422
-    acknowledgement_required), and with another hash (409 preview_changed). Any other
-    call, and before that any call without that hash, stores the source due
-    (`ack_due_at`), which `applied` names."""
+    names) stores the acknowledgement. Once every live process keeps acknowledgements, a
+    person's call over HTTP is refused without a needed declaration (422
+    upstream_rights_missing) or acknowledgement (422 acknowledgement_required), and with
+    another hash (409 preview_changed). Any other call, and before that any call without
+    that hash, stores the source due (`ack_due_at`), which `applied` names."""
     if not needs and not declaration_missing:
         return Registered(src, [])
     person = document_rules.person_over_http()
@@ -597,12 +596,14 @@ def regrown(
     return exposure.with_ack(row, due=_now())
 
 
-async def mailboxes_written(
+async def stamp_mailboxes(
     src: KnowledgeSource, before: MailConfig | None, after: MailConfig
 ) -> None:
-    """After a card write that changed the mail fields of `src` from `before` to `after`,
-    under the sources lease its caller holds: stamp it due when the write named a mailbox
-    its acknowledgement did not cover (`regrown`)."""
+    """Before a card write that changes the mail fields of `src` from `before` to `after`,
+    under the sources lease its caller holds: stamp it due when the write names a mailbox
+    its acknowledgement does not cover (`regrown`). First, as an assignment stores its due
+    row before its card: a card write that fails after the stamp leaves the source due,
+    never one whose card names a mailbox no acknowledgement covers."""
     row = regrown(src, src, held_mailboxes=named_mailboxes(before), mailboxes=after.mailboxes)
     if row is not src:
         await _write(row)
@@ -1006,7 +1007,6 @@ __all__ = [
     "exposure_of",
     "grant_hash",
     "keeping",
-    "mailboxes_written",
     "needs",
     "outgrown",
     "preview",
@@ -1018,6 +1018,7 @@ __all__ = [
     "renewal_hash",
     "require_rights_target",
     "stamp_by_namespace",
+    "stamp_mailboxes",
     "stamp_widened",
     "stamp_written",
     "stored_mail",

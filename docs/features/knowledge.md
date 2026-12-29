@@ -5939,9 +5939,10 @@ turning it on is an admin's act. A source assigned to a worker subject has a win
 its terms in force bound its copies (the contract its worker declared, tightened by the
 card's terms), which its first assignment may not know yet: from then on a switch no
 admin set, its origin's default included, mines nothing and reads off with reason
-`rolling`, until an admin sets it. The setting is live (`loom settings set
-knowledge_mine_decisions_default_origins meeting,chat`), and changing it changes no stored
-source.
+`rolling`, until an admin sets it: `mine_decisions: true` on `knowledge.source.update` or
+on a later assignment sets it, also when its default stored it on. The setting is live
+(`loom settings set knowledge_mine_decisions_default_origins meeting,chat`), and changing
+it changes no stored source.
 
 A switch sent to `knowledge.source.worker_assign` is stored once every live process runs
 the decision mining worker (`OVERLOADED`, `rollout_incomplete` before). Before then the

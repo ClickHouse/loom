@@ -14,9 +14,9 @@ comes from its terms in force once its worker declared them, so its default stan
 a window bounds its copies, and then holds the switch off until an admin sets it
 (`mining.window_holds`). A switch sent with the add or the assignment is stored as sent, set
 by an admin unless it is the default, a later one is set by an admin unless the source
-holds it already, and a source whose documents are never mined takes no default. The
-reason is stored with the source's mining options, so the source card and `loom knowledge
-source inspect` say why the switch holds.
+holds it already and no window holds it off, and a source whose documents are never mined
+takes no default. The reason is stored with the source's mining options, so the source
+card and `loom knowledge source inspect` say why the switch holds.
 """
 
 from __future__ import annotations
@@ -133,12 +133,13 @@ def switch_options(choice: Choice) -> dict[str, bool | str]:
     return {"mine_decisions": choice.on, REASON_KEY: choice.reason}
 
 
-def set_switch(options: Mapping[str, Any], on: bool) -> dict[str, Any]:
+def set_switch(options: Mapping[str, Any], on: bool, *, held: bool = False) -> dict[str, Any]:
     """A source's decoded mining options `options` with the switch an admin sent, on a
     source whose switch lives there: as stored when they hold that switch already, so a
-    switch its origin's default set keeps that reason, as a native source's does; else
-    with the switch and the reason that it is the admin's."""
-    if options.get("mine_decisions") == on:
+    switch its origin's default set keeps that reason, as a native source's does, unless
+    a window holds that switch off (`held`, `mining.window_holds`) and the admin turns it
+    on; else with the switch and the reason that it is the admin's."""
+    if options.get("mine_decisions") == on and not (on and held):
         return dict(options)
     return {**options, **switch_options(Choice(on, SET_BY_ADMIN))}
 

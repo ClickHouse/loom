@@ -118,11 +118,12 @@ from server.knowledge.app import (
     mirrors,
     source_controls,
     source_push_turns,
+    source_windows,
 )
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.catalog_admin import CardContext
 from server.knowledge.app.worker_spec import spec_summaries
-from server.knowledge.domain import contract_choice, exposure, mining, mining_defaults
+from server.knowledge.domain import contract_choice, exposure, mining, mining_defaults, rolling
 from server.knowledge.domain import mail_guard as mail_rules
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import sources as domain
@@ -978,12 +979,24 @@ def _later_switch(input: WorkerAssignFields, plan: _Plan) -> bool | None:
     return input.mine_decisions
 
 
+async def _window_after(plan: _Plan) -> rolling.Rolling | None:
+    """The window the held source of `plan` keeps its copies under once the assignment is
+    made (`source_windows.window`): under the sync state and card the plan read, with the
+    card columns the call changes, when it approves a revision or sends contract fields,
+    which change its terms in force; else as stored."""
+    if not (plan.approves or plan.card_changes):
+        return (await source_windows.windows([plan.row]))[plan.row.source_id]
+    card = contract_choice.card_contract({**(plan.card or {}), **plan.card_changes})
+    return source_windows.window(plan.row, plan.detail, card)
+
+
 async def _mining_of(input: KnowledgeSourceWorkerAssignInput, plan: _Plan) -> _Mining:
     """The switch the assignment stores in its source's controls, checked before any
     write. The call that makes the source stores the switch sent, else the default for the
     origin of the shape it declares (`mining_defaults.choose`), with the reason; a later
-    call stores only a switch it sends that the source does not hold, set by an admin
-    (`mining_defaults.set_switch`). A sent switch waits for every live process to mine
+    call stores only a switch it sends that the source does not hold, or holds on by a
+    default while a window then bounds its copies (`_window_after`), set by an admin
+    (`source_ops.merged_mining`). A sent switch waits for every live process to mine
     assigned sources (503 `rollout_incomplete`); a default is stored once this process
     last saw every live one do so (`fleet_at_cached`, false too when the fleet is unread)
     and before then stores nothing, so the source reads off, and the answer names
@@ -1027,7 +1040,9 @@ async def _write_mining(plan: _Plan, mined: _Mining) -> bool:
             row, (dataclasses.replace(defaults, mining_json=mining_json), "")
         )
         return True
-    return mined.switch is not None and await source_ops.write_mining(row, None, mined.switch)
+    return mined.switch is not None and await source_ops.write_mining(
+        row, None, mined.switch, lambda: _window_after(plan)
+    )
 
 
 async def _held_mail(plan: _Plan, stored: CardRow | None) -> MailConfig | None:
@@ -1221,7 +1236,9 @@ async def handle_knowledge_source_worker_assign_preview(
     card = catalog_admin.changes_card(stored, {**owner, **mail.changes})
     later = _later_switch(input, plan)
     switched = (
-        later is not None and await source_ops.merged_mining(plan.row, None, later) is not None
+        later is not None
+        and await source_ops.merged_mining(plan.row, None, later, lambda: _window_after(plan))
+        is not None
     )
     # The held source's acknowledgement fields with the declaration sent made, and whether
     # its card names mail after the assignment: what the stored row then holds.

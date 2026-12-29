@@ -1247,10 +1247,10 @@ async def test_a_card_write_adding_a_mailbox_stamps_the_source_due(
     monkeypatch.setattr(cwa, "_write", write)
     ack = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3}
     acked = _assigned(collection_wide_ack=ack, upstream_rights={"value": "none"})
-    await cwa.mailboxes_written(acked, _HELP_SALES, _HELP)
-    await cwa.mailboxes_written(_assigned(upstream_rights={"value": "none"}), _HELP, _HELP_SALES)
+    await cwa.stamp_mailboxes(acked, _HELP_SALES, _HELP)
+    await cwa.stamp_mailboxes(_assigned(upstream_rights={"value": "none"}), _HELP, _HELP_SALES)
     assert written == []
-    await cwa.mailboxes_written(acked, _HELP, _HELP_SALES)
+    await cwa.stamp_mailboxes(acked, _HELP, _HELP_SALES)
     [row] = written
     assert row.ack_due_at and row.collection_wide_ack == ack
 

@@ -1,6 +1,6 @@
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
-import { ExposureRoots, MailboxRoots, namesMailboxes, shownRoots } from "../components/ExposureRoots";
-import type { SourceExposure } from "../lib/knowledgeSources";
+import { ExposureRoots, MailboxRoots, shownRoots } from "../components/ExposureRoots";
+import { namesMailboxes, type SourceExposure } from "../lib/knowledgeSources";
 
 /** The acknowledgement a collection-wide source whose upstream could restrict its items
  *  takes, as Add a source and an assignment's review show it: what it exposes, who reads

@@ -21,9 +21,9 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceUpdateInput,
 )
-from server.knowledge.app import decision_mining, mining_view
+from server.knowledge.app import decision_mining, mining_view, source_windows
 from server.knowledge.app import sources as app
-from server.knowledge.domain import mining
+from server.knowledge.domain import mining, rolling
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as store
@@ -143,16 +143,22 @@ def test_the_switch_is_set_on_a_source_with_no_items(fake: _Store) -> None:
 
 
 def test_an_assigned_source_s_switch_lives_in_its_controls(
-    fake: _Store, governed: _Governed
+    fake: _Store, governed: _Governed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when an assigned source reads on with no mining option, when its switch is
     written anywhere but its controls row's mining options (every assignment rewrites its
     registration row's options) or without the reason that an admin set it, when a switch
-    the source holds is written again over the reason it holds by, when it is written
-    before every process runs the table's migration, or when a mirrored source may turn
-    mining on."""
+    the source holds is written again over the reason it holds by, or is not while a window
+    holds its default off, when it is written before every process runs the table's
+    migration, or when a mirrored source may turn mining on."""
     src = _assigned()
     fake.rows[(src.org, src.namespace, src.name)] = src
+    found: dict[str, rolling.Rolling | None] = {src.source_id: None}
+
+    async def windows(srcs: Any) -> dict[str, rolling.Rolling | None]:
+        return {s.source_id: found[s.source_id] for s in srcs}
+
+    monkeypatch.setattr(source_windows, "windows", windows)
     assert not mining.mines(src, "")
     assert _listed(src.org, src.namespace)[src.name].mine_decisions is False
 
@@ -178,6 +184,14 @@ def test_an_assigned_source_s_switch_lives_in_its_controls(
     turn(True)
     assert governed.count_of("insert controls") == written
     assert json.loads(governed.controls[src.name]["mining_json"]) == by_default
+    # Once a window bounds its copies, that default mines nothing, and the switch sent on is
+    # the admin's, so the source mines.
+    found[src.source_id] = rolling.Rolling(30, True, worker_fed=True)
+    assert not mining.mines(src, json.dumps(by_default), windowed=True)
+    turn(True)
+    raw = governed.controls[src.name]["mining_json"]
+    assert json.loads(raw) == {"default_reason": "set_by_admin", "mine_decisions": True}
+    assert mining.mines(src, raw, windowed=True)
     turn(False)
     off = {"default_reason": "set_by_admin", "mine_decisions": False}
     assert json.loads(governed.controls[src.name]["mining_json"]) == off

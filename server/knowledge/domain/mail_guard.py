@@ -182,6 +182,25 @@ class MailboxEvidence:
         return sha256_value(body)
 
 
+@dataclass(frozen=True, slots=True)
+class MemberReport:
+    """A mailbox's latest complete member report, as its sync-state entry keeps it: the
+    hash of the list (`members_sha256`) and its size. Never an address."""
+
+    sha256: str
+    count: int
+
+
+def member_report(entry: Mapping[str, Any] | None) -> MemberReport | None:
+    """The latest complete member report a mailbox's sync-state entry holds; None before
+    one, and after a listing that did not finish."""
+    entry = entry or {}
+    sha, count = entry.get("members_sha256"), entry.get("members_n")
+    if entry.get("complete") is not True or not isinstance(sha, str) or not sha:
+        return None
+    return MemberReport(sha, count) if type(count) is int else None
+
+
 class MailUnreadable(ValueError):
     """A card's `mail` column this build does not read: a later build wrote it."""
 
