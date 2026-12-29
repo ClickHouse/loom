@@ -33,13 +33,13 @@ from server.cli import cell as cell_cli
 from server.cli import cell_control
 from server.cli._ch import reads, run_connected
 from server.core import org_move, pg
-from server.core.ch import decision_reads
+from server.core.ch import decision_reads, query_tag
 from server.core.listed_names import quoted_name
 from server.router import directory
 from server.settings import settings
 
-# Orgs one census statement of a deleted org's tables names, as the deletion counts them.
-_BATCH = 1000  # not a setting: a bound on one statement's list
+# The tag of the census's count of a deleted org's tables, which repeats its deletion's.
+TAG = "cli.cell_retire"
 # Orgs a refusal names.
 _NAMED = 5  # not a setting: an operator's line
 _MOVED = "moved"
@@ -100,15 +100,17 @@ async def placed_elsewhere(router: httpx.URL, cell: str, held: list[str]) -> lis
 
 async def deleted_rows(orgs: list[str]) -> dict[str, list[str]]:
     """Each deleted org's tables still holding its rows: every table of its deletion's
-    census (`org_scope.deletion_tables`), counted by `org_scope.count_left`, then every
-    Postgres batch table."""
+    census (`org_scope.deletion_tables`), counted by `org_scope.count_left` in the
+    deletion's own batches of `org_delete.ORGS_PER_DELETE` orgs, then every Postgres batch
+    table."""
+    from server.erasure.app.org_delete import ORGS_PER_DELETE
     from server.erasure.store import org_scope
 
     left: dict[str, list[str]] = {}
-    with decision_reads():  # a short count would retire a cell with rows live
+    with decision_reads(), query_tag(TAG):  # a short count would retire a cell with rows live
         tables = await org_scope.deletion_tables()
-        for i in range(0, len(orgs), _BATCH):
-            batch = orgs[i : i + _BATCH]
+        for i in range(0, len(orgs), ORGS_PER_DELETE):
+            batch = orgs[i : i + ORGS_PER_DELETE]
             for table in tables:
                 for org in await org_scope.count_left(table, batch):
                     left.setdefault(org, []).append(table)

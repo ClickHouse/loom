@@ -133,6 +133,31 @@ async def gather_pair_or_cancel[A, B](first: Awaitable[A], second: Awaitable[B])
     return cast(A, one), cast(B, two)
 
 
+async def read_beside[T, S](
+    base: Awaitable[T], side: Coroutine[Any, Any, S], *, name: str
+) -> tuple[T, S]:
+    """`base`'s answer and `side`'s, `side` read as a task beside it. A failure of `base`,
+    its cancellation included, cancels `side`, waits for it to stop (its cleanup task named
+    `name`) and propagates."""
+    from server.core.shielded import to_its_end  # it imports this module
+
+    extra = asyncio.create_task(side)
+
+    async def stopped() -> None:
+        await asyncio.gather(extra, return_exceptions=True)
+
+    try:
+        found = await base
+    except BaseException:
+        extra.cancel()
+        try:
+            await to_its_end(stopped(), name=name)
+        except asyncio.CancelledError:
+            pass  # Preserve the base read's first failure after its sibling stops.
+        raise
+    return found, await extra
+
+
 class _NotStarted(Exception):
     """An awaitable `bounded_gather` did not start, since another of its awaitables had
     failed."""

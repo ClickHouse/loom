@@ -342,7 +342,7 @@ async def test_a_mined_document_s_calls_book_to_its_source(
     src = KnowledgeSource(org=org, namespace=NS, name=NAME, kind="gdrive", source_id=sid)
     spend = dm._Spend()
     with source_context.for_source(sid, operation=f"worker.{dm.WORKER}"):
-        await dm._mine_one(src, "gdrive://f1", time.monotonic() + 60, lambda: True, spend)
+        await dm._mine_one(src, NS, "gdrive://f1", time.monotonic() + 60, lambda: True, spend)
     await events.get_emitter().flush_now()
     assert (spend.usd, spend.calls) == (pytest.approx(0.125), 1)
 

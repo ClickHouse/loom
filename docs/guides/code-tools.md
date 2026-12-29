@@ -295,6 +295,15 @@ or an assignment that gives another name to `self.__dict__`. This check
 cannot follow arbitrary aliases, generated classes or changes at runtime.
 Use live search when the client cannot establish the call.
 
+If a complete listing omits call links, an unrelated module can still
+contain code that updates an object through a parameter. For a direct
+call between top-level functions such as `rates.convert(amount)`, the
+client checks imports from both files and the package initializer. It
+can set aside a dynamic write through a parameter only when that module
+lies outside these imports. This check covers a single package at the
+root or under `src/` and follows at most 64 modules from each end. An
+uncertain local import or a reachable write leaves the call unconfirmed.
+
 In a JavaScript or TypeScript listing, the same option can also locate a
 nested function by its enclosing name. For example, if `factory` declares
 `readFrame`, try `catalog.shortlist("factory.readFrame", expected_commit=sha)`.
@@ -330,6 +339,15 @@ for question in questions:
         paths = choice.shortlist
     print(paths)
 ```
+
+When a report describes an observation and asks a single question about it,
+the local catalog can suggest a file even if the report names no declaration.
+For example, “A refund credits only the original order amount. Where does
+the application cap a refund before updating the available balance?” The
+client compares overlapping passages and checks how well the terms match
+each file as a whole. It gives comments less weight. A suggestion points
+to a place to read. Check the source before drawing conclusions about
+runtime behavior. If the evidence is weak or tied, use the live lookup.
 
 For a Python function that caches a collection before filtering it,
 name the collection and filter. For example, “Our playlist groups tags

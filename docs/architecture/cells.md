@@ -1965,7 +1965,8 @@ no move route: the step's outcome is unknown (exit 4), not refused.
   cells' rows, refuses an org that is not active or not placed on the source, a cell that
   is not serving, a closed or full target, and adds the org to the target's `placed`; an
   abort takes it back. A takeover names the owner it replaces; an abort's owner is replaced
-  by no run, and only it aborts or releases. The operator routes live under
+  only by another `abort`'s, a `recover`'s or a `restore`'s, and only an `abort`'s or a
+  `recover`'s owner aborts the move or releases its cells. The operator routes live under
   `/cells/v1/operator/moves` (check, open, list, newest first, read, `recovery`, `placed`,
   `arrivals`, and a move's `owner`, `waited`, `org`, `flipping`, `flipped`, `abort`,
   `release`, `backed-up`, `removing`, `done`, `restored` and `recovered`), refused 404
@@ -2199,24 +2200,29 @@ xid or a snapshot from before the step's commit (at most `--wait`, 60 s by defau
   waited for, until `--max-window`), a C2 reader row that would hold 9c past it the same way
   (checked before the seal and before 9a), or a failed check gives C1 the org back: the
   constraints dropped, C1's row `held`, the move's dirty and claimed rows deleted; C2's
-  verified units and the move stay (exit 3). Any other stop before 9a lifts the same way and
-  exits by its cause: a refusal 2, a blocker 5, SIGTERM or an unknown error 4 with a line
-  saying to run the same command again, which an interruption by Ctrl-C prints too before it
-  ends the command. Before the drain, `apply` refuses (exit 2) an org whose directory row is
-  not `active`, C1 readers behind the move's last change, and a C2 reader row of a build
-  before the readers' migration younger than a day, which C2's switch would wait on. After
-  the drain, a window whose prediction (the drain's last pass plus the seal's margin) is
-  past `--max-window` lifts the run. Parked deliveries, an abandoned or failed erasure, the
-  org's rows in a table that stops a move, or a drain past its timeout stop the run named
-  (exit 5), lifted. A ClickHouse unit C1 still changes during its read after the last pass
-  has copied it again three times lifts the run, since no later pass copies it. A suspension
-  that commits before 9a refuses the flip, so the run lifts. A 9a call that fails otherwise
-  (a timeout, a lost connection, a 5xx) stops the run with C1 `sealed` (exit 4): the router
-  may still commit that call. The re-run's takeover changes the move's owner under its row
-  lock, so it is ordered after the call, and a late call under the old owner is refused: the
-  re-run finds the move `open` and lifts, or `flipping` and finishes. From 9a on a router's
-  refusal, such as a 404 from a router replica of an earlier build, exits 4 too: C1 no
-  longer serves the org.
+  verified units and the move stay (exit 3); so does a read of C1's directory row that the
+  router did not answer (a timeout, a 503, an answer that is not the router's) before the
+  seal. Any other stop from the drain to 9a lifts the same way and exits by its cause: a
+  refusal 2, a blocker 5, SIGTERM or an unknown error 4, with a line saying to run the same
+  command again, which an interruption by Ctrl-C prints too before it ends the command. A
+  lift that fails leaves C1's row under the move, so such a stop exits 4 instead, its cause
+  named, and the re-run lifts first. A stop before the drain, which first takes C1's row
+  from `held`, has nothing to lift and exits by its cause the same way: an unanswered read
+  of C1's directory row 3, a lost reply to the read of the org's directory row 4. There
+  `apply` refuses (exit 2) an org whose directory row is not `active`, C1 readers behind the
+  move's last change, and a C2 reader row of a build before the readers' migration younger
+  than a day, which C2's switch would wait on. After the drain, a window whose prediction
+  (the drain's last pass plus the seal's margin) is past `--max-window` lifts the run.
+  Parked deliveries, an abandoned or failed erasure, the org's rows in a table that stops a
+  move, or a drain past its timeout stop the run named (exit 5), lifted. A ClickHouse unit
+  C1 still changes during its read after the last pass has copied it again three times lifts
+  the run, since no later pass copies it. A suspension that commits before 9a refuses the
+  flip, so the run lifts. A 9a call that fails otherwise (a timeout, a lost connection, a
+  5xx) stops the run with C1 `sealed` (exit 4): the router may still commit that call. The
+  re-run's takeover changes the move's owner under its row lock, so it is ordered after the
+  call, and a late call under the old owner is refused: the re-run finds the move `open` and
+  lifts, or `flipping` and finishes. From 9a on a router's refusal, such as a 404 from a
+  router replica of an earlier build, exits 4 too: C1 no longer serves the org.
 - **The re-run.** A run that stopped before 9a is lifted by the next one, right after its
   takeover and before any check that may refuse it (both cells' versions and builds, the
   tables it copies), so a refusal leaves C1 serving the org; it then starts again from the
@@ -2275,8 +2281,8 @@ then:
    `code_repos` and `namespaces` after the ClickHouse statements, each batch of `code_repos`
    marking the org in `code_repos_changes` so every C1 process drops its repository entries
    at its next registry read, then the org's move records and its `loom.orgs` row. Before
-   each batch and statement it reads C2's row: anything but `held` under the move and the
-   removal's owner stops it (exit 5), since a restore of C2 seals that row;
+   each batch and ClickHouse delete it reads C2's row: anything but `held` under the move
+   and the removal's owner stops it (exit 5), since a restore of C2 seals that row;
 5. proves C1 empty: no removed table or table whose rows refuse a move at `plan` holds a row
    of the org on any replica, nor does any table with an `org` column the inventory does not
    name;

@@ -119,12 +119,24 @@ async def test_a_writer_is_refused_and_the_switch_beside_another_change_is_the_w
     assert (await _listed(served, admin, org))["mine_decisions"] is False
 
 
-@pytest.mark.parametrize("mode", ["connected", "crawl"])
+@pytest.mark.parametrize(
+    ("mode", "why"),
+    [
+        ("connected", "A person's connected account is never mined for decisions."),
+        # A crawl source takes no kind options, so it is a rolling Drive source.
+        (
+            "crawl",
+            "A rolling Drive source's copies are derived again within its rolling_days "
+            "window and a decision would outlive them, so its documents are not mined.",
+        ),
+    ],
+    ids=["connected", "crawl"],
+)
 async def test_a_connected_or_crawl_source_is_refused(
-    served: httpx.AsyncClient, mint_test_token: Any, ch_client: Any, mode: str
+    served: httpx.AsyncClient, mint_test_token: Any, ch_client: Any, mode: str, why: str
 ) -> None:
-    """Fails when mining may be turned on for a source whose copies only the readers its
-    list admits read."""
+    """Fails when mining may be turned on for a person's connected account, or for a crawl
+    source, whose copies are derived again within its rolling window."""
     from server.core.ch import get_client
 
     org, name = unique_org(f"mine-{mode}"), f"{mode}-docs"
@@ -150,7 +162,7 @@ async def test_a_connected_or_crawl_source_is_refused(
     assert refused.status_code == 422, refused.text[:300]
     assert (refused.json()["detail"]["code"], refused.json()["detail"]["message"]) == (
         "BAD_CONFIG",
-        "Decisions are mined only from a source shown to every reader of its namespace.",
+        why,
     )
 
 

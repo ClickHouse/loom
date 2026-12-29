@@ -15,7 +15,8 @@ rolling reason and flag, until an admin's update turns it on. A source stored be
 reason was kept reads its switch with no reason. The assignment that makes a worker source takes the default for its origin, and
 a later assignment that sends no switch keeps the stored one. An update of the budget
 alone (the body `--mining-budget 50` sends) keeps the stored selection and exclusions.
-A source kept in the mirror, never mined, is served why and no other mining field.
+A source kept in the mirror reads its switch from its controls alone: off until an admin
+turns it on, whatever its registration row holds.
 
 A defect these fail on: a default read from the wrong origin, a listed origin that
 turns a rolling source on, a reason dropped by the controls write, a later assignment that writes the default again over an admin's switch,
@@ -324,14 +325,13 @@ async def test_an_update_of_the_budget_alone_keeps_the_stored_selection_and_excl
 
 
 @pytest.mark.asyncio
-async def test_a_source_kept_in_the_mirror_is_served_why_it_is_not_mined(
+async def test_a_source_kept_in_the_mirror_reads_off_whatever_its_row_holds(
     served: Any, mint_test_token: Any
 ) -> None:
-    """A tracker source whose private teams are kept for their members, mirrored and so
-    never mined, as the add stores one with no switch sent (a connected account's add:
-    `test_connected_source_operations.py`, whose details only its owner is shown): its
-    view says why, and no switch, origin or reason."""
-    from server.knowledge.domain import mining
+    """A tracker source whose private teams are kept for their members, mirrored, whose
+    registration row holds the switch on as every one added before it could mine does:
+    it may mine, so its view names no reason it is not, and its switch, read from its
+    controls alone, is off."""
     from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
     from server.knowledge.store import sources
 
@@ -345,7 +345,7 @@ async def test_a_source_kept_in_the_mirror_is_served_why_it_is_not_mined(
             source_id=str(uuid.uuid4()),
             items=[{"type": "team", "id": str(uuid.uuid4())}],
             kind_options={"private_teams": {"access": "members"}},
-            mine_decisions=False,
+            mine_decisions=True,
             access=MIRRORED_ACCESS,
             created_by="alice",
         )
@@ -360,5 +360,5 @@ async def test_a_source_kept_in_the_mirror_is_served_why_it_is_not_mined(
     )
     assert inspected.status_code == 200, inspected.text[:300]
     for view in (entry["mining"], inspected.json()["mining"]):
-        assert view["not_mined"] == mining.NOT_SHOWN_TO_ALL
-        assert (view["mine_decisions"], view["origin"], view["default_reason"]) == (False, "", "")
+        assert "not_mined" not in view
+        assert (view["mine_decisions"], view["default_reason"]) == (False, "")

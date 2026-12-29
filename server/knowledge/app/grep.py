@@ -446,15 +446,13 @@ def _doc_text(row: GrepRow, text: tuple[int, str] | None, include_hidden: bool) 
     s = hidden_reads.served(
         text[1], row.hidden_json, row.hidden_visible, op="knowledge.grep", include=include_hidden
     )
-    hidden = _passage_lines(s.text, s.passages)
+    hidden = passage_lines(s.text, s.passages)
     return DocText(
         row.namespace, row.source_uri, s.text.encode(), hit=True, hidden=hidden, source_class=cls
     )
 
 
-def _passage_lines(
-    text: str, passages: Sequence[ServedPassage]
-) -> tuple[tuple[int, int, str], ...]:
+def passage_lines(text: str, passages: Sequence[ServedPassage]) -> tuple[tuple[int, int, str], ...]:
     """(first line, last line, reason) of each passage of `text`, lines from 1. The line
     starts are found in one pass, however many passages (a hidden sheet lists one a row)."""
     if not passages:

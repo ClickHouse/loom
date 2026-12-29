@@ -5539,7 +5539,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.content_namespaces": (
         "the content directory: a namespace's name, its numeric id, the content shards that "
-        "hold it, its placement state and generation; no content."
+        "hold it, its placement state and generation, and whether an erasure is in its key "
+        "step; no content."
     ),
     "loom.content_orgs": "an org's name and the numeric id its content shard rows lead with.",
     "loom.content_source_keys": (

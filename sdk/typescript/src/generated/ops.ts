@@ -1782,6 +1782,7 @@ export interface DecisionRow {
   record_id?: string;
   lineage_folded?: number;
   rederiving?: boolean;
+  access?: "" | "per_item";
 }
 
 export interface Confirmation {
@@ -14615,7 +14616,7 @@ export interface KnowledgeSourceAddInput {
   crawl_options?: KnowledgeSourceCrawlOptions | null;
   /** The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only, or as Editor for `access: mirrored`… */
   credential?: string;
-  /** Shared credential only: whether decisions are mined from the source's documents; null takes the origin's default (reported in `applied`), off for a rolling… */
+  /** Shared credential only: whether decisions are mined from the source's documents, a mirrored or observed source's read only by the people each item's list… */
   mine_decisions?: boolean | null;
   /** Shared credential only: the source's decision mining options, its daily budget, quiet period, the containers mined and the facet rules that exclude documents… */
   mining?: KnowledgeSourceMiningOptions | null;
@@ -17230,7 +17231,7 @@ export interface KnowledgeSourceUpdateInput {
   include?: string[] | null;
   /** Recording only: the whole config, replacing the stored one and checked as on add (scope, ids, users, exclude_users, backfill_days, participants_notified… */
   config?: Record<string, unknown> | null;
-  /** Turn decision mining of the source's documents on or off; default unchanged. A source shown to every reader of its namespace mines, native or assigned to a… */
+  /** Whether decisions are mined from the source's documents: a native source, one assigned to a worker (mapped, table and push sources included), and a mirrored or… */
   mine_decisions?: boolean | null;
   /** The source's decision mining options: its daily budget, quiet period, the containers mined and the facet rules that exclude documents. Only the fields sent… */
   mining?: KnowledgeSourceMiningOptions | null;
@@ -18445,8 +18446,10 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
 }
 
 export interface DecisionSwitchPreview {
-  /** Decisions mined from the source's copies that a person confirmed or pinned, or whose outcome was recorded: the switch keeps them when the copies leave the… */
+  /** Decisions mined from the source's copies that a person confirmed, pinned or edited, or whose outcome was recorded. */
   move?: number;
+  /** Decisions mined from the source's copies that nobody reviewed. */
+  retire?: number;
 }
 
 export interface WorkerSpecSummary {
@@ -18495,7 +18498,7 @@ export interface KnowledgeSourceWorkerAssignPreviewOutput {
   losing_reach?: string[];
   /** More readers than listed: over 200, or a parent you cannot see grants someone not listed. */
   losing_reach_truncated?: boolean;
-  /** With a narrowing: the decisions mined from the source's copies that people stand behind; null otherwise. */
+  /** With a switch: the decisions mined from the source's copies that move and those that retire, as of this preview and outside `preview_sha256`; null otherwise. */
   decisions?: DecisionSwitchPreview | null;
   /** Of a call that sends a mail field: each mailbox with the verdict decided now, as the assignment would answer it; left out otherwise. */
   mailboxes?: KnowledgeSourceMailbox[] | null;
@@ -20703,6 +20706,7 @@ export interface MemorySearchHit {
   source_resource_id?: string;
   source_class?: string;
   audience_label?: string;
+  access?: "" | "per_item";
   verified?: boolean;
   use_guidance?: UseGuidance | null;
   event?: EventFlag | null;
@@ -29312,7 +29316,7 @@ export interface ProfileRenderInput {
   user_id?: string;
   session_id?: string;
   run_id?: string;
-  format?: string;
+  format?: "xml" | "markdown";
   labels?: string[] | null;
   scope?: string;
   read_scope?: "namespace" | "own_user" | "own_session";
