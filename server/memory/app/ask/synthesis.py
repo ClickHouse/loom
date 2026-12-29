@@ -757,14 +757,19 @@ _OBSERVATION_PREFIX: Final = "observation:"
 def _quoted_keys(m: Any) -> list[str]:
     """The keys a hit carries of the memory rows it quotes under another key: the parent
     of a chunk hit (`parent_memory_key`: the memory a passage of a long value was cut
-    from, or the first memory the extraction of a session's passage served), and the
-    memory a current-state observation repeats, which its key ends with. The leg trims
-    that key, so a memory key stored with white space at an end is given without it, a
-    form no delete by the stored key matches. None for a hit keyed by its own row and for
-    one that carries no such key: a session digest, an entity summary, a computed row, a
-    typed record with no parent memory, and a passage of a session whose extraction served
-    no memory."""
-    keys = [str(getattr(m, "parent_memory_key", "") or "")]
+    from, or the first memory the extraction of a session's passage served; the other
+    memories that extraction served are linked in `loom.memory_chunk_sources` and are not
+    on the hit), the memories a session digest compressed, which the hit keeps as its leg
+    read them (`_row_derived_from`), and the memory a current-state observation repeats,
+    which its key ends with. The leg trims that key, so a memory key stored with white
+    space at an end is given without it, a form no delete by the stored key matches. None
+    for a hit keyed by its own row and for one that carries no such key: an entity
+    summary, a computed row, a typed record with no parent memory, and a passage of a
+    session whose extraction served no memory."""
+    keys = [
+        str(getattr(m, "parent_memory_key", "") or ""),
+        *(getattr(m, "_row_derived_from", None) or ()),
+    ]
     own = str(getattr(m, "memory_key", "") or "")
     if str(getattr(m, "source", "") or "") == "observation":
         keys.append(own.removeprefix(_OBSERVATION_PREFIX))
@@ -779,9 +784,10 @@ def _named_keys(hits: list[Any]) -> list[str]:
 def _rendered_keys(memories: list[Any], omitted: list[Any] | None = None) -> list[str]:
     """The keys of every memory row a prompt over a window of `memories` prints from:
     its rows, the rows its hits quote (`_quoted_keys`), the other claims printed under
-    its definitions, and the ranked rows left out of the window (`omitted`), which the
-    prompt's elision note counts, dates and names by key. The cache keeps each key once
-    (`llm.cache.set_window_keys`, `window_keys_scope`)."""
+    its definitions, and the ranked rows left out of the window (`omitted`). The prompt
+    stands for those rows with one line, their count, a date span and some of their keys
+    (`rendering.elision_note`), and the list holds every one of their keys. The cache
+    keeps each key once (`llm.cache.set_window_keys`, `window_keys_scope`)."""
     return [
         *_named_keys(memories),
         *(other.memory_key for m in memories for other in other_claims(m)),

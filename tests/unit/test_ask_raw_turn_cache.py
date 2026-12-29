@@ -138,6 +138,7 @@ def _a_source_passage(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def served(search_input: Any) -> Any:
         out = await search(search_input)
         out.results[0]._row_identity = ROW_IDENTITY
+        out.results[0]._row_namespace = "ns"
         await payload._expand_source_bodies(out.results, search_input)
         return out
 
@@ -189,6 +190,7 @@ def _pinned(
     row = {"namespace": "ns", "agent": agent, "user_id": user_id, "session_id": session_id}
     for hit in env.hits:
         hit._row_identity = ROW_IDENTITY
+        hit._row_namespace = "ns"
 
     async def trust_read(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         assert "FROM loom.memory FINAL" in sql and "pinned = 1 OR" in sql

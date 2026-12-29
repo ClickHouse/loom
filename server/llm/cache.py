@@ -61,8 +61,9 @@ PUT_QUERY_TAG = "llm_response_cache.put"
 # pool once it is final, and the judge and the premise check run under them; a
 # synthesis and the deep pass's selector each set the keys of the rows its own
 # prompt prints for the duration of its provider call
-# (`ask.synthesis._rendered_keys`). Empty outside an ask — a row written with
-# no window has no key axis and leaves with the TTL.
+# (`ask.synthesis._rendered_keys`). Empty until an ask publishes its pool, and
+# the published keys stay for the calls that follow in its context — a row
+# written with no window has no key axis and leaves with the TTL.
 _WINDOW: ContextVar[tuple[str, ...]] = ContextVar("loom_llm_cache_window", default=())
 
 
@@ -88,7 +89,7 @@ def set_window_keys(keys: Iterable[Any]) -> None:
 
 @contextlib.contextmanager
 def window_keys_scope(keys: Iterable[Any]) -> Iterator[None]:
-    """Narrow the window for one call; the enclosing value returns afterwards."""
+    """Set the keys for one call; the enclosing value returns afterwards."""
     token = _WINDOW.set(_dedup(keys))
     try:
         yield

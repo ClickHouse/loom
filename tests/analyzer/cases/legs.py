@@ -131,16 +131,18 @@ async def _ask_bridge(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _ask_trust_read(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """memory.ask's premise check: the pinned or verified rows of the window's keys."""
+    """memory.ask's premise check: the pinned or verified rows of the window's keys, of
+    one agent or across agents, with and without a user and a session bound."""
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.ask.reader import _trusted_in_pool
 
     asked = MemorySearchInput(
         org=ORG,
         namespace=NS,
-        agent=AGENT,
+        agent=AGENT if c["agent"] else "*",
         query="Since the release shipped, what is left?",
         user_id="alice" if c["user_id"] else None,
+        session_id="s1" if c["session_id"] else None,
     )
     await _trusted_in_pool(asked, [SimpleNamespace(memory_key="release_status")])
 
@@ -1821,7 +1823,7 @@ def cases() -> list[Case]:
             "ask_trust_read",
             "server.memory.app.ask.reader",
             _ask_trust_read,
-            {"user_id": (False, True)},
+            {"agent": (False, True), "user_id": (False, True), "session_id": (False, True)},
         ),
         Case(
             "search_trace",

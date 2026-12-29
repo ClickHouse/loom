@@ -1,15 +1,16 @@
 """A cached model response of `memory.ask` lists the memory keys its prompt was written
 from (`window_keys`), and a user erasure and `memory.redact` delete it by those keys. A
-hit that prints the text of a memory row under another key lists that row's key beside its
-own: a chunk hit names the memory its passage was cut from (`parent_memory_key`), and a
-current-state observation is keyed `observation:<memory_key>` after the memory it repeats.
-A synthesis row also lists the ranked rows its prompt leaves out of the window, which its
-elision note counts, dates and names by key, and the row of the deep pass's selector lists
-every candidate its prompt prints. The consistency judge's row lists the keys the ask
-publishes for its window."""
+hit that prints the text of memory rows under another key lists their keys beside its
+own: a chunk hit names the memory its passage was cut from (`parent_memory_key`), a
+current-state observation is keyed `observation:<memory_key>` after the memory it repeats,
+and a session digest keeps the keys of the memories it compressed. A synthesis row also
+lists the ranked rows its prompt leaves out of the window, which one line of the prompt
+stands for, and the row of the deep pass's selector lists every candidate its prompt
+prints. The consistency judge's row lists the keys the ask publishes for its window."""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -17,9 +18,19 @@ import pytest
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app import deep_evidence
 from server.memory.app.ask import synthesis
-from server.memory.app.retrieval import fetch_current_state_observation
+from server.memory.app.retrieval import (
+    SearchQuery,
+    fetch_current_state_observation,
+    fetch_entity_summaries,
+    fetch_session_summaries,
+)
+from server.memory.app.retrieval.chunks import _chunk_primary_hit
+from server.memory.app.retrieval.side_legs import _record_hits
 from server.memory.app.search.assemble import _summary_hit_to_wire
+from server.memory.app.search.evidence import _derived_evidence_hit, _temporal_diff_evidence_hit
+from server.memory.app.search.vector_legs import _wire_hit
 from server.memory.store import redaction
+from server.memory.store.rows import identity_key
 from server.settings import settings
 from tests.unit import clickhouse_local
 from tests.unit.model_cache_fake import settle
@@ -29,6 +40,7 @@ from tests.unit.test_current_state_observation import StubCH
 from tests.unit.test_memory_ask import _hit
 from tests.unit.test_memory_ask_precedents import _ask
 from tests.unit.test_memory_ask_precedents import prec_env as prec_env  # the fixture
+from tests.unit.test_memory_verify import _row
 from tests.unit.test_profile_redaction import _StatefulLocalCH
 from tests.unit.test_rolling_ask_cache import _Cache
 
@@ -71,6 +83,54 @@ async def _observation(key: str, value: str) -> Any:
     return _summary_hit_to_wire("ns", hit)
 
 
+# The memories the digest of session `s1` compressed, by key.
+_COMPRESSED = {"user_city": "The user lives in Oslo.", "user_job": "The user works as a nurse."}
+
+
+@pytest.fixture
+def digest_sources(monkeypatch: pytest.MonkeyPatch, no_blacklisted_values: None) -> None:
+    """The live rows of the memories of `_COMPRESSED`, which the session leg reads to
+    check a digest against the memories it compressed."""
+    heads = {
+        identity_key(row): row
+        for row in (
+            _row(memory_key=key, value=text, agent="a", user_id="u", session_id="s1")
+            for key, text in _COMPRESSED.items()
+        )
+    }
+
+    async def read(keys: Any, **_kwargs: Any) -> dict[Any, Any]:
+        return {key: row for key, row in heads.items() if key in keys}
+
+    monkeypatch.setattr("server.memory.store.summary_sources.memory_rows_by_identity_keys", read)
+
+
+async def _digest() -> Any:
+    """The hit of the digest of session `s1`, which compressed the memories of
+    `_COMPRESSED`, as the search's session leg reads it and its assembler serves it."""
+    stored = {
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "s1",
+        "version": 200,
+        "summary_text": "\n".join(_COMPRESSED.values()),
+        "distance": 0.2,
+        "valid_at_iso": "2026-01-02 00:00:00",
+        "derived_from": list(_COMPRESSED),
+        "key_facts": list(_COMPRESSED.values()),
+    }
+    (hit,) = await fetch_session_summaries(
+        StubCH(returns=[stored]),
+        org="o",
+        namespace="ns",
+        agent="*",
+        user_id="u",
+        query_vec=[0.1],
+        embedding_model="m",
+    )
+    return _summary_hit_to_wire("ns", hit)
+
+
 def _chunk(key: str, parent: str, text: str) -> _MemorySearchHit:
     """A chunk hit: a passage of the long value stored under the memory `parent`."""
     return _MemorySearchHit(
@@ -98,6 +158,8 @@ async def _window(kind: str) -> list[Any]:
         return [await _observation("user_city", "Oslo")]
     if kind == "chunk":
         return [_chunk("chunk:s1:3", "user_bio", "Grew up in Oslo and moved to Bergen.")]
+    if kind == "digest":
+        return [await _digest()]
     if kind == "row_and_its_observation":
         return [_hit("user_city", excerpt="lives in Oslo"), await _observation("user_city", "Oslo")]
     return [_hit("m1", excerpt="favorite color: blue"), _hit("m2", excerpt="lives in Oslo")]
@@ -107,21 +169,25 @@ async def _window(kind: str) -> list[Any]:
 _LISTED = {
     "observation": ["observation:user_city", "user_city"],
     "chunk": ["chunk:s1:3", "user_bio"],
+    "digest": ["summary:s1", "user_city", "user_job"],
     "row_and_its_observation": ["user_city", "observation:user_city"],
     "plain": ["m1", "m2"],
 }
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("digest_sources")
 @pytest.mark.parametrize("kind", sorted(_LISTED))
 async def test_a_cache_row_lists_the_memory_keys_its_hits_quote(
     prec_env: Any, cache: _Cache, kind: str
 ) -> None:
     """A window that holds only an observation or a chunk of a memory stores a row that
-    lists the memory's key and the hit's own; a window that holds the memory's row and
-    its observation lists the key once; a window of memory rows lists their keys alone.
-    Fails when a hit that prints a memory's text is listed under its own key only: a
-    delete by the memory's key then finds no row written from that text."""
+    lists the memory's key and the hit's own; a window that holds only a session digest
+    lists the digest's key and the key of each memory it compressed; a window that holds
+    the memory's row and its observation lists the key once; a window of memory rows
+    lists their keys alone. Fails when a hit that prints a memory's text is listed under
+    its own key only: a delete by the memory's key then finds no row written from that
+    text."""
     prec_env.hits = await _window(kind)
     out = await _ask(precedents=False)
     await settle()
@@ -134,16 +200,18 @@ async def test_a_cache_row_lists_the_memory_keys_its_hits_quote(
 
 @needs_clickhouse
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("digest_sources")
 @pytest.mark.parametrize(
-    ("kind", "memory_key"), [("observation", "user_city"), ("chunk", "user_bio")]
+    ("kind", "memory_key"),
+    [("observation", "user_city"), ("chunk", "user_bio"), ("digest", "user_job")],
 )
 async def test_a_delete_by_the_memorys_key_finds_the_row_written_from_its_hit(
     prec_env: Any, cache: _Cache, kind: str, memory_key: str
 ) -> None:
-    """The row an ask stored from an observation or a chunk of a memory, put in the cache
-    table as stored, is found by `memory.redact`'s own delete for the memory's key and by
-    no delete for another key. Fails when the delete's predicate matches no key of the
-    row."""
+    """The row an ask stored from an observation or a chunk of a memory, or from a
+    digest that compressed it, put in the cache table as stored, is found by
+    `memory.redact`'s own delete for the memory's key and by no delete for another key.
+    Fails when the delete's predicate matches no key of the row."""
     prec_env.hits = await _window(kind)
     await _ask(precedents=False)
     await settle()
@@ -181,29 +249,96 @@ async def test_the_judges_row_lists_the_memory_keys_the_windows_hits_quote(
     assert (row["text"], row["window_keys"]) == (VERDICT, _LISTED["observation"])
 
 
-def test_a_hit_that_carries_no_key_of_a_quoted_row_is_listed_under_its_own_key() -> None:
-    """A session digest, an entity summary, a computed row and a typed record with no
-    parent memory carry no key of a memory row on the hit, and a typed record with a
-    parent is keyed by it. Fails when a key is made up for one of them."""
+def _record(parent: str) -> Any:
+    """The hit of a typed record whose memory is `parent` ('' for a record no memory was
+    written for), as the record leg builds it and the search serves it."""
+    row = {
+        "record_id": "00000000-0000-4000-8000-000000000007",
+        "namespace": "ns",
+        "schema_name": "ticket",
+        "parent_memory_key": parent,
+        "record_json": "{}",
+        "field_text": "the door sticks",
+        "rank_score": 0.9,
+        "lexical_score": 1.0,
+    }
+    (leg_hit,) = _record_hits([row])
+    return _served(leg_hit)
+
+
+def _session_passage(parent: str) -> Any:
+    """The hit of a passage of session `s2` whose extraction served the memory `parent`
+    first ('' when it served none), as the chunk leg builds it and the search serves it."""
+    row = {
+        "memory_key": "chunk:s2:0",
+        "memory_type": "episodic",
+        "content_excerpt": "we talked about the door",
+        "content_full": "we talked about the door",
+        "parent_memory_key": parent,
+        "distance": 0.2,
+        "namespace": "ns",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "s2",
+        "parent_classes": ["asserted"],
+    }
+    asked = SearchQuery(
+        org="o",
+        namespace="ns",
+        scope="private",
+        agent="a",
+        embedding_model="m",
+        query_vec=[0.1],
+        top_k=10,
+        query_text="door",
+    )
+    return _served(_chunk_primary_hit(row, asked, set(), set(), boost=0.0, parity=False, alpha=0.5))
+
+
+def _served(leg_hit: Any) -> Any:
+    """A vector-leg hit as the wire hit the search serves."""
+    ctx: Any = SimpleNamespace(input=SimpleNamespace(search_mode="semantic"))
+    return _wire_hit(ctx, "ns", leg_hit, rank_score=0.8, score_components={}, include_tags=False)
+
+
+@pytest.mark.asyncio
+async def test_a_hit_that_carries_no_key_of_a_quoted_row_is_listed_under_its_own_key() -> None:
+    """An entity summary, a computed row, a typed record with no parent memory and a
+    passage of a session whose extraction served no memory carry no key of a memory row
+    on the hit, and a typed record with a parent is keyed by it; a passage whose
+    extraction served a memory names it. Fails when a key is made up for one of them."""
+    entity = {"entity": "oslo", "content_excerpt": "Oslo: the user's city.", "distance": 0.2}
+    (summary,) = await fetch_entity_summaries(
+        StubCH(returns=[entity]),
+        org="o",
+        namespace="ns",
+        agent="*",
+        user_id="u",
+        query_vec=[0.1],
+        embedding_model="m",
+        entity_filter=["oslo"],
+    )
+    span = {"interval_days": 7, "from_date": "2026-01-01", "to_date": "2026-01-08"}
     hits = [
-        _MemorySearchHit(
-            memory_key=key,
-            memory_type="semantic",
-            content_excerpt="text",
-            distance=0.2,
-            similarity=0.8,
-            source=source,
-        )
-        for key, source in (
-            ("summary:s1", "summary"),
-            ("entity_summary:oslo", "entity_summary"),
-            ("derived_aggregate", "derived"),
-            ("temporal_diff", "computed"),
-            ("record:ticket:7", "record"),
-            ("ticket/7", "record"),
-        )
+        _summary_hit_to_wire("ns", summary),
+        _derived_evidence_hit({"op": "count", "count": 3}, [], namespace="ns"),
+        _temporal_diff_evidence_hit(span, [], namespace="ns"),
+        _record(""),
+        _record("ticket/7"),
+        _session_passage(""),
     ]
-    assert synthesis._rendered_keys(hits) == [hit.memory_key for hit in hits]
+    own = [
+        "entity_summary:oslo",
+        "derived_aggregate",
+        "temporal_diff",
+        "record:ticket:00000000-0000-4000-8000-000000000007",
+        "ticket/7",
+        "chunk:s2:0",
+    ]
+    assert [hit.memory_key for hit in hits] == own
+    assert synthesis._rendered_keys(hits) == own
+    served_first = _session_passage("door_note")
+    assert synthesis._rendered_keys([served_first]) == ["chunk:s2:0", "door_note"]
 
 
 def _four_ranked_rows(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -13,7 +13,7 @@ from server.memory.app.ask.pool import _AskRun
 from server.memory.app.ask.question_shapes import is_count_intent
 from server.memory.app.ask.result import _keys_of
 from server.memory.app.ask.synthesis import _unkeyed_hit
-from server.memory.domain.search_types import RowKey, hit_row_key, names_row
+from server.memory.domain.search_types import RowKey, hit_row_key, names_row, stored_namespace
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -129,15 +129,21 @@ async def _check_premise(run: _AskRun, *, llm: Any, llm_cheap: Any) -> tuple[Any
     a memory row a writer stored under the same key is no pin on the turn
     (`synthesis._unkeyed_hit`). A passage and a current-state observation are left out
     for the same reason: each is keyed for the hit and carries the identity of the row it
-    quotes (`_QUOTING_SOURCES`). So the check's prompts hold memory rows alone, each the
-    text of the hit whose own stored row is the trusted one (`_trusted_in_pool`)."""
+    quotes (`_QUOTING_SOURCES`), and so is a memory the ask added by identifier under a
+    key that starts with `chunk:`, which `ask.identifiers` builds as a passage. A governed
+    definition is left out: its text is the shared copy's, and the trust read reads
+    `loom.memory`, where a pin is no pin on that copy. So the check's prompts hold memory
+    rows alone, each the text of the hit whose own stored row is the trusted one
+    (`_trusted_in_pool`)."""
     search_input, _settings = run.search_input, run.settings
     premise = _ac_premise_default()
     if bool(_settings.memory_ask_premise_check):
         own_text = [
             m
             for m in run.memories
-            if not _unkeyed_hit(m) and str(getattr(m, "source", "") or "") not in _QUOTING_SOURCES
+            if not _unkeyed_hit(m)
+            and str(getattr(m, "source", "") or "") not in _QUOTING_SOURCES
+            and not getattr(m, "governed", None)
         ]
         trusted = await _trusted_in_pool(search_input, own_text)
         if trusted:
@@ -166,7 +172,10 @@ async def _trusted_in_pool(search_input: Any, memories: list[Any]) -> list[tuple
     row's trust (`TrustedRow`), in window order, a row once. One FINAL read of the
     window's keys, matched to the hits by row (`hit_row_key`): a key holds a row for
     each writer and session, so a hit whose leg read no identity, or whose own row the
-    read did not return, is not trusted. Fails open to none."""
+    read did not return, is not trusted. Nor is a hit whose leg did not read the namespace
+    its row is in (`stored_namespace`): the wire names a labelled row under its target,
+    and the row is stored in the target's derived shadow, so the wire's namespace does not
+    say which of the two rows the hit is. Fails open to none."""
     from server.memory.app.answer_consistency import trusted_rows
     from server.memory.store.sql import attested_sql
 
@@ -194,11 +203,10 @@ async def _trusted_in_pool(search_input: Any, memories: list[Any]) -> list[tuple
             params={**params, "keys": keys},
         )
         trusted = trusted_rows([dict(r) for r in rows])
-        namespace = str(getattr(search_input, "namespace", "") or "")
         found: dict[RowKey, tuple[Any, Any]] = {}
         for m in memories:
-            row = hit_row_key(m, namespace)
-            if names_row(m) and row in trusted:
+            row = hit_row_key(m)
+            if names_row(m) and stored_namespace(m) and row in trusted:
                 found.setdefault(row, (m, trusted[row]))
     except Exception as e:  # noqa: BLE001 — a trust read or its match never blocks an answer
         degradations.partial("memory.ask", "trust_unread", e)

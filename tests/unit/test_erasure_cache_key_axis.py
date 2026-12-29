@@ -90,7 +90,7 @@ async def test_the_cache_row_carries_the_window_keys_the_call_rendered() -> None
         assert len(ch.inserts) == 1
         row = ch.inserts[0][1][0]
         assert row["window_keys"] == ["k1", "k2"]  # ordered, de-duplicated, no blanks
-        # a narrowed scope is what one call stores; the enclosing window returns
+        # one call stores the keys its scope sets; the enclosing window returns
         with lc.window_keys_scope(["k9"]):
             assert lc.current_window_keys() == ("k9",)
             await CachedLLMClient(_Inner(), org="o", ch=ch, table="loom.t").complete(
@@ -101,7 +101,7 @@ async def test_the_cache_row_carries_the_window_keys_the_call_rendered() -> None
         assert ch.inserts[1][1][0]["window_keys"] == ["k9"]
     finally:
         lc.set_window_keys([])
-    # outside an ask there is no window: the row has no key axis
+    # with no keys published there is no window: the row has no key axis
     await CachedLLMClient(_Inner(), org="o", ch=ch, table="loom.t").complete(
         "sys", "w", max_tokens=100
     )

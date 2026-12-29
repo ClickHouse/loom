@@ -1063,17 +1063,20 @@ leaves out a pinned or verified fact the window shows as its source passage, sin
 pin or the attestation is on the fact's own text, and a turn that joined the window as a
 hit, since its key is made for the hit and a pin on a memory row stored under the same
 key is no pin on the turn; it leaves out a chunk and a current-state observation for the
-same reason. It prints each trusted fact from the window's hit of that same stored row:
+same reason, and a governed definition, whose text is the approved shared copy and no
+memory row's. It prints each trusted fact from the window's hit of that same stored row:
 one key holds a row for each writer and session, so when the window holds two rows of one
 key, a pin or an attestation on one marks no other. The other model calls of the ask, the
 premise check among them, are cached under the request's `llm_cache` and the rules of the
 [response cache](../../architecture/llm-architecture.md#response-cache). A cached
 response lists each hit its prompt prints under the hit's own key and, where the hit
-carries it, under the key of the memory the hit quotes: a chunk's parent memory, and the
-memory a current-state observation repeats. It also lists the ranked rows a synthesis
-leaves out of its window, which the prompt counts, dates and names by key. A hit that
-carries no key of a memory row (a session digest, an entity summary, a computed row) is
-listed under its own key.
+carries them, under the keys of the memories the hit quotes: a chunk's parent memory, the
+memories a session digest compressed, and the memory a current-state observation repeats.
+It also lists the ranked rows a synthesis leaves out of its window: the prompt stands for
+those rows with one line (their count, a date span and some of their keys), and the
+response lists every one of their keys. A hit that carries no key of a memory row (an
+entity summary, a computed row, a typed record or a session passage with no parent
+memory) is listed under its own key.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out). The synthesis prompt fences each passage's text

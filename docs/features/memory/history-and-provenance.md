@@ -1232,11 +1232,12 @@ while the live head holds the redacted text too (an edit reverted byte for byte)
   a shared copy's key (`cache_rows_deleted`, `precedent_rows_deleted`). A cached
   `memory.ask` answer lists the memory keys its prompt was written from, as the
   [response cache](../../architecture/llm-architecture.md#response-cache) gives them: a
-  memory's key is listed also when the prompt printed only a chunk of it or its
-  current-state observation. A precedent lists the key when its window held the memory's
-  row. For a profile key it reaches, the deletion is org-wide: every user's profile has the
-  same key, so it clears every cached answer and precedent in the org whose window held
-  that key, in every namespace.
+  memory's key is listed also when the prompt printed only a chunk of its long value, its
+  current-state observation, a session digest that compressed it, or a session passage
+  whose extraction served that memory first. A precedent lists the key when its window held
+  the memory's row. For a profile key it reaches, the deletion is org-wide: every user's
+  profile has the same key, so it clears every cached answer and precedent in the org whose
+  window held that key, in every namespace.
 - The namespace is checked after the fetch; a refusal answers `redacted=false`, not 403.
 - A version that does not exist answers `redacted=false` and scrubs nothing, no profile
   version included.

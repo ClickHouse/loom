@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import replace
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -17,8 +18,21 @@ from server.core import naming
 from server.memory.api.models_ask import MemoryAskInput
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
 from server.memory.app import answer_consistency as ac
-from server.memory.app.search.vector_legs import _stamp_row_fields
-from server.memory.domain.search_types import SearchHit, row_identity, row_namespace
+from server.memory.app.retrieval.side_legs import _record_hits
+from server.memory.app.search import promoted, term_leg
+from server.memory.app.search.replaced import _replaced_hit
+from server.memory.app.search.vector_legs import _stamp_row_fields, _wire_hit
+from server.memory.domain.definition_check import SharedDefinition
+from server.memory.domain.search_types import (
+    SHARED_AGENT,
+    SearchHit,
+    names_row,
+    row_identity,
+    row_namespace,
+    stored_namespace,
+)
+from server.memory.store.dedup import CanonicalRow
+from server.observability import degradations
 from tests.unit import clickhouse_local
 from tests.unit.test_profile_redaction import _StatefulLocalCH
 
@@ -224,7 +238,8 @@ class _FakeLLM:
 
 
 def _hit(key: str, excerpt: str, user: str = "u1") -> _MemorySearchHit:
-    """A fact hit of `user`'s row of `key`, with the row identity its leg read."""
+    """A fact hit of `user`'s row of `key` in the namespace `ns`, with the row identity
+    and the namespace its leg read."""
     hit = _MemorySearchHit(
         memory_key=key,
         memory_type="semantic",
@@ -234,6 +249,7 @@ def _hit(key: str, excerpt: str, user: str = "u1") -> _MemorySearchHit:
         rank_score=0.9,
     )
     hit._row_identity = ("a", user, "-")
+    hit._row_namespace = "ns"
     return hit
 
 
@@ -265,6 +281,63 @@ def _served(stored: dict[str, Any], excerpt: str) -> _MemorySearchHit:
         namespace=naming.target_of(stored["namespace"]),
     )
     return _stamp_row_fields(leg_hit, wire_hit)
+
+
+def _record_of(parent: str, text: str) -> _MemorySearchHit:
+    """The hit of a typed record whose memory is `parent`, as the record leg builds it and
+    the search serves it: keyed by that memory, with the record's namespace and the
+    identity of no row."""
+    row = {
+        "record_id": "00000000-0000-4000-8000-000000000007",
+        "namespace": "ns",
+        "schema_name": "pull_request",
+        "parent_memory_key": parent,
+        "record_json": "{}",
+        "field_text": text,
+        "rank_score": 0.9,
+        "lexical_score": 1.0,
+    }
+    (leg_hit,) = _record_hits([row])
+    ctx: Any = SimpleNamespace(input=SimpleNamespace(search_mode="semantic"))
+    return _wire_hit(ctx, "ns", leg_hit, rank_score=0.9, score_components={}, include_tags=False)
+
+
+def _governed(key: str, text: str) -> _MemorySearchHit:
+    """The hit of the governed definition `key`, as the search's term leg builds it from
+    the approved shared copy."""
+    copy = SharedDefinition(
+        memory_key=key,
+        value={"term": "ARR", "definition": text},
+        promoted_from=("o", "ns", "-", "-", "-", key),
+        promoted_at=datetime(2026, 1, 2, tzinfo=UTC),
+        promotion_event="event-1",
+        version=3,
+    )
+    return term_leg._hit(copy, "ns", source_class="", verified=False)
+
+
+def _promoted(live: dict[str, Any], text: str, replaced: str) -> _MemorySearchHit:
+    """The hit of the live fact `live`, a stored row whose text is `text`, as a search
+    serves it because its query names what the replaced fact `replaced` was about: built
+    from the live row, with the similarity of the replaced one."""
+    old = _replaced_hit(
+        "ns",
+        {
+            **live,
+            "memory_key": replaced,
+            "memory_type": "semantic",
+            "version": 1,
+            "status": "superseded",
+            "content_excerpt": "PR 117959 is tracked under REDIS_URL.",
+            "similarity": 0.6,
+        },
+    )
+    row = CanonicalRow.from_row(
+        {**live, "canonical_id": "id-1", "memory_type": "semantic", "version": 2, "value": text}
+    )
+    ctx: Any = SimpleNamespace(input=SimpleNamespace(namespace="ns", demote_tags=None), all_hits=[])
+    (hit,) = promoted._join(ctx, [promoted._Found(promoted._Match(old, ("REDIS_URL",)), row)])
+    return hit
 
 
 def _search_input() -> SimpleNamespace:
@@ -607,3 +680,115 @@ async def test_the_premise_check_reads_no_hit_keyed_for_the_hit(env, source: str
     assert env.asked == [["m2"]]
     assert out.premise_conflict == "" and out.premise_note == ""
     assert len(env.llm.calls) == 1, "no premise prompt, then the synthesis"
+
+
+@pytest.mark.asyncio
+async def test_a_typed_record_keyed_by_a_pinned_memory_is_not_printed_as_trusted(env) -> None:
+    """A typed record's hit is keyed by its parent memory, and its leg reads the identity
+    of no row: a record is no row of `loom.memory`. The parent memory is pinned and the
+    window holds no hit of the memory itself. Fails when the check matches its trust read
+    by key: it then prints the record's text under the memory's pin."""
+    from server.memory.app.ask.handler import handle_memory_ask
+
+    record = _record_of("m_pin", "PR 117959 merged on Monday.")
+    assert (record.source, record.memory_key, names_row(record)) == ("record", "m_pin", False)
+    env.search_output = MemorySearchOutput(
+        results=[record, _hit("m2", "CI is flaky this week.")], embedding_model="fake"
+    )
+    env.llm._replies = ["PR 117959 merged on Monday [m_pin]."]
+    out = await handle_memory_ask(_ask())
+    assert env.asked == [["m_pin", "m2"]]
+    assert out.premise_conflict == "" and out.premise_note == ""
+    assert len(env.llm.calls) == 1, "no premise prompt, then the synthesis"
+
+
+@pytest.mark.asyncio
+async def test_a_hit_whose_leg_read_no_namespace_of_its_row_is_not_printed_as_trusted(
+    env,
+) -> None:
+    """A hit keeps its row's identity and not the namespace the row is in. The wire names
+    a labelled row under its target while the row is stored in the target's derived
+    shadow, so the hit can be either row of the key, and the pinned one is the row in the
+    namespace itself. Fails when the check takes the hit for a row of the request's
+    namespace: it then prints the hit's text under a pin that may be another row's."""
+    from server.memory.app.ask.handler import handle_memory_ask
+
+    unplaced = _hit("m_pin", "PR 117959 merged on Monday.")
+    unplaced._row_namespace = ""
+    assert names_row(unplaced) and not stored_namespace(unplaced)
+    env.search_output = MemorySearchOutput(
+        results=[unplaced, _hit("m2", "CI is flaky this week.")], embedding_model="fake"
+    )
+    env.llm._replies = ["PR 117959 merged on Monday [m_pin]."]
+    out = await handle_memory_ask(_ask())
+    assert env.asked == [["m_pin", "m2"]]
+    assert out.premise_conflict == "" and out.premise_note == ""
+    assert len(env.llm.calls) == 1, "no premise prompt, then the synthesis"
+
+
+@pytest.mark.asyncio
+async def test_the_premise_check_reads_no_governed_definition(env) -> None:
+    """A governed definition's hit prints the approved shared copy, which is no row of
+    `loom.memory`, and a memory row stored under the copy's key and identity is pinned.
+    The trust read asks for the memory rows of the window alone. Fails when the check
+    prints the shared copy under its trusted heading: the pin is on the memory row, not
+    on the copy."""
+    from server.memory.app.ask.handler import handle_memory_ask
+
+    governed = _governed("definition/arr", "ARR is annual recurring revenue.")
+    assert governed.governed and governed._row_identity == (SHARED_AGENT, "-", "-")
+    env.search_output = MemorySearchOutput(
+        results=[governed, _hit("m2", "CI is flaky this week.")], embedding_model="fake"
+    )
+    env.trusted_rows = [{**_stored("definition/arr", user="-"), "agent": SHARED_AGENT}]
+    env.llm._replies = ["ARR is annual recurring revenue [definition/arr]."]
+    out = await handle_memory_ask(_ask())
+    assert out.premise_conflict == "" and out.premise_note == ""
+    assert len(env.llm.calls) == 1, "no premise prompt, then the synthesis"
+    assert env.asked == [["m2"]]
+
+
+@pytest.mark.asyncio
+async def test_an_ask_whose_trust_match_raises_answers_without_the_check(env) -> None:
+    """The window holds a hit whose identity is not an agent, a user and a session, so
+    the match of the trust read to the window raises. Fails when the ask fails with it,
+    sends a premise prompt, or leaves the unread trust out of `degraded`."""
+    from server.memory.app.ask.handler import handle_memory_ask
+
+    malformed = _hit("m_pin", "PR 117959 is still open, waiting on CI.")
+    malformed._row_identity = ("a", "u1")
+    env.search_output = MemorySearchOutput(
+        results=[malformed, _hit("m2", "CI is flaky this week.")], embedding_model="fake"
+    )
+    env.llm._replies = ["PR 117959 is open [m_pin]."]
+    degradations.begin()
+    out = await handle_memory_ask(_ask())
+    assert env.asked == [["m_pin", "m2"]]
+    assert (out.source, out.answer) == ("synthesized", "PR 117959 is open [m_pin].")
+    assert out.premise_conflict == "" and out.premise_note == ""
+    assert len(env.llm.calls) == 1, "no premise prompt, then the synthesis"
+    assert any(note.startswith("memory.ask: trust_unread (") for note in degradations.current())
+
+
+@pytest.mark.asyncio
+async def test_a_fact_served_through_the_fact_it_replaced_is_judged_by_its_own_row(env) -> None:
+    """A search can serve a live fact because its query names what a replaced fact was
+    about: the hit holds the live fact's text, identity and namespace, and names the
+    replaced key beside them. With the live fact pinned, the check prints the live fact's
+    own text under its key and its label. Fails when the check matches the hit by the
+    replaced row, or prints the replaced row's text."""
+    from server.memory.app.ask.handler import handle_memory_ask
+
+    live = _stored("m_pin")
+    hit = _promoted(live, "PR 117959 is still open, waiting on CI.", replaced="old_pr_note")
+    assert hit.matched_via_superseded == "old_pr_note"
+    assert (hit._row_identity, stored_namespace(hit)) == (("a", "u1", "-"), "ns")
+    env.search_output = MemorySearchOutput(
+        results=[hit, _hit("m2", "CI is flaky this week.")], embedding_model="fake"
+    )
+    env.trusted_rows = [live]
+    await handle_memory_ask(_ask())
+    assert env.asked == [["m_pin", "m2"]]
+    (_judge_system, judge_user), _synthesis = env.llm.calls
+    assert "[m_pin] (pinned)" in judge_user and "PR 117959 is still open" in judge_user
+    assert "old_pr_note" not in judge_user and "REDIS_URL" not in judge_user
