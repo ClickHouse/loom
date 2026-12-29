@@ -1822,7 +1822,10 @@ the `loom-code` and `loom-mentor` skills point an agent at them when the user as
 module's document. Each write is a draft by Loom's code drafter at the caller's request,
 whatever the namespace's review policy, the first version included, and counts against
 the caller's drafts caps. Its metadata carries `loom_code_doc`: the digest of the inputs
-it was drafted from, the commit, the hash of the drafted text and the scope it covers.
+it was drafted from, the commit, the hash of the drafted text and the scope it covers,
+with the first sentence of the purpose it prints and, in `purpose_from`, where that
+purpose came from: `model` for one a model wrote from the facts, `repository` for a
+docstring or a README paragraph.
 
 A redraft compares the new digest before it asks a model or writes anything:
 

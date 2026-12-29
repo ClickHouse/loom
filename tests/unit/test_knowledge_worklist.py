@@ -300,17 +300,36 @@ def test_a_caller_below_admin_never_reaches_the_report_reads(
 
 
 class _Marks:
-    """The namespace's open marks that alarm, oldest first, and the parse records of their
-    documents. The two mark reads answer as their statements do: without the rows of the
-    copies their `exclude` term leaves out, before the cap or limit."""
+    """The namespace's open marks that alarm, oldest first, the parse records of their
+    documents and the class each live document stores (`classes`; a document it does not
+    name has no live row). The two mark reads answer as their statements do: without the
+    rows of the copies their `exclude` term leaves out, before the cap or limit."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        rows: list[dict[str, Any]],
+        classes: dict[str, str] | None = None,
+    ) -> None:
         self.rows = rows
+        self.classes = classes or {}
         self.counted: list[int] = []
         self.indexed: list[list[tuple[str, str]]] = []
+        self.classed: list[list[str]] = []
         monkeypatch.setattr(knowledge_worklist.document_marks, "open_count", self.open_count)
         monkeypatch.setattr(knowledge_worklist.document_marks, "open_oldest", self.open_oldest)
         monkeypatch.setattr(knowledge_worklist.document_parses, "section_index", self.index)
+        monkeypatch.setattr(knowledge_worklist.documents_repo, "head_columns", self.heads)
+
+    async def heads(
+        self, org: str, namespace: str, uris: list[str], columns: tuple[str, ...], *, deleted: bool
+    ) -> dict[str, dict[str, Any]]:
+        """The live head of each of `uris` that has one, as `documents.head_columns`."""
+        assert (columns, deleted) == (("source_class",), False)
+        self.classed.append(uris)
+        return {
+            u: {"source_uri": u, "source_class": self.classes[u]} for u in uris if u in self.classes
+        }
 
     async def open_count(self, org: str, namespace: str, cap: int, *, exclude: Term) -> int:
         self.counted.append(cap)
@@ -388,6 +407,52 @@ def test_stale_section_entries_oldest_first_with_address_and_mark_id(
     assert [e.waiting_since for e in entries] == [FILED + timedelta(days=n) for n in range(3)]
     assert not [e for e in entries if "a1b2c3d4e5f6" in str(e) or "Ada" in str(e)]
     assert reads.indexed == [[("n", "doc://indexed.md"), ("n", "doc://plain.md")]]
+
+
+@pytest.mark.parametrize(
+    ("stored", "named"),
+    [
+        ("imported", "imported"),
+        ("external", "external"),
+        # A document that stores no class, or one Loom does not know, is read as copied.
+        ("", "imported"),
+        ("legacy", "imported"),
+        # No live row says who wrote the headings the mark still holds.
+        (None, "imported"),
+        ("asserted", None),
+        ("derived", None),
+    ],
+)
+def test_a_stale_section_names_the_copied_class_of_the_document_whose_headings_it_spells(
+    monkeypatch: pytest.MonkeyPatch, stored: str | None, named: str | None
+) -> None:
+    """Fails when an entry whose label spells a heading of a document copied from outside
+    Loom, or of one whose class Loom cannot tell, names no class or another, so a reader
+    serves that heading as text written in Loom; when an entry of a document written in
+    Loom names a class; when an entry of the whole document, which quotes no heading,
+    names one; or when the class is read of a document no label quotes."""
+    auth = sections.keyed("doc://indexed.md", "# Guide\n## Auth\n\nbody\n", [])[1]
+    classes = {"doc://whole.md": "imported"}
+    if stored is not None:
+        classes["doc://indexed.md"] = stored
+    reads = _Marks(
+        monkeypatch,
+        [
+            _open("doc://indexed.md", auth.key, ("Guide", "Auth"), 0),
+            _open("doc://indexed.md", "", (), 1),
+            _open("doc://whole.md", "", (), 2),
+        ],
+        classes,
+    )
+    _, _, entries = asyncio.run(
+        knowledge_worklist.stale_sections("o", "n", 10, Caller("viewer", "bob"))
+    )
+    assert [(e.target_key, e.label, e.source_class) for e in entries] == [
+        ("doc://indexed.md", "Auth", named),
+        ("doc://indexed.md", "(whole document)", None),
+        ("doc://whole.md", "(whole document)", None),
+    ]
+    assert reads.classed == [["doc://indexed.md"]]
 
 
 def test_withheld_copies_take_no_place_of_the_stale_count_or_page(

@@ -1264,15 +1264,18 @@ when more than 2,000 lay past the cursor it counts no further, and `remaining_lo
 is true. The index page lists the first 500 modules, each with its first purpose sentence
 or `not drafted yet`, then how many more. Each purpose is read from the module's newest
 open draft from code, else from its live document, so every caller is given the same page.
-The page is stored with the strictest class its purposes are read by: a purpose of the
-caller's own open draft by the class that draft stores, and any other, of another caller's
-draft or of a live document, as `imported`, since the row that states it does not show
-that the caller wrote it. A page that prints no purpose is stored `derived`. A drafts cap
-stops a tree with `stopped` and the rows written so far. A document a person protected
-against agents' writes refuses an agent's call before any model is asked: a tree passes it
-over and reports `protected_skipped` in `degraded`, and a one-path call answers 423. A
-module whose path a document's `paths` entry cannot hold is passed over with
-`paths_refused_skipped`, and a one-path call on it answers 422.
+The page is stored with the strictest class its purposes are read by. A draft records in
+its metadata where the purpose it prints came from (`purpose_from`: `model` or
+`repository`). A purpose a model wrote for the caller's own open draft is read by the
+class that draft stores. Any other is read as `imported`: a purpose quoted from the
+repository, one whose draft records no origin, and one of another caller's draft or of a
+live document, since the row that states it does not show that the caller wrote it. A page
+that prints no purpose is stored `derived`. A drafts cap stops a tree with `stopped` and
+the rows written so far. A document a person protected against agents' writes refuses an
+agent's call before any model is asked: a tree passes it over and reports
+`protected_skipped` in `degraded`, and a one-path call answers 423. A module whose path a
+document's `paths` entry cannot hold is passed over with `paths_refused_skipped`, and a
+one-path call on it answers 422.
 
 Refusals: a repository the caller cannot read answers as missing (404); a path that is not
 indexed answers 404 with `reason: path_not_indexed`, the head and the closest indexed paths;

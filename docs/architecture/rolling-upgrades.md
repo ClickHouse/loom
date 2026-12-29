@@ -26239,45 +26239,64 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1049. **A write that keeps a live document's text stores the copied class its writer
       declares, a draft from code stores the class of the repository prose it prints, and
-      a worklist entry that quotes a definition's names or a channel's name names their
-      class** (no migration, setting or wire field; no stored row changes shape). A
+      a worklist entry that quotes a definition's names, a channel's name or a document's
+      headings names their class** (no migration, setting or wire field; no stored column
+      changes, and the `loom_code_doc` metadata of a draft from code gains one key). A
       write on N that leaves a live document's text as it is (`knowledge.upsert`,
       `knowledge.add`, `knowledge.bulk_add`, a draft's publish) and declares that text
       `imported` or `external` stores the stricter of that class and the document's on
-      the row and on each chunk, and keeps the document's writer, author kind and time;
-      on N-1 the document keeps its class. A guarded write, or an entry of a replacing
-      `knowledge.bulk_add`, that changes nothing but that class is stored on N and
-      answers `unchanged` on N-1. A `derived_from` list sent with the kept text of a
-      document that holds `imported`, `external` or no class leaves that class on N,
-      where N-1 stores the class the list decides. The class a document holds after such
-      a write depends on the replica that took it, and a later write of the same text on
-      N that declares a copied class stores it. On both builds an internal rewrite of a
-      stored document keeps the document's class, and an agent's write held as a draft
-      that sends no links and nothing the live document does not already hold answers
-      `unchanged`, whatever class it declares. N refuses with `LIVE_CARD_LOCKED` another
-      writer's write that sends a live source's schema card as it is and declares its
-      text copied; N-1 stores the card again with its class. N's `code.draft_doc` stores
-      as `imported` a draft that prints prose of the repository's authors (a Purpose
-      quoted from a docstring or a README paragraph, or the first sentence of a listed
-      symbol's doc comment), and stores an index page with the strictest class its
-      purposes are read by: the class of the caller's own open draft, and `imported` for
-      a purpose of another caller's draft or of a live document. N-1 stores the first by
-      its listed decisions alone and the second as `derived`. Both builds print the same
-      text and compute the same digest, which holds no class, so a draft or a document
-      either build stored keeps its class until its inputs change. On
-      `namespace.worklist`, N names `source_class` on a `definition_dispute` entry whose
-      definitions include one copied from outside Loom and on every
-      `channel_pending_notice` and `channel_proposed` entry, and its MCP fence wraps the
-      `label` of such an entry; N-1 sends the entry without the field and its label as it
-      is. The field is one worklist entries of other kinds already send, and a client
-      reads it as optional. A rollback needs no step: N-1 reads a row stored `imported`
-      or `external` as a row of that class, so its text stays fenced.
+      the row and on each chunk, and keeps the document's writer and author kind, and its
+      time unless the write is a draft's publish, which stores its own; on N-1 the
+      document keeps its class. A guarded write, or an entry of a replacing
+      `knowledge.bulk_add`, that changes nothing but that class is stored on N as a new
+      revision, which answers `published` and leaves the audit rows a write of new text
+      leaves, and answers `unchanged` on N-1. A `derived_from` list or another original
+      sent with the kept text of a document that holds `imported`, `external` or no class
+      leaves that class on N, where N-1 stores the class the list decides or, with
+      another original, the sender's. The class a document holds after such a write
+      depends on the replica that took it, and a later write of the same text on N that
+      declares a copied class stores it. An internal rewrite of a live document (a
+      rechunk, a reindex, a source's key or boilerplate rewrite, a speaker's erasure, an
+      instance import of a document its target holds) stores on N the stricter of the
+      stamp's class and the document's, whether or not the text changes, and leaves a
+      document that holds no class without one unless the stamp's class is a copied one;
+      N-1 keeps the document's class over the same text and stores the stamp's over other
+      text. On both builds an agent's write held as a draft that sends no links and
+      nothing the live document does not already hold answers `unchanged`, whatever class
+      it declares. A document that a write of kept text or a draft's publish stores as
+      `imported` on N is one whose replaced versions the retired-version purge of either
+      build deletes after `knowledge_retired_version_purge_seconds`; the same write on
+      N-1 leaves a document whose versions that purge keeps. N refuses with
+      `LIVE_CARD_LOCKED` another writer's write that sends a live source's schema card as
+      it is and declares its text copied, an entry of a `knowledge.bulk_add` and an
+      internal rewrite stamped with a copied class included; N-1 stores the card again
+      with its class. N's `code.draft_doc` stores as `imported` a draft that prints prose
+      of the repository's authors (a Purpose quoted from a docstring or a README
+      paragraph, or the first sentence of a listed symbol's doc comment), and records in
+      the draft's `loom_code_doc` metadata where the purpose it prints came from
+      (`purpose_from`: `model` or `repository`). It stores an index page with the
+      strictest class its purposes are read by: the class of the caller's own open draft
+      for a purpose that draft records as a model's, and `imported` for any other, which
+      is a purpose recorded as the repository's or with no origin, as in every draft N-1
+      stored, and a purpose of another caller's draft or of a live document. N-1 stores
+      the first by its listed decisions alone and the second as `derived`, and reads a
+      draft's metadata without the key. Both builds print the same text and compute the
+      same digest, which holds no class, so a draft or a document either build stored
+      keeps its class and its metadata until its inputs change. On `namespace.worklist`,
+      N names `source_class` on a `definition_dispute` entry whose definitions include
+      one copied from outside Loom, on every `channel_pending_notice` and
+      `channel_proposed` entry, and on a `stale_section` entry whose label spells the
+      headings of a document copied from outside Loom or stored with no class, and its
+      MCP fence wraps the `label` of such an entry; N-1 sends the entry without the field
+      and its label as it is. The field is one worklist entries of other kinds already
+      send, and a client reads it as optional. A rollback needs no step: N-1 reads a row
+      stored `imported` or `external` as a row of that class, so its text stays fenced.
       `tests/unit/test_provenance_author_kind.py`,
       `tests/unit/test_same_text_write_time.py`, `tests/unit/test_live_card_lock.py`,
       `tests/unit/test_code_drafts.py`, `tests/unit/test_code_draft_doc.py`,
-      `tests/unit/test_namespace_worklist.py`, `tests/unit/test_knowledge_worklist.py`
-      and `tests/unit/test_untrusted_fence.py` check N's side, and the mixed-version
-      gate does not check this rule.
+      `tests/unit/test_code_doc_meta.py`, `tests/unit/test_namespace_worklist.py`,
+      `tests/unit/test_knowledge_worklist.py` and `tests/unit/test_untrusted_fence.py`
+      check N's side, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

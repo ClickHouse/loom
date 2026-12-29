@@ -589,15 +589,19 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
 # - `definition_dispute`: the names the dispute's definitions hold, read by the strictest
 #   copied class among those definitions;
 # - `channel_pending_notice` and `channel_proposed`: the channel's name, or its id while
-#   no name was read, as its workspace gave them, read as `imported`.
+#   no name was read, as its workspace gave them, read as `imported`;
+# - `stale_section`: the marked section's heading, or the path of its headings, as the
+#   document's text spells them, read by the copied class of that document; an entry for
+#   the whole document quotes none and names no class.
 # On an entry that names a copied class the label is fenced, as the names a
-# `names_replaced` entry's mark quotes are. An entry of any other kind names no class its
-# label is read by, and that label is left as it is:
+# `names_replaced` entry's mark quotes are. An entry's `target_key` and `ref` are
+# addresses, what a caller sends back to act on it (a dispute's first name, a channel's
+# source and id), and are served as stored on every entry, as a memory's key is. An entry
+# of any other kind names no class its label is read by, and that label is an address,
+# a name given in Loom or Loom's own words, left as it is:
 # - a memory's key (`user_contradicted`, `misleading_memory`, `upstream_changed`,
 #   `names_replaced`, `discussion_decision`, `learning`, a curator's draft, `review`);
 # - a document's address (`document_draft`, `review`);
-# - a marked section's place in its document, the path of its headings as the document's
-#   text spells them (`stale_section`), whose entry names no class of that document;
 # - a name given in Loom: a vocabulary term (`stale_term`), a skill (`skill_draft`), an
 #   entity kind (`entity_suggestion`), a live source and its operation (a live
 #   operation's draft), a task inbox (`question`), a run (`labelled_output`), an account
@@ -616,6 +620,7 @@ QUOTED_LABEL_KINDS: Final = frozenset(
         "definition_dispute",
         "channel_pending_notice",
         "channel_proposed",
+        "stale_section",
     }
 )
 _QUOTED_LABEL: Final = frozenset({"label"})

@@ -451,10 +451,19 @@ class _CitingRead:
 
 class _StaleMarks:
     """The namespace's open marks that alarm, oldest first, as the open-mark table
-    answers them: none until a test adds one."""
+    answers them: none until a test adds one. `classes`: the class each live document
+    stores, as the head read of a listed section's document answers it."""
 
     def __init__(self) -> None:
         self.rows: list[dict[str, Any]] = []
+        self.classes: dict[str, str] = {}
+
+    async def head_columns(
+        self, org: str, namespace: str, uris: list[str], columns: tuple[str, ...], **_: Any
+    ) -> dict[str, dict[str, Any]]:
+        return {
+            u: {"source_uri": u, "source_class": self.classes[u]} for u in uris if u in self.classes
+        }
 
     async def open_count(self, org: str, namespace: str, cap: int, **_: Any) -> int:
         return min(len(self.rows), cap)
@@ -471,6 +480,7 @@ def stale_marks(monkeypatch: pytest.MonkeyPatch) -> _StaleMarks:
     read = _StaleMarks()
     monkeypatch.setattr(knowledge_worklist.document_marks, "open_count", read.open_count)
     monkeypatch.setattr(knowledge_worklist.document_marks, "open_oldest", read.open_oldest)
+    monkeypatch.setattr(knowledge_worklist.documents_repo, "head_columns", read.head_columns)
     return read
 
 
@@ -1625,8 +1635,8 @@ def test_a_dispute_over_a_copied_definition_names_its_class_and_is_fenced_over_m
     """The label joins the names the dispute's definitions hold. Fails when the entry of
     a dispute that holds a definition copied from outside Loom names no class or a weaker
     one than its strictest, when the fence an MCP answer passes through leaves that label
-    as it is, or when a dispute whose definitions were all written in Loom names a class
-    or is fenced."""
+    as it is or changes the name `memory.definitions.disputes` takes (`target_key`), or
+    when a dispute whose definitions were all written in Loom names a class or is fenced."""
     from server.memory.domain.prompt_fence import fence_untrusted
 
     disputed.disputes = [_dispute("arr", "revenue", classes=classes)]
@@ -1649,6 +1659,8 @@ def test_a_dispute_over_a_copied_definition_names_its_class_and_is_fenced_over_m
         served["entries"][0]
         | {"label": "<<data label 0a1b2c3d>>\narr, revenue\n<</data 0a1b2c3d>>"}
     ]
+    # The address is served exactly as stored: the dispute's first name, and no id.
+    assert (fenced["entries"][0]["target_key"], fenced["entries"][0]["ref"]) == ("arr", "")
 
 
 def test_a_dispute_label_is_cut_at_120_characters(
@@ -1928,7 +1940,8 @@ def test_a_stale_section_names_its_documents_open_drafts_to_a_writer_only(
 ) -> None:
     """Fails when a writer's stale section does not carry the open drafts of its
     document with the sections each clears, another reader's carries any, or an entry
-    of another kind carries the field at all."""
+    of another kind carries the field at all; or when the entry of a document copied
+    from outside Loom does not name that document's class to either reader."""
     stale_marks.rows = [
         {
             "source_uri": "guides/1.md",
@@ -1953,10 +1966,12 @@ def test_a_stale_section_names_its_documents_open_drafts_to_a_writer_only(
         clears=(("m-1", "Retries"),),
     )
     waiting_drafts.open_drafts = {("n", "guides/1.md"): [waiting]}
+    stale_marks.classes = {"guides/1.md": "external"}
     monkeypatch.setattr(knowledge_worklist.document_parses, "section_index", _no_index)
     _ch([]).install(monkeypatch)
     _as(monkeypatch, "writer")
     (stale,) = [e for e in _run().entries if e.kind == "stale_section"]
+    assert (stale.label, stale.source_class) == ("Retries", "external")
     assert [d.model_dump() for d in stale.open_drafts or []] == [
         {
             "draft_id": str(uuid.UUID(int=1)),
@@ -1974,6 +1989,7 @@ def test_a_stale_section_names_its_documents_open_drafts_to_a_writer_only(
     _as(monkeypatch, "viewer")
     (stale,) = [e for e in _run().entries if e.kind == "stale_section"]
     assert stale.model_dump()["open_drafts"] is None
+    assert (stale.label, stale.source_class) == ("Retries", "external")
     assert waiting_drafts.asked == [[("n", "guides/1.md")]]
     # Another kind's entry pays no tokens for the field.
     entry = stale.model_copy(update={"kind": "report"})
@@ -2080,7 +2096,8 @@ def test_a_channel_entry_names_the_class_of_its_label_and_is_fenced_over_mcp(
     """A channel entry's label is the channel's name, or its id while no name was read,
     as the workspace gave them: text the sync stores `imported` on every copy it writes.
     Fails when an entry of either channel kind names no class, or when the fence an MCP
-    answer passes through leaves its label as it is."""
+    answer passes through leaves its label as it is or changes the source's name
+    (`target_key`) or the channel's id (`ref`), which the confirmation takes."""
     from server.memory.domain.prompt_fence import fence_untrusted
 
     slack_sources.waiting("eng-slack", "C0API", "C0WEB")
@@ -2100,6 +2117,12 @@ def test_a_channel_entry_names_the_class_of_its_label_and_is_fenced_over_mcp(
     assert fenced["entries"] == [
         e | {"label": f"<<data label 0a1b2c3d>>\n{e['label']}\n<</data 0a1b2c3d>>"}
         for e in served["entries"]
+    ]
+    # Each address is served exactly as stored.
+    assert sorted((e["target_key"], e["ref"]) for e in fenced["entries"]) == [
+        ("eng-slack", "C0API"),
+        ("eng-slack", "C0WEB"),
+        ("ops-slack", "C0OPS"),
     ]
 
 

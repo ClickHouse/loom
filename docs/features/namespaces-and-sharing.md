@@ -1896,13 +1896,15 @@ name (folded, and what `memory.definitions.disputes` takes as `term`), `state` t
 dispute's state, and `label` its names joined by ", ", cut to 120 characters with "…" as
 the last. `agent` is `-`, `revision` null and `ref` empty: no definition of a dispute is
 preferred, so the entry names no memory. `waiting_since` is when the newest of its
-definitions was written. An entry carries nothing else of a definition: no key, id, hash,
-term as written, alias, body or declared scope. The names in `label` are text the
+definitions was written. An entry carries nothing else of a definition: no key, id,
+hash, term as written, alias, body or declared scope. The names in `label` are text the
 dispute's definitions hold, so the entry names in `source_class` the class they are read
-by: the strictest copied class of those definitions (`imported` over `external`) when one
-of them was copied from outside Loom. Over MCP the label of such an entry is fenced
-([provenance](provenance.md#copied-text-reaching-a-model)). An entry whose definitions
-were all written in Loom carries no `source_class`.
+by: the strictest copied class of those definitions (`imported` over `external`) when
+one of them was copied from outside Loom. Over MCP the label of such an entry is fenced
+([provenance](provenance.md#copied-text-reaching-a-model)). The `target_key` and `ref`
+of an entry of any kind are addresses, what a caller sends back to act on it, and are
+served as stored. An entry whose definitions were all written in Loom carries no
+`source_class`.
 
 `total` is the disputes listed. The kind is `capped`, and its total a floor, when the
 dispute read compared fewer definitions than the namespace holds (more than
@@ -2103,12 +2105,16 @@ state (`changed`, `moved`, `unresolved` or `missing`), `label` the section as
 `knowledge.get`'s `stale_sections` names it (at most 120 characters), or
 `(whole document)`, and `waiting_since` when the mark first alarmed. An entry
 names no commit, author, path or name of the code; `knowledge.get` serves those to a
-caller who reads the repository. A copy of a source that is withheld is neither listed
-nor counted. The count stops at 1,000 and is then `capped`. A writer settles a section
-by fixing the text where it is owned, or by confirming the mark with
-`knowledge.update_metadata` after reading the change. To a writer of the namespace, an
-entry also carries `open_drafts`: the document's drafts that wait for review, each with
-the sections publishing it clears, which the writer leaves to the draft
+caller who reads the repository. The label spells the document's headings, so an entry
+of a document copied from outside Loom names that document's class in `source_class`
+(`imported` for one that stores no class), and over MCP its label is fenced
+([provenance](provenance.md#copied-text-reaching-a-model)); an entry of a document
+written in Loom, or of the whole document, names none. A copy of a source that is
+withheld is neither listed nor counted. The count stops at 1,000 and is then `capped`. A
+writer settles a section by fixing the text where it is owned, or by confirming the mark
+with `knowledge.update_metadata` after reading the change. To a writer of the namespace,
+an entry also carries `open_drafts`: the document's drafts that wait for review, each
+with the sections publishing it clears, which the writer leaves to the draft
 ([reviewing drafts](./living-documents.md#reviewing-drafts)). It is null to a viewer and
 when the drafts could not be read, which the answer's `degraded` names as
 `open_drafts_unread`.

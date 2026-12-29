@@ -134,10 +134,10 @@ class Proposed:
     tags: tuple[str, ...]
     # As the write stores it: its `source_link` and `source_modified_at` folded in.
     metadata: Mapping[str, Any]
-    # The class the write would store over the live document: that document's when the
-    # write keeps its text, unless the write declares the text copied or its
-    # `derived_from` decides another (`writes._authored`); '' leaves the class out of the
-    # comparison, as a draft does.
+    # The class the write would store over the live document (`writes._stored_class`):
+    # for a write that keeps its text, that document's, the stricter of it and the
+    # write's when either is a copied class, or what a sent `derived_from` decides; ''
+    # leaves the class out of the comparison, as a draft does.
     source_class: str = ""
     # How the writer knows the text, as it declares it ('' unknown); None leaves it out of
     # the comparison: a write before every live process stores the class keeps the live

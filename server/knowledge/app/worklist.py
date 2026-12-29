@@ -47,7 +47,7 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import reports as reports_store
 from server.knowledge.store import sources as sources_store
 from server.memory.app.provenance import acting_actor
-from server.memory.domain.provenance import is_pipeline_actor
+from server.memory.domain.provenance import copied_of, is_pipeline_actor
 from server.memory.domain.worklist import (
     CHANNEL_PENDING_NOTICE,
     CHANNEL_PROPOSED,
@@ -453,8 +453,10 @@ async def stale_sections(
     parts are all back to the text is left out): the count up to `STALE_COUNT_CAP`, and
     at most `limit` of them, the oldest alarm first. Every reader of the namespace is
     answered the same. An entry holds the document's address, the mark's id and worst
-    state, and the section's address; no commit, author, path or name of the code. A
-    withheld document's sections are neither counted nor listed: both statements leave
+    state, and the section's address; no commit, author, path or name of the code. That
+    address spells the document's headings, so an entry that quotes one names the copied
+    class its document is read by (`_heading_class`), by which a reader fences the label.
+    A withheld document's sections are neither counted nor listed: both statements leave
     them out, so they take no place of the count or the page."""
     held = await copy_freshness.withheld(org, [namespace])
     counted = await document_marks.open_count(org, namespace, STALE_COUNT_CAP + 1, exclude=held.sql)
@@ -465,6 +467,15 @@ async def stale_sections(
     keys = sorted({(namespace, str(r["source_uri"])) for r in rows})
     indexes = await document_parses.section_index(org, keys)
     lookups = {k[1]: SectionLookup(from_record(r["sections"])) for k, r in indexes.items()}
+    labels = [_section_label(lookups.get(str(r["source_uri"])), r) for r in rows]
+    # The heads of the documents whose headings a label spells: the marks read above name
+    # no withheld copy.
+    quoting = sorted({str(r["source_uri"]) for r, label in zip(rows, labels, strict=True) if label})
+    heads = (
+        await documents_repo.head_columns(org, namespace, quoting, ("source_class",), deleted=False)
+        if quoting
+        else {}
+    )
     entries = [
         Entry(
             kind=STALE_SECTION,
@@ -475,17 +486,26 @@ async def stale_sections(
             ref=str(r["mark_id"]),
             revision=None,
             state=str(r["worst_state"]),
-            label=_section_label(lookups.get(str(r["source_uri"])), r),
+            label=label or WHOLE_DOCUMENT,
             waiting_since=r["since"],
+            source_class=_heading_class(heads.get(str(r["source_uri"]))) if label else None,
         )
-        for r in rows
+        for r, label in zip(rows, labels, strict=True)
     ]
     return total, capped, entries
 
 
 def _section_label(lookup: SectionLookup | None, row: dict[str, Any]) -> str:
-    address = section_address(str(row["section_key"]), row["section_path"], lookup)
-    return address[:LABEL_CHARS] if address else WHOLE_DOCUMENT
+    """The section's address as an entry's label holds it; '' for the document level."""
+    return section_address(str(row["section_key"]), row["section_path"], lookup)[:LABEL_CHARS]
+
+
+def _heading_class(head: Mapping[str, Any] | None) -> str | None:
+    """The copied class the headings of a document are read by, from its live `head`:
+    `imported` or `external` as the document stores it, `imported` for one that stores
+    no class Loom knows or has no live row (`provenance.copied_of`), and None for a
+    document written in Loom."""
+    return copied_of(str((head or {}).get("source_class") or "")) or None
 
 
 async def document_drafts_waiting(

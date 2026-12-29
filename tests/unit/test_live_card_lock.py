@@ -23,6 +23,7 @@ import pytest
 from server.cli.ops import rechunk_documents
 from server.core.errors import ValidationError
 from server.knowledge.api.models_knowledge import (
+    KnowledgeBulkAddInput,
     KnowledgeBulkDeleteInput,
     KnowledgeDedupResolveInput,
     KnowledgeDeleteInput,
@@ -233,11 +234,12 @@ def test_a_write_that_leaves_the_card_as_it_is_passes_and_any_change_is_refused(
 
 
 @pytest.mark.parametrize("declared", ["imported", "external"])
-def test_a_write_that_declares_a_cards_text_copied_is_refused(declared: str) -> None:
-    """Fails when another writer that sends a card's own fields again and declares its
-    text copied from outside Loom passes the lock: the card would stay the cards
-    writer's and store a class that writer never gave it. An internal rewrite, which
-    stores the card's class whatever its stamp declares, still passes."""
+@pytest.mark.parametrize("rewrite", [False, True])
+def test_a_write_that_declares_a_cards_text_copied_is_refused(rewrite: bool, declared: str) -> None:
+    """Fails when another writer that sends a card's own fields again under a copied
+    class passes the lock, as a request or as an internal rewrite: the card would stay
+    the cards writer's and store a class that writer never gave it. An internal rewrite
+    stamped with a class of Loom's own stores the card's class and still passes."""
     stamp = {
         "agent": "-",
         "user_id": "-",
@@ -247,13 +249,53 @@ def test_a_write_that_declares_a_cards_text_copied_is_refused(declared: str) -> 
     }
     head = _card()
     with pytest.raises(ValidationError) as e:
-        writes._plan(head, _as_stored(head), stamp)
+        writes._plan(head, _as_stored(head), stamp, keep_kind=rewrite)
     assert e.value.to_detail()["code"] == "LIVE_CARD_LOCKED"
-    rewritten = writes._plan(head, _as_stored(head), stamp, keep_kind=True)
+    own = {**stamp, "source_class": "asserted"}
+    rewritten = writes._plan(head, _as_stored(head), own, keep_kind=True)
     assert (rewritten.author["actor"], rewritten.author["source_class"]) == (
         LIVE_CARDS_ACTOR,
         "derived",
     )
+
+
+def _card_entry(head: Any) -> dict[str, Any]:
+    """A `knowledge.bulk_add` entry of `head`'s own fields."""
+    sent = _as_stored(head)
+    fields = ("source_uri", "content", "title", "description", "tags", "metadata")
+    return {f: getattr(sent, f) for f in fields}
+
+
+@pytest.mark.parametrize("declared", ["imported", "external"])
+def test_a_bulk_add_that_declares_a_cards_text_copied_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch, declared: str
+) -> None:
+    """`knowledge.bulk_add` plans each entry as a single write is planned, so the card's
+    lock decides an entry at a card's address. Fails when a batch whose entry sends the
+    card's own fields under a copied class stores a row or a chunk: the card would stay
+    the cards writer's under a class that writer never gave it. The same entry under the
+    writer's own class leaves the card as it is, so it passes, and the row it stores is
+    the cards writer's with the card's class."""
+    head = _card()
+    store = _Store(monkeypatch, head)
+    FakeLeases.install(monkeypatch)
+    entries = [_card_entry(head)]
+    copied = KnowledgeBulkAddInput(org=ORG, namespace=NS, source_class=declared, entries=entries)
+    with pipeline_actor("human:dana@example.com"):
+        with pytest.raises(ValidationError) as e:
+            asyncio.run(writes.handle_knowledge_bulk_add(copied))
+        assert e.value.to_detail()["code"] == "LIVE_CARD_LOCKED"
+        assert (store.documents, store.chunks) == ([], [])
+        own = KnowledgeBulkAddInput(org=ORG, namespace=NS, entries=entries)
+        asyncio.run(writes.handle_knowledge_bulk_add(own))
+    [row] = store.documents
+    assert (row["source_uri"], row["actor"], row["source_class"], row["content"]) == (
+        CARD,
+        LIVE_CARDS_ACTOR,
+        "derived",
+        head.content,
+    )
+    assert store.chunks and {c["source_class"] for c in store.chunks} == {"derived"}
 
 
 def test_a_rechunk_over_a_namespace_holding_a_card_cuts_it_again(

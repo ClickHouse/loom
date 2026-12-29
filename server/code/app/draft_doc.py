@@ -61,7 +61,13 @@ from server.knowledge.app import code_drafts, document_rules
 from server.knowledge.app import drafts as drafts_app
 from server.knowledge.app.code_drafts import CodeDraftResult, CodeDraftState
 from server.knowledge.domain import mark_notes
-from server.knowledge.domain.code_doc_meta import PURPOSE_LINE_CHARS_MAX, CodeDocMeta, meta_json
+from server.knowledge.domain.code_doc_meta import (
+    PURPOSE_FROM_MODEL,
+    PURPOSE_FROM_REPOSITORY,
+    PURPOSE_LINE_CHARS_MAX,
+    CodeDocMeta,
+    meta_json,
+)
 from server.knowledge.domain.decision_links import DECISION_LINKS_MIGRATION
 from server.llm import endpoint_posture
 from server.llm.client import LLMClient, get_llm_client_for_model, provider_key_missing
@@ -501,6 +507,7 @@ async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
         paths=(sf.scope.key,),
         tree_root=tree_root,
         purpose=purpose[0].text[:PURPOSE_LINE_CHARS_MAX] if purpose else "",
+        purpose_from=_purpose_origin(purpose_from, purpose),
     )
     n_facts = _count(cut) + len(purpose)
     note = dd.change_note(
@@ -559,6 +566,16 @@ def _flat(cut: dd.Cut) -> list[Fact]:
 
 def _count(cut: dd.Cut) -> int:
     return sum(len(fs) for fs in cut.listed.values())
+
+
+def _purpose_origin(purpose_from: dd.PurposeFrom, purpose: Sequence[Fact]) -> str:
+    """Where the purpose a draft prints came from, as its metadata records it
+    (`CodeDocMeta.purpose_from`), by which an index page reads that purpose
+    (`code_drafts.purpose_lines`): a model's, else the repository's (a docstring or a
+    README paragraph); '' for a draft that prints none."""
+    if not purpose:
+        return ""
+    return PURPOSE_FROM_MODEL if purpose_from == "model" else PURPOSE_FROM_REPOSITORY
 
 
 def _drafted_class(decided: str, purpose_from: dd.PurposeFrom, cut: dd.Cut) -> str:
@@ -1051,9 +1068,9 @@ async def _index(call: _Call, sf: ScopeFiles, *, head: str) -> DraftDocRow:
         note += dd.REPLACES_EDITS
     # An index page quotes no decision: its lines are its modules' purpose lines, each read
     # from the metadata of the module's code draft or live document (`purpose_lines`). It
-    # is stored with the strictest class those lines are read by: a line of the caller's
-    # own open draft by that draft's class, any other as copied text, so a read fences a
-    # page that prints text its drafter did not write.
+    # is stored with the strictest class those lines are read by: a line a model wrote for
+    # the caller's own open draft by that draft's class, any other as copied text, so a
+    # read fences a page that prints text its drafter did not write.
     printed = (line.source_class for line in lines.values() if line is not None and line.text)
     res = await _write(
         call, uri, title, content, meta, note, st, source_class=strictest_of("derived", *printed)

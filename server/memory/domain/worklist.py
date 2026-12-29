@@ -778,9 +778,9 @@ class Entry:
     """One waiting thing that is not a memory row. It holds no value or text of the
     thing it names but the names it quotes (under `NAMES_REPLACED` those of its mark, in
     `replaced`; in `label`, under `DECISION_OWNER_INACTIVE` the owner's, under
-    `definition_dispute` the names its definitions hold and under the channel kinds the
-    channel's), and no count but an entity kind's open suggestions or a decision kind's
-    open decisions, in `open_count`."""
+    `definition_dispute` the names its definitions hold, under the channel kinds the
+    channel's and under `STALE_SECTION` the section's headings), and no count but an
+    entity kind's open suggestions or a decision kind's open decisions, in `open_count`."""
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
@@ -833,7 +833,9 @@ class Entry:
     # label that quotes none. `definition_dispute`: the strictest copied class of the
     # dispute's definitions; None when each was written in Loom. `CHANNEL_PENDING_NOTICE`
     # and `CHANNEL_PROPOSED`: `imported`, the class of every copy the sync stores of the
-    # channel. None under every other kind.
+    # channel. `STALE_SECTION`: the copied class of the document whose headings the label
+    # spells; None for a document written in Loom and for an entry of the whole document.
+    # None under every other kind.
     source_class: str | None = None
     # On a stale section, to a writer of the namespace: the document's open drafts, each
     # with the marks publishing it clears; None to another reader and on other kinds.

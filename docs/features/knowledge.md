@@ -11986,15 +11986,15 @@ document's, character for character, answers `outcome: "unchanged"` with the liv
 and stores and embeds nothing, whatever revision it names: a client whose answer was lost
 sends the write again and gets the revision it stored. An edit of whitespace alone is
 stored, and so is a write that declares the text `imported` or `external` over a document
-of a weaker class, which then stores that class ([provenance](provenance.md#fields)). A
-`knowledge.update_metadata` with nothing to change and no `reindex` answers
-`unchanged` too. Without `expected_revision`, a write that sends the text the document
-holds is stored again as a new revision, so a reindex still runs. It keeps the document's
-author and its `ingested_at`, the time its text was written; a write of new text or of a
-new original takes the writer and the time of the write. A window whose embedding input (its
-context and text) is unchanged keeps its stored vector under the same embedding model, so
-an unchanged re-send costs no embedding call. Copies of one unchanged file that several
-sources keep in a mirror reuse each other's stored vectors.
+of a weaker class, which then stores the stricter of the two classes
+([provenance](provenance.md#fields)). A `knowledge.update_metadata` with nothing to change
+and no `reindex` answers `unchanged` too. Without `expected_revision`, a write that sends
+the text the document holds is stored again as a new revision, so a reindex still runs. It
+keeps the document's author and its `ingested_at`, the time its text was written; a write
+of new text or of a new original takes the writer and the time of the write. A window whose
+embedding input (its context and text) is unchanged keeps its stored vector under the same
+embedding model, so an unchanged re-send costs no embedding call. Copies of one unchanged
+file that several sources keep in a mirror reuse each other's stored vectors.
 
 The check runs under the source's claim, on the document read there, so once every replica
 runs this build, of any number of text writes that name one revision at most one is
@@ -12093,7 +12093,10 @@ A replaced version's chunks stay in `loom.chunks`, listed as retired in
 source's copy, a document `loom instance import` brought in, or a write that declared
 `source_class: imported`), the `knowledge_retired_purge` worker deletes them. For a
 document of any other class they stay until an erasure or an opt-in retention TTL
-removes them. The class is the one of the document's latest write.
+removes them. The class is the one of the document's latest write. A write that keeps a
+document's text and stores `imported` on it, and a draft published as `imported`,
+therefore make it a document whose replaced versions the worker deletes
+([provenance](provenance.md#fields)).
 
 | The imported document | Its retired versions are deleted                                       |
 | --------------------- | ---------------------------------------------------------------------- |
@@ -12163,9 +12166,10 @@ For each entry the op does one of two things:
   written, then the earlier versions at that address stop being searched, under both
   storage authorities. A change to the title, a tag or the source link alone is a
   replacement. So is a load that declares `imported` or `external` over a document of a
-  weaker class with the same text, which keeps its writer and stores that class. So is an
-  entry whose address still holds an earlier version's live chunks beside the current
-  one's, which a cut-off replacement or a write of a build one release behind leaves.
+  weaker class with the same text, which keeps its writer and stores the stricter of the
+  two classes. So is an entry whose address still holds an earlier version's live chunks
+  beside the current one's, which a cut-off replacement or a write of a build one
+  release behind leaves.
 
 Only the addresses a batch names are touched: a document the reload no longer names
 stays until `knowledge.delete` or `knowledge.bulk_delete` removes it. The op refuses a

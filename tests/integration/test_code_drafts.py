@@ -132,6 +132,7 @@ async def _draft(namespace: str, text: str, **fields: Any) -> Any:
         paths=("src",),
         tree_root="",
         purpose="The source tree.",
+        purpose_from="model",
     )
     return await write_code_draft(
         ORG,

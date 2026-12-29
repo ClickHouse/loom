@@ -313,22 +313,110 @@ def test_a_write_that_keeps_the_text_stores_the_copied_class_its_writer_declares
     assert other.author == _loader(declared)
 
 
-@pytest.mark.parametrize("content", ["text", "other"])
-def test_an_internal_rewrite_keeps_the_class_of_the_document_it_writes_again(
-    content: str,
-) -> None:
-    """A rewrite of a stored document (a key rewrite, a rechunk) sends its text again as
-    the sync declares its copies, which says nothing of a document a person wrote at the
-    address since. Fails when such a rewrite of the same text stores another class than
-    the document's, or when one of other text stores another than its stamp's."""
-    head = _head(**BO, source_class="asserted", author_kind="person")
-    plan = writes._plan(head, _body(content=content), _loader("imported"), kind="", keep_kind=True)
-    kept = content == head.content
-    assert plan.author == ({**BO, "source_class": "asserted"} if kept else _loader("imported"))
-    assert plan.author_kind == "person"
-
-
 BUILT_FROM = [{"source_uri": "kb://b.md", "revision": 1}]
+
+
+@pytest.mark.parametrize(
+    ("held", "stamped", "stored"),
+    [
+        ("imported", "derived", "imported"),
+        ("derived", "imported", "imported"),
+        ("asserted", "derived", "derived"),
+        ("asserted", "imported", "imported"),
+        ("external", "asserted", "external"),
+        ("derived", "asserted", "derived"),
+        ("asserted", "asserted", "asserted"),
+        # A head that stores no class is read as copied text, and a rewrite that declares
+        # no copied class leaves it as it is.
+        ("", "asserted", ""),
+        ("", "imported", "imported"),
+    ],
+)
+@pytest.mark.parametrize("content", ["text", "other"])
+def test_an_internal_rewrite_stores_the_stricter_of_its_stamps_class_and_the_documents(
+    content: str, held: str, stamped: str, stored: str
+) -> None:
+    """A rewrite of a stored document (a key rewrite, a rechunk, a speaker's erasure)
+    writes it again under the class its request is stamped with. Fails when one, of the
+    document's text or of other text, stores a weaker class than the document holds or
+    than its stamp declares; when one that keeps the text stores another author than the
+    document's, or one of other text another than its stamp's; or when either changes
+    the kind of the text."""
+    head = _head(**BO, source_class=held, author_kind="person")
+    plan = writes._plan(head, _body(content=content), _loader(stamped), kind="", keep_kind=True)
+    who = {**_loader(stamped), **(BO if content == head.content else {})}
+    assert plan.author == {**who, "source_class": stored}
+    assert plan.author_kind == "person"
+    # Over a deleted document, and at an address that holds none, the stamp's own class.
+    gone = head.model_copy(update={"superseded_at": WHEN})
+    for over in (gone, None):
+        fresh = writes._plan(over, _body(content=content), _loader(stamped), keep_kind=True)
+        assert fresh.author == _loader(stamped)
+
+
+def test_a_guarded_rewrite_settles_by_the_class_a_rewrite_stores() -> None:
+    """Fails when a rewrite that names the live revision settles by the class another
+    write would store: stamped with a stricter class than the document holds it stores
+    that class, so it is no unchanged write, where a write that is no rewrite keeps the
+    document's class of Loom's own and stores nothing."""
+    head = _head(**BO, source_class="asserted", revision=3)
+    guarded = _body(expected_revision=3)
+    rewritten = writes.settle_text(guarded, head, _loader("derived"), kind=None, rewrite=True)
+    assert rewritten is None
+    resent = writes.settle_text(guarded, head, _loader("derived"), kind=None)
+    assert resent is not None and resent.outcome == "unchanged"
+    same = writes.settle_text(guarded, head, _loader("asserted"), kind=None, rewrite=True)
+    assert same is not None and same.outcome == "unchanged"
+
+
+def _other_original() -> writes._Fresh:
+    """An original a write brings that is not the one `_filed` holds."""
+    return writes._Fresh(sha="sha-2", size=1, content_type="", filename="", b64="")
+
+
+def _filed(held: str) -> DocumentRow:
+    """A live document of class `held` that holds an original."""
+    return _head(**BO, source_class=held, author_kind="person", blob_path="sha-1")
+
+
+@pytest.mark.parametrize(
+    ("held", "declared", "stored", "built"),
+    [
+        # A copied class, the document's or the write's, is never stored as a weaker one.
+        ("imported", "asserted", "imported", "imported"),
+        ("imported", "derived", "imported", "imported"),
+        ("imported", "external", "imported", "imported"),
+        ("external", "asserted", "external", "external"),
+        ("external", "imported", "imported", "imported"),
+        ("derived", "external", "external", "external"),
+        ("asserted", "imported", "imported", "imported"),
+        # A head that stores no class is read as copied text.
+        ("", "asserted", "", ""),
+        ("", "external", "imported", "imported"),
+        # Neither class is copied: the uploader's own, and its list decides.
+        ("derived", "asserted", "asserted", "derived"),
+        ("asserted", "derived", "derived", "derived"),
+    ],
+)
+def test_a_new_original_sent_with_kept_text_leaves_copied_text_copied(
+    held: str, declared: str, stored: str, built: str
+) -> None:
+    """Fails when a write that sends a live document's own text with another original
+    stores that text under a weaker class than the copied one the document holds or the
+    write declares, with or without `derived_from`, so a read no longer fences it; when
+    text written in Loom takes another class than its uploader's; or when the row is not
+    its uploader's, at the write's own time."""
+    head, fresh = _filed(held), _other_original()
+    plan = writes._plan(head, _body(), _loader(declared), fresh, kind="")
+    assert plan.author == {**_loader(declared), "source_class": stored}
+    assert plan.written_at is None
+    listed = writes._plan(head, _body(derived_from=BUILT_FROM), _loader(declared), fresh, kind="")
+    assert listed.author == {**_loader(declared), "source_class": built}
+    # The original the document holds, sent again: the document's author, as with none.
+    again = writes._Fresh(sha="sha-1", size=1, content_type="", filename="", b64="")
+    kept = writes._plan(head, _body(), _loader(declared), again, kind="")
+    assert kept.author == writes._plan(head, _body(), _loader(declared), kind="").author
+    assert kept.author["actor"] == BO["actor"] and kept.written_at == WHEN
 
 
 @pytest.mark.parametrize(
@@ -373,6 +461,11 @@ def test_a_built_from_list_sent_with_kept_text_leaves_copied_text_copied(
         ("imported", "external", True),
         ("derived", "asserted", True),
         ("asserted", "derived", True),
+        # A weaker class than the copied one the document holds stores that one again.
+        ("imported", "asserted", True),
+        ("external", "derived", True),
+        ("", "asserted", True),
+        ("", "external", False),
     ],
 )
 def test_a_write_that_changes_only_the_class_it_stores_is_not_unchanged(
@@ -388,9 +481,10 @@ def test_a_write_that_changes_only_the_class_it_stores_is_not_unchanged(
     assert (settled is not None and settled.outcome == "unchanged") is unchanged
     entry = _KnowledgeBulkEntry(source_uri=head.source_uri, content=head.content)
     assert writes._leaves_as_is(entry, head, _loader(declared), None) is unchanged
-    # An internal rewrite stores the document's class whatever its stamp declares.
-    proposed = writes._proposed(_body(), _loader(declared), kind=None, head=head, rewrite=True)
-    assert proposed.source_class == held
+    # A guarded write that brings another original stores it, whatever class it declares.
+    filed = head.model_copy(update={"blob_path": "sha-1"})
+    resent = writes.settle_text(guarded, filed, _loader(declared), _other_original(), kind=None)
+    assert resent is None
 
 
 def test_a_write_that_keeps_the_text_and_sends_no_class_keeps_the_heads() -> None:
@@ -406,9 +500,9 @@ def test_a_write_that_keeps_the_text_and_sends_no_class_keeps_the_heads() -> Non
     replaced = writes._plan(head, _body(content="other"), STAMP, kind="person")
     assert replaced.evidence_class == ""
     # A guarded resend of the same fields without the class still settles unchanged.
-    same = writes._proposed(_body(), STAMP, kind="person", head=head)
+    same = writes._proposed(_body(), kind="person", source_class=head.source_class)
     assert write_outcome.holds_fields(head, same)
-    unset = writes._proposed(_body(evidence_class=""), STAMP, kind="person", head=head)
+    unset = writes._proposed(_body(evidence_class=""), kind="person", source_class="")
     assert not write_outcome.holds_fields(head, unset)
 
 
@@ -437,9 +531,9 @@ def test_a_resent_class_settles_as_the_class_the_write_stores(kind: str | None) 
     from server.knowledge.domain import write_outcome
 
     head = _head(evidence_class="inferred")
-    proposed = writes._proposed(_body(evidence_class="reported"), STAMP, kind=kind, head=head)
+    proposed = writes._proposed(_body(evidence_class="reported"), kind=kind, source_class="")
     assert write_outcome.holds_fields(head, proposed) is (kind is None)
-    same = writes._proposed(_body(evidence_class="inferred"), STAMP, kind=kind, head=head)
+    same = writes._proposed(_body(evidence_class="inferred"), kind=kind, source_class="")
     assert write_outcome.holds_fields(head, same)
 
 
@@ -488,8 +582,9 @@ def _upsert_args(
 def test_only_an_internal_rewrite_keeps_the_heads_kind(
     monkeypatch: pytest.MonkeyPatch, stamp: dict[str, str] | None, rewrite: bool, kept: bool
 ) -> None:
-    """An upsert that says it rewrites keeps the head's kind and class, whatever stamp it
-    carries; any other upsert decides them from its writer, read once for the write."""
+    """An upsert that says it rewrites keeps the head's kind and evidence class, whatever
+    stamp it carries; any other upsert decides them from its writer, read once for the
+    write."""
     seen, reads = _upsert_args(monkeypatch, stamp, rewrite)
     assert (seen["keep_kind"], seen["writer_kind"], len(reads)) == (kept, "person", 1)
 
