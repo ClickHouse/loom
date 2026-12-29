@@ -795,11 +795,11 @@ run apart from the grading request (`run._policy_apart`), and nothing of their w
 the grader of a row it is not served:
 
 - The grader's label scope of the namespace, which narrows the answer, is read once before
-  the rules, for every grade whose runs used a memory, and the request's memo of it
-  answers the rules' own read (`whole_rows` names the namespace by it). That read and the
-  rules run as private work: their statements count in no part of `Server-Timing` or of
-  the request's ledger row, and a grade reads the same whether or not a hidden proposal
-  waits at the key.
+  the rules, for every grade whose runs used a memory, as the request's own work, and the
+  request's memo of it answers the rules' own read (`whole_rows` names the namespace by
+  it). The rules run as private work: their statements count in no part of
+  `Server-Timing` or of the request's ledger row, so a grade reads the same whether or not
+  a hidden proposal waits at the key.
 - The rows they decide are noted for no audit or ledger row of the request
   (`audit_label.unnoted`). Each decision's own audit row carries its row's label
   (`audit_label.subject_field`), so a reader the label hides is not served it.

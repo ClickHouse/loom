@@ -1982,21 +1982,18 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
 async def _grader_scope(org: str, namespace: str) -> label_scope.LabelScope | None:
     """The caller's label scope over `namespace`, which narrows the answer's decisions
     (`_decisions_served`), read before the rules run and whatever they find: the request's
-    memo of it (`namespace_labels.scope_memo`) then answers the rules' own read, so
-    whether the request is marked unverified does not depend on a hidden proposal waiting
-    at a graded key. Read as private work, as the rules run (`_policy_apart`). None when
-    it cannot be read; that, or a scope that rests on a grant check that could not be
-    verified, marks the request unverified."""
+    memo of it (`namespace_labels.scope_memo`) then answers the rules' own read. So the
+    request's statements and whether it is marked unverified do not depend on a hidden
+    proposal waiting at a graded key, and the read is the request's own work: its
+    statements count in the request's parts, its loader logs, and a scope that rests on a
+    grant check that could not be verified marks the request unverified. None when it
+    cannot be read, which marks the request unverified too."""
     try:
-        with private_work():
-            label, unverified = await noting_unverified(label_scope.scope(org, [namespace]))
+        return await label_scope.scope(org, [namespace])
     except Exception as e:  # noqa: BLE001 — the grade landed; an unread label scope names no decision
         log.warning("run.grade: label scope of %s unread: %s", namespace, e)
         note_answered_unverified()
         return None
-    if unverified:
-        note_answered_unverified()
-    return label
 
 
 async def _policy_apart(org: str, namespace: str, keys: list[str], ch: Any) -> list[PolicyDecision]:

@@ -539,12 +539,13 @@ def _grading(
         finally:
             picking.pop()
 
-    loads: list[bool] = []
+    loads = 0
 
     async def grader_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        nonlocal loads
         count()  # the loader reads the removals and the grants
-        loads.append(bool(picking))
-        if case == "unreadable" and len(loads) == 1:
+        loads += 1
+        if case == "unreadable" and loads == 1:
             raise OverloadedError("the grants could not be read")
         if case == "unverified" or (case == "unverified_in_policy" and picking):
             fail_closed.note_answered_unverified()
@@ -637,9 +638,9 @@ async def test_a_grade_counts_the_same_work_whether_or_not_a_hidden_proposal_wai
 ) -> None:
     """The key a graded run used holds nothing, then a pending proposal the grader is not
     served, which the owner policy rejects. The grade's `Server-Timing` and its request's
-    statement counters read the same both times: the rules' statements, and the label
-    scope's for the answer, count on no grading request. Fails when they do, which tells
-    the grader a hidden proposal waits at the key."""
+    statement counters read the same both times: the label scope's read for the answer
+    counts on every grade whose runs used a memory, and the rules' statements on none.
+    Fails when they differ, which tells the grader a hidden proposal waits at the key."""
     from server.transport.http import server_timing_header
 
     grade = _grading(bench, monkeypatch, "hidden")
@@ -653,7 +654,8 @@ async def test_a_grade_counts_the_same_work_whether_or_not_a_hidden_proposal_wai
     await bench.seed(_row(1, "trial", "a fact on trial", removed=[_REMOVAL]))
     assert await work() == unused
     assert (await bench.table())[("trial", _id(1))][0] == "rejected"
-    assert unused == (1, 1000, 'app;dur=0, ch;dur=1.0;desc="1 statement, 1 kB"')
+    # The read of the runs and the read of the label scope.
+    assert unused == (2, 2000, 'app;dur=0, ch;dur=2.0;desc="2 statements, 2 kB"')
 
 
 @needs_clickhouse
@@ -716,15 +718,56 @@ async def test_a_grade_reads_its_label_scope_once_and_is_marked_alike_whether_a_
 
 
 @needs_clickhouse
+async def test_a_grade_logs_the_outage_of_label_removals_its_scope_meets(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The grader's label scope, under the loader a server installs, is the first read of
+    the process to meet an org whose label removals cannot be read. The loader's one
+    warning of that outage is logged, as the grade reads the scope as its own work. Fails
+    when the read runs as private work, which drops the warning, after which the process
+    warns of the outage no more until a read succeeds."""
+    import logging
+
+    from server.auth import context, namespace_labels
+    from server.core import diagnostics, grant_cache, label_scope
+    from server.core.label_scope import LabelScope
+
+    grade = _grading(bench, monkeypatch, "hidden")
+    grader = principal(subject="t", service_account=False)
+    monkeypatch.setattr(context, "current_auth", lambda: grader)
+
+    async def down(_org: str) -> Any:
+        raise RuntimeError("the removals could not be read")
+
+    async def no_shadows(_org: str, found: LabelScope) -> LabelScope:
+        return found
+
+    grant_cache.clear()
+    monkeypatch.setattr(namespace_labels, "_unread_at", {})
+    monkeypatch.setattr(namespace_labels, "_load_removals", down)
+    monkeypatch.setattr(namespace_labels, "_with_shadows", no_shadows)
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    namespace_labels.scope_memo.set(None)  # a new request's memo, as a bound caller's
+    caplog.handler.addFilter(diagnostics.public_log)  # as the server's logging config does
+    with caplog.at_level(logging.WARNING):
+        out, _bag = await grade(run_id="r1")
+    assert (out.memories_counted, out.proposals_decided) == (1, [])
+    warned = [r.getMessage() for r in caplog.records]
+    assert len([m for m in warned if m.startswith("label removals of org o unread")]) == 1
+    assert namespace_labels.removals_unread("o")
+
+
+@needs_clickhouse
 async def test_a_grade_whose_rules_fail_after_an_unverified_check_stays_unverified(
     bench: _Bench, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The rules read the grader's label scope to pick the proposal on trial, and it rests
     on a grant check that could not be verified; then the rejection's insert fails. The
     grade answers with no decision and nothing in `degraded`, the failure is logged once
-    the private work ends, every context the rules ran under is the request's again, and
-    the request stays marked unverified. Fails when the failure drops that mark, which
-    files the grade as answered whole."""
+    the private work ends, and the request stays marked unverified. Its own work is noted
+    again after it: a labelled row noted then labels the audit row that names it, and a
+    check that could not be verified marks the request. Fails when the failure drops that
+    mark, which files the grade as answered whole."""
     import logging
 
     from server.auth import fail_closed
@@ -748,10 +791,14 @@ async def test_a_grade_whose_rules_fail_after_an_unverified_check_stays_unverifi
         "run.grade: proposal policy failed for n: the insert failed"
     ]
     assert bag.answered_unverified
+    trial = {"memory_key": "trial"}
+    assert audit_label.FIELD not in audit_label.stored_subject("o", "n", trial)
+    audit_label.note({"org": "o", "memory_key": "trial", **_TRIAL_LABEL})
+    assert audit_label.stored_subject("o", "n", trial)[audit_label.FIELD] == [_TRIAL_LABEL]
+    bag.answered_unverified = False
+    fail_closed.note_answered_unverified()
+    assert bag.answered_unverified
     assert request_work.current() is bag
-    assert not diagnostics.codes_only()
-    assert not audit_label._unnoted.get()
-    assert fail_closed._heard.get() is None
 
 
 async def test_a_policy_that_cannot_be_read_reads_as_manual_and_says_so(
