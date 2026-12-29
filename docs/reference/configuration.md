@@ -1359,6 +1359,13 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_CONTENT_TRAINING_CHECK_SECONDS` | `float` | `600.0` | live | Seconds between a slice's training checks, each started by a batch of its namespace's lowest writer bucket on the shard, or at the end of this window for a batch inside it: a check counts the slice's code rows. |
 | `LOOM_CONTENT_TRAINING_SAMPLE_ROWS` | `int` | `1048576` | live | Most vectors a training's sample holds, as int8 values in memory: 1 GiB at 1,024 dimensions. A training gives a slice at most one list per 76 of them. A server's processes run one sample and k-means at a time, which hold the sample and about half as much again: keep that within the memory a pod spares beside its web processes. |
 | `LOOM_CONTENT_RELIST_PAGE_ROWS` | `int` | `10000` | live | Code rows a training's re-list, a centre recompute and a coverage check read at a time, with their int8 vectors. |
+| `LOOM_CONTENT_EMBED_DRAIN_INTERVAL_SECONDS` | `int` | `10` |  | Seconds between passes of the embedding drain, which sends each content shard's queued chunks to the content embedder and steps the namespaces that change model (docs/architecture/content-shards.md#the-embedding-drain). |
+| `LOOM_CONTENT_EMBED_DRAIN_PASS_SECONDS` | `int` | `300` |  | Seconds one embedding drain pass may run: each shard's turn takes an even share of what is left. |
+| `LOOM_CONTENT_EMBED_DRAIN_LEASE_TTL_SECONDS` | `int` | `30` |  | Seconds a shard's embedding drain lease, and the lease of the model switches' steps, live past their last renewal. |
+| `LOOM_CONTENT_EMBED_DRAIN_BATCH_CHUNKS` | `int` | `1000` | live | Most chunks one drain batch sends to the embedder, whose keys it unwraps in one statement. |
+| `LOOM_CONTENT_EMBED_DRAIN_READ_CHUNKS` | `int` | `10000` | live | Queued chunks a shard's drain reads ahead: its round-robin runs over as many orgs as this holds a batch of, reads each an even share at a time, at least a batch, and moves on to the next orgs once it picked this many. |
+| `LOOM_CONTENT_EMBED_DRAIN_QUANTUM_TOKENS` | `int` | `8192` | live | Tokens a round of the drain's round-robin gives each org with queued chunks, times its weight (`/v1/admin/content_embedding.set`): with a chunk, the most an org takes ahead of its share. |
+| `LOOM_CONTENT_EMBED_BUDGET_READ_SECONDS` | `float` | `60.0` | live | Seconds the drain keeps its read of the tokens an org with a daily embedding budget was sent today, beside the tokens it sent since: each process draining one of the org's shards may send what was left at its read, so P of them may pass the budget by P - 1 times that, plus a batch each. |
 
 ### Outbound screen (answers bound for an audience wider than the asker)
 

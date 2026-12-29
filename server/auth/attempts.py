@@ -12,7 +12,10 @@ What a refused attempt costs is bounded per process: a key this process saw
 over its limit is refused without a query for `_KNOWN_OVER_S`, and at most
 `auth_attempts_concurrency` checks run at once (`slot`), so a burst waits,
 then is refused (429; 503 for an exchange), instead of taking the ClickHouse
-pool every route shares.
+pool every route shares. The slots are a `TenantPool`, so they keep the
+tenant reserve: a check counts under the tenant key of its request, which is
+the org of an op that mails and "-" on a route that runs before a token is
+verified, and a token exchange under the org of its trust.
 
 Under the Postgres authority the attempts are counts of `loom.auth_attempts` in
 Postgres, on its clock (`server.auth.pg_attempts`), copied from ClickHouse at the
@@ -33,6 +36,7 @@ import hmac
 import ipaddress
 import math
 import time
+import weakref
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -47,12 +51,14 @@ from server.core.datetimes import to_naive_utc
 from server.core.errors import BackendUnavailableError
 from server.core.repo_base import _default_client
 from server.core.single_flight import SingleFlight
+from server.core.slots import loop_value
+from server.core.tenant_pool import TenantPool, current_key
 from server.core.ttl_cache import TtlCache
 
 TABLE = "loom.auth_attempts"
 # Seconds a key seen over its limit is refused here without a query.
 _KNOWN_OVER_S = 10.0
-# Seconds a check waits for a free slot before it is refused.
+# Seconds a check waits for a slot its key may take before it is refused.
 _SLOT_WAIT_S = 1.0
 # The kinds that count over a day (a row's kind less a `.ok` suffix); every other kind
 # counts over at most an hour (`tests/unit/test_attempt_windows.py`). The upgrade's copy
@@ -65,7 +71,7 @@ _FULL_FOR_S = 900.0  # not a setting: a health hint, as long as claims._FULL_FOR
 
 
 class Busy(Exception):
-    """Every auth-check slot of this process stayed taken for `_SLOT_WAIT_S`."""
+    """No auth-check slot its key may take came free within `_SLOT_WAIT_S`."""
 
 
 @dataclass(frozen=True)
@@ -163,21 +169,24 @@ async def release(admission: Admission) -> None:
 
 
 @asynccontextmanager
-async def slot() -> AsyncIterator[None]:
-    """One of this process's `auth_attempts_concurrency` auth checks; raises
-    Busy when none frees within `_SLOT_WAIT_S`."""
-    sem = _semaphore()
-    try:
-        await asyncio.wait_for(sem.acquire(), _SLOT_WAIT_S)
-    except TimeoutError as e:
-        raise Busy from e
+async def slot(key: str | None = None) -> AsyncIterator[None]:
+    """One of this process's `auth_attempts_concurrency` auth checks, counted under `key`
+    (the org of a proved trust) or, with none, under the tenant key of the running request
+    (`tenant_pool.current_key`: the org of an op, "-" on a route that runs before a token
+    is verified). Raises Busy when the pool hands that key none within `_SLOT_WAIT_S`."""
+    pool, key = _slots(), key or current_key()
+    if not await pool.enter(_SLOT_WAIT_S, key):
+        raise Busy
     try:
         yield
     finally:
-        sem.release()
+        pool.give(key)
 
 
-_sem: tuple[Any, asyncio.Semaphore] | None = None
+# The auth check slots of each running loop: a test, and a command, run loops of their own.
+_SLOTS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, TenantPool] = (
+    weakref.WeakKeyDictionary()
+)
 # (kind, key digest) → clock time until which it is known over its limit. The clock is
 # wall time (`_clock`), so the cache keeps no expiry of its own.
 _known_over: TtlCache[tuple[str, str], float] = TtlCache(
@@ -185,15 +194,11 @@ _known_over: TtlCache[tuple[str, str], float] = TtlCache(
 )
 
 
-def _semaphore() -> asyncio.Semaphore:
-    """The slots of the running event loop (a test runs several loops)."""
+def _slots() -> TenantPool:
+    """The running loop's auth check slots, which keep the tenant reserve."""
     from server.settings import settings
 
-    global _sem
-    loop = asyncio.get_running_loop()
-    if _sem is None or _sem[0] is not loop:
-        _sem = (loop, asyncio.Semaphore(settings.auth_attempts_concurrency))
-    return _sem[1]
+    return loop_value(_SLOTS, lambda: TenantPool(lambda: settings.auth_attempts_concurrency))
 
 
 def _clock() -> float:

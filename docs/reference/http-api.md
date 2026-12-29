@@ -308,6 +308,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/cell.subject_revoke` | `platform_admin automation bot` | Revoke one exact global subject through the ordinary subject revocation owner. |
 | `POST /v1/admin/claim_release` | `org_admin` | Release a self-signup claim: revoke its grants, clear the owner, deactivate it; the name stays reserved. |
 | `POST /v1/admin/consumers` | `platform_admin` | Per-consumer calls, error rate, p50, spend and outcome feedback over each requested window — read-only aggregates over agent_events and code_search_outcome, joined by consumer name, of the orgs and namespaces the caller may read. |
+| `POST /v1/admin/content_embedding.set` | `platform_admin` | Set or clear an org's content embedding controls on every server process. |
 | `POST /v1/admin/events.tail` | `platform_admin` | Recent rows from `loom.agent_events` for live debugging, of the orgs and namespaces the caller may read. |
 | `POST /v1/admin/fleet.cost` | `platform_admin` | Top-N tenants by attributed cost over a window, over the orgs the caller may read and, grouped by namespace or agent, the namespaces the caller may read. |
 | `GET /v1/admin/models` | `platform_admin` | The LLM and embedding settings in force and any change pending, without the saved credentials. |

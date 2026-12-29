@@ -620,6 +620,65 @@ def test_an_answer_tells_a_projection_it_could_not_read_from_none(drive: Drive) 
     assert got is not None and got.backfill_hours == 1.0 and not unread
 
 
+def _unserved(src: KnowledgeSource, *, left_s: float = 30.0) -> KnowledgeSourceTranscription | None:
+    """What a source whose probe answers no count is told of its media, after a probe that
+    left `left_s` of its bound."""
+
+    async def run() -> KnowledgeSourceTranscription | None:
+        deadline = asyncio.get_running_loop().time() + left_s
+        return await media_projection.unserved(
+            src, source_probes.Probe(documents=0, deadline=deadline)
+        )
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("backend", "price", "gate", "route"),
+    [
+        (None, 0.006, True, "none"),
+        ("local", 0.006, False, "none"),  # not every replica transcribes a source's media
+        ("openai_compatible", None, True, "unpriced"),
+        ("local", 0.006, True, None),
+        ("openai_compatible", 0.006, True, None),
+        ("local", 0.006, None, None),  # the replicas cannot be read
+    ],
+)
+def test_a_source_that_lists_as_its_owner_is_told_only_a_route_that_leaves_media_untranscribed(
+    drive: Drive,
+    routed: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str | None,
+    price: float | None,
+    gate: bool | None,
+    route: str | None,
+) -> None:
+    """Fails when a connected source's answer lists or counts what its owner's account
+    holds, or says nothing when no transcriber, or only an unpriced one, takes its media."""
+    routed.update(backend=backend, gate=gate)
+    monkeypatch.setattr(settings, "knowledge_stt_price_per_minute_usd", price)
+    drive.files = [_video("v1", HOUR_MS)]
+    drive.items = {"a1": _audio("a1")}
+    got = _unserved(_drive(credential_mode="connected", items=[{"type": "file", "id": "a1"}]))
+    assert drive.queries == [] and drive.looked_up == []
+    if route is None:
+        assert got is None
+        return
+    assert got is not None and got.route == route
+    assert (got.files_counted, got.backfill_hours, got.audio_hours_per_window) == (0, 0.0, None)
+    assert (got.fits, got.cut, got.estimated) == (True, False, False)
+    assert (got.cost_usd_per_window, got.backfill_cost_usd) == (None, None)
+    assert got.daily_quota_hours == 1.0
+
+
+def test_a_route_read_past_the_probes_bound_tells_a_connected_source_nothing(
+    drive: Drive, routed: dict[str, Any]
+) -> None:
+    routed.update(backend=None, slow=True)
+    assert _unserved(_drive(credential_mode="connected"), left_s=-1.0) is None
+    assert _unserved(_drive(credential_mode="connected")) is not None
+
+
 # ---- a recording source ------------------------------------------------------------------
 
 USERS = [f"person{n}@example.com" for n in range(50)]

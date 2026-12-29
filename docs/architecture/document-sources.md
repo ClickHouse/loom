@@ -2974,7 +2974,11 @@ can read:
 - A mirrored source's probe answers reachability, the number of items checked and codes,
   never a count, a sample of titles or a summary that names a file, since it lists as
   the owner or as crawled people; which items were checked goes only to a connected
-  source's owner and a platform admin.
+  source's owner and a platform admin. Of a connected Drive source's audio and video,
+  its add's dry run and its owner's check answer only the transcription `route`, when
+  it is `none` (no transcriber takes them) or `unpriced` (the files a remote route with
+  no price takes are not transcribed), with nothing counted
+  ([transcribed audio and video](../features/knowledge.md#transcribed-audio-and-video)).
 - To anyone else, a mirrored source's probe, status and `sync_now` answer only
   source-level codes, whether the credential and its scopes work and `owner_inactive`,
   and depend only on source-level conditions, so a held-back code reads as a clean sync.
