@@ -1147,8 +1147,8 @@ async def test_a_branch_widened_since_the_freeing_chose_it_keeps_what_it_names(
 
 
 def _worker_pass(monkeypatch: pytest.MonkeyPatch, entries: list[Any]) -> list[str]:
-    """`ingest_pass._run` over `entries` with a ClickHouse worker's wiring; the namespaces
-    whose commits it indexes (`_run_repo`), in order."""
+    """`ingest_pass._run` over `entries` with a worker's wiring; the namespaces whose commits
+    it indexes (`_run_repo`), in order."""
     from server.code.app.index import ingest_pass, repo_registry
     from server.core import org_registry
 
@@ -1178,7 +1178,6 @@ def _worker_pass(monkeypatch: pytest.MonkeyPatch, entries: list[Any]) -> list[st
     monkeypatch.setattr(ingest_pass, "_without_indexed_elsewhere", same)
     monkeypatch.setattr(ingest_pass, "_without_unsandboxed", lambda repos_, _r: repos_)
     monkeypatch.setattr(ingest_pass.shards, "owned", same)
-    monkeypatch.setattr(ingest_pass.pg, "enabled", lambda: False)
     monkeypatch.setattr(repo_registry, "refresh_db_repos", nothing)
     monkeypatch.setattr(org_registry, "work_refused", no_refusal)
     monkeypatch.setattr(org_registry, "taken", lambda repos_, *_: repos_)
@@ -1197,8 +1196,8 @@ async def _nothing(*_: Any, **__: Any) -> None:
 async def test_a_worker_pass_does_not_serve_a_shared_branch_a_pin_holds(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A ClickHouse worker pass holds no refresh lease: it takes the one a pin waits for, and a
-    branch whose lease is held waits for the next pass."""
+    """A pass takes the refresh lease a pin waits for, and a branch whose lease is held waits
+    for the next pass."""
     from server.code.app.index import ingest_pass
     from server.code.app.index.grants import refresh_claim
     from server.code.app.index.pass_budget import CodeIngestResult
@@ -1214,12 +1213,12 @@ async def test_a_worker_pass_does_not_serve_a_shared_branch_a_pin_holds(
     assert ran == ["own", "own", "shared"]
 
 
-async def test_a_worker_pass_holds_the_claim_of_the_branch_it_serves_and_no_other(
+async def test_a_worker_pass_holds_the_lease_of_the_branch_it_serves(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """While the pass indexes one entry of the store, a pin, a removal or a restriction of
-    another entry of the pass is not refused, and the entry it serves refuses them: a shared
-    branch, and an index with rows of its own the pass copies into the store."""
+    that entry is refused: a shared branch, and an index with rows of its own the pass copies
+    into the store. Every lease is given up once the pass is done."""
     from server.code.app.index import ingest_pass
     from server.code.app.index.grants import refresh_claim
     from server.code.app.index.pass_budget import CodeIngestResult
@@ -1227,39 +1226,32 @@ async def test_a_worker_pass_holds_the_claim_of_the_branch_it_serves_and_no_othe
     from server.core import leases
     from server.core.errors import ValidationError
 
-    _repo, org, store, own, entries = env
-    other = repo_config(org=org, namespace="shared2", repo=REPO, content_store=store)
-    monkeypatch.setitem(repos._content_stores, (org, "shared2"), store)
-    ran = _worker_pass(monkeypatch, [*entries, other])
+    _repo, org, _store, _own_cfg, entries = env
+    ran = _worker_pass(monkeypatch, entries)
     during: list[tuple[str, bool]] = []
     run_repo = ingest_pass._run_repo
 
     async def serving(cfg: Any, *args: Any) -> None:
         mine = await leases.has_live_holder(refresh_lease_name(org, cfg.namespace))
         during.append((cfg.namespace, mine))
-        for ns in ("own", "shared", "shared2"):
-            if ns == cfg.namespace:
-                with pytest.raises(ValidationError):  # the branch being served is held
-                    async with refresh_claim(org, ns):
-                        raise AssertionError("refused")
-            else:  # another shared branch of the pass is not
-                async with refresh_claim(org, ns):
-                    pass
+        with pytest.raises(ValidationError):
+            async with refresh_claim(org, cfg.namespace):
+                raise AssertionError("refused")
         await run_repo(cfg, *args)
 
     monkeypatch.setattr(ingest_pass, "_run_repo", serving)
     await ingest_pass._run(CodeIngestResult())
 
-    assert ran == ["own", "shared", "shared2"]
-    assert during == [("own", True), ("shared", True), ("shared2", True)]
-    for ns in ("own", "shared", "shared2"):
+    assert ran == ["own", "shared"]
+    assert during == [("own", True), ("shared", True)]
+    for ns in ("own", "shared"):
         assert not await leases.has_live_holder(refresh_lease_name(org, ns)), "given up after"
 
 
 async def test_a_pin_or_a_restriction_of_an_index_the_pass_copies_is_refused_busy(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A ClickHouse worker pass copies an index with rows of its own into its repository's
+    """A worker pass copies an index with rows of its own into its repository's
     store under the index's refresh lease, so a pin of the index, or a restriction, which take
     that lease, are refused busy while the copy runs, and nothing of theirs is written."""
     from server.code.app.index import history_bound, ingest_pass, tier_lags
@@ -1295,53 +1287,6 @@ async def test_a_pin_or_a_restriction_of_an_index_the_pass_copies_is_refused_bus
     await ingest_pass._run(CodeIngestResult())
 
     assert during == [True], "the copy runs under the index's refresh lease"
-    assert await _store_rows(repo, org, store) == {"alpha": 3072}
-    assert not await leases.has_live_holder(refresh_lease_name(org, "own")), "given up after"
-
-
-async def test_an_index_a_pass_chose_before_the_first_shared_branch_is_copied_only_under_its_lease(
-    env: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A ClickHouse worker pass that chose an index before its repository's first shared branch
-    was added holds no refresh lease for it: that pass does not copy it, and the next pass,
-    which takes the lease first, does."""
-    from server.code.app.index import history_bound, ingest_pass, tier_lags
-    from server.code.app.index.pass_budget import CodeIngestResult, RepoPass
-    from server.code.app.ingest import refresh_lease_name
-    from server.core import leases
-
-    repo, org, store, own, entries = env
-    shared = entries[1]
-    await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha")])
-    registry = [own]  # no shared branch yet
-    monkeypatch.setattr(repos, "registry_repos", lambda: registry)
-    monkeypatch.setattr(repos, "_content_stores", {})
-    ran = _worker_pass(monkeypatch, [own])
-    during: list[bool] = []
-
-    async def plan(cfg: Any, *_: Any) -> Any:
-        ran.append(cfg.namespace)
-        if shared not in registry:  # the first shared branch is added while the pass serves own
-            registry.append(shared)
-            repos._content_stores[(org, "shared")] = store
-        return RepoPass(cfg=cfg, repo=repo, head="a" * 40, watermark="a" * 40, self_service=False)
-
-    async def copying(cfg: Any, repo_: Any, budget: Any) -> None:
-        during.append(await leases.has_live_holder(refresh_lease_name(org, cfg.namespace)))
-        await fill(cfg, repo_, budget)
-
-    fill = store_fill.fill_when_owed
-    monkeypatch.setattr(ingest_pass, "_run_repo", plan)
-    monkeypatch.setattr(store_fill, "fill_when_owed", copying)
-    monkeypatch.setattr(tier_lags, "publish", _nothing)
-    monkeypatch.setattr(history_bound, "publish", _nothing)
-
-    await ingest_pass._run(CodeIngestResult())
-    assert during == [], "no copy without the index's refresh lease"
-    assert await _store_rows(repo, org, store) == {}
-
-    await ingest_pass._run(CodeIngestResult())
-    assert during == [True], "the next pass copies it under the lease"
     assert await _store_rows(repo, org, store) == {"alpha": 3072}
     assert not await leases.has_live_holder(refresh_lease_name(org, "own")), "given up after"
 

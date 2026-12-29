@@ -530,9 +530,9 @@ async def _an_entry_replaced_meanwhile_is_refused(s: Any) -> None:
     await refused(chosen=s.shared)  # the index phase and the heal, by the entry they read
     result = CodeIngestResult()
     s.entries[1] = s.shared
-    assert await ingest_pass._Claims(result, takes=True).take(s.shared) is False
-    assert await ingest_pass._Claims(result, takes=False).take(s.shared) is False
-    assert await ingest_pass._Claims(result, takes=False).take(other) is True
+    assert await ingest_pass._registry_read_again([s.shared], result)  # as under the leases
+    assert await ingest_pass._Routes().take(s.shared) is False
+    assert await ingest_pass._Routes().take(other) is True
     assert result.errors == []
     await _nothing_of(s, "shared")
 
@@ -607,26 +607,24 @@ async def _a_writer_of_a_pinned_branch_goes_on_without_a_claim(s: Any) -> None:
 async def _the_pass_skips_a_removed_entry(s: Any) -> None:
     _strictly_read_as_removed(s)
     result = CodeIngestResult()
-    polling = ingest_pass._Claims(result, takes=True)
-    assert await polling.take(s.shared) is False, "removed after the pass chose it"
-    # A code.refresh and a Postgres pass read the registry again before they serve.
-    refreshing = ingest_pass._Claims(result, takes=False)
-    assert await refreshing.take(s.shared) is False
+    # The pass reads the registry again under the leases, before it takes a route.
+    assert await ingest_pass._registry_read_again([s.shared], result)
+    assert await ingest_pass._Routes().take(s.shared) is False, "removed after the pass chose it"
     assert result.errors == [], "a removal is no error of the pass"
 
 
-async def _the_pass_follows_the_route_the_claim_read(s: Any) -> None:
+async def _the_pass_follows_the_route_read_under_its_lease(s: Any) -> None:
     _strictly_read_as(s, "")
-    claims = ingest_pass._Claims(CodeIngestResult(), takes=True)
+    assert await ingest_pass._registry_read_again([s.shared], CodeIngestResult())
+    routes = ingest_pass._Routes()
     try:
-        assert await claims.take(s.shared)
-        assert content_store.granted_route(s.org, "shared") == ""
-        await _written_by_claim(s)
+        assert await routes.take(s.shared)
+        assert content_store.granted_route(s.org, "shared") is None, "rows of its own"
+        await s.repo.insert_rows("code_chunks", [_own(s.org, "a.py", "f", "alpha", ns="shared")])
     finally:
-        await claims.close()
+        routes.close()
     assert await _count(s, "code_chunks", "shared") == 1
     assert await _count(s, "code_chunk_members", "shared") == 0
-    assert content_store.granted_route(s.org, "shared") is None
 
 
 async def _a_shared_branch_without_a_claim_is_refused(s: Any) -> None:
@@ -674,7 +672,7 @@ ROUTED: dict[str, Driver] = {
         _writer_follows_the_route_the_claim_read
     ),
     "the worker pass (poller, refresh, both authorities)": (
-        _the_pass_follows_the_route_the_claim_read
+        _the_pass_follows_the_route_read_under_its_lease
     ),
     "a writer of an entry removed meanwhile": _a_writer_of_a_removed_entry_gets_no_grant,
     "an entry replaced meanwhile": _an_entry_replaced_meanwhile_is_refused,
@@ -755,9 +753,8 @@ async def _writer_while_held(s: Any) -> None:
 
 async def _pass_while_held(s: Any) -> None:
     async with grants.refresh_claim(s.org, "shared"):
-        claims = ingest_pass._Claims(CodeIngestResult(), takes=True)
-        assert await claims.take(s.shared) is False, "the branch waits for the next pass"
-        assert content_store.granted_route(s.org, "shared") is None
+        async with ingest_pass._refresh_leases([s.shared], CodeIngestResult()) as leased:
+            assert leased == {}, "the branch waits for the next pass"
 
 
 async def _copy_while_held(s: Any) -> None:

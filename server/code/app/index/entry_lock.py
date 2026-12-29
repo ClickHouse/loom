@@ -120,12 +120,6 @@ def lease_lost() -> bool:
     return any(not lease.held for lease in _held_by_blocks())
 
 
-def holds(name: str) -> bool:
-    """Whether a lease of the enclosing fenced blocks is `name` and still held (False outside
-    one): what an operation that must run under a lease the caller took checks."""
-    return any(lease.name == name and lease.held for lease in _held_by_blocks())
-
-
 def current_holder() -> str:
     """The holder of the enclosing fenced block's lease ('' outside one)."""
     lease = _current.get()

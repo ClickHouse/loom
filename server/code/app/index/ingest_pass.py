@@ -34,12 +34,7 @@ from server.code.app.index import (
     twin_purge,
 )
 from server.code.app.index.denylist import scope_at
-from server.code.app.index.entry_lock import (
-    entry_fenced,
-    entry_lease_ttl_s,
-    fencing,
-    holds,
-)
+from server.code.app.index.entry_lock import entry_fenced, entry_lease_ttl_s, fencing
 from server.code.app.index.pass_budget import (
     CodeIngestResult,
     PassBudget,
@@ -684,24 +679,6 @@ async def _documents_leg(plan: RepoPass, result: CodeIngestResult, budget: PassB
     await repo_documents.run(plan.cfg, plan.repo, plan.head, budget, result)
 
 
-async def _copy_under_refresh_lease(plan: RepoPass, budget: PassBudget) -> None:
-    """The copy of the index into its repository's store (`store_fill`), only while this pass
-    holds the entry's refresh lease (`refresh_lease_name`): the lease a pin, a removal and an
-    access change of the index wait for. A pass that holds none for it, one that chose the
-    index before its repository's first shared branch was added, leaves the copy to the next
-    pass. Never fails the pass."""
-    from server.code.app.ingest import refresh_lease_name
-
-    cfg = plan.cfg
-    if holds(refresh_lease_name(cfg.org, cfg.namespace)):
-        await store_fill.fill_when_owed(cfg, plan.repo, budget)
-    elif store_fill.store_of(cfg):
-        logger.info(
-            "code_ingest: %s: this pass holds no refresh lease for it; the next pass copies it",
-            cfg.label,
-        )
-
-
 async def _post_steps(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:
     """Seconds per entry, after the entry's cursors of the pass are written so a cut
     pass never loses them (`_serve` says when): the lags the pass left behind
@@ -724,7 +701,7 @@ async def _post_steps(plan: RepoPass, result: CodeIngestResult, budget: PassBudg
         except Exception as e:  # noqa: BLE001 — never fail a pass over a cache row
             result.errors.append(f"{plan.cfg.label}: coverage: {type(e).__name__}: {e}")
     await history_bound.publish(plan.cfg, plan.repo)
-    await _copy_under_refresh_lease(plan, budget)
+    await store_fill.fill_when_owed(plan.cfg, plan.repo, budget)  # under the entry's lease
     if not (plan.self_service and plan.walk):
         return
     from server.code.app.index.bootstrap import maybe_finish_embedding
