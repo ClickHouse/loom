@@ -4,13 +4,16 @@ documents come back by both legs with their passages opened from the shard's seg
 their source keys, never another org's on the same shard, whose documents at the same
 addresses match the query too; a document narrowed to one reader leaves everyone else's
 page at the head check, its stale code and posting rows still in the legs; the search
-sends one candidate statement to the shard; a hedge's kill of a statement already ended is
-done on one server; and the glossary leg finds a passage that says only another name of a
-governed definition the query names, within the page's quarter and with its name, adds
-nothing for a name two namespaces define differently, never serves a passage the caller
-cannot read, and sends its names in the shard's one candidate statement. The definitions
-are the term leg's match, faked here as it serves them; the cell's glossary tests cover the
-match."""
+sends one candidate statement to the shard; a whole-org search over two shards sends one to
+each, every namespace's lexical reads cut at its own boundary and named; a candidate
+statement of both legs over 240 namespaces, every list cut or limited and a copy source
+withheld in each, runs under the server's default parse limits at the cut-ranges setting's
+default and its cap; a hedge's kill of a statement already ended is done on one server; and
+the glossary leg finds a passage that says only another name of a governed definition the
+query names, within the page's quarter and with its name, adds nothing for a name two
+namespaces define differently, never serves a passage the caller cannot read, and sends its
+names in the shard's one candidate statement. The definitions are the term leg's match,
+faked here as it serves them; the cell's glossary tests cover the match."""
 
 from __future__ import annotations
 
@@ -25,7 +28,7 @@ import numpy as np
 import pytest
 
 from scripts.gates.testsupport.fault_gate import directory_cases
-from server.core import content_directory
+from server.core import ch, content_directory
 from server.embedding import content as content_embedding
 from server.knowledge.app import content_search, glossary_search
 from server.knowledge.app import content_writer as cw
@@ -38,9 +41,11 @@ from server.memory.app.search.term_leg import NamedDefinitions
 from server.memory.domain.definition_check import SharedDefinition
 from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
-from tests.integration._content_shards import Shards, writer_shards
+from tests.integration._content_shards import Shards, refresh_term_stats, writer_shards
+from tests.integration._resources import ch_client_from_env
 from tests.integration.test_content_writers_pg import _heads, _namespace, _narrow, _write
 from tests.integration.test_vector_leg_pg import CLUSTERS, _group, _query, _values
+from tests.unit.test_content_search import WIDEST, cut_ranges_bounds, widest_reads, widest_scope
 
 pytestmark = pytest.mark.asyncio
 
@@ -186,6 +191,77 @@ async def test_a_narrowed_document_leaves_every_other_readers_page_at_the_head_c
     found = await _search(entry)
     assert found.hits[0].source_uri == _uri(ZEBRA)
     assert np.isfinite(found.hits[0].score)
+
+
+async def test_a_whole_org_search_sends_one_candidate_statement_to_each_shard(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace(shards, "cs-org")
+    other = await directory_cases.place(entry.org, "more", shards.pooled[1])
+    assert other.shard_of_bucket(0) != entry.shard_of_bucket(0)
+    await _docs(entry, 12)
+    await _docs(other, 12)
+    await refresh_term_stats(shards.pooled)
+    _embeds(monkeypatch, entry)
+    # "plain" is in eleven chunks of each namespace, past a target of two: each namespace's
+    # list is cut at its own boundary, inside its shard's one statement.
+    monkeypatch.setattr(settings, "knowledge_content_lexical_postings_per_term", 1)
+    monkeypatch.setattr(settings, "knowledge_content_lexical_df_share_cap", 1.0)
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[content_search.OP], content_search.ORG, 60_000)
+    tag = f"it-cs-org-{uuid.uuid4().hex[:12]}"
+    with ch.query_tag(tag):
+        answer = await content_search.search(
+            entry.org,
+            [entry.namespace, other.namespace],
+            "zebra crossing plain",
+            principals(),
+            limit=5,
+            whole_org=True,
+        )
+    assert (answer.shards, answer.answered) == (2, 2)
+    assert [(c.reason, c.lexical, c.namespaces) for c in answer.coverage] == [
+        ("lexical_capped", "capped", ["docs", "more"])
+    ]
+    client = ch_client_from_env()
+    try:
+        client.command("SYSTEM FLUSH LOGS")
+        # The log cuts the statement's text: the candidate statement is the search's one
+        # read of a shard's postings.
+        found = client.query(
+            "SELECT current_database FROM system.query_log "
+            "WHERE type = 'QueryFinish' AND splitByChar(' ', log_comment)[1] = {tag:String} "
+            "AND has(tables, current_database || '.postings') AND event_date >= yesterday()",
+            parameters={"tag": tag},
+        ).result_rows
+    finally:
+        client.close()
+    held = {shards.databases[shards.pooled.index(e.shard_of_bucket(0))] for e in (entry, other)}
+    assert sorted(db for (db,) in found) == sorted(held)
+
+
+@pytest.mark.parametrize("ranges", cut_ranges_bounds())
+async def test_a_candidate_statement_of_both_legs_over_hundreds_of_namespaces_runs(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, ranges: int
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_content_lexical_cut_ranges", ranges)
+    entry = await _namespace(shards, "cs-wide")
+    shard = entry.shard_of_bucket(0)
+    # 240 namespaces on the shard, each a slice, a withheld copy source and five terms, four
+    # cut at a key and one limited: the cut reads take the setting's ranges, at its default
+    # and at its cap, and the statement holds the server's default parse limits.
+    ns_ids = list(range(entry.ns_id, entry.ns_id + WIDEST))
+    scope = widest_scope(principals(), ns_ids)
+    slices, queries, reads, idfs = widest_reads(ns_ids, _query(entry, 0, 1))
+    sql, params, run_with = store.candidate_sql(
+        entry.org_id, ns_ids, slices, queries, scope, reads, idfs, 10.0,
+        keep=10, lexical=1600, coarse=8,
+    )  # fmt: skip
+    assert len(params["x_run_term"]) == ranges and len(params["x_limited"]) == WIDEST
+    assert run_with == {}
+    client = await content_directory.search_client(shard)
+    candidate = store.candidate_settings(threads=4, min_rows=0, query_id="")
+    found = await store.candidates(client, shard, entry.org_id, sql, params, candidate)
+    assert not found.vector and not found.lexical and set(found.placed) == {entry.ns_id}
 
 
 # A `ch_cluster` of '', and one the test ClickHouse lists no cluster of: both kill on the

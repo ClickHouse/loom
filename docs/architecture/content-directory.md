@@ -13,12 +13,12 @@ content shards registers the hook below.
 
 ## The tables
 
-| Table                     | Key                | Holds                                                                                                                                                                                                                                                          |
-| ------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.content_namespaces` | `(org, namespace)` | the namespace's numeric `ns_id`, its shard entries, its state, its generation, its writer-bucket count, the embedding models it serves, switches to and retires ([a change of model](content-shards.md#a-change-of-model)) and a version raised by every write |
-| `loom.content_orgs`       | `(org)`            | the org's numeric `org_id`, which every shard key leads with                                                                                                                                                                                                   |
-| `loom.content_shards`     | `(org, shard)`     | a shard's kind, warehouse, database, state and target size; a dedicated shard's one org, `''` for a pooled one                                                                                                                                                 |
-| `loom.content_warehouses` | `(warehouse)`      | the endpoints of the warehouse's writer service and its search service, one endpoint twice for a single-service warehouse, and the search service's least and most replicas                                                                                    |
+| Table                     | Key                | Holds                                                                                                                                                                                                                                                                                                              |
+| ------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `loom.content_namespaces` | `(org, namespace)` | the namespace's numeric `ns_id`, its shard entries, its state, its generation, its writer-bucket count, the embedding models it serves, switches to and retires ([a change of model](content-shards.md#a-change-of-model)), whether an erasure is in its key step (`key_step`) and a version raised by every write |
+| `loom.content_orgs`       | `(org)`            | the org's numeric `org_id`, which every shard key leads with                                                                                                                                                                                                                                                       |
+| `loom.content_shards`     | `(org, shard)`     | a shard's kind, warehouse, database, state and target size; a dedicated shard's one org, `''` for a pooled one                                                                                                                                                                                                     |
+| `loom.content_warehouses` | `(warehouse)`      | the endpoints of the warehouse's writer service and its search service, one endpoint twice for a single-service warehouse, and the search service's least and most replicas                                                                                                                                        |
 
 A content shard is a database in a warehouse. A warehouse holds pooled shards or one org's
 dedicated shards, never both, and each of its shards has a database of its own.
@@ -143,6 +143,16 @@ A writer reads its row from Postgres, not the cache, at a lease take and at a mo
 (`read_for_write`). It refuses a `dropping` namespace with 409 `ERASURE_RUNNING` and a
 `restoring` one with 503 `BACKEND_UNAVAILABLE` (`reason: "namespace_restoring"`).
 
+A namespace erasure sets `key_step` in the Postgres transaction that reads the holds that
+keep the namespace, under the directory row claim of the namespace they are placed on (a
+shadow's target, a mirror's namespace, or itself). `renumber` clears it in the transaction
+that deletes its source keys, and `end_key_step` once the erasure fails after setting it,
+or a later attempt's hold read refuses it. Meanwhile a hold placement on that namespace,
+which writes under the same claim, answers 409 `ERASURE_RUNNING`
+(`pg_legal_holds.in_key_step`): a hold placed between the two would keep documents whose
+keys the erasure deletes. `begin_key_step` refuses a row whose `ns_id` or bucket count
+changed since it was read.
+
 A failed directory read refuses the request: under the Postgres authority nothing falls back
 to the cell's own document tables.
 
@@ -228,9 +238,9 @@ keeps `content_namespaces`, `content_orgs` and `content_shards` (`PG_ORG_KEPT`):
 rows name the org's rows on its content shards, which outlive them otherwise. The released
 lease rows of a namespace's old `ns_id` are deleted once its rows on the shards are gone
 (`forget_leases`). The in-use check of a new name does not read `content_namespaces`: no
-namespace has a row there before the switch to content shards. The erasure step that gives
-an erased name a fresh `ns_id` (`renumber`), so that a later owner reads none of the
-earlier id's documents, is not built yet and must exist before that switch. An instance export leaves the directory behind; the target
+namespace has a row there before the switch to content shards. A namespace erasure gives
+the erased name a fresh `ns_id` (`renumber`), so that a later owner reads none of the
+earlier id's documents ([erasure](content-shards.md#erasure)). An instance export leaves the directory behind; the target
 places each namespace the import creates. An instance absorb leaves it behind too, but
 copies the source's namespaces without directory rows, so whatever switches content shards
 on must place them or refuse the absorb.

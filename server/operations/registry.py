@@ -117,7 +117,7 @@ from server.memory.api import ops_unreadable as unreadable
 from server.memory.api import ops_user_corrections as user_corrections
 from server.memory.api import ops_webhook as webhook
 from server.memory.api import ops_working_memory as working_memory
-from server.operations.base import Operation
+from server.operations.base import Operation, no_dry_run
 from server.tasks.api import ops_question as question
 from server.tasks.api import ops_revision as run_revision
 from server.tasks.api import ops_run as run
@@ -245,8 +245,8 @@ def index_by_name(ops: list[Operation]) -> dict[str, Operation]:
     name or an MCP tool name (`a.b_c` and `a_b.c` both derive `loom_a_b_c`):
     a dict built over duplicates keeps the last one silently, so one op
     would shadow the other on HTTP, MCP and the SDK tables alike. Raises it too
-    for `dry_run_replays=False` on an op whose input takes no boolean `dry_run`,
-    the field the gate reads the switch by."""
+    for `keeps_answer=no_dry_run` on an op whose input takes no boolean `dry_run`,
+    the field the rule reads."""
     by_name: dict[str, Operation] = {}
     by_tool: dict[str, str] = {}
     for op in ops:
@@ -258,9 +258,9 @@ def index_by_name(ops: list[Operation]) -> dict[str, Operation]:
                 f"share the MCP tool name {op.mcp_tool_name!r}"
             )
         field = op.input_model.model_fields.get("dry_run")
-        if not op.dry_run_replays and (field is None or field.annotation is not bool):
+        if op.keeps_answer is no_dry_run and (field is None or field.annotation is not bool):
             raise ValueError(
-                f"operation {op.name!r} declares dry_run_replays=False and its input "
+                f"operation {op.name!r} declares keeps_answer=no_dry_run and its input "
                 "takes no boolean dry_run"
             )
         by_name[op.name] = op
