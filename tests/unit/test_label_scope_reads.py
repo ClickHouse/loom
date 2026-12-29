@@ -792,7 +792,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.knowledge.store.source_access:conversation_lists": (
         "the member list of the conversation an audience binding names, which decides whether "
-        "the read is admitted: it stays in the private work that reads it, and no row is served"
+        "the read is admitted: its addresses are kept in the process while the members read is "
+        "current, and neither they nor a row is served"
     ),
     **dict.fromkeys(
         (

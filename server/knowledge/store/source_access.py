@@ -408,7 +408,8 @@ async def conversation_lists(
     None when they hold more than CONVERSATION_LISTS_MAX, or the conversation's key range
     more than CONVERSATION_ROWS_MAX rows, which ClickHouse refuses from the parts' index
     before it reads. One decision statement on the key's prefix, for the read-time check
-    of a binding's conversation: the list never leaves the private work it is read in."""
+    of a binding's conversation: the caller keeps the list's addresses in the process and
+    serves neither them nor the list."""
     if pg.enabled():
         return await _pg_conversation_lists(org, mirror, source_id, prefix)
     try:

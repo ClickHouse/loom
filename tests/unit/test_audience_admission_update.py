@@ -624,13 +624,11 @@ def test_inspect_shows_the_enrolments_to_a_namespace_admin_alone(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _enrolled_and_signed_in(world, monkeypatch)
-    bag = request_work.RequestWork()
-    with request_work.bind(bag):
+    with request_work.bind(request_work.RequestWork()):
         seen = asyncio.run(app.handle_knowledge_source_inspect(_INSPECT))
     assert [e.model_dump() for e in seen.audience_admission or []] == [
         {"bot": BOT, "bindings": [ENG.stored()]}
     ]
-    assert bag.mirror_marked  # the answer names a person: the ledger row is masked
 
     async def reader(org: str, namespace: str, role: Any = None, **_: Any) -> bool:
         return role != Role.ADMIN

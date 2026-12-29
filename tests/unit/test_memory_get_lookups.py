@@ -423,6 +423,7 @@ async def test_readable_version_reads_the_fallback_only_after_a_miss(
         memory_key="k",
         version=3,
         value="v",
+        value_text='"v"',
         status="active",
         requires_review=False,
         source_trace="",

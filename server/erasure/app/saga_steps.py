@@ -1466,7 +1466,9 @@ async def _step_forget_accountable_by_user(org: str, user_id: str) -> int:
     rewritten, unread = await forget_accountable(org, spellings)
     deleted = await source_version_steps.delete_replaced_accountable(org, spellings)
     if unread:
-        named = ", ".join(quoted_name("/".join(source)) for source in unread)
+        named = ", ".join(
+            f"{quoted_name(namespace)}/{quoted_name(name)}" for namespace, name in unread
+        )
         raise ValueError(f"the audience admissions of {named} did not read")
     return rewritten + deleted
 

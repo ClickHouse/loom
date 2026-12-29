@@ -2854,7 +2854,10 @@ it. Claim it again at once after such a restore.
 
 **Impersonation.** A subject in `LOOM_TRUSTED_CALLERS` may send `X-Loom-On-Behalf-Of` over
 HTTP to act as another principal. The header's subject becomes the effective subject, and
-`impersonated_by` records the caller on its `agent_events` rows. A subject revoked outright
+`impersonated_by` records the caller on its `agent_events` rows. An assistant answer asked
+this way keeps the caller on its answer token, as the signed `impersonated_by` claim that
+no other token carries, so each of its tool calls is checked and read as the call it
+answers was. A subject revoked outright
 or deprovisioned, in any case and under any spelling it holds in the org the request acts
 in (itself, and the handle and email of each active account of it whose email is
 verified, less an address that spells another subject), is not acted for (403), nor is a
@@ -4080,6 +4083,16 @@ direct grant to its own subject, so the answer leaves one out unless the caller 
 grant there, and never calls one `open`. Its `granted` counts persons' direct grants alone,
 since a group holds grants only on collections. Any other bearer gets no `ceiling_access`.
 
+`/v1/whoami?delegation=true` tells a bot on its own token whether it can ask a person for
+consent to read as them ([bots that read as a person](delegation.md#the-consent)): it is
+registered when the deployment can issue consent links, with delegation on and a public
+address for the consent page, and the bot holds its registration for consented
+delegation. The answer says apart whether the deployment can issue them, so a missing
+setting is not taken for a missing registration, and lists the bot's registered redirect
+URIs. An app offers that step only when the bot is registered, and otherwise answers
+acting for the person. A token acting for someone, a person's token and a delegation
+token get no `delegation`.
+
 Users → Bots labels a bot **Answers unmapped people** when the ledger row of one of its
 `assistant.ask` answers (the op or the chat route) over the last 30 days, ordinary or
 marked, is filed under an unmapped person: it answered people it could not match to a Loom
@@ -4524,6 +4537,15 @@ its answers to the group, and the person accountable for it.
   coverage, so a count says nothing of an item a member may not read, and a stale copy
   is withheld uncounted as well. A copy past its source's recheck age is withheld: no live
   re-read answers for an audience.
+- **An assistant answer reads the same.** An answer the bot asks under the group
+  (`assistant.ask`, the chat route) is marked mirrored as any answer over a namespace with
+  an active mirrored source is, and each of its tool calls reads at its op's gate under
+  the answer's token, which carries the bot, the audience and whether the request
+  declared session protection: the answer reads what the admission admits, and no
+  per-item copy without that declaration. An answer a trusted bot asks for a person
+  through `X-Loom-On-Behalf-Of` keeps the bot on its token (`impersonated_by`) and reads
+  as that call would: the person it acts for is one more person each admitted copy's
+  list must name.
 - **Each admitted read is recorded.** The read receipt of an admitted copy records the
   item, the audience and, as its `op_digest`, a digest of the group's member set
   (`audience_admission.members_digest`), never a member; it goes to the private receipts,
@@ -5758,7 +5780,9 @@ sends the screened answer or none. An answer for the asker alone is not held.
   `content.screen` answers 503 `screen_unavailable` instead. Health shows each reason
   with what clears it (`outbound_screen_unavailable`), a single answer past
   `outbound_screen_max_chars` included, so that a limit set below what answers reach is
-  seen.
+  seen. The screen of a mirrored answer, which runs as private work, is still run, but
+  ticks no `loom.outbound_screen.*` metric and leaves Health as it was: its verdict and
+  its reason can follow what the mirror holds.
 - **Never quoted.** No screen answer names the term that matched, and no refusal, log
   line, metric or ledger row quotes a term or the screened text. A span names its place
   and kind, and a refused term its index. The ledger keeps the verdict, the span kinds
