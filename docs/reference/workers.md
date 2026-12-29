@@ -41,11 +41,13 @@ starts one asyncio task per enabled spec and owns its loop:
   name picks within 300 s, so the workers a boot finds due do not start in one
   tick. A restart does not move the pass; the plain interval counts, not the
   idle, behind or failed-leg wait the last pass chose. When a stop cut the last
-  pass short, the next one is due at once and resumes from its cursor. A
-  worker with none waits `crc32(name) % interval` seconds, a hash stable across
-  processes and restarts, so the workers do not all query ClickHouse in the
-  same boot tick. A worker with an interval under 2 s has no boot wait and
-  starts at once.
+  pass short, the next one is due at once and resumes from its cursor; when a
+  stop cut that rerun too, the worker waits its interval, so a pass that keeps
+  losing the workers lease does not stop them every few minutes. A worker with
+  none waits `crc32(name) % interval` seconds, a hash stable across processes
+  and restarts, so the workers do not all query ClickHouse in the same boot
+  tick. A worker with an interval under 2 s has no boot wait and starts at
+  once.
 - **First pass due.** A worker whose output is missing runs at once instead.
   The check is the worker's own `first_pass_due` hook, or the generic rule
   derived from its `owned_tables`: due when an owned table holds no row for a

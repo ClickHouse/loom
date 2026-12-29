@@ -40,10 +40,11 @@ TABLE = "loom.worker_status"
 KEPT = timedelta(days=30)
 STATUSES = ("ok", "failed", "timeout", "partial", "cancelled", "idle")
 # `manual`: an operator ran the pass outside the supervisor (`loom code backfill`, the
-# scip-delta subcommand). `overdue`: the first pass was due at boot (the last pass is
-# older than the interval, or a stop cut it), so it starts within the due spread.
-# `interval` also marks a first pass held until the last pass's interval ended.
-TRIGGERS = ("interval", "first_pass", "overdue", "retry_backoff", "boot", "manual")
+# scip-delta subcommand). `overdue`: the last pass was older than the interval at boot,
+# so the first pass starts within the due spread. `rerun`: a stop cut the last pass, so
+# the first pass runs it again within that spread. `interval` also marks a first pass
+# held until the last pass's interval ended.
+TRIGGERS = ("interval", "first_pass", "overdue", "rerun", "retry_backoff", "boot", "manual")
 
 FLUSH_INTERVAL_S = 15.0
 FLUSH_ROWS = 200
@@ -549,15 +550,18 @@ async def latest_rows(
 
 # When this worker's newest pass in this process's deployment family (every colour of
 # `deploy:workers:*`, never an iso or a bench server's rows) finished and how it ended, and
-# when its newest pass that ended ok or idle finished. `host_finished` and `host_status`
+# why it ran, and when its newest pass that ended ok or idle finished. The `host_` columns
 # are the same, limited to rows whose `process` (`hostname:pid`) starts with `{host}` (''
 # matches every host). The first pass after a restart is due an interval after the newest
-# pass, or at once when a stop cut it; the success age starts at the last success.
+# pass, or at once when a stop cut it and it was no rerun; the success age starts at the
+# last success.
 LAST_PASSES_SQL = f"""
 SELECT maxIf(pass_finished, startsWith(process, {{host:String}})) AS host_finished,
        argMaxIf(status, pass_finished, startsWith(process, {{host:String}})) AS host_status,
+       argMaxIf(trigger, pass_finished, startsWith(process, {{host:String}})) AS host_trigger,
        max(pass_finished) AS finished,
        argMax(status, pass_finished) AS last_status,
+       argMax(trigger, pass_finished) AS last_trigger,
        maxIf(pass_finished, status IN ('ok', 'idle')) AS succeeded
 FROM {TABLE}
 WHERE worker = {{worker:String}} AND startsWith(instance_label, {{family:String}})
@@ -566,11 +570,12 @@ WHERE worker = {{worker:String}} AND startsWith(instance_label, {{family:String}
 
 class LastPasses(NamedTuple):
     """When a worker's newest pass finished, and one that ended ok or idle; None for none.
-    `cut`: a stop cut the newest pass short (`cancelled`)."""
+    `cut`: a stop cut the newest pass short (`cancelled`); `trigger`: why it ran."""
 
     finished: datetime | None
     succeeded: datetime | None
     cut: bool = False
+    trigger: str = ""
 
 
 # The first `:` segment of a deployment process's label (`deploy:<role>[:<colour>]`); an
@@ -590,12 +595,12 @@ def label_family(label: str) -> str:
 async def last_passes(
     worker: str, family: str, *, this_host: bool = False, ch: Any = None, timeout_s: float = 5.0
 ) -> LastPasses:
-    """When `worker`'s newest pass in `family` finished and whether a stop cut it, and when
-    one last ended ok or idle, in one read; each None when there is none, both when the
-    store cannot answer (the caller then keeps the stagger and counts the success age from
-    its own start). With `this_host`, the newest pass is this host's, or the family's when
-    this host has none (a container whose host name changes at each deploy, a pod a
-    scale-up added)."""
+    """When `worker`'s newest pass in `family` finished, whether a stop cut it and why it
+    ran, and when one last ended ok or idle, in one read; each None when there is none,
+    both when the store cannot answer (the caller then keeps the stagger and counts the
+    success age from its own start). With `this_host`, the newest pass is this host's, or
+    the family's when this host has none (a container whose host name changes at each
+    deploy, a pod a scale-up added)."""
     params = {"worker": worker, "family": family, "host": _this_host() if this_host else ""}
     try:
         client = ch if ch is not None else _client()
@@ -605,10 +610,13 @@ async def last_passes(
         log.debug("%s: last passes not read (%s: %s)", worker, type(e).__name__, e)
         return LastPasses(None, None)
     row = row or {}
-    finished, status = _finished(row.get("host_finished")), row.get("host_status")
+    finished = _finished(row.get("host_finished"))
+    status, trigger = row.get("host_status"), row.get("host_trigger")
     if finished is None:
-        finished, status = _finished(row.get("finished")), row.get("last_status")
-    return LastPasses(finished, _finished(row.get("succeeded")), cut=status == "cancelled")
+        finished = _finished(row.get("finished"))
+        status, trigger = row.get("last_status"), row.get("last_trigger")
+    succeeded = _finished(row.get("succeeded"))
+    return LastPasses(finished, succeeded, cut=status == "cancelled", trigger=str(trigger or ""))
 
 
 def _finished(value: Any) -> datetime | None:

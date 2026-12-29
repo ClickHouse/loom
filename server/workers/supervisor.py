@@ -673,7 +673,11 @@ async def _begin_loop(spec: WorkerSpec) -> tuple[float, LoopState]:
         boot_wait = 0.0
         state.trigger = "first_pass"
     elif waits and last is not None and last.finished is not None:
-        boot_wait, state.trigger = _delay_until_due(spec, stagger, last.finished, cut=last.cut)
+        # A pass a stop cut runs again at once, but a rerun a stop cut too waits its
+        # interval: a pass that loses the lease itself (holding the loop past the renewal)
+        # would otherwise cut every worker again within minutes, at each boot.
+        rerun = last.cut and last.trigger != "rerun"
+        boot_wait, state.trigger = _delay_until_due(spec, stagger, last.finished, rerun=rerun)
     # A workers pod's sharded worker continues where this pod's last pass stopped: each pod
     # runs its own entries.
     state.cursor = await status_store.resume_cursor(spec.name, this_host=_runs_sharded(spec))
@@ -702,30 +706,32 @@ DUE_SPREAD_SECONDS = 300.0
 
 
 def _delay_until_due(
-    spec: WorkerSpec, stagger: float, last: datetime, *, cut: bool
+    spec: WorkerSpec, stagger: float, last: datetime, *, rerun: bool
 ) -> tuple[float, str]:
     """The first delay of a worker whose last pass (`_last_passes`) finished at `last`, and
     its trigger. The delay is the time left until `last` plus the interval (none once that
     has passed, at most one interval whatever a skewed clock wrote), plus the phase its
     name picks within the shorter of DUE_SPREAD_SECONDS and its crc32 `stagger`. The
     plain interval counts, not an idle, behind or failed-leg wait the last pass chose. A
-    pass a stop `cut` short is due at once: the next one resumes it from its cursor. The
-    trigger is `overdue` when the pass was already due, else `interval`."""
+    `rerun` of a pass a stop cut short is due at once and resumes it from its cursor. The
+    trigger is `rerun` for one, `overdue` when the pass was already due, else `interval`."""
     interval = float(spec.interval_seconds)
     now = time.time()
     age = now - last.timestamp()
-    due = now if cut else min(last.timestamp(), now) + interval
+    due = now if rerun else min(last.timestamp(), now) + interval
     left = max(0.0, due - now)
     delay = left + _name_phase(spec, min(stagger, DUE_SPREAD_SECONDS))
     log.info(
         "%s: last pass %.0fs ago%s, next due at %s (%.0fs interval) — first pass in %.0fs",
         spec.name,
         age,
-        ", cut by a stop" if cut else "",
+        ", cut by a stop" if rerun else "",
         datetime.fromtimestamp(due, UTC).isoformat(timespec="seconds"),
         interval,
         delay,
     )
+    if rerun:
+        return delay, "rerun"
     return delay, "overdue" if left == 0 else "interval"
 
 
