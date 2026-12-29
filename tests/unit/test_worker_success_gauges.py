@@ -217,7 +217,7 @@ def test_the_last_passes_are_one_read_by_the_status_key_prefix() -> None:
     got = asyncio.run(status_store.last_passes("audit_verifier", "loom-", ch=ch))
     assert got == (finished.replace(tzinfo=UTC), succeeded.replace(tzinfo=UTC))
     ((sql, params),) = ch.calls
-    assert params == {"worker": "audit_verifier", "family": "loom-"}
+    assert params == {"worker": "audit_verifier", "family": "loom-", "host": ""}
     assert "worker = {worker:String} AND startsWith(instance_label, {family:String})" in sql
     assert "maxIf(pass_finished, status IN ('ok', 'idle')) AS succeeded" in sql
     # No success: the zero time maxIf answers over no matching row; and a store that fails.

@@ -683,38 +683,41 @@ async def _begin_loop(spec: WorkerSpec) -> tuple[float, LoopState]:
 
 
 async def _last_passes(spec: WorkerSpec) -> status_store.LastPasses:
-    """The worker's last pass and last success in this deployment family, one read."""
+    """The worker's last pass and last success in this deployment family, one read. A
+    workers pod's sharded worker reads this pod's: each pod runs its own entries."""
     from server.observability.instance import instance_label
 
     family = status_store.label_family(instance_label())
     with query_tag("worker.supervisor.last_passes"):
-        return await status_store.last_passes(spec.name, family)
+        return await status_store.last_passes(spec.name, family, this_host=_runs_sharded(spec))
 
 
-# A worker whose last pass (in this deployment family) is known runs its first pass when
-# that pass's interval ends: a restart neither pushes a pass back nor adds one. A phase its
-# name picks within this spread is added on top, so the workers a boot finds due do not all
-# start in one tick.
+# A worker whose last pass (`_last_passes`) is known runs its first pass when that pass's
+# interval ends, so a restart does not move it; the plain interval counts, not an idle,
+# behind or failed-leg wait the last pass chose. A phase its name picks within this spread
+# is added on top, so the workers a boot finds due do not all start in one tick.
+# not a setting: docs/reference/workers.md states the 300 s spread
 DUE_SPREAD_SECONDS = 300.0
 
 
 def _delay_until_due(spec: WorkerSpec, stagger: float, last: datetime) -> tuple[float, str]:
-    """The first delay of a worker whose last pass in this deployment family finished at
-    `last`, and its trigger. The delay is the time left until `last` plus the interval
-    (none once that has passed, at most one interval whatever a skewed clock wrote), plus
-    the phase its name picks within the shorter of DUE_SPREAD_SECONDS and its crc32
-    `stagger`. The trigger is `overdue` when the pass was already due, else `interval`."""
+    """The first delay of a worker whose last pass (`_last_passes`) finished at `last`, and
+    its trigger. The delay is the time left until `last` plus the interval (none once that
+    has passed, at most one interval whatever a skewed clock wrote), plus the phase its
+    name picks within the shorter of DUE_SPREAD_SECONDS and its crc32 `stagger`. The
+    trigger is `overdue` when the pass was already due, else `interval`."""
     interval = float(spec.interval_seconds)
-    age = time.time() - last.timestamp()
-    left = min(interval, max(0.0, interval - age))
+    now = time.time()
+    age = now - last.timestamp()
+    due = min(last.timestamp(), now) + interval
+    left = max(0.0, due - now)
     delay = left + _name_phase(spec, min(stagger, DUE_SPREAD_SECONDS))
-    due = datetime.fromtimestamp(last.timestamp() + interval, UTC)
     log.info(
         "%s: last pass %.1f h ago, next due at %s (%.1f h interval) — "
         "first pass in %.0fs instead of the %.0fs boot stagger",
         spec.name,
         age / 3600,
-        due.isoformat(timespec="seconds"),
+        datetime.fromtimestamp(due, UTC).isoformat(timespec="seconds"),
         interval / 3600,
         delay,
         stagger,

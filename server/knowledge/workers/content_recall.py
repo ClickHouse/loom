@@ -18,8 +18,8 @@ async def run_pass() -> dict[str, int]:
 
 
 async def first_pass_due() -> bool:
-    """Always: a daily pass on processes that live hours would otherwise wait out the boot
-    stagger, and a pass reads only each shard's recall counts. A pass run again writes no
+    """Always: a daily pass would otherwise wait up to a day after boot, and a pass reads
+    only each shard's recall counts. A pass run again writes no
     second mark: a raise starts the slice's window again."""
     return True
 

@@ -1,8 +1,9 @@
-"""A restart neither pushes a pass back nor adds one.
+"""A restart does not move a worker's next pass.
 
-A worker whose last pass in this deployment family is known runs its first pass when that
-pass's interval ends, plus a phase its name picks within DUE_SPREAD_SECONDS; an unknown
-last pass keeps the crc32 stagger (fail-quiet)."""
+A worker whose last pass in this deployment family (on this pod, for a workers pod's
+sharded worker) is known runs its first pass when that pass's interval ends, plus a phase
+its name picks within DUE_SPREAD_SECONDS; an unknown last pass keeps the crc32 stagger
+(fail-quiet)."""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.observability import metrics_gauges
-from server.workers import status_store, supervisor
+from server.workers import leader, status_store, supervisor
 from server.workers.registry import WorkerSpec
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.clock_fake import ManualClock
@@ -91,13 +92,23 @@ async def test_a_known_last_pass_sets_the_first_pass_at_its_due_time(
     assert row["trigger"] == trigger
 
 
+@pytest.mark.parametrize(
+    ("hours_ago", "due_in"),
+    [(22.6, 1.4 * 3600), (50.0, -26 * 3600), (-1.0, DAY)],
+    ids=["not-due", "overdue", "clock-ahead"],
+)
 @pytest.mark.asyncio
 async def test_the_due_time_is_logged(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    hours_ago: float,
+    due_in: float,
 ) -> None:
+    """Fails when the line names another time than the one the delay waits for, such as
+    the skewed finish plus the interval when the wait is capped at one interval."""
     caplog.set_level(logging.INFO, logger=supervisor.__name__)
-    await _begin(monkeypatch, _spec(), _ago(22.6))
-    due = datetime.fromtimestamp(NOW + 1.4 * 3600, UTC).isoformat(timespec="seconds")
+    await _begin(monkeypatch, _spec(), _ago(hours_ago))
+    due = datetime.fromtimestamp(NOW + due_in, UTC).isoformat(timespec="seconds")
     lines = [r.getMessage() for r in caplog.records if "next due at" in r.getMessage()]
     assert lines and f"next due at {due} (24.0 h interval)" in lines[0]
 
@@ -106,6 +117,44 @@ async def test_the_due_time_is_logged(
 async def test_an_unknown_last_pass_keeps_the_stagger(monkeypatch: pytest.MonkeyPatch) -> None:
     spec = _spec()
     assert await _begin(monkeypatch, spec, None) == (supervisor.first_pass_delay(spec), "boot")
+
+
+@pytest.mark.asyncio
+async def test_a_worker_with_no_stagger_starts_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = _spec("code_pr_history", 900.0)
+    assert supervisor.first_pass_delay(spec) == 0  # its name hashes to 0 mod 900
+    assert await _begin(monkeypatch, spec, _ago(0.1)) == (0.0, "boot")
+
+
+@pytest.mark.parametrize("workers_pod", [True, False], ids=["workers-pod", "leader"])
+@pytest.mark.asyncio
+async def test_a_sharded_worker_on_a_workers_pod_reads_this_pods_last_pass(
+    monkeypatch: pytest.MonkeyPatch, workers_pod: bool
+) -> None:
+    """Fails when a workers pod's sharded worker, which runs only this pod's entries, takes
+    its due time from another pod's pass, or a worker the leader runs reads one host's."""
+    monkeypatch.setattr(leader, "runs_shards", lambda: workers_pod)
+    spec = WorkerSpec("code_backport_gaps", DAY, AsyncMock(), sharded=True)
+    await _begin(monkeypatch, spec, _ago(22.6))
+    read = status_store.last_passes
+    assert isinstance(read, AsyncMock) and read.await_args is not None
+    assert read.await_args.kwargs == {"this_host": workers_pod}
+
+
+@pytest.mark.parametrize(("this_host", "host"), [(True, "loom-workers-1:"), (False, "")])
+@pytest.mark.asyncio
+async def test_the_last_pass_read_binds_this_host(
+    monkeypatch: pytest.MonkeyPatch, this_host: bool, host: str
+) -> None:
+    sent: list[dict[str, str]] = []
+
+    class _CH:
+        async def query_one(self, sql: str, params: dict[str, str]) -> None:
+            sent.append(params)
+
+    monkeypatch.setattr(status_store, "_stamps", lambda: {"instance": "loom-workers-1:9"})
+    await status_store.last_passes("w", "deploy:k8s:", this_host=this_host, ch=_CH())
+    assert sent == [{"worker": "w", "family": "deploy:k8s:", "host": host}]
 
 
 @pytest.mark.asyncio
@@ -160,42 +209,42 @@ async def test_begin_loop_marks_the_trigger(monkeypatch: pytest.MonkeyPatch) -> 
     assert row["trigger"] == "overdue"
 
 
-# (worker, label, status, finished at)
+# (worker, label, process, status, finished at)
 _PASSES = [
-    ("w", "deploy:workers:green", "ok", "2026-03-02 08:00:00"),
-    ("w", "deploy:workers:green", "timeout", "2026-03-02 09:00:00"),
-    ("w", "deploy:workers:blue", "cancelled", "2026-03-02 10:00:00"),  # a stop cut it
-    ("w", "iso:bench-7", "ok", "2026-03-02 11:00:00"),  # another deployment's row
-    ("cut", "deploy:workers:green", "cancelled", "2026-03-02 10:00:00"),
+    ("w", "deploy:workers:green", "loom-workers-0:7", "ok", "2026-03-02 08:00:00"),
+    ("w", "deploy:workers:green", "loom-workers-0:7", "timeout", "2026-03-02 09:00:00"),
+    ("w", "deploy:workers:blue", "loom-workers-1:9", "cancelled", "2026-03-02 10:00:00"),
+    ("w", "deploy:workers:blue", "loom-workers-1:9", "ok", "2026-03-02 07:00:00"),
+    ("w", "iso:bench-7", "loom-workers-1:3", "ok", "2026-03-02 11:00:00"),
+    ("cut", "deploy:workers:green", "loom-workers-0:7", "cancelled", "2026-03-02 10:00:00"),
 ]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_a_pass_a_stop_cut_is_not_the_last_pass() -> None:
     """Fails when a cancelled pass counts as the last one, which would hold the next pass a
-    whole interval after a deploy cut it, or when a timed-out pass does not count, or a pass
-    of another deployment does."""
-    rows = ", ".join(f"('{w}', '{label}', '{s}', '{at}')" for w, label, s, at in _PASSES)
+    whole interval after a deploy cut it, when a timed-out pass does not count, when a pass
+    of another deployment does, or when one host's read takes another host's pass."""
+    rows = ", ".join(
+        f"('{w}', '{label}', '{process}', '{s}', '{at}')" for w, label, process, s, at in _PASSES
+    )
     setup = [
         ddl("worker_status"),
-        "INSERT INTO loom.worker_status (pass_id, worker, instance_label, status, "
-        "pass_started, pass_finished, version) SELECT generateUUIDv4(), w, l, s, t, t, 1 "
-        f"FROM values('w String, l String, s String, t DateTime64(3)', {rows})",
+        # The rows are past the table's 30-day TTL: no merge may drop them before the read.
+        "SYSTEM STOP TTL MERGES loom.worker_status",
+        "INSERT INTO loom.worker_status (pass_id, worker, instance_label, process, status, "
+        "pass_started, pass_finished, version) SELECT generateUUIDv4(), w, l, p, s, t, t, 1 "
+        f"FROM values('w String, l String, p String, s String, t DateTime64(3)', {rows})",
     ]
 
-    def last(worker: str) -> dict[str, str]:
-        params = {"worker": worker, "family": "deploy:workers:"}
+    def last(worker: str, host: str = "") -> tuple[str, str]:
+        params = {"worker": worker, "family": "deploy:workers:", "host": host}
         (row,) = run(setup, status_store.LAST_PASSES_SQL, params)
-        return row
+        return row["finished"], row["succeeded"]
 
-    assert last("w") == {
-        "finished": "2026-03-02 09:00:00.000",
-        "succeeded": "2026-03-02 08:00:00.000",
-    }
-    assert last("cut") == {
-        "finished": "1970-01-01 00:00:00.000",
-        "succeeded": "1970-01-01 00:00:00.000",
-    }
+    assert last("w") == ("2026-03-02 09:00:00.000", "2026-03-02 08:00:00.000")
+    assert last("w", "loom-workers-1:") == ("2026-03-02 07:00:00.000", "2026-03-02 07:00:00.000")
+    assert last("cut") == ("1970-01-01 00:00:00.000", "1970-01-01 00:00:00.000")
 
 
 @pytest.mark.asyncio

@@ -549,14 +549,16 @@ async def latest_rows(
 
 # When this worker last finished a pass, and last finished one that ended ok or idle, in
 # this process's deployment family (every colour of `deploy:workers:*`, never an iso or a
-# bench server's rows): a restart does not restart a long interval, and the worker's
-# success age starts at its last success. A pass the process stopped mid-way (`cancelled`)
-# is not a finished one: the next pass is due from the one before it.
+# bench server's rows), and on the host `host` names ('' for any; `process` is
+# `hostname:pid`): a restart does not restart a long interval, and the worker's success
+# age starts at its last success. A pass the process stopped mid-way (`cancelled`) is not
+# a finished one: the next pass is due from the one before it.
 LAST_PASSES_SQL = f"""
 SELECT maxIf(pass_finished, status != 'cancelled') AS finished,
        maxIf(pass_finished, status IN ('ok', 'idle')) AS succeeded
 FROM {TABLE}
 WHERE worker = {{worker:String}} AND startsWith(instance_label, {{family:String}})
+  AND startsWith(process, {{host:String}})
 """
 
 
@@ -583,16 +585,17 @@ def label_family(label: str) -> str:
 
 
 async def last_passes(
-    worker: str, family: str, *, ch: Any = None, timeout_s: float = 5.0
+    worker: str, family: str, *, this_host: bool = False, ch: Any = None, timeout_s: float = 5.0
 ) -> LastPasses:
     """When `worker` last finished a pass in `family` that a stop did not cut, and one that
-    ended ok or idle, in one read; each None when there is none, both when the store cannot
-    answer (the caller then keeps the stagger and counts the success age from its own
-    start)."""
+    ended ok or idle, in one read, with `this_host` among this host's passes only; each
+    None when there is none, both when the store cannot answer (the caller then keeps the
+    stagger and counts the success age from its own start)."""
+    params = {"worker": worker, "family": family, "host": _this_host() if this_host else ""}
     try:
         client = ch if ch is not None else _client()
         async with asyncio.timeout(timeout_s):
-            row = await client.query_one(LAST_PASSES_SQL, {"worker": worker, "family": family})
+            row = await client.query_one(LAST_PASSES_SQL, params)
     except Exception as e:  # noqa: BLE001 — unknown reads as no last pass and no success
         log.debug("%s: last passes not read (%s: %s)", worker, type(e).__name__, e)
         return LastPasses(None, None)
@@ -655,8 +658,7 @@ async def read_resume_cursor(
     `timeout_s`: for a caller that must tell no cursor from a store that cannot answer."""
     client = ch if ch is not None else _client()
     if this_host:
-        host = _stamps().get("instance", "").rpartition(":")[0]
-        read = client.query_one(HOST_RESUME_CURSOR_SQL, {"worker": worker, "host": f"{host}:"})
+        read = client.query_one(HOST_RESUME_CURSOR_SQL, {"worker": worker, "host": _this_host()})
     else:
         read = client.query_one(RESUME_CURSOR_SQL, {"worker": worker})
     row = await _cursor_read(worker, read, timeout_s)
@@ -1017,6 +1019,11 @@ def _stamps() -> dict[str, str]:
         return stamps()
     except Exception:  # noqa: BLE001 — a stamp never raises
         return {"instance_label": "", "instance": "", "build_commit": ""}
+
+
+def _this_host() -> str:
+    """The `hostname:` prefix of this process's `process` stamp (`hostname:pid`)."""
+    return _stamps().get("instance", "").rpartition(":")[0] + ":"
 
 
 def _own_label() -> str:
