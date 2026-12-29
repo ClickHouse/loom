@@ -330,14 +330,16 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.review.policy_apply": "nothing was changed; to set it, run {cmd}",
     "cli.review.policy_prompt": "Set document review of {namespace} to {policy}? [y/N] ",
     "cli.review.policy_done": "{namespace}: document review is now {policy}",
-    "cli.collections.columns": "Namespace\tRole\tDocuments\tParent\tTitle",
+    "cli.collections.columns": "Namespace\tRole\tDirect documents\tParent\tTitle",
     "cli.collections.personal": "My files",
     "cli.collections.empty": (
         "No readable collections. Browse your default namespace with {command}."
     ),
     "cli.collections.next": "More collections with {command}",
     "cli.collections.hint": (
-        "Counts exclude child collections. Use {browse} or check connections with {sources}."
+        "Counts exclude child collections and mirrored copies. "
+        "Use {browse} to see what you can read even when the count is zero. "
+        "Check connections with {sources}."
     ),
     "cli.sources.columns": "Source\tKind\tStatus",
     "cli.sources.paused": "paused",
@@ -677,8 +679,10 @@ def add_parser(sub: Any) -> None:
         common_options(None),
         "collections",
         "find readable document collections and their namespaces",
-        description="List collections you can read in this org. Counts exclude child collections. "
-        "Use the namespace column with loom docs ls or loom docs sources. A dash means no value.",
+        description="List collections you can read in this org. Counts exclude child collections "
+        "and mirrored copies. Use the namespace with loom docs ls to see readable documents, "
+        "even when the count is zero, or loom docs sources to check connections. "
+        "A dash means no value.",
     )
     collections.set_defaults(namespace=None)
     collections.add_argument("--cursor", help="next_cursor of the preceding collection.list page")

@@ -30527,7 +30527,7 @@
         "collections": {
          "prog": "loom docs collections",
          "usage": null,
-         "description": "List collections you can read in this org. Counts exclude child collections. Use the namespace column with loom docs ls or loom docs sources. A dash means no value.",
+         "description": "List collections you can read in this org. Counts exclude child collections and mirrored copies. Use the namespace with loom docs ls to see readable documents, even when the count is zero, or loom docs sources to check connections. A dash means no value.",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,

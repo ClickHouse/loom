@@ -2073,7 +2073,7 @@
  ],
  "loom docs collections": [
   "usage: loom docs collections [-h] [--org ORG] [--audience AUDIENCE] [--server SERVER] [--profile PROFILE] [--json] [--cursor CURSOR]",
-  "List collections you can read in this org. Counts exclude child collections. Use the namespace column with loom docs ls or loom docs sources. A dash means no value.",
+  "List collections you can read in this org. Counts exclude child collections and mirrored copies. Use the namespace with loom docs ls to see readable documents, even when the count is zero, or loom docs sources to check connections. A dash means no value.",
   "options: -h, --help show this help message and exit --org ORG its org (default: the token's) --audience AUDIENCE Answer audience: who will read the answer (group:<id>, everyone, public or a person), sent as X-Loom-Audience (default: LOOM_AUDIENCE) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default') --json print the operation's answer --cursor CURSOR next_cursor of the preceding collection.list page"
  ],
  "loom docs sources": [

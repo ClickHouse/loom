@@ -27,8 +27,9 @@ The **Sources** count and `loom docs sources` cover the entries on the **Sources
 tab, including source workers that read live. The **Live** tab lists the separate
 connections returned by `live.source.list`.
 
-Pass `--json` for structured CLI results. A collection count covers the documents in
-that collection. Its children have their own counts. Pass the returned `next_cursor`
+Pass `--json` for structured CLI results. [Collection counts](#collection-document-counts)
+exclude child collections and mirrored copies. Even when the count is zero,
+use `knowledge.list` to find what you can read. Pass the returned `next_cursor`
 as `--cursor` to continue the collection list. In TypeScript,
 `paginate(cursor => client.collection.list({ org, cursor, include_document_counts: true }))`
 yields each collection. Use its `namespace` with `client.knowledge.list({ org, namespace })`
@@ -12698,12 +12699,17 @@ document alone, with the documents it moved in `detail.moved`.
 
 ## Collection document counts
 
-The Documents page's collection tree shows how many live documents each collection holds
-directly; documents in child collections count beside those children. Zero means the
-collection has no live documents. A dash means the count is unavailable, and an ellipsis
-means it is being refreshed. Adding, moving, deleting or restoring documents refreshes
-the counts. Counts read the same document metadata as the document list, so a write
+The collection tree and `loom docs collections` count live documents stored
+directly in each collection. Child collections have their own counts. A dash
+means the count is unavailable. An ellipsis in the tree means it is refreshing.
+Adding, moving, deleting or restoring a document refreshes the counts. A write
 awaiting publication can take a moment to appear.
+
+A count of zero means no documents are stored directly in that collection.
+A source that checks access per person can store its copies separately.
+For example, a reader with observed access can see authorized pages in
+`knowledge.list` even when the collection count is zero. Open the collection
+or run `loom docs ls --namespace col-handbook` with its namespace to check.
 
 Clients request counts with `include_document_counts=true` on
 [`collection.list`](../reference/operations/collection.md#collectionlist).

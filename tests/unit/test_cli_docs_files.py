@@ -1439,6 +1439,9 @@ def test_find_a_collection_without_a_default_namespace(
     assert "--cursor more --org acme" in err and err.endswith(NOTES)
     assert code == 0 and "col-runbooks" in out and "Runbooks" in out
     assert "viewer" in out and "col-team" in out and "0" in out
+    assert "Direct documents" in out
+    assert "exclude child collections and mirrored copies" in err
+    assert "even when the count is zero" in err
     assert "--cursor more" in err and "--namespace" in err
     code, out, err = docs(capsys, "collections", "--cursor", "more", "--json")
     assert (code, json.loads(out), err) == (0, page, "")

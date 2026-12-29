@@ -1262,7 +1262,9 @@ class KnowledgeClient:
         """Find readable document collections in this org, including My files.
 
         Use a row's namespace for list, get or sources. Titles can repeat.
-        Counts exclude child collections. Pass next_cursor for the next page.
+        Counts exclude child collections and mirrored copies. Even when the
+        count is zero, list(namespace=...) can return documents this caller
+        can read. Pass next_cursor for the next page.
         """
         body: CollectionListBody = {"include_document_counts": include_document_counts}
         if cursor is not None:
