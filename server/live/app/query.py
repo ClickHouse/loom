@@ -73,7 +73,6 @@ from server.core.read_envelope import (
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.live.api.models import (
-    DEADLINE_MS_WIRE_MAX,
     PAGE_LIMIT_DEFAULT,
     LiveCallEstimate,
     LiveCallIn,
@@ -180,10 +179,15 @@ _TRIMS: Final = 3
 # reply before its handles are stored (`_plan`).
 _PLACEHOLDER_ID: Final = "lh_" + "z" * 10 + "_" + "0" * 32
 _PLACEHOLDER_EXPIRY: Final = datetime(9999, 12, 31, 23, 59, 59, 999_999, tzinfo=UTC)
-# The time a call took, as long as any run reports it, for the same measure: the longest
-# deadline a request can name. A call's time differs from run to run, and the least budget
-# a refusal names must hold for the call sent again.
-_PLACEHOLDER_ELAPSED_MS: Final = DEADLINE_MS_WIRE_MAX
+# not a setting: the widest time a reply names, in ms, past any request's deadline
+# (`live_query_deadline_max_s` is at most 600 s). A call's time differs from run to run,
+# and the least budget a refusal names must hold for the call sent again.
+WIDEST_MS: Final = 999_999
+# The keys a reply names a time at: a call's and a part's `elapsed_ms`, a leg's `ms`.
+_TIME_KEYS: Final = frozenset({"elapsed_ms", "ms"})
+# The keys a reply holds a source's rows at. A cell there is the source's data, a column
+# named as a time too.
+_ROW_KEYS: Final = frozenset({"rows", "constants"})
 # The wait a reduce call whose rows were not stored asks for: the fleet cache's refresh,
 # after which a replica that finished its migration is seen. A store refused for the
 # org's handle bytes, or one that failed, answers the same wait: no shorter one is known
@@ -1313,10 +1317,10 @@ async def _plan(
     a table that it wraps only beside a row (`_add_fences`). The reply with no rows at all
     (the skeleton) is measured once, with each call that can store its rows answered as a
     cut whose handle and `next` are as long as any it is given, so the cuts never take the
-    reply past the budget, with each call's time as long as any run reports it
-    (`_longest_times`), so the measure is the same for the call sent again, and with the
-    line that says what the fences mean when a row a reply can hold is fenced, has a
-    constant fenced or holds a marker (`_needs_note`). A
+    reply past the budget, with every time it names at its widest and its coverage block
+    as the shortest run writes it (`widest_times`, `_untimed`), so the measure is the same
+    for the call sent again, and with the line that says what the fences mean when a row a
+    reply can hold is fenced, has a constant fenced or holds a marker (`_needs_note`). A
     refusal's least budget is the skeleton and the call's first row as it is sent, the
     markers around the constants fenced beside that row alone among them, and counts that
     line too when a row a reply of that least can hold needs it, so the least serves the
@@ -1353,9 +1357,10 @@ async def _plan(
     # call's, never a planner that raises.
     bound_by = budget.bound_by or "call"
     skeleton = _measure(
-        _longest_times(_fill(out, done, reason, placeholder=store is not None)),
+        _untimed(_fill(out, done, reason, placeholder=store is not None)),
         budget,
         noted=noted,
+        widest=True,
     ) + _margin(budget)
     available = max(0, budget.chars - skeleton)
     for d in done:
@@ -1398,24 +1403,40 @@ async def _plan(
     return fitted
 
 
-def _longest_times(out: LiveQueryOutput) -> LiveQueryOutput:
-    """`out` with each time a call reports written as long as any run reports it
-    (`_PLACEHOLDER_ELAPSED_MS`), for the measure of the reply with no rows: a call's
-    `stats.elapsed_ms`, which its coverage leg repeats as `ms`, and the `elapsed_ms` of
-    each part of a composite call. The same call sent again takes another time, and a
-    number one digit longer would put a reply that fitted its budget over it. A time
-    inside a part's own answer is measured as the run reports it."""
-    longest = {"elapsed_ms": _PLACEHOLDER_ELAPSED_MS}
+def widest_times(dumped: Any) -> Any:
+    """`dumped`, the JSON of a reply or of one entry, with every time it names at its
+    widest (`WIDEST_MS`), at any depth: the same call sent again takes another time, and
+    a number one digit longer would put a reply that fitted its budget over it. Rows are
+    left as written (`_ROW_KEYS`)."""
+    if isinstance(dumped, list):
+        return [widest_times(v) for v in dumped]
+    if not isinstance(dumped, dict):
+        return dumped
+    widest: dict[str, Any] = {}
+    for key, value in dumped.items():
+        if key in _ROW_KEYS:
+            widest[key] = value
+        elif key in _TIME_KEYS and isinstance(value, int):
+            widest[key] = WIDEST_MS
+        else:
+            widest[key] = widest_times(value)
+    return widest
+
+
+def _untimed(out: LiveQueryOutput) -> LiveQueryOutput:
+    """`out` with its coverage block as the shortest run of its calls writes it, built
+    from each call's time at 0. The block is cut to its bound by what its legs hold
+    (`read_envelope.present_coverage`), a leg's time among it, so a run's time decides
+    whether the legs keep their hits and times; from a time of 0 they keep them whenever
+    a run's block does. Measured with `widest_times`, the block is then as long as any
+    run's and the same for every run."""
     calls = [
-        c.model_copy(
-            update={
-                "stats": c.stats and c.stats.model_copy(update=longest),
-                "parts": c.parts and [p.model_copy(update=longest) for p in c.parts],
-            }
-        )
+        c.model_copy(update={"stats": c.stats.model_copy(update={"elapsed_ms": 0})})
+        if c.stats is not None
+        else c
         for c in out.calls
     ]
-    return out.model_copy(update={"calls": calls, "coverage": _coverage(calls)})
+    return out.model_copy(update={"coverage": _coverage(calls)})
 
 
 def _trim(done: Sequence[_Done], over: int) -> bool:
@@ -1431,7 +1452,9 @@ def _trim(done: Sequence[_Done], over: int) -> bool:
     return bool(previews)
 
 
-def _measure(out: LiveQueryOutput, budget: ReplyBudget, *, noted: bool = False) -> int:
+def _measure(
+    out: LiveQueryOutput, budget: ReplyBudget, *, noted: bool = False, widest: bool = False
+) -> int:
     """The reply by `units.reply_chars`, which is MCP's measure and bounds HTTP's: as
     dumped, which MCP's sent form only shortens, with what the transport adds after the
     handler. Over MCP that is what `ReplyBudget.sent_adds` writes from the request, each
@@ -1444,8 +1467,9 @@ def _measure(out: LiveQueryOutput, budget: ReplyBudget, *, noted: bool = False) 
     a search cut's live hits is sent, with the line that says what the markers mean
     whenever the text holds a marker, a csv cell too; with `noted`, that line is counted
     though `out` holds no marker, as for the skeleton of a reply whose rows are fenced or
-    hold one. The mentor's hint follows from the answer: the room `_margin` keeps holds
-    it."""
+    hold one; with `widest`, every time the reply names is measured at its widest
+    (`widest_times`), as for that skeleton too. The mentor's hint follows from the answer:
+    the room `_margin` keeps holds it."""
     payload = out.model_dump(mode="json")
     if budget.sent_adds is not None:
         payload = budget.sent_adds(payload)
@@ -1453,6 +1477,8 @@ def _measure(out: LiveQueryOutput, budget: ReplyBudget, *, noted: bool = False) 
         payload["degraded"] = notes
     if budget.clamped_from is not None:
         payload = read_envelope.with_clamp(payload, budget)
+    if widest:
+        payload = widest_times(payload)
     return units.text_block_chars(payload, budget, out.coverage, noted=noted)
 
 

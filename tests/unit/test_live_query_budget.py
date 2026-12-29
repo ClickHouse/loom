@@ -966,6 +966,20 @@ async def test_over_mcp_a_refusal_s_least_is_larger_by_the_markers_its_first_row
     assert leasts["first"] - leasts["later"] == markers > 0
 
 
+def _timed(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """Each call reports the time `["ms"]` of the returned mapping holds, 7 at first, as a
+    run of that length does."""
+    took = {"ms": 7}
+    stats = query._stats
+
+    def timed(r: Any) -> Any:
+        found = stats(r)
+        return found and found.model_copy(update={"elapsed_ms": took["ms"]})
+
+    monkeypatch.setattr(query, "_stats", timed)
+    return took
+
+
 async def test_over_mcp_a_refusal_s_least_serves_the_first_row_whatever_time_the_call_takes(
     monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
 ) -> None:
@@ -975,14 +989,7 @@ async def test_over_mcp_a_refusal_s_least_serves_the_first_row_whatever_time_the
     it, in a run whose time is longer by four digits, answers its first row. Fails when
     the reply with no rows is measured with the time of the refused run in either place:
     the same call is then refused again, by the digits its time grew."""
-    took = {"ms": 7}
-    stats = query._stats
-
-    def timed(r: Any) -> Any:
-        found = stats(r)
-        return found and found.model_copy(update={"elapsed_ms": took["ms"]})
-
-    monkeypatch.setattr(query, "_stats", timed)
+    took = _timed(monkeypatch)
     _serve_shared_columns(monkeypatch, engine, shared="texts_beside_a_copied_second_row")
     calls = [_call("shared", format="table")]
     out, _ = await _ask_over_mcp(calls, 2000)
@@ -996,3 +1003,137 @@ async def test_over_mcp_a_refusal_s_least_serves_the_first_row_whatever_time_the
     [c] = out.calls
     assert (c.status, c.row_count) == ("ok", 1), (c.status, c.row_count, c.rewrite)
     assert c.stats is not None and c.stats.elapsed_ms == 70_000
+
+
+@pytest.mark.parametrize("over_mcp", [True, False], ids=["mcp", "http"])
+@pytest.mark.parametrize("fmt", ["objects", "table", "csv"])
+async def test_a_refusal_s_least_is_the_same_whatever_time_the_call_takes(
+    monkeypatch: pytest.MonkeyPatch,
+    engine: RowsEngine,
+    held: MemoryHandles,
+    fmt: str,
+    over_mcp: bool,
+) -> None:
+    """In each format, over MCP and over HTTP with a `reply_chars`, a refused call names
+    one least for a run of 7 ms and one of 70,000 ms, and sent again with it in the longer
+    run answers its first row."""
+    took = _timed(monkeypatch)
+    _serve(monkeypatch, engine, wide=_rows(3, 3000, first=3200))
+    calls = [_call("wide", format=fmt)]
+
+    async def ask(chars: int) -> LiveCallResult:
+        if over_mcp:
+            out, _ = await _ask_over_mcp(calls, chars)
+        else:
+            out = await _ask(*calls, chars=chars)
+        [c] = out.calls
+        return c
+
+    refused = await ask(1500)
+    assert (refused.status, refused.reason) == ("refused", "reply_budget_too_small")
+    assert refused.rewrite is not None
+    took["ms"] = 70_000
+    assert (await ask(1500)).rewrite == refused.rewrite
+    c = await ask(refused.rewrite["min_reply_chars"])
+    assert (c.status, c.row_count) == ("ok", 1), (c.status, c.row_count, c.rewrite)
+
+
+async def test_over_mcp_a_refusal_s_least_is_the_same_whatever_time_a_composite_call_beside_it_takes(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
+) -> None:
+    """A composite call's entry names its run's time in its `stats`, in each part's
+    `elapsed_ms`, in the legs of its own coverage and of each part's, and in a part's
+    answer. A call refused beside it names one least whatever those times were, and sent
+    again with it answers its first row. Fails when one of those places is measured as
+    the run reports it."""
+    from server.live.api.models import CompositePart, LiveCallStats
+
+    took = _timed(monkeypatch)
+
+    def legs(name: str) -> read_envelope.Coverage:
+        leg = read_envelope.LegCoverage(leg=name, state="searched", hits=1, ms=took["ms"])
+        return read_envelope.present_coverage([leg], empty=False, view="summary")
+
+    async def router(
+        org: str, namespace: str, name: str, call: LiveCallIn, reach: Any, deadline: float
+    ) -> LiveCallResult:
+        part = CompositePart(
+            id="lines",
+            kind="search",
+            status="ok",
+            coverage=legs("part:lines"),
+            elapsed_ms=took["ms"],
+            result={"results": [{"id": "a"}], "elapsed_ms": took["ms"]},
+        )
+        return LiveCallResult(
+            id="",
+            op=call.op or "",
+            status="ok",
+            parts=[part],
+            coverage=legs("part:lines"),
+            stats=LiveCallStats(elapsed_ms=took["ms"], upstream_calls=1),
+        )
+
+    _serve(monkeypatch, engine, wide=_rows(3, 3000, first=3200))
+    monkeypatch.setattr(query, "_ROUTERS", {"composite": router})
+    calls = [_call("wide"), {"op": "team/composite/weekly", "params": {}}]
+    out, _ = await _ask_over_mcp(calls, 2500)
+    refused, composite = out.calls
+    assert composite.parts is not None and composite.parts[0].elapsed_ms == 7
+    assert (refused.status, refused.reason) == ("refused", "reply_budget_too_small")
+    assert refused.rewrite is not None
+    took["ms"] = 70_000
+    out, _ = await _ask_over_mcp(calls, 2500)
+    assert out.calls[0].rewrite == refused.rewrite
+    out, _ = await _ask_over_mcp(calls, refused.rewrite["min_reply_chars"])
+    c, composite = out.calls
+    assert (c.status, c.row_count) == ("ok", 1), (c.status, c.row_count, c.rewrite)
+    assert composite.parts is not None and composite.parts[0].elapsed_ms == 70_000
+
+
+async def test_the_reply_with_no_rows_measures_the_same_when_a_longer_run_cuts_its_coverage_legs(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
+) -> None:
+    """The coverage block is cut to its bound by dropping each leg's hits and time, and a
+    leg's time counts toward the bound, so a longer run can cut a block a shorter one
+    keeps. With the bound at the block of a run of 7 ms, a run of 70,000 ms answers bare
+    legs. The planner's measure of the reply with no rows is the same for both, and no
+    less than either reply as written. Fails when the block is measured as each run built
+    it: the longer run then measures the bare legs."""
+    took = _timed(monkeypatch)
+    _serve(monkeypatch, engine, small=_rows(1, 40), other=_rows(1, 40))
+    calls = [_call("small"), _call("other")]
+    budget = _over_mcp(calls, 40_000)
+    brief = await _ask(*calls, chars=None)
+    block = len(json.dumps(brief.coverage.model_dump(mode="json")))
+    monkeypatch.setattr(read_envelope, "SUMMARY_VIEW_MAX_CHARS", block)
+    took["ms"] = 70_000
+    long = await _ask(*calls, chars=None)
+    assert [leg.ms for leg in brief.coverage.legs] == [7, 7]
+    assert [leg.ms for leg in long.coverage.legs] == [None, None]
+
+    measures = {query._measure(query._untimed(out), budget, widest=True) for out in (brief, long)}
+    assert len(measures) == 1
+    assert measures.pop() >= max(query._measure(out, budget) for out in (brief, long))
+
+
+def test_widest_times_widens_every_time_of_an_entry_and_leaves_its_rows() -> None:
+    """Every `elapsed_ms` and `ms` is written at its widest, at any depth, and a cell of
+    either name under `rows` or `constants` stays the source's data."""
+    entry = {
+        "stats": {"elapsed_ms": 7, "rows_read": 3},
+        "coverage": {"legs": [{"leg": "live:team/events", "ms": 7, "hits": 1}]},
+        "parts": [{"elapsed_ms": 7, "result": {"elapsed_ms": 7, "rows": [{"ms": 7}]}}],
+        "rows": [{"ms": 7, "elapsed_ms": 7}],
+        "constants": {"ms": 7},
+        "ms": None,
+    }
+    widest = query.WIDEST_MS
+    assert query.widest_times(entry) == {
+        "stats": {"elapsed_ms": widest, "rows_read": 3},
+        "coverage": {"legs": [{"leg": "live:team/events", "ms": widest, "hits": 1}]},
+        "parts": [{"elapsed_ms": widest, "result": {"elapsed_ms": widest, "rows": [{"ms": 7}]}}],
+        "rows": [{"ms": 7, "elapsed_ms": 7}],
+        "constants": {"ms": 7},
+        "ms": None,
+    }

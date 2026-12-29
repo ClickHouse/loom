@@ -95,11 +95,6 @@ _EXTRA_FIELD_TEXT: Final = (
 NO_ESTIMATE_TEXT: Final = (
     "A composite call runs its parts and has no estimate; call it again without estimate_only."
 )
-# not a setting: the widest time an entry names, in ms, past any request's deadline
-# (`live_query_deadline_max_s` is at most 600 s)
-WIDEST_MS: Final = 999_999
-# The keys an entry names a time at: a part's and the call's `elapsed_ms`, a leg's `ms`.
-_TIME_KEYS: Final = frozenset({"elapsed_ms", "ms"})
 REPLY_TOO_SMALL_TEXT: Final = (
     "Sent alone, this composite call needs a reply_chars of {min_reply_chars} to answer its "
     "entry with every part's result left out, more than the reply budget allows ({bound_by}). "
@@ -384,19 +379,7 @@ def _left_out(entry: LiveCallResult, at: list[int], budget: ReplyBudget) -> Live
 
 def _measure(entry: LiveCallResult, budget: ReplyBudget, *, widest_times: bool = False) -> int:
     dumped = entry.model_dump(mode="json")
-    return units.text_block_chars(_widest_times(dumped) if widest_times else dumped, budget)
-
-
-def _widest_times(dumped: Any) -> Any:
-    """`dumped`, an entry's JSON, with every time it names at its widest (`WIDEST_MS`)."""
-    if isinstance(dumped, dict):
-        return {
-            k: WIDEST_MS if k in _TIME_KEYS and isinstance(v, int) else _widest_times(v)
-            for k, v in dumped.items()
-        }
-    if isinstance(dumped, list):
-        return [_widest_times(v) for v in dumped]
-    return dumped
+    return units.text_block_chars(query.widest_times(dumped) if widest_times else dumped, budget)
 
 
 # ---- one part

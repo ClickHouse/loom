@@ -27208,29 +27208,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       gate does not check this rule.
 
 1075. **The `min_reply_chars` a `live.query` refusal names** (no migration, no setting, no
-      wire field; `_add_fences` and `_longest_times` in `server/live/app/query.py`). Over
-      MCP the fence wraps a value of a table's `constants` where a row has that field
-      wrapped, so the reply with no rows can hold as written a constant that the reply
-      with its first row holds wrapped: a text beside a copied row, a person beside a row
-      that holds `memory_key` or a basis. When N fits the rows to the reply it adds the
-      markers around the constants fenced beside the first row to that row's size, so the
-      `min_reply_chars` of a `reply_budget_too_small` refusal is larger by them and the
-      call sent again with that `reply_chars` answers its first row. N-1 leaves those
-      markers out: the call sent again with the `min_reply_chars` N-1 named can answer
-      `ok` with no rows and a `cut.next` on N-1, and is refused with the larger one on N.
-      N counts the markers around the constants fenced beside a later row from the second
-      row on, where N-1 takes rows off a filled reply that is over by them, so a preview
-      of the same call can hold a different number of rows on the two builds, and its
-      `cut` names the rest on both. N also measures the reply with no rows with each
-      call's time written as long as the longest deadline, so a refusal names the same
-      `min_reply_chars` whatever time the refused run took, larger than the one N-1 names
-      by the digits each call's time is short of the longest, in its `stats.elapsed_ms`
-      and in its coverage leg's `ms`. On N-1 a call sent again with the `min_reply_chars`
-      it was given is refused again, with a larger one, when its time is a digit longer.
-      Neither build sends a reply over its budget, and in the `objects` and `csv` formats
-      and over HTTP the two builds differ by that room for the time alone. A rollback
-      needs no step. `tests/unit/test_live_query_budget.py` checks N's side; the
-      mixed-version gate does not check this rule.
+      wire field; `_add_fences`, `widest_times` and `_untimed` in
+      `server/live/app/query.py`). Over MCP the fence wraps a value of a table's
+      `constants` where a row has that field wrapped, so the reply with no rows can hold
+      as written a constant that the reply with its first row holds wrapped: a text beside
+      a copied row, a person beside a row that holds `memory_key` or a basis. When N fits
+      the rows to the reply it adds the markers around the constants fenced beside the
+      first row to that row's size, so the `min_reply_chars` of a `reply_budget_too_small`
+      refusal is larger by them and the call sent again with that `reply_chars` answers
+      its first row. N-1 leaves those markers out: the call sent again with the
+      `min_reply_chars` N-1 named can answer `ok` with no rows and a `cut.next` on N-1,
+      and is refused with the larger one on N. N counts the markers around the constants
+      fenced beside a later row from the second row on, where N-1 takes rows off a filled
+      reply that is over by them, so a preview of the same call can hold a different
+      number of rows on the two builds, and its `cut` names the rest on both. N also
+      measures the reply with no rows with every time it names written at its widest, six
+      digits: a call's `stats.elapsed_ms`, each coverage leg's `ms`, and for a composite
+      call each part's `elapsed_ms` and the times in its coverage, its parts' coverage and
+      their answers. It builds that reply's coverage block from a time of 0, so the
+      block's legs keep their hits and times whenever a run's block does. A refusal so
+      names the same `min_reply_chars` whatever time the refused run took, larger than the
+      one N-1 names by the digits each of those times is short of six. On N-1 a call sent
+      again with the `min_reply_chars` it was given is refused again, with a larger one,
+      when its time is a digit longer. Neither build sends a reply over its budget, and in
+      the `objects` and `csv` formats and over HTTP the two builds differ by that room for
+      the times alone. A composite call refused alone is measured by the same walk, which
+      leaves a cell under `rows` or `constants` as written where N-1 widens one named `ms`
+      or `elapsed_ms`. A rollback needs no step. `tests/unit/test_live_query_budget.py`
+      checks N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
