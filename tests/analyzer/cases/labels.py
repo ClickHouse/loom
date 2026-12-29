@@ -15,7 +15,7 @@ columns in every place a statement puts them. A read under a scope an open publi
 request widens renders the requested version's term (`label.requested`), and the counts of
 what an audience withheld for their label read those rows alone (`label.withheld_count`,
 `label.record_audience`). A list's change watermark reads the newest version among a
-shadow's rows that hold a version the scope admits (`label.list_watermark`).
+shadow's rows under the scope (`label.list_watermark`).
 """
 
 from __future__ import annotations
@@ -378,9 +378,8 @@ async def _withheld_count(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _list_watermark(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The part of a list's change watermark read in its namespace's shadow: the newest
-    version among the rows that hold a version of the sets a scope reads there, less the
-    versions a removal entry the request does not hold leaves out, and among the rows that
-    hold a version of a person's kept sets."""
+    version among the rows of the sets a scope reads there, less those a removal entry the
+    request does not hold leaves out, and among the rows of a person's kept sets alone."""
     from server.memory.store import reads
 
     label = LabelScope(

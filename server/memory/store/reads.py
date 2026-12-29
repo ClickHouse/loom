@@ -6,7 +6,6 @@ entity-overlap neighbours. Outputs are `MemoryRow`s or plain row dicts.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import replace
 from datetime import datetime
 from itertools import groupby, islice
 from operator import itemgetter
@@ -3507,40 +3506,26 @@ async def namespace_version(org: str, namespace: str, *, ch: _CHClient | None = 
 async def readable_shadow_version(
     org: str, label: LabelScope, *, kept_sets: Sequence[int] = (), ch: _CHClient | None = None
 ) -> int:
-    """The newest memory version among the rows of a namespace's derived shadow that hold
-    a version a request under `label`, that namespace's label scope, may read; with
-    `kept_sets`, a version of one of those label sets, a person's kept rows. A row is its
-    sort key across versions (`IdentityKey`), and the answer is its newest version whatever
-    label that one carries: a revision under a label the request does not read takes the
-    row out of its list, and moves the answer; a write of a row the request reads no
-    version of never does. It is the part of a list's change watermark that the shadow's
-    writes move. No FINAL, as `namespace_version`: the statement serves no row, and a row
-    counts while the table holds a version of it the request may read. ClickHouse merges an
-    older version into its row's newest in the background, and a row left with no version
-    the request reads counts as one it never read. Two reads of the shadow's rows on the
-    sort key's prefix: the rows by name alone, and among them those the label condition
-    admits. 0 when the request reads no row of the shadow."""
+    """The newest memory version among the rows of a namespace's derived shadow that a
+    request under `label`, that namespace's label scope, may read; of the label sets
+    `kept_sets` alone when given, a person's kept rows. It is the part of a list's change
+    watermark that a write stored in the shadow alone moves, for the readers of that write
+    and for no one else. No FINAL, as `namespace_version`: the statement serves no row, and
+    each version is judged by its own label columns, so a version the request may not read
+    never raises the answer. One statement on the sort key's prefix, the shadow's rows. 0
+    when the request reads no row of the shadow."""
     ch = ch or _default_client()
-    shadows = replace(label, shadows_only=True)
     params: dict[str, Any] = {"org": org}
-    names = label_scope.key_sql(shadows, params, table="loom.memory")
-    readable = label_scope.namespaces_sql(shadows, params, table="loom.memory")
+    where = [
+        "org = {org:String}",
+        label_scope.namespaces_sql(label, params, table="loom.memory", shadows_only=True),
+    ]
     if kept_sets:
         params["kept_sets"] = list(kept_sets)
-        readable += " AND label_set_id IN {kept_sets:Array(UInt64)}"
-    row_key = "org, namespace, agent, user_id, session_id, memory_key"
+        where.append("label_set_id IN {kept_sets:Array(UInt64)}")
     with query_step_tag("readable_shadow_version"):
         row = await ch.query_one(
-            f"""
-            SELECT max(version) AS v
-            FROM loom.memory
-            WHERE org = {{org:String}} AND {names}
-              AND ({row_key}) IN (
-                  SELECT {row_key}
-                  FROM loom.memory
-                  WHERE org = {{org:String}} AND {readable}
-              )
-            """,
+            f"SELECT max(version) AS v FROM loom.memory WHERE {' AND '.join(where)}",
             params=params,
         )
     return int((row or {}).get("v") or 0)

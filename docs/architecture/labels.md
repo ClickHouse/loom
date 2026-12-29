@@ -803,20 +803,19 @@ every row of a namespace, so a search reads it only while its scope leaves no ro
 namespace out (`LabelScope.narrows`); otherwise it counts the rows it may read.
 
 The change watermark of a `memory.list` answer (`namespace_version`) is the newest version
-among the rows that hold a version its request may read: the later of the namespace's own
-newest version and the newest among the rows of its shadow that hold a version the request's
-scope reads (`reads.readable_shadow_version`), a version of the person's kept sets for a
-`kept_only` list. A write stored in the shadow alone moves it for the readers of that write
-and for no one else, so a `known_version` poll lists the write for a caller who may read it
-and answers `unchanged` to one who may not. A revision that adds an entry a caller does not
-hold takes the row out of that caller's list and moves its watermark, since the row holds
-the version the caller read: its poll answers the list without the row. The statement takes
-no `FINAL`: it serves no row, and a row counts while the table holds a version of it the
-request may read. Once ClickHouse merges that version into the row's newest, the row counts
-as one the request reads no version of and the watermark is the newest among the others: a
-caller whose first poll after the revision comes after that merge is answered `unchanged`
-when that is the version it holds. The list's remembered counts key on the watermark and on
-the newest version of the whole shadow, which that merge does not move back.
+among the rows its request may read: the later of the namespace's own newest version and the
+newest among the rows of its shadow the request's scope reads
+(`reads.readable_shadow_version`), those of the person's kept sets alone for a `kept_only`
+list. A write stored in the shadow alone moves it for the readers of that write and for no
+one else, so a `known_version` poll lists the write for a caller who may read it and answers
+`unchanged` to one who may not. The statement takes no `FINAL`: it serves no row, and each
+version is tested on its own label columns. The list's remembered counts key on the
+watermark and on the newest version of the whole shadow, since a revision that adds an entry
+the caller does not hold takes the row out of its list. Such a revision moves that caller's
+watermark only when no other row the caller may read is newer than the version it read, and
+then only once ClickHouse has merged that version into the row's newest, so a
+`known_version` poll after it can be answered `unchanged`; a list sent without
+`known_version` is always whole.
 
 The agent list skips `FINAL` while the condition names the namespaces alone, which every
 version of a row matches alike; once it reads a label column (`LabelScope.reads_labels`)

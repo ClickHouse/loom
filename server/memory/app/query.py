@@ -241,11 +241,9 @@ def _record_read_exposure(operation: str, input: Any, keys: list[str]) -> None:
 # A listing's (total, today) counts, keyed by its read scope, its label scope, its filters
 # and the change watermark they were read at (`_change_watermark`), with the newest version
 # of the namespace's whole derived shadow for a listing that counts rows of it
-# (`_shadow_version`): a write of a row that holds a version the request may read moves the
-# first, every write stored in the shadow the second, and a grant change the label scope.
-# The second covers a revision that took a row out of the listing once a merge leaves the
-# row with no version the request reads, which puts the first back where it was. So an entry
-# is never stale and only the bound drops it.
+# (`_shadow_version`): a write the request may read moves the first, a write stored in the
+# shadow for other readers, which can still take a row out of the listing, the second, and
+# a grant change the label scope, so an entry is never stale and only the bound drops it.
 # The scopes and the filters are one digest in the key, so a key does not follow the filters
 # and arguments a request sent; the org and the namespace stay as text.
 _list_counts_cache: TtlCache[tuple[Any, ...], tuple[int, int]] = TtlCache(
@@ -421,18 +419,15 @@ def _version_misses(input: MemoryListInput, decision_filter: DecisionFilter | No
 
 
 async def _change_watermark(input: MemoryListInput) -> int:
-    """A list's change watermark: the newest version among the rows that hold a version
-    the request may read. It is the namespace's own newest version or, when that is later,
-    the newest among the rows of its derived shadow that hold a version the request reads
-    (`reads.readable_shadow_version`). A write stored in the shadow alone, a labelled or
-    kept row of a key the namespace does not hold or a disclosure in place, moves it for
-    the readers of that write; a revision that takes a row out of a reader's list moves it
-    for that reader while the table holds the version that reader read; a write of a row a
-    request reads no version of moves it for no such request. A kept list's rows are the
-    person's kept rows of the shadow, so its watermark is the newest version among the rows
-    that hold a kept version of the person (`kept_count.kept_list_sets`, raising as it
-    does). For a request that reads no row of the shadow it is the namespace's own, one
-    read. 0 with no row to read."""
+    """A list's change watermark: the newest version among the rows the request may read.
+    It is the namespace's own newest version or, when that is later, the newest among the
+    rows of its derived shadow the request reads (`reads.readable_shadow_version`): a write
+    stored in the shadow alone, a labelled or kept row of a key the namespace does not hold
+    or a disclosure in place, moves it for the readers of that write and for no one else. A
+    kept list's rows are the person's kept rows of the shadow, so its watermark is the
+    newest version among those (`kept_count.kept_list_sets`, raising as it does). For a
+    request that reads no row of the shadow it is the namespace's own, one read. 0 with no
+    row to read."""
     import server.memory.store as memory_repo
     from server.memory.app import kept_count
 
@@ -893,11 +888,11 @@ async def _list_counts(
 async def _shadow_version(input: MemoryListInput, label: label_scope.LabelScope) -> int:
     """The newest version of the namespace's whole derived shadow, for a list that counts
     rows of it under `label`: those of a set the request reads, the caller's own kept rows
-    among them. A revision that adds an entry the request does not hold takes the row out
-    of its list and moves its change watermark (`_change_watermark`) only while the table
-    holds the version the request read: after a merge the watermark is the one its counts
-    were remembered under before the revision. So the counts are remembered under both. 0
-    for a list that reads no row of the shadow, which no write stored there changes."""
+    among them. A write stored in the shadow that the request may not read leaves its
+    change watermark as it was (`_change_watermark`) and can still change its counts: a
+    revision that adds an entry the request does not hold takes the row out of its list.
+    So the counts are remembered under both. 0 for a list that reads no row of the shadow,
+    which no such write changes."""
     import server.memory.store as memory_repo
 
     shadows = label_scope.reads_shadows(label, [input.namespace], table="loom.memory")
