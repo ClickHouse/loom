@@ -342,6 +342,13 @@ another mirror is not added either. A draw takes the per-item documents of every
 mirror in each state, so their items count in no figure until the namespace has one live
 mirror again.
 
+A decision a widening moves from the mirror into the namespace is held in both, under one
+key, from its copy until the mirror's copy is purged
+([path changes](../../architecture/decision-lineage.md#path-changes)). It counts once, as
+the namespace's decision, as a draw takes it: the stored report reads the namespace's
+decisions alone, and the answer adds no per-item decision at a key the namespace's read
+holds, so `per_item_counted` does not count it.
+
 ## From a terminal
 
 `loom suites decisions` runs a task from the SDK's CLI. Every action takes `--json`, a
