@@ -19103,7 +19103,7 @@ export interface KnowledgeSuitesDecisionSampleOutput {
   by_source?: Record<string, SourceFigures>;
   below_gate?: string[];
   reported_at?: string | null;
-  per_item_counted?: number;
+  caller_counted?: number;
   public_default_origins?: string[];
 }
 

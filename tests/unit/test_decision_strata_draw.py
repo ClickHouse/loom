@@ -842,7 +842,7 @@ async def test_the_people_a_record_states_are_read_for_each_record_the_caller_re
         "due_basis": "field",
     }
 
-    async def active_decision_records(org: str, namespace: str, keys: list[str]) -> list:
+    async def active_decision_records(org: str, namespace: str, keys: list[str], **_: Any) -> list:
         asked.append((namespace, keys))
         at = datetime(2027, 1, 5)
         mined = (EXTRACTOR_AGENT, "-", "-")
@@ -881,7 +881,7 @@ async def test_a_report_counts_no_mined_decision_whose_record_the_caller_cannot_
             for key in ("decision:adopt", "decision:hidden")
         ]
 
-    async def active_decision_records(org: str, namespace: str, keys: list[str]) -> list:
+    async def active_decision_records(org: str, namespace: str, keys: list[str], **_: Any) -> list:
         mined = (EXTRACTOR_AGENT, "-", "-")
         at = datetime(2027, 1, 5)
         return [DecisionRecord("decision:adopt", "{}", at, False, "r1", mined)]
