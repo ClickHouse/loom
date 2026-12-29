@@ -246,7 +246,7 @@ module ClickHouse
         "knowledge.gaps.list" => OpSpec.new("knowledge.gaps.list", "knowledge", "gaps_list", true, false, "admin", "experimental", %w[audience org namespace limit include_per_item].freeze, %w[org namespace].freeze),
         "knowledge.get" => OpSpec.new("knowledge.get", "knowledge", "get", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace source_uri items include_superseded known_as_of revision lines chars reply_unit fields fresh include_hidden include_turns turns_cursor machine_authored draft draft_id links explain include_per_item].freeze, %w[org namespace].freeze),
         "knowledge.grep" => OpSpec.new("knowledge.grep", "knowledge", "grep", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace pattern mode uri_prefix namespaces ignore_case context limit cursor include_hidden include_per_item].freeze, %w[org namespace pattern].freeze),
-        "knowledge.ingest" => OpSpec.new("knowledge.ingest", "knowledge", "ingest", false, false, "writer", "experimental", %w[org namespace upload_id source_uri title description tags metadata source_link source_modified_at expected_revision allow_partial options transcription agent session_id source_class recheck_hidden].freeze, %w[org namespace source_uri].freeze),
+        "knowledge.ingest" => OpSpec.new("knowledge.ingest", "knowledge", "ingest", false, false, "writer", "experimental", %w[org namespace upload_id source_uri title description tags metadata source_link source_modified_at expected_revision allow_partial options transcription agent session_id source_class mailbox mail_source own_mail recheck_hidden].freeze, %w[org namespace source_uri].freeze),
         "knowledge.ingest_cancel" => OpSpec.new("knowledge.ingest_cancel", "knowledge", "ingest_cancel", true, false, "writer", "experimental", %w[org namespace ingestion_id].freeze, %w[org namespace ingestion_id].freeze),
         "knowledge.ingest_retry" => OpSpec.new("knowledge.ingest_retry", "knowledge", "ingest_retry", true, false, "admin", "experimental", %w[org namespace ingestion_id].freeze, %w[org namespace ingestion_id].freeze),
         "knowledge.ingest_status" => OpSpec.new("knowledge.ingest_status", "knowledge", "ingest_status", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace ingestion_id include_per_item].freeze, %w[org namespace ingestion_id].freeze),
@@ -532,6 +532,7 @@ module ClickHouse
         "org.owner.set" => OpSpec.new("org.owner.set", "org", "owner_set", true, false, "org_admin", "experimental", %w[org owner_email].freeze, %w[org owner_email].freeze),
         "org.plan_ontology" => OpSpec.new("org.plan_ontology", "org", "plan_ontology", true, false, "org_admin", "experimental", %w[audience reply_chars org document starter format base mode prune take_file keep_loom only retarget source commit keep_source on_refusal status include_per_item].freeze, %w[org].freeze),
         "org.platform_grants" => OpSpec.new("org.platform_grants", "org", "platform_grants", true, false, "org_admin", "experimental", %w[org limit].freeze, %w[org].freeze),
+        "org.public_grants" => OpSpec.new("org.public_grants", "org", "public_grants", true, false, "org_admin", "experimental", %w[audience org include_per_item].freeze, %w[org].freeze),
         "org.register_ontology" => OpSpec.new("org.register_ontology", "org", "register_ontology", true, false, "org_admin", "experimental", %w[audience org kind name description usage_notes code_refs transitive status cardinality inverse direction authority_class from_types to_types attributes aliases entity parent_type derived if_match_sha256 dry_run include_per_item].freeze, %w[org kind name].freeze),
         "org.retention" => OpSpec.new("org.retention", "org", "retention", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.scim.issue" => OpSpec.new("org.scim.issue", "org", "scim_issue", false, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze, false),
@@ -539,6 +540,7 @@ module ClickHouse
         "org.set_identity_source" => OpSpec.new("org.set_identity_source", "org", "set_identity_source", true, false, "org_admin", "experimental", %w[org namespace name clear].freeze, %w[org].freeze),
         "org.set_inherited_ontology" => OpSpec.new("org.set_inherited_ontology", "org", "set_inherited_ontology", true, false, "org_admin", "experimental", %w[audience org kind name action if_match_sha256 dry_run include_per_item].freeze, %w[org kind name action].freeze),
         "org.set_model_calls" => OpSpec.new("org.set_model_calls", "org", "set_model_calls", true, false, "org_admin", "experimental", %w[audience org enabled reason locked include_per_item].freeze, %w[org enabled].freeze),
+        "org.set_public_grants" => OpSpec.new("org.set_public_grants", "org", "set_public_grants", true, false, "org_admin", "experimental", %w[audience org enabled reason include_per_item].freeze, %w[org enabled].freeze),
         "org.set_retention" => OpSpec.new("org.set_retention", "org", "set_retention", true, false, "org_admin", "experimental", %w[org retention_days].freeze, %w[org retention_days].freeze),
         "org.sso.delete" => OpSpec.new("org.sso.delete", "org", "sso_delete", true, false, "org_admin", "experimental", %w[org connection_id].freeze, %w[org connection_id].freeze),
         "org.sso.get" => OpSpec.new("org.sso.get", "org", "sso_get", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
@@ -735,7 +737,7 @@ module ClickHouse
         "knowledge.grep" => { "include_hidden" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "knowledge.inspect" => { "check_texts" => "", "decisions_of" => "", "document_budget_bytes" => "", "finding" => "", "sample_cursor" => "", "section_budget_bytes" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "knowledge.list" => { "cause" => "", "deleted_only" => "", "delimiter" => "", "exclude_replaced" => "", "has_open_draft" => "", "hidden_not_checked" => "", "holds_hidden_text" => "", "mine" => "", "my_drafts" => "", "property_equals" => "", "protected" => "", "repo" => "", "rests_on" => "", "stale" => "", "audience" => "audience" }.freeze,
-        "knowledge.ingest" => { "recheck_hidden" => "", "transcription" => "" }.freeze,
+        "knowledge.ingest" => { "mail_source" => "", "mailbox" => "", "own_mail" => "", "recheck_hidden" => "", "transcription" => "" }.freeze,
         "knowledge.outline" => { "include_hidden" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "knowledge.search" => { "citation_prior" => "", "collapse_documents" => "", "contains_whole" => "", "date" => "", "exclude" => "", "exclude_tags" => "", "expand" => "", "facet_counts" => "", "facet_values" => "", "facets" => "", "include_hidden" => "", "include_turns" => "", "kinds" => "", "lifecycle" => "", "linked_to" => "", "machine_authored" => "", "not_linked" => "", "page" => "", "recheck_permissions" => "", "reply_chars" => "", "sources" => "", "audience" => "audience" }.freeze,
         "knowledge.source.worker_assign" => { "access" => "", "permission_lag_bound_s" => "", "discover_org_wide" => "", "modes" => "contract", "lag_bounds" => "contract", "terms" => "contract", "deletion_lag_action" => "contract", "external_senders" => "", "sender_exclusions" => "", "automated_senders" => "", "attachment_names" => "", "audience" => "audience" }.freeze,
@@ -1016,9 +1018,11 @@ module ClickHouse
         "org.list_ontology" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "org.model_calls" => { "audience" => "audience" }.freeze,
         "org.plan_ontology" => { "audience" => "audience" }.freeze,
+        "org.public_grants" => { "audience" => "audience" }.freeze,
         "org.register_ontology" => { "audience" => "audience" }.freeze,
         "org.set_inherited_ontology" => { "audience" => "audience" }.freeze,
         "org.set_model_calls" => { "audience" => "audience" }.freeze,
+        "org.set_public_grants" => { "audience" => "audience" }.freeze,
         "policy.check" => { "reply_offset" => "" }.freeze,
         "policy.decisions" => { "reply_offset" => "" }.freeze,
         "policy.list" => { "reply_offset" => "", "audience" => "audience" }.freeze,
@@ -4731,6 +4735,12 @@ module ClickHouse
           call_op("org.platform_grants", body, fields, request_options)
         end
 
+        # `org.public_grants` (org_admin, Idempotency-Key, experimental).
+        # Required: org.
+        def public_grants(body = nil, request_options: nil, **fields)
+          call_op("org.public_grants", body, fields, request_options)
+        end
+
         # `org.register_ontology` (org_admin, Idempotency-Key, experimental).
         # Register an org term every namespace of the org inherits, or change one (status
         # Required: org, kind, name.
@@ -4774,6 +4784,12 @@ module ClickHouse
         # Required: org, enabled.
         def set_model_calls(body = nil, request_options: nil, **fields)
           call_op("org.set_model_calls", body, fields, request_options)
+        end
+
+        # `org.set_public_grants` (org_admin, Idempotency-Key, experimental).
+        # Required: org, enabled.
+        def set_public_grants(body = nil, request_options: nil, **fields)
+          call_op("org.set_public_grants", body, fields, request_options)
         end
 
         # `org.set_retention` (org_admin, Idempotency-Key, experimental).

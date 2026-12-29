@@ -99,7 +99,12 @@ from server.memory.app.read_coverage import present_read_coverage
 from server.memory.app.read_receipts import note_selected
 from server.memory.app.upstream_worklist import dependents_total
 from server.memory.domain import protection, trust
-from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision, is_decision_key
+from server.memory.domain.decision_schema import (
+    SCHEMA_NAME,
+    is_decision,
+    is_decision_key,
+    is_item_key,
+)
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
@@ -631,11 +636,15 @@ async def _audit_high_history(
     guard: HistoryGuard,
     decided: decision_history.DecisionHistory,
     namespace: str,
+    governed_by: str = "",
 ) -> None:
     """Every served version of a row with any 'high' version is audited under `namespace`,
     as memory.get audits the head: the version before a sweep labelled the row holds the
     same value unlabelled. So is every decision version of such a row whose statement is
-    served, on the page's rows or not (`decision_history.audit_subjects`)."""
+    served, on the page's rows or not (`decision_history.audit_subjects`). `governed_by`:
+    the item of `input`'s namespace, a mirror, that a per-item decision read there governs
+    from, which each subject names so only a reader that item's list admits is served it
+    (`audit_label.per_item_field`)."""
     import server.memory.store as memory_repo
 
     high_ids = {str(r.memory_id) for r in rows if r.sensitivity == "high"}
@@ -649,12 +658,13 @@ async def _audit_high_history(
         # a redacted or withheld version served no value
         if str(r.memory_id) in high_ids and r.redacted_at is None and not guard.withholds(r)
     ]
+
     audited: list[dict[str, Any]] = [
         {
             "memory_key": input.memory_key,
             "memory_id": str(r.memory_id),
             "version": r.version,
-            **audit_label.subject_field(r),
+            **audit_label.per_item_field(r, namespace, input.namespace, governed_by),
         }
         for r in served
     ]
@@ -662,7 +672,7 @@ async def _audit_high_history(
         named = {r.version for r in served if str(r.memory_id) == decided.memory_id}
         # a version's subject carries the label of the row its versions are served under
         head = next(r for r in rows if str(r.memory_id) == decided.memory_id)
-        labels = audit_label.subject_field(head)
+        labels = audit_label.per_item_field(head, namespace, input.namespace, governed_by)
         audited += [
             {**subject, **labels}
             for subject in decision_history.audit_subjects(input.memory_key, decided, named)
@@ -719,18 +729,15 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
     per-item decision's key the namespace holds no revision of (`_holds_revision`), on
     any page and in any period, is then read in the namespace's mirror once the list of
     the item it governs from admits the caller now (`decision_mirror.by_key`), its cursor
-    bound to the call as sent, audited under the namespace, with `access: per_item`, and
-    its sources named by that item alone (`decision_history.versions`); a refused one
-    answers as the namespace's answer. The namespace's revision is read before the mirror
-    is asked, since admitting the mirror's copy marks the answer `mirrored` and notes its
-    item as served: a key the namespace holds does neither.
+    bound to the call as sent, audited under the namespace naming that item, with
+    `access: per_item`, and its sources named by that item alone
+    (`decision_history.versions`); a refused one answers as the namespace's answer. The
+    namespace's revision is read before the mirror is asked, since admitting the mirror's
+    copy marks the answer `mirrored` and notes its item as served: a key the namespace
+    holds does neither.
     """
     out = await _memory_history(input)
-    if (
-        out.rows
-        or not decision_mirror.is_item_key(input.memory_key)
-        or await _holds_revision(input)
-    ):
+    if out.rows or not is_item_key(input.memory_key) or await _holds_revision(input):
         return out
     found = await decision_mirror.by_key(input.org, input.namespace, input.memory_key)
     if found is None:
@@ -770,7 +777,8 @@ async def _memory_history(
     """`handle_memory_history` of the namespace's rows. `sent`: the call as sent, when
     `input` reads its rows in a per-item decision's mirror: the page's cursor is bound to
     it and its sensitive reads are audited under its namespace. `governed_by`: the item of
-    that mirror the decision governs from, the one document its sources are named by."""
+    that mirror the decision governs from, the one document its sources are named by and
+    the item its sensitive reads' audit rows name."""
     from contextlib import nullcontext
 
     import server.memory.store as memory_repo
@@ -842,7 +850,7 @@ async def _memory_history(
             decided = await decision_history.versions(
                 input.org, input.namespace, input.memory_key, listed, guard, item=governed_by
             )
-    await _audit_high_history(input, listed, guard, decided, asked.namespace)
+    await _audit_high_history(input, listed, guard, decided, asked.namespace, governed_by)
     # A row a revision names in `conflict_with` that the caller may not read is not named,
     # as conflicts.list leaves it out.
     readable = await conflicts_repo.ids_in_scope(
@@ -1360,9 +1368,12 @@ async def _scrub_version(
     ]
     await change_requests.purge_keys(org, target.namespace, asked_about)
     # A redacted value may already be quoted in a cached answer (7-day TTL), a precedent
-    # (30 days) or a cached code.ask answer; each carries the keys of the memory it was
-    # shown, so the text leaves with the row it quoted. A failure here is reported, not
-    # swallowed: an ADMIN scrub that left the quote in place is not a completed redaction.
+    # (30 days) or a cached code.ask answer, and every row that lists the key is deleted
+    # here. A cached answer lists a hit under the key of the memory it quotes where the hit
+    # carries one (`ask.synthesis._rendered_keys`), a precedent under the hit's own key
+    # alone; a row that does not list the key is found only through the other rows of its
+    # window, and otherwise leaves with its TTL. A failure here is reported, not swallowed:
+    # an ADMIN scrub that left the quote in place is not a completed redaction.
     # A scrubbed profile key may be the only row of a window that quoted the text, and so
     # may a shared copy's key, when the copy was promoted under another key. Windows hold
     # bare keys and every user's profile shares its key, so this reach is org-wide.

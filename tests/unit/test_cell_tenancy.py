@@ -573,6 +573,7 @@ _ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
         "TenantInflightSetInput",
         {"org": "beta", "per_process": 10},
     ),
+    "admin_content_embedding_set": (_INSIGHTS, "ContentEmbeddingSetInput", {"org": "beta"}),
 }
 
 
@@ -1493,6 +1494,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/tenant_quota.list POST": "every org",
     "/v1/admin/tenant_quota.set POST": "named",
     "/v1/admin/tenant_inflight.set POST": "named",
+    "/v1/admin/content_embedding.set POST": "named",
     "/v1/admin/sso.adopt POST": "named",
     "/v1/admin/sso.link POST": "named",
     "/v1/admin/sso.password_link POST": "named",

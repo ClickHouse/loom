@@ -525,7 +525,9 @@ async def shut_down() -> None:
         w.renewer.cancel()
 
 
-async def take_for_operation(org: str, namespace: str, bucket: int) -> leases.RowLease:
+async def take_for_operation(
+    org: str, namespace: str, bucket: int, *, entry: content_directory.Entry | None = None
+) -> leases.RowLease:
     """The lease of bucket `bucket` for an operation that needs the namespace's writers
     stopped (a move, a restore, a bucket-count change, a namespace erasure): handed over by
     each live holder the row names, asked once each, or taken once the row expired or was
@@ -533,9 +535,11 @@ async def take_for_operation(org: str, namespace: str, bucket: int) -> leases.Ro
     owes (`hand_over`, `take_wait_s`). Cancelled inside that wait, it stops renewing the
     lease and lets the row go as a failed take does (`_let_go`). WriterStarting when it got
     neither within twice the TTL plus the send bound. The operation hands it back with
-    `hand_back`."""
+    `hand_back`. `entry` is the namespace's row as the operation read it, which a restore
+    that already set it `restoring` passes; without it the row is read for a write."""
     w = _writers
-    entry = await content_directory.read_for_write(org, namespace)
+    if entry is None:
+        entry = await content_directory.read_for_write(org, namespace)
     name = lease_name(entry.org_id, entry.ns_id, bucket)
     lease = leases.RowLease(name, ttl_s=_ttl(), holder=w.holder)
     # A row under the operation's own nonce is a handover whose answer was lost: it expires.
@@ -583,16 +587,20 @@ async def hand_back(org: str, namespace: str, bucket: int) -> None:
 
 @contextlib.asynccontextmanager
 async def operation_leases(
-    org: str, namespace: str, buckets: Iterable[int]
+    org: str,
+    namespace: str,
+    buckets: Iterable[int],
+    *,
+    entry: content_directory.Entry | None = None,
 ) -> AsyncIterator[list[leases.RowLease]]:
     """The leases of `buckets` of `namespace`, in their order, all taken at once for an
-    operation (`take_for_operation`), so it waits for its slowest take alone, and handed
-    back when the block ends. Every take ends before any failure is raised, so each lease
-    taken is handed back."""
+    operation (`take_for_operation`, which takes `entry`), so it waits for its slowest take
+    alone, and handed back when the block ends. Every take ends before any failure is
+    raised, so each lease taken is handed back."""
     taken: list[int] = []
 
     async def take_one(bucket: int) -> leases.RowLease:
-        lease = await take_for_operation(org, namespace, bucket)
+        lease = await take_for_operation(org, namespace, bucket, entry=entry)
         taken.append(bucket)
         return lease
 
@@ -1695,14 +1703,6 @@ def _head_change(
         _index(b, built, e, e.content_version, e.group, indexes[e.group.id], f"restore:{version}")
 
 
-def _same_columns(rows: Sequence[Mapping[str, Any]]) -> list[list[Mapping[str, Any]]]:
-    """`rows` in groups that share their columns: one insert's rows do."""
-    groups: dict[tuple[str, ...], list[Mapping[str, Any]]] = defaultdict(list)
-    for r in rows:
-        groups[tuple(sorted(r))].append(r)
-    return list(groups.values())
-
-
 async def _commit(
     b: Bucket, shard: ch.ContentShardClient, built: _Built, version: int, *, erasure: bool = False
 ) -> None:
@@ -1761,7 +1761,7 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
             )
         await _recheck(b)
         try:
-            for group in _same_columns(rows.get("sync_entries", [])):
+            for group in cb.same_columns(rows.get("sync_entries", [])):
                 await shard_writes.insert(shard, "sync_entries", group)
         except Exception as e:  # noqa: BLE001 — the batch committed; the next sync resends
             log.warning(
@@ -1779,7 +1779,7 @@ async def _send_before_heads(shard: ch.ContentShardClient, built: _Built) -> Non
         shard_writes.insert(shard, table, group)
         for table in cb.BEFORE_HEADS
         if table != "term_df"
-        for group in _same_columns(built.rows.get(table, []))
+        for group in cb.same_columns(built.rows.get(table, []))
     ]
     sends += [
         shard_writes.insert(shard, "term_df", [c._asdict() for c in counts], token)

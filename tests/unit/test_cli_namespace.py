@@ -94,7 +94,13 @@ MARK_SEEN, LIST = cli_namespace.MARK_SEEN_OP, cli_namespace.OP
 JOIN = cli_namespace.JOIN_OP
 PENDING, DECIDE = cli_namespace.PENDING_OP, cli_namespace.DECIDE_OP
 GRANTS = "grants.list"
-MANUAL = {"mode": "manual", "min_passes": 2, "max_fails": 0, "reject_after_fails": 0}
+MANUAL = {
+    "mode": "manual",
+    "min_passes": 2,
+    "max_fails": 0,
+    "reject_after_fails": 0,
+    "promotion": None,
+}
 # A registered namespace, as the fields of the `namespace.get` answer.
 STORED: dict[str, Any] = {
     "found": True,
@@ -1053,6 +1059,20 @@ def test_set_sends_no_label_person_writes_the_row_holds(
     assert server.ops() == [GET]
 
 
+def test_threshold_change_keeps_team_publication(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    promotion = {"topic": "lesson", "key_prefix": "tips/", "min_passes": 3, "min_contributors": 2}
+    server.row["proposal_policy"] = {**MANUAL, "promotion": promotion}
+    code, out, _ = _run(capsys, "set", "support", "proposal_policy.mode=auto", "--apply")
+    assert code == 0 and "proposal_policy.promotion" in out
+    assert server.calls[-1][1]["proposal_policy"] == {
+        **MANUAL,
+        "promotion": promotion,
+        "mode": "auto",
+    }
+
+
 def test_set_lays_an_object_over_the_stored_one(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1196,8 +1216,8 @@ def test_set_names_assist_and_points_at_the_curator_help(
 AUTO_NOTE = (
     "proposal_policy mode auto rejects a proposal once its failed graded runs reach "
     "reject_after_fails, and this policy's reject_after_fails is 0, so it rejects none. "
-    "No mode accepts a proposal: a person who administers the namespace does, with "
-    "`loom proposals accept`."
+    "An admin can accept a proposal with `loom proposals accept`. A separate "
+    "proposal_policy.promotion rule can publish eligible team copies."
 )
 
 

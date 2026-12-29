@@ -5,7 +5,8 @@
 // would describe as guarded; and after a pass the source's card lists each mailbox with its
 // evidence's text. The review and the card show the server's terms line unchanged, a mail
 // source reads per thread unless every reader is picked and confirmed, and the sender
-// options are sent only when they differ from the server's defaults.
+// options are sent only when they differ from the server's defaults. Its Upload opens the
+// page's upload for mail exported as files.
 // The texts come from the server's own table (sdk/testdata/refusals/mail_guard.json), never
 // from this file; the terms lines below stand for any text the server answers.
 import userEvent from "@testing-library/user-event";
@@ -282,6 +283,49 @@ describe("a mail source from Add a source", () => {
     fireEvent.click(saveButton());
     await waitFor(() => expect(toast).toHaveBeenCalled());
     expect(vi.mocked(toast).mock.calls).toEqual([[MAIL_WORDS.unappliedSaved("help"), "error", { stays: true }]]);
+  });
+});
+
+describe("a mail source's Upload at Add", () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    useStore.setState({ whoami: null, sessionExpired: false });
+  });
+
+  async function mailChosen(onUploadMail?: () => void) {
+    serve(() => ({}));
+    render(
+      <AddSourceDialog
+        open
+        onOpenChange={vi.fn()}
+        {...NS}
+        label="Support"
+        noun="namespace"
+        onAdded={vi.fn()}
+        onAssigned={vi.fn()}
+        onUploadMail={onUploadMail}
+      />,
+    );
+    await userEvent.click(screen.getByRole("radio", { name: "A worker subject's connection" }));
+    await userEvent.click(await screen.findByRole("radio", { name: new RegExp(`^${MAIL_WORDS.mail}`) }));
+  }
+
+  // Fails when "Mailbox or list archive" offers no way to the upload of mail exported as
+  // files, when the way does not open the page's upload, or when it is offered where the
+  // page has no upload to open.
+  it("opens the page's upload for mail exported as files", async () => {
+    const onUploadMail = vi.fn();
+    await mailChosen(onUploadMail);
+    const upload = screen.getByRole("button", { name: MAIL_WORDS.upload });
+    expect(upload).toHaveAccessibleDescription(MAIL_WORDS.uploadNote);
+    expect(await axeViolations(document.body)).toEqual([]);
+    await userEvent.click(upload);
+    expect(onUploadMail).toHaveBeenCalledTimes(1);
+    expect(sent(ASSIGN)).toEqual([]);
+    cleanup();
+    await mailChosen();
+    expect(screen.queryByRole("button", { name: MAIL_WORDS.upload })).toBeNull();
   });
 });
 

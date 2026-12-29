@@ -2094,18 +2094,35 @@ was queued, counted as `documents_pending` is. The row stays active and keeps it
 `worker:knowledge-source-sync`, not the actor of the token that uploaded it. This is
 the one exception to the rule that a row's `actor` is the caller's
 ([invariants](memory-architecture.md#invariants)). The server sets it, never a request
-field, and only in the `put` handler after the turn is proved on an assigned source, so
-no other op writes as that actor. Ownership, counts and retirement find a source's
-copies by that actor inside the source's key range, and a document a member wrote at an
-address of that form keeps the member's actor, so one fixed actor is what keeps the two
-apart whichever worker subject the source is assigned to. The row still names who
-uploaded it: its metadata holds the worker subject as `source_worker_subject`. A
+field: in the `put` handler after the turn is proved on an assigned source, and in the
+two jobs that hold the source's turn lease (below). Ownership, counts and retirement
+find a source's copies by that actor inside the source's key range, and a document a
+member wrote at an address of that form keeps the member's actor, so one fixed actor is
+what keeps the two apart whichever worker subject the source is assigned to. The row
+still names who uploaded it: its metadata holds the worker subject as `source_worker_subject`. A
 writer's re-save of a copy's own text keeps the sync's actor on the row, so it is held
 to the copy's `source:*` tags and to the `source_*` keys of its metadata
 (`SOURCE_TAGS_LOCKED`, `SOURCE_METADATA_LOCKED`): what a row of that actor says of its
 source is what the sync recorded, and a search hit's `synced_from` reads it from there.
 A copy is `imported`, so the mining workers, which read conversation content, never
 mine it.
+
+**A job under the turn lease.** Two jobs write a source's copies without a turn: the
+media job that writes the transcript of a worker's audio or video original, which a
+proved turn's put queued, and a namespace admin's mail upload for a mailbox ([mail
+sources](../guides/mail-sources.md#uploading-mail)). Each holds the source's turn lease
+while it writes, so no turn writes beside it, and writes as the sync worker's actor. A
+mail upload's copy is the source's own: the reads scoped to that actor, the renewal of
+its list at a turn's end once it is off its mailbox's members or half the source's bound
+old, and the source's removal treat it
+as every other copy, and a document a member wrote at its address keeps the member's
+actor, so the upload's write there is refused (`source_address_taken`). The uploader is
+recorded in the audit log instead: one `knowledge.ingest` row for each part the job
+stores, written as soon as the part is stored, so a job or a thread's write stopped later
+leaves no stored part without one, under the uploader's actor, naming the source, the
+part's address hash, the mailbox's hash and the job. The
+copy itself names nobody who uploaded it, so no erasure has to find the uploader on it,
+and the audit log outlives every erasure.
 
 **Pacing.** The worker calls its upstream itself, so a turn paces its reader's steps,
 each a page of the listing, a fetch, or a removal or move check, to a share of the worker
@@ -2607,7 +2624,8 @@ answers the warning with no source named and all of them counted in `more`.
 Lowering the copy age bound expires, on the next sweep, every source not verified within
 the new value.
 
-Each pass counts three things, which name no org, namespace or source:
+Each pass counts five things, which name no org, namespace or source. Three count
+sources:
 
 | Count             | Sources                                                                                                               |
 | ----------------- | --------------------------------------------------------------------------------------------------------------------- |
@@ -2621,8 +2639,14 @@ both call. Each count is what one pass saw: one page of the scan, 1,000 sources 
 seconds, so on a deployment with more assigned sources than a page a single pass is not
 a total.
 
+The other two count what the pass's runs of a narrowed source's split left, or what the
+note of a run that left only decisions held for a person says it left
+([narrowing a source](decision-lineage.md#narrowing-a-source)): `narrowed_for_a_person`,
+kept decisions left for a person, which stay readable to the whole collection, and
+`narrowed_unasked`, other sources' documents left unasked to be mined again.
+
 The worker's pass is private, so its `loom.worker_status` row holds a code and no
-duration, outcome or error text. The three counts are the exception: the pass declares
+duration, outcome or error text. The counts are the exception: the pass declares
 them (`pass_context.public_counts`), and the supervisor writes the keys
 `PUBLIC_COUNTS` names for the worker into the row's `detail`, on every pass, a failed
 one and a pass that counted nothing included. A count of 0 therefore says that a pass
@@ -2645,8 +2669,10 @@ loses nothing:
   them. A pass of a build that records no counts is not in `passes`, so `first_pass_at`
   and `passes` say how much of the window the reading covers. Either key is absent
   while no stored pass carries a count.
-- `loom workers status --worker knowledge_source_retire` prints both.
-- The dashboard's Health page shows both on the worker's row.
+- `loom workers status --worker knowledge_source_retire` prints both, and the two
+  narrowing counts of `counts` when either is above zero: most deployments never narrow
+  a source.
+- The dashboard's Health page shows the same on the worker's row.
 
 The counts span every org, so no operation, health answer or in-process status a tenant
 reads carries them. A namespace's readers get their own namespace's numbers from
@@ -2981,9 +3007,10 @@ can read:
   never a count, a sample of titles or a summary that names a file, since it lists as
   the owner or as crawled people; which items were checked goes only to a connected
   source's owner and a platform admin. Of a connected Drive source's audio and video,
-  its add's dry run and its owner's check answer only the transcription `route`, when
-  it is `none` (no transcriber takes them) or `unpriced` (the files a remote route with
-  no price takes are not transcribed), with nothing counted
+  its add's dry run and its owner's check answer only the transcription `route` and the
+  kinds no file of which is transcribed (`untranscribed`), when some of its media is not
+  transcribed (a kind is named, or the route is `none` or `unpriced`) or the daily quota
+  is 0, which transcribes none of them, with nothing counted
   ([transcribed audio and video](../features/knowledge.md#transcribed-audio-and-video)).
 - To anyone else, a mirrored source's probe, status and `sync_now` answer only
   source-level codes, whether the credential and its scopes work and `owner_inactive`,
@@ -3146,8 +3173,9 @@ the redirect URI registered with the store is built from it, never from a reques
 
 - The flow is bound to the browser that starts it, as SSO account linking binds its
   ticket (`_link_cookie` in `server/auth/oauth.py`). The dashboard's page calls
-  `POST /v1/connect/<kind>/start` with its bearer token, which must carry a sign-in
-  session (`sid`), which a password sign-in's or a service account's token lacks
+  `POST /v1/connect/<kind>/start` with its bearer token, which must be the person's own
+  first-party sign-in session (`sid` and `fps`: the dashboard's sign-in, with a password or
+  single sign-on, or `loom login`), which a minted or service account's token lacks
   (`reason: sign_in_session_required`); the cookie below, not the token,
   is what ties the connection to one browser. The server keeps a single-use `state` in
   Keeper for 10 minutes, bound to the subject and to a random binding it sets in that
@@ -3175,13 +3203,14 @@ the redirect URI registered with the store is built from it, never from a reques
   `/settings/connected-accounts?kind=<kind>` with the reason in a cookie of that path
   (`loom_connection_refusal`: two minutes, `SameSite=Lax`, `Secure` under an HTTPS
   redirect URI, readable by the page), which the page's list reads, clears once mounted,
-  and shows on the provider's row as text. The reason never rides the page's address, so a link cannot put text on the page,
-  and no access log or referrer carries it. Another client is answered 422
-  `CONNECTION_UNAVAILABLE` with `reason: provider_refused`, `provider_error` and
-  `provider_error_description`. The reason is not kept on the connection row:
-  `loom.connected_accounts` has no column for it, and a provider's description can name
-  the account's address, which the row seals, so keeping it would take a sealed column
-  under `loom secrets reseal` and in the disconnect's residue check for a notice.
+  and shows on the provider's row as text. The reason never rides the page's address, so
+  a link cannot put text on the page, and no access log or referrer carries it. Another
+  client is answered 422 `CONNECTION_UNAVAILABLE` with `reason: provider_refused`,
+  `provider_error` and `provider_error_description`. The reason is not kept on the
+  connection row: `loom.connected_accounts` has no column for it, and a provider's
+  description can name the account's address, which the row seals, so keeping it would
+  take a sealed column under `loom secrets reseal` and in the disconnect's residue check
+  for a notice.
 - Scopes, the narrowest each store has:
   - `gdrive`: `https://www.googleapis.com/auth/drive.readonly`, `openid` and `email`
     (which the token answer spells `https://www.googleapis.com/auth/userinfo.email`).
@@ -6126,11 +6155,13 @@ settle a request while one channel lacks the app.
 A Slack turn starts behind the [sync gate](source-governance.md#the-sync-gate) like every
 served source's: when the namespace's legal holds, the source's controls, its exclusion
 rules or the namespace's speaker suppression cannot be read, nothing is listed or written
-and the source reads `blocked`. The turn reads none of them itself: it takes the bound
-gate (`source_gate.current()`), its held set and its cut-off, and fails `gate_missing`
-before any request when none is bound. A token that lost `reactions:read` while an
-opt-out reaction is set ends the turn `credential_invalid` before any read, since every
-listing would then answer no reaction.
+and the source reads `blocked`. The turn takes the bound gate (`source_gate.current()`),
+its held set and its cut-off, and fails `gate_missing` before any request when none is
+bound. Of the four it reads only the legal holds again, by address: before each of its
+purge calls and before it writes a thread without its messages past retention
+([older versions and originals](legal-holds.md#older-versions-and-originals)). A token
+that lost `reactions:read` while an opt-out reaction is set ends the turn
+`credential_invalid` before any read, since every listing would then answer no reaction.
 
 Each listed thread parent is admitted in one order before anything is fetched:
 
@@ -8630,8 +8661,9 @@ The redirect URI to register with each store is
   live mirror sets it ([access follows the source](#access-follows-the-source)).
 - N-1 never operates on a source it cannot honour: such a source is stored with `kind`
   empty.
-- Only a proved turn on an assigned source writes as the sync worker's actor, and that
-  copy names the worker subject that uploaded it
+- Only a proved turn on an assigned source, or a job holding the source's turn lease,
+  writes as the sync worker's actor. A turn's copy names the worker subject that uploaded
+  it, and a mail upload's copy has an audit row that names its uploader
   ([a worker subject's turn](#a-worker-subjects-turn)).
 - No copy of an assigned source is retired on the evidence of a listing that was
   partial, failed or empty.

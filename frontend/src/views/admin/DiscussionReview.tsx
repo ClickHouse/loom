@@ -11,6 +11,7 @@ import {
   ORPHANED_KIND,
   type QueueQuote,
   type QueueRow,
+  type ReturnedOut,
   type ReviewQueueFilters,
 } from "../../api/reviewQueue";
 import type { ReviewWork } from "../../api/reviewWork";
@@ -676,6 +677,9 @@ function QueueRowView({
           {showAllLabel(row)}
         </Button>
       )}
+      {row.kinds?.includes("returned") && row.returned && (
+        <p className="m-0 mt-2 text-sm font-medium">{returnedLine(row.returned)}</p>
+      )}
       {ownerLeft && row.owner && <p className="m-0 mt-2 text-sm font-medium">{`Owner left: ${row.owner}`}</p>}
       <DecisionPeople people={row} degraded={degraded} leads={!!row.kinds?.includes("people_lead")} />
       <div className="mt-2 flex flex-wrap gap-1">
@@ -704,6 +708,17 @@ function QueueRowView({
       />
     </li>
   );
+}
+
+/** What a `returned` row says: a version kept by you, by the person named or for another
+ *  reason was re-derived, and its kept text moved where only its document's readers see it. */
+export function returnedLine(returned: ReturnedOut): string {
+  const rederived = "was re-derived from the collection's other sources.";
+  if (returned.by_you)
+    return `A version you confirmed ${rederived} Your confirmed text moved to a decision only its document's readers see.`;
+  if (returned.confirmed_by)
+    return `A version ${actorName(returned.confirmed_by)} confirmed ${rederived} The confirmed text moved to a decision only its document's readers see.`;
+  return `A kept version ${rederived} The kept text moved to a decision only its document's readers see.`;
 }
 
 /** The quote's words (in `quoteId`), each check-flag span marked in the wrapper its chip

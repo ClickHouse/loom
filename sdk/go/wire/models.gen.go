@@ -201,6 +201,15 @@ type AdminUsersOutput struct {
 	OrgAdminCount            Optional[int64]    `json:"org_admin_count,omitempty"`
 }
 
+// AffectedDecision is a model used by Loom operations.
+type AffectedDecision struct {
+	MemoryKey string    `json:"memory_key"`
+	Scenario  *string   `json:"scenario,omitempty"`
+	Moving    *[]string `json:"moving,omitempty"`
+	Staying   *[]string `json:"staying,omitempty"`
+	Rederive  *[]string `json:"rederive,omitempty"`
+}
+
 // AgentUseNote is a model used by Loom operations.
 type AgentUseNote struct {
 	Code   string             `json:"code"`
@@ -8821,6 +8830,7 @@ type DecisionSampleOutput struct {
 	BySource             *map[string]SourceFigures  `json:"by_source,omitempty"`
 	BelowGate            *[]string                  `json:"below_gate,omitempty"`
 	ReportedAt           Optional[string]           `json:"reported_at,omitempty"`
+	PerItemCounted       *int64                     `json:"per_item_counted,omitempty"`
 	PublicDefaultOrigins *[]string                  `json:"public_default_origins,omitempty"`
 }
 
@@ -8837,8 +8847,10 @@ type DecisionStage struct {
 
 // DecisionSwitchPreview is a model used by Loom operations.
 type DecisionSwitchPreview struct {
-	Move   *int64 `json:"move,omitempty"`
-	Retire *int64 `json:"retire,omitempty"`
+	Move          *int64              `json:"move,omitempty"`
+	Retire        *int64              `json:"retire,omitempty"`
+	Affected      *[]AffectedDecision `json:"affected,omitempty"`
+	AffectedTotal *int64              `json:"affected_total,omitempty"`
 }
 
 // DecisionTotals is a model used by Loom operations.
@@ -13594,6 +13606,9 @@ type KnowledgeIngestInput struct {
 	Agent            *string                                `json:"agent,omitempty"`
 	SessionID        *string                                `json:"session_id,omitempty"`
 	SourceClass      Optional[string]                       `json:"source_class,omitempty"`
+	Mailbox          *string                                `json:"mailbox,omitempty"`
+	MailSource       *string                                `json:"mail_source,omitempty"`
+	OwnMail          *bool                                  `json:"own_mail,omitempty"`
 	RecheckHidden    *bool                                  `json:"recheck_hidden,omitempty"`
 }
 
@@ -16227,20 +16242,22 @@ type KnowledgeSourceTermsAttestation struct {
 
 // KnowledgeSourceTranscription is a model used by Loom operations.
 type KnowledgeSourceTranscription struct {
-	AudioHoursPerWindow Optional[float64] `json:"audio_hours_per_window,omitempty"`
-	WindowDays          Optional[int64]   `json:"window_days,omitempty"`
-	DailyQuotaHours     float64           `json:"daily_quota_hours"`
-	Fits                bool              `json:"fits"`
-	FilesCounted        *int64            `json:"files_counted,omitempty"`
-	Estimated           *bool             `json:"estimated,omitempty"`
-	Cut                 *bool             `json:"cut,omitempty"`
-	BackfillHours       float64           `json:"backfill_hours"`
-	BackfillDays        Optional[int64]   `json:"backfill_days,omitempty"`
-	BackfillDaysAtQuota Optional[int64]   `json:"backfill_days_at_quota,omitempty"`
-	CostUsdPerWindow    Optional[float64] `json:"cost_usd_per_window,omitempty"`
-	BackfillCostUsd     Optional[float64] `json:"backfill_cost_usd,omitempty"`
-	Route               string            `json:"route"`
-	MeetingTranscripts  *bool             `json:"meeting_transcripts,omitempty"`
+	AudioHoursPerWindow Optional[float64]               `json:"audio_hours_per_window,omitempty"`
+	WindowDays          Optional[int64]                 `json:"window_days,omitempty"`
+	DailyQuotaHours     float64                         `json:"daily_quota_hours"`
+	Fits                bool                            `json:"fits"`
+	FilesCounted        *int64                          `json:"files_counted,omitempty"`
+	Estimated           *bool                           `json:"estimated,omitempty"`
+	Cut                 *bool                           `json:"cut,omitempty"`
+	BackfillHours       float64                         `json:"backfill_hours"`
+	BackfillDays        Optional[int64]                 `json:"backfill_days,omitempty"`
+	BackfillDaysAtQuota Optional[int64]                 `json:"backfill_days_at_quota,omitempty"`
+	CostUsdPerWindow    Optional[float64]               `json:"cost_usd_per_window,omitempty"`
+	BackfillCostUsd     Optional[float64]               `json:"backfill_cost_usd,omitempty"`
+	PartlyLocal         *bool                           `json:"partly_local,omitempty"`
+	Route               string                          `json:"route"`
+	Untranscribed       *[]KnowledgeSourceUntranscribed `json:"untranscribed,omitempty"`
+	MeetingTranscripts  *bool                           `json:"meeting_transcripts,omitempty"`
 }
 
 // KnowledgeSourceTraversal is a model used by Loom operations.
@@ -16291,6 +16308,12 @@ type KnowledgeSourceUnshare struct {
 	Binds          *string         `json:"binds,omitempty"`
 	Deferred       *int64          `json:"deferred,omitempty"`
 	Missed         *int64          `json:"missed,omitempty"`
+}
+
+// KnowledgeSourceUntranscribed is a model used by Loom operations.
+type KnowledgeSourceUntranscribed struct {
+	Kind   string `json:"kind"`
+	Reason string `json:"reason"`
 }
 
 // KnowledgeSourceUpdateInput is the request to knowledge.source.update.
@@ -25848,6 +25871,29 @@ type OrgPlatformGrantsOutput struct {
 	Truncated   *bool                 `json:"truncated,omitempty"`
 }
 
+// OrgPublicGrantsInput is the request to org.public_grants.
+type OrgPublicGrantsInput struct {
+	Audience       Optional[string] `json:"audience,omitempty"`
+	Org            string           `json:"org"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
+}
+
+// OrgPublicGrantsOutput is the response from org.public_grants.
+type OrgPublicGrantsOutput struct {
+	IgnoredArgs  *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored     *bool              `json:"mirrored,omitempty"`
+	Degraded     *[]string          `json:"degraded,omitempty"`
+	Audience     Optional[string]   `json:"audience,omitempty"`
+	Org          string             `json:"org"`
+	Enabled      bool               `json:"enabled"`
+	Reason       *string            `json:"reason,omitempty"`
+	UpdatedBy    *string            `json:"updated_by,omitempty"`
+	UpdatedAt    Optional[string]   `json:"updated_at,omitempty"`
+	Collections  Optional[int64]    `json:"collections,omitempty"`
+	Repositories Optional[int64]    `json:"repositories,omitempty"`
+}
+
 // OrgRegisterOntologyInput is the request to org.register_ontology.
 type OrgRegisterOntologyInput struct {
 	Audience       Optional[string]                `json:"audience,omitempty"`
@@ -26004,6 +26050,18 @@ type OrgSetModelCallsInput struct {
 
 // OrgSetModelCallsOutput is the response from org.set_model_calls.
 type OrgSetModelCallsOutput = OrgModelCallsOutput
+
+// OrgSetPublicGrantsInput is the request to org.set_public_grants.
+type OrgSetPublicGrantsInput struct {
+	Audience       Optional[string] `json:"audience,omitempty"`
+	Org            string           `json:"org"`
+	Enabled        bool             `json:"enabled"`
+	Reason         *string          `json:"reason,omitempty"`
+	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
+}
+
+// OrgSetPublicGrantsOutput is the response from org.set_public_grants.
+type OrgSetPublicGrantsOutput = OrgPublicGrantsOutput
 
 // OrgSetRetentionInput is the request to org.set_retention.
 type OrgSetRetentionInput struct {
@@ -27628,10 +27686,11 @@ type ProposalCitationCheck struct {
 
 // ProposalPolicy is a model used by Loom operations.
 type ProposalPolicy struct {
-	Mode             *string `json:"mode,omitempty"`
-	MinPasses        *int64  `json:"min_passes,omitempty"`
-	MaxFails         *int64  `json:"max_fails,omitempty"`
-	RejectAfterFails *int64  `json:"reject_after_fails,omitempty"`
+	Mode             *string                 `json:"mode,omitempty"`
+	MinPasses        *int64                  `json:"min_passes,omitempty"`
+	MaxFails         *int64                  `json:"max_fails,omitempty"`
+	RejectAfterFails *int64                  `json:"reject_after_fails,omitempty"`
+	Promotion        Optional[TeamPromotion] `json:"promotion,omitempty"`
 }
 
 // ProposalSource is a model used by Loom operations.
@@ -28185,6 +28244,7 @@ type QueueRow struct {
 	Kind                 *string                       `json:"kind,omitempty"`
 	Kinds                *[]string                     `json:"kinds,omitempty"`
 	ProposedRevision     Optional[ProposedRevisionOut] `json:"proposed_revision,omitempty"`
+	Returned             Optional[ReturnedOut]         `json:"returned,omitempty"`
 }
 
 // QuoteOut is a model used by Loom operations.
@@ -28743,6 +28803,12 @@ type RetirementCount struct {
 	Cause     string `json:"cause"`
 	Count     int64  `json:"count"`
 	LastAt    string `json:"last_at"`
+}
+
+// ReturnedOut is a model used by Loom operations.
+type ReturnedOut struct {
+	ConfirmedBy *string `json:"confirmed_by,omitempty"`
+	ByYou       *bool   `json:"by_you,omitempty"`
 }
 
 // ReviewEntry is a model used by Loom operations.
@@ -32761,6 +32827,14 @@ type TaxonomyCommunity struct {
 type TaxonomyEntry struct {
 	Value string `json:"value"`
 	Count int64  `json:"count"`
+}
+
+// TeamPromotion is a model used by Loom operations.
+type TeamPromotion struct {
+	KeyPrefix       string `json:"key_prefix"`
+	Topic           string `json:"topic"`
+	MinPasses       *int64 `json:"min_passes,omitempty"`
+	MinContributors *int64 `json:"min_contributors,omitempty"`
 }
 
 // TemplateGeneration is a model used by Loom operations.

@@ -21,7 +21,7 @@ from loom.file_selection import (
     _locations,
     _requested_count,
 )
-from loom.file_sources import _FILE_BYTES, SourceCatalog, _claimed, _digest
+from loom.file_sources import _FILE_BYTES, _claimed, _digest
 from loom.pointers import _TEST_PATH
 
 
@@ -144,13 +144,12 @@ def _lines(
 
 
 def _compare(
-    query: str,
-    sources: SourceCatalog,
-    preview: dict[str, str],
+    request: file_linked_preview.Assessment,
     matches: list[passages.Match],
     *,
     compound: bool,
 ) -> tuple[list[passages.Match], str]:
+    query, sources, preview = request.query, request.sources, request.preview
     if all(_TEST_PATH.search(p) for p in preview):
         return ([] if compound else _test_candidates(matches, preview, sources.catalog)), ""
     lead = matches[0]
@@ -158,7 +157,7 @@ def _compare(
         # The sole hit still leads if another file ties it.
         if len(preview) == 1 and any(m.score == lead.score and m.path in preview for m in matches):
             return [], ""
-        if file_linked_preview.suggest(query, sources, preview):
+        if request.pair:
             return [], ""
     selected = _candidates(matches, preview)
     if (
@@ -192,13 +191,35 @@ def _supports_both(questions: tuple[str, str], files: list[terms.Document]) -> b
     )
 
 
+def _verified(
+    paths: tuple[str, ...],
+    docs: tuple[terms.Document, ...],
+    texts: Mapping[str, str],
+    openings: dict[str, dict[str, Any]],
+) -> dict[str, str]:
+    by_path = {d.path: d for d in docs}
+    checked = {}
+    for path in paths:
+        source = texts.get(path)
+        if type(source) is not str or len(source) > _FILE_BYTES or path not in by_path:
+            return {}
+        try:
+            if _digest(source) != by_path[path].content_digest:
+                return {}
+        except UnicodeEncodeError:
+            return {}
+        if path in openings and not _verified_opening(openings[path], source.split("\n")):
+            return {}
+        checked[path] = source
+    return checked
+
+
 def suggest(
-    query: str,
-    sources: SourceCatalog,
-    preview: dict[str, str],
+    request: file_linked_preview.Assessment,
     texts: Mapping[str, str],
     openings: dict[str, dict[str, Any]],
 ) -> tuple[tuple[str, tuple[int, ...]], ...]:
+    query, sources, preview = request.query, request.sources, request.preview
     context, _, question = query.rpartition(". ")
     compound = len(list(passages._ASK.finditer(query))) > 1
     questions = file_linked_preview._questions(query) if compound else None
@@ -217,14 +238,43 @@ def suggest(
         or _file_match(query, preview)
         or _ONE_LOCATION.search(query)
         or _requested_count(query)
-        or _claimed(query, sources.catalog)
     ):
         return ()
     docs = sources._passage_docs
-    matches = terms.ranked(docs, (query,), _digest)
+    if _claimed(query, sources.catalog):
+        # Keep named requests out of passage ranking. A matching key can
+        # support a comparison of an option and its reader, never a call.
+        if not questions or "@" not in query:
+            return ()
+        from loom import file_registration_lines
+
+        if not (comparison := file_registration_lines.plan(sources, query, preview)):
+            return ()
+        shown = comparison.reader or comparison.origin
+        opening = openings[shown.path]
+        if (opening["start_line"], opening["end_line"]) != (shown.start, shown.end):
+            return ()
+        verified = _verified(comparison.paths, docs, texts, openings)
+        return file_registration_lines.suggest(sources, query, comparison, verified)
+    matches = request.matches
     if not matches:
         return ()
-    selected, code_path = _compare(query, sources, preview, matches, compound=compound)
+    selected, code_path = _compare(request, matches, compound=compound)
+    if questions and not selected and len(preview) == 1:
+        from loom import file_field_comparison
+
+        if not (field := file_field_comparison.plan(request, questions)):
+            return ()
+        target = field.edge.target
+        visible = openings[target.path]
+        if visible["symbol"] or visible["kind"] != "other":
+            if (visible["start_line"], visible["end_line"]) != (target.start, target.end):
+                return ()
+        documents = [doc for doc in docs if doc.path in field.paths]
+        if not _supports_both(questions, documents):
+            return ()
+        verified = _verified(field.paths, docs, texts, openings)
+        return file_field_comparison.suggest(sources, field, verified)
     paths = tuple(m.path for m in selected)
     if len(paths) < 2 or not _locations(query, paths):
         return ()
@@ -236,19 +286,12 @@ def suggest(
         key = _digest(word)
         frequency = sum(key in d.positions for d in docs)
         weights[word] = log1p((len(docs) + 0.5) / (frequency + 0.5))
+    checked = _verified(paths, docs, texts, openings)
+    if not checked:
+        return ()
     result = []
     for match in selected:
-        source = texts.get(match.path)
-        if type(source) is not str or len(source) > _FILE_BYTES:
-            return ()
-        try:
-            if _digest(source) != by_path[match.path].content_digest:
-                return ()
-        except UnicodeEncodeError:
-            return ()
-        lines = source.split("\n")
-        if match.path in openings and not _verified_opening(openings[match.path], lines):
-            return ()
+        lines = checked[match.path].split("\n")
         numbers = _lines(
             match, lines, weights, by_path[match.path] if match.path == code_path else None
         )

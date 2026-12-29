@@ -2175,10 +2175,23 @@ export interface KnowledgeSourceTranscription {
   backfill_days_at_quota: number | null;
   cost_usd_per_window: number | null;
   backfill_cost_usd: number | null;
+  /** On route `remote`, a local transcriber takes some of the hours, which cost nothing:
+   *  the costs price only the remote one's. Absent from an older server. */
+  partly_local?: boolean;
   route: "local" | "remote" | "none" | "unpriced" | "unread";
   /** A recording source that keeps the store's own meeting transcripts: a counted meeting
    *  that has one is not transcribed. Absent from an older server. */
   meeting_transcripts?: boolean;
+  /** Each media kind no file of which is transcribed, and why. Absent from an older
+   *  server. */
+  untranscribed?: KnowledgeSourceUntranscribed[];
+}
+
+/** A media kind a source includes no file of which is transcribed: no transcriber takes it
+ *  (`no_route`), or a remote one with no price does (`unpriced`). */
+export interface KnowledgeSourceUntranscribed {
+  kind: "audio" | "video";
+  reason: "no_route" | "unpriced";
 }
 
 export interface KnowledgeSourceAddResult {
@@ -4291,13 +4304,13 @@ export function parseFileTypes(text: string): ParsedFileTypes {
 /** The kinds of `include` that take every file of their media type, each transcribed. */
 const MEDIA_KINDS = ["audio", "video"] as const;
 
-/** What the File types field says once it names audio or video: any one of a kind's
- *  extensions takes every file of the kind, and each file is transcribed; "" when it
- *  names neither. */
+/** What the File types field says once it names audio or video: every file of the kind
+ *  is pulled and transcribed where the deployment can, and Check warns where it cannot.
+ *  "" when the field names neither kind. */
 export function mediaKindsNotice(include: readonly string[]): string {
   const kinds = MEDIA_KINDS.filter((k) => include.includes(k));
   if (!kinds.length) return "";
-  return `Every ${andList(kinds)} file is pulled, whatever its extension, and transcribed by a speech-to-text service this deployment runs or calls.`;
+  return `Every ${andList(kinds)} file is pulled, whatever its extension, and transcribed where this deployment has a speech-to-text service it can run or pay for and a daily quota above 0 for this namespace; Check warns when it has none.`;
 }
 
 /** The File types field's refusal when it names no type. */
@@ -4329,6 +4342,27 @@ export function addFileType(text: string, value: string): string {
   if (!type || parseFileTypes(text).include.includes(value)) return text;
   const typed = text.trim().replace(/[,;]$/, "").trimEnd();
   return typed ? `${typed}, ${type.pattern}` : type.pattern;
+}
+
+/** Every type a Drive source's `include` takes, in the server's order. */
+export const ALL_FILE_TYPES: readonly string[] = FILE_TYPES.map((t) => t.value);
+
+/** The All file types checkbox as the File types field stands: checked when the field
+ *  names every type, mixed when it names some. */
+export function allFileTypesChecked(text: string): boolean | "indeterminate" {
+  const named = parseFileTypes(text).include.length;
+  if (named === ALL_FILE_TYPES.length) return true;
+  return named > 0 ? "indeterminate" : false;
+}
+
+/** The File types field once All file types is pressed. Ticked, it holds every type's
+ *  pattern by name, audio and video included, never one that stands for all, so a type a
+ *  later server reads is pulled only once an admin names it. Unticked, it holds `before`,
+ *  the field as it stood at the tick, when that passes the field's checks, and the default
+ *  types otherwise, so it never ends empty. */
+export function pressAllFileTypes(text: string, before: string): string {
+  if (allFileTypesChecked(text) !== true) return fileTypePatterns(ALL_FILE_TYPES);
+  return fileTypesProblem(before) ? DEFAULT_FILE_TYPES : before;
 }
 
 /** What a tracker source reads: its projects' documents, or teams or the whole workspace. */
@@ -6215,17 +6249,31 @@ const _costFmt = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maxi
 const _countFmt = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 const projectedHours = (h: number) => `${_hoursFmt.format(h)} h`;
 const projectedDays = (n: number) => `${_countFmt.format(n)} ${n === 1 ? "day" : "days"}`;
-const projectedCost = (usd: number | null) => (usd == null ? "" : `, about $${_costFmt.format(usd)}`);
+// The CLI's `_REMOTE_SHARE`: what a cost clause adds when a local transcriber takes some of
+// the hours, which cost nothing.
+const REMOTE_SHARE = " for the hours the remote transcriber takes";
+// The CLI's `_cost`: of a projection some of whose hours a local transcriber takes, the
+// clause says it prices only the rest.
+const projectedCost = (usd: number | null, t: KnowledgeSourceTranscription) =>
+  usd == null ? "" : `, about $${_costFmt.format(usd)}${t.partly_local ? REMOTE_SHARE : ""}`;
 
 /** What a transcription projection says, the CLI's sentences (`_projection_lines`): the
  *  hours a window transcribes against the namespace's daily quota (for a Drive source that
  *  transcribes each file once, that it does), the first sync's (Drive) or backfill's
- *  (recording) hours, days and cost, and a warning when the quota does not cover a window;
- *  in place of them one warning when no transcriber, or no price, would take the media.
- *  "At least" in place of "about" for a floor (`cut`), "about" for an estimate
- *  (`estimated`), else "at most" for a recording source that keeps the store's own meeting
- *  transcripts, with a line saying why. With none, the one line saying it could not be
- *  read (`unread`), else []. */
+ *  (recording) hours, days and cost (of the hours the remote transcriber takes, said so
+ *  when a local one takes the rest: `partly_local`), a warning in that line at a daily
+ *  quota of 0, which transcribes nothing, and a warning when the quota does not cover a
+ *  window. In place of them one warning when no transcriber takes the media (`none`), or
+ *  not every process transcribes it yet (`none` with `untranscribed` empty), or when a
+ *  remote one with no price takes some of it and the answer, a previous build's, has no
+ *  `untranscribed`; before them one for each reason a kind no file of which is transcribed
+ *  is named for (`untranscribed`), and one when a remote transcriber with no price takes
+ *  some files though no kind is named for it, these alone when no file was counted
+ *  (`files_counted`). With no file counted at a daily quota of 0, a warning that nothing
+ *  is transcribed stands in place of the hours, after those. "At least" in place of
+ *  "about" for a floor (`cut`), "about" for an estimate (`estimated`), else "at most" for
+ *  a recording source that keeps the store's own meeting transcripts, with a line saying
+ *  why. With none, the one line saying it could not be read (`unread`), else []. */
 export function transcriptionLines(
   t: KnowledgeSourceTranscription | null | undefined,
   unread = false,
@@ -6240,6 +6288,8 @@ export function transcriptionLines(
   if (!t) return [];
   const recording = t.backfill_days != null;
   if (t.route === "none") {
+    // Every kind is named when no route takes it.
+    if (t.untranscribed?.length === 0) return [ROLLOUT];
     const item = recording ? "meeting without a transcript" : "audio or video file";
     return [
       {
@@ -6251,25 +6301,32 @@ export function transcriptionLines(
       },
     ];
   }
-  if (t.route === "unpriced")
-    return [
-      {
-        text:
-          "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so nothing is transcribed: " +
-          "each job ends stt_unpriced. A platform admin sets the price.",
-        warning: true,
-      },
-    ];
+  // A previous build's hours count the files it never transcribes.
+  if (t.route === "unpriced" && t.untranscribed === undefined) return [UNPRICED];
+  const warnings = untranscribedLines(t);
+  const noQuota = t.backfill_days_at_quota == null;
+  // A connected source's answer counts no file: a warning stands in place of the hours.
+  if (!t.files_counted && (warnings.length || noQuota))
+    return noQuota
+      ? [
+          ...warnings,
+          {
+            text: "This namespace's daily quota is 0, so it transcribes nothing until knowledge_stt_daily_audio_seconds is raised.",
+            warning: true,
+          },
+        ]
+      : warnings;
   const about = t.cut ? "at least" : t.meeting_transcripts && !t.estimated ? "at most" : "about";
   const window = projectedDays(t.window_days ?? 0);
   const quota = `this namespace transcribes up to ${projectedHours(t.daily_quota_hours)} a day.`;
   const lines: TranscriptionLine[] = [
+    ...warnings,
     {
       text:
         t.audio_hours_per_window == null
           ? `Each audio or video file is transcribed once, as it is new or changed; ${quota}`
           : `${sentenceCase(about)} ${projectedHours(t.audio_hours_per_window)} of audio to transcribe every ` +
-            `${window}${projectedCost(t.cost_usd_per_window)}; ${quota}`,
+            `${window}${projectedCost(t.cost_usd_per_window, t)}; ${quota}`,
       warning: false,
     },
   ];
@@ -6278,13 +6335,13 @@ export function transcriptionLines(
     t.backfill_days != null
       ? `First backfill: ${hours} over the last ${projectedDays(t.backfill_days)}`
       : `First sync: ${hours}`;
-  const cost = projectedCost(t.backfill_cost_usd);
+  const cost = projectedCost(t.backfill_cost_usd, t);
   lines.push({
     text:
       t.backfill_days_at_quota == null
         ? `${first}${cost}, and this namespace transcribes nothing until knowledge_stt_daily_audio_seconds is raised.`
         : `${first}, about ${projectedDays(t.backfill_days_at_quota)} at the daily quota${cost}.`,
-    warning: false,
+    warning: t.backfill_days_at_quota == null,
   });
   if (t.meeting_transcripts)
     lines.push({
@@ -6304,6 +6361,52 @@ export function transcriptionLines(
     });
   if (t.route === "unread")
     lines.push({ text: "The transcriber could not be read just now, so its cost is not known.", warning: false });
+  return lines;
+}
+
+// The CLI's `_UNPRICED`: the files a remote route with no price takes are not transcribed.
+const UNPRICED: TranscriptionLine = {
+  text:
+    "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so the files routed to it are " +
+    "not transcribed: each of their jobs ends stt_unpriced. A platform admin sets the price.",
+  warning: true,
+};
+
+// The CLI's `_ROLLOUT`: on route `none` before every process transcribes a source's media,
+// when the answer names no kind: it reads no route then, so a kind no route takes is named
+// only once every process does.
+const ROLLOUT: TranscriptionLine = {
+  text:
+    "Not every Loom process on this deployment transcribes a source's audio and video yet, so nothing is " +
+    "transcribed for now; a later dry run or check names any kind no transcriber takes.",
+  warning: true,
+};
+
+// Each kind no file of which is transcribed, by why (`untranscribed`), as the CLI words it.
+const UNTRANSCRIBED: Record<KnowledgeSourceUntranscribed["reason"], (kinds: string) => string> = {
+  no_route: (kinds) =>
+    `${kinds} files are not transcribed: no transcriber on this deployment takes them, so each is counted ` +
+    "no_extractor. An operator adds a route for them (document_extractors_json).",
+  unpriced: (kinds) =>
+    `${kinds} files are not transcribed: the remote transcriber that takes them has no price ` +
+    "(knowledge_stt_price_per_minute_usd), so each of their jobs ends stt_unpriced. A platform admin sets the price.",
+};
+
+/** The warnings of a projection whose route is not `none` for the media it does not
+ *  transcribe (the CLI's `_untranscribed_lines`): one for each reason `untranscribed`
+ *  names kinds for, then `UNPRICED` when the route is `unpriced` and no kind is named
+ *  `unpriced`. */
+function untranscribedLines(t: KnowledgeSourceTranscription): TranscriptionLine[] {
+  const named = t.untranscribed ?? [];
+  const lines: TranscriptionLine[] = [];
+  for (const reason of ["no_route", "unpriced"] as const) {
+    const kinds = named
+      .filter((u) => u.reason === reason)
+      .map((u) => u.kind)
+      .sort();
+    if (kinds.length) lines.push({ text: UNTRANSCRIBED[reason](sentenceCase(kinds.join(" and "))), warning: true });
+  }
+  if (t.route === "unpriced" && !named.some((u) => u.reason === "unpriced")) lines.push(UNPRICED);
   return lines;
 }
 
@@ -7645,6 +7748,14 @@ export const ASSIGN_WORDS = {
       .filter(Boolean)
       .join("; ")}.`,
   reviewChanged: "What the change does has changed since its review. Check this review, then confirm again.",
+  affected: (total: number) =>
+    total === 1
+      ? "1 kept decision has a version that moves or is stated again. Versions only this source's documents support move to a decision only each document's readers see; those another source supports stay, stated again from its words where a document gave them."
+      : `${total.toLocaleString("en-US")} kept decisions have a version that moves or is stated again. Versions only this source's documents support move to decisions only each document's readers see; those another source supports stay, stated again from its words where a document gave them.`,
+  affectedVersions: (moving: number, staying: number, rederived: number) =>
+    `${moving === 1 ? "1 version moves" : `${moving.toLocaleString("en-US")} versions move`}, ${staying === 1 ? "1 stays" : `${staying.toLocaleString("en-US")} stay`}${rederived ? ` (${rederived.toLocaleString("en-US")} stated again)` : ""}.`,
+  affectedMore: (more: number) =>
+    `…and ${more.toLocaleString("en-US")} more kept ${more === 1 ? "decision" : "decisions"} whose versions move or are stated again.`,
 } as const;
 
 /** One value a source's documents hold aside (`knowledge.source.held`). */

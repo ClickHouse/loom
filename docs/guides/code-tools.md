@@ -103,6 +103,57 @@ service (1, `unavailable`), fix invalid input (2, `usage`) or check access
 (3, `refused`). For exit 4 (`unresolved`), leave the question with the host
 for its usual investigation.
 
+## Suggest files for several questions at once
+
+In a trusted Git checkout, `loom lookup batch` can answer several file
+questions from one catalog. It reads regular Git blobs at the commit
+checked out when the command starts. Local edits and untracked files
+are outside that snapshot.
+
+```bash
+loom lookup batch --namespace code-repo --extension .py --json \
+  'Where is parse_record defined?' \
+  'Where is format_record defined?'
+```
+
+Pass up to 32 questions of 1 to 256 printable characters each. Omit
+`--namespace` to use the indexed repository for the checkout's origin.
+Choose a scope small enough for the [source limits](#use-local-source-with-a-file-catalog).
+The command requests declarations and links once. It reads the listed
+sources locally. If the catalog is incomplete, its commit differs from
+HEAD or the sources cannot be checked, the command stops before search.
+
+By default, the questions stay local. Add `--search-misses` to send a
+multiword question to search if the catalog has no suggestion. The search
+can embed the question. It covers the repository even when `--extension`
+limits the catalog and the files the command can print. Repeated
+identical questions share one lookup. A single word or identifier such
+as `parse_record` uses only the catalog in either mode. An unchanged
+file can still carry an older indexed revision. A preview that names a
+different revision can leave the question open.
+
+Each result names the evidence behind the suggestion. Inspect the files
+before drawing a conclusion.
+
+| Basis                         | What to inspect                                                                          |
+| ----------------------------- | ---------------------------------------------------------------------------------------- |
+| `catalog`                     | A local shortlist at the printed commit                                                  |
+| `preview`                     | A shortlist from the live preview                                                        |
+| `indexed_call`, `unique_name` | A possible caller and target in that order. A unique spelling alone cannot prove a call. |
+| `compare`                     | Alternative files with suggested line numbers                                            |
+| `hits`                        | Search hits in rank order when no file stands out                                        |
+| `open`                        | No suggestion. Continue with a separate lookup.                                          |
+
+With `--json`, `results` follows question order. `searched` indicates use of
+live search. For `compare`, each array in `lines` gives one-based line
+numbers for the corresponding path in `files`. When two questions follow
+a reported observation, `compare` can also include a `symbols` array for
+each path. An empty array means there was no useful match of that kind.
+The command omits the question and source lines.
+Exit 4 means the catalog was unavailable or
+at least one question stayed open. A batch with suggestions can still
+miss relevant files.
+
 ## Find files with the Python code tool
 
 The Python code tool requests one file preview for a question such as
@@ -245,9 +296,12 @@ When several candidates call the same leading helper, a single call must
 connect the strongest code passages for both actions. An indexed call
 whose name matches an action can also distinguish the caller. At least
 one file must be in the preview. The other may come from the catalog.
-When only the target appears in the preview, the two questions need
-separate support in code near the caller and target. Repeating the
-called name alone cannot identify a caller. An exact Python helper can
+If the caller only repeats the report or the helper name, check where
+the target matches both actions. An action found only in distant code
+cannot support the pair. When only the target appears in the preview,
+the two questions need separate support in code near the caller and
+target. Repeating the called name alone cannot identify a caller.
+An exact Python helper can
 also identify one calling file when the caller names a shared operand,
 its body calls the helper and its code supports both questions.
 
@@ -265,12 +319,51 @@ elsewhere. Inspect both files before answering. A missing link, a tie or
 an ineligible preview returns `None`. The suggestion leaves `shortlist`
 and the server response unchanged.
 
+Use `choice.inspect_preview(question, sources=index, texts=texts,
+expected_commit=head)` when you want to try both steps. It returns
+`(pair, ())` for a suggested call or `(None, lines)` for a comparison.
+If neither has enough evidence, it returns `(None, ())`. It reuses
+the passage scores during this call and discards them when it returns.
+A preview containing only tests can suggest lines but cannot establish a call.
+
 For an open search, `choice.candidate_lines(question, sources=index,
 texts=texts, expected_commit=head)` compares the implementation hits
 with passages in the same catalog. Supply the text mapping used to build
 the catalog. The host checks each selected file against its digest and
 any opening lines from the preview. A mismatch or a missing file cancels
 the comparison.
+
+When the preview stays open, `choice.preview_evidence(question,
+sources=index, texts=texts, expected_commit=head)` can compare two or
+three files already in the preview. Use a short observation followed by
+two separate questions, each ending with a question mark. For example,
+“A parcel amount turned negative. Where is the value checked? Which
+operation returns zero?”
+
+The result preserves the order of the implementation hits. Each entry
+contains a `path`, up to three function or method `names` and up to three
+one-based `lines`. The names and lines are independent hints for that file.
+Check the definition and its callers before drawing a conclusion. The
+method verifies the file contents and the opening shown in the preview.
+Names require a matching declaration and line range in the source.
+Python uses its standard parser. Go, Java, JavaScript, Rust and TypeScript
+use the optional parser grammars in the `scip` extra.
+An empty result leaves the original preview available.
+
+For a Python decorator, the comparison can show a default option and
+a condition that tests the same option. Name the decorator with `@` and
+ask where the default is used. The decorator must forward the option
+unchanged. The reader must import the registration key and check the
+option while iterating over entries for that key. This compares source
+lines. Check the registration and the reader before inferring which
+handlers run.
+
+With the optional parser grammars in the `scip` extra, a Go or JavaScript
+preview can compare a field assignment in a caller with the read and a
+guarded action in the target. This requires two related questions and one
+matching indexed call between files. A conflicting assignment can rule
+out the comparison. Inspect both excerpts before deciding whether the
+field has that value at runtime.
 
 A quoted message can score higher than the code that produces it. When
 that happens, the comparison can reserve a slot for the strongest match
@@ -624,14 +717,10 @@ if catalog and catalog.commit == checkout_sha and catalog.source_paths:
             if choice.shortlist:
                 print(choice.shortlist)
                 continue
-            pair = choice.linked_pair(question, sources=index, expected_commit=checkout_sha)
-            if pair:
-                print(pair)
-                continue
-            lines = choice.candidate_lines(
+            pair, lines = choice.inspect_preview(
                 question, sources=index, texts=texts, expected_commit=checkout_sha
             )
-            print(lines)
+            print(pair or lines)
 ```
 
 Inspect the suggested pair or lines before choosing a file. An empty result

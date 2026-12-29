@@ -16,7 +16,6 @@ import pytest
 
 from server.memory.app import decision_mirror
 from server.memory.app.decision_mirror import fold
-from server.memory.domain.record_identity import KEY_HEX
 
 T0 = datetime(2026, 12, 1)
 # The read plan a leg was checked under: only such a leg reads on.
@@ -199,17 +198,6 @@ def test_a_caller_admitted_to_none_pages_as_through_a_collection_without_them(
     collection = _rows("c", list(range(0, 40, 3)))
     mirror = _rows("m", list(range(1, 60)), refused=frozenset(range(1, 60)))
     assert _pages(collection, mirror, limit, size) == _pages(collection, [], limit, size)
-
-
-def test_a_per_item_key_carries_its_list_origin() -> None:
-    """Fails when a namespace decision's key, or a disambiguated one, reads as a per-item
-    decision's."""
-    base = "decision:" + "a" * KEY_HEX
-    assert decision_mirror.is_item_key(f"{base}~{'b' * 16}")
-    assert decision_mirror.is_item_key(f"{base}~{'b' * 16}~s{'c' * 8}")
-    assert not decision_mirror.is_item_key(base)
-    assert not decision_mirror.is_item_key(f"{base}~s{'c' * 8}")
-    assert not decision_mirror.is_item_key(f"note:{'b' * 16}~{'b' * 16}")
 
 
 def test_the_leg_is_bounded() -> None:

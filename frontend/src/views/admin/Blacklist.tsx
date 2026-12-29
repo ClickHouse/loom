@@ -58,12 +58,12 @@ const PATTERN_FIELD_LABELS: Record<PatternType, string> = {
 
 /** What a caller without an org admin claim reads on Guardrails in place of its panels. */
 export const ORG_GUARDRAILS_NEED_ORG_ADMIN =
-  "The org's extraction rules, its model-call switch and its outbound screen terms need an org admin.";
+  "The org's extraction rules, its model-call switch, its public grants switch and its outbound screen terms need an org admin.";
 
 /**
- * /admin/guardrails: the org's extraction rules, model-call switch and outbound screen
- * terms, for an org admin claim. The namespace's never-save patterns are on Settings ›
- * Memory, where a writer adds one: the page links there.
+ * /admin/guardrails: the org's extraction rules, model-call switch, public grants switch and
+ * outbound screen terms, for an org admin claim. The namespace's never-save patterns are on
+ * Settings › Memory, where a writer adds one: the page links there.
  */
 export function Blacklist() {
   const namespace = useStore((s) => s.identity?.namespace ?? "");

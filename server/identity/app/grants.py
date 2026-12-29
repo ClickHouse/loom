@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from server.auth import aliases, bot_flags, field_access, namespace_labels
 from server.auth.context import current_auth
 from server.auth.grant_claims import admins_change, grant_change, group_change
-from server.core import grant_cache, label_scope, pg, pg_grants, pg_registry
+from server.core import grant_cache, label_scope, pg, pg_grants, pg_registry, public_grants
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import to_naive_utc_second
 from server.core.errors import (
@@ -1540,9 +1540,11 @@ async def forget_granter(org: str, granter: str) -> int:
 async def collections_without_reader(org: str, lineages: dict[str, list[str]]) -> set[str]:
     """The collections of `lineages` (each with its ancestors) on which no person, group,
     agent or everyone holds a live, active grant: a service account's alone opens a
-    collection to no reader. One store call for every name."""
+    collection to no reader, and a grant to the public none while the org's public grants
+    are off. One store call for every name. A failed read raises, of the grants or of the
+    switch (`public_grants.enabled`): an unread switch is never taken as off here."""
     names = sorted({name for lineage in lineages.values() for name in lineage})
-    counts = await grants_repo.reader_counts(org, names)
+    counts = await grants_repo.reader_counts(org, names, public=await public_grants.enabled(org))
     return {
         collection
         for collection, lineage in lineages.items()

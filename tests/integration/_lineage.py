@@ -299,12 +299,18 @@ async def record_as_extractor(
     outcome: str,
     *,
     valid_at: datetime | None = None,
+    collection: str = "",
+    item: str = "",
 ) -> str:
     """A decision written under the extractor's identity with no edge, as a build without
-    lineage writes one, taking effect at `valid_at` (now when None); its key."""
+    lineage writes one, taking effect at `valid_at` (now when None); its key. With
+    `collection` and `item`, a per-item decision of `namespace`, the mirror of
+    `collection`, mined from its document at `item`, whose list names no origin: the
+    extractor's scope for it and its governing item (`origin_item`)."""
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
     from server.memory.api.models_decision import DecisionRecordInput
     from server.memory.app.decision import handle_decision_record
+    from server.memory.domain.decision_scope import item_scope
     from server.memory.domain.provenance import pipeline_actor
 
     with pipeline_actor(SYNC_WORKER_ACTOR):
@@ -321,7 +327,9 @@ async def record_as_extractor(
                 source_class="derived",
                 source_resource_id=citation,
                 valid_at=valid_at,
-            )
+            ),
+            scope=item_scope(collection, namespace, "", item) if item else None,
+            origin_item=item,
         )
     return str(out.memory_key)
 

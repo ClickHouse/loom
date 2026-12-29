@@ -40,13 +40,12 @@ from server.knowledge.domain.audience_admission import AUDIENCE_ADMISSION, Bindi
 from server.knowledge.domain.sources import accountable_forgotten, json_object
 from server.knowledge.store import pg_sources
 from server.knowledge.store import sources as store
+from tests.unit._erasure_steps import LISTED_BYTES
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_source_options_reads_as import _assigned, _native, _round_trip
 
 ANN, BO = "ann", "bo"
 STEP = "knowledge_sources.forget_accountable"
-# The bytes of the longest list of names a line holds, as `quoted_name` bounds one name.
-LISTED_BYTES = 2_046
 ENG = Binding("group:eng", "C0ENG", False, ANN)
 OPS = Binding("group:ops", "", True, BO)
 SPELLINGS = ["ann", "ann@example.com"]
