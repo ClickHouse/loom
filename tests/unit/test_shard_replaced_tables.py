@@ -1,7 +1,8 @@
-"""The guard on the cell's document tables under the Postgres authority
-(`server/core/content_tables.py`): what it refuses and lets through, that ClickHouse-only
-never registers it, and that every run-time listing of the cell's org-keyed tables leaves
-its set out once it is registered and keeps every table while it is not. CH-free."""
+"""The guard on the cell tables content shards replace
+(`server/core/shard_replaced_tables.py`): what it refuses and lets through, that
+ClickHouse-only never registers it, that the first Postgres boot's one-time steps pass it,
+and that every run-time listing of the cell's org-keyed tables leaves its set out once it is
+registered and keeps every table while it is not. CH-free."""
 
 from __future__ import annotations
 
@@ -13,8 +14,8 @@ from typing import Any
 
 import pytest
 
-from server.core import ch, content_tables, pg
-from server.core.content_tables import GUARDED, ContentTableInPostgresMode
+from server.core import ch, pg, shard_replaced_tables
+from server.core.shard_replaced_tables import GUARDED, ContentTableInPostgresMode
 
 ROOT = Path(__file__).resolve().parents[2]
 # A memory table, a link table and a view whose name starts with a guarded one: kept.
@@ -23,12 +24,12 @@ KEPT = ("loom.memory", "loom.item_links", "loom.chunk_terms_mv")
 
 @pytest.fixture
 def registered(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setattr(ch, "_STATEMENT_GUARDS", [content_tables.guard])
+    monkeypatch.setattr(ch, "_STATEMENT_GUARDS", [shard_replaced_tables.guard])
     yield
 
 
 def _guard(sql: str, table: str | None = None) -> Any:
-    return asyncio.run(content_tables.guard(sql, table, {"x": 1}))
+    return asyncio.run(shard_replaced_tables.guard(sql, table, {"x": 1}))
 
 
 # -- the guard ---------------------------------------------------------------------------
@@ -76,7 +77,7 @@ def test_a_shard_statement_and_the_cell_tables_it_does_not_replace_pass() -> Non
 
 
 def test_migrating_lets_every_statement_through() -> None:
-    with content_tables.migrating():
+    with shard_replaced_tables.migrating():
         assert _guard("TRUNCATE TABLE loom.chunks") == {"x": 1}
         assert _guard("", "loom.documents") == {"x": 1}
     with pytest.raises(ContentTableInPostgresMode):
@@ -89,33 +90,79 @@ def test_clickhouse_only_wiring_registers_no_guard(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(ch, "_STATEMENT_GUARDS", [])
     wire()
-    assert not ch.has_statement_guard(content_tables.guard)
-    assert content_tables.guarded() == frozenset()
+    assert not ch.has_statement_guard(shard_replaced_tables.guard)
+    assert shard_replaced_tables.guarded() == frozenset()
 
 
 def test_the_guarded_set_is_the_registered_guards(registered: None) -> None:
-    assert content_tables.guarded() == GUARDED
+    assert shard_replaced_tables.guarded() == GUARDED
+
+
+def test_the_first_postgres_boots_one_time_steps_pass_the_guard(
+    monkeypatch: pytest.MonkeyPatch, registered: None
+) -> None:
+    """`loom migrate` and a boot run them before any process serves, and the vector state's
+    copy reads `loom.chunk_vector_state`: a step's statements pass, and the same statement
+    is refused after."""
+    from server import boot
+    from server.core import mode_steps
+    from server.erasure.store import pg_ledger
+
+    statement = "SELECT * FROM loom.chunk_vector_state FINAL"
+    ran: list[str] = []
+
+    def make(_ch: Any, _left_out: Any) -> str:
+        return statement
+
+    async def run_once(name: str, step: str) -> int:
+        await ch._guard_statement(step, None, None)
+        ran.append(name)
+        return 1
+
+    async def open_steps(steps: list[str], conn: Any = None) -> list[str]:
+        return steps
+
+    async def no_scopes() -> list[Any]:
+        return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(boot, "MODE_STEPS", {"state_copied:chunk_vector_state": make})
+    monkeypatch.setattr(mode_steps, "open_steps", open_steps)
+    monkeypatch.setattr(mode_steps, "run_once", run_once)
+    monkeypatch.setattr(pg_ledger, "uncompleted_scopes", no_scopes)
+    assert asyncio.run(boot.carry_moved_queues(object())) == ["state_copied:chunk_vector_state"]
+    assert ran == ["state_copied:chunk_vector_state"]
+    with pytest.raises(ContentTableInPostgresMode):
+        asyncio.run(ch._guard_statement(statement, None, None))
 
 
 # -- the run-time table listings ---------------------------------------------------------
 
 
+_FIRST_FROM = re.compile(r"\bFROM\s+(\S+)")
+
+
 class _Listing:
-    """Answers a listing with every guarded table and `KEPT` as rows of database loom, and
-    keeps each other statement it is sent."""
+    """Answers a listing, a statement whose first FROM reads a system table, with every
+    guarded table and `KEPT` as rows of database loom, and keeps each other statement it is
+    sent."""
 
     def __init__(self) -> None:
         self.sent: list[str] = []
         self.names = [t.removeprefix("loom.") for t in sorted(GUARDED | set(KEPT))]
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
-        if "system." in sql:
+        first = _FIRST_FROM.search(sql)
+        if first is not None and first[1].startswith("system."):
             return [
                 {
                     "database": "loom",
+                    "db": "loom",
                     "name": n,
                     "table": n,
+                    "t": n,
                     "engine": "MergeTree",
+                    "q": "",
                     "rows": 1,
                     "bytes": 1,
                 }
@@ -182,7 +229,7 @@ def test_the_sign_up_probes_name_no_guarded_table_once_registered(
     probes = _sign_up_probes(monkeypatch)
     assert len(probes) == 2
     for sql in probes:
-        assert content_tables.named(sql) is None
+        assert shard_replaced_tables.named(sql) is None
         assert "FROM loom.memory WHERE" in sql
 
 
@@ -235,14 +282,56 @@ def test_the_cell_scan_lists_the_guarded_tables_with_no_guard(
     assert GUARDED <= listed
 
 
-def test_the_usage_readers_count_no_guarded_table_once_registered(
-    monkeypatch: pytest.MonkeyPatch, registered: None
-) -> None:
-    from server.insights.store import usage
+def _move_removal_tables() -> set[str]:
+    from server.cli import cell_move_remove
 
-    listing = _Listing()
-    asyncio.run(usage.held_ch_bytes(listing))  # type: ignore[arg-type]
-    assert listing.sent and all(content_tables.named(s) is None for s in listing.sent)
+    store = cell_move_remove.Store(pg=None, ch=_Listing(), databases={"loom": "loom"})
+    return set(asyncio.run(cell_move_remove._ch_tables(store)))
+
+
+def test_the_cell_moves_removal_leaves_the_guarded_tables_out_once_registered(
+    registered: None,
+) -> None:
+    """The removal's deletes and its residue read take their tables from this listing."""
+    tables = _move_removal_tables()
+    assert not tables & GUARDED and set(KEPT) <= tables
+
+
+def test_the_cell_moves_removal_keeps_every_table_with_no_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ch, "_STATEMENT_GUARDS", [])
+    assert GUARDED | set(KEPT) <= _move_removal_tables()
+
+
+def _read(statements: list[str]) -> set[str]:
+    """The tables of database loom the statements read."""
+    return {f"loom.{n}" for sql in statements for n in re.findall(r"\bFROM loom\.(\w+)", sql)}
+
+
+def _usage_reads() -> tuple[set[str], set[str]]:
+    """The tables each org's held bytes and each namespace's stored bytes are read from."""
+    from server.insights.store import usage, usage_measures
+
+    held, by_namespace = _Listing(), _Listing()
+    asyncio.run(usage.held_ch_bytes(held))  # type: ignore[arg-type]
+    asyncio.run(
+        usage_measures.storage_by_namespace("acme", "", {}, ch=by_namespace)  # type: ignore[arg-type]
+    )
+    assert len(by_namespace.sent) == 1
+    return _read(held.sent), _read(by_namespace.sent)
+
+
+def test_the_usage_readers_count_no_guarded_table_once_registered(registered: None) -> None:
+    assert _usage_reads() == (set(KEPT), set(KEPT))
+
+
+def test_the_usage_readers_count_the_guarded_tables_with_no_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ch, "_STATEMENT_GUARDS", [])
+    every = GUARDED | set(KEPT)
+    assert _usage_reads() == (every, every)
 
 
 # -- every listing reads the set ---------------------------------------------------------
@@ -251,12 +340,16 @@ def test_the_usage_readers_count_no_guarded_table_once_registered(
 # probe, the cell scan, the cell move's removal, an absorb and the usage readers.
 _LISTS_TABLES = re.compile(r"system\.(tables|columns|parts)|\{source:(tables|columns)\}")
 _BY_ORG = re.compile(r"\bname = 'org'")
+# An absorb lists and copies through raw drivers (`move_ch.connect`), not the client the
+# guard is registered on.
+_RAW = frozenset({"server/cli/consolidate_ch.py"})
 
 
 def test_every_listing_of_the_org_keyed_tables_reads_the_guarded_set() -> None:
     """Each module that lists the cell's org-keyed tables at run time reads
-    `content_tables.guarded`, as does `backup_groups`, whose listing has no `org` filter:
-    a table listed so is one a statement is then sent to, which the guard would refuse."""
+    `shard_replaced_tables.guarded`, as does `backup_groups`, whose listing has no `org`
+    filter: a table listed so is one a statement is then sent to, which the guard would
+    refuse. The cases above hold each listing to it; this one finds a new module."""
     found = []
     for path in sorted((ROOT / "server").rglob("*.py")):
         text = path.read_text()
@@ -268,5 +361,10 @@ def test_every_listing_of_the_org_keyed_tables_reads_the_guarded_set() -> None:
         "server/identity/store/namespace_census.py",
         "server/cli/cell_scan.py",
     } <= set(found)
-    missing = [p for p in found if "content_tables.guarded()" not in (ROOT / p).read_text()]
+    assert _RAW <= set(found)
+    missing = [
+        p
+        for p in found
+        if p not in _RAW and "shard_replaced_tables.guarded()" not in (ROOT / p).read_text()
+    ]
     assert missing == []

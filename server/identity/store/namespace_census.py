@@ -9,7 +9,7 @@ from typing import Any
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.core import ch_names, content_tables, pg_mirrors, pg_registry
+from server.core import ch_names, pg_mirrors, pg_registry, shard_replaced_tables
 from server.core.cell_ch import LOG_TABLES, databases
 from server.core.ch import decision_reads
 from server.core.ch_errors import UNKNOWN_TABLE_CODE, error_code
@@ -193,8 +193,9 @@ async def in_use(
         if t not in pg_answered and t not in skip_state
     ]
     # The table names come from the erasure registry (census.namespace_tables), never
-    # from a request; a table content shards replace is left out, as `_org_probe` does.
-    left_out = pg_answered | content_tables.guarded()
+    # from a request. A table content shards replace is left out, as `_org_probe` does:
+    # `steps_pg.pg_holds_namespace` reads the keys the shard's documents are sealed under.
+    left_out = pg_answered | shard_replaced_tables.guarded()
     branches += [
         f"(SELECT 1 FROM {table} WHERE {_AT} LIMIT 1)" for table in tables if table not in left_out
     ]
@@ -255,8 +256,9 @@ async def _org_probe(org: str, ch: _CHClient, pg_answered: frozenset[str]) -> bo
     )
     names = [f"{ch_names.logical(r['database'])}.{r['name']}" for r in listed]
     # The table names come from system.tables, never from a request. A table content shards
-    # replace holds no rows under the Postgres authority, and the guard refuses its probe.
-    left_out = LOG_TABLES | pg_answered | content_tables.guarded()
+    # replace holds no rows under the Postgres authority, and the guard refuses its probe;
+    # `steps_pg.pg_holds_org` reads the keys the org's shard documents are sealed under.
+    left_out = LOG_TABLES | pg_answered | shard_replaced_tables.guarded()
     branches = [
         f"(SELECT 1 FROM {t} WHERE org = {{org:String}} LIMIT 1)"
         for t in names

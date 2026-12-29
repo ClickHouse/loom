@@ -13,7 +13,7 @@ from typing import Any, Final
 
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import ch_names, ch_params, content_tables, pg_mirrors
+from server.core import ch_names, ch_params, pg_mirrors, shard_replaced_tables
 from server.core.replicas import CPU_SQL, on_every_replica
 from server.core.repo_base import _CHClient
 from server.insights.store.cost import MODEL_ENTRY_SQL, scan_source, select_dims
@@ -76,9 +76,9 @@ async def storage_by_namespace(
     bytes."""
     db = ch_names.database()
     # A table content shards replace holds no namespace's rows under the Postgres authority.
-    guarded = content_tables.guarded()
+    guarded = shard_replaced_tables.guarded()
     listed = await ch.query_all(STORAGE_TABLES_SQL, {"db": db})
-    tables = [str(r["name"]) for r in listed if f"loom.{r['name']}" not in guarded]
+    tables = [str(r["name"]) for r in listed if f"{ch_names.SCHEMA}.{r['name']}" not in guarded]
     if not tables:
         return {}
     params: dict[str, Any] = {**scope_params, "org": org, "db": db}

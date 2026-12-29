@@ -63,7 +63,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Final, Literal, get_args
 
-from server.core import content_tables
 from server.core.schema.table_rebuild import PRE_SUFFIX, TWIN_SUFFIX
 from server.settings.catalog import BACKUP_DESTINATION_RE
 
@@ -283,10 +282,13 @@ def _in_a_group(table: str) -> bool:
     (`tests/unit/test_backup_groups.py` checks the second). No `loom._` table is in any
     group either: the migration runner's tables, a provider change's copies and a
     restore's structure copies. Nor is a table content shards replace under the Postgres
-    authority (`content_tables.guarded`): its shards' own backups hold its rows."""
+    authority (`shard_replaced_tables.guarded`): its shards' own backups hold its rows."""
+    # Imported here: the settings import this module, and that one imports the settings.
+    from server.core import shard_replaced_tables
+
     return (
         table not in NOT_BACKED_UP
-        and table not in content_tables.guarded()
+        and table not in shard_replaced_tables.guarded()
         and not table.startswith("loom._")
         and not table.endswith((TWIN_SUFFIX, PRE_SUFFIX))
     )
