@@ -21,6 +21,7 @@ from server.core import request_work, write_deadline
 from server.core.diagnostics import private_work
 from server.knowledge.app import connected_accounts as accounts
 from server.knowledge.app import mcp_worker_authorize as worker_accounts
+from server.knowledge.domain.connected_accounts import ProviderRefusal
 from server.settings import settings
 
 router = APIRouter()
@@ -133,7 +134,7 @@ async def _callback(kind: str, request: Request) -> Response:
         response = RedirectResponse(
             _PAGE + "?" + urlencode({"kind": kind}), status_code=302, headers=headers
         )
-        _leave_refusal(response, refused, secure=redirect.scheme == "https")
+        _leave_refusal(response, kind, refused.refusal, secure=redirect.scheme == "https")
     else:
         if browser:
             response = RedirectResponse(_PAGE, status_code=302, headers=headers)
@@ -143,17 +144,15 @@ async def _callback(kind: str, request: Request) -> Response:
     return response
 
 
-def _leave_refusal(response: Response, refused: accounts.ProviderRefused, *, secure: bool) -> None:
+def _leave_refusal(
+    response: Response, kind: str, refusal: ProviderRefusal, *, secure: bool
+) -> None:
     """Hand the page the provider's refusal in a short-lived cookie of the page's path,
     never in its address: a link cannot plant text on the page, and no access log or
     referrer carries it. The value is percent-encoded JSON of the bounded plain-text
     reason, which the page reads as text."""
     value = json.dumps(
-        {
-            "kind": refused.kind,
-            "error": refused.refusal.error,
-            "description": refused.refusal.description,
-        },
+        {"kind": kind, "error": refusal.error, "description": refusal.description},
         separators=(",", ":"),
     )
     response.set_cookie(

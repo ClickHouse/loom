@@ -131,8 +131,13 @@ function OwnConnections({
   const [reading, setReading] = useState(true);
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState<{ kind: ConnectionKind; disconnect: boolean } | null>(null);
-  // A provider's refusal of the consent this page load returned from, shown on its row.
+  // A provider's refusal of the consent this page load returned from, shown on its row while
+  // this list stays mounted: the next visit in the same page load shows none.
   const [refusal, setRefusal] = useState(takeConnectionRefusal);
+  useEffect(() => dropConnectionRefusal, []);
+  // Whether the refused provider read as connected when the list was first read. A later read
+  // that finds it connected when it was not means it connected since, and the refusal ends.
+  const connectedWhenRefused = useRef<boolean | null>(null);
   const busyRef = useRef(false);
   const navSeq = useStore((s) => s.navSeq);
   const asked = urlParam("kind");
@@ -150,6 +155,12 @@ function OwnConnections({
   useEffect(() => {
     if (connections !== null) onConnections(connections);
   }, [connections, onConnections]);
+  useEffect(() => {
+    if (!refusal || connections === null) return;
+    const connected = connections.some((row) => row.kind === refusal.kind && row.connected);
+    if (connectedWhenRefused.current === null) connectedWhenRefused.current = connected;
+    else if (connected && !connectedWhenRefused.current) setRefusal(null);
+  }, [refusal, connections]);
 
   useAbortableEffect(
     async (signal, live) => {
@@ -209,10 +220,7 @@ function OwnConnections({
           });
           if (!confirmed || !current()) return;
         }
-        if (refusal?.kind === entry.kind) {
-          dropConnectionRefusal();
-          setRefusal(null);
-        }
+        if (refusal?.kind === entry.kind) setRefusal(null);
         const result = await startConnection(entry.kind, { signal: actions.current?.signal });
         if (current()) goToConnectionConsent(result.authorization_url);
       }

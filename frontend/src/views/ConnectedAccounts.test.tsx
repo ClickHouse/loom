@@ -553,7 +553,52 @@ describe("A provider's refusal of the consent", () => {
     leave({ kind: "gdrive", error: "unauthorized_client", description: "" });
     render(<ConnectedAccounts />);
     await screen.findByText("Google Drive refused the connection: unauthorized_client");
-    expect(screen.getByText("A workspace admin must allow this app.")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "A workspace admin may need to allow this app, or an operator may need to check its OAuth application.",
+      ),
+    ).toBeInTheDocument();
+    // A refused reconnect: the stored connection still reads as connected, and the refusal stays.
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(api.listConnections).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("Google Drive refused the connection: unauthorized_client")).toBeInTheDocument();
+  });
+
+  // Fails when the refusal shows again on a later visit in the same page load, or for
+  // another person whose list mounts in its place.
+  it("shows the refusal on the visit it returned to, not on a later one", async () => {
+    leave({ kind: "notion", error: "access_denied", description: "" });
+    render(<ConnectedAccounts />);
+    await screen.findByText("Notion refused the connection: access_denied");
+    cleanup();
+    render(<ConnectedAccounts />);
+    await screen.findByText("reader@example.com");
+    expect(screen.queryByText(/refused the connection/)).toBeNull();
+  });
+
+  // Fails when a strict-mode replay of the mount loses the line it read once.
+  it("keeps the line through a strict-mode replay of the mount", async () => {
+    leave({ kind: "notion", error: "access_denied", description: "" });
+    render(
+      <StrictMode>
+        <ConnectedAccounts />
+      </StrictMode>,
+    );
+    await screen.findByText("Notion refused the connection: access_denied");
+  });
+
+  // Fails when the refusal stays beside a row a later read finds connected since.
+  it("ends the refusal when a later read finds that provider connected", async () => {
+    leave({ kind: "notion", error: "access_denied", description: "" });
+    render(<ConnectedAccounts />);
+    await screen.findByText("Notion refused the connection: access_denied");
+    vi.mocked(api.listConnections).mockResolvedValue({
+      connections: entries().map((entry) =>
+        entry.kind === "notion" ? { ...entry, connected: true, stored: true } : entry,
+      ),
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(screen.queryByText(/refused the connection/)).toBeNull());
   });
 
   // Fails when a code outside the registry is shown as if the provider named it.

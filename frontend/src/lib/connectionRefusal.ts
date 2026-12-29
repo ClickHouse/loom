@@ -19,8 +19,14 @@ const OTHER = "other";
 // A short next step for the common codes; another code has none.
 const HINTS = new Map<string, string>([
   ["access_denied", "You or an admin declined the request."],
-  ["unauthorized_client", "A workspace admin must allow this app."],
-  ["invalid_scope", "The provider does not allow the access Loom asks for. A workspace admin must allow it."],
+  [
+    "unauthorized_client",
+    "A workspace admin may need to allow this app, or an operator may need to check its OAuth application.",
+  ],
+  [
+    "invalid_scope",
+    "The provider does not allow the access Loom asks for. A workspace admin may need to allow it, or an operator may need to check the OAuth application.",
+  ],
   ["server_error", "The provider had a problem. Try again later."],
   ["temporarily_unavailable", "The provider had a problem. Try again later."],
 ]);
@@ -43,8 +49,8 @@ function parse(raw: string): ConnectionRefusal | null {
 }
 
 /** The refusal the connect callback left for this page load. Its cookie is cleared on the
- *  first read, so a reload or a later visit shows nothing; the refusal is held until
- *  `dropConnectionRefusal`, so every read in this page load answers the same. */
+ *  first read, so a reload shows nothing; the refusal is held until `dropConnectionRefusal`,
+ *  so a render that runs twice reads the same. */
 export function takeConnectionRefusal(): ConnectionRefusal | null {
   const prefix = `${COOKIE}=`;
   const found = document.cookie.split("; ").find((c) => c.startsWith(prefix));
@@ -56,7 +62,8 @@ export function takeConnectionRefusal(): ConnectionRefusal | null {
   return held;
 }
 
-/** Forget the held refusal: the person is connecting that provider again. */
+/** Forget the held refusal: the page that showed it is gone, so a later visit in the same
+ *  page load shows nothing. */
 export function dropConnectionRefusal(): void {
   held = null;
 }

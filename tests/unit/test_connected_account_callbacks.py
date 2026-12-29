@@ -681,6 +681,25 @@ async def test_a_refused_consent_answers_an_api_client_with_the_reason(world: _W
     assert world.requests == [] and not world.account().active
 
 
+# Fails when a refusal on a deployment served over plain HTTP (a local one) sets a cookie
+# its browser drops, or one on HTTPS goes without `Secure`.
+@pytest.mark.asyncio
+async def test_the_refusal_cookie_is_secure_only_under_an_https_redirect_address(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(accounts.settings, "public_base_url", "http://localhost:7777")
+    _url, state, binding = await accounts.start(_auth(), "gdrive")
+    response = await routes.callback(
+        "gdrive", _refusal_request(state, binding, accept="text/html", error="access_denied")
+    )
+    refusal, line = _left_refusal(response)
+    assert refusal == {"kind": "gdrive", "error": "access_denied", "description": ""}
+    morsel = _cookies(response)[routes.REFUSAL_COOKIE]
+    assert not morsel["secure"] and "secure" not in line.lower()
+    assert morsel["path"] == "/settings/connected-accounts" and morsel["samesite"] == "lax"
+    assert _cookies(response)[routes._cookie(state)]["path"] == "/v1/connect/gdrive/callback"
+
+
 # Fails when a code outside the OAuth registry is passed on, or a description that echoes
 # the callback's state, code or browser binding is kept.
 @pytest.mark.parametrize("echo", ["state", "code", "binding", "none"])

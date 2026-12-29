@@ -108,7 +108,7 @@ class ProviderRefused(ValidationError):
     `provider_error` and the provider's bounded description in
     `provider_error_description` ('' when none is kept). Nothing is stored."""
 
-    def __init__(self, kind: str, refusal: ProviderRefusal) -> None:
+    def __init__(self, refusal: ProviderRefusal) -> None:
         super().__init__(
             "the provider refused the connection",
             code="CONNECTION_UNAVAILABLE",
@@ -116,7 +116,6 @@ class ProviderRefused(ValidationError):
             provider_error=refusal.error,
             provider_error_description=refusal.description,
         )
-        self.kind = kind
         self.refusal = refusal
 
 
@@ -425,7 +424,7 @@ async def _callback(
         # Only the browser that started the consent reaches here, once: the reason is the
         # provider's answer to it, and no secret of the callback goes with it.
         refusal = provider_refusal(error, error_description, withheld=(state, binding, code))
-        raise ProviderRefused(kind, refusal)
+        raise ProviderRefused(refusal)
     if not code or len(code) > 8192:
         raise unavailable()
     pending = consumed
