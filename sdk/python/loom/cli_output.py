@@ -118,18 +118,19 @@ def session_words(
 ) -> list[str]:
     """The `--org`, `--server`, `--profile` and `--audience` the run was given, as a
     printed command repeats them; `org` and `audience`, when given, in place of the run's
-    own, '' leaving it out."""
+    own, '' leaving it out. An empty --audience from the command line clears
+    LOOM_AUDIENCE on the next command too."""
     given = {name: getattr(args, name, None) for _, name in _SESSION_OPTIONS}
     if org is not None:
         given["org"] = org
     if audience is not None:
-        given["audience"] = audience
+        given["audience"] = audience or None
     if given["server"]:
         given["server"] = server_shown(str(given["server"]))
     return [
         word
         for flag, name in _SESSION_OPTIONS
-        if given[name]
+        if given[name] or (name == "audience" and given[name] == "")
         for word in option(flag, str(given[name]))
     ]
 

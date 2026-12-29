@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
-import { PHONE_QUERY } from "../lib/useMedia";
+import { EMPTY as LIVE_EMPTY } from "../lib/liveSources";
+import { phoneLayout } from "../test/phone";
 import { Documents } from "./Documents";
 import { ConfirmViewport } from "../components/ConfirmDialog";
 import { listQueryHistory } from "../api/queryHistory";
@@ -26,6 +27,11 @@ const sources = vi.hoisted(() => ({
 vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
   ...sources,
+}));
+
+vi.mock("../api/live", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/live")>()),
+  listLiveSources: vi.fn(async () => ({ sources: [] })),
 }));
 
 vi.mock("../api/queryHistory", () => ({
@@ -97,25 +103,21 @@ describe("Library sources", () => {
   });
 
   it.each([false, true])(
-    "keeps query history in the header and portals its focused panel (phone=%s)",
+    "keeps the query history toggle beside the tools and focuses its panel (phone=%s)",
     async (phone) => {
-      vi.stubGlobal("matchMedia", (query: string) => ({
-        matches: phone && query === PHONE_QUERY,
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-      }));
+      phoneLayout(phone);
       show("admin");
       const user = userEvent.setup();
       const toggle = await screen.findByRole("button", { name: "Query history" });
       const header = toggle.closest("[data-page-header]");
-      expect(header).not.toBeNull();
+      expect(!!header).toBe(phone);
       expect(toggle).toHaveAttribute("aria-expanded", "false");
       expect(screen.queryByRole("region", { name: "Query history" })).toBeNull();
       if (phone) expect(toggle).not.toHaveTextContent("Query history");
       await user.click(toggle);
       const panel = await screen.findByRole("region", { name: "Query history" });
       const heading = within(panel).getByRole("heading", { name: "Query history" });
-      expect(header).not.toContainElement(panel);
+      expect(panel.closest("[data-page-header]")).toBeNull();
       expect(toggle).toHaveAttribute("aria-controls", panel.id);
       expect(toggle).toHaveAttribute("aria-expanded", "true");
       await waitFor(() => expect(heading).toHaveFocus());
@@ -128,6 +130,36 @@ describe("Library sources", () => {
       expect(toggle).toHaveFocus();
     },
   );
+
+  it.each([false, true])("shows the namespace role beside the picker or in About on a phone (%s)", async (phone) => {
+    phoneLayout(phone);
+    show("viewer");
+    act(() => useStore.setState({ myNamespaces: Object.assign(mine("viewer"), { token_roles_read: true }) }));
+    await screen.findByRole("button", { name: "Show the documents of" });
+    if (phone) {
+      await userEvent.click(screen.getByRole("button", { name: "About this place" }));
+    }
+    expect(await screen.findByText("Your role here: viewer")).toBeInTheDocument();
+  });
+
+  it("keeps a query history draft and its focus when the phone layout changes", async () => {
+    const resize = phoneLayout();
+    show("admin");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Query history" }));
+    await user.click(await screen.findByRole("button", { name: "Connect query history" }));
+    const input = screen.getByLabelText("Source name");
+    await user.type(input, "Warehouse");
+    for (const next of [false, true]) {
+      resize(next);
+      expect(screen.getByLabelText("Source name")).toHaveValue("Warehouse");
+      expect(input).toHaveFocus();
+      const toggle = screen.getByRole("button", { name: "Query history" });
+      expect(!!toggle.closest("[data-page-header]")).toBe(next);
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+    }
+    expect(listQueryHistory).toHaveBeenCalledTimes(1);
+  });
 
   it("lists the namespace's sources and offers Add to its admins", async () => {
     show("admin");
@@ -206,7 +238,7 @@ describe("Library sources", () => {
     expect(screen.queryByRole("button", { name: "Add a source" })).toBeNull();
   });
 
-  it("shows no Sources section on a place that takes no source and holds none", async () => {
+  it("keeps the other tabs reachable on a place that accepts no sources", async () => {
     sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [], accepts_sources: false });
     useStore.setState({
       identity: { org: "acme", namespace: "alice-notes", agent: "loom-ui" },
@@ -219,7 +251,8 @@ describe("Library sources", () => {
     await act(async () => {
       await sources.listKnowledgeSources.mock.results[0]?.value;
     });
-    expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
+    await openSources();
+    expect(screen.getByRole("tab", { name: "Live" })).toBeVisible();
     expect(screen.queryByRole("button", { name: "Add a source" })).toBeNull();
   });
 
@@ -256,14 +289,17 @@ describe("Library sources", () => {
     expect(screen.getByRole("heading", { name: "Sources" })).toBeInTheDocument();
   });
 
-  it("shows a viewer no Sources section when the list cannot be read", async () => {
-    sources.listKnowledgeSources.mockRejectedValue(new Error("boom"));
+  it("keeps Live and Retry reachable when a viewer cannot load the imported sources", async () => {
+    sources.listKnowledgeSources.mockRejectedValueOnce(new Error("boom")).mockResolvedValue(LISTED);
     show("viewer");
-    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalled());
-    await act(async () => {
-      await sources.listKnowledgeSources.mock.results[0]?.value.catch(() => {});
-    });
-    expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
+    await openSources();
+    expect(await screen.findByText("Couldn't load document sources")).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Live" }));
+    expect(await screen.findByText(LIVE_EMPTY)).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Sources" }));
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("team-notes")).toBeInTheDocument();
   });
 
   it.each([
@@ -336,14 +372,12 @@ describe("Library sources", () => {
     ).toBeNull();
   });
 
-  it("shows a viewer no Sources section on a place with no source", async () => {
+  it("opens the catalogue for a viewer even with no imported sources", async () => {
     sources.listKnowledgeSources.mockResolvedValue({ ...LISTED, sources: [] });
     show("viewer");
-    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalled());
-    await act(async () => {
-      await sources.listKnowledgeSources.mock.results[0]?.value;
-    });
-    expect(screen.queryByRole("button", { name: /^Sources/ })).toBeNull();
+    await openSources();
+    expect(screen.getByRole("tab", { name: "Catalogue" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Add a source" })).toBeNull();
   });
 
   it("tells a viewer a closed place takes no new source, with no retire hint or menu", async () => {
@@ -413,15 +447,11 @@ describe("Library sources", () => {
     expect(document.querySelector("[data-page-header]")?.contains(section as Node)).toBe(false);
   });
 
-  it("is an icon button named with the count on a phone, and still opens the list", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: query === PHONE_QUERY,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    }));
+  it("names Sources visibly beside the count on a phone and opens the list", async () => {
+    phoneLayout();
     show("viewer");
     const button = await screen.findByRole("button", { name: "Sources (1)" });
-    expect(button).not.toHaveTextContent("Sources");
+    expect(button).toHaveTextContent("Sources");
     await userEvent.setup().click(button);
     expect(button).toHaveAttribute("aria-expanded", "true");
     expect(await screen.findByText("team-notes")).toBeInTheDocument();

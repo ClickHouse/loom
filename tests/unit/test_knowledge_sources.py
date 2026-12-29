@@ -1057,7 +1057,7 @@ def test_a_declaration_names_who_made_it_from_its_calls_audit_row(
     source's value from a moment before its declaration's time to the call's write
     deadline after it (`store.declarers`), where a later call that sent the value again
     would stand in for a row the audit log dropped; when rules that state none read the
-    audit log, or when a failed read fails the answer."""
+    audit log, or when a failed read fails the answer or goes unnoted."""
     from server.knowledge.api.models_sources import KnowledgeSourceAccessRule
 
     at = datetime(2026, 5, 1, 12, tzinfo=UTC)
@@ -1077,7 +1077,7 @@ def test_a_declaration_names_who_made_it_from_its_calls_audit_row(
     monkeypatch.setattr(app.store, "declarers", declarers)
     notes, unread, plain = declared(), declared("none"), rule()
     named = [("notes", notes), ("unread", unread), ("plain", plain), ("none", None)]
-    asyncio.run(app._fill_declared_by(ORG, NS, named))
+    asyncio.run(app._fill_declared_by("knowledge.source.list", ORG, NS, named))
     assert notes.upstream_rights_by == "ana@example.com"
     assert unread.upstream_rights_by is None and plain.upstream_rights_by is None
     # Each from a moment before its stored time, so a clock step never misses its row, to
@@ -1088,7 +1088,7 @@ def test_a_declaration_names_who_made_it_from_its_calls_audit_row(
         store.Declaration("unread", "none", *span),
     ]
     assert asked == [(ORG, NS, wanted, sorted(app._DECLARING_OPS))]
-    asyncio.run(app._fill_declared_by(ORG, NS, [("plain", plain)]))
+    asyncio.run(app._fill_declared_by("knowledge.source.list", ORG, NS, [("plain", plain)]))
     assert len(asked) == 1
 
     async def failing(*_a: Any, **_k: Any) -> dict[str, str]:
@@ -1096,8 +1096,36 @@ def test_a_declaration_names_who_made_it_from_its_calls_audit_row(
 
     monkeypatch.setattr(app.store, "declarers", failing)
     late = declared()
-    asyncio.run(app._fill_declared_by(ORG, NS, [("notes", late)]))
+
+    async def fill_failing() -> list[str]:
+        degradations.begin()
+        await app._fill_declared_by("knowledge.source.inspect", ORG, NS, [("notes", late)])
+        return degradations.current()
+
+    notes_after = asyncio.run(fill_failing())
     assert late.upstream_rights_by is None
+    assert any(n.startswith("knowledge.source.inspect: declarers_unread") for n in notes_after)
+
+
+def test_list_and_inspect_read_declarers_under_their_own_op(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when list or inspect hands the declarer read another op's name, so a failed
+    read would be noted under the wrong op."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    ops: list[str] = []
+
+    async def spy(op: str, *_a: Any) -> None:
+        ops.append(op)
+
+    monkeypatch.setattr(app, "_fill_declared_by", spy)
+    asyncio.run(app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS)))
+    asyncio.run(
+        app.handle_knowledge_source_inspect(
+            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+        )
+    )
+    assert ops == ["knowledge.source.list", "knowledge.source.inspect"]
 
 
 def test_the_audit_row_of_an_update_that_stores_a_declaration_names_it() -> None:

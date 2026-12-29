@@ -16,6 +16,7 @@ statements run against ClickHouse in tests/integration/test_namespace_worklist.p
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -31,9 +32,11 @@ from server.knowledge.domain import sections
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.drafts import OpenCounts, OpenRow
 from server.knowledge.domain.reports import OPEN_STATES, ReportPage
+from server.knowledge.domain.source_controls import defaults
 from server.knowledge.domain.sources import OBSERVED_ACCESS, KnowledgeSource, WorkerSourceHistory
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import reports as reports_store
+from server.knowledge.store.source_controls import controls_row
 from server.memory.app import worklist as worklist_app
 from server.memory.domain.worklist import KINDS, Caller, Entry
 from server.observability import degradations
@@ -711,7 +714,9 @@ class _Channels:
     hash of each source's notice as it reads now (`notice`); `asked` holds whether each
     read ran under sequential reads, and `noticed` the sources whose notice was built. A
     source whose copies live in the namespace's mirror keeps its state in its own row of
-    the `mirror` ('' when the namespace has none), keyed by its id."""
+    the `mirror` ('' when the namespace has none), keyed by its id. `controls` holds each
+    source's controls row by name, and `controls_read` the names each read of them asked
+    for."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.sources: list[KnowledgeSource] = []
@@ -720,7 +725,12 @@ class _Channels:
         self.notice = "a" * 64
         self.noticed: list[str] = []
         self.mirror = MIRROR
+        self.controls: dict[str, dict[str, Any]] = {}
+        self.controls_read: list[list[str]] = []
         monkeypatch.setattr(knowledge_worklist, "sources_store", self)
+        monkeypatch.setattr(
+            knowledge_worklist.mining_view.controls_store, "read_controls", self.read_controls
+        )
         monkeypatch.setattr(knowledge_worklist.slack_sources, "store", self)
         monkeypatch.setattr(knowledge_worklist.slack_sources.mirrors, "live_mirror", self.live)
         monkeypatch.setattr(
@@ -745,6 +755,13 @@ class _Channels:
     async def live(self, org: str, namespace: str) -> str:
         assert (org, namespace) == ("o", "n")
         return self.mirror
+
+    async def read_controls(
+        self, org: str, namespace: str, names: list[str]
+    ) -> dict[str, dict[str, Any]]:
+        assert (org, namespace) == ("o", "n")
+        self.controls_read.append(sorted(names))
+        return {n: self.controls[n] for n in names if n in self.controls}
 
     async def read_follow_states(
         self, org: str, namespace: str, names: dict[str, str]
@@ -897,6 +914,35 @@ def test_a_read_channel_waiting_for_the_mining_notice_is_listed_with_its_state(
         [("C0ITEM", "mining_pending_notice", 10), ("C0WEB", "pending_notice", 12)],
     )
     assert entries[0].kind == "channel_pending_notice"
+
+
+def test_a_per_item_source_waits_for_the_mining_notice_by_its_controls_switch_read_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a source whose copies live in the namespace's mirror is judged to mine by
+    the switch its row stores, which every such source added before it could mine holds
+    on, instead of the one in its controls; or when the controls are read once a source
+    instead of once for the namespace."""
+    store = _Channels(monkeypatch)
+    private = {"private_channels": {"access": "members"}}
+    item = {"type": "channel", "id": "G0ITEM", "read_from": _at(0)}
+    reading = {"read_from": _at(0), "status": "ok", "mining_notice": "pending"}
+    on, off = (
+        _slack(name, [item], access="mirrored", kind_options=private, mine_decisions=True)
+        for name in ("secret", "quiet")
+    )
+    for src in (on, off):
+        store.add(src, {"G0ITEM": {"name": "design", **reading}}, mining_on_at=_at(1))
+    switched = dataclasses.replace(
+        defaults("slack", on.source_id), mining_json='{"mine_decisions": true}'
+    )
+    store.controls[on.name] = controls_row(on, switched, "", actor="ann", version=1)
+    total, _, entries = _channels()
+    assert (total, [(e.target_key, e.ref, e.state) for e in entries]) == (
+        1,
+        [("secret", "G0ITEM", "mining_pending_notice")],
+    )
+    assert store.controls_read == [["quiet", "secret"]]
 
 
 def test_a_private_source_s_waiting_channels_are_read_from_its_mirror_row_and_listed(

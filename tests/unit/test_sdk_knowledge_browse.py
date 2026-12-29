@@ -133,3 +133,30 @@ def test_list_sends_tags_none_only_when_given() -> None:
     assert "tags_none" not in plain
     _, empty = _call({"rows": []}, lambda a: a.knowledge.list(tags_none=[]))
     assert "tags_none" not in empty
+
+
+def test_collection_and_source_discovery_keep_their_scope() -> None:
+    page = {"collections": [], "next_cursor": None}
+    result, body = _call(page, lambda a: a.knowledge.collections(cursor="more"))
+    assert result == page
+    identity = {"agent": "a", "user_id": "-", "session_id": "-", "run_id": "-"}
+    assert body == {
+        **identity,
+        "org": "o",
+        "namespace": "n",
+        "include_document_counts": True,
+        "cursor": "more",
+    }
+    result, body = _call({"sources": []}, lambda a: a.knowledge.sources(namespace="col-team"))
+    assert result == {"sources": []}
+    assert body == {**identity, "org": "o", "namespace": "col-team"}
+
+
+def test_reading_a_collection_does_not_retarget_the_agent() -> None:
+    async def read(agent: Agent) -> None:
+        await agent.knowledge.list(namespace="col-handbook")
+        assert agent.namespace == "n"
+
+    assert _call({"rows": []}, read)[1]["namespace"] == "col-handbook"
+    _, body = _call(FOUND, lambda a: a.knowledge.get("a.md", namespace="col-handbook"))
+    assert body["namespace"] == "col-handbook" and body["source_uri"] == "a.md"

@@ -1177,7 +1177,7 @@ def test_a_walk_records_the_oldest_message_slack_returns(
     )
     assert _thread_uri(DESIGN, hidden) not in docs.written()
     [channel] = slack_sources.channels_answer(
-        src, _detail(world), backfill_days=3650, retention_days=0, notice=""
+        src, _detail(world), mines=False, backfill_days=3650, retention_days=0, notice=""
     )
     assert channel.oldest_seen == (T0 - timedelta(days=80)).date().isoformat()
     assert channel.read_floor == (T0 - timedelta(days=3650)).date().isoformat()

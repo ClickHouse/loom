@@ -6469,7 +6469,9 @@ class MemoryAskSettings(BaseModel):
     # When the window holds a pinned or human-verified memory, one judge call asks whether
     # the question presupposes something it contradicts; if so the synthesizer holds the
     # trusted fact and corrects the premise (premise_conflict / premise_note on the wire).
-    # One read per ask; an LLM call only with trusted rows in the window.
+    # One read per ask; an LLM call only with trusted rows in the window. A trusted row the
+    # window shows as its source passage (`bodies: "source"`) is not checked, and neither
+    # is a raw session turn that joined the window as a hit.
     memory_ask_premise_check: Annotated[bool, LIVE] = False
     # Synthesis window for a set question ("what books has she read"), like a count's, since
     # its items sit one per session. 0 = off. MemoryAskInput.set_window overrides.
@@ -6500,9 +6502,9 @@ class MemoryAskSettings(BaseModel):
     # Serve the earlier synthesized answer to the same question and shape, with no LLM call,
     # when the synthesis window is byte-identical (same keys, same content_sha256 per key);
     # otherwise synthesize and store. An ask whose prompt holds its run's working-memory
-    # blocks neither reuses nor stores one, nor does an ask that shows source passages or
-    # one for an audience that narrows the read, and an ask that read a raw session turn
-    # stores none. A per-request precedents field overrides.
+    # blocks or the request's recent turns neither reuses nor stores one, nor does an ask
+    # that shows source passages or one for an audience that narrows the read, and an ask
+    # that read a raw session turn stores none. A per-request precedents field overrides.
     memory_ask_precedents: Annotated[bool, LIVE] = False
     # Hours a stored precedent stays servable; 0 = no age bound, the evidence alone decides.
     memory_ask_precedents_max_age_hours: Annotated[int, LIVE] = 0
@@ -6517,11 +6519,14 @@ class MemoryAskSettings(BaseModel):
     # servable on that fast path (a bound on rank drift, not staleness); 0 = no bound.
     memory_ask_precedents_fast_max_age_hours: Annotated[int, LIVE] = 1
 
-    # Exact-prompt LLM response cache for every memory.ask synthesis-path call, keyed by
+    # Exact-prompt LLM response cache for the memory.ask synthesis-path calls, keyed by
     # sha256(org, system, user, max_tokens, response_format) per model in
-    # loom.llm_response_cache; a miss writes fire-and-forget. The evidence is in the key, so
-    # a changed memory misses. `memory_ask_llm_cache_namespaces` scopes the default; a
-    # per-request llm_cache wins (benches measuring synthesis send false).
+    # loom.llm_response_cache; a miss writes fire-and-forget. A call whose prompt holds text
+    # no memory key names (a session turn that joined the pool as a hit or is read beside
+    # the window, a source passage, the request's recent turns, a run's notes), and the
+    # consistency judge of an ask that sent such a prompt, skip the cache. The evidence is
+    # in the key, so a changed memory misses. `memory_ask_llm_cache_namespaces` scopes the
+    # default; a per-request llm_cache wins (benches measuring synthesis send false).
     memory_ask_llm_cache_default: Annotated[bool, LIVE] = True
     # Comma-separated fnmatch namespace globs the LLM cache default applies to; '' = all.
     memory_ask_llm_cache_namespaces: Annotated[str, LIVE] = ""

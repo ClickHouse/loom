@@ -1190,7 +1190,7 @@ def test_a_channel_shows_what_its_last_completed_walk_saw(world: _World) -> None
     entry["read_from"] = (T0 - timedelta(days=1)).isoformat()
     state["detail"] = json.dumps(_detail(world) | {"slack_channels": {DESIGN: entry}})
     [channel] = slack_sources.channels_answer(
-        src, _detail(world), backfill_days=30, retention_days=0, notice=""
+        src, _detail(world), mines=False, backfill_days=30, retention_days=0, notice=""
     )
     assert (channel.oldest_seen, channel.beyond_api_window) == ("", 0)
 
