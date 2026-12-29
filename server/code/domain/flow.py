@@ -267,11 +267,12 @@ class Walk:
                 source, target = target, source
             if source not in self.front[side]:
                 continue
-            expanded.add(source)
-            if target in paths:
-                continue
-            paths[target] = [hop, *paths[source]] if side else [*paths[source], hop]
-            following.add(target)
+            if target not in paths:
+                paths[target] = [hop, *paths[source]] if side else [*paths[source], hop]
+                following.add(target)
+            # A shared new callee advances both callers. A back edge advances neither.
+            if target in following:
+                expanded.add(source)
         if not side:
             self.leaves.update(self.front[0] - expanded)
         self.front[side] = following

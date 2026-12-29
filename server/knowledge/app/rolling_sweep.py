@@ -10,6 +10,13 @@ retired one once the copies derived before the source began rolling are past the
 (`Clock.settled`), and a version below a newer head. A strict source's removed revisions
 go to its sync state (`rolling.EXPIRED_KEY`), which no turn fetches again.
 
+A source a worker feeds is rolling when its terms in force (its spec's declared contract,
+tightened by its card's terms) bound its copies (`source_windows.window`). Loom cannot
+derive such a copy again, since the worker holds the content: the leg removes each copy
+past its expire age with no fetch, and the worker's next put of it is written anew. The
+cards that hold those terms are read an org at a time: an org whose cards cannot be read
+leaves only its worker-fed sources unswept, each counted overdue while it rolls.
+
 The leg also sweeps each removed rolling source, which no turn reaches again, until one
 complete sweep past the removal's expire age found every copy it left due. It stamps the
 extractor's decisions citing the source with the privacy cause, which the decision cascade
@@ -52,6 +59,7 @@ from server.knowledge.app import (
     document_state,
     legal_holds,
     mirrors,
+    source_windows,
 )
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.source_governance import PassReads
@@ -66,6 +74,7 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
     has_home,
     home,
+    is_assigned,
     is_worker_source,
     json_object,
     turn_lease_name,
@@ -148,13 +157,24 @@ async def run_once(*, stop_at: float, reads: PassReads) -> Tally:
         active = await reads.active_sources()
         found = [s for s in active if rolling.rolling_kind(s.kind) and not is_worker_source(s)]
         found += [s for s in await store.removed_sources(ROLLING_KINDS) if not is_worker_source(s)]
+        # A worker-fed source is rolling when its terms in force bound its copies, which
+        # only its sync state and card say: each is read, at one keyed state read a
+        # namespace and one card read an org, and one with no window and no clock costs
+        # nothing more.
+        found += [s for s in active if is_assigned(s)]
         keyed = [(s, _state_key(s)) for s in await _homed(found) if has_home(s)]
         states = await store.read_states_across({key: s.source_id for s, key in keyed})
         details = [(s, json_object(states.get(key, {}).get("detail", ""))) for s, key in keyed]
+        windows = await _windows(details)
         now = utc_now()
         for src, detail in sorted(details, key=lambda sd: _order(*sd)):
-            if not _due(src, detail, now):
-                tally.overdue += _overdue(src, detail, now)
+            if src.source_id not in windows:
+                # Its terms unread: not swept, and overdue while it rolls.
+                tally.overdue += bool(src.active and detail.get(rolling.SINCE_KEY))
+                continue
+            window = windows[src.source_id]
+            if not _due(src, detail, window, now):
+                tally.overdue += _overdue(src, detail, window, now)
                 continue
             if budget.exhausted():
                 tally.behind = True
@@ -171,7 +191,7 @@ async def run_once(*, stop_at: float, reads: PassReads) -> Tally:
             if not swept.sources + swept.removed_sources:
                 # Its copies unread (held by a turn, failed, holds unread): its last sweep's
                 # age stands.
-                swept.overdue = _overdue(src, detail, now)
+                swept.overdue = _overdue(src, detail, window, now)
             tally.add(swept)
         if not tally.behind:
             metrics_gauges.set_rolling_overdue(tally.overdue)
@@ -188,10 +208,30 @@ async def _homed(sources: Sequence[KnowledgeSource]) -> list[KnowledgeSource]:
 
 
 def _state_key(src: KnowledgeSource) -> tuple[str, str, str]:
-    """Where the source's sync state is: its namespace and name, or for a mirrored source
-    its mirror and id (`source_sync.mirror_state`)."""
+    """Where the source's sync state is: its namespace and name, or for a mirrored native
+    source its mirror and id (`source_sync.mirror_state`). A worker-fed source keeps its
+    state in its namespace, wherever its copies live."""
+    if is_assigned(src):
+        return (src.org, src.namespace, src.name)
     ns = home(src)[0]
     return (src.org, ns, src.name if ns == src.namespace else src.source_id)
+
+
+async def _windows(
+    details: Sequence[tuple[KnowledgeSource, Mapping[str, Any]]],
+) -> dict[str, rolling.Rolling | None]:
+    """{source id: its window} of each source and its sync state (`source_windows.split`): a
+    native source's from its kind and options, with no read; a worker-fed source's from its
+    terms in force, its card read with its org's others. An org whose cards cannot be read
+    leaves its worker-fed sources out, so none of them is swept or cleared as if its terms
+    bound nothing; the others are swept."""
+    out, fed = source_windows.split(details)
+    for org, some in sorted(fed.items()):
+        try:
+            out |= await source_windows.fed_windows(org, some)
+        except Exception as e:  # noqa: BLE001 — one org's unread cards must not stop the others' sweeps
+            pass_context.note_failure(e, "rolling sweep cards")
+    return out
 
 
 def _order(src: KnowledgeSource, detail: Mapping[str, Any]) -> tuple[str, str, str, str]:
@@ -200,12 +240,18 @@ def _order(src: KnowledgeSource, detail: Mapping[str, Any]) -> tuple[str, str, s
     return (swept if isinstance(swept, str) else "", src.org, src.namespace, src.name)
 
 
-def _due(src: KnowledgeSource, detail: Mapping[str, Any], now: datetime) -> bool:
-    """Whether the source is swept now: one no longer rolling that still holds a clock (to
-    clear it), and a rolling one last swept `SWEEP_EVERY` ago or never, except a removed
-    one that never began rolling or that is done (`rolling.REMOVED_DONE_KEY`)."""
+def _due(
+    src: KnowledgeSource,
+    detail: Mapping[str, Any],
+    window: rolling.Rolling | None,
+    now: datetime,
+) -> bool:
+    """Whether the source, under `window` (None for none), is swept now: one no longer
+    rolling that still holds a clock (to clear it), and a rolling one last swept
+    `SWEEP_EVERY` ago or never, except a removed one that never began rolling or that is
+    done (`rolling.REMOVED_DONE_KEY`)."""
     since = bool(detail.get(rolling.SINCE_KEY))
-    if rolling.rolling_of(src) is None:
+    if window is None:
         return since
     if not src.active and (not since or detail.get(rolling.REMOVED_DONE_KEY) is True):
         return False
@@ -220,9 +266,14 @@ def _clock(
     return rolling.clock(detail, window, margin_h=margin_h, now=now)
 
 
-def _overdue(src: KnowledgeSource, detail: Mapping[str, Any], now: datetime) -> int:
-    """1 when the age its last sweep recorded makes an active source overdue."""
-    window = rolling.rolling_of(src)
+def _overdue(
+    src: KnowledgeSource,
+    detail: Mapping[str, Any],
+    window: rolling.Rolling | None,
+    now: datetime,
+) -> int:
+    """1 when the age its last sweep recorded makes an active source under `window`
+    overdue."""
     age = detail.get(rolling.MAX_AGE_KEY)
     if (
         not src.active
@@ -262,9 +313,12 @@ async def _sweep(src: KnowledgeSource, budget: PassBudget, out: Tally, beats: _H
     """`sweep`, with the heartbeats of older builds the pass read once (`beats`)."""
     detail = await _read_state(src)
     now = utc_now()
-    if not _due(src, detail, now):
+    windows = await _windows([(src, detail)])
+    if src.source_id not in windows:
+        return out  # its terms unread
+    window = windows[src.source_id]
+    if not _due(src, detail, window, now):
         return out
-    window = rolling.rolling_of(src)
     if window is None:
         await _write_state(src, rolling.cleared())
         return out
@@ -562,8 +616,8 @@ async def _decisions(
     behind (`rolling.STAMP_WANTED_KEY`). Whether the step is done
     (docs/architecture/source-governance.md#rolling-sources)."""
     if ns != src.namespace:
-        # No extractor mines a mirrored source (`mining.refusal`): an edge citing its name
-        # in its namespace is another source's, under holds this sweep did not read.
+        # No extractor mines a mirrored source under a window (`mining.refusal`,
+        # `mining.window_refuses`), and this step stamps no decision in a mirror.
         if detail.get(rolling.DECISIONS_DONE_KEY) is not True:
             changes[rolling.DECISIONS_DONE_KEY] = True
         return True

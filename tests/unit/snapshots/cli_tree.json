@@ -60563,6 +60563,11 @@
                 "attest_mailbox",
                 "withdraw_attestation",
                 "acknowledge_wide_credential",
+                "external_senders",
+                "sender_exclusion",
+                "clear_sender_exclusions",
+                "automated_senders",
+                "attachment_names",
                 "kind_option",
                 "rolling_days",
                 "terms_attestation",
@@ -60609,6 +60614,13 @@
                "dests": [
                 "paused",
                 "paused"
+               ]
+              },
+              {
+               "required": false,
+               "dests": [
+                "sender_exclusion",
+                "clear_sender_exclusions"
                ]
               },
               {
@@ -61335,6 +61347,91 @@
                "type": null,
                "required": false,
                "help": "A person admin's acknowledgement that the credential's reach cannot be checked against the named mailboxes; never admits one that reaches more",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--external-senders"
+               ],
+               "dest": "external_senders",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "include",
+                "omit_bodies",
+                "exclude"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Messages from senders outside the organization: include them, keep each turn without its body (omit_bodies), or leave them out (exclude). Unless the provider's terms allow outside senders' bodies, include keeps no body",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--sender-exclusion"
+               ],
+               "dest": "sender_exclusion",
+               "action": "_AppendAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A sender whose messages are left out, an address or an @domain; repeatable. The exclusions given replace the stored list",
+               "metavar": "ADDRESS_OR_@DOMAIN"
+              },
+              {
+               "option_strings": [
+                "--clear-sender-exclusions"
+               ],
+               "dest": "clear_sender_exclusions",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Clear the stored sender exclusions",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--automated-senders"
+               ],
+               "dest": "automated_senders",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "include",
+                "exclude"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Messages from automated senders: exclude (the default) leaves them out",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--attachment-names"
+               ],
+               "dest": "attachment_names",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "on",
+                "off"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "List attachment names and sizes in each message's turn; content is never read",
                "metavar": null
               },
               {
@@ -62326,6 +62423,11 @@
                 "attest_mailbox",
                 "withdraw_attestation",
                 "acknowledge_wide_credential",
+                "external_senders",
+                "sender_exclusion",
+                "clear_sender_exclusions",
+                "automated_senders",
+                "attachment_names",
                 "mining",
                 "mining",
                 "preview_sha256",
@@ -62336,6 +62438,13 @@
               }
              ],
              "mutually_exclusive": [
+              {
+               "required": false,
+               "dests": [
+                "sender_exclusion",
+                "clear_sender_exclusions"
+               ]
+              },
               {
                "required": false,
                "dests": [
@@ -62620,7 +62729,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Who reads the copies: namespace, every reader of the namespace; mirrored, only the readers each upload's access list names. Left out: namespace for a new source, and an assigned source keeps its own access and bound. Another access switches the source: its copies are retired and every document is sent again; a switch to namespace needs --preview-sha256",
+               "help": "Who reads the copies: namespace, every reader of the namespace; mirrored, only the readers each upload's access list names. Left out: mirrored for a new mail source, namespace for any other new source, and an assigned source keeps its own access and bound. Another access switches the source: its copies are retired and every document is sent again; a switch to namespace, a new mail source sent namespace, and an assigned namespace source first given --shape need --preview-sha256",
                "metavar": null
               },
               {
@@ -62786,6 +62895,91 @@
               },
               {
                "option_strings": [
+                "--external-senders"
+               ],
+               "dest": "external_senders",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "include",
+                "omit_bodies",
+                "exclude"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Messages from senders outside the organization: include them, keep each turn without its body (omit_bodies), or leave them out (exclude). Unless the provider's terms allow outside senders' bodies, include keeps no body",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--sender-exclusion"
+               ],
+               "dest": "sender_exclusion",
+               "action": "_AppendAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A sender whose messages are left out, an address or an @domain; repeatable. The exclusions given replace the stored list",
+               "metavar": "ADDRESS_OR_@DOMAIN"
+              },
+              {
+               "option_strings": [
+                "--clear-sender-exclusions"
+               ],
+               "dest": "clear_sender_exclusions",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Clear the stored sender exclusions",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--automated-senders"
+               ],
+               "dest": "automated_senders",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "include",
+                "exclude"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Messages from automated senders: exclude (the default) leaves them out",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--attachment-names"
+               ],
+               "dest": "attachment_names",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "on",
+                "off"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "List attachment names and sizes in each message's turn; content is never read",
+               "metavar": null
+              },
+              {
+               "option_strings": [
                 "--mining"
                ],
                "dest": "mining",
@@ -62826,7 +63020,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Confirms a switch to --access namespace: the preview_sha256 its --dry-run printed. Without it the switch is refused, and its preview is printed with the command that confirms it",
+               "help": "Confirms a switch to --access namespace, a new mail source sent --access namespace, or an assigned namespace source first given --shape: the preview_sha256 its --dry-run printed. Without it the call is refused, and its preview is printed with the command that confirms it",
                "metavar": "HASH"
               },
               {

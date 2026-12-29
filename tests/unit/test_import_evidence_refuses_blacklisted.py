@@ -242,6 +242,7 @@ async def test_a_chunk_that_holds_a_deleted_text_is_left_out_and_the_rest_are_wr
         "namespace": "ns",
         "agent": "a",
         "user_id": "-",
+        "import_user_id": "",
         "session_id": "s1",
         "chunk_index": 0,
         "content_sha256": hashlib.sha256(b"the parade was fun").hexdigest(),
@@ -463,3 +464,89 @@ async def test_a_digest_that_holds_a_deleted_text_is_left_out_and_the_rest_are_w
         "version": row["version"],
     }
     assert row["created_at"] is not None and row["version"] > 0
+
+
+async def test_pinned_token_stamps_imported_chunks_and_digests_under_pinned_user(
+    wired, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, bind_request_read_filters
+    from server.memory.app.evidence_transfer import handle_memory_import_evidence
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+    from tests.unit.memory_store import seed_summary_sources
+
+    ch, _ = wired
+    seed_summary_sources(monkeypatch, [{**_proof("s1", "a parade happened"), "user_id": "u1"}])
+    auth = AuthInfo(
+        subject="sa:bot",
+        org="acme",
+        namespaces=("ns",),
+        roles=("writer",),
+        is_service_account=True,
+        read_user_id="u1",
+    )
+    body = MemoryImportEvidenceInput(
+        org="acme",
+        namespace="ns",
+        agent="a",
+        chunks=[_chunk("s1", 0, "the parade was fun", "user_parade", user_id="other")],
+        digests=[_digest("s1", "a parade happened").model_copy(update={"user_id": "other"})],
+    )
+    set_current_auth(auth)
+    try:
+        admitted = gates.read_scope(OPERATIONS_BY_NAME["memory.import_evidence"], auth, body)
+        out = await handle_memory_import_evidence(admitted)
+    finally:
+        set_current_auth(None)
+        bind_request_read_filters(None, WHOLE_NAMESPACE)
+
+    assert (out.chunks_written, out.digests_written, out.skipped) == (1, 1, 0)
+    assert [r["user_id"] for r in ch.inserts["loom.memory_chunks"]] == ["u1"]
+    assert [r["user_id"] for r in ch.inserts["loom.session_summaries"]] == ["u1"]
+
+
+async def test_pinned_token_digest_proof_does_not_read_other_users_rows(
+    wired, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, bind_request_read_filters
+    from server.memory.app.evidence_transfer import handle_memory_import_evidence
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates
+    from tests.unit.memory_store import seed_summary_sources
+
+    ch, _ = wired
+    seed_summary_sources(
+        monkeypatch,
+        [
+            {**_proof("s1", "a parade happened"), "user_id": "u2"},
+            {**_proof("s2", "team note happened"), "user_id": "-"},
+        ],
+    )
+    auth = AuthInfo(
+        subject="sa:bot",
+        org="acme",
+        namespaces=("ns",),
+        roles=("writer",),
+        is_service_account=True,
+        read_user_id="u1",
+    )
+    body = MemoryImportEvidenceInput(
+        org="acme",
+        namespace="ns",
+        agent="a",
+        digests=[_digest("s1", "a parade happened").model_copy(update={"user_id": "u2"})],
+    )
+    set_current_auth(auth)
+    try:
+        admitted = gates.read_scope(OPERATIONS_BY_NAME["memory.import_evidence"], auth, body)
+        out = await handle_memory_import_evidence(admitted)
+    finally:
+        set_current_auth(None)
+        bind_request_read_filters(None, WHOLE_NAMESPACE)
+
+    assert (out.digests_written, out.skipped) == (0, 1)
+    assert "loom.session_summaries" not in ch.inserts

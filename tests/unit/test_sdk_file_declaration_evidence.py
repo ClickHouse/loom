@@ -7,7 +7,7 @@ from dataclasses import replace
 from unittest.mock import Mock, patch
 
 import pytest
-from loom import file_claims, file_declaration_evidence, file_passage_terms
+from loom import file_claims, file_declaration_evidence, file_linked_preview, file_passage_terms
 from loom.file_sources import SourceCatalog
 
 from tests.unit.test_sdk_file_handoffs import _REV, _catalog
@@ -296,3 +296,85 @@ def test_evidence_requires_the_complete_unfiltered_index() -> None:
         replace(local, catalog=replace(local.catalog, path_prefix="lib/")),
     ):
         assert not incomplete.declaration_evidence(_MEMBER, expected_commit=_REV)
+
+
+_MORE = _MODEL + (
+    "    def is_express_order(self):\n"
+    "        return self.priority\n"
+    "    def seal(self):\n"
+    "        self.open = False\n"
+    "    def weigh(self):\n"
+    "        return self.weight\n"
+)
+_HANDLER = (
+    "We use a Parcel on each trip but keep the driver running. "
+    "What opens the parcel, and where is it weighed and sealed?"
+)
+_ATTRIBUTE = (
+    "Our Parcel shows a route label after an address change. "
+    "What qualifies as an express order, and how do we format the label?"
+)
+
+
+@pytest.mark.parametrize(
+    ("query", "origin", "target"), [(_HANDLER, _DRIVER, _BATCH), (_ATTRIBUTE, _BATCH, _LABEL)]
+)
+def test_preview_can_connect_two_actions_to_methods_on_one_verified_class(
+    query: str, origin: str, target: str
+) -> None:
+    local = _local({**_FILES, _BATCH: _MORE})
+    facts = local.declaration_evidence(query, expected_commit=_REV)
+    assert len(facts) == 1 and facts[0].kind.startswith("indexed_")
+    assert not local.shortlist(query, expected_commit=_REV)
+    assert file_linked_preview.suggest(query, local, {_BATCH: ""}) == (
+        origin,
+        target,
+        "indexed_call",
+    )
+    # An explicit filename stays with the more specific preview check.
+    named = _LABEL if target == _LABEL else _DRIVER
+    assert not file_linked_preview.suggest(query, local, {named: ""})
+    other = next(p for p in _FILES if p not in (origin, target))
+    assert not file_linked_preview.suggest(query, local, {other: ""})
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _USE,
+        _MEMBER,
+        _HANDLER.replace("weighed and sealed", "printed"),
+        _HANDLER.replace("weighed and sealed", "sealed"),
+        _ATTRIBUTE.replace("express order", "registered customer"),
+        _ATTRIBUTE.replace("format the label", "select the courier"),
+        _ATTRIBUTE.replace("express order", "label"),
+        _ATTRIBUTE.replace("express order", "express parcel"),
+    ],
+)
+def test_a_named_class_or_a_shared_action_alone_cannot_choose_two_files(query: str) -> None:
+    local = _local({**_FILES, _BATCH: _MORE})
+    assert local.declaration_evidence(query, expected_commit=_REV)
+    assert not file_linked_preview.suggest(query, local, {_BATCH: ""})
+
+
+def test_method_evidence_must_belong_to_the_named_class() -> None:
+    sources = {**_FILES, _BATCH: _MODEL + "class Freight:\n" + _MORE[len(_MODEL) :]}
+    local = _local(sources)
+    assert local.declaration_evidence(_ATTRIBUTE, expected_commit=_REV)
+    assert not file_linked_preview.suggest(_ATTRIBUTE, local, {_BATCH: ""})
+
+
+def test_a_key_match_cannot_become_a_call() -> None:
+    files = {"lib/hooks.py": _DECLARATION, "lib/app.py": _READER}
+    local = _local(files, ())
+    assert local.declaration_evidence(_KEY, expected_commit=_REV)
+    assert not file_linked_preview.suggest(_KEY, local, {"lib/hooks.py": ""})
+
+
+@pytest.mark.parametrize("query", [_ATTRIBUTE, _HANDLER])
+def test_a_named_preview_still_defers_to_a_strict_check(
+    query: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local = _local({**_FILES, _BATCH: _MORE})
+    monkeypatch.setattr(file_claims, "recognized", lambda *_: True)
+    assert not file_linked_preview.suggest(query, local, {_BATCH: ""})

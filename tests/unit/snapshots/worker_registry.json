@@ -61,9 +61,11 @@
    "behind_interval_seconds": null,
    "deadline_seconds()": 900.0,
    "due_scope": null,
-   "first_pass_due": null,
+   "first_pass_due": {
+    "id": "server.identity.workers.credential_upkeep:first_pass_due"
+   },
    "git_fetch_budgets": 0,
-   "has_first_pass_hook": false,
+   "has_first_pass_hook": true,
    "idle_interval_seconds": null,
    "interval_seconds": 3600,
    "max_pass_live": null,
@@ -2220,9 +2222,11 @@
    "behind_interval_seconds": null,
    "deadline_seconds()": 900.0,
    "due_scope": null,
-   "first_pass_due": null,
+   "first_pass_due": {
+    "id": "server.identity.workers.credential_upkeep:first_pass_due"
+   },
    "git_fetch_budgets": 0,
-   "has_first_pass_hook": false,
+   "has_first_pass_hook": true,
    "idle_interval_seconds": null,
    "interval_seconds": 3600,
    "max_pass_live": null,
@@ -3881,9 +3885,11 @@
    "behind_interval_seconds": null,
    "deadline_seconds()": 900.0,
    "due_scope": null,
-   "first_pass_due": null,
+   "first_pass_due": {
+    "id": "server.identity.workers.credential_upkeep:first_pass_due"
+   },
    "git_fetch_budgets": 0,
-   "has_first_pass_hook": false,
+   "has_first_pass_hook": true,
    "idle_interval_seconds": null,
    "interval_seconds": 3600,
    "max_pass_live": null,
@@ -6521,9 +6527,11 @@
    "behind_interval_seconds": null,
    "deadline_seconds()": 900.0,
    "due_scope": null,
-   "first_pass_due": null,
+   "first_pass_due": {
+    "id": "server.identity.workers.credential_upkeep:first_pass_due"
+   },
    "git_fetch_budgets": 0,
-   "has_first_pass_hook": false,
+   "has_first_pass_hook": true,
    "idle_interval_seconds": null,
    "interval_seconds": 3600,
    "max_pass_live": null,

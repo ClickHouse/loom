@@ -74,6 +74,18 @@ _FIELDS_DIGEST = "fields_digest"
 # on it says a turn of the listing under way, which may span turns, sent no put for a
 # document that may hold a copy (`_UNSENT`).
 _PROFILE_CHANGED = "profile_changed"
+# The put statuses and counts of a document withheld for a reason of its own, not a
+# failure, whose stored copy stays as it was; a turn's record counts them withheld
+# (`source_passes.worker_counts`).
+WITHHELD_PUTS = (
+    "access_missing",
+    "acl_stale",
+    "withheld_n1",
+    "mailbox_refused",
+    "access_mismatch",
+    "mailbox_members_unknown",
+    "acl_too_large",
+)
 # The counts of a turn's documents it sent no put for that may hold a copy, which stays
 # as it was made: `over_cap` stops only a put to an id with no copy, and `over_cap_moved`
 # counts those of a document that moved whose copy stays, at the id listed or at the id
@@ -83,10 +95,7 @@ _UNSENT = (
     "failed",
     "over_cap_moved",
     "over_budget",
-    "access_missing",
-    "acl_stale",
-    "withheld_n1",
-    "mailbox_refused",
+    *WITHHELD_PUTS,
     "profile_refused",
 )
 # The counts a reader's field profile adds to a turn's, as the sync block names them.
@@ -1272,6 +1281,7 @@ __all__ = [
     "RATE_LIMITED",
     "REVOKED",
     "SILENT_SECONDS",
+    "WITHHELD_PUTS",
     "IdentityState",
     "OrgTurn",
     "TurnState",

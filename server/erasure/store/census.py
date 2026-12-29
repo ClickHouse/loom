@@ -125,6 +125,7 @@ from server.erasure.store.predicates import (
     USER_SUMMARY_IDS,
     USER_SUMMARY_VECTORS,
     USER_WINDOW_KEYS,
+    chunk_source_user,
     table_session_pred,
     user_params,
 )
@@ -502,7 +503,7 @@ _CENSUS: tuple[Substrate, ...] = (
     ),
     Substrate(
         "loom.memory_chunk_sources",
-        USER_PARENT_KEYS,
+        chunk_source_user(USER_PARENT_KEYS),
         "source_links.tombstone",
         "source_links.tombstone",
     ),
