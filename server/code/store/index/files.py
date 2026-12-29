@@ -410,8 +410,7 @@ class FilesMixin(CodeRepoBase):
         body read of a continuation page: the pool row names the ids and
         paths, this returns what the page serves. The column list is the
         legs' own — no vector and no `lexemes` (`* EXCEPT (embedding)` reads
-        56 ms median for five keys, this list 31 ms). Plain WHERE — no
-        PREWHERE in the code plane."""
+        56 ms median for five keys, this list 31 ms). Plain WHERE."""
         out: list[dict[str, Any]] = []
         uniq = sorted({(str(p), str(c)) for p, c in keys})
 
