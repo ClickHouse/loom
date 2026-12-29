@@ -26091,6 +26091,8 @@ def _seed_noted_team(base: str, mint_test_token: Any, *, noted: bool) -> _NotedT
     private notes about the team: the session is served both, reports them as used, then
     twice as misleading, and repeats them in its turns, its brief and its report. Else it
     does the same without them."""
+    from server.memory.app import private_notes
+
     s = _Seed(unique_org("leak-noted"), "payments", "-")
     tokens = _noted_tokens(s, mint_test_token)
     session = "s-1"
@@ -26141,6 +26143,9 @@ def _seed_noted_team(base: str, mint_test_token: Any, *, noted: bool) -> _NotedT
             ok("owner", "memory.set", **fact, **waits, memory_key=k, value=v, private=True)
             for k, v in notes.items()
         ]
+        # A web process that looked for Pat's own namespace before the first save made it
+        # serves no note until it looks again.
+        time.sleep(private_notes._NO_HOME_S)
         s.memory_ids = [saved[0]["memory_id"], shared["memory_id"]]
     else:
         s.memory_ids = [str(uuid.uuid4()), shared["memory_id"]]
