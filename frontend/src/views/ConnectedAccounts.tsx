@@ -28,7 +28,7 @@ import { isOpAbsent } from "../lib/opAbsent";
 import { goToConnectionConsent } from "../lib/navigation";
 import { urlParam, useStore } from "../lib/state";
 import { PROVIDER_LABELS } from "../lib/connections";
-import { dropConnectionRefusal, refusalWords, takeConnectionRefusal } from "../lib/connectionRefusal";
+import { clearConnectionRefusal, readConnectionRefusal, refusalWords } from "../lib/connectionRefusal";
 import { canCallOwnConnections, isOwnPerson } from "../lib/ownConnections";
 import { utcDate, utcTime } from "../lib/format";
 import { coveredWords } from "../lib/sourceCovering";
@@ -132,9 +132,10 @@ function OwnConnections({
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState<{ kind: ConnectionKind; disconnect: boolean } | null>(null);
   // A provider's refusal of the consent this page load returned from, shown on its row while
-  // this list stays mounted: the next visit in the same page load shows none.
-  const [refusal, setRefusal] = useState(takeConnectionRefusal);
-  useEffect(() => dropConnectionRefusal, []);
+  // this list stays mounted. Its cookie is cleared once the list mounts, so a later visit, a
+  // reload or a list mounted for another person reads none.
+  const [refusal, setRefusal] = useState(readConnectionRefusal);
+  useEffect(clearConnectionRefusal, []);
   // Whether the refused provider read as connected when the list was first read. A later read
   // that finds it connected when it was not means it connected since, and the refusal ends.
   const connectedWhenRefused = useRef<boolean | null>(null);

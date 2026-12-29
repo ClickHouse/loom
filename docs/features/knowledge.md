@@ -784,9 +784,10 @@ connecting again replaces it the same way. When the provider refuses the consent
 an admin declined, the app is not allowed in your workspace, or the provider does not
 allow the access Loom asks for), the page returns to that provider's row and says
 `<Provider> refused the connection: <reason>`: the provider's own description, when it
-gave one, with its OAuth error code, and a short hint for the common codes. The reason
-shows once, on that return, until you leave the page or a refresh finds the provider
-connected: Loom does not store it, so a reload no longer shows it. Connections belong to
+gave one, with its OAuth error code when it is a registered one, and a short hint for the
+common codes. The reason shows once, on that return, until you leave the page or a refresh
+finds the provider newly connected (a refused reconnect keeps it beside the Connected
+status): Loom does not store it, so a reload no longer shows it. Connections belong to
 your signed-in account in the current organization, independently of the namespace
 selected in the dashboard. The deployment must have that provider's OAuth application
 configured. Only a single sign-on sign-in can connect accounts: a connection holds a

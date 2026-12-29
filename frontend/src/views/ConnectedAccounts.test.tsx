@@ -14,7 +14,6 @@ import { coveredWords } from "../lib/sourceCovering";
 import { goToAliasProof } from "../lib/aliasProof";
 import { ApiError } from "../lib/errors";
 import { NotAppliedError } from "../lib/notApplied";
-import { dropConnectionRefusal } from "../lib/connectionRefusal";
 import { goToConnectionConsent } from "../lib/navigation";
 import { navigationHref, pathnameView, useStore } from "../lib/state";
 import { renderAsRoles } from "../test/renderAsRoles";
@@ -528,7 +527,6 @@ describe("A provider's refusal of the consent", () => {
   };
   beforeEach(() => history.replaceState(null, "", "/settings/connected-accounts?kind=notion"));
   afterEach(() => {
-    dropConnectionRefusal();
     document.cookie = "loom_connection_refusal=; Max-Age=0; Path=/settings/connected-accounts";
   });
 
@@ -542,7 +540,7 @@ describe("A provider's refusal of the consent", () => {
       "Notion refused the connection: <b>Denied</b> by <script>x()</script> (access_denied)",
     );
     expect(line.closest("li")).toContainElement(screen.getByRole("heading", { name: "Notion" }));
-    expect(screen.getByText("You or an admin declined the request.")).toBeInTheDocument();
+    expect(screen.getByText("You, an admin or the provider may have declined the request.")).toBeInTheDocument();
     expect(container.querySelector("script, b")).toBeNull();
     expect(screen.getAllByText(/refused the connection/)).toHaveLength(1);
     expect(document.cookie).not.toContain("loom_connection_refusal");
@@ -564,14 +562,25 @@ describe("A provider's refusal of the consent", () => {
     expect(screen.getByText("Google Drive refused the connection: unauthorized_client")).toBeInTheDocument();
   });
 
-  // Fails when the refusal shows again on a later visit in the same page load, or for
-  // another person whose list mounts in its place.
+  // Fails when the refusal shows again on a later visit in the same page load.
   it("shows the refusal on the visit it returned to, not on a later one", async () => {
     leave({ kind: "notion", error: "access_denied", description: "" });
     render(<ConnectedAccounts />);
     await screen.findByText("Notion refused the connection: access_denied");
     cleanup();
     render(<ConnectedAccounts />);
+    await screen.findByText("reader@example.com");
+    expect(screen.queryByText(/refused the connection/)).toBeNull();
+  });
+
+  // Fails when another person's list, mounted in place of the one that showed the refusal
+  // in the same render, shows it too.
+  it("shows no refusal on another person's list mounted in its place", async () => {
+    leave({ kind: "notion", error: "access_denied", description: "" });
+    render(<ConnectedAccounts />);
+    await screen.findByText("Notion refused the connection: access_denied");
+    act(() => account("another-reader"));
+    await waitFor(() => expect(api.listConnections).toHaveBeenCalledTimes(2));
     await screen.findByText("reader@example.com");
     expect(screen.queryByText(/refused the connection/)).toBeNull();
   });
@@ -607,7 +616,6 @@ describe("A provider's refusal of the consent", () => {
     render(<ConnectedAccounts />);
     await screen.findByText("Linear refused the connection: Blocked by policy");
     cleanup();
-    dropConnectionRefusal();
     leave({ kind: "linear", error: "other", description: "" });
     render(<ConnectedAccounts />);
     await screen.findByText("Linear refused the connection.");

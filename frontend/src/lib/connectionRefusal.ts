@@ -18,7 +18,7 @@ const OTHER = "other";
 
 // A short next step for the common codes; another code has none.
 const HINTS = new Map<string, string>([
-  ["access_denied", "You or an admin declined the request."],
+  ["access_denied", "You, an admin or the provider may have declined the request."],
   [
     "unauthorized_client",
     "A workspace admin may need to allow this app, or an operator may need to check its OAuth application.",
@@ -30,8 +30,6 @@ const HINTS = new Map<string, string>([
   ["server_error", "The provider had a problem. Try again later."],
   ["temporarily_unavailable", "The provider had a problem. Try again later."],
 ]);
-
-let held: ConnectionRefusal | null = null;
 
 function parse(raw: string): ConnectionRefusal | null {
   let value: unknown;
@@ -48,24 +46,29 @@ function parse(raw: string): ConnectionRefusal | null {
   return { kind: known, error, description };
 }
 
-/** The refusal the connect callback left for this page load. Its cookie is cleared on the
- *  first read, so a reload shows nothing; the refusal is held until `dropConnectionRefusal`,
- *  so a render that runs twice reads the same. */
-export function takeConnectionRefusal(): ConnectionRefusal | null {
-  const prefix = `${COOKIE}=`;
-  const found = document.cookie.split("; ").find((c) => c.startsWith(prefix));
-  if (found !== undefined) {
-    const secure = window.location.protocol === "https:" ? "; Secure" : "";
-    document.cookie = `${COOKIE}=; Max-Age=0; Path=${PAGE}; SameSite=Lax${secure}`;
-    held = parse(found.slice(prefix.length));
-  }
-  return held;
+const PREFIX = `${COOKIE}=`;
+
+function cookieValue(): string | undefined {
+  return document.cookie
+    .split("; ")
+    .find((c) => c.startsWith(PREFIX))
+    ?.slice(PREFIX.length);
 }
 
-/** Forget the held refusal: the page that showed it is gone, so a later visit in the same
- *  page load shows nothing. */
-export function dropConnectionRefusal(): void {
-  held = null;
+/** The refusal the connect callback left for the page, read without clearing it, so a
+ *  render that runs twice reads the same; the list that shows it clears it once mounted
+ *  (`clearConnectionRefusal`). */
+export function readConnectionRefusal(): ConnectionRefusal | null {
+  const raw = cookieValue();
+  return raw === undefined ? null : parse(raw);
+}
+
+/** Clear the callback's cookie: a reload, a later visit and another person's list read no
+ *  refusal. */
+export function clearConnectionRefusal(): void {
+  if (cookieValue() === undefined) return;
+  const secure = window.location.protocol === "https:" ? "; Secure" : "";
+  document.cookie = `${COOKIE}=; Max-Age=0; Path=${PAGE}; SameSite=Lax${secure}`;
 }
 
 /** What the provider's row says: "<Provider> refused the connection: <reason>", with the

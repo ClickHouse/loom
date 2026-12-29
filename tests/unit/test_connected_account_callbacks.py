@@ -16,14 +16,14 @@ from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 import httpx
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from starlette.requests import Request
 
 from server.auth.jwt import AuthInfo, mint_token
 from server.auth.oauth_store import ClickHouseStore, token_id
 from server.clients import connected_oauth as provider_wire
 from server.core import cell, ch
-from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.errors import AuthInsufficientError, ValidationError, register_exception_handler
 from server.core.secrets_at_rest import unseal
 from server.erasure.store import census
 from server.knowledge.app import connected_accounts as accounts
@@ -698,6 +698,41 @@ async def test_the_refusal_cookie_is_secure_only_under_an_https_redirect_address
     assert not morsel["secure"] and "secure" not in line.lower()
     assert morsel["path"] == "/settings/connected-accounts" and morsel["samesite"] == "lax"
     assert _cookies(response)[routes._cookie(state)]["path"] == "/v1/connect/gdrive/callback"
+
+
+# Fails when a refusal brought by a browser that did not start the consent (no binding
+# cookie) is answered with the provider's reason, leaves the refusal cookie, redirects, or
+# spends the state the starting browser still holds.
+@pytest.mark.asyncio
+async def test_a_refusal_from_a_browser_without_the_binding_gets_the_generic_answer(
+    world: _World,
+):
+    _url, state, _binding = await accounts.start(_auth(), "gdrive")
+    app = FastAPI()
+    register_exception_handler(app)
+    app.include_router(routes.router)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://app.example"
+    ) as browser:
+        response = await browser.get(
+            "/v1/connect/gdrive/callback",
+            params={
+                "state": state,
+                "error": "access_denied",
+                "error_description": "The user denied access",
+            },
+            headers={"accept": "text/html"},
+        )
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["code"] == "CONNECTION_UNAVAILABLE"
+    assert not {"reason", "provider_error", "provider_error_description"} & set(detail)
+    assert "denied access" not in response.text and "location" not in response.headers
+    assert not any(
+        h.startswith(routes.REFUSAL_COOKIE) for h in response.headers.get_list("set-cookie")
+    )
+    assert await accounts.pending_store.pending("connect:" + token_id(state)) is not None
+    assert world.requests == [] and not world.account().active
 
 
 # Fails when a code outside the OAuth registry is passed on, or a description that echoes
