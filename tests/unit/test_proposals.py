@@ -791,6 +791,32 @@ async def test_parked_memory_rows_prevent_a_stale_queue(monkeypatch, count_only)
     assert not ch.calls
 
 
+async def test_parked_memory_rows_hold_automatic_publication(monkeypatch):
+    """A parked active or rejected copy can be absent from the group in ClickHouse."""
+    from unittest.mock import AsyncMock
+
+    from server.core import pg, unconfirmed
+    from server.memory.app import team_promotion
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.store import pg_memory
+    from tests.unit.ch_fake import RecordingCH
+
+    ch = RecordingCH()
+    barrier = AsyncMock(return_value=pg_memory.Barrier({}, parked=True))
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(unconfirmed, "listing", AsyncMock(return_value=None))
+    monkeypatch.setattr(pg_memory, "barrier", barrier)
+    monkeypatch.setattr(team_promotion, "permitted", AsyncMock(return_value=True))
+    rule = pp.TeamPromotion(key_prefix="tips/", topic="lesson")
+    heads = [{"memory_key": "tips/a", "content_sha256": _HASH}]
+    with pytest.raises(ProjectionBehindError, match="parked"):
+        await team_promotion.candidates("o", "n", rule, heads, {"tips/a"}, ch)
+    barrier.assert_awaited_once_with(
+        "o", ["n"], pg_memory.MEMORY_ROW, parked="history", marked=False
+    )
+    assert not ch.calls
+
+
 async def test_count_only_answers_every_pending_proposal_past_the_scan_cap(monkeypatch):
     from server.memory.api.models_proposals import MemoryProposalsInput
     from server.memory.app import proposals_ops

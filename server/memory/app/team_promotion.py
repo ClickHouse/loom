@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import server.memory.store as memory
-from server.core import leases
+from server.core import leases, pg
 from server.core.ch import decision_reads, sequential_reads
 from server.core.hashing import sha256_value
 from server.memory.app import curator_gates
@@ -93,18 +93,20 @@ async def candidates(
     with decision_reads(), sequential_reads():
         if not await permitted(org, namespace, ch):
             return {}
-        async with pg_validation.published_reads(org, [namespace]):
-            groups = await proposals.promotion_groups(ch, org, namespace, hashes)
-            keys = sorted({key for members in groups.values() for key in members})
-            cap = settings.memory_proposals_scan_cap
-            if not keys or len(keys) > cap:
-                return {}
-            current = await memory.pending_heads_by_keys(org, namespace, keys, cap=cap, ch=ch)
-            if len(current) > cap:
-                return {}
-            counts = Counter(h["memory_key"] for h in current)
-            whole = await memory.whole_rows(org, namespace, current, ch=ch)
-            supported = await _supported(org, namespace, list(whole.values()), ch)
+        if pg.enabled():
+            # A parked delivery may hold another copy that rules out publication.
+            await pg_validation.admit_review_rows(org, [namespace])
+        groups = await proposals.promotion_groups(ch, org, namespace, hashes)
+        keys = sorted({key for members in groups.values() for key in members})
+        cap = settings.memory_proposals_scan_cap
+        if not keys or len(keys) > cap:
+            return {}
+        current = await memory.pending_heads_by_keys(org, namespace, keys, cap=cap, ch=ch)
+        if len(current) > cap:
+            return {}
+        counts = Counter(h["memory_key"] for h in current)
+        whole = await memory.whole_rows(org, namespace, current, ch=ch)
+        supported = await _supported(org, namespace, list(whole.values()), ch)
 
     valid = {
         row.memory_key: row
@@ -141,11 +143,11 @@ async def publication(
         return
 
     async with leases.holding(copy_rules.rules_claim(org, namespace), ttl_s=60) as held:
-        if not held or not await permitted(org, namespace, ch):
-            yield None
-            return
-        rows = [r for group in groups.values() for r in group]
         with decision_reads(), sequential_reads():
+            if not held or not await permitted(org, namespace, ch):
+                yield None
+                return
+            rows = [r for group in groups.values() for r in group]
             supported = await _supported(org, namespace, rows, ch)
         if any(r.memory_id not in supported for r in rows):
             yield None

@@ -41,7 +41,7 @@ from typing import Any, Literal
 from fastapi import HTTPException
 
 from server.core import label_scope, pg, pg_registry
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.errors import ChecksRequiredError, ValidationError, error_kind
 from server.core.hashing import hash_text, sha256_value
 from server.core.registry_snapshots import NamedEntries
@@ -1209,9 +1209,11 @@ async def apply_policy(
             key = str(head["memory_key"])
             if key in starts:
                 starts[key] = max(starts[key], int(head["version"]) // 1_000_000_000)
-        counts = await graded_counts(
-            ch, org, namespace, list(starts), WHOLE_NAMESPACE, floors=starts
-        )
+        # A run regraded on another replica must no longer count as a pass.
+        with decision_reads(), sequential_reads():
+            counts = await graded_counts(
+                ch, org, namespace, list(starts), WHOLE_NAMESPACE, floors=starts
+            )
         ready = {
             key
             for key in judged

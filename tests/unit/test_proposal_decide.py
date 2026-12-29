@@ -1037,6 +1037,7 @@ async def test_graded_copy_is_published_once_across_member_keys(
     from contextlib import nullcontext
     from unittest.mock import AsyncMock
 
+    from server.core.ch import sequential_reads_active
     from server.memory.app import team_promotion as team
     from server.memory.domain.delete_marks import copy_rule_trace
 
@@ -1058,9 +1059,20 @@ async def test_graded_copy_is_published_once_across_member_keys(
         )
     no_text_history(monkeypatch)
     grades = {k: p.GradedCounts(passes=2) for k in keys}
+
+    async def read_grades(*args: Any, **kwargs: Any) -> dict[str, p.GradedCounts]:
+        # A replica could still show a pass after a run was regraded as a failure.
+        assert sequential_reads_active()
+        return grades
+
+    async def permitted(*args: Any) -> bool:
+        # A change to the team's mode must also reach the final permission check.
+        assert sequential_reads_active()
+        return True
+
     monkeypatch.setattr(p, "policy_for", AsyncMock(return_value=policy))
-    monkeypatch.setattr(p, "graded_counts", AsyncMock(return_value=grades))
-    monkeypatch.setattr(team, "permitted", AsyncMock(return_value=True))
+    monkeypatch.setattr(p, "graded_counts", read_grades)
+    monkeypatch.setattr(team, "permitted", permitted)
 
     monkeypatch.setattr(team.leases, "holding", lambda *a, **kw: nullcontext(True))
     monkeypatch.setattr(team, "_consents", AsyncMock(return_value=consent))
