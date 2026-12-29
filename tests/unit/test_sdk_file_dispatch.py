@@ -413,3 +413,27 @@ def test_inherited_access_can_override_a_callback_list(parent: str) -> None:
 def test_the_initializer_can_fail_to_create_the_list(jump: str) -> None:
     base = _SHARED.replace("self.policies = []", jump + "\n        self.policies = []")
     _check({**_FILES, _BASE: base}, _QUERY, (), links=())
+
+
+@pytest.mark.parametrize(
+    "parent",
+    [
+        "    def __init__(self):\n        key='add_policy'\n        setattr(self, key, lambda *args: args[-1])",
+        "    def __init__(self):\n        self.prepare = lambda *args: args[-1]",
+        "    def __init__(self):\n        self.add_policy = lambda cb: cb",
+        "    @property\n    def policies(self):return []\n    @policies.setter\n    def policies(self, value): pass",
+    ],
+)
+def test_inherited_writes_can_mask_the_shared_list_or_an_operation(parent: str) -> None:
+    base = _SHARED.replace(
+        "class RuleBook:", "class Config:\n" + parent + "\nclass RuleBook(Config):"
+    ).replace("self.policies = []", "super().__init__()\n        self.policies = []")
+    _check({**_FILES, _BASE: base}, _QUERY, (), links=())
+
+
+def test_harmless_base_class_can_initialize_a_separate_field() -> None:
+    base = _SHARED.replace(
+        "class RuleBook:",
+        "class Config:\n    def __init__(self): self.version = 1\nclass RuleBook(Config):",
+    ).replace("self.policies = []", "super().__init__()\n        self.policies = []")
+    _check({**_FILES, _BASE: base}, _QUERY, (_SCOPE, _RUN), links=())

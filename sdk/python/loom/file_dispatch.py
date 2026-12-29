@@ -171,6 +171,7 @@ class _Index:
         self.classes: dict[str, _Class] = {}
         self.names: dict[str, Counter[str]] = {}
         self.writes: Counter[tuple[str, str]] = Counter()
+        self.chains: dict[_Class, list[_Class]] = {}
         for path, tree in trees.items():
             receivers = _instances(tree)
             for receiver, field in _mutations(tree):
@@ -243,18 +244,31 @@ class _Index:
             return cls
         return None
 
+    def masks(self, chain: list[_Class], field: str) -> bool:
+        return any(self.members[base.node][field] or self.changes(base, field) for base in chain)
+
     def changes(self, owner: _Class, name: str) -> int:
         return sum(
             self.writes[scope, key] for scope in (owner.node.name, "") for key in (name, "*")
         )
 
     def member(self, owner: _Class, name: str) -> ast.FunctionDef | None:
-        if self.members[owner.node][name] != 1 or self.changes(owner, name):
+        # A base initializer can shadow a method on the instance.
+        if (
+            self.members[owner.node][name] != 1
+            or not (chain := self.lineage(owner))
+            or any(self.changes(base, name) for base in chain)
+        ):
             return None
         fn = self.methods.get((owner.node, name))
         return fn if fn and self.row(owner.row.path, fn, owner.row.qualified) else None
 
     def lineage(self, owner: _Class) -> list[_Class]:
+        if owner not in self.chains:
+            self.chains[owner] = self._lineage(owner)
+        return self.chains[owner]
+
+    def _lineage(self, owner: _Class) -> list[_Class]:
         chain: list[_Class] = []
         while owner not in chain and len(chain) < 8:
             chain.append(owner)
@@ -710,20 +724,13 @@ def _sites(
         return []
     lineage = index.lineage(owner)
     local_chain = index.lineage(ctx)
-    if (
-        not lineage
-        or ctx in lineage
-        or not local_chain
-        or any(
-            index.members[base.node][local] or index.changes(base, local)
-            for base in local_chain[1:]
-        )
-    ):
+    if not lineage or ctx in lineage or not local_chain or index.masks(local_chain[1:], local):
         return []
     local_sites = _writers(index, ctx, local, local=True)
     shared_sites = [
         s
         for i, cls in enumerate(lineage)
+        if not index.masks(lineage[i + 1 :], shared.field)
         for s in _writers(index, cls, shared.field, keyed=shared.keyed)
         if all(_inherits(index, child, shared.field, s.name) for child in lineage[:i])
     ]
