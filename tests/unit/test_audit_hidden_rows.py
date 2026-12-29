@@ -675,6 +675,53 @@ async def test_an_export_audit_page_is_answered_once_whatever_it_reads_past(
     assert answers[0][:3] == (["r00"], True, ["legal"])
 
 
+async def test_the_report_audit_section_notes_a_named_namespace_once_whatever_it_reads_past(
+    viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A compliance report's audit section reads `AUDIT_PAGE` rows a page and answers the
+    served ones. Each served row here names a restricted source the caller reads, whose
+    check leaves a restricted-access row (noted as one statement), and the hidden rows
+    between them move the served rows across a page boundary. Fails when the section
+    leaves the row, and counts the statement, once for each page that names the source:
+    the count would tell how the hidden rows fell."""
+    from server.identity.app import restricted_access
+    from server.insights.app import compliance_sections as sections
+    from server.insights.domain.compliance import Window
+
+    noted: list[str] = []
+
+    async def note(auth: Any, *, op: str, namespace: str, **_: Any) -> bool:
+        noted.append(namespace)
+        request_work.note_ch_summary({"read_rows": 1, "read_bytes": 100, "elapsed_ns": 1})
+        return True
+
+    async def org_scope(org: str) -> tuple[str, dict[str, Any]]:
+        return " AND namespace = {ns:String}", {"ns": NS}
+
+    def copied(n: int, hidden: bool) -> AuditRow:
+        row = _row(n, hidden=hidden, event="memory.copy_to")
+        subject = {**json.loads(row.subject), "from_namespace": "legal"}
+        return row.model_copy(update={"subject": json.dumps(subject, sort_keys=True)})
+
+    async def section() -> list[list[dict[str, Any]]]:
+        window = Window(T0, T0 + timedelta(days=1))
+        return [page async for page in sections._Audit().pages(ORG, window)]
+
+    monkeypatch.setattr(restricted_access, "note_restricted_access", note)
+    monkeypatch.setattr(sections, "AUDIT_PAGE", 2)
+    monkeypatch.setattr(sections, "org_wide_scope", org_scope)
+    answers = []
+    for hidden in ([], [copied(4, True), copied(2, True)]):
+        store = _store(monkeypatch, copied(5, False), copied(3, False), copied(1, False), *hidden)
+        noted.clear()
+        pages, header = await _timed(section())
+        assert len(store.reads) == len(pages) > 1
+        served = [r["request_id"] for page in pages for r in page]
+        answers.append((served, list(noted), header))
+    assert answers[0] == answers[1]
+    assert answers[0][:2] == ([f"shown-read-{n:04d}" for n in (5, 3, 1)], ["legal"])
+
+
 async def test_the_retirements_server_timing_is_the_same_with_or_without_records_left_out(
     viewer: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

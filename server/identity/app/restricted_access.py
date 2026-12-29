@@ -18,7 +18,9 @@ source) is named in an answer only to a caller who reads that namespace as a
 viewer, whether it is restricted or not: `reads_named_namespace` asks for one
 name and `named_namespaces` for several. Both make the viewer check, which can
 read the caller's grants, and a restricted namespace that passes leaves the
-audit row a read of it leaves. The admins a label settings change's audit row
+audit row a read of it leaves (`note_named_namespace`, which an answer whose
+checks left none calls once for each namespace it names). The admins a label
+settings change's audit row
 names are answered only to an admin of the row's namespace
 (`administered_namespaces`).
 """
@@ -208,16 +210,25 @@ async def reads_named_namespace(
     decides which rows an answer serves: the answer's own check of the rows it serves
     leaves the row."""
     from server.auth import authz
-    from server.auth.context import current_auth
-    from server.core import request_work
 
     if not await authz.row_in_scope(org, namespace, authz.Role.VIEWER):
         return False
-    if notes and (org, namespace) != request_work.admitted_scope():
+    if notes:
+        await note_named_namespace(org, namespace, op=op, transport=transport)
+    return True
+
+
+async def note_named_namespace(org: str, namespace: str, *, op: str, transport: str) -> None:
+    """The audit row an answer that names `namespace`, which the current principal reads
+    as a viewer (`reads_named_namespace`), leaves when it is restricted: none for the scope
+    the transport's gate admitted, whose row the gate wrote."""
+    from server.auth.context import current_auth
+    from server.core import request_work
+
+    if (org, namespace) != request_work.admitted_scope():
         await note_restricted_access(
             current_auth(), op=op, org=org, namespace=namespace, transport=transport
         )
-    return True
 
 
 async def named_namespaces(

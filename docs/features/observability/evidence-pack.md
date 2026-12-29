@@ -45,7 +45,10 @@ the files keep the order above whatever order they were sent in. Each line is on
 JSON with sorted keys, keeping only the fields its section lists: no stored row hash,
 content hash or digest of an operation's input reaches a pack. An `audit.jsonl` row
 carries `mirror`, `false` on each: an org-wide `audit.list` answers no purge in a
-namespace's mirror. Every zip entry carries the same timestamp, so two exports of the
+namespace's mirror. A restricted namespace that `audit.jsonl` rows name, such as a copy's
+source or a moved document's other end, leaves one `namespace.restricted_access` audit row
+a pack, written before the first rows that name it stream, however the rows the caller is
+served fall into the section's reads. Every zip entry carries the same timestamp, so two exports of the
 same rows differ only in the manifest's `created_at` and its signature.
 
 ### Canary rows

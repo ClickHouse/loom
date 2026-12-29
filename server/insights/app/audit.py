@@ -9,7 +9,7 @@ from functools import partial
 from typing import Any
 
 from server.auth import authz
-from server.auth.fail_closed import note_answered_unverified
+from server.auth.fail_closed import note_answered_unverified, noting_unverified
 from server.code.app.audit_names import listed_namespaces
 from server.core import audit_label
 from server.core.ch import get_client, op_named, sequential_reads
@@ -17,7 +17,7 @@ from server.core.diagnostics import private_work
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.erasure.domain.failure_reason import caller_audit_subject
 from server.identity.app.policy_gate import gate_row
-from server.identity.app.restricted_access import administered_namespaces
+from server.identity.app.restricted_access import administered_namespaces, note_named_namespace
 from server.identity.domain.label_settings_audit import names_an_admin
 from server.insights.api.models_audit import AuditListInput, AuditListOutput, AuditListRow
 from server.insights.app import audit_pages
@@ -26,7 +26,7 @@ from server.knowledge.app import mirrors, sources
 from server.knowledge.app.removal_audit import PURGED, address_sha256
 from server.knowledge.domain.source_links import document_addresses, is_slack_message_link
 from server.knowledge.domain.sources import normalize_name
-from server.memory.app.copy_rule_audit import readable_names
+from server.memory.app.copy_rule_audit import audit_names, readable_names
 from server.observability.store.erasure_audit import erasure_rows_shown
 from server.operations.base import Role
 from server.operations.read_projection import project_rows
@@ -224,19 +224,45 @@ async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditL
     reads them, the namespaces an account's, a token's or a consent's row lists as held
     only as the caller's read of the whole org shows them, beside the namespace the row
     is filed under, and a repository group edit's members, or a trunk access change's
-    branches, only to one `code.repos` lists them to. The label filter runs as private
-    work, as a page's does (`audit_pages.filled`)."""
+    branches, only to one `code.repos` lists them to.
+
+    A page of `org_wide_pages` holds the rows of `limit` rows read, so which served rows
+    share one depends on the rows left out: the label filter and the answer run as private
+    work, as a page's reads do (`audit_pages.filled`), and the answer's checks leave no
+    restricted-access row (`notes=False`), which `org_wide_pages` leaves once for each
+    namespace its pages name (`_note_named`). A check that could not be made still marks
+    the request."""
     with private_work(), op_named():
         page = await audit_pages.served(org, page)
+        rows, unverified = await noting_unverified(_answered(org, page, notes=False))
+    if unverified:
+        note_answered_unverified()
     audit_label.mark_answered(r.subject for r in page)
-    return await _answered(org, page)
+    return rows
 
 
-async def _answered(org: str, page: list[audit_repo.AuditRow]) -> list[AuditListRow]:
-    """The rows of `page`, each one the caller is served, as `_caller_rows` answers them."""
+async def _note_named(org: str, rows: list[AuditListRow], noted: set[str]) -> None:
+    """Leave the restricted-access row of each namespace the answered `rows` name
+    (`audit_names`) that is not in `noted`, the namespaces earlier pages of the read named
+    (`note_named_namespace`), counted: at most one row a namespace, however the served rows
+    fall into pages. An answer names only the namespaces its viewer checks admitted
+    (`_answered`) and the one a row is filed under, which the caller reads it as a reader
+    of, so no check is made again."""
+    named = sorted({n for r in rows for n in audit_names(r.event_type, r.subject, org)} - noted)
+    noted.update(named)
+    for namespace in named:
+        await note_named_namespace(org, namespace, op="audit.list", transport="op")
+
+
+async def _answered(
+    org: str, page: list[audit_repo.AuditRow], *, notes: bool = True
+) -> list[AuditListRow]:
+    """The rows of `page`, each one the caller is served, as `_caller_rows` answers them;
+    with `notes` false the checks of the names they hold leave no restricted-access row
+    (`readable_names`)."""
     events = [(r.event_type, r.subject) for r in page]
     readable = await readable_names(
-        org, events, op="audit.list", filed_under=[r.namespace for r in page]
+        org, events, op="audit.list", filed_under=[r.namespace for r in page], notes=notes
     )
     listed = await listed_namespaces(org, events)
     # The admins a label settings change names, only to an admin of the row's namespace.
@@ -280,10 +306,14 @@ async def org_wide_pages(
     """The rows an `audit.list` that names no namespace answers over [since, until),
     newest first, under `scope` (`org_wide_scope`, resolved once by the caller), in pages of
     `limit` rows read: each page read after the last one's keyset and never ended inside
-    one write (`audit_pages.whole_writes`), then cut to the rows the caller is served. The
-    reads run as private work, as a page's do (`audit_pages.filled`). A page reads every
-    row of the window older than its keyset to find its newest `limit`, since the table is
-    not sorted by time: a window of n rows costs about n**2 / (2 * limit) rows read."""
+    one write (`audit_pages.whole_writes`), then cut to the rows the caller is served
+    (`_caller_rows`). The reads and the answers run as private work, as a page's do
+    (`audit_pages.filled`), and each namespace the answered rows name leaves its
+    restricted-access row once, before the first page that names it goes out
+    (`_note_named`): neither the work counted nor those rows depend on the rows left out.
+    A page reads every row of the window older than its keyset to find its newest `limit`,
+    since the table is not sorted by time: a window of n rows costs about
+    n**2 / (2 * limit) rows read."""
     where, params = scope
     read = partial(
         audit_repo.list_page,
@@ -295,10 +325,13 @@ async def org_wide_pages(
         ch=get_client(),
     )
     before: audit_pages.Position | None = None
+    noted: set[str] = set()
     while True:
         with private_work(), op_named():
             page, has_more = await audit_pages.whole_writes(read, before, limit)
-        yield await _caller_rows(org, page)
+        rows = await _caller_rows(org, page)
+        await _note_named(org, rows, noted)
+        yield rows
         if not has_more:
             return
         before = audit_pages.position(page[-1])
