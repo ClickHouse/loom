@@ -9,6 +9,7 @@ or an outage of those reads would leave the SLOs green.
 from __future__ import annotations
 
 import functools
+import inspect
 from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from contextvars import ContextVar
 from typing import Any
@@ -82,8 +83,10 @@ def reset() -> None:
     _unreadable.set(False)
 
 
-# A read the current check needs failed, and it carries on as if the read found nothing.
-note_unreadable = request_work.note_unreadable
+def note_unreadable() -> None:
+    """A read the current check needs failed, and it carries on as if the
+    read found nothing."""
+    _unreadable.set(True)
 
 
 def unreadable() -> bool:
@@ -108,12 +111,19 @@ async def noting_failures[T](read: Coroutine[Any, Any, T]) -> tuple[T, bool]:
 async def gather_noted[T](limit: int, aws: Iterable[Awaitable[T]]) -> list[T]:
     """The results of `aws` in order, at most `limit` awaited at once (`bounded_gather`).
     Each runs in a task of its own, which keeps a failed read it notes to itself, so one
-    noted by any of them is noted here too."""
+    noted by any of them is noted here too. A coroutine of `aws` that never started, as
+    after another's failure, is closed, so it does not warn that it was never awaited."""
 
     async def run(aw: Awaitable[T]) -> tuple[T, bool]:
         return await aw, unreadable()
 
-    done = await bounded_gather(limit, map(run, aws))
+    pending = list(aws)
+    try:
+        done = await bounded_gather(limit, map(run, pending))
+    finally:
+        for aw in pending:
+            if inspect.iscoroutine(aw) and inspect.getcoroutinestate(aw) == inspect.CORO_CREATED:
+                aw.close()
     if any(noted for _, noted in done):
         note_unreadable()
     return [result for result, _ in done]

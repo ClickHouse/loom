@@ -8,12 +8,13 @@ public grant takes. Fake stores."""
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
-from server.auth import authz, fail_closed, sharing
+from server.auth import authz, fail_closed, namespace_labels, sharing
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.code.app import repo_audience
@@ -295,6 +296,61 @@ async def test_a_collection_only_the_public_reads_counts_as_unread_while_off(
     assert await app_grants.collections_without_reader(ORG, lineages) == {"col-docs"}
     await _set(True)
     assert await app_grants.collections_without_reader(ORG, lineages) == set()
+
+
+async def test_a_public_row_that_grants_nothing_leaves_the_reader_count_alone(
+    switches: _Switches, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a revoked or pending public row, which the public's map holds at rank 0,
+    takes away a live reader's count while the org's public grants are off, or reads the
+    switch at all."""
+    _public_holds(monkeypatch, {"col-docs": 0})
+
+    async def reader_counts(org: str, names: list[str], **_: Any) -> dict[str, int]:
+        return {"col-docs": 1}
+
+    monkeypatch.setattr(grants_repo, "reader_counts", reader_counts)
+    assert await app_grants.collections_without_reader(ORG, {"col-docs": ["col-docs"]}) == set()
+    assert switches.reads == []
+
+
+@pytest.mark.sharing_loads
+async def test_a_label_rule_decides_no_removal_on_an_unread_switch(
+    switches: _Switches, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the org facts a label removal rule reads take an unread switch as off:
+    every removal entry under `public` would lapse while the grants may still serve, and a
+    declassify or a write's label would act on it."""
+    await _set(True)
+    _tree(monkeypatch, {"col-docs": ""})
+    _public_holds(monkeypatch, {"col-docs": grant_rank("viewer")})
+
+    async def state(org: str) -> Any:
+        return namespace_labels._OrgState(settings={}, labelled=frozenset())
+
+    monkeypatch.setattr(namespace_labels, "_state", state)
+    held = await namespace_labels._grant_primitives(ORG, ["col-docs"])
+    assert held.public_direct == {"col-docs"}
+    grant_cache.clear()
+    switches.down = True
+    with pytest.raises(namespace_labels.LabelStateUnavailable):
+        await namespace_labels._grant_primitives(ORG, ["col-docs"])
+
+
+async def test_a_gather_closes_the_reads_it_never_started() -> None:
+    """Fails when a grant read left unstarted by another's failure is dropped unawaited,
+    which warns once for each of them."""
+
+    async def broken() -> int:
+        raise RuntimeError("unread")
+
+    async def never() -> int:
+        return 1
+
+    later = never()
+    with pytest.raises(RuntimeError):
+        await fail_closed.gather_noted(1, [broken(), later])
+    assert inspect.getcoroutinestate(later) == inspect.CORO_CLOSED
 
 
 async def test_a_change_under_postgres_moves_the_switch_s_generation_and_the_policy(

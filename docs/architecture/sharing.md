@@ -253,7 +253,11 @@ authority a change bumps the org's policy as a grant does, since a write's label
 public's grants. The read is a decision read of the stored row; one that fails counts as
 off, is not kept, and is noted as a failed read of the access check running
 (`request_work.note_unreadable`, which `fail_closed` reads), as a grant that cannot be read
-is, so a refusal it causes is the server's rather than a verified one.
+is, so a refusal it causes is the server's rather than a verified one. The gate reads each
+principal's grant map in a task of its own and carries such a note back to the check
+(`fail_closed.gather_noted`). A label removal rule decides no removal on it: the org facts
+it reads refuse with `LabelStateUnavailable` (`namespace_labels._grant_primitives`), so no
+removal entry under `public` lapses while the stored grants may still serve.
 
 The switch stays a ClickHouse table under the Postgres authority, as the repositories'
 audience grants do. `grant_map` reads it only once the public principal holds a live grant

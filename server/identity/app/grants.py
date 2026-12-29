@@ -1441,7 +1441,8 @@ async def collections_without_reader(org: str, lineages: dict[str, list[str]]) -
     are off (`public_grants.serves`). One store call for every name."""
     names = sorted({name for lineage in lineages.values() for name in lineage})
     counts = await grants_repo.reader_counts(org, names)
-    public = (await grant_cache.held_map(org, PUBLIC)).ranks
+    # A namespace the public holds only a lapsed or pending row on has rank 0 here.
+    public = {n for n, rank in (await grant_cache.held_map(org, PUBLIC)).ranks.items() if rank}
     if any(counts.get(n) and n in public for n in names) and not await public_grants.serves(org):
         counts = {n: c - (n in public) for n, c in counts.items()}
     return {

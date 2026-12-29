@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
+from server.auth.fail_closed import gather_noted, note_unreadable
 from server.core import collection_tree, grant_cache, pg, pg_groups
 from server.core.errors import BACKEND_NOT_NOW
 from server.core.listed_names import quoted_name, quoted_scope
@@ -480,8 +481,6 @@ async def _grant_maps(org: str, subjects: list[str]) -> list[grant_cache.GrantMa
     waits a few round trips after a grant change, not one per group, and leaves
     the pool to other requests. A read a map noted as failed (the public principal's
     on an unread switch, `public_grants.serves`) is noted for the caller's check too."""
-    from server.auth.fail_closed import gather_noted
-
     return await gather_noted(
         _GRANT_READS_AT_ONCE, (grant_cache.grant_map(org, s) for s in subjects)
     )
@@ -523,7 +522,6 @@ async def readable(auth: AuthorizationClaims | None, org: str) -> list[str]:
     `LabelStateUnavailable` when the label state cannot be read."""
     from server.auth import namespace_labels, reach
     from server.auth.authz import may_act_in_org
-    from server.auth.fail_closed import note_unreadable
 
     if auth is None or not may_act_in_org(auth, org):
         return []
@@ -594,7 +592,6 @@ async def check(auth: AuthorizationClaims, required_role: Role, org: str, namesp
     `required_role` there. A platform admin (an operator's erasure or export)
     passes."""
     from server.auth import authz
-    from server.auth.fail_closed import note_unreadable
 
     if auth.has_role(Role.PLATFORM_ADMIN):
         return

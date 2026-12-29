@@ -2550,7 +2550,17 @@ async def _grant_primitives(org: str, names: Iterable[str]) -> Primitives:
     namespaces), the collection tree, the grants to everyone and to the public and, when
     a name is code, the repositories' audience grants. A collection's grant counts once it
     is in the tree. Raises `LabelStateUnavailable` when the label state or the audience
-    grants cannot be read, and the grant cache's error when a grant cannot."""
+    grants cannot be read, or a read noted a failure, as the org's public grants switch
+    does (`public_grants.serves`): an unread switch decides no removal. Raises the grant
+    cache's error when a grant cannot be read."""
+    found, unread = await fail_closed.noting_failures(_read_primitives(org, names))
+    if unread:
+        raise LabelStateUnavailable("Whether the org's public grants are on could not be read.")
+    return found
+
+
+async def _read_primitives(org: str, names: Iterable[str]) -> Primitives:
+    """`_grant_primitives`, with each failure its reads note kept for it."""
     from server.auth import authz, sharing
     from server.auth.directory import directory
 
@@ -2564,7 +2574,6 @@ async def _grant_primitives(org: str, names: Iterable[str]) -> Primitives:
     tree: sharing.Tree
     everyone: grant_cache.GrantMap
     public: grant_cache.GrantMap
-    # Noted: the public's map counts an unread switch as off (`public_grants.serves`).
     state, tree, everyone, public = await fail_closed.gather_noted(len(reads), reads)
     wanted = set(names)
     # The public reaches a working namespace through its default label's namespaces.
