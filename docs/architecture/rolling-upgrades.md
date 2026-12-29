@@ -27441,7 +27441,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_decision_review_rights.py` checks the rules and the owner on write and
       read; the mixed-version gate does not check this rule.
 
-1081. **A source's collection-wide acknowledgement follows what its upstream keeps per
+1082. **A source's collection-wide acknowledgement follows what its upstream keeps per
       item** (`528_knowledge_source_card_acl_columns.sql`; wire change:
       `table_contract.acl_columns` on `knowledge.source.worker.commit`,
       `access_rule.acknowledgement_needed` on the source list, inspect and assignment
