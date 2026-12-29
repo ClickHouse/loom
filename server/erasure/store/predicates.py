@@ -115,6 +115,13 @@ USER_KEYS_SUBQ = (
 )
 USER_PARENT_KEYS = f"(namespace, memory_key) IN {USER_KEYS_SUBQ}"
 PARENT_KEYS_IN = "(namespace, memory_key) IN {keys:Array(Tuple(String, String))}"
+
+
+# A user-bound restore can carry links to keys the target has never held.
+def chunk_source_user(parent_keys: str) -> str:
+    return f"(import_user_id = {{uid:String}} OR (import_user_id = '' AND {parent_keys}))"
+
+
 # loom.memory_chunks names its parent `parent_memory_key`; same pair, same
 # reason. A chunk carries its writer's `user_id`, which reaches the chunks no
 # parent key names (a conversation's transcript chunks). Users of one namespace
