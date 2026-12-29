@@ -779,8 +779,8 @@ plane imports the readers inside its functions.
   leg starts, `fresh._refusal` answers `not_permitted` to a read other than in the owner's
   own sign-in session or under their personal agent token with `live_accounts`
   (`connected_accounts.reading_subject`): anyone else's, one with no person, and the
-  owner's through any other token with no live session of its own (a minted, service,
-  password sign-in or acting-for token, or an expired one). An owner whose
+  owner's through any other token with no live session of its own (a minted, service or
+  acting-for token, or an expired one). An owner whose
   standing the directory, account, SCIM or revocation evidence no longer holds reads
   `not_permitted` there too. Around the call, `connected_accounts.resolve` and the
   checkout it hands the reader check the session, the owner's standing and the caller's

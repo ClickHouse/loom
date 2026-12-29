@@ -1,12 +1,17 @@
 """A mail source is read per thread by its mailbox's delegates or members, every reader of
 its namespace reads it only once its preview confirms that, and it keeps of each message
-what its provider's terms allow: the member check a thread's list is held to, the sender
-rules, the terms' `outside_bodies`, the Terms line and the gate each new field waits for.
-The registry, the turns and the documents are the worker ops' in memory."""
+what its provider's terms allow: the member check a thread's list is held to, the list a
+later upload is stored with and the copy it stores, the sender rules, the terms'
+`outside_bodies`, the Terms line and the gate each new field waits for. The registry, the
+turns and the documents are the worker ops' in memory."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import hashlib
 import json
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -15,8 +20,9 @@ from typing import Any, cast
 
 import pytest
 
-from server.core import instances, ttl_cache
+from server.core import instances, leases, ttl_cache
 from server.core.errors import BackendUnavailableError, LoomServerError, OverloadedError
+from server.core.hashing import sha256_text
 from server.identity.app import collection_readers
 from server.identity.app.collection_readers import Readers
 from server.knowledge.api.models_contract import TermsInput
@@ -27,19 +33,35 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWorkerAssignPreviewInput,
 )
 from server.knowledge.app import assigned_sources as assigned
-from server.knowledge.app import conformance, mail_access, mail_guard, source_windows
+from server.knowledge.app import (
+    conformance,
+    mail_access,
+    mail_guard,
+    mail_ingest,
+    removal_audit,
+    source_windows,
+)
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list, email_thread, rolling
 from server.knowledge.domain import mail_guard as rules
+from server.knowledge.domain import mail_ingest as mail_rules
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.contract_choice import CardContract, ContractChange
 from server.knowledge.domain.email_thread import SenderRules
 from server.knowledge.domain.mail_guard import MailConfig
+from server.knowledge.domain.mail_ingest import MAIL_UPLOAD_KEY
+from server.knowledge.domain.mail_upload import parse_eml
 from server.knowledge.domain.source_contract import Terms, looser_terms, tighter_terms
-from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, mirror_uri_suffix
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    NAMESPACE_ACCESS,
+    SYNC_WORKER_ACTOR,
+    mirror_uri_suffix,
+)
 from server.knowledge.store import catalog as catalog_store
+from server.knowledge.store import sources as source_store
 from server.settings import settings
 from tests.unit import test_source_worker_ops as ops
 from tests.unit._fleet import lowest_live
@@ -162,6 +184,48 @@ async def test_a_turn_whose_claim_did_not_list_the_word_holds_no_list_to_a_repor
 
 async def _answer(value: Any) -> Any:
     return value
+
+
+async def test_the_list_for_an_upload_is_the_newest_threads_while_the_report_holds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an upload is stored with a list its mailbox's report no longer names,
+    or when the list is read with more than one row."""
+    reads: list[tuple[str, ...]] = []
+    held = {"access_json": access_list.to_json(AccessList(emails=(A, B)))}
+
+    async def mailbox_access(org: str, home: str, source_id: str, mailbox: str) -> Any:
+        reads.append((home, source_id, mailbox))
+        return held["access_json"]
+
+    monkeypatch.setattr(mail_access.store, "mailbox_access", mailbox_access)
+    src = cast(Any, SimpleNamespace(org=ops.ORG, source_id="s-1", access=MIRRORED_ACCESS))
+    found = await mail_access.list_for(src, "mirror", _entries(A, B), HELP)
+    assert found is not None and found.emails == (A, B)
+    assert reads == [("mirror", "s-1", HELP)]
+    # The report changed: none until a thread with the new list is stored.
+    assert await mail_access.list_for(src, "mirror", _entries(A), HELP) is None
+    held["access_json"] = access_list.to_json(AccessList(emails=(A,)))
+    assert (await mail_access.list_for(src, "mirror", _entries(A), HELP)) is not None
+    # No report: none, and nothing is read.
+    reads.clear()
+    assert await mail_access.list_for(src, "mirror", {}, HELP) is None
+    assert reads == []
+
+
+async def test_the_newest_threads_list_is_one_row() -> None:
+    seen: dict[str, Any] = {}
+
+    class _Client:
+        async def query_one(self, sql: str, *, params: Any) -> Any:
+            seen.update(sql=sql, params=params)
+            return None
+
+    found = await source_store.mailbox_access(ops.ORG, "mirror", "s-1", HELP, ch=_Client())
+    assert found is None
+    assert seen["sql"].endswith("ORDER BY ingested_at DESC, version DESC LIMIT 1")
+    assert "sha256" not in seen["sql"].lower()
+    assert seen["params"]["mailbox"] == HELP
 
 
 # ---- what a thread keeps of each message ----
@@ -1367,3 +1431,150 @@ def test_a_batch_entry_past_the_rederive_age_is_embedded_again(
     assert _statuses(_batch(claim, _entry("page-1"))) == ["stored"]
     assert json.loads(lane.docs[uri]["metadata"])["derived_at"] > derived
     assert lane.embedder.calls == calls + 1
+
+
+# ---- a mailbox upload's copy, on the server ----
+
+
+def test_a_mailbox_upload_stores_a_copy_with_the_mailboxs_list_and_names_its_uploader(
+    world: ops._World,
+    library: ops._Library,
+    mirror: _Mirrors,
+    claims: Any,
+    heads: None,
+    maps: Any,
+    inside: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a namespace admin's upload for a mailbox, written by the source's own
+    write path under its turn lease, is not stored in the source's mirror as its copy, under
+    the sync worker's actor and class `imported`, with the list the mailbox's newest thread
+    carries, its subject as its title and the metadata that marks it uploaded and places it
+    in its thread; when no audit row names the admin who uploaded it; when the sync state
+    does not name the mailbox with what the copy's list holds; or when the worker's `stored`
+    lists it, which would report it absent."""
+    src = world.assign(access=MIRRORED_ACCESS, permission_lag_bound_s=7200)
+    _Mail(monkeypatch, HELP)
+    _open(world)
+    claim = _reported(world, A, B)
+    assert ops._put(claim, _thread(access=_access(world, A, B))).status == "stored"
+    worker_uri = assigned_uri(src.source_id, "conv-1") + mirror_uri_suffix(src.source_id)
+    worker_row = library.docs[worker_uri]
+    report = {
+        "address": HELP,
+        "members_sha256": mail_access.members_sha256((A, B)),
+        "members_n": 2,
+        "complete": True,
+    }
+    ops._done(claim, mailbox_evidence=_EVIDENCE, mailbox_members=[report])
+    world.leases.clear()  # the upkeep the last commit defers gives the turn's lease up
+
+    class _Lease:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        @contextlib.asynccontextmanager
+        async def renewed(self) -> AsyncIterator[None]:
+            try:
+                yield
+            finally:
+                await world.release_turn(self.name, world.leases[self.name][0])
+
+    async def take(name: str, *, ttl_s: float, holder: str, **_: Any) -> _Lease | None:
+        held = await world.turn_holder(name)
+        if held is not None and not held.stale:
+            return None
+        world.leases[name] = (holder, world.now, ttl_s)
+        return _Lease(name)
+
+    async def mailbox_access(org: str, home: str, source_id: str, mailbox: str) -> str:
+        """The newest thread of the mailbox the source holds: the one its worker sent."""
+        assert (home, source_id, mailbox) == (worker_row["namespace"], src.source_id, HELP)
+        return str(worker_row["access_json"])
+
+    monkeypatch.setattr(leases, "take", take)
+    monkeypatch.setattr(source_store, "get_source", world.get_source)
+    monkeypatch.setattr(source_store, "mailbox_access", mailbox_access)
+    data = (
+        f"From: Ana Ruiz <{A}>\nTo: {HELP}\nDate: Mon, 2 Feb 2026 10:00:00 +0000\n"
+        "Subject: Invoice\nMessage-ID: <u1@example.com>\nContent-Type: text/plain\n\n"
+        "Where is my invoice?\n"
+    ).encode()
+    source_uri = "mail/help-2026.mbox"
+    mail = {"mailbox": HELP, "mail_source": src.name, "source_id": src.source_id}
+    job = {
+        "org": ops.ORG,
+        "namespace": ops.HOME,
+        "ingestion_id": "job-1",
+        "source_uri": source_uri,
+        "filename": "thread.eml",
+        "content_type": "message/rfc822",
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "tags": ["mail"],
+        "options": json.dumps({"format": "mail", "mail": mail}),
+        "actor": "user:wes",
+    }
+
+    async def not_cancelled() -> bool:
+        return False
+
+    counts = asyncio.run(mail_ingest.run_mail_job(job, data, not_cancelled))
+    assert (counts.kept, counts.refused) == (1, [])
+    (thread,) = mail_rules.threads_of([parse_eml(data)], window_days=30)
+    document_id = mail_rules.mailbox_document_id(source_uri, thread.key)
+    uri = assigned_uri(src.source_id, document_id) + mirror_uri_suffix(src.source_id)
+    row = library.docs[uri]
+    assert (row["namespace"], row["actor"], row["source_class"]) == (
+        worker_row["namespace"],
+        SYNC_WORKER_ACTOR,
+        "imported",
+    )
+    assert row["title"] == "Invoice" and "Where is my invoice?" in row["content"]
+    assert access_list.from_json(row["access_json"]) == access_list.from_json(
+        worker_row["access_json"]
+    )
+    assert "mail" in row["tags"] and row["superseded_at"] is None
+    metadata = json.loads(row["metadata"])
+    assert {k: metadata.get(k) for k in _UPLOADED_KEYS} == {
+        MAIL_UPLOAD_KEY: sha256_text(HELP),
+        "source_document_id": document_id,
+        "source_revision": job["sha256"],
+        "source_item_type": "email_thread",
+        "ingested_format": "email_thread",
+        "mailbox": HELP,
+        "thread_key": f"c:{document_id}",  # its conversation, as a source names it
+        "part": 0,
+        "parts": 1,
+    }
+    assert [t.speaker for t in maps[uri].turns] == ["Ana Ruiz"]
+    (uploaded,) = [a for a in library.audits if a["actor"] == "user:wes"]
+    assert (uploaded["event_type"], uploaded["namespace"]) == ("knowledge.ingest", row["namespace"])
+    assert uploaded["subject"] == {
+        "source_id": src.source_id,
+        "address_sha256": removal_audit.address_sha256(uri),
+        "mailbox_sha256": sha256_text(HELP),
+        "ingestion_id": "job-1",
+    }
+    listed = access_list.from_json(worker_row["access_json"])
+    assert world.detail()[mail_rules.UPLOADED_MAILBOXES_KEY] == {
+        HELP: {"members": report["members_sha256"], "checked_at": listed.checked_at}
+    }
+    assert world.leases == {}
+    # The worker's listing at its next turn holds its own thread alone.
+    world.now += timedelta(days=1)
+    claim = ops._claim(**_MEMBERS).claim
+    assert [i.document_id for i in ops._stored(claim).items] == ["conv-1"]
+
+
+# The metadata keys the copy of an uploaded thread is compared by.
+_UPLOADED_KEYS = (
+    MAIL_UPLOAD_KEY,
+    "source_document_id",
+    "source_revision",
+    "source_item_type",
+    "ingested_format",
+    "mailbox",
+    "thread_key",
+    "part",
+    "parts",
+)

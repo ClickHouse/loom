@@ -504,4 +504,31 @@ describe("RepoDocsList", () => {
     expect(within(dialog).getByRole("button", { name: "Add document" })).toBeDisabled();
     expect(uploadKnowledgeFile).not.toHaveBeenCalled();
   });
+
+  // Fails when a mail file is sent here, which the server makes one document a thread and
+  // refuses without the mailbox or own_mail this form cannot ask for.
+  it("refuses a mail file, which becomes one document a thread, and names no mail among what it reads", async () => {
+    vi.mocked(knowledgeFormats).mockResolvedValueOnce({
+      formats: [
+        { format: "markdown", extensions: ["md"], media_types: [], available: true },
+        { format: "mail", extensions: ["eml", "mbox"], media_types: [], available: true },
+      ],
+      max_upload_bytes: 1_000_000,
+      refused_extensions: [],
+      default_format: "text",
+    });
+    vi.mocked(listKnowledge).mockResolvedValue({ rows: [], next_cursor: null });
+    mount(true);
+    fireEvent.click(await screen.findByRole("button", { name: "Add a document" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("(reads markdown (.md))")).toBeInTheDocument();
+    await userEvent.setup().upload(within(dialog).getByLabelText("Choose a file"), new File(["From a"], "help.mbox"));
+    expect(
+      await within(dialog).findByText(
+        "A mail file becomes one document a thread, not one repository document: add it with the Library's Add document.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Add document" })).toBeDisabled();
+    expect(uploadKnowledgeFile).not.toHaveBeenCalled();
+  });
 });

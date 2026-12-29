@@ -31,6 +31,9 @@ VersionKey = tuple[int, int, bytes, int]
 # Where an org's next read starts, below a queue row: (queued at in milliseconds since the
 # epoch, ns_id, doc_key, content_version, chunk, model), the key's order after the org.
 Cursor = tuple[int, int, bytes, int, int, str]
+# A queue row's key after its namespace: (queued at in milliseconds since the epoch,
+# doc_key, content_version, chunk, model).
+QueueRow = tuple[int, bytes, int, int, str]
 
 # The first org with a queued chunk after `after`, and its name.
 _NEXT_ORG = """
@@ -314,7 +317,7 @@ async def settle(
     client: ch.ContentShardClient,
     org_id: int,
     ns_id: int,
-    rows: Sequence[tuple[int, bytes, int, int, str]],
+    rows: Sequence[QueueRow],
 ) -> None:
     """Delete the namespace's queue rows `rows`, each (queued at, doc_key, content_version,
     chunk, model): the rows a batch settled, whose vector landed or was dropped, or that it
@@ -326,7 +329,7 @@ async def park(
     client: ch.ContentShardClient,
     org_id: int,
     ns_id: int,
-    rows: Sequence[tuple[int, bytes, int, int, str]],
+    rows: Sequence[QueueRow],
 ) -> None:
     """Park the namespace's queue rows `rows`, each (queued at, doc_key, content_version,
     chunk, model): insert each again at queued time zero (`_PARK`), then delete it. A
@@ -340,7 +343,7 @@ async def _each_row(
     statement: str,
     org_id: int,
     ns_id: int,
-    rows: Sequence[tuple[int, bytes, int, int, str]],
+    rows: Sequence[QueueRow],
     *,
     dedup: bool = True,
 ) -> None:
@@ -368,7 +371,7 @@ async def count_beside(
     client: ch.ContentShardClient,
     org_id: int,
     ns_id: int,
-    rows: Sequence[tuple[int, bytes, int, int, str]],
+    rows: Sequence[QueueRow],
     model: str,
 ) -> int:
     """How many of the namespace's queue rows `rows`, each (queued at, doc_key,
