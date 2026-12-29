@@ -135,8 +135,8 @@ def _kept(value: Any) -> Any:
 
 def _calls(out: dict[str, tuple[dict[str, Any], str]]) -> dict[str, list[dict[str, Any]]]:
     """Each surface's calls, by the fields every surface carries alike. What the source
-    returned (`AS_SENT`) is compared as sent, an unset or empty field left out as MCP
-    leaves it; the rest as `_kept`."""
+    returned (`AS_SENT`) is compared as sent, an unset or empty field left out on every
+    surface; the rest as `_kept`."""
     return {
         surface: [
             {

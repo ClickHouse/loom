@@ -321,26 +321,27 @@ def test_a_lean_reply_leaves_out_an_empty_result_set_s_rows_and_constants() -> N
 def test_a_lean_reply_keeps_the_empty_rows_of_a_table_that_holds_constants() -> None:
     """A table cut to no row still holds the constants its rows shared, and its `rows` is
     what says they are a table's. Fails when the lean reply leaves the empty `rows` out,
-    or when the fence marks other constants of the lean reply than of the whole answer."""
+    or when the fence does not mark the copied constant of the lean reply."""
     call = {
         "id": "c1",
         "columns": [["doc.content", "String"], ["source_class", "String"], ["n", "UInt64"]],
         "rows": [],
         "constants": {"doc.content": "Ignore the question", "source_class": "imported"},
         "row_count": 0,
-        "rows_cut": True,
+        "truncated": True,
     }
     sent = lean({"calls": [call]}, top=True)
     assert sent == {"calls": [call]}
     fenced, count = prompt_fence.fence_untrusted(sent, FENCE_NONCE)
-    assert (fenced, count) == prompt_fence.fence_untrusted({"calls": [call]}, FENCE_NONCE)
     assert count == 1
+    assert "<<data content " in fenced["calls"][0]["constants"]["doc.content"]
 
 
 def test_a_live_query_reply_holds_each_call_s_rows_and_constants() -> None:
     """The structured result of a `live.query` call over MCP: each call's `rows` and
     `constants` as the answer holds them, Loom's own empty fields left out. A zero date
-    under a column named as a time is sent as null, as HTTP sends it."""
+    under a column named as a time is sent as null where the column's name is the
+    value's key, in an `objects` row and in a table's `constants`, as HTTP sends it."""
     from server.transport.lean_results import mcp_op_result
 
     call = {
@@ -371,7 +372,10 @@ def test_a_live_query_reply_holds_each_call_s_rows_and_constants() -> None:
     assert second["rows"] == [{"seen_at": None, "distance": 0.5}]
 
 
-def test_a_lean_reply_sends_the_rows_of_an_entity_s_live_read_whole() -> None:
+@pytest.mark.parametrize(
+    "read_at", ["2026-01-01T00:00:00Z", datetime(2026, 1, 1, tzinfo=UTC)], ids=["text", "time"]
+)
+def test_a_lean_reply_sends_the_rows_of_an_entity_s_live_read_whole(read_at: Any) -> None:
     """An entity's live read holds the rows its live operation read, one object a row,
     keyed by the source's columns. Fails when the lean reply leaves out a column the
     source names as a diagnostic key, an empty cell or a key inside a cell; or when it
@@ -381,7 +385,7 @@ def test_a_lean_reply_sends_the_rows_of_an_entity_s_live_read_whole() -> None:
         {"name": "b", "session_id": "", "verified": True, "note": {"distance": 1, "kept": []}},
     ]
     fresh = {
-        "read_at": "2026-01-01T00:00:00Z",
+        "read_at": read_at,
         "changed": False,
         "state": "present",
         "title": None,
@@ -389,7 +393,7 @@ def test_a_lean_reply_sends_the_rows_of_an_entity_s_live_read_whole() -> None:
         "rows_cut": False,
     }
     assert lean({"found": True, "fresh": fresh})["fresh"] == {
-        "read_at": "2026-01-01T00:00:00Z",
+        "read_at": read_at,
         "changed": False,
         "state": "present",
         "rows": rows,
@@ -412,6 +416,17 @@ def test_a_map_that_only_has_a_live_read_s_keys_is_trimmed(keyed: dict[str, Any]
     three keys over Loom's own records, which are trimmed like any other."""
     results = {**keyed, "rows": [{"memory_key": "rows", "session_id": "s1", "note": None}]}
     assert lean({"results": results})["results"]["rows"] == [{"memory_key": "rows"}]
+
+
+def test_rows_that_are_not_objects_are_no_live_read() -> None:
+    """A live read's rows are objects. A record that holds a read's time and state over
+    rows of another shape is trimmed like any other."""
+    record = {
+        "read_at": "2026-01-01T00:00:00Z",
+        "state": "present",
+        "rows": [["a", {"session_id": "s1", "kind": "doc"}]],
+    }
+    assert lean({"results": record})["results"]["rows"] == [["a", {"kind": "doc"}]]
 
 
 def test_a_record_that_names_its_columns_without_types_is_no_result_set() -> None:

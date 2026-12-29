@@ -26817,8 +26817,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       empty `rows`; an empty `rows` beside constants the call holds stays, where N-1
       leaves it out. The `rows` of an entity's live read (`fresh` on a fetched item) are
       trimmed by N-1 the same way, one object a row, and not trimmed by N; a fetched item
-      is fitted to its reply budget as it is sent, so where the budget binds N holds
-      fewer of the read's rows than N-1 and says so in `rows_cut`. While both builds
+      is fitted to its reply budget as it is sent, so where the budget binds N can hold
+      fewer of the read's rows than N-1, and says so in `rows_cut`. While both builds
       serve, what a reply holds depends on the replica that answered it; a call's
       `columns` and `row_count` are the same on both, and HTTP and the SDKs send the full
       result on both. **Rollback**: N-1 trims the rows again; nothing is stored.
