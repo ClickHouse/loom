@@ -3306,6 +3306,13 @@
           "type": "string",
           "description": "Content namespaces' embedding provider under the Postgres authority (docs/architecture/content-shards.md#the-content-embedder): \"\" is the embedding provider, cut to content_embedding_model's prefix; \"compatible\" is the OpenAI-compatible endpoint at content_embedding_base_url serving that model."
         },
+        "content_erasure_page_versions": {
+          "default": 1000,
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Document versions a user erasure reads from a content shard at a time (docs/architecture/content-shards.md#erasure): each namespace's part of a page goes to its writers as one batch per writer bucket, with a head row per version. Read at each page; the default is an estimate."
+        },
         "content_exhaustive_rows": {
           "default": 1100000,
           "minimum": 0,

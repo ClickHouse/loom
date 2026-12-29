@@ -244,6 +244,14 @@ LEDGER_WITHHELD = LedgerWithheld(_always)
 PUBLISHER_WAIT_TIMEOUT_S = 300
 
 
+def no_dry_run(input: object) -> bool:
+    """Whether a call is sent without `dry_run` true (`Operation.keeps_answer`): a dry
+    run changes nothing and answers a read under the caller's access now, or what its
+    handler alone judges, so it keeps no stored answer and one sent again with its key
+    runs again."""
+    return getattr(input, "dry_run", False) is not True
+
+
 @dataclass(frozen=True)
 class Operation:
     """One declared operation on the Loom wire surface.
@@ -403,14 +411,12 @@ class Operation:
     # call). A read-only op stores no answer whatever it declares, and neither does a call
     # that kept a publication proof (`request_tail.retains_publication`).
     replays: bool = True
-    # False: the replay cache keeps no answer of a call of this op sent with `dry_run`
-    # true. Such a call changes nothing and answers a read under the caller's access now,
-    # so a retry sent with its key runs it again; the op's other calls follow `replays`.
-    dry_run_replays: bool = True
     # Whether the replay cache keeps an answer of a call, from its validated input, on an
-    # op only some of whose calls its handler alone decides: a call it answers false for is
-    # neither served a stored answer nor stores one, so a retry sent with its key runs it
-    # again, and the op's other calls follow `replays`. None: every call follows `replays`.
+    # op only some of whose calls keep one: a call it answers false for is neither served
+    # a stored answer nor stores one, so a retry sent with its key runs it again, and the
+    # op's other calls follow `replays`. `no_dry_run` keeps none of a dry run; an op whose
+    # handler alone decides the calls that name a field says which (`no_disclosure`).
+    # None: every call follows `replays`.
     keeps_answer: Callable[[Any], bool] | None = None
     # The per-attempt timeout, in seconds, the TypeScript and Python SDKs give this op while
     # its caller set none; 0 leaves their own default (60 s). Set it to the longest the

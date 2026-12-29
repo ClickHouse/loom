@@ -6121,14 +6121,25 @@ LOSING_REACH_MAX = 200  # not a setting: a wire bound clients validate against
 
 
 class DecisionSwitchPreview(BaseModel):
-    """The decisions mined from a source's copies that a switch of its access concerns."""
+    """The decisions mined from a source's copies that a switch of its access concerns.
+
+    Counted from their lineage: only decisions the source's copies alone support, and one
+    a person stands behind only while one of those copies is held. A widening moves the
+    `move` decisions into the namespace with their ids and keys and removes the `retire`
+    ones, which the namespace's copies are mined for again; a narrowing keeps the `move`
+    decisions in the namespace and retires the `retire` ones with the namespace's copies,
+    and the mirror's copies are mined again."""
 
     move: int = Field(
         0,
         ge=0,
-        description="Decisions mined from the source's copies that a person confirmed or "
-        "pinned, or whose outcome was recorded: the switch keeps them when the copies "
-        "leave the namespace.",
+        description="Decisions mined from the source's copies that a person confirmed, "
+        "pinned or edited, or whose outcome was recorded.",
+    )
+    retire: int = Field(
+        0,
+        ge=0,
+        description="Decisions mined from the source's copies that nobody reviewed.",
     )
 
 
@@ -6144,10 +6155,12 @@ class KnowledgeSourceWorkerAssignInput(PerItemInput, WorkerAssignFields, Audienc
     `namespace` widens who reads the copies, so it needs the `preview_sha256` of
     knowledge.source.worker_assign_preview for the switch (409 PRECONDITION_FAILED,
     `reason` `preview_required` without it, `preview_changed` when the preview no longer
-    holds); a switch while the previous one's copies are being retired answers
-    SOURCE_RETIRING, and one that waits for every live process to read a switch answers
-    503 OVERLOADED `rollout_incomplete`. A namespace administrator other than the worker
-    subject assigns, and the subject's kind decides the namespace
+    holds), and then moves the decisions people confirmed, pinned or edited into the
+    namespace and removes the unreviewed ones (any later assignment moves those it left,
+    named `decisions_left` in `degraded`); a switch while the previous one's copies are
+    being retired answers SOURCE_RETIRING, and one that waits for every live process to
+    read a switch answers 503 OVERLOADED `rollout_incomplete`. A namespace administrator
+    other than the worker subject assigns, and the subject's kind decides the namespace
     (SOURCE_WORKER_NAMESPACE): an agent's subject syncs only the agent's own namespace;
     any other subject, a service account that runs a worker for a team, syncs only a
     shared namespace, one that is no agent's own and takes a shared source. Only a
@@ -6222,9 +6235,10 @@ class KnowledgeSourceWorkerAssignPreviewInput(PerItemInput, WorkerAssignFields, 
     match later are included and how many items are named. For a switch of a held
     source's `access` it also says which way, the copies the source holds now and, for a
     switch to `namespace`, the `preview_sha256` the assignment confirms it with, and for
-    either way the people who read the copies; a switch to `mirrored` also names the
-    grant subjects who lose reach and the decisions people stand behind. It takes no
-    lease, so it describes the moment it read: the assignment makes every check again."""
+    either way the people who read the copies and the decisions mined from them that move
+    with them or retire; a switch to `mirrored` also names the grant subjects who lose
+    reach. It takes no lease, so it describes the moment it read: the assignment makes
+    every check again."""
 
 
 class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
@@ -6289,8 +6303,9 @@ class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
     )
     decisions: DecisionSwitchPreview | None = Field(
         None,
-        description="With a narrowing: the decisions mined from the source's copies that "
-        "people stand behind; null otherwise.",
+        description="With a switch: the decisions mined from the source's copies that move "
+        "and those that retire, as of this preview and outside `preview_sha256`; null "
+        "otherwise.",
     )
     mailboxes: list[KnowledgeSourceMailbox] | None = Field(
         None,

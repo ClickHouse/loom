@@ -53,7 +53,7 @@ def capability_snapshot() -> dict[str, Any]:
             "idempotent": bool(op.idempotent),
             # Whether a resend of a keyed call is answered with the first call's answer.
             # An op that says so can still keep no answer of some of its calls, by their
-            # input (`dry_run_replays`, `keeps_answer`), which this does not name.
+            # input (`keeps_answer`), which this does not name.
             "replays": not op.read_only and op.replays,
             "audit": bool(op.audit),
             "request_fields": sorted(op.input_model.model_fields),

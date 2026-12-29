@@ -3116,7 +3116,7 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `readers` | `int` | With a switch: the people who read the copies now (narrow) or will (widen), through grants on the namespace and its ancestors, each group expanded through its members, the count a collection-wide source's acknowledgement records; 0 with no… |
 | `losing_reach` | `list[str]` | With a narrowing: every reader of the collection: the subjects of live grants on it and on each parent above it you can see. |
 | `losing_reach_truncated` | `bool` | More readers than listed: over 200, or a parent you cannot see grants someone not listed. |
-| `decisions` | `DecisionSwitchPreview \| None` | With a narrowing: the decisions mined from the source's copies that people stand behind; null otherwise. |
+| `decisions` | `DecisionSwitchPreview \| None` | With a switch: the decisions mined from the source's copies that move and those that retire, as of this preview and outside `preview_sha256`; null otherwise. |
 | `mailboxes` | `list[KnowledgeSourceMailbox] \| None` | Of a call that sends a mail field: each mailbox with the verdict decided now, as the assignment would answer it; left out otherwise. |
 | `preview_sha256` | `str` | With a widening: send it with knowledge.source.worker_assign to confirm the switch; '' otherwise. |
 | `paths` | `list[KnowledgeSourcePathOffer]` | The Who reads offers, each an `access` value the assignment takes, offered once every live process stores it. |

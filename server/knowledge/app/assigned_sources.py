@@ -117,6 +117,7 @@ from server.knowledge.app.catalog_admin import CardContext
 from server.knowledge.app.worker_spec import spec_summaries
 from server.knowledge.domain import contract_choice, exposure, mining, mining_defaults
 from server.knowledge.domain import source_controls as controls_domain
+from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.access_list import DISCOVERABILITY_MIGRATION
 from server.knowledge.domain.assigned_source import (
@@ -147,7 +148,7 @@ from server.knowledge.domain.sources import (
 from server.knowledge.store import sources as store
 from server.knowledge.store.catalog import CardRow
 from server.knowledge.store.source_retirements import ACCESS_CHANGED
-from server.memory.app import decision_lineage
+from server.memory.app import decision_moves
 from server.memory.domain.decision_scope import DECISION_SCOPE_MIGRATION
 from server.observability import degradations
 from server.observability.invocation import call_transport
@@ -805,6 +806,8 @@ async def handle_knowledge_source_worker_assign(
     if ack.acknowledged:
         # After the lease: a grant that landed since the readers were counted stamps it.
         await collection_wide_ack.recheck(plan.row)
+    if not plan.created and plan.row.access == NAMESPACE_ACCESS:
+        await _move_decisions(plan.row)
     contract = (
         contract_view.view(
             plan.row,
@@ -1109,6 +1112,56 @@ async def _switch_from(held: KnowledgeSource, row: KnowledgeSource) -> None:
         await source_controls.cancel_pending_retention(held)
 
 
+async def _move_decisions(row: KnowledgeSource) -> None:
+    """After an assignment of `row`, a collection-wide source, is stored: the decisions
+    mined from its copies in the namespace's mirror, while it was per item, retire, or,
+    when a person stood behind them, move into the namespace with their ids and keys
+    (`decision_moves.widen`), so a widening moves them and a later assignment moves what
+    an earlier one left. The widening starts its retires and moves within a budget
+    (`decision_moves.WIDEN_BUDGET_S`) and leaves the rest `later`, as it does a decision
+    whose documents may still be on their way to the namespace (`_copies_in_transit`).
+    One left, for that or any other reason, the mirror unread included, is logged and
+    named `decisions_left` in `degraded`: the assignment stands, and the next one tries
+    it again."""
+    try:
+        mirror = await mirrors.live_mirror(row.org, row.namespace)
+        # The moves read and write the mirror's rows: only on a request marked as one
+        # that does.
+        if not mirror or not request_work.mark_mirrored():
+            return
+        # Read before the widening reads the copies, so a switch still sending them is
+        # never taken for one that has sent them.
+        in_transit = await _copies_in_transit(row)
+        with private_work():
+            out = await decision_moves.widen(
+                row.org,
+                mirror=mirror,
+                collection=row.namespace,
+                source_name=row.name,
+                source_id=row.source_id,
+                in_transit=in_transit,
+            )
+    except Exception as e:  # noqa: BLE001 — the assignment is stored; its decisions stay put
+        log.warning("source %s: decisions not moved: %s", row.name, e)
+        degradations.partial("knowledge.source.worker_assign", "decisions_left", e)
+        return
+    if out.left:
+        log.warning("source %s: decisions left in the mirror: %s", row.name, sorted(out.left))
+        degradations.partial("knowledge.source.worker_assign", "decisions_left")
+
+
+async def _copies_in_transit(row: KnowledgeSource) -> bool:
+    """Whether `row`'s copies may still be on their way to its namespace: the retirement
+    of those at its previous home is queued, which the full turn a switch asks for waits
+    for, or that turn has not completed its listing (`schedule.full_listing_owed`).
+    Until then a document with a copy in neither store may be one not sent yet, not one
+    that left the source."""
+    with sequential_reads():
+        if await source_ops._retirement_pending(row):
+            return True
+    return schedule.full_listing_owed(schedule.turn_state(await source_ops.sync_detail(row)))
+
+
 async def handle_knowledge_source_worker_assign_preview(
     input: KnowledgeSourceWorkerAssignPreviewInput,
 ) -> KnowledgeSourceWorkerAssignPreviewOutput:
@@ -1178,8 +1231,9 @@ async def handle_knowledge_source_worker_assign_preview(
 async def _switch_preview(plan: _Plan) -> dict[str, Any]:
     """What a preview answers of the switch `plan` makes, as of this read: which way, the
     copies the source holds where they live now and, of a mirrored source's, those whose
-    list is past its bound, and who reads them (`_switch_readers`). {} for no switch. The
-    counts are not in the hash."""
+    list is past its bound, the decisions mined from them that move or retire
+    (`decision_moves.dry_run`), and who reads them (`_switch_readers`). {} for no switch.
+    The counts are not in the hash: mining changes them while the preview is open."""
     switch = plan.switch
     if switch is None:
         return {}
@@ -1191,6 +1245,13 @@ async def _switch_preview(plan: _Plan) -> dict[str, Any]:
     with sequential_reads(), private_work() if mirrored else contextlib.nullcontext():
         home = await mirrors.assigned_home(held)
         copies = await store.count_assigned_copies(held.org, home, held.source_id) if home else 0
+        kept = (
+            await decision_moves.dry_run(
+                held.org, home, held.name, source_id=held.source_id if mirrored else ""
+            )
+            if home
+            else decision_moves.MoveCounts()
+        )
         stale = 0
         if home and mirrored:
             cutoff = utc_now() - timedelta(
@@ -1203,6 +1264,7 @@ async def _switch_preview(plan: _Plan) -> dict[str, Any]:
         "switch": switch.way,
         "copies": copies,
         "access_stale": stale,
+        "decisions": DecisionSwitchPreview(move=kept.move, retire=kept.retire),
         **(await _switch_readers(switch, plan.row)),
     }
 
@@ -1212,9 +1274,7 @@ async def _switch_readers(switch: _Switch, row: KnowledgeSource) -> dict[str, An
     narrowing) or will (a widening), the count a collection-wide source's acknowledgement
     records (`collection_readers.readers`). A widening adds the hash over the live grants
     on the namespace that confirms it; a narrowing the grant subjects who lose reach
-    (`_losing_reach`), from the same one read of the lineage's grants, and the decisions
-    mined from the copies that people stand behind, the frozen ones of
-    `decision_lineage.source_decisions`."""
+    (`_losing_reach`), from the same one read of the lineage's grants."""
     held = switch.held
     org, namespace = held.org, held.namespace
     if switch.way == "widen":
@@ -1225,12 +1285,10 @@ async def _switch_readers(switch: _Switch, row: KnowledgeSource) -> dict[str, An
     granted = await collection_readers.grants_on(org, line)
     found = await collection_readers.readers_in(org, [namespace], grants_read=granted)
     losing, truncated = await _losing_reach(org, line, granted)
-    kept = await decision_lineage.source_decisions(org, namespace, held.name)
     return {
         "readers": found[namespace].count,
         "losing_reach": losing,
         "losing_reach_truncated": truncated,
-        "decisions": DecisionSwitchPreview(move=kept.frozen),
     }
 
 
