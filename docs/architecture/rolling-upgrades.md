@@ -27034,6 +27034,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reissued there. No gate holds the rollout. `tests/unit/test_org_owner_email.py`,
       `tests/integration/test_org_owner_claims_ch.py` and
       `tests/integration/test_org_directory_pg.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 1071. **The replicated tables that take sequential quorum inserts keep their empty parts**
       (no migration, no stored form): N's `loom migrate`, and a boot of N that applies
