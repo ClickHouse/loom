@@ -30,28 +30,30 @@ confirmation state, the origin, the item's title and date, the speaker with wher
 recording, the open check flags, and what the decision waits for; an empty field prints
 `-`, and so do a sensitive decision's check flags. What it waits for is one or more of
 `proposed revision` (a later statement changed a decision a person confirmed),
+`returned` (a kept version was re-derived from the collection's other sources when its
+source stopped being read by the whole collection, and its kept text moved),
 `unconfirmed` (no person confirmed a mined decision), `people lead` (no person confirmed
 its owner or decision maker) and `owner left`. The second line, indented, holds the
-outcome, or for a sensitive decision the `show` command that reads it. A decision whose
-people wait adds a line with its decision maker, owner and due date and how each is
-known; a proposed revision adds its id, its source and when it was said, then one line
-per field it changes, `field: current -> proposed` (for a sensitive decision, the changed
-fields' names only), and for one proposed before the decision changed again what to do.
-`--kind K` lists one of proposed_revision, unconfirmed, people_lead or owner_inactive
-(the open decisions whose owner left, at every date); the list holds the first three
-without it, and after its rows one line per person who left owning open decisions of the
-namespace, with the command that lists them, and to an admin of the namespace one line
-counting its orphaned decisions, which no one can read, with the `purge-orphaned`
-command. `--origin` keeps the decisions mined from one kind of source: meeting, chat,
-email, issue or document; without it, and without
-`--source` or `--source-uri`, the list also holds recorded decisions. `--mine` keeps the
-decisions from items you took part in, those whose owner or decision maker is linked to
-you, and those you confirmed; `--window-days D`
-(default 30) bounds when each decision was said and `--all-dates` lists every date;
-`--source-uri` keeps one item, `--key` one decision. `--marked-wrong` lists the decisions
-whose mark stands instead, newest mark first, at every date. The content_sha256 a review
-names is printed by `show` and in `--json` only. When more rows wait, the last line is
-the command for the next page.
+outcome, or for a sensitive decision the `show` command that reads it. A returned
+decision adds a line saying whose kept version was re-derived. A decision whose people
+wait adds a line with its decision maker, owner and due date and how each is known; a
+proposed revision adds its id, its source and when it was said, then one line per field
+it changes, `field: current -> proposed` (for a sensitive decision, the changed fields'
+names only), and for one proposed before the decision changed again what to do.
+`--kind K` lists one of proposed_revision, returned (at every date), unconfirmed,
+people_lead or owner_inactive (the open decisions whose owner left, at every date); the
+list holds the first four without it, and after its rows one line per person who left
+owning open decisions of the namespace, with the command that lists them, and to an
+admin of the namespace one line counting its orphaned decisions, which no one can read,
+with the `purge-orphaned` command. `--origin` keeps the decisions mined from one kind of
+source: meeting, chat, email, issue or document; without it, and without `--source` or
+`--source-uri`, the list also holds recorded decisions. `--mine` keeps the decisions
+from items you took part in, those whose owner or decision maker is linked to you, and
+those you confirmed; `--window-days D` (default 30) bounds when each decision was said
+and `--all-dates` lists every date; `--source-uri` keeps one item, `--key` one decision.
+`--marked-wrong` lists the decisions whose mark stands instead, newest mark first, at
+every date. The content_sha256 a review names is printed by `show` and in `--json` only.
+When more rows wait, the last line is the command for the next page.
 
 `show` reads the decision with memory.get_by_id and prints it, its origin, what it waits
 for, the quote with its speaker, offset and UTC time, its decision maker, owner and due
@@ -149,7 +151,7 @@ HASHED = ("confirm", "correct", "reject", "accept")
 REVISED = ("accept", "decline")
 # decision.review_queue's origins and kinds.
 ORIGINS = ("meeting", "chat", "email", "issue", "document")
-KINDS = ("proposed_revision", "unconfirmed", "people_lead", "owner_inactive")
+KINDS = ("proposed_revision", "returned", "unconfirmed", "people_lead", "owner_inactive")
 # The people fields `correct` takes, by flag, and those `--clear` names.
 PEOPLE_FIELDS = ("owner", "due", "decision_maker")
 CLEARABLE = ("owner", "due", "decision-maker")
@@ -187,6 +189,7 @@ FROM_WORDS: Mapping[str, str] = {
 # What a decision waits for, by decision.review_queue's kind.
 KIND_WORDS: Mapping[str, str] = {
     "proposed_revision": "proposed revision",
+    "returned": "returned",
     "unconfirmed": "unconfirmed",
     "people_lead": "people lead",
     "owner_inactive": "owner left",
@@ -260,6 +263,7 @@ EMPTY_MINE: Mapping[str, str] = {
 # What `list --kind K` prints for an empty page, where the origin's words do not say it.
 EMPTY_KIND: Mapping[str, str] = {
     "proposed_revision": "No proposed revision waits for review.",
+    "returned": "No returned decision waits for review.",
     "people_lead": "No owner or decision maker waits for confirmation.",
     "owner_inactive": "No open decision's owner has left.",
 }
@@ -418,8 +422,8 @@ def _add_list(actions: Any) -> None:
     ls.add_argument(
         "--kind",
         choices=KINDS,
-        help="only the decisions that wait for this (default: proposed_revision, unconfirmed"
-        " and people_lead)",
+        help="only the decisions that wait for this (default: proposed_revision, returned,"
+        " unconfirmed and people_lead)",
     )
     ls.add_argument("--source", default="", metavar="NAME", help="only one source's items")
     ls.add_argument(
@@ -617,6 +621,9 @@ def waiting_lines(row: Mapping[str, Any]) -> list[str]:
     proposed revision's head and the fields it changes, by name alone for a sensitive
     decision, whose list serves none of their words, and what settles a stale one."""
     out = []
+    returned = row.get("returned")
+    if "returned" in _kinds(row) and isinstance(returned, Mapping):
+        out.append(returned_line(returned))
     if {"people_lead", "owner_inactive"} & set(_kinds(row)) and (people := people_lines(row)):
         out.append("; ".join(people))
     revision = row.get("proposed_revision")
@@ -631,6 +638,27 @@ def waiting_lines(row: Mapping[str, Any]) -> list[str]:
         if revision.get("stale"):
             out.append(STALE_REVISION)
     return out
+
+
+def returned_line(returned: Mapping[str, Any]) -> str:
+    """What a `returned` row says: a version kept by you, by the person named, or for
+    another reason, was re-derived, and its kept text moved where only its document's
+    readers see it."""
+    rederived = "was re-derived from the collection's other sources."
+    if returned.get("by_you"):
+        return (
+            f"A version you confirmed {rederived} Your confirmed text moved to a decision"
+            " only its document's readers see."
+        )
+    if by := str(returned.get("confirmed_by") or ""):
+        return (
+            f"A version {actor_text(by)} confirmed {rederived} The confirmed text moved to a"
+            " decision only its document's readers see."
+        )
+    return (
+        f"A kept version {rederived} The kept text moved to a decision only its document's"
+        " readers see."
+    )
 
 
 def _kinds(row: Mapping[str, Any]) -> list[str]:

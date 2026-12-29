@@ -2,12 +2,15 @@
 `mirrored`: which way the plan goes, what a call that leaves `access` out keeps, the
 fleet gate, the retirement each side queues and when, the `preview_sha256` a widening is
 confirmed with, who a preview says reads the copies and loses reach, the decisions it
-says move or retire, and the moves a stored widening runs."""
+says move or retire and a narrowing splits, the moves a stored widening runs, and the
+split a stored narrowing runs under its switch's change."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -20,6 +23,7 @@ from server.core import request_work
 from server.core.errors import LoomServerError
 from server.identity.app import collection_readers, direct_roles
 from server.knowledge.api.models_sources import (
+    AFFECTED_DECISIONS_MAX,
     DecisionSwitchPreview,
     KnowledgeSourceWorkerAssignPreviewInput,
 )
@@ -36,7 +40,8 @@ from server.knowledge.domain.audience_admission import Binding, Enrolment
 from server.knowledge.domain.source_controls import ControlsUnreadable
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store.source_retirements import ACCESS_CHANGED
-from server.memory.app import decision_moves
+from server.memory.app import decision_moves, decision_narrowing
+from server.observability import degradations
 from server.operations.base import Role
 from tests.unit.test_assigned_source import HOME, HOST, _as, _assign, _body, _Registry
 from tests.unit.test_assigned_source import registry as registry  # the fixture
@@ -76,6 +81,14 @@ class _World:
     retention_cancelled: list[KnowledgeSource] = field(default_factory=list)
     stale: int = 0
     cutoffs: list[datetime] = field(default_factory=list)
+    # The kept decisions a narrowing splits, each narrowing's call (collection, source
+    # name, source id, change), and the decisions it leaves.
+    affected: list[decision_narrowing.Affected] = field(default_factory=list)
+    narrowed: list[tuple[str, str, str, str]] = field(default_factory=list)
+    left: dict[str, str] = field(default_factory=dict)
+
+
+KEPT = decision_narrowing.Affected("decision:storage", "storage retries", ("r1",), ("r2",), ())
 
 
 @pytest.fixture
@@ -155,6 +168,20 @@ def world(registry: _Registry, monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
     monkeypatch.setattr(source_controls, "cancel_pending_retention", cancel_pending_retention)
     monkeypatch.setattr(registry, "count_stale_lists", count_stale_lists, raising=False)
+
+    async def preview(
+        org: str, collection: str, source_name: str
+    ) -> tuple[decision_moves.MoveCounts, list[decision_narrowing.Affected]]:
+        return await dry_run(org, collection, source_name), list(state.affected)
+
+    async def narrow(org: str, **kw: Any) -> decision_narrowing.Narrowed:
+        state.narrowed.append(
+            (kw["collection"], kw["source_name"], kw["source_id"], kw["change_id"])
+        )
+        return decision_narrowing.Narrowed(left=dict(state.left))
+
+    monkeypatch.setattr(decision_narrowing, "preview", preview)
+    monkeypatch.setattr(decision_narrowing, "narrow", narrow)
     return state
 
 
@@ -554,3 +581,122 @@ def test_a_widening_names_nobody_losing_reach(registry: _Registry, world: _World
         DecisionSwitchPreview(move=1, retire=6),
         [(MIRROR, held.source_id)],
     )
+
+
+def test_a_narrowing_preview_lists_the_kept_decisions_it_splits_outside_the_hash(
+    registry: _Registry, world: _World
+) -> None:
+    """Fails when a narrowing's preview reads the kept decisions apart from its counts,
+    leaves out a kept decision whose versions move or its record ids, or answers a hash."""
+    _assign()
+    world.affected = [KEPT]
+    world.frozen = 1
+    preview = _preview(access="mirrored")
+    assert preview.decisions is not None and preview.decisions.affected_total == 1
+    assert (preview.decisions.move, world.counted) == (1, [(HOME, "")])
+    [listed] = preview.decisions.affected
+    assert (listed.memory_key, listed.moving, listed.staying, listed.rederive) == (
+        "decision:storage",
+        ["r1"],
+        ["r2"],
+        [],
+    )
+    assert preview.preview_sha256 == ""
+
+
+def test_a_narrowing_preview_lists_at_most_its_wire_bound_and_counts_them_all(
+    registry: _Registry, world: _World
+) -> None:
+    """Fails when a narrowing's preview lists more kept decisions than its answer holds,
+    which fails the answer's validation, or counts only those it lists."""
+    _assign()
+    world.affected = [
+        dataclasses.replace(KEPT, memory_key=f"decision:{n:03}")
+        for n in range(AFFECTED_DECISIONS_MAX + 1)
+    ]
+    preview = _preview(access="mirrored")
+    assert preview.decisions is not None
+    assert preview.decisions.affected_total == AFFECTED_DECISIONS_MAX + 1
+    listed = [a.memory_key for a in preview.decisions.affected]
+    assert listed == [a.memory_key for a in world.affected[:AFFECTED_DECISIONS_MAX]]
+
+
+@pytest.mark.parametrize(
+    ("narrowed", "degraded"),
+    [
+        (decision_narrowing.Narrowed(), False),
+        (decision_narrowing.Narrowed(left={"decision:storage": "busy"}), True),
+        (decision_narrowing.Narrowed(waiting=True), True),
+        (decision_narrowing.Narrowed(running=True), False),
+    ],
+)
+def test_a_narrowing_names_decisions_left_unless_another_run_splits_them(
+    registry: _Registry,
+    monkeypatch: pytest.MonkeyPatch,
+    narrowed: decision_narrowing.Narrowed,
+    degraded: bool,
+) -> None:
+    """Fails when a stored narrowing whose split left a decision, or read none before every
+    live server reads a scoped decision key, answers no `decisions_left`, or names one
+    while another run of the source's split, which the retirement of its copies waits
+    for, holds them."""
+    _assign()
+
+    async def split(
+        row: KnowledgeSource, queued_at: str, spent: Callable[[], bool]
+    ) -> decision_narrowing.Narrowed:
+        assert not spent()
+        return narrowed
+
+    monkeypatch.setattr(assigned.source_narrowing, "split_decisions", split)
+    with degradations.scoped() as noted:
+        asyncio.run(assigned._narrow_decisions(registry.rows["notes"], "2026-03-01T09:00:00+00:00"))
+    assert any("decisions_left" in str(n) for n in noted) is degraded
+
+
+def test_a_narrowing_names_each_decision_left_for_a_person_with_why(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision a rerun cannot split stays readable to the whole namespace once the
+    copies retire. Fails when the switch's note leaves one out or its reason, or names one
+    a rerun of the split takes again."""
+    _assign()
+    left = {
+        "decision:b": "refused",
+        "decision:a": "edited",
+        "decision:c": "busy",
+        "decision:d": "edited",
+    }
+
+    async def split(
+        row: KnowledgeSource, queued_at: str, spent: Callable[[], bool]
+    ) -> decision_narrowing.Narrowed:
+        return decision_narrowing.Narrowed(left=left)
+
+    monkeypatch.setattr(assigned.source_narrowing, "split_decisions", split)
+    with degradations.scoped() as noted:
+        asyncio.run(assigned._narrow_decisions(registry.rows["notes"], "2026-03-01T09:00:00+00:00"))
+    assert [str(n) for n in noted] == [
+        "knowledge.source.worker_assign: decisions_left "
+        "(edited: decision:a, decision:d; refused: decision:b)"
+    ]
+
+
+@pytest.mark.parametrize("left", [{}, {"decision:storage": "busy"}])
+def test_a_stored_narrowing_splits_the_kept_decisions_under_its_switchs_change(
+    registry: _Registry, world: _World, left: dict[str, str]
+) -> None:
+    """Fails when a narrowing stored does not split the decisions mined from the
+    namespace's copies, with the source's id, which names its copies in the mirror and so
+    the item each moved decision is read through, under a change named by the source and
+    the time its retirement entry was queued, which each retirement pass reads alike, or
+    when a decision left refuses the switch."""
+    _assign()
+    held = registry.rows["notes"]
+    world.left = left
+    out = _assign(access="mirrored")
+    assert out.switch == "narrow"
+    entry = registry.queue[held.source_id]
+    change = f"narrowed:{held.source_id}:{entry.queued_at}"
+    assert world.narrowed == [(HOME, "notes", held.source_id, change)]
+    assert registry.rows["notes"].access == domain.MIRRORED_ACCESS

@@ -1077,11 +1077,19 @@ first:
 | Kind                | Waits for                                                                                                  |
 | ------------------- | ---------------------------------------------------------------------------------------------------------- |
 | `proposed_revision` | an accept or a decline of the revision a later statement proposed (`proposed_revision` on the row)         |
+| `returned`          | a confirm of a version a narrowing re-derived from the collection's other sources (`returned` on the row)  |
 | `unconfirmed`       | a confirm of a decision mined from a meeting, a chat conversation, an email thread, an issue or a document |
 | `people_lead`       | a confirm or a correction of an owner or decision maker stored with the basis `field` or `asserted`        |
 | `owner_inactive`    | a correction of the owner of an open decision whose owner's account was deactivated or removed             |
 
-Without `kind` the list holds the first three; `kind` lists one, and `owner_inactive` only when asked, at every date.
+Without `kind` the list holds the first four; `kind` lists one, and `owner_inactive` only when asked, at every date.
+A `returned` decision is listed at every date, until a person confirms it: when a source stopped being read by the
+whole collection, a version a person stood behind that its items gave its text, and that another source also
+supports, was stated again from that source's words, and its kept text moved to a decision of the mirror
+([narrowing a source](../architecture/decision-lineage.md#narrowing-a-source)). Its `returned` names the person whose
+confirmation stood (`confirmed_by`, '' for a version kept for another reason) and whether that is the caller
+(`by_you`); when the memory versions that held the version's text cannot be read, `confirmed_by` is '' and `degraded`
+names `decision_trust: confirmer_unread`.
 A writer of the namespace, who settles it, is the one shown who left: `kind: owner_inactive` below writer answers 403
 `writer_required`, and a reader's `kinds` and `review_kinds` never name it. A recorded decision is listed for its
 people, an owner or decision maker sent with no support (`people_lead`) or an owner who left, with `origin` `recorded`
@@ -1127,7 +1135,8 @@ In the dashboard the Review queue's **Decisions** tab reads this list, with its 
 **Meetings**, **Chat**, **Email**, **Issues** and **Documents** the origin, and the chips the filters; **Include older
 than 30 days** lifts the window. **All** sends no `origin`, so it lists every row of the default view: decisions of
 every origin, recorded ones included, and each kind but `owner_inactive`. Each row shows what it waits for: a
-proposed revision's changes (Field, Current, Proposed) with **Accept…** and **Decline…**, a people lead's
+proposed revision's changes (Field, Current, Proposed) with **Accept…** and **Decline…**, a returned decision's line
+on whose kept version was re-derived, a people lead's
 **Owner not confirmed** or **Decision maker not confirmed**, and a decision whose owner left **Owner left:** and the
 owner's name, with **Edit and confirm…** opening on Owner. Above the list, while the Review queue's count says a
 person left with open decisions they own, each such person is one line from `namespace.worklist`'s

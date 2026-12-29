@@ -2106,9 +2106,11 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
         for s in scrubs:  # the recorder counts no rows, so the purges are sent here
             await ch.execute(s.update_sql(), params=s.params)
     await R.set_chunk_count(ORG, NS, AGENT, "u1", "k1", ch=ch)
-    # A redacted kind version's records: the two reads, then each purge and its count.
+    # A redacted kind version's records: the two reads, then each purge and its count. The
+    # records with their current fields too, as a narrowing reads them.
     await R.key_versions(key, [_UUID], ch=ch)
     await R.kind_records(key, ["decision", "hypothesis"], ch=ch)
+    await R.kind_records(key, ["decision"], current=True, ch=ch)
     record_scrubs = R.kind_record_scrubs(ORG, NS, "k1", [_UUID], ["decision", "hypothesis"])
     await R.run_scrubs(record_scrubs, apply=False, ch=ch)
     for s in record_scrubs:
@@ -3932,8 +3934,9 @@ async def _decision_moves(ch: RecordingCH, c: dict[str, Any]) -> None:
     hold edges to, the read of the keys whose copy landed, the reads of what the move
     copies through a writer's own path, every keyed copy and the edges' copy with the
     count each is checked against (each count answers a row, so each insert is rendered),
-    and the read of the record ids the extractor holds at the key
-    (`records.writer_record_ids`)."""
+    a narrowing's read of the key's versions and its copy of the review records onto
+    another decision, with its count, and the read of the record ids the extractor holds at
+    the key (`records.writer_record_ids`)."""
     from server.memory.domain.decision_schema import SCHEMA_NAME
     from server.memory.domain.lineage import EXTRACTOR_WRITER
     from server.memory.store import decision_moves as store
@@ -3941,12 +3944,23 @@ async def _decision_moves(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await store.source_keys(ORG, NS, "drive", ("live", "kept"), ch=ch)
     await store.memory_versions(ORG, NS, "k1", ch=ch)
+    await store.key_history(ORG, NS, "k1", ch=ch)
     await store.copied_keys(ORG, ["k1"], from_namespace=NS, to_namespace="ns2", ch=ch)
     await store.embedding_rows(ORG, NS, "k1", ch=ch)
     await store.chunk_rows(ORG, NS, "k1", ch=ch)
     await store.proposal_rows(ORG, NS, "k1", ch=ch)
     await store.copy_rows(ORG, "k1", [_UUID], from_namespace=NS, to_namespace="ns2", ch=ch)
     await store.copy_edges(ORG, "k1", from_namespace=NS, to_namespace="ns2", scope="", ch=ch)
+    await store.copy_reviews(
+        ORG,
+        _UUID,
+        from_namespace=NS,
+        to_namespace="ns2",
+        to_memory_id=_UUID,
+        to_key="k1~0123456789abcdef",
+        hashes={"0" * 64},
+        ch=ch,
+    )
     await records.writer_record_ids(ORG, NS, SCHEMA_NAME, "k1", EXTRACTOR_WRITER, ch=ch)
 
 

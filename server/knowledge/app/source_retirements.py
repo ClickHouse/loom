@@ -2,6 +2,14 @@
 sources, from the retirement queue, and those of an assigned source nobody has verified
 within the copy age bound, which the pass finds and queues itself.
 
+The entry a switch of an assigned source to per-item reads queued for the copies it left
+in the namespace first runs the split of the namespace's kept decisions again
+(`source_narrowing`), and retires the copies only once the split leaves no decision a
+rerun may split: one left keeps the source's edges, so the next pass finds it again. Past
+SPLIT_WAIT_SECONDS the copies retire with such a decision left, and the split stays owed
+in the source's sync state (`SPLIT_OWED`): the copy age scan runs it again each pass
+until it leaves none.
+
 An imported copy is a cache of an upstream the namespace reads through one connection.
 `knowledge_source_worker_copy_max_age_seconds` after that connection was last verified
 (`unverified_seconds`) the pass queues the source's copies for retirement with the
@@ -36,6 +44,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from typing import Any
 
 from server.auth import machines
 from server.code.app.index.pass_budget import PassBudget
@@ -53,6 +62,7 @@ from server.knowledge.app import (
     mirrors,
     org_identity,
     private_sync,
+    source_narrowing,
     source_sync,
     writes,
 )
@@ -99,6 +109,7 @@ from server.knowledge.store import sources as store
 from server.knowledge.store.document_removals import WHERE_MAX
 from server.knowledge.store.sources import PAGE_START as _STAMP_START
 from server.llm import customer
+from server.memory.app.decision_narrowing import Narrowed
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import pipeline_actor
 from server.observability import audit, metrics
@@ -114,6 +125,15 @@ ASSIGNED_PAGE = 500  # not a setting: knowledge.bulk_delete's own bound, one com
 REQUEST_SECONDS = 20.0  # not a setting: what a remove spends retiring before it answers
 CLEAR_MARGIN_SECONDS = 60.0  # not a setting: one statement's bound past a sync turn's
 SCAN_SECONDS = 15.0  # not a setting: the copy age scan's share of the pass, a quarter
+# not a setting: how long the entry of a narrowing waits for its source's kept decisions
+# to be split before it retires the copies with some left that a rerun may split; past
+# it, the split stays owed (`SPLIT_OWED`) rather than holding every document of the source
+SPLIT_WAIT_SECONDS = 86_400.0
+# The key of a source's sync state under which the split of its narrowing stays owed once
+# its copies retired with a decision left that a rerun may split: the `queued_at` of the
+# switch's entry, which names the change its re-derivations are queued under
+# (`source_narrowing.change_id`).
+SPLIT_OWED = "decisions_split_owed"
 # not a setting: the share of the pass that retires a removed org identity source's evidence
 ORPHAN_SECONDS = 10.0
 # not a setting: the share of the pass that stamps grace deadlines; one stamp is one write
@@ -336,7 +356,9 @@ async def _expire_unverified(
 
     One statement lists the page; each namespace in it costs one read of its sources'
     states, and each source past the bound one read of its copies and one of its turn
-    lease before its namespace's sources lease is taken. A namespace with a mirrored
+    lease before its namespace's sources lease is taken. Each source whose narrowing still
+    owes its split costs one read of its registration and a run of that split, which
+    starts no decision past the scan's time (`_split_owed`). A namespace with a mirrored
     source costs one read of its mirror and one count of the stale lists there
     (`_stale_lists`). A page, state, copy or lease read that fails ends the scan where it
     stands and queues nothing more: a state that cannot be read is never taken for one
@@ -351,7 +373,9 @@ async def _expire_unverified(
                 org, namespace, {row.name: row.source_id for row in rows}
             )
             for row in rows:
-                await _judge(row, states.get(row.name) or {}, found)
+                detail = json_object((states.get(row.name) or {}).get("detail", ""))
+                await _judge(row, detail, found)
+                await _split_owed(row, detail, budget)
             found.stale_lists += await _stale_lists(org, namespace, rows)
             at = (rows[-1].org_cursor, namespace, rows[-1].name)
             if budget.exhausted():
@@ -384,11 +408,12 @@ async def _stale_lists(org: str, namespace: str, rows: list[store.AssignedRow]) 
     return sum(1 for n in stale.values() if n)
 
 
-async def _judge(row: store.AssignedRow, stored: dict[str, str], found: Expired) -> None:
-    """Count one source of the scan's page, and queue the retirement of its copies when
-    nobody verified it within the bound, it holds a copy and no turn of it is running. A
-    source inside the bound, one with no copy and one whose turn runs are left."""
-    state = schedule.turn_state(json_object(stored.get("detail", "")))
+async def _judge(row: store.AssignedRow, detail: dict[str, Any], found: Expired) -> None:
+    """Count one source of the scan's page, whose sync state detail is `detail`, and queue
+    the retirement of its copies when nobody verified it within the bound, it holds a copy
+    and no turn of it is running. A source inside the bound, one with no copy and one
+    whose turn runs are left."""
+    state = schedule.turn_state(detail)
     now, bound = utc_now(), _max_age()
     if schedule.unverified_seconds(state, created_at=row.created_at, now=now) <= bound:
         if schedule.silent(
@@ -480,6 +505,9 @@ async def _retire(item: queue.Retirement, run: source_sync.Pass) -> None:
     # The registration the entry names, for its profile digest: the stored row of the
     # source's id, a removed one included.
     registered = current if current is not None and current.source_id == item.source_id else None
+    narrowed = _narrowed_by(item, current) if change is None else None
+    if narrowed is not None and not await _decisions_split(narrowed, item, run):
+        return
     async with _retirement(item):
         if change is not None:
             # Decided by the removal, whichever entry takes its change.
@@ -511,6 +539,121 @@ async def _retire(item: queue.Retirement, run: source_sync.Pass) -> None:
             if bound:
                 return
         await _finish(item)
+
+
+def _narrowed_by(item: queue.Retirement, current: KnowledgeSource | None) -> KnowledgeSource | None:
+    """The source whose narrowing queued `item`: the entry of a switch to per-item reads
+    that left the copies in the namespace, while `current`, the latest registration of the
+    name, is that source, active and read per item. None for any other entry."""
+    if item.reason != queue.ACCESS_CHANGED or not item.assigned or current is None:
+        return None
+    if current.source_id != item.source_id or not current.active:
+        return None
+    return current if current.access == MIRRORED_ACCESS else None
+
+
+async def _decisions_split(
+    src: KnowledgeSource, item: queue.Retirement, run: source_sync.Pass
+) -> bool:
+    """Whether the copies the narrowing of `src` left may retire: the kept decisions it
+    splits are all split, the split run again (`source_narrowing.split_decisions`) within
+    the pass's time, which finds only what an earlier run left and leaves the decisions it
+    had no time to start for the next pass; or each decision it left was left for a reason
+    no rerun changes (`Narrowed.final`: a writer's own edit the split would lose, a copy's
+    key the mirror holds otherwise), which stays in the namespace with its versions, named
+    in the log; or the entry waited SPLIT_WAIT_SECONDS, and the split of a decision a
+    rerun may split is recorded as still owed (`_owe_split`) rather than holding every
+    document of the source. Until then the entry waits, so a decision left while the
+    namespace's mutations were behind, or every one while not every live server reads a
+    scoped decision key (`waiting`), is split before the copies go; it waits for a split
+    another run holds whatever its age."""
+    try:
+        out = await source_narrowing.split_decisions(src, item.queued_at, run.budget.exhausted)
+    except Exception as e:  # noqa: BLE001 — the entry waits for the next pass's split
+        log.warning("source %s: decisions not split: %s", item.source_id, e)
+        left = "unknown, the split raised"
+    else:
+        if out.running:
+            return False
+        if not _rerun_may_split(out):
+            if out.left:
+                log.warning(
+                    "source %s: copies retire with decisions left for a person: %s",
+                    item.source_id,
+                    _left_of(out),
+                )
+            return True
+        left = _left_of(out)
+    if not _split_waited(item):
+        log.info("source %s: decisions left in the namespace: %s", item.source_id, left)
+        return False
+    await _owe_split(src, item.queued_at, left)
+    return True
+
+
+def _rerun_may_split(out: Narrowed) -> bool:
+    """Whether a split left a decision a later run may split: one left for a reason a rerun
+    changes, or every one while not every live server reads a scoped decision key."""
+    return out.waiting or (bool(out.left) and not out.final)
+
+
+def _left_of(out: Narrowed) -> str:
+    """The decisions a split left, as the log names them: each key with why."""
+    if out.waiting:
+        return "all, before every server reads scoped keys"
+    return ", ".join(f"{key}: {why}" for key, why in sorted(out.left.items()))
+
+
+async def _owe_split(src: KnowledgeSource, queued_at: str, left: str) -> None:
+    """Record in `src`'s sync state that the split of its narrowing queued at `queued_at`
+    is still owed (`SPLIT_OWED`), which the copy age scan runs again each pass
+    (`_split_owed`), so the copies may retire; `left` names the decisions it left, for
+    the log."""
+    async with source_ops.sources_lease(src.org, src.namespace):
+        stored = await source_ops._read_state(src)
+        await source_ops._update_state(src, stored, {SPLIT_OWED: queued_at})
+    log.warning(
+        "source %s: copies retire with decisions left in the namespace, split again by each"
+        " pass: %s",
+        src.source_id,
+        left,
+    )
+
+
+async def _split_owed(row: store.AssignedRow, detail: dict[str, Any], budget: PassBudget) -> None:
+    """Run again, within the scan's time, the split of the kept decisions a narrowing of
+    `row`'s source still owes (`SPLIT_OWED` in its sync state detail `detail`), and clear
+    the mark once the split leaves none a rerun may split, or once the source is read by
+    the whole namespace again, whose widening moves the mirror's decisions back. One
+    source's failure is noted and the scan goes on."""
+    queued_at = str(detail.get(SPLIT_OWED) or "")
+    if not queued_at or budget.exhausted():
+        return
+    try:
+        src = await store.get_source(row.org, row.namespace, row.name)
+        if src is None or src.source_id != row.source_id:
+            return
+        if src.access == MIRRORED_ACCESS:
+            with (
+                customer.for_org(row.org, namespace=row.namespace),
+                pipeline_actor(SYNC_WORKER_ACTOR),
+            ):
+                set_worker_identity(WORKER, org=row.org, namespace=row.namespace)
+                out = await source_narrowing.split_decisions(src, queued_at, budget.exhausted)
+            if out.running or _rerun_may_split(out):
+                return
+        async with source_ops.sources_lease(src.org, src.namespace):
+            state = await source_ops._read_state(src)
+            if json_object(state.get("detail", "")).get(SPLIT_OWED) == queued_at:
+                await source_ops._update_state(src, state, {}, dropped=[SPLIT_OWED])
+    except Exception:  # noqa: BLE001 — one source's owed split must not stop the scan
+        _failure()
+
+
+def _split_waited(item: queue.Retirement) -> bool:
+    """Whether the narrowing's entry is older than SPLIT_WAIT_SECONDS."""
+    age = utc_now() - as_aware_utc(datetime.fromisoformat(item.queued_at))
+    return age.total_seconds() > SPLIT_WAIT_SECONDS
 
 
 def _retirement(item: queue.Retirement) -> AbstractAsyncContextManager[list[str]]:

@@ -8524,12 +8524,15 @@ async def _retirement_entry(
     )
 
 
-async def _queue_retirement(src: KnowledgeSource, *, reason: str = REMOVED) -> bool:
+async def _queue_retirement(
+    src: KnowledgeSource, *, reason: str = REMOVED, queued_at: str = ""
+) -> bool:
     """Called under the sources lease, before inactivation: queue the retirement of
-    `src`'s copies (`_retirement_entry`). Whether an entry was queued."""
+    `src`'s copies (`_retirement_entry`, at `queued_at`, now when not given). Whether an
+    entry was queued."""
     from server.knowledge.store.source_retirements import write
 
-    item = await _retirement_entry(src, reason=reason)
+    item = await _retirement_entry(src, reason=reason, queued_at=queued_at)
     if item is None:
         return False
     await write(item, pending=True)

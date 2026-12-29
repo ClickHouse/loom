@@ -125,6 +125,7 @@ from server.memory.domain.decision_statement import alternatives, memory_value
 from server.memory.domain.entity_kinds import names_entity_address
 from server.memory.domain.graph_quality import MAX_ROW_ENTITIES, canonical_entities
 from server.memory.domain.labels import LabelSet
+from server.memory.domain.lineage import EXTRACTOR_WRITER
 from server.memory.domain.provenance import (
     DeclaredSourceClass,
     copied_of,
@@ -788,6 +789,50 @@ async def write_version(
             "decision: a version of %s is written; its publication is pending", row.memory_key
         )
     return written.record_id
+
+
+async def copy_version(
+    org: str,
+    namespace: str,
+    key: str,
+    record: Mapping[str, Any],
+    *,
+    tags: Sequence[str],
+    said_at: datetime | None,
+    source_class: DeclaredSourceClass | None,
+    source_resource_id: str,
+    if_match_sha256: str,
+    label: LabelSet | None,
+    carried_pin: str | None,
+) -> WrittenDecision:
+    """One version of a mined decision written whole as the extractor's current version of
+    the decision `key` of `namespace`, its record's fields kept but the revision, which the
+    write stamps: how a narrowing copies a version of a collection's decision into a
+    decision of its mirror (`decision_narrowing`). `if_match_sha256` is the served hash of
+    the copy's row a later version is written over, which makes the write conditional, or
+    `absent` for the copy's first; `label` the label the copied decision's row stored;
+    `carried_pin` the copied decision's pin (`provenance.carried_pin`), None when it holds
+    none."""
+    payload = {k: v for k, v in record.items() if k != "revision"}
+    agent, user_id, session_id = EXTRACTOR_WRITER
+    return await _write_decision(
+        org=org,
+        namespace=namespace,
+        agent=agent,
+        user_id=user_id,
+        session_id=session_id,
+        run_id="-",
+        key=key,
+        payload=payload,
+        tags=list(tags),
+        valid_at=said_at,
+        files=svc.decision_files(payload),
+        source_class=source_class,
+        source_resource_id=source_resource_id,
+        if_match_sha256=if_match_sha256,
+        carried_pin=carried_pin,
+        label=label,
+    )
 
 
 async def _write_history(
