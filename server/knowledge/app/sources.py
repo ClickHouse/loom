@@ -3031,8 +3031,8 @@ async def handle_knowledge_source_inspect(
 
     plan = await _inspect_plan(input)
     with private_work() if plan.marked else contextlib.nullcontext():
-        # The caller may have just updated the source: a replica behind that write answers
-        # the mining switch of its row, and below the options of its controls, from before.
+        # The caller may have just updated the source: a replica behind that write would
+        # answer its previous mining switch (in the row) or options (in the controls, below).
         with sequential_reads():
             src = await _source_or_404(input.org, input.namespace, input.name)
         caller = _Caller()
