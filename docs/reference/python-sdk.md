@@ -982,7 +982,11 @@ SDK's, which writes such numbers differently. The blocking twin is
   episodic memories; install the `[openai-agents]` extra.
 - `loom.integrations.crewai.LoomCrewMemory(agent=...)` is a CrewAI `Memory`
   over a `SyncAgent`: `recall` is `memory.search`, a task's output goes to
-  `memory.set_from_messages`; install the `[crewai]` extra.
+  `memory.set_from_messages`. `loom_tools(agent, user_id=..., code_namespace=...)`
+  returns `BaseTool`s: `loom_search_documents` (`knowledge.search`), `loom_search_code`
+  (`code.search` of one code namespace) and `loom_save_memory` (one `memory.set`);
+  install the `[crewai]` extra
+  ([CrewAI](../features/integrations/crewai.md)).
 - `loom.integrations.autogen.LoomMemory(agent, user_id=...)` implements
   AutoGen's `Memory` protocol over `memory.set` and `memory.search`; install
   the `[autogen]` extra.
