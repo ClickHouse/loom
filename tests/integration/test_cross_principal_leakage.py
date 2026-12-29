@@ -2792,7 +2792,6 @@ async def test_a_decision_stated_in_two_scopes_shows_a_reader_of_one_neither_the
     decision and neither A's decision nor the link, for any authority, and a token of B
     bounded to one user, which reads no mined decision, is shown no decision at all. A
     viewer of both is shown the link, so the empty answers are no empty table."""
-    from server.auth.jwt import mint_token
     from server.knowledge.domain.addresses import decision_address
     from tests.integration import _versions as v
 
@@ -2800,15 +2799,8 @@ async def test_a_decision_stated_in_two_scopes_shows_a_reader_of_one_neither_the
     ns_a, ns_b = f"col-a-{tag}", f"b-{tag}"
     _mined_decisions(monkeypatch, linked=(ns_a, ns_b))
     # A scoped token reads the namespaces it names alone, whatever everyone reads.
-    b_only = {
-        "org": org,
-        "namespaces": [],
-        "roles": [],
-        "ns_roles": {ns_b: "viewer"},
-        "ttl_seconds": 600,
-    }
-    b_viewer = mint_token(subject="bea", **b_only)
-    b_user = mint_token(subject="ugo", read_user_id="u1", **b_only)
+    b_viewer = _mapped_token(org, "bea", {ns_b: "viewer"})
+    b_user = _mapped_token(org, "ugo", {ns_b: "viewer"}, read_user_id="u1")
     both = mint_test_token(org=org, namespaces=[ns_a, ns_b], roles=["viewer"], subject="erin")
     key, b_doc = v.key(), "notes/review.md"
     theirs, ours = decision_address(ns_a, key), decision_address(ns_b, key)
@@ -18650,10 +18642,12 @@ def _mapped_token(
     namespaces: list[str] | None = None,
     roles: list[str] | None = None,
     bot_flags: dict[str, Any] | None = None,
+    read_user_id: str = "",
 ) -> str:
     """A service account's token that carries a role per namespace (`mint_test_token`
     takes no map); its claim names the map's namespaces unless `namespaces` is given.
-    `bot_flags`: the flags a bot's row would give it."""
+    `bot_flags`: the flags a bot's row would give it. `read_user_id`: the user its
+    bearer reads as."""
     from server.auth.jwt import mint_token
 
     return mint_token(
@@ -18664,6 +18658,7 @@ def _mapped_token(
         ns_roles=ns_roles,
         ttl_seconds=600,
         bot_flags=bot_flags,
+        read_user_id=read_user_id,
     )
 
 
@@ -18720,6 +18715,8 @@ def test_a_strict_bots_default_search_for_a_person_reads_only_the_persons_share(
     alone, searches B with the default scope: the answer serves, counts and names nothing
     of A, and matches the answer of a bot whose roles name B alone. The control: the bot
     as itself is served A's canary by the same search."""
+    from server.assistant.domain.timings import untimed
+
     person = f"p-{uuid.uuid4().hex[:6]}@example.com"
     strict = {"acting_for": "strict"}
     wide = _mapped_token(
@@ -18769,15 +18766,15 @@ def test_a_strict_bots_default_search_for_a_person_reads_only_the_persons_share(
         assert r.status_code == 200, r.text[:300]
         assert not seed.leaked(r.text), seed.leaked(r.text)
         assert seed.ns_a not in r.text
-        return _without_per_read(r.json())
+        # `untimed` leaves out each leg's `tier`: how long its statement took.
+        return _without_per_read(untimed(r.json()))
 
     assert answer(wide) == answer(narrow)
 
 
 # What changes between two reads of the same rows: wall-clock measures and the
 # read-your-writes flags. sdk/testdata/read_parity/search.query.json marks the timing keys
-# and `read_your_writes_window` volatile too. A leg's `tier` is one more while it is `warm` or
-# `cold`: whether a statement's server time reached `vector_cold_read_ms`.
+# and `read_your_writes_window` volatile too.
 _VARIES_PER_READ = frozenset(
     {
         "ms",
@@ -18791,14 +18788,9 @@ _VARIES_PER_READ = frozenset(
 
 
 def _without_per_read(value: Any) -> Any:
-    """`value` without the `_VARIES_PER_READ` keys and a leg's measured `tier`, at any
-    depth."""
+    """`value` without the `_VARIES_PER_READ` keys, at any depth."""
     if isinstance(value, dict):
-        return {
-            k: _without_per_read(v)
-            for k, v in value.items()
-            if k not in _VARIES_PER_READ and (k, v) not in (("tier", "warm"), ("tier", "cold"))
-        }
+        return {k: _without_per_read(v) for k, v in value.items() if k not in _VARIES_PER_READ}
     if isinstance(value, list):
         return [_without_per_read(v) for v in value]
     return value
