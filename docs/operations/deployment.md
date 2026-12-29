@@ -152,13 +152,13 @@ explicitly.
 
 The bundled ClickHouse starts with the files in `deploy/clickhouse-config/`:
 
-| File                                    | Why                                                                                                                      |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `lemmatizers.xml` + `deploy/lemmagen3/` | The English lemmatizer for ad-hoc `lemmatize('en', …)` queries. Loom lemmatizes in Python.                               |
-| `nlp_user_settings.xml`                 | The `loom_reader` user and profile (below), the per-tenant quota, and the experimental NLP and AI SQL flags.             |
-| `keeper.xml`                            | An embedded single-node Keeper, so the `KeeperMap` tables work.                                                          |
-| `system_logs.xml`                       | [Log retention](#log-retention): the system logs keep 30 days, `text_log` from Information up, `trace_log` as addresses. |
-| `named_collections.xml`                 | Named collections for ClickHouse's `ai*` SQL functions. Git-ignored; defines none as shipped; keys come via `from_env`.  |
+| File                                    | Why                                                                                                                     |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `lemmatizers.xml` + `deploy/lemmagen3/` | The English lemmatizer for ad-hoc `lemmatize('en', …)` queries. Loom lemmatizes in Python.                              |
+| `nlp_user_settings.xml`                 | The `loom_reader` user and profile (below), the per-tenant quota, and the experimental NLP and AI SQL flags.            |
+| `keeper.xml`                            | An embedded single-node Keeper, so the `KeeperMap` tables work.                                                         |
+| `system_logs.xml`                       | The logs [log retention](#log-retention) names keep 30 days; `text_log` from Information up, `trace_log` as addresses.  |
+| `named_collections.xml`                 | Named collections for ClickHouse's `ai*` SQL functions. Git-ignored; defines none as shipped; keys come via `from_env`. |
 
 - **Read-only user.** Loom runs the reads a caller shapes (`code.grep`, a patterned
   `code.search`, `memory.aggregate`, `memory.record.query`, `run.reliance`,
