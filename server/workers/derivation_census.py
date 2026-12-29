@@ -307,9 +307,9 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         ),
         "content_embed_drain": (
             "no_content",
-            "sends content shards' queued chunks to the embedder and returns their vectors to "
-            "their namespaces' writers; it writes vectors and token meters and deletes queue "
-            "rows, no labelled table",
+            "sends content shards' queued chunks to the embedder; it writes their vectors "
+            "through the namespaces' writers, token meters and unembedded counts, and deletes "
+            "or parks queue rows, no labelled table",
         ),
         "content_recall": (
             "no_content",
