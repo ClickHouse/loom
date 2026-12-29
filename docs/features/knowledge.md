@@ -12162,7 +12162,9 @@ default 20) bounds the listed documents and every finding's samples.
   through its retired chunks. `retired_versions` counts those chunk versions: the ones a
   later write or a delete replaced, and every `knowledge.ingest` attempt that inserted
   chunks and never published (failed, cancelled, or beaten by a later write), which no
-  revision numbers.
+  revision numbers. A version counts when the caller may read its chunks, a labelled
+  document's in the namespace's derived shadow included, so a version of a label the
+  caller does not hold counts nowhere.
 - **`chunks`**: the live chunks per embedding model, how many carry a vector, and
   `searchable`, the ones under the server's model (`embedder_model`) with a vector:
   `knowledge.search` reads no others.

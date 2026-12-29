@@ -118,15 +118,39 @@ async def document_groups(
     )
 
 
+async def _retired_chunks(
+    params: dict[str, Any], org: str, namespace: str, narrowed: str = ""
+) -> str:
+    """The FROM and WHERE of a read of the chunks of the namespace's retired ingestions that
+    the label condition admits, its terms bound in `params`. A retirement row carries no
+    label column, so it is counted by the chunks of its ingestion, which it was written
+    from: one of a version whose chunks the request does not read, a labelled document's
+    under a set it does not hold among them, counts nowhere. The retirements are read in
+    every namespace the condition reads, the readable shadow included
+    (`label_scope.read_names`), bound as `nss`; `narrowed` is a further term both sides
+    take."""
+    scope = await label_scope.scope(org, [namespace])
+    params["nss"] = label_scope.read_names(scope)
+    names = label_scope.namespaces_sql(scope, params, prefix="lr")
+    return (
+        f"FROM loom.chunks WHERE org = {{org:String}} AND {names}{narrowed}"
+        " AND (namespace, source_uri, doc_version) IN ("
+        "SELECT namespace, source_uri, doc_version FROM loom.chunk_supersessions"
+        f" WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}{narrowed})"
+    )
+
+
 async def retired_versions(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
-    """Distinct (document, chunk version) pairs whose chunks were retired, across models:
-    the revisions a later write or a delete replaced, and every knowledge.ingest attempt
-    that inserted chunks and never published a document row (failed, cancelled, or beaten
-    by a later write), which no revision numbers."""
+    """Distinct (document, chunk version) pairs whose chunks were retired, across models,
+    of the chunks the request reads (`_retired_chunks`): the revisions a later write or a
+    delete replaced, and every knowledge.ingest attempt that inserted chunks and never
+    published a document row (failed, cancelled, or beaten by a later write), which no
+    revision numbers."""
+    params: dict[str, Any] = {"org": org}
+    retired = await _retired_chunks(params, org, namespace)
     row = await (ch or _default_client()).query_one(
-        "SELECT uniqExact(source_uri, doc_version) AS n FROM loom.chunk_supersessions "
-        "WHERE org = {org:String} AND namespace = {ns:String}",
-        params={"org": org, "ns": namespace},
+        f"SELECT uniqExact(namespace, source_uri, doc_version) AS n {retired}",
+        params=params,
     )
     return int(row["n"]) if row else 0
 
@@ -344,7 +368,11 @@ async def one_document(
     org: str, namespace: str, source_uri: str, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The document at `source_uri`, live or deleted, as `newest_documents` reads a row
-    less its namespace, with `superseded_at`; empty when the namespace has none there."""
+    less its namespace, with `superseded_at`; empty when the namespace has none there.
+    The label condition may admit a row under the target and one under its derived shadow
+    (a labelled write over an unlabelled document leaves the target's tombstone beside
+    the shadow's live row): the newest live one answers, else the newest deleted one, as
+    `source_claims.served_document` chooses."""
     params: dict[str, Any] = {"org": org, "uri": source_uri}
     docs = await _docs(params, org, namespace)
     return await (ch or _default_client()).query_all(
@@ -353,6 +381,7 @@ async def one_document(
                ingestion_id, ingested_at, superseded_at, {FORMAT_SQL} AS doc_format,
                {SCHEME_SQL} AS source_scheme, {_COVERAGE_COLUMNS}
         {docs} AND source_uri = {{uri:String}}
+        ORDER BY superseded_at IS NULL DESC, version DESC
         LIMIT 1
         """,
         params=params,
@@ -417,18 +446,17 @@ async def document_chunks(
 async def document_retired_versions(
     org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
 ) -> dict[str, int]:
-    """source_uri -> distinct versions whose chunks were retired, for the listed ones."""
+    """source_uri -> distinct versions whose chunks were retired, for the listed ones, of
+    the chunks the request reads (`_retired_chunks`)."""
     if not source_uris:
         return {}
+    params: dict[str, Any] = {"org": org, "uris": source_uris}
+    retired = await _retired_chunks(
+        params, org, namespace, " AND source_uri IN {uris:Array(String)}"
+    )
     rows = await (ch or _default_client()).query_all(
-        """
-        SELECT source_uri, uniqExact(doc_version) AS n
-        FROM loom.chunk_supersessions
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND source_uri IN {uris:Array(String)}
-        GROUP BY source_uri
-        """,
-        params={"org": org, "ns": namespace, "uris": source_uris},
+        f"SELECT source_uri, uniqExact(namespace, doc_version) AS n {retired} GROUP BY source_uri",
+        params=params,
     )
     return {str(r["source_uri"]): int(r["n"]) for r in rows}
 

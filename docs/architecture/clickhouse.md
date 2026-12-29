@@ -486,7 +486,7 @@ sort key. Every reader of `loom.chunks` takes the test from
   no label column: a statement whose label condition reads the shadow names every
   namespace that condition reads (`label_scope.read_names`), so a retired ingestion of a
   labelled document is not read as live. The search legs, `knowledge.inspect`'s chunk
-  counts, `knowledge.dedup_list`'s chunk clusters, the outline's chunks and the
+  counts, `knowledge.dedup_list`'s chunk clusters, a document's chunks and the
   near-duplicate rule bind them. A statement that computes its namespaces names that set
   instead (`namespace_set`, a `WITH` name): the integrity census
   (`server/observability/integrity_census.py`, handed the builder by `server/wiring.py`)
@@ -498,12 +498,12 @@ sort key. Every reader of `loom.chunks` takes the test from
   the statement's own `WHERE` and the subquery's hold to the same bound value is equal
   on both sides, so it is left out:
 
-  | Scope of the statement          | Tuple                                                   | Readers                                                                                                     |
-  | ------------------------------- | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-  | One namespace, one model        | `(source_uri, doc_version)`                             | A search at a past time, the vector index build, a write's live versions, a source copy's chunks            |
-  | Several namespaces, one model   | `(namespace, source_uri, doc_version)`                  | The search legs, the lexical statistics, the postings report, the outline's chunks, the near-duplicate rule |
-  | One namespace, every model      | `(embedding_model, source_uri, doc_version)`            | `knowledge.restore`, the counts, the retiring writes                                                        |
-  | Several namespaces, every model | `(namespace, embedding_model, source_uri, doc_version)` | `knowledge.list`, `knowledge.inspect`, `knowledge.dedup_list`, the integrity census                         |
+  | Scope of the statement          | Tuple                                                   | Readers                                                                                                      |
+  | ------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+  | One namespace, one model        | `(source_uri, doc_version)`                             | A search at a past time, the vector index build, a write's live versions, a source copy's chunks             |
+  | Several namespaces, one model   | `(namespace, source_uri, doc_version)`                  | The search legs, the lexical statistics, the postings report, a document's chunks, the near-duplicate rule   |
+  | One namespace, every model      | `(embedding_model, source_uri, doc_version)`            | `knowledge.restore`, the counts, the retiring writes                                                         |
+  | Several namespaces, every model | `(namespace, embedding_model, source_uri, doc_version)` | `knowledge.list`, `knowledge.inspect`, `knowledge.dedup_list`, the near-duplicate rule, the integrity census |
 
   A statement names several namespaces when it binds them as a list or computes them,
   whatever the list holds. A read at a past time (`live_chunk_at_sql`) follows the same

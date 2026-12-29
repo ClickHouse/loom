@@ -5,8 +5,11 @@ their retirements (`loom.chunk_supersessions`, which carries no label column). A
 target whose label condition admits the shadow's rows reads the shadow's retirements
 beside them (`label_scope.read_names`), as the search legs do: `knowledge.dedup_list`'s
 chunk clusters, `knowledge.inspect`'s chunk counts, a document's chunks
-(`chunks.list_for_doc`) and the near-duplicate rule's reads. A row the caller's labels
-hide changes none of those answers, and a scope that reads no shadow binds no shadow name.
+(`chunks.list_for_doc`) and the near-duplicate rule's reads. `knowledge.inspect`'s retired
+counts count a retirement whose ingestion has a chunk the condition admits, so a labelled
+document's retired versions leave the live counts for the retired ones. A row the
+caller's labels hide changes none of those answers, and a scope that reads no shadow binds
+no shadow name.
 """
 
 from __future__ import annotations
@@ -66,8 +69,14 @@ TABLES = [
     ddl("chunks"),
     ddl("chunk_supersessions"),
 ]
-# An unlabelled document of the target, its one chunk the footer.
-PLAIN = [_doc("ns", "docs/plain.md", 1), _chunk("ns", "docs/plain.md", 1, BOILERPLATE)]
+# An unlabelled document of the target at version 2, its one chunk the footer; version 1
+# is retired.
+PLAIN = [
+    _doc("ns", "docs/plain.md", 2),
+    _chunk("ns", "docs/plain.md", 1, "An earlier footer."),
+    _retired("ns", "docs/plain.md", 1),
+    _chunk("ns", "docs/plain.md", 2, BOILERPLATE),
+]
 # A document stored in the shadow under a set the reader reads, at version 2: version 1,
 # written under a former model, and version 3, an attempt that never published, are
 # retired, and both hold the footer.
@@ -128,6 +137,10 @@ async def _answers(ch: LocalCH) -> dict[str, Any]:
         "o", "ns", model=MODEL, versions=[("docs/l.md", 3)], min_chars=1, limit=10, ch=ch
     )
     others = await near.other_model_documents("o", "ns", model=MODEL, ch=ch)
+    retired = await inspect_repo.retired_versions("o", "ns", ch=ch)
+    retired_of = await inspect_repo.document_retired_versions(
+        "o", "ns", ["docs/plain.md", "docs/l.md", "docs/h.md"], ch=ch
+    )
     assert health is not None
     return {
         "clusters": [(int(c["uri_count"]), int(c["chunk_count"])) for c in clusters],
@@ -142,6 +155,8 @@ async def _answers(ch: LocalCH) -> dict[str, Any]:
         "sections": {s["source_uri"]: s["doc_version"] for s in sections},
         "spans": [(s["source_uri"], s["chars"]) for s in spans],
         "other_models": others,
+        "retired": retired,
+        "retired_of": retired_of,
     }
 
 
@@ -152,7 +167,8 @@ def test_a_retired_ingestion_of_a_labelled_document_is_not_counted_live(
     the labelled document's retired versions would then count as live chunks, form a
     duplicate cluster with the plain document's footer, be served as its chunks, mix two
     versions under the model, stand as its newest version and as chunks under another
-    model."""
+    model. Fails too when the retired counts read the target's retirements alone, which
+    would count neither of its two retired versions."""
     _reader(monkeypatch, reads_shadow=True)
     got = asyncio.run(_answers(LocalCH(*TABLES, *PLAIN, *LABELLED)))
     assert got == {
@@ -162,9 +178,11 @@ def test_a_retired_ingestion_of_a_labelled_document_is_not_counted_live(
         "per_doc": [("docs/l.md", 1, 1, 0)],
         "live_docs": 2,
         "mixed": [],
-        "sections": {"docs/plain.md": 1, "docs/l.md": 2},
+        "sections": {"docs/plain.md": 2, "docs/l.md": 2},
         "spans": [],
         "other_models": 0,
+        "retired": 3,
+        "retired_of": {"docs/plain.md": 1, "docs/l.md": 2},
     }
 
 
