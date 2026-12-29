@@ -139,7 +139,8 @@ async def build_pr_pack(
     (`newer_content`). Each element the build joins is one line of the pack: a signature
     is written with every run of whitespace as one space and none at its ends, and a
     character of any other text that `str.splitlines` ends a line at is written as its
-    escape (`\\n`, `\\x0c`, `\\u2028`), every other character as it is."""
+    escape (`\\n`, `\\x0c`, `\\u2028`), every other character as it is; the head line is
+    stripped first, so whitespace at the end of a title is left out."""
     header = (
         f"merge commit: {commit_sha[:12]} · files changed: {len(changed_paths)}"
         f" · symbols touched: {len(changed_symbols)}"

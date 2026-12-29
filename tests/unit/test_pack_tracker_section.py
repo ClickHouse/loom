@@ -1296,8 +1296,9 @@ def _joined(sections: dict[str, list[str]], names: list[str]) -> str:
 
 
 async def _built(mp: pytest.MonkeyPatch, texts: dict[str, str]) -> str:
-    """The pack the build writes for PR 7 over a repository whose reads answer one row each
-    from `texts` and a tracker that answers the row of `PACK_TRACKER`."""
+    """The pack the build writes for PR 7 over a repository whose reads answer from `texts`,
+    one row each and four pull requests for the co-change row, and a tracker that answers
+    the row of `PACK_TRACKER`."""
 
     class _NoRows:
         async def query_all(self, *_a: Any, **_k: Any) -> list[Any]:
@@ -1375,12 +1376,12 @@ async def test_a_pack_writes_each_text_on_the_line_the_build_joins_it_on(
 ) -> None:
     """Each title, name, signature and path the build reads is on the line the build joins
     it on, one text at a time and all twelve at once, in each form of `_forms`: a
-    signature holds every run of whitespace as one space, with none at its ends, and any
-    other text holds the escape of each line boundary, with a tab, two spaces and a
-    no-break space as they are. The lines of the pack are the elements the build wrote, the
-    lines that start with `## ` are the build's headers in order, the pack without its
-    tracker section is the pack without those three lines, and the filter of each section
-    answers the head and that section."""
+    signature holds every run of the separators of `SEPS` as one space, with none at its
+    ends, and any other text holds the escape of each line boundary, with a tab, two spaces
+    and a no-break space as they are. The lines of the pack are the elements the build
+    wrote, the lines that start with `## ` are the build's headers in order, the pack
+    without its tracker section is the pack without those three lines, and the filter of
+    each section answers the head and that section."""
     names = list(packs.SECTION_HEADERS)
     for form in range(4):
         handed, written = dict(TEXTS), dict(TEXTS)
@@ -1400,8 +1401,8 @@ async def test_a_pack_writes_each_text_on_the_line_the_build_joins_it_on(
 
 async def test_a_budget_keeps_a_row_of_a_pack_whole(monkeypatch: pytest.MonkeyPatch) -> None:
     """A parameter list on several lines is one row of the pack, with single spaces, and at
-    every budget from the pack's size down to 1 `fit_pack_budget` answers each row of the
-    pack whole or not at all."""
+    every budget from the pack's size down to 1 each line `fit_pack_budget` answers that
+    starts with `- ` or four spaces is a row of the pack."""
     pack = await _built(monkeypatch, {**TEXTS, "signature": "(\n    a,\n    b,\n)"})
     sections = _sections_of({**TEXTS, "signature": "( a, b, )"})
     assert pack == _joined(sections, list(packs.SECTION_HEADERS))
