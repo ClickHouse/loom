@@ -101,33 +101,33 @@ def page_plan(inp: Any) -> PagePlan:
     )
 
 
-# A pool row is an async insert that becomes readable 0.2-0.4 s after it is issued (measured
-# on three replicas), and it is issued after the response that carries the cursor. A caller
-# that pages straight back almost always arrives before the row, so it gets up to three
-# short waits and re-reads before the re-search fallback: at most ~1 s, still cheaper than
-# the fallback, and it serves the exact page.
+# A caller paging immediately can outrun the async insert. Check near its first
+# flush and keep later chances for a lagging replica before repeating the search.
 _SETTLE_WINDOW_S = 3.0
-_SETTLE_WAIT_S = 0.35
-_SETTLE_POLLS = 3
+_SETTLE_OFFSETS_S = (0.225, 0.350, 0.700, 1.050)
 
 
 async def _read_pool_settling(
     org: str, ns: str, key: str, fields: dict[str, Any]
 ) -> dict[str, Any] | None:
-
     from server.code.app import search_cursor as paging
 
     row = await paging.get_pool(org, ns, key)
-    polls = 0
-    while (
-        row is None
-        and polls < _SETTLE_POLLS
-        and time.time() - int(fields.get("t", 0)) < _SETTLE_WINDOW_S
-    ):
-        polls += 1
-        await asyncio.sleep(_SETTLE_WAIT_S)
+    if row is not None:
+        return row
+    start = time.monotonic()
+    issued = int(fields.get("t", 0))
+    for offset in _SETTLE_OFFSETS_S:
+        if time.time() - issued >= _SETTLE_WINDOW_S:
+            break
+        wait = start + offset - time.monotonic()
+        if wait <= 0:
+            continue  # A slow read already consumed this slot.
+        await asyncio.sleep(wait)
         row = await paging.get_pool(org, ns, key)
-    return row
+        if row is not None:
+            return row
+    return None
 
 
 def _partial_fields(budget: code_deadline.Budget | None) -> dict[str, Any]:

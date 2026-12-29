@@ -94,6 +94,8 @@ def test_ranked_orders_by_askers_then_asks() -> None:
 
 
 class _Auth:
+    wields_platform_admin = False
+
     def __init__(self, subject: str, creator: str = "") -> None:
         self.subject = subject
         self.creator = creator

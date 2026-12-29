@@ -24,7 +24,7 @@ from server.assistant.domain.corpus_context import (
     render_guides,
     time_line,
 )
-from server.memory.domain.prompt_fence import FENCE_NOTE, new_nonce
+from server.memory.domain.prompt_fence import BLOCK_END_NOTE, FENCE_NOTE, new_nonce
 
 _CUT = re.compile(r"^Left out to fit this answer: (.+)\.(?: The catalogue lists more .*)?$")
 # The nonce of every fence here: one a writer who forged a closing marker would know.
@@ -341,6 +341,29 @@ def test_guide() -> None:
     # The nonce is drawn from the text the fence holds.
     keyed = render_guides([("handbook", "Keys are `team/<name>`.")], 8_000, new_nonce)
     assert f"<<memory namespace_guide {new_nonce('Keys are `team/<name>`.')}>>" in keyed
+
+
+def test_the_guides_heading_says_where_a_block_ends() -> None:
+    """Each guide is fenced under a code drawn from its own text, and the catalogue's
+    lines stand in the same system block under a code of their own, so one fenced guide
+    already stands beside a block under another code. The heading says, after the fence
+    note, where a block ends, over one guide as over several, and the sentence counts in
+    the guides' bound. Fails when a guide stands under a heading without the sentence,
+    or when the sentence takes the block past its bound."""
+    assert f"{FENCE_NOTE} {BLOCK_END_NOTE} " in GUIDE_HEADING
+    home, public = ("handbook", "Home keys."), ("docs-public", "Public keys.")
+    one = render_guides([home], 8_000, _nonce)
+    assert one == GUIDE_HEADING + _guide(*home) and one.count(BLOCK_END_NOTE) == 1
+    two = render_guides([home, public], 8_000, _nonce)
+    assert two == f"{GUIDE_HEADING}{_guide(*home)}{_guide(*public)}"
+    assert two.count(BLOCK_END_NOTE) == 1
+    # The bound that holds both under the heading holds them whole; one character less
+    # holds one guide and counts the other.
+    assert render_guides([home, public], len(two), _nonce) == two
+    less = render_guides([home, public], len(two) - 1, _nonce)
+    assert less == (
+        f"{GUIDE_HEADING}{_guide(*home)}\n[Left out to fit this answer: 1 namespace guide.]"
+    )
 
 
 def test_the_guides_of_a_set_render_home_first_then_by_namespace() -> None:

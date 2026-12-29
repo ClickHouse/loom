@@ -94,7 +94,7 @@ Set a collection's rules for its documents: Agent drafts, protected prefixes, au
 
 ## `collection.list`
 
-List the collections the caller can read, by name.
+Find document collections and their namespaces for knowledge.list.
 
 `POST /v1/collection.list` · MCP `loom_collection_list` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 

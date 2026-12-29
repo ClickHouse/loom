@@ -25,6 +25,7 @@ import os
 import subprocess
 import time
 import uuid
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -35,13 +36,15 @@ from typing import Any
 import pytest
 
 from server.core.backup_groups import GROUPS
+from server.core.governance_journal import EVIDENCE_KINDS
 from tests.integration import _journal as journal
 from tests.integration._eventually import wait_until
 from tests.integration._op_calls import ok, post
 from tests.integration._pg_database import copy_database, create_database, drop_database
 from tests.integration._required_receipts import AGENT, token
-from tests.integration._resources import ch_client_from_env, unique_org
+from tests.integration._resources import ch_client_from_env, from_outside, unique_org
 from tests.integration._spawn import loom_server
+from tests.integration._vector_search import whole_scope
 
 pytestmark = [
     pytest.mark.recovery,
@@ -119,7 +122,7 @@ def production(request: pytest.FixtureRequest) -> Iterator[Production]:
     databases of its own, its workers on so the drainer fills the journal, once the
     journal's coverage starts a reconcile's margin before now: a backup taken earlier
     would replay from before the journal's first record."""
-    from server.cli.restore import margin
+    from server.core import pg
 
     authority = request.param
     database = f"loom_drill_{authority}"
@@ -147,7 +150,7 @@ def production(request: pytest.FixtureRequest) -> Iterator[Production]:
             loom_server(f"drill-{authority}", env, ready_timeout=_BOOT_S, processes=processes)
         )
         journal.first_key(env)
-        time.sleep(margin().total_seconds() + 5)
+        time.sleep(pg.write_margin().total_seconds() + 5)
         yield Production(authority, url, env, processes[0], cleanup, admin, name)
 
 
@@ -160,15 +163,19 @@ def _library(url: str, org: str) -> None:
         for s in SUBJECTS
         for p in PLACES
     ]
-    ok(post(url, librarian, "knowledge.bulk_add", {**at, "entries": entries}))
+    sent = from_outside("knowledge.bulk_add", {**at, "entries": entries})
+    added = ok(post(url, librarian, "knowledge.bulk_add", sent))
+    assert len(added["written"]) == len(entries), added
 
     def chunked() -> bool:
-        r = post(url, librarian, "knowledge.vector_search_status", at)
-        return r.status_code == 200 and r.json()["chunks_live"] == len(entries)
+        asked = {**at, "vector_class": "documents"}
+        r = post(url, librarian, "knowledge.vector_search_status", asked)
+        return r.status_code == 200 and whole_scope(r.json()).get("rows") == len(entries)
 
     wait_until(chunked, max_wait=_CHUNKED_S, interval=3, description="the library chunked")
     switched = ok(post(url, librarian, "knowledge.vector_search_set", {**at, "method": "hnsw"}))
-    assert switched["method"] == "hnsw", switched
+    set_to = whole_scope(switched)
+    assert (set_to["configured"], set_to["source"]) == ("hnsw", "override"), switched
 
 
 def _backup(env: dict[str, str]) -> dict[str, str]:
@@ -207,7 +214,8 @@ def _drill_passes(production: Production, org: str, tmp_path: Path) -> dict[str,
             url,
             admin,
             "memory.set",
-            {**at, "agent": AGENT, "memory_key": "fact/plan", "value": "x"},
+            # A bot's write declares its derivation: this content is from outside Loom.
+            {**at, "agent": AGENT, "memory_key": "fact/plan", "value": "x", "labels": []},
         )
     )
     ok(
@@ -220,6 +228,7 @@ def _drill_passes(production: Production, org: str, tmp_path: Path) -> dict[str,
                 "source_uri": f"https://docs.example.com/drill/{uuid.uuid4().hex[:8]}",
                 "title": "Release notes",
                 "content": "The release drains each replica before its restart.",
+                "labels": [],
             },
         )
     )
@@ -239,14 +248,14 @@ def _drill_passes(production: Production, org: str, tmp_path: Path) -> dict[str,
             },
         )
     )
-    records = [
-        r.record_id
-        for r in journal.restrictive_since(
-            env, erased, client=ch_client_from_env, database=production.database
-        )
-    ]
-    assert records, "the erasure wrote no restrictive record"
-    journal.wait_held(env, records)
+    records = journal.restrictive_since(
+        env, erased, client=ch_client_from_env, database=production.database
+    )
+    changes = [r.record_id for r in records if r.kind not in EVIDENCE_KINDS]
+    evidence = Counter(r.kind for r in records if r.kind in EVIDENCE_KINDS)
+    assert changes, "the erasure wrote no restrictive record"
+    assert evidence["erasure.receipt"], "the erasure wrote no receipt"
+    journal.wait_held(env, [r.record_id for r in records])
 
     report_path = tmp_path / "drill.json"
     run = journal.cli(
@@ -273,7 +282,9 @@ def _drill_passes(production: Production, org: str, tmp_path: Path) -> dict[str,
     # under the Postgres authority, from the erasure ledger the Postgres copy holds.
     reconciled = json.loads(report_path.with_name("drill.json.reconcile.json").read_text())
     statuses = {r["record_id"]: r["status"] for r in reconciled["restrictive"]}
-    assert {statuses.get(r) for r in records} <= {"applied", "skipped"}, statuses
+    assert {statuses.get(r) for r in changes} <= {"applied", "skipped"}, statuses
+    # Its receipt changes nothing, so the reconcile counts it and makes nothing again.
+    assert evidence.items() <= reconciled["evidence"].items(), (evidence, reconciled["evidence"])
 
     recorded = journal.cli(env, "restore-drill", "record", f"--report={report_path}")
     assert recorded.returncode == 0, journal.output(recorded)

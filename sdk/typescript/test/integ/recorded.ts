@@ -14,7 +14,7 @@ export const apiKey = process.env.LOOM_API_KEY ?? "";
 // answer's mirrored mark and ignored_args.
 export type Sent = { op: string; read: string | null; perItem: unknown; mirrored: boolean; ignored: string[] };
 
-/** A session protection handle of one client's own, whose state lasts as long as the case. */
+/** A session protection handle whose state is held in memory, one for each client. */
 export function protection(): SessionProtection {
   let state: "clean" | "protected" = "clean";
   return new SessionProtection({

@@ -771,9 +771,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         "administers each collection named"
     ),
     "server.knowledge.store.documents:held_items": (
-        "a consolidation's count of the items a registration holds, or another source an "
-        "offered grant opens at or under the survivor's collection: it serves no row, and "
-        "it answers an org admin who administers each collection named"
+        "a consolidation's count of the items a registration holds, or of another source "
+        "every reader of its namespace reads that an offered grant opens, in a collection "
+        "at or under the survivor's that the caller reads (`authz.readable_among`): it "
+        "serves no row, and it answers an org admin who administers each collection named"
     ),
     "server.knowledge.store.documents:item_addresses": (
         "a consolidation's map of one registration's copies to another's, for an org admin "
@@ -1303,7 +1304,9 @@ PLAIN_SCOPE: dict[str, str] = {
     "server.memory.store.records:scoped_record_rows": (
         "with `for_write` alone: a finding's record write decides on the namespace's own "
         "record whatever its writer may read, so a hidden one still moves the link and "
-        "retracts the stale confirmations, the link carrying its removals; the links read "
+        "retracts the stale confirmations, the link carrying its removals, and the decision "
+        "extractor finds the key a decision of its scope stands at as the record write that "
+        "revises it does, so a hidden one is never met by a second decision; the links read "
         "and the confirmation take the request's scope"
     ),
     "server.memory.store.records:held_decision_record_history": (

@@ -134,9 +134,9 @@ for (const width of [1400, 375]) {
     expect(reads).toBe(1);
     await expect(page.getByText(/^4 items tracked for review/)).toBeVisible();
     await expect(page.getByText("Backup owner: lead@example.com", { exact: true })).toBeVisible();
-    const unassigned = table.getByRole("row").filter({ hasText: "No steward" });
-    await expect(unassigned.getByText("falls to lead@example.com", { exact: true })).toBeVisible();
-    await expect(table.getByText("Steward has no writer grant", { exact: true })).toBeVisible();
+    const unassigned = table.getByRole("row").filter({ hasText: "No review owner" });
+    await expect(unassigned.getByText("Backup owner lead@example.com", { exact: true })).toBeVisible();
+    await expect(table.getByText("Needs writer access", { exact: true })).toBeVisible();
     await expect(table.getByText("Item unavailable", { exact: true })).toBeVisible();
     const team = table.getByRole("row").filter({ hasText: "on-call-rota" });
     await expect(team.getByText("group ops", { exact: true })).toBeVisible();
@@ -819,7 +819,8 @@ for (const width of [375, 1280]) {
     await page.goto("/admin/review_queue?tab=stewardship");
     await page.getByRole("button", { name: "Change", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Backup owner" });
-    const field = dialog.getByRole("combobox", { name: "Review owner" });
+    const field = dialog.getByRole("combobox", { name: "Backup owner" });
+    await expect(dialog.getByText("Current backup owner")).toBeVisible();
     await expect(field).toHaveValue(backup);
     await field.fill("ana@example.com");
     await field.press("Tab");

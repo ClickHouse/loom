@@ -86,6 +86,7 @@ from server.knowledge.app.writes import (
     handle_knowledge_update_metadata,
     handle_knowledge_upsert_op,
 )
+from server.memory.domain import corpus_synthesis
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
 from server.operations.reply_shape import OFFSET, ReplyShape
 
@@ -284,6 +285,9 @@ knowledge_synthesize = Operation(
     audit=True,
     # The answer is a read under the caller's access at the time of the call.
     replays=False,
+    # A synthesis ends within `BUDGET_S`; the rest is a reserve for the steps before its
+    # answer is sent.
+    client_timeout_s=corpus_synthesis.CLIENT_TIMEOUT_S,
 )
 
 knowledge_outline = Operation(

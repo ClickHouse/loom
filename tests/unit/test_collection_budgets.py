@@ -238,7 +238,7 @@ async def test_zero_restores_existing_default_semantics_and_positive_caps_reach_
 async def test_namespace_register_still_refuses_the_original_collection_route(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("server.identity.app.namespace.resolve_subject", lambda: "owner")
+    monkeypatch.setattr("server.identity.app.namespace.resolve_subject", lambda _org: "owner")
     with pytest.raises(ValidationError, match="collection operations only"):
         await handle_namespace_register(
             NamespaceRegisterInput(

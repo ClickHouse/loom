@@ -406,7 +406,8 @@ def test_the_search_query_memory_leg_labels_its_hits(
 
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
     monkeypatch.setattr(fanout, "drop_off_line_search_hits", kept)
-    monkeypatch.setattr(fanout, "_memory_input", lambda plan: None)
+    asked = MemorySearchInput(org=ORG, namespace="team", query="q")
+    monkeypatch.setattr(fanout, "_memory_input", lambda plan: asked)
     plan = SimpleNamespace(
         org=ORG,
         namespace="team",

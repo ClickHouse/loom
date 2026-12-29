@@ -143,7 +143,10 @@ def points_iso(value: datetime | None) -> str | None:
 
 class Settle:
     """The tenancy rows a restore no move names settles by placement, and the leftovers of
-    ended moves, at this cell, given the points of the stores the restore restored."""
+    ended moves, at this cell, given the points of the stores the restore restored.
+    `held` names every org it settled held, `moved` every org it settled moved away, and
+    `emptied_again` those whose removal deletes it ran again. They are sets: a restore that
+    restarts on placement growth settles again every row a move left."""
 
     def __init__(
         self,
@@ -157,8 +160,9 @@ class Settle:
         self.directory = directory
         self.stopped = stopped
         self.points = points
-        self.held = 0
-        self.moved: list[str] = []
+        self.held: set[str] = set()
+        self.moved: set[str] = set()
+        self.emptied_again: set[str] = set()
 
     async def placements(self, orgs: list[str]) -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = {}
@@ -190,10 +194,13 @@ class Settle:
                 )
             if cell == settings.cell:
                 await self._held(org)
-            elif self.emptied(came_back[org], placed[org]["last_opened"]):
+                continue
+            if self.emptied(came_back[org], placed[org]["last_opened"]):
                 await self._peer(came_back[org], cell, placed[org]["host"])
             else:
                 await self._moved(org, cell, placed[org]["host"])
+                self.emptied_again.add(org)
+            self.moved.add(org)
 
     def emptied(self, row: Any, last_opened: str | None) -> bool:
         """Whether removal's deletes need not run again: the row came back `moved` with no
@@ -218,7 +225,8 @@ class Settle:
             "state_at = now() WHERE org = $2",
             org,
         )
-        self.held += int(status == "UPDATE 1")
+        if status == "UPDATE 1":
+            self.held.add(org)
 
     async def _peer(self, row: Any, placed: str, host: str) -> None:
         """An emptied row's peer as the org's placement names it, its other columns kept."""
@@ -264,7 +272,6 @@ class Settle:
             org,
             the.move_id,
         )
-        self.moved.append(org)
 
     async def leftovers(self, keep: str | None) -> list[str]:
         """Drop the constraints and delete the move records of every move but `keep`, a
