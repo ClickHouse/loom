@@ -1,6 +1,8 @@
 """Local source selection for a copy guarded by a named option."""
 
+import ast
 from textwrap import indent
+from unittest.mock import Mock
 
 import pytest
 from loom.file_catalog import from_files
@@ -273,13 +275,10 @@ def test_an_unrelated_helper_can_share_the_scope_but_cannot_replace_the_option()
 
 
 def test_a_checkout_with_no_copy_candidate_does_not_need_a_syntax_tree(monkeypatch):
-    from loom import file_branches
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("No guarded write in this listing")
-
-    monkeypatch.setattr(file_branches.ast, "parse", unexpected)
+    parse = Mock(wraps=ast.parse)
+    monkeypatch.setattr(ast, "parse", parse)
     _catalog(_IMPL.replace("output[name] = selected", "output.update(selected)"))
+    parse.assert_not_called()
 
 
 @pytest.mark.parametrize(

@@ -35,6 +35,8 @@ _TAIL = re.compile(
     re.I,
 )
 # A plural stem would collapse a unit ending in s to a different unit.
+# Every guard `_kind` accepts is one of these tests.
+_GUARD = re.compile(r"\bis\b|==|\bisinstance\b")
 _BUILTINS = {"bool", "int", "float", "isinstance"}
 _UNITS = {
     "millisecond": ("ms", "second", 1000),
@@ -275,10 +277,21 @@ def _updates(tree: ast.Module) -> Iterator[str]:
                     yield obj.attr
 
 
+def _may_match(sources: Mapping[str, str]) -> bool:
+    """Whether some file's text can hold a class table and some file's a guarded `raise`:
+    without both nothing matches, so nothing is parsed."""
+    texts = sources.values()
+    return any("class" in t and "{" in t for t in texts) and any(
+        "raise" in t and _GUARD.search(t) for t in texts
+    )
+
+
 def entries(
     catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module], terms: _Terms
 ) -> tuple[Entry, ...]:
     if not sources or sum(len(t) for t in sources.values()) > 1024 * 1024:
+        return ()
+    if not _may_match(sources):
         return ()
     paths = set(sources)
     try:
