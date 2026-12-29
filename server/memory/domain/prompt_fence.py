@@ -21,8 +21,9 @@ This module gives every prompt site one way to mark memory text as data:
   outside the turn's fence, from a closed set;
 * `FENCE_NOTE` is the one sentence a system prompt adds to say what the
   markers mean, `BLOCK_END_NOTE` the one a prompt that holds blocks under more
-  than one code adds after it to say where a block ends, and `QUOTED_NOTE` the
-  one a prompt adds when it quotes text in `data` blocks beside its memories;
+  than one code, and each prompt of `knowledge.synthesize`, adds after it to say
+  where a block ends, and `QUOTED_NOTE` the one a prompt adds when it quotes
+  text in `data` blocks beside its memories;
 * `fence_untrusted(value, nonce)` fences the text of every document, passage, memory or
   live result a read copied from outside Loom or read live from an upstream
   (`UNTRUSTED_CLASSES`) as `data`, its links written as text; `fence_data` fences one
