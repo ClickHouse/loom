@@ -36,6 +36,7 @@ from tests.integration._in_process import stores
 from tests.integration._mirrored_copy import document
 from tests.integration._resources import unique_org
 from tests.integration._sources import put_source
+from tests.unit._fleet import lowest_live
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("ch_target_required")]
 
@@ -48,23 +49,10 @@ ISSUE = 12
 async def widgets(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     """`acme/widgets` registered under a fresh org with its code namespace, every live
     replica past the link gates (this process sends no heartbeat)."""
-    from server.code.app import closing
     from server.code.domain.index.repos import RepoConfig, set_registry_repos
-    from server.knowledge.app import item_links_read, item_links_write, source_profile
     from server.settings import settings
 
-    async def opened(*_: Any) -> bool:
-        return True
-
-    for module, name in (
-        (item_links_write, "links_open"),
-        (item_links_write, "may_hold_rows"),
-        (item_links_read, "fleet_at_cached"),
-        (closing, "fleet_at_cached"),
-        (source_profile.instances, "fleet_state_cached"),
-        (instances, "fleet_state"),
-    ):
-        monkeypatch.setattr(module, name, opened)
+    lowest_live(monkeypatch, instances.schema_version())
     monkeypatch.setattr(settings, "code_intel_enabled", True)
     org = unique_org("closure-links")
     entry = RepoConfig(

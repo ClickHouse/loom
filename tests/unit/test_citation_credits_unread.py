@@ -41,6 +41,8 @@ NAMES_THE_TABLE = {
     "server/observability/metrics.py",
     # the use-labelled document set
     "bench/relied_on_set.py",
+    # a move's class of the table: its rows copied unread
+    "server/cli/cell_move_inventory.py",
 }
 
 

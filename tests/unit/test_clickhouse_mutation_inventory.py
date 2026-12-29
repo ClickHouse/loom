@@ -356,6 +356,11 @@ _UNREAD_MUTATIONS = Counter(
         # A corpus-statistics rebuild's aggregate table of one namespace (`_REBUILD_SQL`,
         # `spelling_rollup_sql.TABLE`), emptied before it is written again.
         ("server/memory/store/term_freq.py", "_delete", "DELETE"): 1,
+        # A cell move at its target (`server/cli/cell_move_copy.py`): the run's own staging
+        # table's partition emptied before a staged unit's insert, and the org's rows
+        # deleted from a table of the move's inventory that carries a projection.
+        ("server/cli/cell_move_copy.py", "_write", "DROP PARTITION"): 1,
+        ("server/cli/cell_move_copy.py", "clear_ch", "DELETE"): 1,
     }
 )
 
@@ -1153,6 +1158,12 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         ("server/cli/consolidate_ch.py", "forget_absorb"): 1,
         ("server/cli/deployment_move.py", "forget_moves"): 1,
         ("server/cli/instance_absorb.py", "_forget_move"): 1,
+        # A cell move's deletes at its target, from a table the move's inventory names: the
+        # org's rows of a unit or of the whole table, by lightweight delete only on a table
+        # that carries no projection (one that does takes `ALTER TABLE ... DELETE`), and the
+        # Postgres unit's delete inside its copy transaction.
+        ("server/cli/cell_move_copy.py", "clear_ch"): 1,
+        ("server/cli/cell_move_copy.py", "copy_pg_unit"): 1,
     }
 )
 

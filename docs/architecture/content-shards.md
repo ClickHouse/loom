@@ -550,8 +550,12 @@ id either way.
 
 Each shard's materialized view on `term_df` writes every term an insert counts into
 `term_changes`, by the hour the insert landed in, so the recount and a move's rebuild feed
-it as a writer does. The `content_term_stats` worker runs under the Postgres authority every
-`knowledge_content_term_stats_interval_seconds`
+it as a writer does. Each `term_df` insert goes through `shard_writes.insert`, which pins
+`deduplicate_blocks_in_dependent_materialized_views = 1` (`mirrored_insert_settings`), so a
+retried delta adds no `term_changes` row twice within an hour, whatever the server's profile
+or `compatibility` level says. A retry in a later hour adds its terms to that hour, which
+the refresh reads again and writes with the same counts. The `content_term_stats` worker
+runs under the Postgres authority every `knowledge_content_term_stats_interval_seconds`
 (`server/knowledge/app/content_term_stats.py`), on each shard's writer service ([warehouse
 services](content-directory.md#warehouse-services)), since it carries and drops the hours
 its reads decide. A pass takes the shards in rounds, each shard's turn its oldest hour that

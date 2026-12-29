@@ -1,0 +1,57 @@
+{
+  "op": "knowledge.source.add",
+  "answer": {
+    "name": "acme-wiki",
+    "kind": "notion",
+    "namespace": "bench",
+    "items": [
+      {
+        "type": "workspace"
+      }
+    ],
+    "config": {},
+    "dry_run": true,
+    "probe": {
+      "documents": 3,
+      "more": false,
+      "sample": []
+    },
+    "access_rule": {
+      "reader_policy": "collection_wide",
+      "reason": "",
+      "stores_copy": true,
+      "later_matches": true,
+      "limits": []
+    },
+    "paths": [
+      {
+        "access": "namespace",
+        "needs_ack": true,
+        "word": ""
+      },
+      {
+        "access": "observed",
+        "needs_ack": false,
+        "word": "person_listing"
+      }
+    ],
+    "exposure": {
+      "roots": [
+        {
+          "id": "0123456789abcdef0123456789abcdee",
+          "title": "Handbook",
+          "kind": "page",
+          "items": 3
+        }
+      ],
+      "more_roots": 0,
+      "other": 0,
+      "counted": 3,
+      "complete": true,
+      "narrower": "not_reported",
+      "flagged": []
+    },
+    "reader_count": 12,
+    "ack_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+}

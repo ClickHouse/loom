@@ -872,13 +872,25 @@ never a narrowing's copies left in the namespace with no entry that withholds th
   the namespace address of a source whose latest registration, active or not, is
   mirrored answers `knowledge.restore` with `not_restorable`, and so does a copy the
   switch retired once no registration names its source, so no namespace copy of a
-  narrowed source is served again.
+  narrowed source is served again. Its preview names who loses reach: a namespace
+  source stores no list, so every reader of the namespace does. `losing_reach` holds the
+  subjects of the live grants on each place of the namespace's lineage (the namespace,
+  and for a collection the collections above it), at most 200 sorted, from one read of
+  those grants past every acknowledged write (`collection_readers.grants_on`) that the
+  narrowing's `readers` count reads too; a collection above it is listed only where
+  `sharing.roles` gives the caller viewer on it, as `grants.list` needs, and
+  `losing_reach_truncated` says the cut dropped a subject or a hidden collection grants
+  one not listed. `readers`, filled both ways, is the count `collection_readers` gives,
+  the one the source's acknowledgement stores, and
+  `decisions.move` the decisions mined from the copies a person confirmed or pinned, or
+  whose outcome was recorded, which the switch keeps (`decision_lineage.source_decisions`,
+  which reads no edit). None of them is in the hash.
 - **Widening** (`mirrored` to `namespace`) shows the copies to every reader of the
   namespace, so the call confirms it with the `preview_sha256` of its preview. The hash
   covers the change (the op, the org, the namespace, the source's name, id and row
   version, and the new access) and the live grants made on the namespace itself, to
-  whichever subject, read strongly: the grants the preview counts as `readers`. Who
-  reads by another path is in neither: a group's members, a grant on a collection the
+  whichever subject, read strongly. Who reads by another path is not in it, though the
+  preview's `readers` counts them: a group's members, a grant on a collection the
   namespace sits under, a service account that inherits its creator's grants, a token's
   own claims. A confirm that also changes the items, the selection or `max_documents`
   still matches: those change what is synced, not who reads it, and the assignment

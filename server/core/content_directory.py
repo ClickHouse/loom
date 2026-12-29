@@ -88,6 +88,18 @@ class NamespaceNotPlaced(RuntimeError):
     its first generation: only a bug causes it."""
 
 
+class NamespaceRestoring(BackendUnavailableError):
+    """503 `namespace_restoring`: a writer's namespace is being restored. Retry once the
+    restore ends."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "this namespace is being restored: retry once the restore ends",
+            reason="namespace_restoring",
+            retry_after_s=30,
+        )
+
+
 @dataclass(frozen=True)
 class ShardRange:
     """Writer buckets `first` to `last` of a namespace, held by `shard`."""
@@ -917,11 +929,7 @@ async def read_for_write(org: str, namespace: str) -> Entry:
             "an erasure of this namespace is running: retry once it finishes (erasure.status)"
         )
     if row.state == "restoring":
-        raise BackendUnavailableError(
-            "this namespace is being restored: retry once the restore ends",
-            reason="namespace_restoring",
-            retry_after_s=30,
-        )
+        raise NamespaceRestoring()
     return row
 
 

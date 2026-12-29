@@ -535,6 +535,11 @@ _PERSON_REFUSALS = [
         {"reason": "person_only", "refused_action": "collection_wide_ack"},
         "acknowledgement_person_only",
     ),
+    (
+        "consolidation",
+        {"reason": "person_only", "refused_action": "consolidation"},
+        "consolidation_person_only",
+    ),
 ]
 
 

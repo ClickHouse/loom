@@ -827,7 +827,8 @@ _ADMITS = {
 # one org. Every other caller asks the token's own org.
 _PASSES_AN_ORG = {("server/auth/jwt.py", "authenticate_token")}
 # The functions that ask it for a subject (`refuses_subject`) outside the decision's own
-# modules: each asks the account's own org, with the address the caller verified.
+# modules: each asks the account's own org, with the address the caller verified, those the
+# directory holds verified for the person, or the name alone.
 _ASKS_FOR_A_SUBJECT = {
     ("server/auth/oauth.py", "_redirect_with_code"),
     ("server/auth/oauth.py", "_account_for"),

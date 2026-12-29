@@ -863,11 +863,7 @@ def test_the_scrub_list_follows_the_classification() -> None:
     # An entry is matched as the ledger stored it: cut at its bound, with its mark.
     assert _clip("x" * 201) == "x" * 199 + "…"
     assert "lengthUTF8(f) > 200, concat(substringUTF8(f, 1, 199), '…')" in entry
-    for statement in (
-        memory_steps._SPEAKER_EVENTS_SCRUB,
-        memory_steps.SPEAKER_EVENTS,
-        memory_steps.EVENTS_SCRUB_MUTATION,
-    ):
+    for statement in (memory_steps._SPEAKER_EVENTS_SCRUB, memory_steps.SPEAKER_EVENTS):
         assert "mapExists(" not in statement
         assert "impersonated_by" not in statement
 

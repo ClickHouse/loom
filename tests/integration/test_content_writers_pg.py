@@ -25,7 +25,8 @@ and a restore code the version's stored vectors again under its group's index, a
 versions their code rows, and its close codes a narrowing again under the kept head's group;
 the bitmap rebuild after a group's deletion leaves no row holding its index, for more
 holders than one form field carries too; and the read of a version's vectors selects only
-the part holding it."""
+the part holding it. A logged batch's `term_df` deltas sent again under their tokens count
+once, in `term_df` and in each hour of `term_changes`, on any server profile."""
 
 from __future__ import annotations
 
@@ -63,6 +64,7 @@ from server.knowledge.domain.access_groups import (
 )
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.content_batch import Entry, Op, Read, StoredHead
+from server.knowledge.domain.content_postings import CORPUS_TERM
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.content_vectors import sign_code
 from server.knowledge.domain.segments import Segment
@@ -72,8 +74,20 @@ from server.knowledge.store import content_vectors as vector_store
 from server.knowledge.store import vector_codes as code_store
 from server.knowledge.store.content_postings import clear_mark, marks
 from server.settings import settings
-from tests.integration._content_shards import Shards, own_shards
-from tests.integration._resources import unique_org
+from tests.integration._content_shards import (
+    Shards,
+    own_shards,
+    refresh_term_stats,
+    shard_term_counts,
+    term_changes,
+    term_changes_unmerged,
+    term_stats,
+)
+from tests.integration._resources import (
+    LEVEL_WITH_THE_VIEW_SETTING_OFF,
+    add_insert_settings,
+    unique_org,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -188,6 +202,42 @@ async def test_a_write_lands_its_version_and_a_write_over_it_supersedes_it(
     stale = _write(entry, "quarterly numbers went sideways", Read(version, head.head_version))
     assert await cw.write(entry.org, entry.namespace, 0, [stale]) == [cb.Refusal.MOVED]
     assert len(await _logs(entry)) == 2 and b.batch == 2
+
+
+async def test_a_batch_sent_again_under_its_logged_tokens_counts_its_terms_once(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A logged batch's `term_df` deltas sent again under their logged tokens, through the
+    writer's leased insert, leave `term_df` as it was and `term_changes` with each term once
+    an hour: on the server's default profile, and at a `compatibility` level whose default
+    for the view's deduplication is 0. The term statistics then hold the first counts."""
+    entry = await _namespace(shards, "cw-resend")
+    shard_id = entry.shard_of_bucket(0)
+    shard = await content_directory.writer_client(shard_id)
+    async with term_changes_unmerged(shard):
+        written = _write(entry, "quarterly numbers went up and up")
+        assert await cw.write(entry.org, entry.namespace, 0, [written]) == [None]
+        [log] = await _logs(entry)
+        deltas: dict[str, list[dict[str, Any]]] = {}
+        for row in cb.rows_of(log.payload)["term_df"]:
+            deltas.setdefault(row.pop(cb.TERM_DF_TOKEN), []).append(row)
+        terms = {int(r["term"]) for rows in deltas.values() for r in rows}
+        first = await shard_term_counts(shard, entry.org_id, entry.ns_id)
+        assert set(first) == terms and CORPUS_TERM in terms
+        for level in (None, LEVEL_WITH_THE_VIEW_SETTING_OFF):
+            profile = f"compatibility {level}" if level else "the default profile"
+            with monkeypatch.context() as m:
+                if level:
+                    add_insert_settings(shard, m, {"compatibility": level})
+                with cw._sending(_bucket(entry)):
+                    for token, rows in deltas.items():
+                        await shard_writes.insert(shard, "term_df", rows, token)
+            assert await shard_term_counts(shard, entry.org_id, entry.ns_id) == first, profile
+            assert await term_changes(shard, entry.org_id, entry.ns_id) == {
+                (t, 1) for t in terms
+            }, profile
+    await refresh_term_stats([shard_id])
+    assert await term_stats(entry.org_id, entry.ns_id, shard_id) == first
 
 
 async def test_a_take_back_leaves_its_document_with_no_head(shards: Shards) -> None:

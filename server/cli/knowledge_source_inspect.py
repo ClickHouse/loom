@@ -404,7 +404,8 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
     def show(out: dict[str, Any]) -> None:
         recording = out.get("kind") == "recording"
         unprinted = INSPECT_UNPRINTED if recording else (*INSPECT_UNPRINTED, *RECORDING_ONLY)
-        for line in _text(_stuck_worded(out), INSPECT_BLOCKS, INSPECT_SECTIONS, unprinted):
+        worded = _who_reads_worded(_stuck_worded(out))
+        for line in _text(worded, INSPECT_BLOCKS, INSPECT_SECTIONS, unprinted):
             print(line)
         for line in (
             _history_fields(out)
@@ -521,6 +522,22 @@ def _is_stuck(row: Any) -> bool:
 def _stuck_repositories(out: dict[str, Any]) -> list[dict[str, Any]]:
     """The repositories of a github source's sync block whose listing is stuck at a page."""
     return [r for r in _repositories(out) if _is_stuck(r)]
+
+
+def _who_reads_worded(out: dict[str, Any]) -> dict[str, Any]:
+    """`out` with its `access_rule` led by `who_reads`, the label the source's card and the
+    dashboard's Who reads give its `reader_policy` (`sources.WHO_READS`); `out` itself for
+    a policy with no label."""
+    # Imported here: the domain module would load at every start of `loom`.
+    from server.knowledge.domain.sources import WHO_READS
+
+    rule = out.get("access_rule")
+    if not isinstance(rule, dict):
+        return out
+    label = WHO_READS.get(str(rule.get("reader_policy") or ""))
+    if label is None:
+        return out
+    return {**out, "access_rule": {"who_reads": label, **rule}}
 
 
 def _stuck_worded(out: dict[str, Any]) -> dict[str, Any]:

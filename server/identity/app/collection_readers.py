@@ -13,13 +13,18 @@ grants name are among them, never as the org's list.
 
 from __future__ import annotations
 
-from collections.abc import Sequence, Set
+from collections.abc import Collection, Sequence, Set
 from dataclasses import dataclass
 
 from server.auth import sharing
 from server.auth.bot_flags import is_person_subject
+from server.auth.context import current_auth
 from server.core.principals import EVERYONE, ORG_WIDE, PUBLIC, is_public
 from server.identity.store import grants as grants_repo
+from server.operations.base import Role
+
+# A live grant as `grants_on` reads it: (namespace, subject, rank).
+Grant = tuple[str, str, int]
 
 
 @dataclass(frozen=True)
@@ -74,21 +79,31 @@ async def readers(org: str, namespace: str) -> Readers:
     return (await readers_in(org, [namespace]))[namespace]
 
 
-async def readers_in(org: str, namespaces: Sequence[str]) -> dict[str, Readers]:
+async def readers_in(
+    org: str, namespaces: Sequence[str], *, grants_read: Sequence[Grant] | None = None
+) -> dict[str, Readers]:
     """`readers` of each of `namespaces`, in the reads of one `widened_in`."""
-    return {ns: w.before for ns, w in (await widened_in(org, namespaces, ())).items()}
+    found = await widened_in(org, namespaces, (), grants_read=grants_read)
+    return {ns: w.before for ns, w in found.items()}
 
 
 async def widened_in(
-    org: str, namespaces: Sequence[str], adding: Sequence[str]
+    org: str,
+    namespaces: Sequence[str],
+    adding: Sequence[str],
+    *,
+    grants_read: Sequence[Grant] | None = None,
 ) -> dict[str, Widened]:
     """The readers of each of `namespaces` before and after `adding` is granted there, and
-    the people that adds: one read of the grants on every lineage, the members of every
-    group named read once and, when either grants `everyone`, one count of the org's
-    people. `adding` holds no `public` grant, whose reach no count states."""
+    the people that adds: one read of the grants on every lineage, or `grants_read` when
+    the caller read them already (`grants_on`), the members of every group named read once
+    and, when either grants `everyone`, one count of the org's people. `adding` holds no
+    `public` grant, whose reach no count states."""
     lines = {ns: await lineage(org, ns) for ns in namespaces}
-    grants = await grants_repo.lineage_grants(
-        org, sorted({place for line in lines.values() for place in line})
+    grants = (
+        grants_read
+        if grants_read is not None
+        else await grants_on(org, [place for line in lines.values() for place in line])
     )
     held = {
         ns: {s.strip().lower() for s in sharing.reach_map(ns, [g for g in grants if g[0] in line])}
@@ -132,6 +147,22 @@ async def widened_in(
     return widened
 
 
+async def grants_on(org: str, places: Sequence[str]) -> list[Grant]:
+    """Each live grant on `places` as (namespace, subject, rank), as `widened_in` reads
+    them, past every write a replica acknowledged."""
+    return await grants_repo.lineage_grants(org, sorted(set(places)))
+
+
+async def listed_to_caller(org: str, collections: Collection[str]) -> set[str]:
+    """Of `collections`, those whose grants the request may list: where it holds viewer
+    or above, the role `grants.list` needs there; every one with no request bound."""
+    auth = current_auth()
+    if auth is None or not collections:
+        return set(collections)
+    roles = await sharing.roles(auth, org, sorted(collections))
+    return {ns for ns in collections if (roles.get(ns) or 0) >= Role.VIEWER}
+
+
 async def opened_publicly(org: str, namespace: str) -> bool:
     """Whether a live `public` grant on `namespace` itself opens it past any count of its
     readers: one on a collection above it opens only that collection."""
@@ -140,10 +171,13 @@ async def opened_publicly(org: str, namespace: str) -> bool:
 
 
 __all__ = [
+    "Grant",
     "Readers",
     "Widened",
     "below",
+    "grants_on",
     "lineage",
+    "listed_to_caller",
     "opened_publicly",
     "readers",
     "readers_in",

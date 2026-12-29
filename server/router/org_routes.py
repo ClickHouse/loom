@@ -27,7 +27,7 @@ from starlette.responses import JSONResponse
 
 from server.core import cell as cell_state
 from server.core import org_names
-from server.router import directory, orgs
+from server.router import bodies, directory, orgs
 
 if TYPE_CHECKING:
     from server.router.app import Router
@@ -127,9 +127,7 @@ class OrgRoutes:
         return JSONResponse(result)
 
     async def body(self, request: Request) -> dict[str, Any] | None:
-        from server.router.app import json_body
-
-        body = await json_body(request)
+        body = await bodies.json_body(request)
         return body if isinstance(body, dict) else None
 
     async def create(self, request: Request) -> JSONResponse:
