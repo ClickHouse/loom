@@ -500,18 +500,19 @@ complete.
 ## Summary view
 
 The summary view cuts a block until its JSON fits 1,000 characters or no cut is left. It
-lists only the sources that are not current and counts the rest in `sources_current`,
-lists a live source's leg (`live:<name>`) only when it was not searched, since the `live`
-leg's state and hits stand for the others, and drops the `vector` entries that used the
-configured method and were not skipped. While the block is too long it then cuts, in
-order: `connect_to_read` and `source_withheld` to five entries each and then one, each
-leg's `namespaces` to one name, `sources` to five and then one, each source to `name`,
-`kind` and `state`, each `vector` list to its skipped entries, each leg to `leg`, `state`,
-`reason`, `rerank` and its names, every remaining name, counting what it cut in
-`source_notes_more`, `namespaces_more` and `sources_more`, and finally a skipped
-reranker's `words`, keeping its `reason`. No cut touches
-`recheck_unavailable`, so an agent can tell each served hit that was not rechecked. The
-full view lists everything.
+measures the block with each leg's `ms` at six digits, so the cuts a block takes do not
+depend on how long its legs ran. It lists only the sources that are not current and
+counts the rest in `sources_current`, lists a live source's leg (`live:<name>`) only when
+it was not searched, since the `live` leg's state and hits stand for the others, and
+drops the `vector` entries that used the configured method and were not skipped. While
+the block is too long it then cuts, in order: `connect_to_read` and `source_withheld` to
+five entries each and then one, each leg's `namespaces` to one name, `sources` to five
+and then one, each source to `name`, `kind` and `state`, each `vector` list to its
+skipped entries, each leg to `leg`, `state`, `reason`, `rerank` and its names, every
+remaining name, counting what it cut in `source_notes_more`, `namespaces_more` and
+`sources_more`, and finally a skipped reranker's `words`, keeping its `reason`. No cut
+touches `recheck_unavailable`, so an agent can tell each served hit that was not
+rechecked. The full view lists everything.
 
 The bound holds for eight legs over 100 sources, three of them not current, where the
 memory, document and conversation legs each stop at the fan-out limit over 200
