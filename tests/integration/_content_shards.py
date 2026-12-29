@@ -106,19 +106,21 @@ async def shards(dsn: str) -> AsyncIterator[Shards]:
     finally:
         # A shared database keeps the rows, also of a setup that failed: replaced, no later
         # placement picks them, and no pass, backup or boot looks for their dropped databases.
-        async with content_directory.writing() as w:
-            for shard in registered:
-                await content_directory.set_shard_state(w, shard, content_directory.REPLACED)
-        host, _, port = writer.rpartition(":")
-        admin = ch.ContentShardClient(host, int(port), "default")
-        await admin.connect_once()
         try:
-            for database in databases:
-                await admin.execute(f"DROP DATABASE IF EXISTS {database} SYNC")
+            async with content_directory.writing() as w:
+                for shard in registered:
+                    await content_directory.set_shard_state(w, shard, content_directory.REPLACED)
         finally:
-            await admin.disconnect()
-        await ch.disconnect_content_shard_clients()
-        content_directory.clear()
+            host, _, port = writer.rpartition(":")
+            admin = ch.ContentShardClient(host, int(port), "default")
+            await admin.connect_once()
+            try:
+                for database in databases:
+                    await admin.execute(f"DROP DATABASE IF EXISTS {database} SYNC")
+            finally:
+                await admin.disconnect()
+            await ch.disconnect_content_shard_clients()
+            content_directory.clear()
 
 
 async def _unsent(org: str, seqs: list[int]) -> None:
