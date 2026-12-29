@@ -55,10 +55,10 @@ from server.observability import degradations
 
 log = logging.getLogger(__package__)
 
-# not a setting: the names of a query looked up, the replaced rows read a namespace and the
-# links followed from one replaced row
+# not a setting: the names of a query looked up and the replaced rows read a namespace
 NAMES_PROBED: Final = 4
 ROWS_READ: Final = 20
+# not a setting: the links followed from one replaced row
 HOPS_MAX: Final = 4
 
 _rank = attrgetter("rank_score")
