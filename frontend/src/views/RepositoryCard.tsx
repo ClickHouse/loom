@@ -1144,7 +1144,7 @@ export const RepositoryCard = memo(function RepositoryCard({
                     <RepoDocsList
                       org={docs.org}
                       docsNamespace={docs.namespace}
-                      repo={name}
+                      repo={card.repo}
                       writable={canCallOn("knowledge.add", docs, whoami)}
                       busy={anyBusy}
                       filesAreDocuments={documents?.enabled === true}

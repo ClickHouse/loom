@@ -1702,6 +1702,20 @@ describe("RepositoryCard — two remotes under one name", () => {
     expect(screen.getAllByRole("group", { name: /^Docs/ })).toHaveLength(2);
   });
 
+  it("a document added to either remote is addressed by the repository's name", async () => {
+    const user = userEvent.setup();
+    mount([...ROWS.original, ...ROWS.fork], []);
+    for (const namespace of ["code-shop", "code-fork"]) {
+      const docs = within(screen.getByRole("group", { name: `Docs · ${namespace}` }));
+      await user.click(await docs.findByRole("button", { name: "Add a document" }));
+      const dialog = await screen.findByRole("dialog");
+      await user.type(within(dialog).getByLabelText("Title"), "Runbook");
+      expect(dialog).toHaveTextContent("Saved as repo-doc://ClickHouse/ClickHouse/runbook");
+      await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    }
+  });
+
   it("a namespace named like an object's own property draws the card", () => {
     mount(remote("constructor"), []);
     expect(screen.getByRole("group", { name: "Docs" })).toBeInTheDocument();
