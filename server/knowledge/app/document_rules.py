@@ -71,7 +71,7 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# The lease kinds this module takes (the fault gate's census reads it): RULES_LEASE's.
+# The lease kinds this module takes, for the fault gate's census: the kind of RULES_LEASE.
 LEASE_KINDS: Final = ("document-rules",)
 RULES_LEASE_TTL_S = 30  # not a setting: one read and one insert
 RULES_LEASE_WAIT_S = 5  # not a setting: another setter of the same namespace
