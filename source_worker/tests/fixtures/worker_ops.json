@@ -951,6 +951,18 @@
               ],
               "type": "string"
             },
+            "acl_columns": {
+              "anyOf": [
+                {
+                  "maxLength": 32,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "contract": {
               "const": 1,
               "type": "integer"

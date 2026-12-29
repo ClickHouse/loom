@@ -83,7 +83,6 @@ from server.memory.api.models_crud import (
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_labels import disclosure_sent
-from server.memory.api.models_trust import QuoteOut, RevisionSource
 from server.memory.app import (
     decision_mirror,
     graph_write_marks,
@@ -107,6 +106,7 @@ from server.memory.app.code_state import (
 from server.memory.app.decision_trust import (
     RowTrust,
     apply_row_trust,
+    keep_item_words,
     masked_revision,
     row_trust,
 )
@@ -1267,25 +1267,18 @@ async def _per_item_get(input: MemoryGetInput, fallback_at_once: bool) -> Memory
 def _item_words(
     out: MemoryGetOutput | MemoryGetByIdOutput, trust: RowTrust, mirror: str, item: str
 ) -> None:
-    """Keep on `out`, a per-item decision of `mirror` read alone, its outcome quote and
-    check flags only when `trust` read the quote said in `item`, the item it governs from
-    (`decision_mirror.said_in_item`), as a search hit of it keeps them; and its proposed
-    revision's source, quotes and changed text only when the revision was stated in
-    `item`."""
+    """Keep on `out`, a per-item decision of `mirror` read alone, the words of `item`, the
+    item it governs from, alone, as `trust` read where its quote and its proposed revision
+    were said (`keep_item_words`), as a search hit and a review queue row of it keep
+    them."""
     fields = trust.fields
-    quoted = fields.quote_source if fields is not None else None
-    if not decision_mirror.said_in_item(quoted, mirror, item):
-        decision_mirror.withhold_words(out)
-    stated = fields.revision_source if fields is not None else None
-    rev = out.proposed_revision
-    if rev is not None and not decision_mirror.said_in_item(stated, mirror, item):
-        # Stated in another item, whose list did not admit the caller: its source by its
-        # origin and its quotes by their said times alone, and the fields it changes.
-        quotes = [QuoteOut(text="", said_at=q.said_at) for q in rev.quotes]
-        source = RevisionSource(origin=rev.source.origin)
-        out.proposed_revision = masked_revision(
-            rev.model_copy(update={"source": source, "quotes": quotes})
-        )
+    keep_item_words(
+        out,
+        quoted=fields.quote_source if fields is not None else None,
+        stated=fields.revision_source if fields is not None else None,
+        mirror=mirror,
+        item=item,
+    )
 
 
 async def _read_flagged_fields(

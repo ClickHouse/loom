@@ -43,6 +43,7 @@ from typing import Final
 
 from server.core import ch, content_directory, governance_journal, leases, org_registry, pg
 from server.core.content_directory import Entry, NamespaceNotPlaced
+from server.knowledge.app import org_lists
 from server.knowledge.store import content_vectors as store
 from server.settings import settings
 from server.workers import pass_context
@@ -148,11 +149,15 @@ async def _count(entry: Entry, deltas: list[_Delta]) -> None:
 
 async def _retire(entry: Entry) -> Entry:
     """Delete the spaces `entry` retires on each shard of the namespace once a read of its
-    row confirms it still retires them, then clear them. A row left serving one model
-    starts the next switch, in the same transaction. The row as it then stands, or
-    `entry` when the row moved on."""
+    row confirms it still retires them and no org set holds their members, which the
+    masking pass takes out first (`org_lists.retire`), then clear them. A row left serving
+    one model starts the next switch, in the same transaction. The row as it then stands,
+    or `entry` when the row moved on or a set still holds a space."""
     if not await content_directory.unchanged(entry):
         return entry
+    for model in entry.retired:
+        if await org_lists.holds(entry, model):
+            return entry
     with governance_journal.not_journalled("knowledge.model_switch"):
         for shard in entry.shard_ids():
             client = await content_directory.writer_client(shard)
@@ -165,6 +170,8 @@ async def _retire(entry: Entry) -> Entry:
                     org=entry.org,
                     namespace=entry.namespace,
                 )
+    for model in entry.retired:
+        await org_lists.space_deleted(entry, model)
     async with content_directory.writing() as w:
         done = await content_directory.set_models(w, entry, entry.models, ())
         if done is not None and len(done.models) == 1:

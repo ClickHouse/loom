@@ -85,6 +85,10 @@ READS = {
         "review list --kind owner_inactive --namespace team",
         "it lists the decisions whose owner left, every departed owner's",
     ),
+    "decision_owner_unadmitted": (
+        "review list --kind owner_unadmitted --namespace team",
+        "it lists the private decisions whose owner can no longer read them",
+    ),
     "decision_orphaned": (
         "review purge-orphaned --namespace team",
         "it counts the collection's orphaned decisions and prints the hash a purge takes",
@@ -731,6 +735,35 @@ def test_a_collections_orphaned_decisions_print_their_count(
     ]
 
 
+def test_the_decisions_whose_owner_lost_access_print_their_count(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the collection's one entry of private decisions whose owner can no longer
+    read them prints its state in place of its count, or names a person or a decision."""
+    entries = [
+        WorklistEntry(
+            kind="decision_owner_unadmitted",
+            target_kind="memory",
+            target_key="",
+            agent="-",
+            ref="",
+            revision=None,
+            state="open",
+            label="Decisions whose owner lost access",
+            waiting_since=AT,
+            open_count=2,
+        ),
+    ]
+    _wired(monkeypatch, tmp_path, _Server(entries=entries))
+    code, out, err = _run(capsys, "--kind", "decision_owner_unadmitted")
+    assert (code, err) == (0, "")
+    assert out.split("\n")[-3:] == [
+        "decision_owner_unadmitted: 1 of 1 listed",
+        "  -  Decisions whose owner lost access  2 open  memory -  waiting 3d",
+        "",
+    ]
+
+
 def test_a_memory_that_reads_for_nobody_prints_the_call_that_deletes_it(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -932,8 +965,8 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         " row's first cell, listed with `--kind extractor_audit_due`; label its samples on"
         " Review queue → Link audits in the dashboard)"
     )
-    # Twenty-three kinds have a command that reads one row, each a kind the server declares.
-    assert len(READS) == 23
+    # Twenty-four kinds have a command that reads one row, each a kind the server declares.
+    assert len(READS) == 24
     assert set(cli_worklist.READ_COMMANDS) == set(READS) <= set(BY_NAME)
     # A settle command is the server CLI's, for a kind no command reads.
     assert set(cli_worklist.SETTLE_COMMANDS) == set(SETTLES) <= set(BY_NAME) - set(READS)
@@ -1095,6 +1128,7 @@ def test_the_commands_it_prints_parse(
         "discussion_decision": ("review", "show"),
         "decision_owner_inactive": ("review", "list"),
         "decision_orphaned": ("review", "purge-orphaned"),
+        "decision_owner_unadmitted": ("review", "list"),
         "proposal": ("proposals", "show"),
         "learning": ("learnings", "show"),
         CURATOR_DRAFT_KIND: ("learnings", "show"),

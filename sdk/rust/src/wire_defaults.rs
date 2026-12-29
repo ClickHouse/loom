@@ -8506,8 +8506,14 @@ fn default_decision_review_output_reopened() -> bool {
 fn default_decision_review_output_as_admin() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_decision_review_output_review_rule() -> DecisionReviewOutputReviewRule {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_decision_review_output_stored_people() -> Option<DecisionPeopleOut> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_decision_review_output_dry_run() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_decision_review_queue_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -8659,8 +8665,17 @@ fn default_returned_out_by_you() -> bool {
 fn default_queue_row_returned() -> Option<ReturnedOut> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_queue_row_access() -> QueueRowAccess {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_decision_review_queue_output_older_total() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_decision_review_queue_output_no_reviewer_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_decision_review_queue_output_no_reviewer_capped() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_decision_review_queue_output_next_cursor() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -12788,6 +12803,9 @@ fn default_knowledge_source_access_rule_acknowledgement(
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_access_rule_acknowledgement_due_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_access_rule_acknowledgement_needed() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_access_rule_upstream_rights(

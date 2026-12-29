@@ -487,6 +487,21 @@ MECHANISMS: tuple[Mechanism, ...] = (
             ),
         )
     ),
+    # The org lists' code rows and their check's lease, whose cases land with the vector
+    # search's.
+    Mechanism(
+        name="org lists",
+        protects=(
+            "an org list's sums hold each re-listed member once, and its rows are read only"
+            " where a search's slices could read them"
+        ),
+        code=("server/knowledge/app/org_lists.py",),
+        tests=(),
+        cases={},
+        shard_tables=("vector_codes_org",),
+        leases=("content-org-lists",),
+        owner="resident-vector-search",
+    ),
     # The masking and compaction passes, whose cases (cases.PLAN) land with the content
     # profile.
     Mechanism(
