@@ -114,21 +114,23 @@ def _section_start(row: _Declaration, first: int) -> int:
     return max(row.start, min(first, row.end - file_passages.SECTION_LINES + 1))
 
 
-def _check_reads(tree: ast.Module, keys: set[bytes], sites: dict[str, Site]) -> None:
-    # A use in an unindexed or nested scope may be the one that made
-    # the link. Check both the indexed section and the one we can show.
+def _check_reads(text: str, keys: set[bytes], sites: dict[str, Site]) -> None:
+    # A link records a section, not the token that made it. Require the
+    # checked name to be the only spelling there, including dotted names,
+    # imports and unindexed scopes. Count the displayed lines too.
     if not keys:
         return
     counts: Counter[tuple[bytes, int]] = Counter()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id.isupper():
-            name = _digest(node.id)
-            if name in keys:
-                counts[name, node.lineno] += 1
+    for number, content in enumerate(text.split("\n"), 1):
+        for word in re.findall(r"\b[A-Z_]\w*\b", content, re.ASCII):
+            if word.isupper() and (name := _digest(word)) in keys:
+                counts[name, number] += 1
     size = file_passages.SECTION_LINES
     ambiguous: set[bytes] = set()
     for site in sites.values():
         for name, line in site.loads:
+            if name not in keys:
+                continue
             first = (line - 1) // size * size + 1
             start = _section_start(site.declaration, first)
             span = range(min(first, start), max(first, start) + size)
@@ -175,12 +177,14 @@ def sites(
     }
     paths: set[str] = set()
     keys: dict[str, set[bytes]] = defaultdict(set)
+    reads: dict[str, set[bytes]] = defaultdict(set)
     for group in links.values():
         for link in group:
             a, b = (link.a, link.b) if link.from_left else (link.b, link.a)
             if link.kind == "state" and (a, link.symbol) in names:
                 keys[a].add(link.symbol)
                 keys[b].add(link.symbol)
+                reads[b].add(link.symbol)
             elif link.kind in ("typed", "construct") and (a, b, link.symbol) in calls:
                 paths.update((a, b))
     paths.update(keys)
@@ -199,7 +203,7 @@ def sites(
             module = path[:-3].replace("/", ".") if "/" in path else "/" + path
             tree = source_tree(path, sources, trees)
             sites_by_name = dict(_definitions(path, tree, module, rows, keys[path], targets))
-            _check_reads(tree, keys[path], sites_by_name)
+            _check_reads(sources[path], reads[path], sites_by_name)
             verified.update(sites_by_name)
     except (SyntaxError, ValueError, OverflowError, RecursionError):
         return {}

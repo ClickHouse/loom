@@ -394,8 +394,8 @@ the caller and target declarations. For `matching_key_spelling`, they
 cover the named declaration and a short section in another file that
 uses the same spelling. Each section needs eight lines of context inside
 the function or method that reads the key. Two separate sections can
-match. Overlapping sections and repeated reads within one section make
-the association ambiguous. Inspect the source to
+match. The lookup declines overlapping sections or a repeated spelling
+in the original or displayed section, even in a comment. Inspect the source to
 check binding and runtime behavior. The lookup runs locally and leaves
 the shortlist unchanged.
 

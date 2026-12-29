@@ -100,6 +100,28 @@ def test_a_key_section_stays_inside_the_reader(padding: int, read_first: bool) -
     assert not local.shortlist(_KEY, expected_commit=_REV)
 
 
+@pytest.mark.parametrize(
+    "previous",
+    [
+        "def before(obj):\n    return obj.SAVE_CHANGES\n",
+        "\n" * 6 + "def before(obj):\n    return (obj\n        .SAVE_CHANGES)\n",
+        "def before(obj):\n    obj.SAVE_CHANGES *= 2\n",
+        "def before(obj):\n    del obj.SAVE_CHANGES\n",
+        "from obj.SAVE_CHANGES import other\n",
+    ],
+)
+@pytest.mark.parametrize("item", ["log(SAVE_CHANGES)", "table[SAVE_CHANGES]"])
+def test_a_neighboring_member_cannot_lend_its_link_to_a_bare_name(previous: str, item: str) -> None:
+    reader = (
+        previous
+        + f"def flush(table):\n    item = {item}\n"
+        + "    pass\n" * 5
+        + "    return item\n"
+    )
+    local = _local({_BATCH: _DECLARATION, _DRIVER: reader}, ())
+    assert not local.declaration_evidence(_KEY, expected_commit=_REV)
+
+
 def test_a_shifted_section_cannot_include_a_second_load_in_a_closure() -> None:
     reader = (
         "\n" * 5
@@ -122,6 +144,7 @@ def test_a_shifted_section_cannot_overlap_another_read() -> None:
     [
         "def other(table):\n    return table[SAVE_CHANGES]\n",
         "result = table[SAVE_CHANGES]\n",
+        "# previous reader uses SAVE_CHANGES\n",
         "def outer(table):\n    def nested():\n        return table[SAVE_CHANGES]\n",
         "def outer(table):\n    return lambda: table[SAVE_CHANGES]\n",
         "def outer(table, key=SAVE_CHANGES):\n    return table[key]\n",
