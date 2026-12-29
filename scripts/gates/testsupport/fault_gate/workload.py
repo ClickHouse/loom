@@ -52,12 +52,6 @@ TAKEN_S = 1800.0
 # How long after its answer was lost an erasure request may still get its row: a live server
 # waits 5 s for a saga's session (LOOM_PG_ACQUIRE_WAIT_MS), then writes it.
 LOST_S = 10.0
-# The local rung's preload calls in flight, and the memories of one. Under the Postgres
-# authority a call's rows must be published within its lease (LOOM_PG_PUBLISH_LEASE_SECONDS,
-# 5 s), or they are sent again beside the next calls' and the publication falls behind for
-# good: on a runner's four CPUs four calls of 500 took 13 s.
-PRELOAD_CALLS = 2
-PRELOAD_ENTRIES = 100
 # Documents in one of the preload's knowledge.bulk_add calls.
 DOCS_PER_CALL = 25
 # The chunks the server cuts one of those documents into.
@@ -288,7 +282,7 @@ class Workload:
         orgs: tuple[str, ...] = schedule.ORGS,
         rates: Mapping[str, Mapping[str, float]] | None = None,
         connections: int = 200,
-        preload_calls: int = PRELOAD_CALLS,
+        preload: tuple[int, int] = schedule.PRELOAD,
         bounded: bool = False,
     ) -> None:
         self.seed = seed
@@ -303,7 +297,7 @@ class Workload:
         # "write" and "read" -> op -> requests a second over every org; None for the local
         # rung's shares at WRITES_PER_S and READS_PER_S.
         self.rates = rates
-        self.preload_calls = preload_calls
+        self.preload_calls, self.preload_entries = preload
         self.bounded = bounded
         self.ledger = Ledger()
         self.client = Client(Tokens(), connections)
@@ -984,12 +978,12 @@ class Workload:
         """`memories` through memory.bulk_set, documents until `chunks` chunks, `turns` raw
         turns over the sessions, one write of each kind in every scope a fault erases, and
         two meetings an org. A call the servers do not take within RESEND_S ends the run."""
-        gate = asyncio.Semaphore(self.preload_calls)
+        gate, entries = asyncio.Semaphore(self.preload_calls), self.preload_entries
         per_ns = max(1, memories // (len(self.orgs) * len(schedule.NAMESPACES)))
 
         async def bulk(org: str, ns: str, start: int) -> None:
             async with gate:
-                keys = [f"p-{i}" for i in range(start, min(start + PRELOAD_ENTRIES, per_ns))]
+                keys = [f"p-{i}" for i in range(start, min(start + entries, per_ns))]
                 await self._taken(lambda: self.bulk_set(org, ns, keys))
 
         # Calls in flight together go to different namespaces: under the Postgres authority a
@@ -998,7 +992,7 @@ class Workload:
         await asyncio.gather(
             *(
                 bulk(o, ns, s)
-                for s in range(0, per_ns, PRELOAD_ENTRIES)
+                for s in range(0, per_ns, entries)
                 for ns in schedule.NAMESPACES
                 for o in self.orgs
             )

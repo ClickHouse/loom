@@ -28,13 +28,25 @@ CASES = (
 )
 
 # Each profile's job timeout in .github/workflows/fault-gate.yml, past its budget.
-JOB_TIMEOUT_MIN = {"postgres": 280, "clickhouse": 265, "lite": 80, "content": 185}
+JOB_TIMEOUT_MIN = {"postgres": 250, "clickhouse": 215, "lite": 80, "content": 155}
 # The leakage file, serial: the tenant-isolation job, on the same runner, takes 41 to 65
 # minutes for it and one short file.
 LEAKAGE_MIN = 75
-# The preload of the replicated profiles: its 100,000 memories and 20,000 chunks took 15
-# minutes with six CPUs for the whole deployment, and a runner has four.
+# The preload's minutes for 100,000 memories and 20,000 chunks on a runner's four CPUs, under
+# ClickHouse alone and under the Postgres authority, which stores about 60 memories a second.
 PRELOAD_MIN = 25
+PRELOAD_PG_MIN = 45
+# The preload's memory.bulk_set calls in flight, each worth a CPU of work or more, and the
+# memories of one. Under the Postgres authority a call's rows must be published within its
+# lease (LOOM_PG_PUBLISH_LEASE_SECONDS, 5 s), or they are sent again beside the next calls'
+# and the publication falls behind for good, so there the calls are few and small. A hosted
+# rung's org has 50 memories a namespace, one call's.
+PRELOAD = (4, 500)
+PRELOAD_PG = (2, 100)
+PRELOAD_HOSTED = (8, 50)
+# An oracle of the replicated profiles: on a runner it reads back the preload's 5,000
+# documents, one a call, in half of its 11 minutes.
+ORACLE_MIN = 14
 # A worker pass deadline the org stop wait can wait out within F4.
 MAX_DEADLINE_S = 900.0
 # The lease TTL's floor (catalog: supervisor_lease_ttl_s ge=24); two terms are 48 s.
@@ -193,7 +205,7 @@ def timeline(seed: int, profile: str) -> tuple[Phase, ...]:
 def _postgres(victim: int) -> tuple[Phase, ...]:
     return (
         Phase("setup", 20),
-        Phase("preload", PRELOAD_MIN, (Step("preload"), Step("workload_start"))),
+        Phase("preload", PRELOAD_PG_MIN, (Step("preload"), Step("workload_start"))),
         Phase(
             "F1a",
             4,
@@ -276,11 +288,11 @@ def _postgres(victim: int) -> tuple[Phase, ...]:
             ),
         ),
         Phase("quiesce 1", 10, (Step("quiesce"),)),
-        Phase("oracle 1", 9, (Step("oracle"),)),
+        Phase("oracle 1", ORACLE_MIN, (Step("oracle"),)),
         _leakage(),
         _f4(registry=True),
         Phase("quiesce 2", 10, (Step("quiesce"),)),
-        Phase("oracle 2", 10, (Step("oracle"),)),
+        Phase("oracle 2", ORACLE_MIN, (Step("oracle"),)),
         Phase("teardown", 2),
     )
 
@@ -332,7 +344,7 @@ def _clickhouse(victim: int) -> tuple[Phase, ...]:
             ),
         ),
         Phase("quiesce 1", 10, (Step("quiesce"),)),
-        Phase("oracle 1", 9, (Step("oracle"),)),
+        Phase("oracle 1", ORACLE_MIN, (Step("oracle"),)),
         _f4(registry=False),
         Phase("quiesce 2", 10, (Step("quiesce"),)),
         Phase(
@@ -340,7 +352,7 @@ def _clickhouse(victim: int) -> tuple[Phase, ...]:
             LEAKAGE_MIN,
             (Step("restart_bc", args={"workers": "off"}), Step("leakage")),
         ),
-        Phase("oracle 2", 10, (Step("oracle"),)),
+        Phase("oracle 2", ORACLE_MIN, (Step("oracle"),)),
         Phase("teardown", 2),
     )
 
@@ -354,12 +366,12 @@ def _content(_: int) -> tuple[Phase, ...]:
 
     return (
         Phase("setup", 22),
-        Phase("preload", PRELOAD_MIN, (Step("preload"), Step("workload_start"))),
+        Phase("preload", PRELOAD_PG_MIN, (Step("preload"), Step("workload_start"))),
         *(case.phase for case in content_cases.CASES.values()),
         Phase("quiesce", 10, (Step("quiesce"),)),
-        Phase("oracle 1", 10, (Step("oracle"),)),
+        Phase("oracle 1", ORACLE_MIN, (Step("oracle"),)),
         _leakage(),
-        Phase("oracle 2", 10, (Step("oracle"),)),
+        Phase("oracle 2", ORACLE_MIN, (Step("oracle"),)),
         Phase("teardown", 2),
     )
 
@@ -421,15 +433,17 @@ def _f2() -> Phase:
 
 def _f5(victim: int, *, after: str) -> Phase:
     """A web worker of server A killed during a bulk_set burst, then the lease holder's
-    process group (under the Postgres authority, during a delivery pass). The phase ends
-    once a server took the lease over, which its next fault stops the holder of."""
+    process group (under the Postgres authority, during a delivery pass, which a burst gives
+    rows to deliver). The phase ends once another server holds the lease, since F6 stops its
+    holder. Its budget holds the wait for the pass, a server's boot and the lease's term."""
     return Phase(
         "F5",
-        3,
+        4,
         (
             Step("bulk_burst", 0),
             Step("kill_web_worker", 5, opens="F5.web", args={"worker": victim}),
             Step("restart_server_a", closes="F5.web"),
+            *((_burst(60),) if after else ()),
             Step("kill_holder", 60, opens="F5.holder", after=after),
             Step("restart_killed", closes="F5.holder"),
             Step("wait_holder"),
@@ -546,7 +560,9 @@ def hosted(seed: int, oracle_min: float, lease_ttl_s: int) -> tuple[Phase, ...]:
                 Step("wait_pods_ready", closes="F5.web"),
                 Step("delete_holder_pod", 120, opens="F5.holder", after="delivery_pass"),
                 Step("wait_pods_ready", closes="F5.holder"),
-                Step("wait_holder"),
+                # The replacement pod has the deleted one's name, so the holder's name does
+                # not tell them apart; the lease's term does.
+                Step("wait_new_term"),
             ),
         ),
         Phase(
