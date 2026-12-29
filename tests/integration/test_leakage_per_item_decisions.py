@@ -87,6 +87,12 @@ async def test_a_per_item_decision_read_alone_reaches_only_a_reader_its_item_s_l
     unmined: ItemDecisions,  # noqa: F811
     mint_test_token: Any,
 ) -> None:
+    """Fails when x, whom the item's list admits, is not served the decision by id and by
+    key under `eng` with `access: per_item` and no label view, or an answer names the
+    mirror; or when r, o or b, none of whom the list admits, is answered other than as
+    for an unknown id or key (a 403 that tells the id exists, a `mirrored` mark, other
+    store parts of `Server-Timing`), or gets a different folded list for filters that
+    match the decisions than for ones that match nothing."""
     w = unmined
     await w.mine()
     held = await w.decisions()

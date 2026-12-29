@@ -989,7 +989,8 @@ first reads twice its `limit` of those decisions (1,000 at most). When that read
 back full and holds a decision you are admitted to, the page stops before the
 collection's rows older than the last decision it read, so it may hold fewer entries
 than `limit` with `truncated` set; keep paging. When it comes back full with none you
-are admitted to and the page takes all of them, the page reads on, up to 1,000 a page.
+are admitted to and the page takes all of them, or would end the list short of them,
+the page reads on, up to 1,000 a page.
 A decision you are admitted to behind more than 1,000 you are not comes on a later page
 after older collection rows, or not at all once the collection's rows end first; a
 narrower filter, such as `prefix` or `contains`, reaches it. `total`

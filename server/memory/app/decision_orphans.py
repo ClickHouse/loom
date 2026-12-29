@@ -24,7 +24,7 @@ from datetime import datetime
 from typing import Final
 
 from server.core import namespace_write_marks
-from server.core.ch import decision_reads, get_client, own_write_reads
+from server.core.ch import decision_reads, own_write_reads
 from server.core.errors import PreconditionFailedError
 from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.api.models_decision import (
@@ -32,7 +32,6 @@ from server.memory.api.models_decision import (
     DecisionPurgeOrphanedOutput,
 )
 from server.memory.app import decision_mirror
-from server.memory.app.decisions import parse_record_json
 from server.memory.domain.lineage import (
     EXTRACTOR_WRITER,
     ORPHANED_CAUSE,
@@ -40,8 +39,8 @@ from server.memory.domain.lineage import (
     orphan_marked,
 )
 from server.memory.domain.worklist import DECISION_ORPHANED, Caller, Entry
-from server.memory.store import active_decision_records, decision_sources
 from server.memory.store import decision_orphans as store
+from server.memory.store import decision_sources
 from server.settings import settings
 
 # not a setting: the most orphaned decisions one count reads and one purge takes; past it
@@ -114,16 +113,16 @@ async def mark(org: str, mirror: str, memory_keys: Sequence[str]) -> int:
     cascade's purge: the edges of theirs that take the mark (`_to_mark`), any
     incarnation's, written `retired` with cause `orphaned` and their quotes, speaker and
     check flags emptied, only at the version read; then the mirror's write mark touched,
-    so the cascade sweeps it at its next pass. A key whose active record names a governing
-    item again, handed back to an item a presenter lists since the keys were read, is
-    left unmarked (`_still_orphaned`): the cascade deletes a marked key whatever its head.
-    Answers the keys with a marked edge after the write: a key each of whose edges was
-    rewritten since the read, or with no edge to take the mark, stays orphaned for the
-    next call."""
-    # The record and edge reads choose what the cascade erases, so they run as decision
+    so the cascade sweeps it at its next pass. The keys are read again under the
+    predicate that listed them (`store.still_orphaned`), and one a presenter's list
+    governs again since, or written again or deleted, is left unmarked: the cascade
+    deletes a marked key whatever its head. Answers the keys with a marked edge after the
+    write: a key each of whose edges was rewritten since the read, or with no edge to
+    take the mark, stays orphaned for the next call."""
+    # The predicate and edge reads choose what the cascade erases, so they run as decision
     # reads.
     with own_write_reads(), decision_reads():
-        still = await _still_orphaned(org, mirror, memory_keys)
+        still = await store.still_orphaned(org, mirror, memory_keys)
         if not still:
             return 0
         keys = [(mirror, *EXTRACTOR_WRITER, k) for k in still]
@@ -137,18 +136,6 @@ async def mark(org: str, mirror: str, memory_keys: Sequence[str]) -> int:
         after = await decision_sources.edges_of_decisions(org, keys)
     namespace_write_marks.touch(org, mirror, "memory")
     return sum(orphan_marked(of_key) for of_key in after.values())
-
-
-async def _still_orphaned(org: str, mirror: str, memory_keys: Sequence[str]) -> list[str]:
-    """The keys of `memory_keys` whose active record in `mirror` governs from no item, read
-    again as written: none of a key relisted, or written again or deleted, since the keys
-    were read."""
-    held = await active_decision_records(org, mirror, list(memory_keys), ch=get_client())
-    return [
-        r.memory_key
-        for r in held
-        if not decision_mirror.governing_item(parse_record_json(r.record_json))
-    ]
 
 
 def _to_mark(edges: Sequence[LineageEdge]) -> list[LineageEdge]:

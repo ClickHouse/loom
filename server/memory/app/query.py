@@ -549,9 +549,7 @@ async def _handle_memory_list(
     )
     preview_chars = _preview_chars(input)
     # A per-item decision's label view would name the mirror.
-    labelled = [r for r in rows if _row_ref(r) not in per_item]
-    label_views = await _label_views(input.org, labelled)
-    labelled_ids = {id(r) for r in labelled}
+    label_views = await _label_views(input.org, [r for r in rows if _row_ref(r) not in per_item])
     out = MemoryListOutput(
         total=total,
         today=today,
@@ -562,9 +560,9 @@ async def _handle_memory_list(
         entries=[
             _MemoryListEntry(
                 memory_key=r.memory_key,
-                access="" if id(r) in labelled_ids else decision_mirror.PER_ITEM,
+                access=decision_mirror.PER_ITEM if mirrored else "",
                 memory_id=str(r.memory_id),
-                label=label_views.get(str(r.memory_id)) if id(r) in labelled_ids else None,
+                label=None if mirrored else label_views.get(str(r.memory_id)),
                 memory_type=r.memory_type,
                 confidence=r.confidence,
                 version=r.version,
@@ -604,7 +602,9 @@ async def _handle_memory_list(
                 instruction_refs=refs.get(str(r.memory_id), []),
                 fact_scope_label=person_label(input.org, r.tags, r.actor),
             )
-            for r, (pv, pcut) in ((r, _preview_for_list(r, preview_chars)) for r in rows)
+            for r, mirrored, (pv, pcut) in (
+                (r, _row_ref(r) in per_item, _preview_for_list(r, preview_chars)) for r in rows
+            )
         ],
         truncated=truncated,
         rows_read=rows_read,
@@ -613,11 +613,7 @@ async def _handle_memory_list(
     if mode == "ask" and leg is not None:
         out.applied.append(_not_folded())
     pairs = list(zip(out.entries, rows, strict=True))
-    await apply_page_trust(input.org, pairs, want=wanted_trust_fields(input.fields))
-    for entry in out.entries:
-        if entry.access:
-            # A list reads no quoted document, so no quote is known said in its item.
-            decision_mirror.withhold_words(entry)
+    await _page_trust(input, pairs)
     await mark_protected(input.org, pairs)
     if code_states:
         set_states(out.entries, await read_states("memory.list", input.org, rows))
@@ -626,6 +622,16 @@ async def _handle_memory_list(
             input.org, input.namespace, pairs, narrowed=scope.narrowed, by=input._marks_by
         )
     return _project_entries(out, keep)
+
+
+async def _page_trust(input: MemoryListInput, pairs: list[tuple[_MemoryListEntry, Any]]) -> None:
+    """Set the trust fields of a page's entries (`apply_page_trust`), with no check flags
+    on a per-item decision: a list reads no quoted document, so none of its words is known
+    said in the item it governs from (`decision_mirror.withhold_words`)."""
+    await apply_page_trust(input.org, pairs, want=wanted_trust_fields(input.fields))
+    for entry, _row in pairs:
+        if entry.access:
+            decision_mirror.withhold_words(entry)
 
 
 # The private notes the first page of a team's list carries; `private_to` reads the rest.

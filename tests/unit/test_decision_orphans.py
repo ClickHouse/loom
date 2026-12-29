@@ -8,10 +8,8 @@ plan, and phase 1 writing no edge that already carries the mark."""
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from datetime import datetime
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -219,6 +217,36 @@ def test_the_predicate_reads_no_edge_address_or_source() -> None:
     assert re.findall(r"\b(state|cause)\b", edges) == ["state", "cause"]
 
 
+@pytest.mark.asyncio
+async def test_the_mark_reads_its_keys_again_under_the_predicate_that_listed_them() -> None:
+    """Fails when the purge's read of its keys before the mark tests them by another rule
+    than the one that counted them, or under the caller's label scope: a key it drops is
+    never marked and the count never falls, and a key it keeps that is no longer orphaned
+    (no scope, relisted, marked) is deleted. Each of the predicate's three reads takes the
+    keys, so none reads the whole mirror; no key, no read."""
+    from server.memory.store import decision_orphans as store
+
+    class _CH:
+        def __init__(self) -> None:
+            self.sql: list[str] = []
+            self.params: dict[str, Any] = {}
+
+        async def query_all(
+            self, sql: str, params: dict[str, Any] | None = None
+        ) -> list[dict[str, Any]]:
+            self.sql.append(sql)
+            self.params = dict(params or {})
+            return [{"memory_key": "k1"}]
+
+    ch = _CH()
+    assert await store.still_orphaned(ORG, MIRROR, [], ch=ch) == [] and ch.sql == []  # type: ignore[arg-type]
+    assert await store.still_orphaned(ORG, MIRROR, ("k1", "k2"), ch=ch) == ["k1"]  # type: ignore[arg-type]
+    [sql] = ch.sql
+    keyed = " AND memory_key IN {keys:Array(String)}"
+    assert sql.count(keyed) == 3 and sql.replace(keyed, "") == store._ORPHANED
+    assert ch.params["keys"] == ["k1", "k2"] and ch.params["mirror"] == MIRROR
+
+
 @dataclass
 class _Purge:
     found: list[tuple[str, str]]
@@ -327,20 +355,13 @@ class _Edge:
 
 
 def _governed(monkeypatch: pytest.MonkeyPatch, items: dict[str, str] | None = None) -> None:
-    """The active record of each key the mark is given governs from no item, or from the
-    item `items` names for it; the keys asked for."""
+    """Each key the mark is given is still orphaned, but one `items` names a governing
+    item for."""
 
-    async def active_decision_records(org: str, mirror: str, keys: list[str], **_: Any) -> Any:
-        record = {"scope": "C0456"}
-        return [
-            SimpleNamespace(
-                memory_key=k,
-                record_json=json.dumps(record | {"origin_item": (items or {}).get(k, "")}),
-            )
-            for k in keys
-        ]
+    async def still_orphaned(org: str, mirror: str, keys: list[str], **_: Any) -> list[str]:
+        return [k for k in keys if not (items or {}).get(k)]
 
-    monkeypatch.setattr(orphans, "active_decision_records", active_decision_records)
+    monkeypatch.setattr(orphans.store, "still_orphaned", still_orphaned)
 
 
 @pytest.mark.asyncio

@@ -716,22 +716,43 @@ async def handle_memory_history(input: MemoryHistoryInput) -> MemoryHistoryOutpu
 
     The namespace's rows are read first: a kept per-item decision a widening moved into
     it keeps its key and id there, and its copy in the mirror waits for its purge. A
-    per-item decision's key the namespace lists no revision of is then read in the
-    namespace's mirror once the list of the item it governs from admits the caller now
-    (`decision_mirror.by_key`), its cursor bound to the call as sent, audited under the
-    namespace, with `access: per_item`, and its sources named by that item alone
-    (`decision_history.versions`); a refused one answers as the namespace's answer.
+    per-item decision's key the namespace holds no revision of (`_holds_revision`), on
+    any page and in any period, is then read in the namespace's mirror once the list of
+    the item it governs from admits the caller now (`decision_mirror.by_key`), its cursor
+    bound to the call as sent, audited under the namespace, with `access: per_item`, and
+    its sources named by that item alone (`decision_history.versions`); a refused one
+    answers as the namespace's answer.
     """
     out = await _memory_history(input)
-    if out.rows or not (
-        found := await decision_mirror.by_key(input.org, input.namespace, input.memory_key)
-    ):
+    if out.rows:
+        return out
+    found = await decision_mirror.by_key(input.org, input.namespace, input.memory_key)
+    if found is None or await _holds_revision(input):
         return out
     mirror, item = found
     in_mirror = input.model_copy(update={"namespace": mirror})
     out = await _memory_history(in_mirror, sent=input, governed_by=item)
     out.access = decision_mirror.PER_ITEM
     return out
+
+
+async def _holds_revision(input: MemoryHistoryInput) -> bool:
+    """Whether the namespace holds a revision of the key that the caller's label scope
+    reads, whatever the call's period, cursor or guards: one read of its newest. A key it
+    holds answers from the namespace on every page, never from a mirror copy."""
+    import server.memory.store as memory_repo
+
+    identity = memory_repo.Identity(
+        org=input.org,
+        namespace=input.namespace,
+        agent=input.agent,
+        user_id=input.user_id,
+        session_id=input.session_id,
+    )
+    newest = await memory_repo.list_history(
+        identity, input.memory_key, limit=1, scope=request_scope()
+    )
+    return bool(newest)
 
 
 async def _memory_history(

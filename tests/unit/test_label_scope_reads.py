@@ -141,8 +141,8 @@ _LABEL_HEADS = (
 )
 _ORPHANED = (
     "the decisions of a collection's mirror whose governing item resolves to none, so no "
-    "list admits anyone to them: counted, read to the first, and their ids hashed or marked "
-    "for the purge, for an admin of the collection, never a value"
+    "list admits anyone to them: counted, read to the first, their ids hashed for the purge "
+    "and its keys read again before the mark, for an admin of the collection, never a value"
 )
 _PER_ITEM_KEYS = (
     "the keys of the rules an instructions plan, which reads under a `none` per-item "
@@ -1259,6 +1259,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.decision_orphans:count",
             "server.memory.store.decision_orphans:exists",
             "server.memory.store.decision_orphans:ids",
+            "server.memory.store.decision_orphans:still_orphaned",
         ),
         _ORPHANED,
     ),

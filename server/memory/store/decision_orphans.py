@@ -12,6 +12,7 @@ as the decision cascade does."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Final
 
@@ -22,28 +23,42 @@ from server.memory.domain.lineage import EXTRACTOR_AGENT, EXTRACTOR_ROWS_SQL, OR
 # The extractor's rows of the bound mirror, in the sort key's order.
 _MIRROR: Final = f"org = {{org:String}} AND namespace = {{mirror:String}} AND {EXTRACTOR_ROWS_SQL}"
 
-# Each orphaned decision's key, its standing row's id and when its active record was last
-# written: the restamp that emptied its governing item, or its last version.
-_ORPHANED: Final = f"""
-SELECT r.memory_key AS memory_key, h.memory_id AS memory_id, r.updated_at AS updated_at
-FROM (
+# The mirror's active decision records that name a scope and no governing item: each key,
+# and when its record was last written (the restamp that emptied its governing item, or
+# its last version).
+_UNGOVERNED: Final = """
     SELECT memory_key, updated_at
     FROM loom.memory_records FINAL
-    WHERE org = {{org:String}} AND namespace = {{mirror:String}}
-      AND schema_name = {{schema:String}} AND status = 'active' AND tombstoned_at IS NULL
-      AND identity_agent = {{agent:String}} AND user_id = '-' AND session_id = '-'
+    WHERE org = {org:String} AND namespace = {mirror:String}
+      AND schema_name = {schema:String} AND status = 'active' AND tombstoned_at IS NULL
+      AND identity_agent = {agent:String} AND user_id = '-' AND session_id = '-'
       AND JSONExtractString(record_json, 'scope') != ''
-      AND JSONExtractString(record_json, 'origin_item') = ''
-) AS r
-INNER JOIN (
+      AND JSONExtractString(record_json, 'origin_item') = ''"""
+# The mirror's standing decision rows: each key and its row's id.
+_STANDING: Final = f"""
     SELECT memory_key, toString(memory_id) AS memory_id
     FROM loom.memory FINAL
-    WHERE {_MIRROR} AND memory_type = 'decision' AND tombstoned_at IS NULL
-) AS h ON h.memory_key = r.memory_key
-WHERE r.memory_key NOT IN (
+    WHERE {_MIRROR} AND memory_type = 'decision' AND tombstoned_at IS NULL"""
+# The keys an edge of which carries the orphaned purge's mark.
+_MARKED: Final = f"""
     SELECT memory_key FROM loom.decision_sources FINAL
-    WHERE {_MIRROR} AND state != 'deleted' AND cause = {{orphaned:String}}
-)"""
+    WHERE {_MIRROR} AND state != 'deleted' AND cause = {{orphaned:String}}"""
+# Restricts each of the three reads to the keys asked.
+_OF_KEYS: Final = " AND memory_key IN {keys:Array(String)}"
+
+# Each orphaned decision's key, its standing row's id and when its active record was last
+# written.
+_ORPHANED: Final = f"""
+SELECT r.memory_key AS memory_key, h.memory_id AS memory_id, r.updated_at AS updated_at
+FROM ({_UNGOVERNED}) AS r
+INNER JOIN ({_STANDING}) AS h ON h.memory_key = r.memory_key
+WHERE r.memory_key NOT IN ({_MARKED})"""
+# The same predicate over the keys a purge confirmed, read again before it marks them.
+_ORPHANED_OF_KEYS: Final = f"""
+SELECT r.memory_key AS memory_key, h.memory_id AS memory_id, r.updated_at AS updated_at
+FROM ({_UNGOVERNED}{_OF_KEYS}) AS r
+INNER JOIN ({_STANDING}{_OF_KEYS}) AS h ON h.memory_key = r.memory_key
+WHERE r.memory_key NOT IN ({_MARKED}{_OF_KEYS})"""
 
 
 def _params(org: str, mirror: str) -> dict[str, Any]:
@@ -92,4 +107,17 @@ async def ids(
     return [(str(r["memory_id"]), str(r["memory_key"])) for r in rows]
 
 
-__all__ = ["count", "exists", "ids"]
+async def still_orphaned(
+    org: str, mirror: str, keys: Sequence[str], *, ch: _CHClient | None = None
+) -> list[str]:
+    """The keys of `keys` the predicate holds now: one relisted, written again, deleted or
+    marked since the set was read is left out."""
+    if not keys:
+        return []
+    rows = await (ch or _default_client()).query_all(
+        _ORPHANED_OF_KEYS, {**_params(org, mirror), "keys": list(keys)}
+    )
+    return [str(r["memory_key"]) for r in rows]
+
+
+__all__ = ["count", "exists", "ids", "still_orphaned"]

@@ -10915,7 +10915,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # 145 ms, where one run against a build without it measured p50 112 ms and p99 126 ms.
     "decision.review_queue": 2000,
     # The collection's mirror and its orphaned decisions up to the cap, then on a confirm the
-    # set's edges read, marked and read again: bounded reads, no mutation waited on.
+    # set's keys read again under the same predicate, and their edges read, marked and read
+    # again: bounded reads, no mutation waited on.
     "decision.purge_orphaned": 2000,
     # The bot's row, the org's groups, the bot's namespaces and the caller's view, then
     # under the consent's lease its live rows, the org's count, the row, its journal

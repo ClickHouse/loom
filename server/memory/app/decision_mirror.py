@@ -138,8 +138,8 @@ def said_in_item(address: tuple[str, str] | None, mirror: str, item: str) -> boo
     (its namespace and address; None where it was not read), were said in `item`, the item
     of `mirror` it governs from: the one document its check admitted the caller to. Only
     those are served with it: its outcome quote and the check flags that carry its words
-    and its recording's times, and a source's title, speaker, link and place in a
-    recording."""
+    and its recording's times, a source's title, speaker, link and place in a recording,
+    and a proposed revision's source title, link and text."""
     return bool(item) and address == (mirror, item)
 
 

@@ -1147,10 +1147,11 @@ nothing runs outside the process (Loom Lite), the process running no `decision_c
 worker. A call without `preview_sha256` answers the count of the first 10,000 by memory id,
 `capped` past them, and the SHA-256 of their sorted ids. A call with the hash reads the set
 again and refuses one that changed with reason `preview_changed`, so a decision that became
-readable since the dry run is never deleted, and it reads the set's records again just
-before it marks them, leaving out a key whose record names a governing item again (one a
-presenter listed since the set was read), since the cascade deletes a marked key whatever
-its head. The call runs no purge itself:
+readable since the dry run is never deleted, and just before it marks them it reads the
+set's keys again under the same predicate, unfiltered by the caller's labels, leaving out
+a key it no longer holds (one a presenter listed since the set was read, or one written
+again, deleted or marked since), since the cascade deletes a marked key whatever its head.
+The call runs no purge itself:
 `purge_decisions` deletes a key's heads on its first call and confirms it only once its
 residue check finds nothing, so most keys need a later call. It reads the set's edges
 (every incarnation's) and writes each one that is not `deleted` and carries no privacy
@@ -1762,7 +1763,9 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
 - **Words of the item alone.** A decision is served with the words of the item it governs
   from, the one document its check admitted the caller to, as a search hit is
   (`decision_mirror.said_in_item`): `memory.get` and `memory.get_by_id` serve its outcome
-  quote and check flags only when the quote was read said in that item; `memory.list` and
+  quote and check flags only when the quote was read said in that item, and its proposed
+  revision's source title, link, quotes and changed text only when the revision was
+  stated there, else its origin and the fields it changes alone; `memory.list` and
   `memory.timeline`, which read no quoted document, serve neither; and `memory.history`
   names a source's title, address, link, speaker and place in a recording only for a
   source in that item, every other source by its origin, said time and stance alone.
@@ -1770,9 +1773,12 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   only once a widening moved a kept decision there with its key and id
   ([path changes](#path-changes)), while its copy in the mirror waits for the move's purge,
   so the collection is read first. `memory.get` of one the collection misses, and
-  `memory.history` of one the collection lists no revision of, read the mirror's rows once
-  the key's decision is admitted (`decision_mirror.by_key`); a history's cursor is bound
-  to the call as sent, so its next page reads the collection first too. A list names each
+  `memory.history` of one the collection holds no revision of, read the mirror's rows once
+  the key's decision is admitted (`decision_mirror.by_key`). A history decides by the
+  collection's newest revision the caller's labels read, not by the page: a page or a
+  period that lists none of a moved decision's revisions answers empty, never from its
+  mirror copy. Its cursor is bound to the call as sent, so its next page reads the
+  collection first too. A list names each
   row it serves by its store and id, so a page holding both copies of a moved decision
   serves the collection's with its label view.
   `memory.get` cites it only by a section of the item it governs from, at the address the

@@ -3785,12 +3785,13 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _decision_orphans(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements over a mirror's orphaned decisions
     (`server.memory.store.decision_orphans`): whether it holds one, the capped count with
-    its oldest, and the ids a purge reads."""
+    its oldest, the ids a purge reads and its keys read again before the mark."""
     from server.memory.store import decision_orphans as store
 
     await store.exists(ORG, _ACL_MIRROR, ch=ch)
     await store.count(ORG, _ACL_MIRROR, 10_001, ch=ch)
     await store.ids(ORG, _ACL_MIRROR, 10_000, ch=ch)
+    await store.still_orphaned(ORG, _ACL_MIRROR, ["decision:a", "decision:b"], ch=ch)
 
 
 # The edge `edges_of_decisions` reads of the drive's key: its speaker is on the version

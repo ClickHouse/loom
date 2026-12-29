@@ -82,6 +82,7 @@ from server.memory.api.models_crud import (
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_labels import disclosure_sent
+from server.memory.api.models_trust import QuoteOut, RevisionSource
 from server.memory.app import (
     decision_mirror,
     graph_write_marks,
@@ -1260,10 +1261,23 @@ def _item_words(
 ) -> None:
     """Keep on `out`, a per-item decision of `mirror` read alone, its outcome quote and
     check flags only when `trust` read the quote said in `item`, the item it governs from
-    (`decision_mirror.said_in_item`), as a search hit of it keeps them."""
-    quoted = trust.fields.quote_source if trust.fields is not None else None
+    (`decision_mirror.said_in_item`), as a search hit of it keeps them; and its proposed
+    revision's source, quotes and changed text only when the revision was stated in
+    `item`."""
+    fields = trust.fields
+    quoted = fields.quote_source if fields is not None else None
     if not decision_mirror.said_in_item(quoted, mirror, item):
         decision_mirror.withhold_words(out)
+    stated = fields.revision_source if fields is not None else None
+    rev = out.proposed_revision
+    if rev is not None and not decision_mirror.said_in_item(stated, mirror, item):
+        # Stated in another item, whose list did not admit the caller: its source by its
+        # origin and its quotes by their said times alone, and the fields it changes.
+        quotes = [QuoteOut(text="", said_at=q.said_at) for q in rev.quotes]
+        source = RevisionSource(origin=rev.source.origin)
+        out.proposed_revision = masked_revision(
+            rev.model_copy(update={"source": source, "quotes": quotes})
+        )
 
 
 async def _read_flagged_fields(
@@ -3370,7 +3384,8 @@ async def handle_memory_get_by_id(
         upstream_changes_more=upstream_read.more,
         names_replaced=list(replaced.marks),
         names_replaced_more=replaced.more,
-        label=await labels.view_of(input.org, row, disclosable=True),
+        # A per-item decision's label view would name the mirror.
+        label=None if collection else await labels.view_of(input.org, row, disclosable=True),
     )
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
     if to_reader:

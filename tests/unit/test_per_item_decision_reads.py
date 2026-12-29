@@ -10,7 +10,8 @@ and check flags only when said in the item it governs from."""
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import datetime, timedelta
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -28,6 +29,8 @@ KEY = "decision:" + "a" * KEY_HEX + "~" + "b" * 16
 # The item a decision governs from, as its mirror stores it and as the collection serves it.
 ITEM_SERVED = "chat://acme/general/1700000000.000100"
 ITEM = ITEM_SERVED + "#source-1"
+# The item as a read of where words were said names it.
+ITEM_AT = (MIRROR, ITEM)
 AT = datetime(2026, 12, 1, 9)
 # A dashboard session reads per-item content unclamped, so it counts nothing; an SDK caller
 # that sends `include_per_item: true` is clamped by the bulk limit, so it counts.
@@ -306,6 +309,88 @@ async def test_a_refused_decisions_row_by_id_is_read_as_private_work(
     out = await handlers.handle_memory_get_by_id(asked, to_reader=True)
     assert out.found is False and out.namespace in (None, "")
     assert private == [True] and [c[2] for c in calls] == [[KEY]]
+
+
+async def test_a_per_item_decision_by_id_quoted_in_another_item_serves_none_of_its_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when memory.get_by_id of an admitted per-item decision whose outcome quote and
+    proposed revision were said in another item of its lineage serves the quote, its check
+    flags or the revision's source, quotes or text; when it is served under the mirror or
+    with a label view, which would name it, or reads that view at all."""
+    import server.memory.store as memory_repo
+    from server.memory.api.models_crud import MemoryGetByIdInput
+    from server.memory.api.models_trust import (
+        CheckFlagOut,
+        ProposedRevisionOut,
+        QuoteOut,
+        RevisionChange,
+        RevisionSource,
+    )
+    from server.memory.app import handlers, id_namespace, labels
+    from server.memory.app.decision_trust import RowTrust, TrustFields
+    from tests.unit.test_memory_get_if_version import _row
+
+    elsewhere = (MIRROR, ITEM_SERVED + "#source-2")
+    row = _row().model_copy(
+        update={"memory_type": "decision", "namespace": MIRROR, "memory_key": KEY}
+    )
+
+    async def namespace_for_id(org: str, mid: str, **_: Any) -> None:
+        return None
+
+    async def collection_of_id(org: str, mid: str) -> tuple[str, str]:
+        return COLLECTION, MIRROR
+
+    async def get_by_id(mid: str, *, namespace: str, **_: Any) -> Any:
+        return row if namespace == MIRROR else None
+
+    async def admitted_item(org: str, collection: str, mirror: str, key: str) -> str:
+        return ITEM
+
+    async def row_trust(*_: Any, **__: Any) -> RowTrust:
+        flag = CheckFlagOut(
+            category="term", text="Friday", field="outcome", char_start=0, char_end=6
+        )
+        revision = ProposedRevisionOut(
+            proposed_revision_id="p1",
+            base_record_id="r1",
+            source=RevisionSource(title="Standup", origin="chat", link="https://chat.example.com"),
+            quotes=[QuoteOut(text="Monday then.", speaker="Ana")],
+            changes=[RevisionChange(field="outcome", current="Friday", proposed="Monday")],
+        )
+        fields = TrustFields(
+            origin="chat",
+            quote=QuoteOut(text="We ship on Friday."),
+            quote_source=elsewhere,
+            check_flags=[flag],
+            proposed_revision=revision,
+            revision_source=elsewhere,
+        )
+        return RowTrust(fields)
+
+    async def unviewed(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a per-item decision's label view names the mirror")
+
+    async def no_states(*_: Any, **__: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(id_namespace, "namespace_for_id", namespace_for_id)
+    monkeypatch.setattr(decision_mirror, "collection_of_id", collection_of_id)
+    monkeypatch.setattr(decision_mirror, "admitted_item", admitted_item)
+    monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
+    monkeypatch.setattr(handlers, "row_trust", row_trust)
+    monkeypatch.setattr(handlers, "read_states", no_states)
+    monkeypatch.setattr(labels, "view_of", unviewed)
+    asked = MemoryGetByIdInput(org=ORG, memory_id=row.memory_id)
+    out = await handlers.handle_memory_get_by_id(asked, to_reader=True)
+    assert out.found and (out.namespace, out.access, out.label) == (COLLECTION, "per_item", None)
+    assert out.quote is None and out.check_flags == []
+    revision = out.proposed_revision
+    assert revision is not None and revision.source == RevisionSource(origin="chat")
+    assert [(q.text, q.speaker) for q in revision.quotes] == [("", "")]
+    assert [(c.current, c.proposed) for c in revision.changes] == [("", "")]
+    assert MIRROR not in out.model_dump_json()
 
 
 # --- a recency list -----------------------------------------------------------------------
@@ -733,6 +818,84 @@ async def test_a_dashboard_list_without_a_mirror_cursor_names_the_field_in_appli
     assert query._not_folded() not in out.applied
 
 
+def _flagged(model: Any) -> None:
+    """Set a check flag on `model`, as a decision's trust read does."""
+    from server.memory.api.models_trust import CheckFlagOut
+
+    model.check_flags = [
+        CheckFlagOut(category="term", text="Friday", field="outcome", char_start=0, char_end=6)
+    ]
+
+
+async def test_a_folded_page_serves_a_per_item_decision_with_no_check_flags(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when memory.list serves a per-item decision it folds in with check flags,
+    which carry its words and its recording's times and might be said in another item,
+    since a list reads no quoted document; or takes them from a collection row."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+    from server.memory import store as memory_repo
+    from server.memory.app import query
+
+    def row(namespace: str, key: str, at: datetime) -> Any:
+        return memory_repo.MemoryRow(
+            memory_id=f"m-{namespace}",
+            org=ORG,
+            namespace=namespace,
+            agent="loom-decisions",
+            user_id="-",
+            session_id="-",
+            memory_key=key,
+            memory_type="decision",
+            value="Ship on Friday",
+            confidence=1.0,
+            version=1,
+            pinned=False,
+            created_at=at,
+            expires_at=None,
+        )
+
+    held = {COLLECTION: [row(COLLECTION, "decision:own", AT)], MIRROR: [row(MIRROR, KEY, AT)]}
+
+    async def scope(org: str, targets: list[str]) -> LabelScope:
+        return LabelScope(targets=(COLLECTION,))
+
+    async def namespace_version(org: str, ns: str, **_: Any) -> int:
+        return 7
+
+    async def list_by_namespace(identity: Any, *, limit: int, **_: Any) -> list[Any]:
+        return held[identity.namespace][:limit]
+
+    async def count_by_namespace(identity: Any, **_: Any) -> int:
+        return 1
+
+    async def trust(org: str, pairs: Any, **_: Any) -> None:
+        for entry, _row in pairs:
+            _flagged(entry)
+
+    async def no_refs(*_: Any) -> dict[str, Any]:
+        return {}
+
+    async def unmarked(*_: Any) -> None:
+        return None
+
+    query.reset_list_counts_cache()
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(memory_repo, "namespace_version", namespace_version)
+    monkeypatch.setattr(memory_repo, "list_by_namespace", list_by_namespace)
+    monkeypatch.setattr(memory_repo, "count_by_namespace", count_by_namespace)
+    monkeypatch.setattr(query, "apply_page_trust", trust)
+    monkeypatch.setattr(query, "_instruction_refs", no_refs)
+    monkeypatch.setattr(query, "mark_protected", unmarked)
+    _mirror_of(monkeypatch)
+    _admitting(monkeypatch, {KEY})
+    per_item_scope.bind(DASHBOARD)
+    out = await query._handle_memory_list(_list(mirror_cursor=""), None)
+    served = {e.memory_key: (e.access, len(e.check_flags)) for e in out.entries}
+    assert served == {"decision:own": ("", 1), KEY: ("per_item", 0)}
+
+
 # --- a key read in the mirror -------------------------------------------------------------
 
 
@@ -781,43 +944,141 @@ async def test_a_per_item_get_reads_in_the_mirror_and_audits_under_the_collectio
     assert MIRROR not in out.model_dump_json()
 
 
-@pytest.mark.parametrize("held", [False, True])
-async def test_a_per_item_history_reads_the_collection_first_then_the_mirror(
-    monkeypatch: pytest.MonkeyPatch, held: bool
-) -> None:
-    """Fails when memory.history of a per-item key does not read the collection first, so
-    a kept decision a widening moved there is served from its mirror copy, or reads the
-    mirror without binding its cursor to the call as sent, auditing under the collection
-    and naming the sources by the item the decision governs from."""
-    from server.memory.api.models_temporal import MemoryHistoryInput, MemoryHistoryOutput
-    from server.memory.app import curation
+# Record times a minute apart, as epoch nanoseconds, oldest first.
+_STAMPS = [int(AT.replace(tzinfo=UTC).timestamp()) * 10**9 + i * 60 * 10**9 for i in range(3)]
 
-    read: list[tuple[str, Any, str]] = []
-    found: list[tuple[str, str] | None] = [(MIRROR, ITEM)]
-    asked = MemoryHistoryInput(org=ORG, namespace=COLLECTION, agent="a", memory_key=KEY)
+
+@dataclass
+class _Histories:
+    """The namespaces `list_history` read, in order; the namespace each decision's
+    versions were read in with the item they are named by; the namespace each page's
+    sensitive reads were audited under."""
+
+    read: list[str] = field(default_factory=list)
+    decided: list[tuple[str, str]] = field(default_factory=list)
+    audited: list[str] = field(default_factory=list)
+
+
+def _histories(
+    monkeypatch: pytest.MonkeyPatch,
+    held: dict[str, list[int]],
+    found: tuple[str, str] | None = (MIRROR, ITEM),
+) -> _Histories:
+    """memory.history over the versions `held` names in each namespace, newest first,
+    each version's text the store that holds it; `by_key` answers `found`."""
+    import server.memory.store as memory_repo
+    from server.core import pg
+    from server.memory.app import curation, decision_history
+    from server.memory.app.past_time import HistoryGuard
+    from server.memory.app.search import pg_validation
+    from server.memory.store.history import HistoryVersion
+
+    seen = _Histories()
+
+    async def list_history(
+        identity: Any,
+        memory_key: str,
+        *,
+        limit: int,
+        after_ns: int | None = None,
+        through_ns: int | None = None,
+        below: int | None = None,
+        **_: Any,
+    ) -> list[HistoryVersion]:
+        seen.read.append(identity.namespace)
+        stamps = sorted(held.get(identity.namespace, ()), reverse=True)
+        kept = [
+            v
+            for v in stamps
+            if (after_ns is None or v > after_ns)
+            and (through_ns is None or v <= through_ns)
+            and (below is None or v < below)
+        ]
+        return [
+            HistoryVersion.from_row(
+                {
+                    "memory_id": "6f1f0a52-6f5b-4f0c-9d5e-0d4b8f1f2a10",
+                    "version": v,
+                    "value": "collection" if identity.namespace == COLLECTION else "mirror",
+                    "agent": "a",
+                    "confidence": 1.0,
+                    "source_trace": "",
+                    "source_class": "",
+                    "namespace": identity.namespace,
+                    "created_at": AT,
+                }
+            )
+            for v in kept[:limit]
+        ]
+
+    async def versions(org: str, namespace: str, *_: Any, item: str = "") -> Any:
+        seen.decided.append((namespace, item))
+        return decision_history.NO_HISTORY
+
+    async def guard(org: str, namespace: str, memory_key: str, *_: Any) -> HistoryGuard:
+        return HistoryGuard(memory_key, frozenset(), {}, frozenset())
+
+    async def audit(input: Any, rows: Any, guard: Any, decided: Any, namespace: str) -> None:
+        seen.audited.append(namespace)
 
     async def by_key(org: str, collection: str, memory_key: str) -> tuple[str, str] | None:
-        return found[0]
+        return found
 
-    async def history(
-        input: Any, *, sent: Any = None, governed_by: str = ""
-    ) -> MemoryHistoryOutput:
-        read.append((input.namespace, sent, governed_by))
-        listed = held and input.namespace == COLLECTION
-        return MemoryHistoryOutput.model_construct(rows=["row"] if listed else [], access="")
+    async def unfenced(*_: Any, **__: Any) -> bool:
+        return False
 
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(pg_validation, "admit", unfenced)
+    monkeypatch.setattr(memory_repo, "list_history", list_history)
+    monkeypatch.setattr(decision_history, "versions", versions)
+    monkeypatch.setattr(curation, "history_guard", guard)
+    monkeypatch.setattr(curation, "_audit_high_history", audit)
     monkeypatch.setattr(decision_mirror, "by_key", by_key)
-    monkeypatch.setattr(curation, "_memory_history", history)
-    out = await curation.handle_memory_history(asked)
-    if held:
-        assert out.access == "" and read == [(COLLECTION, None, "")]
-        return
-    assert out.access == "per_item"
-    assert read == [(COLLECTION, None, ""), (MIRROR, asked, ITEM)]
-    found[0] = None
-    read.clear()
-    out = await curation.handle_memory_history(asked)
-    assert out.access == "" and read == [(COLLECTION, None, "")]
+    return seen
+
+
+def _history_input(**fields: Any) -> Any:
+    from server.memory.api.models_temporal import MemoryHistoryInput
+
+    return MemoryHistoryInput(org=ORG, namespace=COLLECTION, agent="a", memory_key=KEY, **fields)
+
+
+@pytest.mark.parametrize("period", [{}, {"since": AT + timedelta(hours=1)}])
+async def test_a_per_item_history_of_a_key_the_collection_holds_never_reads_the_mirror(
+    monkeypatch: pytest.MonkeyPatch, period: dict[str, Any]
+) -> None:
+    """Fails when memory.history serves a kept decision a widening moved into the
+    collection from its mirror copy on a page or in a period that lists none of the
+    collection's revisions, so one key's history would mix the two stores."""
+    from server.memory.app import curation
+
+    seen = _histories(monkeypatch, {COLLECTION: _STAMPS[:2], MIRROR: _STAMPS})
+    out = await curation.handle_memory_history(_history_input(**period))
+    assert out.access == "" and MIRROR not in seen.read
+    assert [r.value for r in out.rows] == ([] if period else ["collection"] * 2)
+
+
+async def test_a_per_item_history_pages_in_the_mirror_under_the_call_as_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when memory.history of a per-item key the collection holds none of does not
+    read the mirror, issues a cursor the collection's read refuses on the next page, audits
+    under the mirror, names the decision's sources by any but the item it governs from, or
+    reads the mirror for a decision `by_key` refuses."""
+    from server.memory.app import curation
+
+    seen = _histories(monkeypatch, {MIRROR: _STAMPS})
+    first = await curation.handle_memory_history(_history_input(limit=1))
+    assert first.access == "per_item" and first.next_cursor is not None
+    assert [r.version for r in first.rows] == [_STAMPS[2]]
+    assert seen.decided == [(COLLECTION, ""), (MIRROR, ITEM)]
+    assert seen.audited == [COLLECTION, COLLECTION]
+    second = await curation.handle_memory_history(_history_input(limit=1, cursor=first.next_cursor))
+    assert second.access == "per_item" and [r.version for r in second.rows] == [_STAMPS[1]]
+    assert MIRROR not in first.model_dump_json() + second.model_dump_json()
+    seen = _histories(monkeypatch, {MIRROR: _STAMPS}, found=None)
+    refused = await curation.handle_memory_history(_history_input(limit=1))
+    assert (refused.access, refused.rows, seen.read) == ("", [], [COLLECTION])
 
 
 @pytest.mark.parametrize(
@@ -835,18 +1096,51 @@ def test_a_per_item_decision_read_alone_keeps_its_words_only_when_said_in_its_it
 ) -> None:
     """Fails when memory.get or memory.get_by_id of a per-item decision serves its outcome
     quote, or the check flags that carry its words and its recording's times, said
-    anywhere but the item it governs from, as a search hit of it never does."""
+    anywhere but the item it governs from, as a search hit of it never does; or serves a
+    proposed revision stated anywhere else with its source's title or link, its quotes'
+    words, speaker or link, or the text it proposes. Each is judged by where it was said
+    alone."""
     from server.memory.api.models_crud import MemoryGetByIdOutput, MemoryGetOutput
-    from server.memory.api.models_trust import CheckFlagOut, QuoteOut
+    from server.memory.api.models_trust import (
+        CheckFlagOut,
+        ProposedRevisionOut,
+        QuoteOut,
+        RevisionChange,
+        RevisionSource,
+    )
     from server.memory.app import handlers
     from server.memory.app.decision_trust import RowTrust, TrustFields
 
     flag = CheckFlagOut(category="term", text="Friday", field="outcome", char_start=0, char_end=6)
+    said = QuoteOut(
+        text="Monday then.", speaker="Ana", permalink="https://chat.example.com/2", said_at=AT
+    )
+    revision = ProposedRevisionOut(
+        proposed_revision_id="p1",
+        base_record_id="r1",
+        source=RevisionSource(title="Standup", origin="chat", link="https://chat.example.com/2"),
+        quotes=[said],
+        changes=[RevisionChange(field="outcome", current="Friday", proposed="Monday")],
+    )
+    withheld = revision.model_copy(
+        update={
+            "source": RevisionSource(origin="chat"),
+            "quotes": [QuoteOut(text="", said_at=AT)],
+            "changes": [RevisionChange(field="outcome")],
+        }
+    )
     for out in (MemoryGetOutput(found=True), MemoryGetByIdOutput(found=True)):
         out.quote, out.check_flags = QuoteOut(text="We ship on Friday."), [flag]
-        trust = RowTrust(TrustFields(origin="chat", quote_source=quoted))
+        out.proposed_revision = revision
+        trust = RowTrust(TrustFields(origin="chat", quote_source=quoted, revision_source=ITEM_AT))
         handlers._item_words(out, trust, MIRROR, ITEM)
         assert (out.quote is not None, bool(out.check_flags)) == (kept, kept), type(out)
+        assert out.proposed_revision == revision
+        out.quote, out.check_flags = QuoteOut(text="We ship on Friday."), [flag]
+        trust = RowTrust(TrustFields(origin="chat", quote_source=ITEM_AT, revision_source=quoted))
+        handlers._item_words(out, trust, MIRROR, ITEM)
+        assert out.quote is not None and out.check_flags == [flag]
+        assert out.proposed_revision == (revision if kept else withheld), type(out)
 
 
 # --- a timeline ---------------------------------------------------------------------------
@@ -922,6 +1216,31 @@ async def test_a_timeline_merges_the_admitted_decisions_under_the_collection(
     assert {e.namespace for e in out.events} == {COLLECTION}
     assert out.total_matching == 4
     assert MIRROR not in out.model_dump_json()
+
+
+async def test_a_timeline_serves_a_per_item_decision_with_no_check_flags(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when memory.timeline serves a per-item decision with the check flags its head
+    trust read set, which carry its words and its recording's times and might be said in
+    another item, since a timeline reads no quoted document; or takes them from a
+    collection event."""
+    from server.memory.app import curation
+
+    own = [_event(COLLECTION, 0, total=1) | {"memory_type": "decision"}]
+    mirrored = [_event(MIRROR, 1, decision=True)]
+    _timeline(monkeypatch, own, mirrored)
+
+    async def trust(org: str, pairs: Any) -> None:
+        for event, _row in pairs:
+            _flagged(event)
+
+    monkeypatch.setattr(curation, "apply_head_trust", trust)
+    _mirror_of(monkeypatch)
+    _admitting(monkeypatch, {mirrored[0]["memory_key"]})
+    per_item_scope.bind(DASHBOARD)
+    out = await curation.handle_memory_timeline(_timeline_input(10))
+    assert [(e.access, len(e.check_flags)) for e in out.events] == [("", 1), ("per_item", 0)]
 
 
 @pytest.mark.parametrize(
