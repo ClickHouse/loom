@@ -147,7 +147,7 @@ async def test_a_due_worker_runs_its_first_pass_before_the_stagger() -> None:
         return True
 
     spec = WorkerSpec("code_graph_stats", 3600, _pass, first_pass_due=_due)
-    assert sup.first_pass_delay(spec) > 60  # the stagger alone would hold it for minutes
+    assert sup.boot_stagger(spec) > 60  # the stagger alone would hold it for minutes
     await _run_supervised(spec, 0.1)
     assert calls["n"] == 1
 

@@ -286,7 +286,7 @@ async def test_a_rerun_a_stop_cuts_writes_its_trigger_on_the_cancelled_row(
 ) -> None:
     """Fails when the row of a rerun a stop cut loses its `rerun` trigger: the next boot
     would then rerun it at once again, and a pass that loses the lease itself would stop
-    every worker each few minutes."""
+    every worker every few minutes."""
     cut = store.LastPasses(datetime.now(UTC) - timedelta(minutes=5), None, cut=True)
     monkeypatch.setattr(store, "last_passes", AsyncMock(return_value=cut))
     monkeypatch.setattr(sup, "first_pass_is_due", AsyncMock(return_value=False))

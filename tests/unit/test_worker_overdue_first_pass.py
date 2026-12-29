@@ -35,7 +35,7 @@ def _ago(hours: float) -> datetime:
 
 
 def _phase(spec: WorkerSpec) -> float:
-    spread = min(supervisor.first_pass_delay(spec), supervisor.DUE_SPREAD_SECONDS)
+    spread = min(supervisor.boot_stagger(spec), supervisor.DUE_SPREAD_SECONDS)
     return supervisor._name_phase(spec, spread)
 
 
@@ -93,7 +93,7 @@ async def test_a_known_last_pass_sets_the_first_pass_at_its_due_time(
     """Fails when a worker whose last pass is known waits its crc32 stagger instead of the
     time left in its interval, starts every due worker in one tick, or names a trigger the
     worker_status row does not keep."""
-    stagger = supervisor.first_pass_delay(spec)
+    stagger = supervisor.boot_stagger(spec)
     assert stagger > supervisor.DUE_SPREAD_SECONDS and _phase(spec) > 0
     # Each side of the bug: the old wait was the stagger, longer or shorter than `left`.
     if left_vs_stagger == "<":
@@ -141,7 +141,7 @@ async def test_the_due_time_is_logged(
 @pytest.mark.asyncio
 async def test_an_unknown_last_pass_keeps_the_stagger(monkeypatch: pytest.MonkeyPatch) -> None:
     spec = _spec()
-    assert await _begin(monkeypatch, spec, None) == (supervisor.first_pass_delay(spec), "boot")
+    assert await _begin(monkeypatch, spec, None) == (supervisor.boot_stagger(spec), "boot")
 
 
 @pytest.mark.parametrize("hours_ago", [0.1, 24.0], ids=["recent", "a-day-old"])
@@ -181,7 +181,7 @@ async def test_a_worker_whose_name_hashes_to_no_stagger_still_waits_for_its_due_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     spec = _spec("code_pr_history", 900.0)
-    assert supervisor.first_pass_delay(spec) == 0  # its name hashes to 0 mod 900
+    assert supervisor.boot_stagger(spec) == 0  # its name hashes to 0 mod 900
     assert await _begin(monkeypatch, spec, _ago(0.1)) == (pytest.approx(540.0), "interval")
 
 
@@ -297,8 +297,8 @@ _ZERO = "1970-01-01 00:00:00.000"
 def test_the_last_pass_read_answers_the_newest_pass_and_how_it_ended() -> None:
     """Fails when the read misses a pass a stop cut, which is due again at once, takes a
     pass of another deployment, takes another host's pass for one host, takes the trigger
-    of another pass than the newest, takes an operator's run for the newest pass, or
-    counts a pass that did not end ok or idle as a success."""
+    of another pass than the newest, takes an operator's run or a cut pass's late row for
+    the newest pass, or counts a pass that did not end ok or idle as a success."""
     rows = ", ".join(
         f"('{w}', '{label}', '{process}', '{s}', '{g}', '{at}')"
         for w, label, process, s, g, at in _PASSES
@@ -311,6 +311,14 @@ def test_the_last_pass_read_answers_the_newest_pass_and_how_it_ended() -> None:
         "trigger, pass_started, pass_finished, version) "
         "SELECT generateUUIDv4(), w, l, p, s, g, t, t, 1 "
         f"FROM values('w String, l String, p String, s String, g String, t DateTime64(3)', {rows})",
+        # A stop slower than its drain writes the cut pass's row, stamped when it lands,
+        # after the next holder's pass finished.
+        "INSERT INTO loom.worker_status (pass_id, worker, instance_label, process, status, "
+        "trigger, pass_started, pass_finished, version) VALUES "
+        f"(generateUUIDv4(), 'late', '{GREEN}', '{POD0}', 'cancelled', 'interval', "
+        "'2026-03-02 08:50:00', '2026-03-02 09:40:00', 1), "
+        f"(generateUUIDv4(), 'late', '{BLUE}', '{POD1}', 'ok', 'interval', "
+        "'2026-03-02 09:00:00', '2026-03-02 09:30:00', 1)",
     ]
 
     def last(worker: str, host: str = "") -> tuple[str, ...]:
@@ -332,6 +340,9 @@ def test_the_last_pass_read_answers_the_newest_pass_and_how_it_ended() -> None:
     newest = (ten, "cancelled", "interval")
     assert last("operator") == (*newest, *newest, eleven)
     assert last("operator", "loom-workers-0:") == (*newest, *newest, eleven)
+    half_past = "2026-03-02 09:30:00.000"
+    newest = (half_past, "ok", "interval")
+    assert last("late") == (*newest, *newest, half_past)
     six = "2026-03-02 06:00:00.000"
     assert [last(w) for w in ("failed", "partial", "idle")] == [
         (six, "failed", "interval", six, "failed", "interval", _ZERO),

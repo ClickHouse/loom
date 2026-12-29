@@ -655,7 +655,7 @@ async def _begin_loop(spec: WorkerSpec) -> tuple[float, LoopState]:
     within one held wait instead. The resume cursor is read here, once, fail-quiet (an
     empty cursor starts from the beginning), and so are the worker's last pass and last
     success, which the due time and the success age share; a held worker skips that read."""
-    stagger = first_pass_delay(spec)
+    stagger = boot_stagger(spec)
     boot_wait = stagger
     waits = _has_boot_wait(spec)
     state = LoopState()
@@ -743,7 +743,7 @@ def _delay_until_due(
     return delay, "overdue" if left == 0 else "interval"
 
 
-def first_pass_delay(spec: WorkerSpec) -> float:
+def boot_stagger(spec: WorkerSpec) -> float:
     """The boot stagger, `crc32(name) % interval`, stable across processes and restarts
     (Python's `hash()` is salted per process); 0 for sub-2-second intervals, so tests and
     hot loops start at once. It holds the first pass of a worker with no known last pass,

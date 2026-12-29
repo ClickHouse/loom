@@ -551,21 +551,23 @@ async def latest_rows(
 # When this worker's newest supervisor pass in this process's deployment family (every
 # colour of `deploy:workers:*`, never an iso or a bench server's rows) finished, how it
 # ended and why it ran, and when its newest pass that ended ok or idle finished. The
-# `host_` columns are the same, limited to rows whose `process` (`hostname:pid`) starts
-# with `{host}` ('' matches every host). A manual pass carries the label and process of
-# the pod it ran in, for one scope, so it sets neither the due time nor hides a cut pass;
-# it still counts as a success. The first pass after a restart is due an interval after
-# the newest pass, or at once when a stop cut it and it was no rerun; the success age
-# starts at the last success.
+# newest pass is the one that started last: a stop slower than its drain writes the cut
+# pass's row after the next holder's pass, stamped when it lands, and that row must not
+# pass for the newest. The `host_` columns are the same, limited to rows whose `process`
+# (`hostname:pid`) starts with `{host}` ('' matches every host). A manual pass carries the
+# label and process of the pod it ran in, for one scope, so it neither sets the due time
+# nor hides a cut pass; it still counts as a success. The first pass after a restart is
+# due an interval after the newest pass, or at once when a stop cut it and it was no
+# rerun; the success age starts at the last success.
 LAST_PASSES_SQL = f"""
 WITH trigger != 'manual' AS supervised,
      supervised AND startsWith(process, {{host:String}}) AS on_host
-SELECT maxIf(pass_finished, on_host) AS host_finished,
-       argMaxIf(status, pass_finished, on_host) AS host_status,
-       argMaxIf(trigger, pass_finished, on_host) AS host_trigger,
-       maxIf(pass_finished, supervised) AS finished,
-       argMaxIf(status, pass_finished, supervised) AS last_status,
-       argMaxIf(trigger, pass_finished, supervised) AS last_trigger,
+SELECT argMaxIf(pass_finished, pass_started, on_host) AS host_finished,
+       argMaxIf(status, pass_started, on_host) AS host_status,
+       argMaxIf(trigger, pass_started, on_host) AS host_trigger,
+       argMaxIf(pass_finished, pass_started, supervised) AS finished,
+       argMaxIf(status, pass_started, supervised) AS last_status,
+       argMaxIf(trigger, pass_started, supervised) AS last_trigger,
        maxIf(pass_finished, status IN ('ok', 'idle')) AS succeeded
 FROM {TABLE}
 WHERE worker = {{worker:String}} AND startsWith(instance_label, {{family:String}})
