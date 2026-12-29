@@ -9,7 +9,8 @@ shard.
 `embed_queue`'s key is `(org_id, ins_time, ns_id, doc_key, content_version, chunk, model)`,
 so each read is a range of the key: the next org with queued chunks is the first row past
 the one before, and an org's chunks newest first, from where its last read stopped, are the
-key read backwards. A read costs the rows it returns, however long the queue is."""
+key read backwards. A read costs the rows it returns, however long the queue is. A row at
+queued time zero is parked (`park`): no read of the drain reaches it."""
 
 from __future__ import annotations
 
@@ -32,28 +33,37 @@ Cursor = tuple[int, int, bytes, int, int, str]
 _NEXT_ORG = """
 /* content:embed_queue_orgs */
 SELECT org_id, org FROM embed_queue
-WHERE org_id > {after:UInt64}
+WHERE org_id > {after:UInt64} AND ins_time > toDateTime64(0, 3)
 ORDER BY org_id
 LIMIT 1
 """
 
 # An org's queue rows newest first, the models of `skip_models` left out, from below where
-# its last read stopped (`_BELOW`) or from its newest.
+# its last read stopped (`_BELOW`) or from its newest, down to above a row (`_ABOVE`) or to
+# its oldest.
 _QUEUED = """
 /* content:embed_queue_read */
 SELECT ns_id, doc_key, content_version, chunk, model,
        toUnixTimestamp64Milli(ins_time) AS at, org, namespace
 FROM embed_queue
-WHERE org_id = {{org_id:UInt64}} AND model NOT IN {{skip_models:Array(String)}}{below}
+WHERE org_id = {{org_id:UInt64}} AND ins_time > toDateTime64(0, 3)
+  AND model NOT IN {{skip_models:Array(String)}}{below}{above}
 ORDER BY ins_time DESC, ns_id DESC, doc_key DESC, content_version DESC, chunk DESC, model DESC
 LIMIT {{rows:UInt64}}
 """
+_ROW_KEY = "(toUnixTimestamp64Milli(ins_time), ns_id, doc_key, content_version, chunk, model)"
 _BELOW = (
     " AND ins_time <= fromUnixTimestamp64Milli({at:Int64})"
-    " AND (toUnixTimestamp64Milli(ins_time), ns_id, doc_key, content_version, chunk, model)"
-    " < ({at:Int64}, {ns_id:UInt64}, {doc_key:FixedString(16)}, {content_version:UInt64},"
-    " {chunk:UInt32}, {model:String})"
+    f" AND {_ROW_KEY} < ({{at:Int64}}, {{ns_id:UInt64}}, {{doc_key:FixedString(16)}},"
+    " {content_version:UInt64}, {chunk:UInt32}, {model:String})"
 )
+_ABOVE = (
+    " AND ins_time >= fromUnixTimestamp64Milli({over_at:Int64})"
+    f" AND {_ROW_KEY} > ({{over_at:Int64}}, {{over_ns_id:UInt64}},"
+    " {over_doc_key:FixedString(16)}, {over_content_version:UInt64}, {over_chunk:UInt32},"
+    " {over_model:String})"
+)
+_CURSOR = ("at", "ns_id", "doc_key", "content_version", "chunk", "model")
 
 
 def _segments_sql(heads_in: str, segments_in: str) -> str:
@@ -106,6 +116,17 @@ _SETTLE = (
 )
 _ROW = "(toUnixTimestamp64Milli(ins_time), doc_key, content_version, chunk, model)"
 _ROW_TYPE = "Tuple(Int64, FixedString(16), UInt64, UInt32, String)"
+# The same rows again at queued time zero, before `_SETTLE` deletes them: parked, below
+# every read of the drain, and counted by a switch's exact read as done under their model.
+_PARK = (
+    "/* content:embed_queue_park */ INSERT INTO embed_queue (org_id, ns_id, doc_key, "
+    "content_version, chunk, model, org, namespace, agent, user_id, session_id, ins_time) "
+    "SELECT org_id, ns_id, doc_key, content_version, chunk, model, org, namespace, agent, "
+    "user_id, session_id, toDateTime64(0, 3) FROM embed_queue "
+    "WHERE org_id = {{org_id:UInt64}} AND ins_time >= fromUnixTimestamp64Milli({{lo:Int64}}) "
+    "AND ins_time <= fromUnixTimestamp64Milli({{hi:Int64}}) AND ns_id = {{ns_id:UInt64}} "
+    "AND ({where})"
+)
 
 # The tokens the drain sent for the org's namespaces on the shard since `since`.
 _SPENT = """
@@ -151,6 +172,12 @@ class Queued:
         at, model = self.rows[-1]
         return (at, *self.key[1:], model)
 
+    @property
+    def newest(self) -> Cursor:
+        """Where a read above this chunk stops: its first row."""
+        at, model = self.rows[0]
+        return (at, *self.key[1:], model)
+
 
 async def next_org(client: ch.ContentShardClient, after: int) -> tuple[int, str] | None:
     """The shard's first org after `after` with a queued chunk, and its name; None when
@@ -164,25 +191,24 @@ async def queued(
     org_id: int,
     *,
     below: Cursor | None,
+    above: Cursor | None = None,
     skip_models: Collection[str],
     rows: int,
 ) -> tuple[list[Queued], bool]:
     """The org's queued chunks on the shard newest first, below `below` or from its newest,
-    the models of `skip_models` left out, from at most `rows` queue rows (`_QUEUED`); and
-    whether they are every row below it. A chunk's rows queued at one time are one `Queued`;
-    where the read stops between them, the next read below it finds the rest."""
+    down to above `above` or to its oldest, the models of `skip_models` left out, from at
+    most `rows` queue rows (`_QUEUED`); and whether they are every row in that range. A
+    chunk's rows queued at one time are one `Queued`; where the read stops between them, the
+    next read below it finds the rest."""
     params: dict[str, Any] = {"org_id": org_id, "skip_models": sorted(skip_models), "rows": rows}
     if below is not None:
-        at, ns_id, doc_key, content_version, chunk, model = below
-        params |= {
-            "at": at,
-            "ns_id": ns_id,
-            "doc_key": doc_key,
-            "content_version": content_version,
-            "chunk": chunk,
-            "model": model,
-        }
-    found = await client.query_all(_QUEUED.format(below="" if below is None else _BELOW), params)
+        params |= dict(zip(_CURSOR, below, strict=True))
+    if above is not None:
+        params |= {f"over_{name}": v for name, v in zip(_CURSOR, above, strict=True)}
+    sql = _QUEUED.format(
+        below="" if below is None else _BELOW, above="" if above is None else _ABOVE
+    )
+    found = await client.query_all(sql, params)
     out: list[Queued] = []
     for r in found:
         doc_key, content_version = bytes(r["doc_key"]), int(r["content_version"])
@@ -243,6 +269,24 @@ async def settle(
     bounds["hi"] = max(r[0] for r in rows)
     for where, params in ch_params.one_of_by_statement(_ROW, sorted(set(rows)), "k", of=_ROW_TYPE):
         await client.execute(_SETTLE.format(where=where), {**bounds, **params})
+
+
+async def park(
+    client: ch.ContentShardClient,
+    org_id: int,
+    ns_id: int,
+    rows: Sequence[tuple[int, bytes, int, int, str]],
+) -> None:
+    """Park the namespace's queue rows `rows`, each (queued at, doc_key, content_version,
+    chunk, model): insert each again at queued time zero (`_PARK`), then delete it. A
+    retry after a cut copy inserts the same rows, which the table's key merges."""
+    if not rows:
+        return
+    bounds = {"org_id": org_id, "ns_id": ns_id, "lo": min(r[0] for r in rows)}
+    bounds["hi"] = max(r[0] for r in rows)
+    for where, params in ch_params.one_of_by_statement(_ROW, sorted(set(rows)), "k", of=_ROW_TYPE):
+        await client.execute(_PARK.format(where=where), {**bounds, **params}, dedup=False)
+    await settle(client, org_id, ns_id, rows)
 
 
 async def meter(client: ch.ContentShardClient, rows: Sequence[dict[str, Any]]) -> None:

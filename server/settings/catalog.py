@@ -4279,11 +4279,13 @@ class KnowledgeSettings(BaseModel):
     # on to the next orgs once it picked this many.
     content_embed_drain_read_chunks: Annotated[int, LIVE] = Field(default=10_000, ge=1)
     # Tokens a round of the drain's round-robin gives each org with queued chunks, times its
-    # weight (`/v1/admin/content_embedding.set`): the most an org takes ahead of its share.
+    # weight (`/v1/admin/content_embedding.set`): with a chunk, the most an org takes ahead
+    # of its share.
     content_embed_drain_quantum_tokens: Annotated[int, LIVE] = Field(default=8192, ge=1)
     # Seconds the drain keeps its read of the tokens an org with a daily embedding budget
-    # was sent today, beside the tokens it sent since: the drains of the org's shards may
-    # pass the budget by what they send in that time.
+    # was sent today, beside the tokens it sent since: each process draining one of the
+    # org's shards may send what was left at its read, so P of them may pass the budget by
+    # P - 1 times that, plus a batch each.
     content_embed_budget_read_seconds: Annotated[float, LIVE] = Field(default=60.0, gt=0, le=3600)
 
     # ---- outbound screen (answers bound for an audience wider than the asker) ----

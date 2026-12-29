@@ -314,14 +314,22 @@ def test_a_file_drops_a_table_only_after_refusing_a_shard_where_it_holds_rows() 
         dropped = [name for s in statements if (name := _dropped(s))]
         if not dropped:
             continue
-        # The file's first statement refuses a shard whose tables it drops hold a row.
+        # The file's first statement refuses a shard whose tables it drops hold a row: by
+        # counting the one table's rows, which skips those a lightweight delete hid, or, in
+        # the files before that form, by `system.tables.total_rows`, which counts them.
         refusal = statements[0]
-        assert refusal.startswith("SELECT throwIf(countIf(total_rows > 0) > 0, "), path.name
-        assert refusal.endswith(
-            "FROM system.tables\nWHERE database = currentDatabase() AND name IN "
-            f"({', '.join(repr(n) for n in dropped)})"
-        ), path.name
+        if refusal.startswith("SELECT throwIf(count() > 0, "):
+            [table] = dropped
+            assert refusal.endswith(f"\nFROM {table}"), path.name
+        else:
+            assert refusal.startswith("SELECT throwIf(countIf(total_rows > 0) > 0, "), path.name
+            assert refusal.endswith(
+                "FROM system.tables\nWHERE database = currentDatabase() AND name IN "
+                f"({', '.join(repr(n) for n in dropped)})"
+            ), path.name
         remade += dropped
+    # The embedding queue's file made it again.
+    assert "embed_queue" in remade
     # The lexical layout made postings and term_df again.
     assert {"postings", "term_df"} <= set(remade)
 

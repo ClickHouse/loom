@@ -5,10 +5,11 @@
 -- rows it returns however long the queue is. A chunk's rows under the models it waits for
 -- share one time and sit side by side. ClickHouse changes no table's key, so the file makes
 -- `embed_queue` again, and refuses first, on a shard where it holds a row, rather than drop
--- it: the page's schema section has the step that keeps its rows.
-SELECT throwIf(countIf(total_rows > 0) > 0, 'embed_queue holds rows, which this file does not carry over: move them aside first (docs/architecture/content-shards.md#the-schema)')
-FROM system.tables
-WHERE database = currentDatabase() AND name IN ('embed_queue');
+-- it: the page's schema section has the step that keeps its rows. The refusal counts the
+-- table's rows, not `system.tables.total_rows`, which still counts the rows a drained queue's
+-- lightweight deletes hid until a merge drops them.
+SELECT throwIf(count() > 0, 'embed_queue holds rows, which this file does not carry over: move them aside first (docs/architecture/content-shards.md#the-schema)')
+FROM embed_queue;
 
 DROP TABLE IF EXISTS embed_queue;
 

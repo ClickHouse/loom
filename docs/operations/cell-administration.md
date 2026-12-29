@@ -273,8 +273,10 @@ row of `loom.runtime_overrides`, applies them in the process that answered, and 
 process adopts them within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`. Run it on the cell that
 holds the org, with that cell's platform-admin token. A wider cap applies to later writes.
 The drain reads an org's spend at most once a minute by default
-(`LOOM_CONTENT_EMBED_BUDGET_READ_SECONDS`), so each process draining the org's shards can
-pass its budget by about a call in that window ([the embedding
+(`LOOM_CONTENT_EMBED_BUDGET_READ_SECONDS`) and sees another process's sends only at its next
+read, so each process draining the org's shards can send what the budget had left at its
+read: with P of them at once the org can pass its budget by up to P - 1 times that, plus a
+batch each. Lower the setting for a tighter budget ([the embedding
 drain](../architecture/content-shards.md#fair-shares-and-budgets)). During a rolling upgrade
 a server of the previous release answers 404 and its writers queue every chunk, so set the
 controls once every server runs the new release.

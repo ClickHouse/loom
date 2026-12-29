@@ -8,8 +8,9 @@ the serving one has or waits for, never one outside its org's embedding cap, fli
 new space holds every chunk the serving one does, a chunk written meanwhile and queued under
 both included, and deletes the old model's vectors (by a patch part, with no
 mutation), codes, centres and queued chunks of that namespace alone, under its journal path;
-and a boot that changes the model again retires a switch's space, which a step deletes
-before the next switch starts."""
+a chunk the new model refused, its row parked, neither holds the flip back nor is queued
+again, and the flip deletes its row; and a boot that changes the model again retires a
+switch's space, which a step deletes before the next switch starts."""
 
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ from server.knowledge.domain import content_vectors as cv
 from server.knowledge.domain.content_seal import DocumentKey, input_digest
 from server.knowledge.store import content_metering
 from server.knowledge.store import content_vectors as store
+from server.knowledge.store import embed_queue as queue_store
 from server.settings import settings
 from tests.integration._content_shards import Shards, own_shards
 from tests.integration._resources import unique_org
@@ -489,6 +491,64 @@ async def test_a_chunk_queued_under_the_serving_model_is_queued_beside_it_under_
         (2, NEW, written),
         (2, OLD, written),
     ]
+
+
+async def test_a_chunk_the_new_model_refused_lets_the_switch_flip_and_its_parked_row_go(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The drain parked chunk 1's row under the new model, which refused it as too long
+    (`embed_queue.park`): the switch neither queues it again nor waits for it, flips once
+    chunk 0's new vector landed, counts chunk 1 without a new vector, and its delete of the
+    old space takes the parked row."""
+    org = unique_org("cv-refused")
+    shard = shards.pooled[0]
+    team = await _place(org, "team", shard)
+    client = await content_directory.writer_client(shard)
+    await _head(client, team, 1, VERSION, "live", 1)
+    await _version(client, team, 1, VERSION, 2, (OLD,))
+    monkeypatch.setattr(settings, "content_embedding_model", "")
+    [team] = [e for e in await model_switch.start_at_boot() if e.org == org]
+    assert await model_switch.advance(team) == team
+    rows = await client.query_all(
+        "SELECT chunk, toUnixTimestamp64Milli(ins_time) AS at FROM embed_queue "
+        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND model = {model:String}",
+        {"org_id": team.org_id, "ns_id": team.ns_id, "model": NEW},
+    )
+    at = {int(r["chunk"]): int(r["at"]) for r in rows}
+    assert sorted(at) == [0, 1]
+    # The drain lands chunk 0's new vector, and parks chunk 1's row.
+    await queue_store.settle(client, team.org_id, team.ns_id, [(at[0], _doc(1), VERSION, 0, NEW)])
+    vector = _vector(1024)
+    row = store.vector_row(
+        team.org_id,
+        team.ns_id,
+        _doc(1),
+        VERSION,
+        0,
+        NEW,
+        vector.values.tolist(),
+        vector.scale,
+        bytes(32),
+        hidden=False,
+        hidden_passage=0,
+    )
+    await client.insert("vectors", [row])
+    await queue_store.park(client, team.org_id, team.ns_id, [(at[1], _doc(1), VERSION, 1, NEW)])
+    parked = await client.query_all(
+        "SELECT chunk, model, org, namespace, agent, toUnixTimestamp64Milli(ins_time) AS at "
+        "FROM embed_queue WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}",
+        {"org_id": team.org_id, "ns_id": team.ns_id},
+    )
+    assert [tuple(r.values()) for r in parked] == [(1, NEW, org, "team", "writer", 0)]
+
+    assert not await store.queued_alone(client, team.org_id, team.ns_id, OLD, NEW)
+    found = await store.backfill(client, team.org_id, team.ns_id, OLD, NEW)
+    assert (found.behind, found.unqueued, found.unembedded) == (0, 0, 1)
+    assert await store.requeue(client, team.org_id, team.ns_id, OLD, NEW) == 0
+    await model_switch.advance(team)
+    assert await _switch(shards, org, "team") == ([NEW], [])
+    assert await _count(client, "embed_queue", team, NEW) == 0
+    assert await store.unembedded(client, team.org_id, team.ns_id, NEW) == 1
 
 
 async def test_a_boot_retires_a_switchs_space_and_the_step_that_deletes_it_starts_the_next(

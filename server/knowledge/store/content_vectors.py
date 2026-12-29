@@ -41,9 +41,12 @@ _LIVE_CHUNKS = (
 # counts of chunks without a vector, read in the same statement. A chunk with no vector
 # under the new model and not queued for one is `unqueued` when the serving space has its
 # vector or has it queued: a chunk outside its org's embedding cap has neither, and is never
-# queued. The union's flags are named apart from the aggregates, which would shadow them.
+# queued. A chunk the new model refused as too long, its row parked at queued time zero
+# (`embed_queue.park`), is not `behind`: the new space holds all it ever will of it. The
+# union's flags are named apart from the aggregates, which would shadow them.
 _BACKFILL = (
-    "/* content:chunks_without_vector */ SELECT countIf(served = 1 AND vec = 0) AS behind, "
+    "/* content:chunks_without_vector */ "
+    "SELECT countIf(served = 1 AND vec = 0 AND too_long = 0) AS behind, "
     "countIf(served = 0) AS unserved, countIf(vec = 0) AS unembedded, "
     "countIf((served = 1 OR serving_queued = 1) AND vec = 0 AND queued = 0) AS unqueued, "
     "(SELECT sum(value) FROM metering WHERE org_id = {org_id:UInt64} "
@@ -52,17 +55,17 @@ _BACKFILL = (
     "(SELECT sum(value) FROM metering WHERE org_id = {org_id:UInt64} "
     "AND ns_id = {ns_id:UInt64} AND hour = {count_hour:DateTime('UTC')} "
     "AND metric = {metric:String}) AS counted_unembedded FROM ("
-    "SELECT max(sv) AS served, max(v) AS vec, max(q) AS queued, max(sq) AS serving_queued "
-    "FROM ("
-    "SELECT doc_key, content_version, chunk, 1 AS s, 0 AS sv, 0 AS v, 0 AS q, 0 AS sq "
+    "SELECT max(sv) AS served, max(v) AS vec, max(q) AS queued, max(sq) AS serving_queued, "
+    "max(p) AS too_long FROM ("
+    "SELECT doc_key, content_version, chunk, 1 AS s, 0 AS sv, 0 AS v, 0 AS q, 0 AS sq, 0 AS p "
     f"{_LIVE_CHUNKS} "
     "UNION ALL SELECT doc_key, content_version, chunk, 0, model = {serving:String}, "
-    "model = {model:String}, 0, 0 FROM vectors "
+    "model = {model:String}, 0, 0, 0 FROM vectors "
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
     "AND model IN ({serving:String}, {model:String}) "
     "UNION ALL SELECT doc_key, content_version, chunk, 0, 0, 0, model = {model:String}, "
-    "model = {serving:String} FROM embed_queue "
-    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
+    "model = {serving:String}, model = {model:String} AND ins_time = toDateTime64(0, 3) "
+    "FROM embed_queue WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
     "AND model IN ({serving:String}, {model:String})"
     ") GROUP BY doc_key, content_version, chunk HAVING max(s) = 1)"
 )
@@ -100,26 +103,29 @@ _UNEMBEDDED = (
     "AND hour = {count_hour:DateTime('UTC')} AND metric = {metric:String}"
 )
 # Whether the namespace has a chunk queued under the new model and not under the serving
-# one. A chunk queued under both is two neighbouring keys, at one time, so a read of the
-# org's queue in key order stops at the first chunk queued under the new model alone.
+# one, a parked row left out. A chunk queued under both is two neighbouring keys, at one
+# time, so a read of the org's queue in key order stops at the first chunk queued under the
+# new model alone.
 _QUEUED_ALONE = (
     "/* content:queued_alone */ SELECT 1 AS queued FROM embed_queue "
-    "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
-    "AND model IN ({serving:String}, {model:String}) "
+    "WHERE org_id = {org_id:UInt64} AND ins_time > toDateTime64(0, 3) "
+    "AND ns_id = {ns_id:UInt64} AND model IN ({serving:String}, {model:String}) "
     "GROUP BY org_id, ins_time, ns_id, doc_key, content_version, chunk "
     "HAVING countIf(model = {serving:String}) = 0 LIMIT 1"
 )
 _IN_ORDER: Final = {"optimize_aggregation_in_order": 1}
 
 # A model's space of a namespace on the shard, one lightweight delete a table: its vectors
-# (a patch part), its queued chunks, its centres, then its codes.
+# (a patch part), its queued chunks, its centres, then its codes. The queue's delete takes
+# the namespace's parked rows too: they keep a switch from queueing again a chunk its model
+# refused, and a space is deleted once that switch flipped or a boot redirected it.
 _DELETE_VECTORS = (
     "/* content:model_space_delete */ DELETE FROM vectors WHERE org_id = {org_id:UInt64} "
     "AND ns_id = {ns_id:UInt64} AND model = {model:String}"
 )
 _DELETE_QUEUED = (
     "/* content:model_space_delete */ DELETE FROM embed_queue WHERE org_id = {org_id:UInt64} "
-    "AND ns_id = {ns_id:UInt64} AND model = {model:String}"
+    "AND ns_id = {ns_id:UInt64} AND (model = {model:String} OR ins_time = toDateTime64(0, 3))"
 )
 _DELETE_CENTRES = (
     "/* content:model_space_delete */ DELETE FROM vector_centres "
@@ -287,10 +293,11 @@ async def delete_space(
     namespace: str,
 ) -> None:
     """Delete the namespace's vectors, queued chunks, centres and codes under `model` on the
-    shard, the vectors by a patch part, and take its `metering` count of chunks without a
-    vector under `model` back to 0, so a later switch to `model` starts from an exact read.
-    Each delete names `(org_id, ns_id, model)`, so it reads the namespace's partition,
-    other namespaces' rows in it included, once a switch."""
+    shard, the vectors by a patch part, with its parked queue rows (`embed_queue.park`),
+    and take its `metering` count of chunks without a vector under `model` back to 0, so a
+    later switch to `model` starts from an exact read. Each delete names `(org_id, ns_id,
+    model)`, so it reads the namespace's partition, other namespaces' rows in it included,
+    once a switch."""
     params = _space(org_id, ns_id, model)
     await client.execute(_DELETE_VECTORS, params, settings=ch.SHARD_PATCH_DELETE)
     await client.execute(_DELETE_QUEUED, params)

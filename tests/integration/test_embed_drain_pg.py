@@ -5,9 +5,10 @@ under the digest the write computed, so the next write of the same text reuses t
 namespace's count of chunks without a vector goes up with the write and back to 0 with the
 drain, and the tokens sent are metered; a version deleted after it was queued is neither
 opened nor sent, and its rows and count are taken back; the queue's reads are ranges of its
-key, each org's newest chunks from below its last pick with every model a chunk is queued
-under, leaving out the models they are told to, and cost the rows they return; an org's
-spend is its namespaces' tokens since the day began."""
+key, each org's newest chunks from below its last pick down to above a row, with every
+model a chunk is queued under, leaving out the models they are told to and the parked rows,
+and cost the rows they return; the queue file's refusal counts the rows a settle left; an
+org's spend is its namespaces' tokens since the day began."""
 
 from __future__ import annotations
 
@@ -20,6 +21,8 @@ import pytest
 
 from scripts.gates.testsupport.fault_gate import directory_cases
 from server.core import content_directory, embed_controls
+from server.core.schema import content_migrate
+from server.core.schema.journal import split_statements
 from server.core.vectors.prefix import parse_prefix_label
 from server.embedding.content import content_embedder
 from server.knowledge.app import content_writer as cw
@@ -296,7 +299,7 @@ async def test_the_queue_reads_are_ranges_of_its_key_however_long_it_is(
         "chunk": chunk,
         "model": model,
     }
-    read = raw.query(store._QUEUED.format(below=store._BELOW), parameters=params)
+    read = raw.query(store._QUEUED.format(below=store._BELOW, above=""), parameters=params)
     assert len(read.result_rows) == 2
     assert int(read.summary["read_rows"]) <= 2 * 8192
     # So does the probe for the next org.
@@ -304,11 +307,61 @@ async def test_the_queue_reads_are_ranges_of_its_key_however_long_it_is(
     assert probe.result_rows[0][0] == base + 1
     assert int(probe.summary["read_rows"]) <= 2 * 8192
 
+    # A read down to above a row stops there, whole once it reaches it, between two rows
+    # too: a turn reads an org it drained again for the chunks queued since.
+    floor = more[-1].newest
+    above, whole = await store.queued(
+        client, base + 1, below=None, above=floor, skip_models=[], rows=9
+    )
+    assert _docs(above) == [(n - 1, ("a", "b")), (n - 2, ("a",)), (n - 3, ("a",))] and whole
+    between, whole = await store.queued(
+        client, base + 1, below=newest[-1].cursor, above=floor, skip_models=[], rows=9
+    )
+    assert _docs(between) == [(n - 3, ("a",))] and whole
+
     # A settle deletes the rows it names, both of the newest chunk's, and no other.
     settled = [(t, *newest[0].key[2:], m) for t, m in newest[0].rows]
     await store.settle(client, base + 1, 1, settled)
     after, _ = await store.queued(client, base + 1, below=None, skip_models=[], rows=1)
     assert _docs(after) == [(n - 2, ("a",))]
+
+    # A parked row is the same row again at queued time zero, every column kept, and no
+    # read finds it: globex, whose only row it is, has no queued chunk.
+    [lone], _ = await store.queued(client, base + 2, below=None, skip_models=[], rows=1)
+    await store.park(client, base + 2, 1, [(t, *lone.key[2:], m) for t, m in lone.rows])
+    assert await store.next_org(client, base + 1) is None
+    assert await store.queued(client, base + 2, below=None, skip_models=[], rows=5) == ([], True)
+    parked = raw.query(
+        "SELECT org, namespace, model, toUnixTimestamp64Milli(ins_time) FROM embed_queue "
+        "WHERE org_id = {org_id:UInt64}",
+        parameters={"org_id": base + 2},
+    )
+    assert parked.result_rows == [(globex, "docs", "skipped", 0)]
+
+
+async def test_the_queue_files_refusal_counts_rows_a_drained_queue_still_holds(
+    shards: Shards,
+) -> None:
+    """`015_embed_queue_by_time.sql` refuses a shard whose queue holds a row, and not one
+    whose rows the drain's settles deleted, which `system.tables.total_rows` still counts
+    until a merge drops them."""
+    client = await content_directory.writer_client(shards.pooled[1])
+    [file] = [f for f in content_migrate.migration_files() if f.name.endswith("_by_time.sql")]
+    refusal = split_statements(file.read_text())[0]
+    org_id = (1 << 40) + 9
+    row = _queued(org_id, unique_org("q-refuse"), 1, "m", datetime(2026, 1, 1))
+    await client.insert("embed_queue", [row])
+    with pytest.raises(Exception, match="embed_queue holds rows"):
+        await client.query_all(refusal, {})
+    [queued], _ = await store.queued(client, org_id, below=None, skip_models=[], rows=1)
+    await store.settle(client, org_id, 1, [(t, *queued.key[2:], m) for t, m in queued.rows])
+    [counted] = await client.query_all(
+        "SELECT total_rows FROM system.tables "
+        "WHERE database = currentDatabase() AND name = 'embed_queue'",
+        {},
+    )
+    assert int(counted["total_rows"]) == 1
+    await client.query_all(refusal, {})
 
 
 async def test_an_orgs_spend_is_its_namespaces_tokens_since_the_day_began(

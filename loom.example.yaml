@@ -4774,13 +4774,14 @@ settings:
   # content_embed_drain_read_chunks: 10000
 
   # Tokens a round of the drain's round-robin gives each org with queued chunks, times
-  # its weight (`/v1/admin/content_embedding.set`): the most an org takes ahead of its
-  # share. [live]
+  # its weight (`/v1/admin/content_embedding.set`): with a chunk, the most an org takes
+  # ahead of its share. [live]
   # content_embed_drain_quantum_tokens: 8192
 
   # Seconds the drain keeps its read of the tokens an org with a daily embedding budget
-  # was sent today, beside the tokens it sent since: the drains of the org's shards may
-  # pass the budget by what they send in that time. [live]
+  # was sent today, beside the tokens it sent since: each process draining one of the
+  # org's shards may send what was left at its read, so P of them may pass the budget by
+  # P - 1 times that, plus a batch each. [live]
   # content_embed_budget_read_seconds: 60.0
 
   # --- outbound screen (answers bound for an audience wider than the asker) ---

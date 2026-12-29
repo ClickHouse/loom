@@ -64,13 +64,11 @@ def _run(weights: Mapping[int, float], cost: Mapping[int, int], batches: int) ->
     fair, quantum, taken = Fair(), 1000, Counter[int]()
     for _ in range(batches):
         queued = {org: [org] * 100 for org in cost}
-        estimate = fair.estimate(quantum)
-        picked = fair.pick(queued, weights, quantum=quantum, estimate=estimate, limit=50, whole=())
+        picked = fair.pick(queued, weights, quantum=quantum, limit=50, whole=())
         tokens = Counter[int]()
         for org in picked:
             tokens[org] += cost[org]
-        fair.charge(Counter(picked), tokens, estimate)
-        fair.count(len(picked), sum(tokens.values()))
+        fair.settle(Counter(picked), Counter(picked), tokens, quantum)
         taken.update(tokens)
     return taken
 
@@ -88,27 +86,64 @@ def test_each_org_takes_its_weights_share_of_the_tokens_within_a_quantum() -> No
     assert abs(weighted[1] - 2 * weighted[2]) <= bound
 
 
+def test_a_chunk_is_estimated_at_its_orgs_own_mean_once_the_org_was_counted() -> None:
+    fair = Fair()
+    assert fair.estimate(1, 8192) == 8192
+    fair.settle({1: 2, 2: 1}, {1: 2, 2: 1}, {1: 20, 2: 1000}, 8192)
+    assert (fair.estimate(1, 8192), fair.estimate(2, 8192)) == (10, 1000)
+    # An org not counted yet: every org's mean.
+    assert fair.estimate(3, 8192) == 1020 / 3
+
+
+def test_an_estimate_that_overcharged_gives_back_at_most_a_quantum_and_a_chunk() -> None:
+    """The first batch charges every chunk a whole quantum: an org of 100-token chunks
+    takes one a round. What its count gives back is held to a quantum and a chunk, so the
+    next batches take turns of about 82 chunks each, not every chunk of one org first."""
+    fair, quantum = Fair(), 8192
+    queued = {1: [1] * 10_000, 2: [2] * 10_000}
+    first = fair.pick(queued, {}, quantum=quantum, limit=100, whole=())
+    assert Counter(first) == {1: 50, 2: 50}
+    fair.settle(Counter(first), Counter(first), {1: 5000, 2: 5000}, quantum)
+    runs = [
+        len(list(g))
+        for _, g in itertools.groupby(fair.pick(queued, {}, quantum=quantum, limit=1000, whole=()))
+    ]
+    assert max(runs) <= (quantum + 100) // 100
+    # Under a weight of 2 the first batch takes two of 1's chunks a round.
+    fair = Fair()
+    first = fair.pick(queued, {1: 2.0}, quantum=quantum, limit=999, whole=())
+    assert Counter(first) == {1: 666, 2: 333}
+
+
+def test_a_turn_starts_every_org_from_nothing_and_keeps_the_rotation_and_counts() -> None:
+    fair = Fair(deficits={1: 5000.0}, last=1, resume=1)
+    fair.settle({1: 1}, {1: 1}, {1: 7}, 10)
+    fair.start()
+    assert (fair.deficits, fair.resume, fair.last, fair.estimate(1, 10)) == ({}, None, 1, 7)
+
+
 def test_a_pick_keeps_each_orgs_order_and_starts_after_the_org_it_served_last() -> None:
     fair = Fair()
     queued = {1: ["1a", "1b", "1c"], 2: ["2a", "2b"]}
-    picked = fair.pick(queued, {}, quantum=10, estimate=10, limit=3, whole=())
+    picked = fair.pick(queued, {}, quantum=10, limit=3, whole=())
     assert picked == ["1a", "2a", "1b"] and fair.last == 1
     rest = {1: ["1c"], 2: ["2b"]}
-    assert fair.pick(rest, {}, quantum=10, estimate=10, limit=1, whole=()) == ["2b"]
+    assert fair.pick(rest, {}, quantum=10, limit=1, whole=()) == ["2b"]
     # An org whose every queued chunk was taken keeps no deficit.
-    fair.pick({1: ["1c"]}, {}, quantum=100, estimate=10, limit=5, whole={1})
+    fair.pick({1: ["1c"]}, {}, quantum=100, limit=5, whole={1})
     assert 1 not in fair.deficits
 
 
 def test_an_org_whose_read_runs_out_ends_the_pick_and_resumes_once_read_again() -> None:
     """An org with more queued than its caller read ends the pick when its read runs out, so
     its visit goes on over its next read rather than end at the read's size."""
-    fair = Fair()
+    # Both orgs' chunks were counted at 10 tokens each.
+    fair = Fair(tokens=Counter({1: 10, 2: 10}), chunks=Counter({1: 1, 2: 1}))
     queued = {1: ["1a"], 2: ["2a", "2b", "2c"]}
-    assert fair.pick(queued, {}, quantum=30, estimate=10, limit=10, whole={2}) == ["1a"]
+    assert fair.pick(queued, {}, quantum=30, limit=10, whole={2}) == ["1a"]
     assert fair.resume == 1
     more = {1: ["1b", "1c", "1d"], 2: ["2a", "2b", "2c"]}
-    picked = fair.pick(more, {}, quantum=30, estimate=10, limit=10, whole={2})
+    picked = fair.pick(more, {}, quantum=30, limit=10, whole={2})
     # 1 resumes with what its visit had left, then 2 takes its quantum's worth, every one it
     # has, and 1 runs out again in the next round.
     assert picked == ["1b", "1c", "2a", "2b", "2c", "1d"]
@@ -120,7 +155,7 @@ def test_a_pick_under_tiny_weights_takes_its_share_in_as_many_steps() -> None:
     a millionth of the default would otherwise take a million rounds a chunk."""
     fair = Fair()
     queued = {1: [1] * 100, 2: [2] * 100}
-    picked = fair.pick(queued, {1: 2e-9, 2: 1e-9}, quantum=1000, estimate=1000, limit=30, whole=())
+    picked = fair.pick(queued, {1: 2e-9, 2: 1e-9}, quantum=1000, limit=30, whole=())
     assert Counter(picked) == {1: 20, 2: 10}
 
 
@@ -259,23 +294,31 @@ class _World:
     # store
 
     def read(self, params: Mapping[str, Any]) -> list[dict[str, Any]]:
-        """`_QUEUED` on the world's queue: the org's rows by key, newest first."""
+        """`_QUEUED` on the world's queue: the org's rows by key, newest first, between the
+        cursors it names, a parked row (queued at 0) left out."""
         org_id = params["org_id"]
         rows = sorted(
-            (r for r in self.queue if r[0] == org_id and r[6] not in params["skip_models"]),
+            (
+                r
+                for r in self.queue
+                if r[0] == org_id and r[1] > 0 and r[6] not in params["skip_models"]
+            ),
             reverse=True,
         )
-        below = None
+        cursor = ("at", "ns_id", "doc_key", "content_version", "chunk", "model")
+        below = above = None
         if "at" in params:
-            below = tuple(
-                params[k] for k in ("at", "ns_id", "doc_key", "content_version", "chunk", "model")
-            )
+            below = tuple(params[k] for k in cursor)
             rows = [r for r in rows if r[1:] < below]
+        if "over_at" in params:
+            above = tuple(params[f"over_{k}"] for k in cursor)
+            rows = [r for r in rows if r[1:] > above]
         found = rows[: params["rows"]]
         self.reads.append(
             {
                 "org": org_id,
                 "below": below,
+                "above": above,
                 "skip_models": set(params["skip_models"]),
                 "rows": params["rows"],
                 "found": len(found),
@@ -289,7 +332,7 @@ class _World:
         ]
 
     async def next_org(self, _client: Any, after: int) -> tuple[int, str] | None:
-        org_id = min((r[0] for r in self.queue if r[0] > after), default=None)
+        org_id = min((r[0] for r in self.queue if r[0] > after and r[1] > 0), default=None)
         if org_id is None:
             return None
         return org_id, next(o for r, (o, _) in self.queue.items() if r[0] == org_id)
@@ -323,6 +366,20 @@ class _World:
     ) -> None:
         for at, doc_key, content_version, chunk, model in rows:
             self.queue.pop((org_id, at, ns_id, doc_key, content_version, chunk, model), None)
+
+    async def park(
+        self,
+        _client: Any,
+        org_id: int,
+        ns_id: int,
+        rows: Sequence[tuple[int, bytes, int, int, str]],
+    ) -> None:
+        for at, doc_key, content_version, chunk, model in rows:
+            key = (org_id, at, ns_id, doc_key, content_version, chunk, model)
+            self.queue[(org_id, 0, *key[2:])] = self.queue.pop(key)
+
+    def parked(self) -> list[QueueRow]:
+        return [r for r in self.queue if r[1] == 0]
 
     async def meter(self, _client: Any, rows: Sequence[dict[str, Any]]) -> None:
         self.metering += rows
@@ -393,7 +450,7 @@ def failures(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch, base: _Base) -> Iterator[_World]:
     w = _World()
-    for name in ("next_org", "segments", "settle", "meter", "spent"):
+    for name in ("next_org", "segments", "settle", "park", "meter", "spent"):
         monkeypatch.setattr(store, name, getattr(w, name))
     monkeypatch.setattr(source_keys, "read_org_keys", w.read_org_keys)
     monkeypatch.setattr(content_directory, "resolve", w.resolve)
@@ -538,22 +595,31 @@ async def test_a_read_takes_an_even_share_of_the_windows_orgs_from_below_their_l
         (7, 2, None),
         (8, 2, None),
     ]
-    # Acme ran out first: it is read again from below its last pick; the next window takes
-    # initech in, and initech, left alone in it, is read 4 rows at a time.
+    # Acme ran out first: it is read again from below its last pick. The next window lets go
+    # of globex's read, reads it again from below its last pick and takes initech in; once
+    # globex is drained, initech, left alone in the window, is read 4 rows at a time. A
+    # window that opens once initech is drained reads it again above the newest row it
+    # found, for the chunks queued since.
     assert (third["org"], third["below"]) == (7, world.cursor(acme[1]))
-    assert [(r["org"], r["rows"], r["found"]) for r in world.reads] == [
-        (7, 2, 2),
-        (8, 2, 2),
-        (7, 2, 1),
-        (9, 2, 2),
-        (8, 2, 1),
-        (9, 4, 1),
+    assert [(r["org"], r["rows"], r["found"], r["above"] is not None) for r in world.reads] == [
+        (7, 2, 2, False),
+        (8, 2, 2, False),
+        (7, 2, 1, False),
+        (8, 2, 2, False),
+        (9, 2, 2, False),
+        (8, 2, 0, False),
+        (9, 4, 1, False),
+        (9, 4, 0, True),
     ]
     # A lone org's read holds 4 of its chunks, and stops once it holds them all.
     world.reads.clear()
     world.write("acme", "team", "doc://more", ["d", "e", "f", "g", "h"])
     await embed_drain.drain([1])
-    assert [(r["rows"], r["found"]) for r in world.reads] == [(4, 4), (4, 1)]
+    assert [(r["rows"], r["found"], r["above"] is not None) for r in world.reads] == [
+        (4, 4, False),
+        (4, 1, False),
+        (4, 0, True),
+    ]
 
 
 async def test_each_org_takes_its_weights_share_of_the_tokens_however_few_chunks_a_read_holds(
@@ -583,6 +649,139 @@ async def test_each_org_takes_its_weights_share_of_the_tokens_however_few_chunks
             break
     assert sent["acme"] > 200
     assert abs(sent["acme"] - 2 * sent["globex"]) <= 2 * 20 + 4 * 5
+
+
+def _batches(monkeypatch: pytest.MonkeyPatch) -> list[Counter[int]]:
+    """The chunks each batch the drain sends picked, by org, in order."""
+    found: list[Counter[int]] = []
+    real = embed_drain._batch
+
+    async def recorded(turn: Any, picked: list[store.Queued], result: embed_drain.Result) -> None:
+        found.append(Counter(q.org_id for q in picked))
+        await real(turn, picked, result)
+
+    monkeypatch.setattr(embed_drain, "_batch", recorded)
+    return found
+
+
+@pytest.mark.parametrize("weight", [1.0, 2.0])
+async def test_orgs_take_turns_at_the_default_quantum_however_small_their_chunks(
+    world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch, weight: float
+) -> None:
+    """At the default quantum, 8,192 tokens, two orgs of 100-token chunks take turns of
+    about 82 chunks, acme's turns as long again under a weight of 2: the whole quantum the
+    first batch charges each chunk comes back only up to a quantum and a chunk, so neither
+    runs ahead on it. Whenever a batch ends while both have chunks queued, acme's tokens
+    are its weight times globex's to within that bound and a batch's turn cut short."""
+    monkeypatch.setattr(settings, "content_embed_drain_batch_chunks", 100)
+    monkeypatch.setattr(settings, "content_embed_drain_read_chunks", 1000)
+    world.place(ACME, "team", 11, SERVING)
+    world.place(GLOBEX, "wiki", 12, SERVING)
+    words = " ".join(["w"] * 99)
+    world.write("acme", "team", "doc://a", [f"a {words} "] * 1000, context="")
+    world.write("globex", "wiki", "doc://g", [f"g {words} "] * 1000, context="")
+    embed_controls.set_controls("acme", embed_controls.Controls(weight=weight))
+    batches = _batches(monkeypatch)
+    await embed_drain.drain([1])
+    assert world.queue == {}
+    quantum, chunk = settings.content_embed_drain_quantum_tokens, 100
+    taken = Counter[int]()
+    for picked in batches:
+        taken.update(picked)
+        if max(taken.values()) == 1000:
+            break
+        gap = abs(taken[7] - weight * taken[8]) * chunk
+        assert gap <= weight * (quantum + chunk) + quantum + chunk, (batches.index(picked), taken)
+    assert min(taken.values()) > 400
+
+
+async def test_an_org_that_drains_leaves_the_window_to_the_next_org_with_queued_chunks(
+    world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Batch 10, read 100: a window of 10 orgs, heavy and nine orgs of a chunk each; late,
+    with as many chunks as heavy, is the 11th. Late takes the place of the small orgs as
+    soon as they are drained and shares every batch with heavy, rather than wait for the
+    window to hand out 100 chunks."""
+    monkeypatch.setattr(settings, "content_embed_drain_batch_chunks", 10)
+    monkeypatch.setattr(settings, "content_embed_drain_read_chunks", 100)
+    monkeypatch.setattr(settings, "content_embed_drain_quantum_tokens", 2)
+    orgs = [(f"org{i}", 100 + i) for i in range(11)]
+    heavy, *small, late = orgs
+    for name, org_id in orgs:
+        world.place((name, org_id), "docs", 1000 + org_id, SERVING)
+        count = 1 if (name, org_id) in small else 300
+        world.write(name, "docs", f"doc://{name}", [f"{name} words "] * count, context="")
+    batches = _batches(monkeypatch)
+    await embed_drain.drain([1])
+    assert world.queue == {}
+    assert batches[0] == Counter({org_id: 1 for _, org_id in orgs[:10]})
+    for picked in batches[1:30]:
+        assert picked == {heavy[1]: 5, late[1]: 5}
+
+
+async def test_an_org_drained_earlier_in_the_turn_has_its_new_chunks_picked_in_it(
+    world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Globex is drained in the first batch, then queues 5 chunks while acme's backlog
+    drains: the next window reads globex again above the newest row it found, and its new
+    chunks are sent ahead of the rest of acme's."""
+    monkeypatch.setattr(settings, "content_embed_drain_batch_chunks", 10)
+    monkeypatch.setattr(settings, "content_embed_drain_read_chunks", 100)
+    monkeypatch.setattr(settings, "content_embed_drain_quantum_tokens", 2)
+    world.place(ACME, "team", 11, SERVING)
+    world.place(GLOBEX, "wiki", 12, SERVING)
+    world.write("acme", "team", "doc://a", ["acme words "] * 300, context="")
+    world.write("globex", "wiki", "doc://g", ["globex words "], context="")
+    real = base.embed_many
+
+    async def embed_many(texts: list[str]) -> list[list[float]]:
+        if len(base.calls) == 2:
+            world.write("globex", "wiki", "doc://g2", ["globex later "] * 5, context="")
+        return await real(texts)
+
+    monkeypatch.setattr(base, "embed_many", embed_many)
+    result = await embed_drain.drain([1])
+    assert world.queue == {} and result.landed == 306
+    sent = [t for call in base.calls for t in call]
+    later = [i for i, t in enumerate(sent) if t.startswith("globex later")]
+    acme = [i for i, t in enumerate(sent) if t.startswith("acme")]
+    assert len(later) == 5 and max(later) < max(acme)
+
+
+SHORT = "prefix:2:short"
+
+
+async def test_a_chunk_the_switchs_model_refuses_as_too_long_is_parked_out_of_the_reads(
+    world: _World, base: _Base, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The namespace switches to a model at an endpoint of a shorter input limit, which
+    refuses a chunk its serving model embeds. The chunk's serving vector lands and its row
+    under the new model is parked at queued time zero, which the switch counts as done in
+    the new space and no later read of the drain reaches; its count is kept."""
+    short = _Base()
+    short.model_name, short.too_long = "short", "long"
+    served = embed_drain.content_embedder
+
+    def embedder(model: str) -> Any:
+        if model == SHORT:
+            return PrefixEmbedder(base=short, spec=model)  # type: ignore[arg-type]
+        return served(model)
+
+    monkeypatch.setattr(embed_drain, "content_embedder", embedder)
+    world.place(ACME, "team", 11, SERVING, SHORT)
+    version = world.write("acme", "team", "doc://a", ["fits ", "a long input "])
+    result = await embed_drain.drain([1])
+    assert (result.refused, result.landed) == (1, 3)
+    assert sorted((v.chunk, v.model) for _, vs in world.submitted for v in vs) == [
+        (0, SHORT),
+        (0, SERVING),
+        (1, SERVING),
+    ]
+    assert world.parked() == [(7, 0, *version[1:], 1, SHORT)] and len(world.queue) == 1
+    assert not [r for r in world.metering if r["metric"].startswith("unembedded_chunks")]
+    world.reads.clear()
+    assert (await embed_drain.drain([1])).batches == 0
+    assert all(r["found"] == 0 for r in world.reads)
 
 
 async def test_a_batch_reads_only_the_segments_its_chunks_windows_reach(
@@ -731,8 +930,11 @@ async def test_a_chunk_whose_writers_batch_is_still_landing_waits_and_ends_the_t
     world.write("acme", "team", "doc://a", ["words"], head=None)
     result = await embed_drain.drain([1])
     assert result.embedded == 0 and len(world.queue) == 1
-    # One read: the turn picks a chunk once.
-    assert len(world.reads) == 1
+    # The turn picks a chunk once: its org is read again only above the newest row it found.
+    [row] = world.queue
+    [first, *again] = world.reads
+    assert first["above"] is None and again
+    assert all((r["above"], r["found"]) == (world.cursor(row), 0) for r in again)
 
 
 async def test_an_embedder_that_fails_ends_the_pass_with_every_row_queued(
@@ -744,7 +946,8 @@ async def test_an_embedder_that_fails_ends_the_pass_with_every_row_queued(
     result = await embed_drain.drain([1, 2])
     assert result.batches == 1 and result.embedded == 0
     assert len(world.queue) == 1 and world.metering == []
-    assert len(world.reads) == 1
+    # The second shard took no turn: only shard 1's turn read the org from its newest row.
+    assert [r["above"] is None for r in world.reads] == [True, False]
     base.down = None
     assert (await embed_drain.drain([1])).landed == 1 and world.queue == {}
 
@@ -768,9 +971,10 @@ async def test_an_org_whose_model_calls_are_held_waits_while_the_others_drain(
     monkeypatch.setattr(customer, "attributed", attributed)
     result = await embed_drain.drain([1])
     assert (result.embedded, result.landed, result.tokens) == (1, 1, 3)
-    # Every model of acme's chunk stays queued, and the turn picks it once.
+    # Every model of acme's chunk stays queued, and the turn picks it once: each org is read
+    # from its newest row once, and again only above it.
     assert sorted(k[6] for k in world.queue if k[0] == 7) == [NEW, SERVING]
-    assert len(world.reads) == 2
+    assert [r["org"] for r in world.reads if r["above"] is None] == [7, 8]
 
 
 async def test_an_org_past_its_daily_budget_waits_while_the_others_drain(
@@ -789,7 +993,7 @@ async def test_an_org_past_its_daily_budget_waits_while_the_others_drain(
     world.reads.clear()
     second = await embed_drain.drain([1])
     assert second.landed == 1 and [k[0] for k in world.queue] == [8]
-    assert [r["org"] for r in world.reads] == [7]
+    assert {r["org"] for r in world.reads} == {7}
 
 
 async def test_an_org_whose_spend_cannot_be_read_waits_alone(
