@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 import re
 import time
 from types import SimpleNamespace
@@ -23,6 +24,7 @@ import server.memory.store.shared  # noqa: F401
 from server.core import ch as ch_mod
 from server.core import rmt_carry
 from tests.unit.ch_fake import chdb_error, server_error
+from tests.unit.clock_fake import ManualClock
 from tests.unit.schema_ddl import column_names, ddl
 
 TABLE = "loom.memory"
@@ -811,6 +813,40 @@ async def test_a_sampled_clock_bounds_leased_sends_and_uncertain_pins(
     clock.advance(request_s + response_s + 0.2)
     await rmt_carry._settle(ch)
     assert not rmt_carry._pinned and not rmt_carry._inflight
+
+
+async def test_a_clock_reading_a_stalled_loop_took_late_leaves_the_last_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The event loop stood still for a minute between the server's answer and its receipt.
+    The reading would put the server's clock a minute behind, and every carried send's
+    deadline in the past, so the last reading stays and the next refresh measures again. With
+    no earlier reading the late one is used, and is measured again as soon."""
+    clock = ManualClock(t=100.0)
+    monkeypatch.setattr(rmt_carry.time, "monotonic", clock.monotonic)
+    server, stall = 1_000_000.0, 60.0
+
+    class _Clock:
+        async def query_one(self, _sql: str) -> dict[str, int]:
+            at = server + clock.t
+            clock.advance(stall)
+            return {"ms": round(at * 1000)}
+
+    monkeypatch.setattr(rmt_carry, "_server_anchor", None)
+    monkeypatch.setattr(rmt_carry, "_skew_at", -math.inf)
+    await rmt_carry.measure_server_clock(_Clock())
+    assert rmt_carry.server_now() == server + clock.t - stall
+    stall = 0.0
+    await rmt_carry.measure_server_clock(_Clock())
+    assert rmt_carry.server_now() == server + clock.t
+
+    clock.advance(rmt_carry._SKEW_REFRESH_S + 1)
+    stall = 60.0
+    assert await rmt_carry.measured_send_deadline(_Clock()) > server + clock.t
+    assert rmt_carry.server_now() == server + clock.t
+    stall, server = 0.0, server + 1.0
+    await rmt_carry.measure_server_clock(_Clock())
+    assert rmt_carry.server_now() == server + clock.t
 
 
 def test_a_host_clock_step_does_not_move_the_servers_clock(
