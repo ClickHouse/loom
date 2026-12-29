@@ -2332,7 +2332,10 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   cache stands between a search and its parts. A cold search fetches its parts only from a
   remote object store such as S3: a local object store's files stay in the operating
   system's page cache, which no dropped cache empties, so there `run` records the cold rows
-  and `judge` fails the cold gate as not measured. For the local one, mount its
+  and `judge` fails the cold gate as not measured. An S3-compatible store on the stack's own
+  host serves its objects from that page cache too, yet `system.disks` names it `S3`, so
+  `judge` takes its cold rows as remote: inject S3-like latency in front of it, or the cold
+  gate's first judged run is `H1`'s. For `dev/clickhouse-shard/`'s store, mount its
   `storage.xml` under `config.d` and its `profile.xml` under `users.d`, with a later
   `config.d` file that raises `max_server_memory_usage` and the cache's `max_size`, which
   are sized for the fault gate, to fit the rung.

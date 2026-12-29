@@ -231,9 +231,9 @@ class Ingest:
 
 
 class BatchLanded(NamedTuple):
-    """A batch the writer wrote: its index, start in seconds and documents written."""
+    """A batch the writer wrote: its index k, start in seconds and documents written."""
 
-    batch: int
+    k: int
     started: float
     documents: int
 
@@ -274,7 +274,7 @@ async def ingest(
     await load.bounded(batches(), job.in_flight)
 
 
-def reached_rate(landed: Mapping[int, tuple[float, int]], batch: int, rate: float) -> float:
+def reached_rate(landed: Mapping[int, BatchLanded], batch: int, rate: float) -> float:
     """The documents a second the writer reached over the batches that landed in order from
     the first: their documents over the time from its start to the end of the last one's
     slot, its start plus `batch / rate`. A batch's landing lags its start by the writer's
@@ -287,8 +287,8 @@ def reached_rate(landed: Mapping[int, tuple[float, int]], batch: int, rate: floa
         k += 1
     if not k:
         return 0.0
-    documents = sum(landed[i][1] for i in range(k))
-    started = landed[k - 1][0]
+    documents = sum(landed[i].documents for i in range(k))
+    started = landed[k - 1].started
     if started <= (k - 1) * batch / rate:
         return documents / (k * batch) * rate
     return documents / (started + batch / rate)
@@ -340,7 +340,7 @@ class Writer:
     stop: Event
     rate: float
     batch: int
-    landed: dict[int, tuple[float, int]] = field(default_factory=dict)
+    landed: dict[int, BatchLanded] = field(default_factory=dict)
     error: str = ""
 
     def poll(self) -> None:
@@ -351,14 +351,14 @@ class Writer:
             except queue.Empty:
                 return
             match event:
-                case BatchLanded(batch, started, documents):
-                    self.landed[batch] = (started, documents)
+                case BatchLanded():
+                    self.landed[event.k] = event
                 case WriterFailed(error):
                     self.error = error
 
     @property
     def alive(self) -> bool:
-        """Whether the writer still runs, as of the last poll."""
+        """Whether the writer process runs and had told no error at the last poll."""
         return self.process.is_alive() and not self.error
 
     def summary(self) -> Results:
@@ -367,7 +367,7 @@ class Writer:
         if not error and not self.process.is_alive():
             error = f"the writer process exited with code {self.process.exitcode}"
         return {
-            "documents": sum(n for _, n in self.landed.values()),
+            "documents": sum(b.documents for b in self.landed.values()),
             "batches": len(self.landed),
             "docs_per_s": reached_rate(self.landed, self.batch, self.rate),
             "error": error,

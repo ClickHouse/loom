@@ -438,34 +438,35 @@ async def test_the_writer_keeps_its_schedule_and_tells_each_landed_batch(monkeyp
 
 
 def test_the_writer_reaches_its_rate_only_while_its_batches_keep_their_schedule() -> None:
-    on_time = {k: (5.0 * k, 10) for k in range(4)}
+    on_time = {k: run.BatchLanded(k, 5.0 * k, 10) for k in range(4)}
 
     # A batch lands its writer's batch timers after it starts: no matter, it kept its slot.
     assert run.reached_rate(on_time, 10, 2.0) == 2.0
     # A late batch stretches the time; a refused document is not counted.
-    assert run.reached_rate({**on_time, 3: (17.0, 10)}, 10, 2.0) == pytest.approx(40 / 22)
-    assert run.reached_rate({**on_time, 3: (15.0, 9)}, 10, 2.0) == pytest.approx(39 / 20)
+    late = {**on_time, 3: run.BatchLanded(3, 17.0, 10)}
+    assert run.reached_rate(late, 10, 2.0) == pytest.approx(40 / 22)
+    refused = {**on_time, 3: run.BatchLanded(3, 15.0, 9)}
+    assert run.reached_rate(refused, 10, 2.0) == pytest.approx(39 / 20)
     # Only the batches landed in order from the first: one still in flight ends the count.
-    assert run.reached_rate({0: (0.0, 10), 2: (10.0, 10)}, 10, 2.0) == 2.0
-    assert run.reached_rate({1: (5.0, 10)}, 10, 2.0) == 0.0
+    gap = {0: run.BatchLanded(0, 0.0, 10), 2: run.BatchLanded(2, 10.0, 10)}
+    assert run.reached_rate(gap, 10, 2.0) == 2.0
+    assert run.reached_rate({1: run.BatchLanded(1, 5.0, 10)}, 10, 2.0) == 0.0
 
 
 @pytest.mark.parametrize("rate", [3.0, 7.0, 12.0, 15.0, 30.0])
 def test_a_writer_on_schedule_reaches_its_rate_exactly(rate: float) -> None:
     # Due times as `ingest` computes them: dividing the documents by the end of the last
     # one's slot would round below the rate at dozens of these counts.
-    on_time: dict[int, tuple[float, int]] = {}
+    on_time: dict[int, run.BatchLanded] = {}
     for k in range(300):
-        on_time[k] = (k * 200 / rate, 200)
+        on_time[k] = run.BatchLanded(k, k * 200 / rate, 200)
         assert run.reached_rate(on_time, 200, rate) == rate
-    assert run.reached_rate({0: (0.0, 200), 1: (200 / rate, 199)}, 200, rate) == pytest.approx(
-        rate * 399 / 400
-    )
+    short = {0: run.BatchLanded(0, 0.0, 200), 1: run.BatchLanded(1, 200 / rate, 199)}
+    assert run.reached_rate(short, 200, rate) == pytest.approx(rate * 399 / 400)
     # So the end-to-end line takes it at the reference rate.
     results = passing_results()
-    found = {i: (i * 200 / 12.0, 200) for i in range(5)}
-    results["ingest"]["docs_per_s"] = run.reached_rate(found, 200, 12.0)
-    model = passing_model() | {"ingest_docs_per_s": 12.0}
+    results["ingest"]["docs_per_s"] = run.reached_rate(on_time, 200, rate)
+    model = passing_model() | {"ingest_docs_per_s": rate}
     line = gates.end_to_end(results, gates.Model.from_json(model))
     checks = {c.name: c for c in line.checks}
     assert checks["a writer ingests throughout"].verdict == "pass"
@@ -504,10 +505,12 @@ def _writer(process: Process, *told: run.Told) -> run.Writer:
 
 
 def test_the_writer_process_is_alive_until_it_tells_an_error_or_exits() -> None:
-    writer = _writer(Process(), run.BatchLanded(0, 0.0, 10), run.BatchLanded(1, 5.0, 10))
+    told = [run.BatchLanded(0, 0.0, 10), run.BatchLanded(1, 5.0, 10)]
+    writer = _writer(Process(), *told)
 
     writer.poll()
     assert writer.alive
+    assert writer.landed == {0: told[0], 1: told[1]}
     assert writer.summary() == {"documents": 20, "batches": 2, "docs_per_s": 2.0, "error": ""}
     writer.events.told.append(run.WriterFailed("RuntimeError: the shard went away"))
     # What it told is read only at a poll.

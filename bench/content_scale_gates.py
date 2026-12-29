@@ -72,10 +72,10 @@ REFILL_ROUNDS = 3
 KEYED_RESCORE = 200
 KEYED_WORST = 2180
 KEYED_CASES = ("normal", "refill", "worst")
-# Each keyed round's GETs and cold p99 on a local object store, measured before this
-# harness: what each round's figures are recorded beside.
+# Each keyed round's GETs and cold p99 on a local object store with S3-like latency
+# injected, measured before this harness: what each round's figures are recorded beside.
 ROUND_BASELINES = {"vectors": (196, 825.0), "heads": (280, 446.0), "postings": (88, 354.0)}
-# The object store a cold search reads through the operating system's page cache.
+# What `system.disks` names a local object store, whose cold p99s `cold` does not judge.
 LOCAL_STORE = "Local"
 TRANSITIONS = (
     "a topic absent at training, then added",
@@ -334,7 +334,9 @@ def cold(results: Results, model: Model) -> GateResult:
     note. The p99s are judged only where the shards' parts are on a remote object store
     (`object_stores`): a cold search reads a local one's files from the operating system's
     page cache, which no dropped cache empties, so there they are recorded and the gate
-    fails as not measured."""
+    fails as not measured. An S3-compatible store on the stack's own host serves from that
+    page cache too, yet `system.disks` names it `S3`: its p99s are judged, and they mean a
+    cold read only with S3-like latency injected in front of it."""
     stores = results.get("object_stores") or []
     remote = bool(stores) and LOCAL_STORE not in stores
     checks = []

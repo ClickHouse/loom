@@ -20,9 +20,8 @@ left the caches; cold data, the shards' filesystem caches dropped and every proc
 kept; and fully cold, every cache dropped, ClickHouse's in-memory caches and this process's
 directory, plans and term statistics too, as a process just started finds them. The cold
 states mean something only where the shards' parts live on an object store behind a
-filesystem cache, and a cold search fetches from that store only where it is remote: a local
-object store's files stay in the operating system's page cache, which no dropped cache
-empties (`shard_storage`). Each search runs under a query tag of its own, and its
+filesystem cache (`shard_storage`), and the fully cold p99s are judged only on a remote one
+(`content_scale_gates.cold`). Each search runs under a query tag of its own, and its
 statements' bytes read, the bytes the filesystem cache read from its object store and served
 itself, CPU-seconds and S3 GETs are summed from `system.query_log` on every server it
 reached. Its query's vector is the generator's, answered in this process
@@ -566,9 +565,7 @@ async def shard_storage(client: Any, database: str) -> Storage:
     """Where the shard tables in `database` keep their parts. A table on a disk that is not
     an object store behind a filesystem cache is refused: no filesystem cache stands between
     a search and its parts, so a cold-data search drops nothing. A local object store is not
-    refused, but a cold search reads its files from the operating system's page cache, which
-    no dropped cache empties, so only a remote store's cold figures are judged
-    (`content_scale_gates.cold`)."""
+    refused, though its cold p99s are not judged (`content_scale_gates.cold`)."""
     rows = await client.query_all(_DISKS, {"db": database})
     if not rows:
         return Storage((), f"database {database!r} holds no MergeTree table")
