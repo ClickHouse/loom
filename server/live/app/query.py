@@ -1304,20 +1304,22 @@ async def _plan(
     """`out` with each call that read rows filled in, fitted to the reply budget.
 
     A call's need is what its rows add to the reply, from the sizes measured as they were
-    read and, for a reply sent fenced, what the fence adds to each (`_add_fences`). The
-    reply with no rows at all (the skeleton) is measured once, with each call that can
-    store its rows answered as a cut whose handle and `next` are as long as any it is
-    given, so the cuts never take the reply past the budget, and with the line that says
-    what the fences mean when a row a reply can hold is fenced or holds a marker
-    (`_needs_note`). A refusal's least budget counts that line too when a row a reply of
-    that least can hold needs it, so the least serves the call's first row; a call that
-    answers whole leaves that room unused. What the skeleton leaves is shared by
-    `fairshare.allocate`. A call within its share answers whole; another answers the
-    whole rows that fit its share, found by bisection, and `store` keeps all its rows for
-    its `next`. A call whose first row needs more than all that is left answers
-    `reply_budget_too_small`, and its share goes to the others. The filled reply is
-    measured again, and what it is over taken from the largest previews; a routed call
-    arrives fitted to its own share and is never cut."""
+    read and, for a reply sent fenced, what the fence adds to each and to the constants of
+    a table that it wraps only beside a row (`_add_fences`). The reply with no rows at all
+    (the skeleton) is measured once, with each call that can store its rows answered as a
+    cut whose handle and `next` are as long as any it is given, so the cuts never take the
+    reply past the budget, and with the line that says what the fences mean when a row a
+    reply can hold is fenced, has a constant fenced or holds a marker (`_needs_note`). A
+    refusal's least budget is the skeleton and the call's first row as it is sent, the
+    markers around the constants fenced beside that row alone among them, and counts that
+    line too when a row a reply of that least can hold needs it, so the least serves the
+    call's first row; a call that answers whole leaves that room unused. What the skeleton
+    leaves is shared by `fairshare.allocate`. A call within its share answers whole;
+    another answers the whole rows that fit its share, found by bisection, and `store`
+    keeps all its rows for its `next`. A call whose first row needs more than all that is
+    left answers `reply_budget_too_small`, and its share goes to the others. The filled
+    reply is measured again, and what it is over taken from the largest previews; a routed
+    call arrives fitted to its own share and is never cut."""
     reason = budget.cut_reason
     for d in done:
         if d.fmt == "table":
@@ -1352,7 +1354,8 @@ async def _plan(
         if first > available:
             least = skeleton + first
             # Sent back at `least`, the reply reaches rows this one did not, and a fenced
-            # cell or a marker among them adds the line on the markers to the skeleton.
+            # cell, a constant fenced beside one of them or a marker among them adds the
+            # line on the markers to the skeleton.
             if budget.fences_copied_text and not noted:
                 if await asyncio.to_thread(_needs_note, done, least, fence=True):
                     least += units.NOTE_LINE_CHARS
@@ -1475,7 +1478,8 @@ def _needs_note(done: Sequence[_Done], chars: int, *, fence: bool) -> bool:
     (`lean_results.tool_text`): when they hold a data fence marker
     (`prompt_fence.has_fence`), as a cell that keeps text fenced earlier does, a csv text's
     cells included; with `fence`, also when the fence fences a cell of a call that is not
-    csv, as `_add_fences` finds for the same rows (`_fenced_cells`)."""
+    csv, or a constant of its table beside those rows, as `_add_fences` finds for the same
+    rows (`_fenced_cells`)."""
     for d in done:
         reach = _reach(d, chars)
         found = _fenced_cells(d, reach) if fence and d.fmt != "csv" else None
@@ -1489,11 +1493,19 @@ def _needs_note(done: Sequence[_Done], chars: int, *, fence: bool) -> bool:
 def _add_fences(done: Sequence[_Done], chars: int) -> bool:
     """Add to each call's row sizes (`_Done.prefix`) what the transport's fence
     (`prompt_fence.fence_untrusted`) adds to its rows as its answer writes them; whether
-    it fences a cell of any call. A fence only adds, so a row whose unfenced prefix passes
-    `chars` is never inlined and keeps its unfenced size: only the rows before it are
-    written and fenced to be measured, and always the first, whose size a refusal names
-    (`_reach`). A call whose rows can hold no fenced cell
-    (`prompt_fence.may_fence_rows`) is not written at all (`_fenced_cells`)."""
+    it fences a cell or a constant of any call. A fence only adds, so a row whose unfenced
+    prefix passes `chars` is never inlined and keeps its unfenced size: only the rows
+    before it are written and fenced to be measured, and always the first, whose size a
+    refusal names (`_reach`). A call whose rows can hold no fenced cell
+    (`prompt_fence.may_fence_rows`) is not written at all (`_fenced_cells`).
+
+    The fence wraps a table's constant where a row has that field wrapped, so the reply
+    with no rows, which the skeleton measures, can hold as written a constant that a reply
+    with rows holds wrapped. What the fence adds to the constants beside rows, beyond what
+    it adds to them with no row, is added to the row sizes too: to the first row what it
+    adds beside that row alone, so the size a refusal names is the same under every
+    budget, and from the second row on what it adds beside every row written, an upper
+    bound for a reply that holds fewer of them."""
     fenced = False
     for d in done:
         reach = _reach(d, chars)
@@ -1506,7 +1518,23 @@ def _add_fences(done: Sequence[_Done], chars: int) -> bool:
             for new, row in zip(found.cells["rows"], found.rows, strict=True)
         )
         added = list(itertools.accumulate(adds, initial=0))
-        d.prefix = [size + added[min(k, reach)] for k, size in enumerate(d.prefix)]
+        # What the fence adds to the constants beside the first row alone and beside every
+        # row written, beyond what it adds to them with no row.
+        beside_first = beside_all = 0
+        if d.constants:
+            nonce = prompt_fence.new_nonce()
+            empty, _ = prompt_fence.fence_untrusted(_written_cells(d, 0), nonce)
+            with_first = found.cells
+            if reach > 1:
+                with_first, _ = prompt_fence.fence_untrusted(_written_cells(d, 1), nonce)
+            tables = (empty, with_first, found.cells)
+            no_rows, one_row, every_row = (units.reply_chars(t["constants"]) for t in tables)
+            beside_first = max(0, one_row - no_rows)
+            beside_all = max(beside_first, every_row - no_rows)
+        d.prefix = [
+            size + added[min(k, reach)] + (beside_all if k > 1 else beside_first if k else 0)
+            for k, size in enumerate(d.prefix)
+        ]
     return fenced
 
 
