@@ -50,6 +50,7 @@ import time
 import typing
 import uuid
 from collections.abc import AsyncIterator, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -2259,7 +2260,8 @@ async def test_an_observed_copy_reaches_no_reader_its_presenter_set_leaves_out(
     permission bound, and a service token of the collection find nothing of it through
     `knowledge.search` in either mode, `search.query`, `knowledge.list`, `knowledge.get`,
     `assistant.ask` or the catalogue, which counts none of it for them, and no answer
-    names its text, title, address or mirror. The control: the named presenter with a
+    names its text, title, address or mirror, but that `knowledge.get` repeats the address
+    it was asked for, as it does for one nothing holds. The control: the named presenter with a
     fresh listing finds it on every search and list and reads it."""
     from server.settings import settings
     from tests.integration import _observed_copy
@@ -18260,9 +18262,14 @@ def test_session_timeline_is_shown_to_its_owner_and_maintainers_only(
         return wait_until(ready, max_wait=30.0, description=f"the timeline of {kw}")
 
     # On a cell a web process files a refused call under no name until it has served the
-    # org, so each serves it first: a connection of its own takes each read to any of them.
-    for _ in range(20):
-        assert _post(control_plane_url, admin, "code.repos", {"org": org}).status_code == 200
+    # org. Which process takes a connection is the kernel's choice, so many reads at once
+    # make it likely, not certain, that each has served one.
+    with ThreadPoolExecutor(20) as pool:
+        reads = [
+            pool.submit(_post, control_plane_url, admin, "code.repos", {"org": org})
+            for _ in range(40)
+        ]
+        assert {r.result().status_code for r in reads} == {200}
     # The calls that name no session first, Alice's call in her session last: a call's row
     # takes its time when it is stored, which is after the call is answered.
     refused_call(bob, "")

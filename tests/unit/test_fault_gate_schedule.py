@@ -205,7 +205,8 @@ def test_clickhouse_only_loses_the_replica_no_server_reaches() -> None:
 
 def test_the_leakage_cases_left_out_under_postgres_are_those_that_skip_there() -> None:
     """A name the file no longer has would leave out nothing, and the skip would fail the
-    phase; one that no longer skips would be run by the `clickhouse` profile alone."""
+    phase; one that no longer skips would be run by the `clickhouse` profile alone. A skip
+    reached through another module is listed here by hand (`helped`)."""
 
     def used_by_function(file: str) -> dict[str, set[str]]:
         tree = ast.parse((paths.REPO_ROOT / "tests/integration" / file).read_text())
