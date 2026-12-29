@@ -48,11 +48,11 @@ with SyncAgent(org="acme", namespace="research") as agent:
 The agent still needs the model CrewAI runs with. The example is the Loom wiring:
 memory on the crew, and the tools on the agent.
 
-| Tool                    | What the model asks                                       | Loom                                                                                                                                                               |
-| ----------------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `loom_search_documents` | passages from the team's documents                        | `knowledge.search` of the agent's namespace (`namespace_scope` `this`), as a read the client makes on its own                                                      |
-| `loom_search_code`      | paths, symbols and short previews from one code namespace | `code.search` with `bodies` `preview`: up to three files, each with up to three verified numbered lines. The model chooses the call, so it sends no automatic mark |
-| `loom_save_memory`      | save one fact                                             | one `memory.set` under `crewai/<first 20 hex of sha256(text)>`, the same key as `LoomCrewMemory.remember`. The model chooses this call too                         |
+| Tool                    | What the model asks                                       | Loom                                                                                                                                                                                                       |
+| ----------------------- | --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom_search_documents` | passages from the team's documents                        | `knowledge.search` of the agent's namespace (`namespace_scope` `this`), as a read the client makes on its own                                                                                              |
+| `loom_search_code`      | paths, symbols and short previews from one code namespace | `code.search` with `bodies` `preview` (up to three files, each with up to three verified numbered lines), `rerank` `none` and `llm_legs` `none`. The model chooses the call, so it sends no automatic mark |
+| `loom_save_memory`      | save one fact                                             | one `memory.set` under `crewai/<first 20 hex of sha256(text)>`, the same key as `LoomCrewMemory.remember`. The text says `saved` only when that answer stored a row                                        |
 
 `code_namespace` is the indexed repository's namespace and may differ from the agent's.
 Leave it unset and `loom_tools` returns document search and the save only.

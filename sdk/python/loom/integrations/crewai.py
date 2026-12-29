@@ -61,6 +61,7 @@ except ImportError as e:  # the framework is an optional extra
     ) from e
 
 from loom.errors import LoomError
+from loom.file_selection import preview_request
 from loom.integrations._outside import write_from_outside
 from loom.integrations._session_protection import _CallbackProtection
 from loom.integrations._stale_signal import stale_signal
@@ -373,6 +374,32 @@ def _passage(namespace: str, hit: SearchHit) -> str:
     return f"[{source}] {hit.content}{suffix}"
 
 
+def _save_text(key: str, answer: Mapping[str, Any]) -> str:
+    """Whether ``memory.set`` stored a row, from the same receipt fields a model tool reads.
+
+    A row was stored when the answer has a memory id and a version and is not a
+    noop or a dry run. ``merge`` reinforces an existing row and sets ``noop``.
+    ``dry_run`` writes nothing. A stored ``conflict``, ``duplicate``, ``refines``
+    or ``pending`` is named so the crew does not read it as a plain save.
+    """
+    verdict = str(answer.get("conflict_verdict") or "")
+    stored = bool(
+        answer.get("memory_id")
+        and answer.get("version")
+        and not answer.get("noop")
+        and not answer.get("dry_run")
+    )
+    if not stored:
+        if answer.get("dry_run"):
+            why = f"dry_run {verdict}".strip()
+        else:
+            why = verdict or "noop"
+        return f"not saved {key}: {why}"
+    if verdict in ("", "clear"):
+        return f"saved {key}"
+    return f"saved {key} ({verdict})"
+
+
 def _code_text(answer: Mapping[str, Any]) -> str:
     if answer.get("abstain"):
         reason = answer.get("abstain_reason") or answer.get("abstain_code") or "no match"
@@ -440,9 +467,12 @@ class LoomSearchDocumentsTool(BaseTool):
 class LoomSearchCodeTool(BaseTool):
     """Spans from ``code.search`` of one code namespace.
 
-    The model chooses this call, so it is not an automatic read. ``bodies`` is
-    ``preview``: up to three files, each with up to three verified numbered
-    lines. An abstaining answer returns ``abstain:`` and the server's reason.
+    The model chooses this call, so it is not an automatic read. The body is
+    ``preview_request``: ``bodies`` ``preview`` (up to three files, each with up
+    to three verified numbered lines), ``rerank`` ``none`` and ``llm_legs``
+    ``none``, so the deployment's reranker and model-backed legs do not run.
+    The query embedding is the one model call. An abstaining answer returns
+    ``abstain:`` and the server's reason.
     """
 
     name: str = "loom_search_code"
@@ -464,12 +494,9 @@ class LoomSearchCodeTool(BaseTool):
         text = query.strip()
         if not text:
             return ""
-        body = {
-            "query": text,
-            "top_k": self.top_k,
-            "namespace": self.code_namespace,
-            "bodies": "preview",
-        }
+        body = preview_request(text)
+        body["top_k"] = self.top_k
+        body["namespace"] = self.code_namespace
         try:
             with _entered(self):
                 answer = self.agent.call("code.search", body)
@@ -483,7 +510,8 @@ class LoomSaveMemoryTool(BaseTool):
 
     The same text saves the same key as ``LoomCrewMemory.remember``. A save
     refused because the run read nothing in Loom and declared nothing is sent
-    once more with ``labels=[]``. ``tags`` are stamped on the row.
+    once more with ``labels=[]``. The text says ``saved`` only when the answer
+    stored a row. ``tags`` are stamped on the row.
     """
 
     name: str = "loom_save_memory"
@@ -508,7 +536,7 @@ class LoomSaveMemoryTool(BaseTool):
         key = _fact_key(self.key_prefix, fact)
         try:
             with _entered(self):
-                write_from_outside(
+                answer = write_from_outside(
                     self.agent.memory.set,
                     key,
                     fact,
@@ -518,7 +546,7 @@ class LoomSaveMemoryTool(BaseTool):
                 )
         except LoomError as error:
             return _failed(self.name, error)
-        return f"saved {key}"
+        return _save_text(key, answer)
 
 
 def loom_tools(

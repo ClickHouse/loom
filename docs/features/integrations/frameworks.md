@@ -973,15 +973,15 @@ is observed before matches return to the crew. Native memory tools called outsid
 automatic scope remain explicit. `user_id` and the native `private` flag do not select
 session protection.
 
-| A crew run asks memory to                               | Loom                                                                                                                                                           |
-| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| recall what bears on a task (`recall`)                  | `memory.search` of the namespace the crew writes to; nothing when Loom abstains, `score` is the similarity                                                     |
-| extract facts from a task's output (`extract_memories`) | the output, unchanged: Loom extracts on write                                                                                                                  |
-| save them (`remember_many`)                             | `memory.set_from_messages`, deferred by default; Loom resolves duplicates and conflicts                                                                        |
-| save one fact, from the memory tools (`remember`)       | one `memory.set` under `crewai/<first 20 hex of sha256(text)>`; a save of several items goes through `remember_many`                                           |
-| search documents (`loom_search_documents`)              | `knowledge.search` of the agent's namespace, as a read the client makes on its own                                                                             |
-| search one code namespace (`loom_search_code`)          | `code.search` with `bodies` `preview` (up to three files, up to three verified numbered lines each); the model chooses the call, so it sends no automatic mark |
-| save one fact from the model (`loom_save_memory`)       | the same `memory.set` key as `remember`; the model chooses the call                                                                                            |
+| A crew run asks memory to                               | Loom                                                                                                                                                                                                  |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| recall what bears on a task (`recall`)                  | `memory.search` of the namespace the crew writes to; nothing when Loom abstains, `score` is the similarity                                                                                            |
+| extract facts from a task's output (`extract_memories`) | the output, unchanged: Loom extracts on write                                                                                                                                                         |
+| save them (`remember_many`)                             | `memory.set_from_messages`, deferred by default; Loom resolves duplicates and conflicts                                                                                                               |
+| save one fact, from the memory tools (`remember`)       | one `memory.set` under `crewai/<first 20 hex of sha256(text)>`; a save of several items goes through `remember_many`                                                                                  |
+| search documents (`loom_search_documents`)              | `knowledge.search` of the agent's namespace, as a read the client makes on its own                                                                                                                    |
+| search one code namespace (`loom_search_code`)          | `code.search` with `bodies` `preview` (up to three files, up to three verified numbered lines each), `rerank` `none` and `llm_legs` `none`; the model chooses the call, so it sends no automatic mark |
+| save one fact from the model (`loom_save_memory`)       | the same `memory.set` key as `remember`; the text says `saved` only when the answer stored a row; the model chooses the call                                                                          |
 
 CrewAI's own `Memory` analyses every save with an LLM, embeds it with its embedder and
 keeps it in a local store; `LoomCrewMemory` needs none of them, since ClickHouse Loom

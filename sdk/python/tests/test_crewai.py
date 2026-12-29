@@ -60,7 +60,12 @@ class _FakeMemory:
 
     def set(self, key: str, value: str, **kw: Any) -> dict[str, Any]:
         self.calls.append(("set", (key, value), kw))
-        return {}
+        return {
+            "memory_id": "m-1",
+            "version": 1,
+            "memory_key": key,
+            "conflict_verdict": "clear",
+        }
 
     def set_from_messages(self, messages: list[dict[str, Any]], **kw: Any) -> dict[str, Any]:
         self.calls.append(("set_from_messages", (messages,), kw))
@@ -784,6 +789,12 @@ def test_code_search_posts_code_search_without_the_automatic_mark() -> None:
         "payments",
         "preview",
     )
+    assert (body["rerank"], body["llm_legs"], body["annotate"], body["include_lessons"]) == (
+        "none",
+        "none",
+        False,
+        False,
+    )
     assert "X-Loom-Read" not in posts[0].headers
     assert found == "src/refund.py:10-12 refund\ndef refund():\n    return 1"
     assert empty == "abstain: nothing matched"
@@ -800,7 +811,16 @@ def test_save_posts_one_memory_set_and_retries_when_the_run_declared_nothing() -
         if "labels" not in body:
             return httpx.Response(422, json={"detail": UNDECLARED})
         # `labels` is applied only when the answer carries `label_checked`.
-        return httpx.Response(200, json={"stored": True, "label_checked": True})
+        return httpx.Response(
+            200,
+            json={
+                "memory_id": "m-1",
+                "version": 1,
+                "memory_key": body["memory_key"],
+                "conflict_verdict": "clear",
+                "label_checked": True,
+            },
+        )
 
     with SyncAgent(
         org="acme",
@@ -822,6 +842,36 @@ def test_save_posts_one_memory_set_and_retries_when_the_run_declared_nothing() -
     assert posts[0]["tags"] == ["crew"]
     assert "labels" not in posts[0]
     assert posts[1]["labels"] == []
+
+
+@pytest.mark.parametrize(
+    ("answer", "expect"),
+    [
+        (
+            {"noop": True, "version": 0, "conflict_verdict": "merge", "merged_into_key": "k"},
+            "not saved crewai/",
+        ),
+        ({"dry_run": True, "noop": True, "version": 0, "conflict_verdict": "clear"}, "dry_run"),
+        (
+            {"memory_id": "m-9", "version": 2, "conflict_verdict": "conflict"},
+            "saved crewai/",
+        ),
+    ],
+)
+def test_save_reports_the_receipt(answer: dict[str, Any], expect: str) -> None:
+    class _Answer(_FakeMemory):
+        def set(self, key: str, value: str, **kw: Any) -> dict[str, Any]:
+            self.calls.append(("set", (key, value), kw))
+            return answer
+
+    text = LoomSaveMemoryTool(agent=_sync_agent(_Answer()), user_id="alice")._run(
+        "Alice prefers aisle seats"
+    )
+    assert expect in text
+    if answer.get("conflict_verdict") == "conflict":
+        assert text.endswith("(conflict)")
+    if answer.get("noop"):
+        assert text.startswith("not saved ")
 
 
 def test_save_uses_the_same_key_as_remember() -> None:
