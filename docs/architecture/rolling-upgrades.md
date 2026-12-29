@@ -27724,9 +27724,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       class is named and the fence applied when the reply is written. The field is
       optional and left out for a row written in Loom. So during the upgrade the same call
       names the class or not, and the same MCP reply holds those markers or not, by the
-      build that serves it. A rollback needs no step. `tests/unit/test_conflicts_list.py`,
-      `tests/unit/test_high_rows_sql.py` and `tests/unit/test_untrusted_fence.py` check
-      N's side; the mixed-version gate does not check this rule.
+      build that serves it, and a row that names no class is no sign that it was written
+      in Loom until every replica runs N. A rollback needs no step.
+      `tests/unit/test_conflicts_list.py`, `tests/unit/test_high_rows_sql.py`,
+      `tests/unit/test_untrusted_fence.py` and
+      `tests/integration/test_memory_conflicts.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

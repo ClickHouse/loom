@@ -455,11 +455,11 @@ def test_a_copied_conflict_row_s_value_and_type_are_fenced_over_mcp(
     text = {"value": MAKER, "memory_type": "runbook"}
     if named:
         text = {k: prompt_fence.fence_data(k, v, NONCE) for k, v in text.items()}
-        text["source_class"] = named
+    read_by = {"source_class": named} if named else {}
     (served,) = result["structuredContent"]["rows"]
-    assert {k: served.get(k) for k in (*text, "source_class")} == {"source_class": None} | text
+    assert {k: v for k, v in served.items() if k in (*text, "source_class")} == text | read_by
     if fields:
-        assert served == {"memory_id": "m3", "memory_key": "decision/3"} | text
+        assert served == {"memory_id": "m3", "memory_key": "decision/3"} | text | read_by
     note, _, body = result["content"][0]["text"].partition("\n")
     if named:
         assert note == prompt_fence.UNTRUSTED_NOTE

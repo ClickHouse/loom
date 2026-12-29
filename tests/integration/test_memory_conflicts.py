@@ -656,6 +656,8 @@ async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
     """Under `newest_wins`, a session writes `deploy.window` as an `external` source over
     another session's asserted row of it. The inline check skips its own key (`clear`),
     and the older row's higher standing refuses its retirement: both rows are flagged.
+    `conflicts.list` then names the class of the copied row and none for the row written
+    in Loom, whole and under `fields`, where each row keeps its `memory_id`.
     Fails when the write answers `active` for the row it stored as `conflicted`."""
     from loom import Agent
 
@@ -687,6 +689,9 @@ async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
         )
         stored = await a.transport.post("/v1/memory.get", {**scope, "session_id": "s2"})
         kept = await a.transport.post("/v1/memory.get", {**scope, "session_id": "s1"})
+        listing = {"org": ORG, "namespace": ns, "fresh": True}
+        whole = await a.transport.post("/v1/conflicts.list", listing)
+        lean = await a.transport.post("/v1/conflicts.list", {**listing, "fields": ["value"]})
     (suggestion,) = advice["suggestions"]
     assert suggestion["decision"] == "revise"
     assert "At least one other memory shares this key" in suggestion["rationale"]
@@ -694,6 +699,10 @@ async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
     assert written["conflict_verdict"] == "clear", written
     assert (written["status"], stored["status"]) == ("conflicted", "conflicted"), written
     assert (kept["memory_id"], kept["status"]) == (held["memory_id"], "conflicted")
+    for page in (whole, lean):
+        named = {r["memory_id"]: r.get("source_class") for r in page["rows"]}
+        assert named == {written["memory_id"]: "external", held["memory_id"]: None}
+    assert all("value" in r and "version" not in r for r in lean["rows"])
 
 
 @pytest.mark.asyncio
