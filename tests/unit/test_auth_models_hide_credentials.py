@@ -17,10 +17,17 @@ def test_credentials_stay_out_of_repr_and_in_the_payload() -> None:
     models = [
         LoginInput(identifier="avery@example.com", password=_CANARY),
         LoginOutput(
-            token=_CANARY, subject="avery", org="o", namespaces=["n"], expires_at=datetime.now()
+            token=_CANARY,
+            refresh_token=_CANARY + "-refresh",
+            subject="avery",
+            org="o",
+            namespaces=["n"],
+            expires_at=datetime.now(),
         ),
         SelfSignupInput(namespace="n", email="avery@example.com", password=_CANARY),
-        SelfSignupOutput(token=_CANARY, namespace="n", org="o", subject="n"),
+        SelfSignupOutput(
+            token=_CANARY, refresh_token=_CANARY + "-refresh", namespace="n", org="o", subject="n"
+        ),
         AgentSignupOutput(
             token=_CANARY,
             namespace="agent-n",

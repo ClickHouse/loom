@@ -30,6 +30,7 @@ import {
   entriesWait,
   moreOwnersLine,
   ownerLeftLine,
+  returnedLine,
   showAllLabel,
 } from "./DiscussionReview";
 import { ORPHANS_CASCADE_OFF, ORPHANS_CHANGED, ORPHANS_NONE_LEFT, ORPHANS_TITLE } from "./OrphanedDecisions";
@@ -616,6 +617,29 @@ describe("DiscussionReviewPanel", () => {
     expect(screen.getByRole("button", { name: "Accept…" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Decline…" })).toBeInTheDocument();
     expect(screen.getByText("Owner not confirmed")).toBeInTheDocument();
+  });
+
+  // Fails when a version a narrowing re-derived does not say who confirmed it, tells
+  // another writer it was theirs, or is shown on a row that no longer waits for it.
+  it("says a returned version was re-derived, to the person who confirmed it and to others", async () => {
+    expect(returnedLine({ confirmed_by: "human:ana@acme.com", by_you: true })).toBe(
+      "A version you confirmed was re-derived from the collection's other sources. Your confirmed text moved to a decision only its document's readers see.",
+    );
+    expect(returnedLine({ confirmed_by: "human:ana@acme.com", by_you: false })).toBe(
+      "A version ana@acme.com confirmed was re-derived from the collection's other sources. The confirmed text moved to a decision only its document's readers see.",
+    );
+    expect(returnedLine({ confirmed_by: "", by_you: false })).toBe(
+      "A kept version was re-derived from the collection's other sources. The kept text moved to a decision only its document's readers see.",
+    );
+    const returned = { confirmed_by: "human:ana@acme.com", by_you: false };
+    answered({
+      rows: [
+        row({ kind: "returned", kinds: ["returned", "unconfirmed"], returned }),
+        row({ memory_id: "m-2", memory_key: "decision:2", kinds: ["unconfirmed"], returned }),
+      ],
+    });
+    show();
+    expect(await screen.findAllByText(/was re-derived from the collection's other sources/, {}, WAIT)).toHaveLength(1);
   });
 
   it("names a sensitive revision's fields alone, with the served sentence in place of its actions", async () => {

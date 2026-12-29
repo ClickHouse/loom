@@ -81,8 +81,10 @@ async def mined_candidates(
     or deleted, the request's label condition keeps over those namespaces' own rows and
     `exclude` (a term over `namespace` and `source_uri` that sets its values in the
     parameters it is given) does not leave out: each origin's first `per_origin` in the
-    hash order of `seed`, origin by origin. No token writes a mirror, so no decision is a
-    mirror's. Rows of `origin`, `namespace`, `memory_key`, `memory_id`, `doc_namespace`,
+    hash order of `seed`, origin by origin. Only `namespace`'s own decisions are
+    candidates, though one may be first said in a mirror's document: a per-item decision,
+    which a mirror holds and only a caller its item's list admits reads, is never drawn.
+    Rows of `origin`, `namespace`, `memory_key`, `memory_id`, `doc_namespace`,
     `source_uri`, `doc_revision` and `source_name`."""
     if not origins or not sources or per_origin <= 0:
         return []

@@ -29,7 +29,13 @@ from tests.integration import _in_process, _mirrored_copy
 from tests.integration._archived import post, served, token  # noqa: F401 — fixture reuse
 from tests.integration._audience_world import World, audience_world, person_token
 from tests.integration._eventually import acl_change_adopted
-from tests.integration._resources import auth_on_sync, grant_rows, register_rows, unique_org
+from tests.integration._resources import (
+    auth_on_sync,
+    grant_rows,
+    public_grants_on,
+    register_rows,
+    unique_org,
+)
 
 # The label fields a found item carries, `_meta` holding the other three.
 LABEL_FIELDS = ("source_class", "audience_label", "machine_authored", "_meta")
@@ -226,11 +232,13 @@ async def _seed_restricted(org: str, vault: str, owner: str) -> None:
 
 
 async def _open_to_the_public(org: str, collection: str) -> None:
-    """A grant of `collection` to the public principal, which only a stored row writes,
-    and the org's grants watermark moved so every server process reads it."""
+    """A grant of `collection` to the public principal, in an org whose public grants are
+    on, seeded in the store since the fixture's writer token cannot grant `public`, and the
+    org's grants watermark moved so every server process reads it."""
     from server.core import grant_cache
     from server.core.ch import get_client
 
+    await public_grants_on(get_client(), org)
     await grant_rows(get_client(), [_grant(org, collection, "public", "viewer")])
     await grant_cache.changed(org)
 

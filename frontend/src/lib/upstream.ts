@@ -29,6 +29,9 @@ import { knownUpstreamEdges, shared } from "./sharedReads";
 /** A key as a button prints it; the whole key is the button's accessible name and tooltip. */
 export const buttonKey = (key: string) => truncate(key, 40);
 
+/** A blank key still names a memory. Keep the original key for reads and writes. */
+export const memoryLabel = (key: string, id: string) => (key.trim() ? key : id);
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /** "3 Dec", or "12 Dec 14:05 UTC" with the time, in UTC as the server's labels print it; ""
@@ -129,8 +132,10 @@ export const REPLACED_BY = "; replaced by ";
 export const rowsChanged = (n: number) => ` (${rows(n)} at this key changed)`;
 
 /** A row's writer: its agent, and the user it is filed under when it names one. */
-export const rowWriter = (agent: string, userId: string) =>
-  userId && userId !== "-" ? `${agent} for ${userId}` : agent;
+export const rowWriter = (agent: string, userId: string) => {
+  const writer = agent || "Unnamed writer";
+  return userId && userId !== "-" ? `${writer} for ${userId}` : writer;
+};
 
 /** A row's note on its writer: "+2 rows of other writers at this key". */
 export const otherRows = (m: number) => `+${rows(m)} of other writers at this key`;
@@ -441,7 +446,7 @@ export const NAMES_NOT_READ = `The ${NAMES_THINGS} could not be read.`;
 export const NAMES_CUT_SHORT =
   "Loom could not finish checking for memories on the same topic as an earlier decision. Check again in a moment.";
 export const NAMES_INTRO =
-  "These memories mention the subject of a decision that changed. They may still be correct. Open each one to check. A writer can correct it or choose";
+  "Each changed decision counts once here. Check the memories below it for references to the old decision. A writer can correct each memory or choose";
 
 /** The read of a memory could not check what it names. */
 export const namesUnread = (detail: MemoryDetail) =>
@@ -451,10 +456,8 @@ export const namesUnread = (detail: MemoryDetail) =>
 export const aboutChanged = (m: NamesReplaced) =>
   `decision about ${m.about} was ${changeWords(m.change)} on ${dayOf(m.changed_at)}`;
 
-/** A group header, after the decision's key: "; 12 memories name what a replaced or
- *  set-aside decision was about". */
-export const nameIt = (n: number, atLeast: boolean) =>
-  `; ${atLeast ? "at least " : ""}${memories(n)} ${n === 1 ? "names" : "name"} what a replaced or set-aside decision was about`;
+/** How many memories to check under this decision. */
+export const nameIt = (n: number, atLeast: boolean) => ` · ${atLeast ? "at least " : ""}${memories(n)} to check`;
 
 // ===== What rests on a memory =====
 

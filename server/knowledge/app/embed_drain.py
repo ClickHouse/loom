@@ -3,10 +3,11 @@
 queued chunks to the content embedder and returns their vectors to their namespaces'
 writers.
 
-A pass gives the cell's shards turns, each an even share of the time the pass has left, from
-a shard this process's holder name picks, so the workers pods spread over them. A turn holds
-the shard's drain lease (`content-drain:<shard>`) and runs batches until its time is spent
-or the queue is empty; a shard another process drains is passed over.
+A pass gives every shard of the cell but those a restore replaced a turn, each an even share
+of the time the pass has left, from a shard this process's holder name picks, so the workers
+pods spread over them. A turn holds the shard's drain lease (`content-drain:<shard>`) and
+runs batches until its time is spent or the queue is empty; a shard another process drains
+is passed over.
 
 A turn's round-robin (`embed_drain.Fair`) runs over a window of the shard's orgs with queued
 chunks (`embed_queue.next_org`), from the org after the one it served last, as many as
@@ -32,8 +33,9 @@ opens. Each batch picks up to `content_embed_drain_batch_chunks` and:
    chunk's alone, which stays lexical under that model (`_refuse`);
 3. returns each namespace's vectors in one `content_writer.submit_vectors` call, so a
    chunk's vectors under both models of a switch land in one insert, then deletes that
-   namespace's settled queue rows and takes back the count of each vector the writer
-   dropped.
+   namespace's settled queue rows, meters how many of them were its org's backlog (the org's
+   share of the drain, which a sync turn's backpressure reads, `content_sync`) and takes
+   back the count of each vector the writer dropped.
 
 An embedder that fails ends the pass once what it already sent has landed: the rest stays
 queued, the queue grows while it is down and drains once it answers. A writer that fails
@@ -66,6 +68,7 @@ from server.embedding.prefix import PrefixEmbedder
 from server.knowledge.app import content_writer
 from server.knowledge.app.model_switch import queued_models, serving_model
 from server.knowledge.domain import content_seal, segments
+from server.knowledge.domain.content_backpressure import backlog_models
 from server.knowledge.domain.content_batch import Embedded
 from server.knowledge.domain.content_seal import DocumentKey
 from server.knowledge.domain.content_vectors import int8_of
@@ -74,7 +77,7 @@ from server.knowledge.domain.segments import Segment
 from server.knowledge.store import content_metering, source_keys
 from server.knowledge.store import embed_queue as store
 from server.knowledge.store.content_vectors import unembedded_metric
-from server.knowledge.store.embed_queue import ChunkKey, Cursor, Queued, VersionKey
+from server.knowledge.store.embed_queue import ChunkKey, Cursor, Queued, QueueRow, VersionKey
 from server.llm import customer
 from server.llm.identity import Attribution
 from server.settings import settings
@@ -166,18 +169,25 @@ async def _spent(org: str, day: datetime) -> _Spend:
     return found
 
 
-async def _over_budget(org: str) -> bool:
+async def budget_spent(org: str) -> bool:
     """Whether `org`'s daily token budget is spent, so its chunks wait for the next UTC day.
-    A spend that cannot be read counts as spent, for that org alone."""
+    Raises when the spend cannot be read: a sync turn's backpressure pauses the org then
+    (`content_sync`)."""
     budget = embed_controls.of(org).daily_tokens
     if budget is None:
         return False
+    spend = await _spent(org, _today())
+    return spend.read + spend.sent >= budget
+
+
+async def _over_budget(org: str) -> bool:
+    """`budget_spent`, with a spend that cannot be read counted as spent, for that org
+    alone."""
     try:
-        spend = await _spent(org, _today())
+        return await budget_spent(org)
     except Exception as e:  # noqa: BLE001 — an unreadable spend holds back its own org alone
         pass_context.note_failure(e, "content embedding budget")
         return True
-    return spend.read + spend.sent >= budget
 
 
 def _charge(org: str, tokens: int) -> None:
@@ -198,15 +208,15 @@ def _rotated(shards: Sequence[int]) -> list[int]:
 
 
 async def drain(shards: Sequence[int] | None = None) -> Result:
-    """One pass over `shards`, every registered content shard by default, each turn an even
-    share of the time the pass has left. A shard whose turn failed sits out the rest of the
-    pass; an embedder that failed ends it."""
+    """One pass over `shards`, every content shard no restore replaced by default, each turn
+    an even share of the time the pass has left. A shard whose turn failed sits out the rest
+    of the pass; an embedder that failed ends it."""
     result = Result()
     refused = await org_registry.work_refused()
     if refused is None:
         return result
     if shards is None:
-        shards = sorted((await content_directory.registry()).shards)
+        shards = await content_directory.serving_shards()
     turns = _rotated(shards)
     pace = _Pace()
     left_work = failed = False
@@ -594,7 +604,7 @@ async def _drop_retired(batch: _Batch, retired: Sequence[Queued]) -> None:
     """Delete the queue rows of `retired`, chunks of an id their namespace's name no longer
     holds (a namespace erasure gives the name a fresh one), unsent. Their counts stay under
     that id, which no search reads."""
-    rows: dict[tuple[int, int], list[tuple[int, bytes, int, int, str]]] = defaultdict(list)
+    rows: dict[tuple[int, int], list[QueueRow]] = defaultdict(list)
     for q in retired:
         rows[q.org_id, q.key[1]] += [(at, *q.key[2:], m) for at, m in q.rows]
     for (org_id, ns_id), found in sorted(rows.items()):
@@ -892,22 +902,37 @@ async def _settle(
     uncount: Sequence[tuple[Queued, str]],
 ) -> None:
     """Delete `rows`, each a chunk and one of its models, from the namespace's queue, then
-    take one off the namespace's count of chunks without a vector under the model of each of
-    `uncount`. The delete goes first: a count taken off for rows a failed delete left queued
-    would be taken off again when they are."""
-    await store.settle(batch.client, entry.org_id, entry.ns_id, _queue_rows(rows))
-    await store.meter(
-        batch.client,
-        [
-            content_metering.count_row(
-                entry.org_id, entry.ns_id, entry.org, entry.namespace, unembedded_metric(m), -1
-            )
-            for _, m in uncount
-        ],
-    )
+    meter how many of the queue rows that settled were its org's backlog (`_backlog_rows`),
+    in the current minute, and take one off the namespace's count of chunks without a vector
+    under the model of each of `uncount`. The delete goes first: a count taken off for rows
+    a failed delete left queued would be taken off again when they are."""
+    deleted = _queue_rows(rows)
+    backlog = await _backlog_rows(batch, entry, deleted)
+    await store.settle(batch.client, entry.org_id, entry.ns_id, deleted)
+    names = (entry.org_id, entry.ns_id, entry.org, entry.namespace)
+    metered = [content_metering.count_row(*names, unembedded_metric(m), -1) for _, m in uncount]
+    if backlog:
+        minute = content_metering.this_minute()
+        metered.append(content_metering.row(*names, store.SETTLED_METRIC, backlog, hour=minute))
+    await store.meter(batch.client, metered)
 
 
-def _queue_rows(rows: Iterable[tuple[Queued, str]]) -> list[tuple[int, bytes, int, int, str]]:
+async def _backlog_rows(batch: _Batch, entry: Entry, rows: Sequence[QueueRow]) -> int:
+    """How many of the namespace's queue rows `rows` are its org's backlog, which a sync
+    turn's backpressure reads (`content_backpressure.backlog_models`): those under its
+    serving model, or, while this process cannot embed that model, those under the model it
+    switches to that have a row under the serving model at their queued time, read before
+    `rows` are deleted. A switch's backfill under its new model alone is none of them."""
+    found = backlog_models(entry.models, entry.retired, settings.content_model_refusal)
+    if found is None:
+        return 0
+    mine = [r for r in rows if r[-1] == found.model]
+    if found.beside is not None and mine:
+        return await store.count_beside(batch.client, entry.org_id, entry.ns_id, mine, found.beside)
+    return len(mine)
+
+
+def _queue_rows(rows: Iterable[tuple[Queued, str]]) -> list[QueueRow]:
     """The queue rows of `rows`, each a chunk and one of its models, by their key after the
-    namespace: (queued at, doc_key, content_version, chunk, model)."""
+    namespace (`QueueRow`)."""
     return [(at, *q.key[2:], m) for q, m in rows for at, model in q.rows if model == m]

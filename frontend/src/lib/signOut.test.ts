@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { setToken, signOut } from "../api";
+import { setSession, setToken, signOut } from "../api";
 
 function jwt(payload: Record<string, unknown>): string {
   const b64 = (s: string) => btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -18,6 +18,23 @@ describe("sign out", () => {
     const [, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
     expect(init.keepalive).toBe(true);
     expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  // Fails if a password sign-in's session outlives its sign-out: its refresh token ends it,
+  // even once the access token ran out.
+  it("ends a password sign-in's session through its refresh token", () => {
+    const fetch = vi.fn(() => new Promise<Response>(() => {}));
+    vi.stubGlobal("fetch", fetch);
+    setSession(jwt({ sub: "alice", sid: "s1", fps: true }), "refresh-1");
+    expect(signOut()).toBe(true);
+    expect(localStorage.getItem("loom_token_v1")).toBeNull();
+    expect(localStorage.getItem("loom_refresh_v1")).toBeNull();
+    const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/oauth/revoke");
+    expect(Object.fromEntries(new URLSearchParams(String(init.body)))).toEqual({
+      token: "refresh-1",
+      client_id: "loom-dashboard",
+    });
   });
 
   it("only forgets a pasted token that is not a sign-in session's", () => {

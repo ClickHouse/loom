@@ -799,8 +799,11 @@ def test_unconfirmed_kind_names_a_discussion_decision_no_person_stands_behind() 
 def test_a_decision_names_its_review_kinds_in_their_order() -> None:
     from server.memory.domain.review_state import REVIEW_KINDS, row_kinds
 
-    assert row_kinds(unconfirmed=True, lead=True, proposed=True, owner_inactive=True) == (
-        REVIEW_KINDS
+    assert row_kinds(
+        unconfirmed=True, lead=True, proposed=True, owner_inactive=True, returned=True
+    ) == (REVIEW_KINDS)
+    assert row_kinds(unconfirmed=True, lead=False, proposed=False, owner_inactive=False) == (
+        "unconfirmed",
     )
     assert row_kinds(unconfirmed=False, lead=True, proposed=False, owner_inactive=True) == (
         "people_lead",

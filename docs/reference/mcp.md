@@ -906,19 +906,21 @@ an op that changes who administers the org or how its people sign in (`org.admin
 (`org.issuers.*`, `org.domain.*`), whose directory it trusts (`org.set_identity_source`)
 or who a person is (`person.alias_*`), and a setting of the whole org
 (`org.set_retention`, `extraction_policy.set` and `extraction_policy.clear`,
-`org.set_model_calls`), is an administrator's act over HTTP, an SDK, the CLI or the
-dashboard, never an agent's. The reads of what an org trusts (`org.sso.get`,
-`org.issuers.get`, `org.domain.list`, `org.identity_source`) are hidden with their writes,
-and so are the org's accounts (`admin.users`) and its repair queue of failed projections
-(`ops.projection_failures.*`). `org.retention` and `org.model_calls`, which each read one
-value, and `extraction_policy.get` stay callable, and so does
-`delegation.admin_consent.list`, which lists the org's group consents cut to the admin's
-view; granting one and ending one (`delegation.admin_consent.set`,
-`delegation.admin_consent.revoke`) are hidden. `blacklist.add` serves a namespace's
-pattern and refuses `scope` `org` or `global` with `OP_NOT_ON_MCP`: a pattern for a whole
-org or deployment is an administrator's. Every other op that declares the `org_admin` or
-`platform_admin` role, and every other op of the `org`, `person` and `instance` groups, is
-hidden unless an agent has a use for it (`tests/unit/test_mcp_org_admin_ops_hidden.py`).
+`org.set_model_calls`, `org.set_public_grants`), is an administrator's act over HTTP, an
+SDK, the CLI or the dashboard, never an agent's. The reads of what an org trusts
+(`org.sso.get`, `org.issuers.get`, `org.domain.list`, `org.identity_source`) are hidden
+with their writes, and so are the org's accounts (`admin.users`) and its repair queue of
+failed projections (`ops.projection_failures.*`). `org.retention`, `org.model_calls` and
+`org.public_grants`, which each read one setting (`org.public_grants` with counts of the
+org's collections and repositories that hold a grant to `public`), and
+`extraction_policy.get` stay callable, and so does `delegation.admin_consent.list`, which
+lists the org's group consents cut to the admin's view; granting one and ending one
+(`delegation.admin_consent.set`, `delegation.admin_consent.revoke`) are hidden.
+`blacklist.add` serves a namespace's pattern and refuses `scope` `org` or `global` with
+`OP_NOT_ON_MCP`: a pattern for a whole org or deployment is an administrator's. Every
+other op that declares the `org_admin` or `platform_admin` role, and every other op of the
+`org`, `person` and `instance` groups, is hidden unless an agent has a use for it
+(`tests/unit/test_mcp_org_admin_ops_hidden.py`).
 The rule reads the role an op declares: `erasure.request` declares `writer` and stays
 callable. It serves the `session` scope, one session's raw turns in one namespace, and
 refuses `scope_type` `user_id`, `namespace`, `namespace_list` or `speaker` with
@@ -1335,7 +1337,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
 | `readonly`, `standard` | 54 | 74,657 | 74.7 | 18,664 |
 | `assistant`, `standard` | 39 | 73,931 | 73.9 | 18,482 |
-| `all`, `standard` | 89 | 152,263 | 152.3 | 38,065 |
+| `all`, `standard` | 89 | 152,984 | 153.0 | 38,246 |
 | `context`, `standard` | 4 | 12,813 | 12.8 | 3,203 |
 | `core+context`, `standard` | 11 | 30,476 | 30.5 | 7,619 |
 | `coding+context`, `standard` | 26 | 51,593 | 51.6 | 12,898 |
@@ -1349,16 +1351,16 @@ Other combinations of the selectors:
 | `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
 | `readonly`, `compact` | 54 | 57,613 | 57.6 | 14,403 |
 | `assistant`, `compact` | 39 | 58,788 | 58.8 | 14,697 |
-| `all`, `compact` | 89 | 112,571 | 112.6 | 28,142 |
+| `all`, `compact` | 89 | 113,180 | 113.2 | 28,295 |
 | `context`, `compact` | 4 | 10,944 | 10.9 | 2,736 |
 | `core+context`, `compact` | 11 | 22,034 | 22.0 | 5,508 |
 | `coding+context`, `compact` | 26 | 39,545 | 39.5 | 9,886 |
-| `all`, `full` | 89 | 737,941 | 737.9 | 184,485 |
+| `all`, `full` | 89 | 739,362 | 739.4 | 184,840 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 175,118 | 175.1 | 43,779 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 175,839 | 175.8 | 43,959 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,512 | 97.5 | 24,378 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,323 | 44.3 | 11,080 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 176,153 | 176.2 | 44,038 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 176,874 | 176.9 | 44,218 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,692 | 26.7 | 6,673 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
 

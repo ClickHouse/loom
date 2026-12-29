@@ -1167,6 +1167,11 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # a dropped namespace's `dropped` row and its restore markers in `pass_sets`.
         ("server/erasure/store/content_passes.py", "mask_sql"): 1,
         ("server/erasure/store/content_passes.py", ""): 2,
+        # A content shard's restore: the rows of the namespaces a restored shard does not
+        # restore, and an org's rows a per-org restore copies back, from the table its
+        # caller passes (`delete_sql`): tables of the shard's database, none of which
+        # carries a projection.
+        ("server/knowledge/store/content_restores.py", "delete_sql"): 1,
         # A deleted access group's rows and members, on `access_groups` and
         # `access_members`, tables of the shard's database, neither of which carries a
         # projection.
@@ -1237,6 +1242,10 @@ _UNREAD_HELPER_CALLS = Counter(
         # Each table of the tuple its caller passes: the alias, facet, derivation and
         # audit tables.
         ("server/erasure/store/steps_item_links.py", "delete_whole_keys", "delete_counted"): 1,
+        # A restore's deletes from the tables its caller passes, the dropped namespace's
+        # tables (`content_passes.DROPPED`), of a content shard's database, none of which
+        # carries a projection.
+        ("server/knowledge/store/content_restores.py", "delete_pairs", "delete_sql"): 1,
         # A loop over a dict's keys: the document tables of `document_purge.DOCUMENT_KEYS`,
         # the embedding tables of `reembed._TABLES`.
         ("server/knowledge/workers/retired_purge.py", "purge_document_tombstones", "purge_page"): 1,

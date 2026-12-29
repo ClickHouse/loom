@@ -24,6 +24,7 @@ import server.auth.self_signup as ss
 from server.erasure.store.census import census_tables, namespace_tables
 from server.identity.store import namespace_census
 from tests.unit import clickhouse_local
+from tests.unit.oauth_store_fake import password_sessions
 from tests.unit.test_in_use_coverage import copied_org_tables
 
 
@@ -59,6 +60,7 @@ def ch(monkeypatch: pytest.MonkeyPatch, auth_attempts: Any) -> _CH:
     monkeypatch.setattr(settings, "self_signup", "open")
     monkeypatch.setattr(settings, "oauth_login_provider", "password")
     monkeypatch.setattr(settings, "self_signup_org", "dev")
+    password_sessions(monkeypatch)
     fake = _CH()
     monkeypatch.setattr(ss, "get_client", lambda: fake)
     return fake

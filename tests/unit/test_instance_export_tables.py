@@ -35,7 +35,10 @@ _SECTION_TABLES = {
     "revoked": "loom.revoked_tokens",
 }
 # Read with a section: the documents' originals, located through their catalogue.
-_READ_WITH = {"loom.document_blobs": "documents"}
+_READ_WITH = {
+    "loom.document_blobs": "documents",
+    "loom.memory_versions": "memories",  # --with-memory-history
+}
 # A section that carries no table's rows: each namespace the carried memories' label
 # entries and removals name, with its incarnation, which places those entries on import.
 _PLACEMENT = frozenset({"labels"})
@@ -281,7 +284,6 @@ _OUTSIDE: dict[str, frozenset[str]] = {
         {
             "loom.document_marks",
             "loom.memory_record_versions",
-            "loom.memory_versions",
             "loom.session_brief_revisions",
             "loom.shared_versions",
         }
@@ -645,8 +647,14 @@ _PG_OUTSIDE: dict[str, frozenset[str]] = {
         frozenset({"loom.shared_sources"})
     ),
     "the source's content directory, the ids and shards that place the org's namespaces "
-    "there: the target places each namespace the import creates as it places any new one": (
-        frozenset({"loom.content_namespaces", "loom.content_orgs", "loom.content_shards"})
+    "there, and the restores of its shards: the target places each namespace the import "
+    "creates as it places any new one": frozenset(
+        {
+            "loom.content_namespaces",
+            "loom.content_orgs",
+            "loom.content_restores",
+            "loom.content_shards",
+        }
     ),
 }
 

@@ -809,9 +809,9 @@ of the person's kept sets alone. A write stored in the shadow alone moves it for
 of that write and for no one else, so a `known_version` poll lists the write for a caller
 who may read it and answers `unchanged` to one who may not. The statement takes no `FINAL`:
 it serves no row, and each version is tested on its own label columns. The list's remembered
-counts key on the watermark, on the namespace's newest version, which a newer shadow row the
-request reads keeps out of the watermark, and on the newest version of the whole shadow,
-since a revision that adds an entry the caller does not hold takes the row out of its list.
+counts key on the two versions the watermark is the later of, since it names the later one
+alone, and on the newest version of the whole shadow, since a revision that adds an entry
+the caller does not hold takes the row out of its list.
 
 The watermark names a newest version, so a `known_version` poll can be answered `unchanged`
 after a change that leaves that version where it was; a list sent without `known_version` is
@@ -822,7 +822,11 @@ from its writer's clock before it is stored (`rows.next_version`), so one can be
 under a version below one the watermark already names, and leaves the watermark as it was. A
 grant change, a removal entry that lapses, a change to an item's list, and a hard delete by
 an erasure or the retention window write no version: each can change what a caller lists and
-leave its watermark where it was.
+leave its watermark where it was. A `total` or `today` the list remembers can be served
+after a write stored under a version below the newest its key holds for it (the namespace's
+for a row of the namespace, the newest the request reads of the shadow for a shadow row it
+reads, the whole shadow's for any other shadow row), or after such a hard delete, for the
+rest of its UTC day at most.
 
 The agent list skips `FINAL` while the condition names the namespaces alone, which every
 version of a row matches alike; once it reads a label column (`LabelScope.reads_labels`)
@@ -1065,9 +1069,11 @@ evidence, so it adds no statement to the cached reads. An entry lapses when:
 | a collection moved out from under a parent granted to everyone                   | its `everyone` entries                                                           |
 | `public` revoked on a collection                                                 | its `public` entries                                                             |
 | `public` dropped from a repository's audience grants                             | its `public` entries, and those of each branch that takes its readers            |
+| the org's public grants turned off                                               | every `public` entry of the places the org's public grants reach                 |
 | a code namespace no longer org-readable                                          | its `org_readable` entries                                                       |
 | `public` granted on the target, or added to its repository's audience grants     | the target's `everyone` and `org_readable` entries                               |
 | `public` granted on every namespace of a working target's default label          | the target's `everyone` and `org_readable` entries                               |
+| the org's public grants turned on                                                | the `everyone` and `org_readable` entries of each target the public then reaches |
 | the target's default label narrowed                                              | its `default_label` entries for the names it left out                            |
 | the target made a working namespace whose whole default label the public reaches | the target's `everyone` and `org_readable` entries                               |
 | the removed namespace erased                                                     | every entry of the earlier incarnation                                           |
@@ -1078,7 +1084,10 @@ The same rule over the primitives before and after a change (`label_scope.with_c
 `public`, the dry run of a grant to `public`, whose confirm hashes the entries
 (`lapse_entries`), the default label's dry run, and `code.repo.set_access`'s dry run of
 a change that adds or drops `public` in a repository's audience grants, over the
-repository and each branch that takes its readers. A preview reads the summary entries
+repository and each branch that takes its readers. Unlike those, the org's public grants
+switch (`org.set_public_grants`) has no dry run and reads no `lapse_preview`: the
+confirm the dashboard asks before turning it on or off warns instead that labels resting
+on what the public reads may apply again. A preview reads the summary entries
 that name the namespaces the change reaches, or those of the targets it changes, at most
 `ENTRIES_READ_MAX` (100,000) or one more than `label_removals_max`, the larger. A read
 that meets the bound logs the org and refuses 503 rather than undercount; only an org
@@ -2114,6 +2123,15 @@ out), but it reads the label columns of the memory rows it exports, so its row c
 entry of each `high` row there that carries a removal. A subject whose rows carry no label
 stores no `row_labels`.
 
+A per-item decision is stored in its collection's mirror with no label, and only a reader
+the current list of the item it governs from admits reads it
+([per-item decisions](decision-lineage.md#per-item-decisions)), while the
+`memory.sensitive_read` row of its read (`memory.get` by key, `memory.get_by_id` with or
+without a time field, `memory.history`) is filed under the collection. So that row's
+`row_labels` carries, beside the decision's own label, the entry of that item
+(`audit_label.item_entry`): the collection's shadow, no label set, and under `items` the
+item's mirror and its address there.
+
 Every other audit row of a request or a worker pass, the transport's row of an audited op
 among them, takes the entries of the rows the request noted that its subject names. The
 memory and document builders, `memory.set`, `memory.pin` and a version delete note each
@@ -2155,10 +2173,26 @@ own audit row of the key or address is listed as it would be with no such versio
 namespace snapshot's audit tail, `erasure.export` and the audit chain of `memory.lineage`
 serve such a row only when the caller's label scope of each entry's target admits the
 entry, as it would admit the row (`label_scope.admits`), and serve no subject with
-`row_labels` in it. An entry that cannot be read serves the row to nobody, and a scope that
-cannot be loaded fails the call. A request with no caller reads the plain filter, so it is
-served no row whose entry names a shadow. A page of `audit.list` keeps its cursor when the
-caller is served none of its rows, and `erasure.export` counts the rows it serves.
+`row_labels` in it. An entry that names `items` is judged by them alone: the row is served
+only when the current list of each item admits the caller, checked as a label's per-item
+entries are (`label_scope.item_check`), once for the items of a page, and only to a request
+whose per-item scope serves the rows its check admits (a namespace snapshot only with
+`include_per_item: true`; a compliance report, whose route binds no per-item scope,
+never) and that is its caller's own read under no audience, the one read a per-item
+decision is served to (`source_access.serves_copies`, installed as
+`audit_label.install_copies_check`): a bot's read under a group audience, which the item
+check admits when every person its bindings name is on the list, is served no such row.
+No role reaches past the item's list: an admin of the collection the list leaves out is
+served neither the decision nor the row. The check marks nothing and runs as private
+work, so a refusal adds nothing to the answer's `Server-Timing`, and the answer is marked
+as one that read a mirror once an item is admitted. A check that cannot verify its
+answer, or fails, admits none. A build that does not read `items` judges the entry by its
+columns, which no label scope admits, and so serves the row to nobody. An entry that
+cannot be read serves the row to nobody, and a scope that cannot be loaded fails the
+call. A request with no caller reads the plain filter, so it is served no row whose entry
+names a shadow. A page of `audit.list` is paged by the rows it read, served or not, so it
+keeps its cursor when the caller is served none of its rows, and `erasure.export` counts
+the rows it serves.
 
 ### The request ledger of labelled rows
 
