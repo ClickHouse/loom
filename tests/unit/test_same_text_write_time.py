@@ -4,7 +4,9 @@ row it writes, beside the author it keeps. Every other write stores its own time
 text, a new original, a write over a deleted document or at a new address, and a draft's
 publish, whose time is the time of its publisher's name. Such a write stores the
 stricter of the class it declares and the document's when either is a copied class, and
-an internal rewrite the stricter of its stamp's class and the document's, on those rows."""
+an internal rewrite that keeps the text the class the document holds, on those rows; a
+labelled write stored under the other name of its address than a live document that
+holds its text stores at least that document's copied class."""
 
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ from typing import Any
 import pytest
 
 from server.cli import ops
+from server.core import label_scope, naming
 from server.knowledge.api.models_knowledge import (
     KnowledgeAddInput,
     KnowledgeBulkAddInput,
@@ -30,7 +33,7 @@ from server.knowledge.domain.sources import json_object
 from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import labels as write_labels
-from server.memory.domain.labels import LabelSet
+from server.memory.domain.labels import LabelSet, Pair
 from tests.unit.test_knowledge_delete_looks_again import URI, _add, _upsert
 from tests.unit.test_knowledge_write_claims import _Claimed, _metadata
 
@@ -415,14 +418,15 @@ def test_a_write_that_keeps_copied_text_stores_no_weaker_class(
     assert chunks and {c["source_class"] for c in chunks} == {"imported"}
 
 
-@pytest.mark.parametrize("content", [TEXT, "second text"])
-def test_a_rewrite_stamped_with_a_copied_class_stores_it_over_a_weaker_one(
-    monkeypatch: pytest.MonkeyPatch, content: str
+@pytest.mark.parametrize(("content", "kept"), [(TEXT, "asserted"), ("second text", "imported")])
+def test_a_rewrite_that_keeps_the_text_keeps_the_class_the_document_holds(
+    monkeypatch: pytest.MonkeyPatch, content: str, kept: str
 ) -> None:
-    """A key rewrite writes a stored copy again as the sync declares its copies. Fails
-    when one over a document that holds a weaker class stores that weaker class on the
-    row or on a chunk row, whether it sends the document's text or other text; or when
-    one that keeps the text is not the row of the text's writer, at the text's time."""
+    """A key rewrite writes a stored copy again as the sync declares its copies, and its
+    stamp declares nothing of the text. Fails when one that keeps the text of a document
+    a person wrote stores its stamp's copied class on the row or on a chunk row, or is
+    not the row of the text's writer at the text's time; or when one that sends other
+    text stores a weaker class than its stamp's."""
     store = _aged(monkeypatch)
     row = store.documents[URI]
     landed = asyncio.run(
@@ -435,11 +439,27 @@ def test_a_rewrite_stamped_with_a_copied_class_stores_it_over_a_weaker_one(
     )
     stored = store.documents[URI]
     assert landed and stored.revision == 2 and stored.content == content
-    assert stored.source_class == "imported"
-    assert {c["source_class"] for c in _chunks_of(store, stored.version)} == {"imported"}
+    assert stored.source_class == kept
+    assert {c["source_class"] for c in _chunks_of(store, stored.version)} == {kept}
     if content == TEXT:
-        assert _author_of(stored) == {**THEIRS, "source_class": "imported"}
+        assert _author_of(stored) == THEIRS
         assert stored.ingested_at == WRITTEN
+
+
+def test_a_rechunk_of_a_document_that_stores_no_class_stores_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `loom rechunk` of a document stored before rows held a class stores
+    one on the row or on a chunk row: a read names that document's text copied, and a
+    rewrite that declares nothing of the text leaves the row as it is stored."""
+    store = _aged(monkeypatch)
+    _reclassed(store, "")
+    asyncio.run(_rechunk(store))
+    stored = store.documents[URI]
+    assert stored.revision == 2 and stored.content == TEXT
+    assert _author_of(stored) == {**THEIRS, "source_class": ""}
+    chunks = _chunks_of(store, stored.version)
+    assert chunks and {c["source_class"] for c in chunks} == {""}
 
 
 @pytest.mark.parametrize("held", ["imported", "external"])
@@ -459,6 +479,109 @@ def test_a_rewrite_never_stores_copied_text_under_a_weaker_class(
     assert stored.source_class == held
     chunks = _chunks_of(store, stored.version)
     assert chunks and {c["source_class"] for c in chunks} == {held}
+
+
+SHADOW = naming.shadow_of("n")
+# The label of a write that names a namespace, which stores it in the shadow of `n`.
+APART = LabelSet(("src#0",), (), "bot", "service_account")
+# The label of a kept write: its writer's own version beside the shared document.
+KEPT = LabelSet((label_scope.kept_entry("bot:loader"),), (), "bot", "service_account")
+
+
+def _under_the_target(store: _Claimed, held: str) -> DocumentRow:
+    """The stored document as the live one under the name `n`, of class `held`, taken out
+    of the store: the store holds one row an address, so a write stored under the shadow
+    name finds no document under its own."""
+    store.chunks.clear()
+    return store.documents.pop(URI).model_copy(update={"source_class": held})
+
+
+async def _stored_apart(
+    monkeypatch: pytest.MonkeyPatch,
+    pair: Pair[DocumentRow],
+    text: str,
+    declared: str | None,
+    label: LabelSet = APART,
+) -> Any:
+    """`knowledge.upsert` of `text` into `n` under `label`, over the address's documents
+    `pair`, from the step that readies the labelled write to its audit row."""
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(kh.audit, "emit_unawaited", nothing)
+    monkeypatch.setattr(write_labels, "record_write", nothing)
+    monkeypatch.setattr(kh.label_scope, "scope", nothing)
+    monkeypatch.setattr(kh, "_supersede_other_name", nothing)
+    body = KnowledgeUpsertInput(
+        org="o", namespace="n", source_uri=URI, content=text, title="T", source_class=declared
+    )
+    op = SimpleNamespace(name="knowledge.upsert")
+    ctx = write_labels.WriteContext("o", "n", op, None, None, "")  # type: ignore[arg-type]
+    w = await kh._labelled(ctx, body, label, pair)
+    return await kh._write_labelled("knowledge.upsert", w, duplicate_hints=False)
+
+
+@pytest.mark.parametrize(
+    ("held", "declared", "text", "stored_class"),
+    [
+        ("imported", None, TEXT, "imported"),
+        ("external", None, TEXT, "external"),
+        ("imported", "external", TEXT, "imported"),
+        ("external", "imported", TEXT, "imported"),
+        # A document that stores no class is read as copied text and stays as stored.
+        ("", None, TEXT, ""),
+        ("", "external", TEXT, "imported"),
+        # Neither class is copied, or the text is the write's own: the write's class.
+        ("derived", None, TEXT, "asserted"),
+        ("imported", None, "second text", "asserted"),
+        ("imported", "derived", "second text", "derived"),
+    ],
+)
+def test_a_write_stored_apart_from_a_document_that_holds_its_text_stores_no_weaker_class(
+    monkeypatch: pytest.MonkeyPatch,
+    held: str,
+    declared: str | None,
+    text: str,
+    stored_class: str,
+) -> None:
+    """A write whose label names a namespace is stored in the shadow of its target and
+    replaces the live document under the target's name. Fails when one that sends the
+    text that document holds as copied stores a weaker class on the row or on a chunk
+    row, so the text is no longer fenced under the address; or when one of other text,
+    or over text written in Loom, stores another class than its own."""
+    store = _aged(monkeypatch)
+    other = _under_the_target(store, held)
+    pair = Pair(served=other, hidden=(), live=(other,))
+    out = asyncio.run(_stored_apart(monkeypatch, pair, text, declared))
+    stored = store.documents[URI]
+    assert (out.outcome, stored.namespace, stored.content) == ("published", SHADOW, text)
+    assert stored.source_class == stored_class
+    chunks = _chunks_of(store, stored.version)
+    assert chunks and {c["source_class"] for c in chunks} == {stored_class}
+
+
+@pytest.mark.parametrize("unread", ["kept_document", "kept_write", "not_served"])
+def test_a_document_a_labelled_write_does_not_replace_or_read_sets_no_class(
+    monkeypatch: pytest.MonkeyPatch, unread: str
+) -> None:
+    """Fails when a labelled write takes a class from a document under the other name of
+    its address that it does not replace, a person's kept document or any document
+    beside a kept write, or from one its request is not served, which it decides over as
+    over none: the write stores its own class."""
+    store = _aged(monkeypatch)
+    other = _under_the_target(store, "imported")
+    if unread == "kept_document":
+        pair = Pair(served=other, hidden=(), live=(other,), kept=other, kept_side=(other,))
+    elif unread == "kept_write":
+        pair = Pair(served=other, hidden=(), live=(other,), shared=other)
+    else:
+        pair = Pair(served=None, hidden=(other,), live=(other,))
+    label = KEPT if unread == "kept_write" else APART
+    asyncio.run(_stored_apart(monkeypatch, pair, TEXT, None, label))
+    stored = store.documents[URI]
+    assert (stored.namespace, stored.source_class) == (SHADOW, "asserted")
+    assert {c["source_class"] for c in _chunks_of(store, stored.version)} == {"asserted"}
 
 
 def _labelled_upsert(text: str, declared: str | None) -> Awaitable[Any]:

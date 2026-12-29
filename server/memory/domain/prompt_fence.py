@@ -590,9 +590,10 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
 #   copied class among those definitions;
 # - `channel_pending_notice` and `channel_proposed`: the channel's name, or its id while
 #   no name was read, as its workspace gave them, read as `imported`;
-# - `stale_section`: the marked section's heading, or the path of its headings, as the
-#   document's text spells them, read by the copied class of that document; an entry for
-#   the whole document quotes none and names no class.
+# - `stale_section`: the marked section's heading, or the path of its headings, read by
+#   the copied class of the document when the section index of its live text spelled
+#   them, and as `imported` when they are the path the mark stored or an index of another
+#   text spelled them; an entry for the whole document quotes none and names no class.
 # On an entry that names a copied class the label is fenced, as the names a
 # `names_replaced` entry's mark quotes are. An entry's `target_key` and `ref` are
 # addresses, what a caller sends back to act on it (a dispute's first name, a channel's
@@ -606,7 +607,8 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
 #   entity kind (`entity_suggestion`), a live source and its operation (a live
 #   operation's draft), a task inbox (`question`), a run (`labelled_output`), an account
 #   (`publication_requested`, `kept_person_inactive`), a namespace
-#   (`publication_declined`);
+#   (`publication_declined`), the group audience of a source's binding
+#   (`accountable_person_needed`);
 # - Loom's own words, with a count, a relation or a key where it has one (`report`,
 #   `answer_report`, `change_request`, `link_suggestion`, `suite_draft`, `correction`,
 #   `observed_waiting`, `extractor_audit_due`, `label_item_gone`).

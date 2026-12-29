@@ -240,13 +240,15 @@ class WorklistEntry(BaseModel):
     # over `external`. Under `channel_pending_notice` and `channel_proposed`, `imported`:
     # `label` is the channel's name, or its id while no name was read, as its workspace
     # gave them. Under `stale_section`, the class the section's headings in `label` are
-    # read by: `imported` or `external` for a document copied from outside Loom, and
-    # `imported` for one that stores no class. Over MCP those labels are fenced too.
-    # Absent under every other kind, under `decision_owner_inactive` when a writer or a
-    # person signed in named the owner of a decision written in Loom or `label` quotes no
-    # owner, under `definition_dispute` when each of its definitions was written in Loom,
-    # and under `stale_section` when the document was written in Loom or the entry is of
-    # the whole document.
+    # read by. A label the section index of the document's live text spelled names the
+    # document's: `imported` or `external` for a document copied from outside Loom, and
+    # `imported` for one that stores no class. Any other label, which spells the path its
+    # mark stored or an index of another text, names `imported`. Over MCP those labels
+    # are fenced too. Absent under every other kind, under `decision_owner_inactive` when
+    # a writer or a person signed in named the owner of a decision written in Loom or
+    # `label` quotes no owner, under `definition_dispute` when each of its definitions was
+    # written in Loom, and under `stale_section` when the live text's index spelled the
+    # label of a document written in Loom or the entry is of the whole document.
     source_class: str | None = None
     # On a `stale_section` entry, to a writer of the namespace: the document's open
     # drafts, each with the sections publishing it clears (leave those to the draft).

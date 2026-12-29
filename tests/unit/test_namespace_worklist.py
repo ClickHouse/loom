@@ -459,7 +459,8 @@ class _CitingRead:
 class _StaleMarks:
     """The namespace's open marks that alarm, oldest first, as the open-mark table
     answers them: none until a test adds one. `classes`: the class each live document
-    stores, as the head read of a listed section's document answers it."""
+    stores, as the head read of a listed section's document answers it, beside the
+    version and hash of its text."""
 
     def __init__(self) -> None:
         self.rows: list[dict[str, Any]] = []
@@ -469,7 +470,15 @@ class _StaleMarks:
         self, org: str, namespace: str, uris: list[str], columns: tuple[str, ...], **_: Any
     ) -> dict[str, dict[str, Any]]:
         return {
-            u: {"source_uri": u, "source_class": self.classes[u]} for u in uris if u in self.classes
+            u: {
+                "source_uri": u,
+                "version": 6,
+                "superseded_at": None,
+                "source_class": self.classes[u],
+                "content_sha256": "5f" * 32,
+            }
+            for u in uris
+            if u in self.classes
         }
 
     async def open_count(self, org: str, namespace: str, cap: int, **_: Any) -> int:
@@ -1950,8 +1959,8 @@ def test_a_stale_section_names_its_documents_open_drafts_to_a_writer_only(
 ) -> None:
     """Fails when a writer's stale section does not carry the open drafts of its
     document with the sections each clears, another reader's carries any, or an entry
-    of another kind carries the field at all; or when the entry of a document copied
-    from outside Loom does not name that document's class to either reader."""
+    of another kind carries the field at all; or when the entry, whose label spells the
+    path its mark stored, does not name `imported` to either reader."""
     stale_marks.rows = [
         {
             "source_uri": "guides/1.md",
@@ -1981,7 +1990,7 @@ def test_a_stale_section_names_its_documents_open_drafts_to_a_writer_only(
     _ch([]).install(monkeypatch)
     _as(monkeypatch, "writer")
     (stale,) = [e for e in _run().entries if e.kind == "stale_section"]
-    assert (stale.label, stale.source_class) == ("Retries", "external")
+    assert (stale.label, stale.source_class) == ("Retries", "imported")
     assert [d.model_dump() for d in stale.open_drafts or []] == [
         {
             "draft_id": str(uuid.UUID(int=1)),
@@ -1999,7 +2008,7 @@ def test_a_stale_section_names_its_documents_open_drafts_to_a_writer_only(
     _as(monkeypatch, "viewer")
     (stale,) = [e for e in _run().entries if e.kind == "stale_section"]
     assert stale.model_dump()["open_drafts"] is None
-    assert (stale.label, stale.source_class) == ("Retries", "external")
+    assert (stale.label, stale.source_class) == ("Retries", "imported")
     assert waiting_drafts.asked == [[("n", "guides/1.md")]]
     # Another kind's entry pays no tokens for the field.
     entry = stale.model_copy(update={"kind": "report"})

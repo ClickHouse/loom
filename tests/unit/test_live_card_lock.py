@@ -235,12 +235,12 @@ def test_a_write_that_leaves_the_card_as_it_is_passes_and_any_change_is_refused(
 
 
 @pytest.mark.parametrize("declared", ["imported", "external"])
-@pytest.mark.parametrize("rewrite", [False, True])
-def test_a_write_that_declares_a_cards_text_copied_is_refused(rewrite: bool, declared: str) -> None:
-    """Fails when another writer that sends a card's own fields again under a copied
-    class passes the lock, as a request or as an internal rewrite: the card would stay
-    the cards writer's and store a class that writer never gave it. An internal rewrite
-    stamped with a class of Loom's own stores the card's class and still passes."""
+def test_a_write_that_declares_a_cards_text_copied_is_refused(declared: str) -> None:
+    """Fails when another writer's request that sends a card's own fields again under a
+    copied class passes the lock: the card would stay the cards writer's and store a
+    class that writer never gave it. An internal rewrite's stamp declares nothing of the
+    text it keeps, so under any stamp it stores the card's class and passes; over a card
+    that stores no class, where a copied stamp would store one, it is refused."""
     stamp = {
         "agent": "-",
         "user_id": "-",
@@ -250,14 +250,18 @@ def test_a_write_that_declares_a_cards_text_copied_is_refused(rewrite: bool, dec
     }
     head = _card()
     with pytest.raises(ValidationError) as e:
-        writes._plan(head, _as_stored(head), stamp, keep_kind=rewrite)
+        writes._plan(head, _as_stored(head), stamp)
     assert e.value.to_detail()["code"] == "LIVE_CARD_LOCKED"
-    own = {**stamp, "source_class": "asserted"}
-    rewritten = writes._plan(head, _as_stored(head), own, keep_kind=True)
-    assert (rewritten.author["actor"], rewritten.author["source_class"]) == (
-        LIVE_CARDS_ACTOR,
-        "derived",
-    )
+    for stamped in (stamp, {**stamp, "source_class": "asserted"}):
+        rewritten = writes._plan(head, _as_stored(head), stamped, keep_kind=True)
+        assert (rewritten.author["actor"], rewritten.author["source_class"]) == (
+            LIVE_CARDS_ACTOR,
+            "derived",
+        )
+    unclassed = _card(source_class="")
+    with pytest.raises(ValidationError) as e:
+        writes._plan(unclassed, _as_stored(unclassed), stamp, keep_kind=True)
+    assert e.value.to_detail()["code"] == "LIVE_CARD_LOCKED"
 
 
 def _card_entry(head: Any) -> dict[str, Any]:

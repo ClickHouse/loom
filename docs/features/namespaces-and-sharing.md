@@ -2109,19 +2109,25 @@ state (`changed`, `moved`, `unresolved` or `missing`), `label` the section as
 `knowledge.get`'s `stale_sections` names it (at most 120 characters), or
 `(whole document)`, and `waiting_since` when the mark first alarmed. An entry
 names no commit, author, path or name of the code; `knowledge.get` serves those to a
-caller who reads the repository. The label spells the document's headings, so an entry
-of a document copied from outside Loom names that document's class in `source_class`
-(`imported` for one that stores no class), and over MCP its label is fenced
-([provenance](provenance.md#copied-text-reaching-a-model)); an entry of a document
-written in Loom, or of the whole document, names none. A copy of a source that is
-withheld is neither listed nor counted. The count stops at 1,000 and is then `capped`. A
-writer settles a section by fixing the text where it is owned, or by confirming the mark
-with `knowledge.update_metadata` after reading the change. To a writer of the namespace,
-an entry also carries `open_drafts`: the document's drafts that wait for review, each
-with the sections publishing it clears, which the writer leaves to the draft
-([reviewing drafts](./living-documents.md#reviewing-drafts)). It is null to a viewer and
-when the drafts could not be read, which the answer's `degraded` names as
-`open_drafts_unread`.
+caller who reads the repository. The label spells headings, so an entry names in
+`source_class` the copied class they are read by, and over MCP the label of an entry
+that names one is fenced ([provenance](provenance.md#copied-text-reaching-a-model)). A
+label that the section index of the document's live text spelled is read by the
+document's class: `imported` or `external` for a document copied from outside Loom,
+`imported` for one that stores no class, and none for a document written in Loom. Any
+other label names `imported`: one that spells the path its mark stored, or an index of
+another text than the live one, quotes headings the live document's class does not
+describe. An entry of the whole document names none. A copy of a source that is withheld
+is neither listed nor counted. The count stops at 1,000 and is then `capped`. A writer
+settles a section by fixing the text where it is owned, or by confirming the mark with
+`knowledge.update_metadata` after reading the change. To a writer of the namespace, an
+entry also carries `open_drafts`: the document's drafts that wait for review, each with
+the sections publishing it clears, which the writer leaves to the draft
+([reviewing drafts](./living-documents.md#reviewing-drafts)). The headings in
+`open_drafts[].clears_marks` are section addresses, what a caller sends back to name a
+section, and are served as stored; a draft's `change_note` under an entry that names a
+class is fenced by that class. `open_drafts` is null to a viewer and when the drafts
+could not be read, which the answer's `degraded` names as `open_drafts_unread`.
 
 #### Possibly stale terms in the worklist
 

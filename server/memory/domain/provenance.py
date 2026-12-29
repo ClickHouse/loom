@@ -32,7 +32,7 @@ from contextvars import ContextVar
 from typing import Any, Final, Literal, NamedTuple, TypeGuard, get_args
 
 from server.core.errors import ValidationError
-from server.core.ifc import UNKNOWN, copied_class
+from server.core.ifc import UNKNOWN, UNTRUSTED_CLASSES, copied_class
 from server.memory.domain.delete_marks import AMEND_TRACE, trace_body
 
 SOURCE_CLASSES: Final[frozenset[str]] = frozenset(
@@ -135,6 +135,24 @@ def strictest_of(own: str, *others: str) -> str:
     own statement."""
     classes = {fenced_class(c) for c in (own, *others)}
     return next(c for c in _STRICTEST_FIRST if c in classes)
+
+
+def stricter_class(declared: str, held: str) -> str:
+    """The stricter of the class a write declares and the class the live document holds
+    (`strictest_of`). A document that holds no class Loom knows is read as copied text
+    (`fenced_class`) and stays as it is stored under a write that declares no copied
+    class, which says nothing of where that text came from."""
+    if declared not in UNTRUSTED_CLASSES and fenced_class(held) != held:
+        return held
+    return strictest_of(declared, held)
+
+
+def kept_text_class(own: str, held: str) -> str:
+    """The class a write that would store `own` stores when its text is the text of a
+    live document that holds `held`: the stricter of the two (`stricter_class`) when
+    either is a copied class or the document holds none Loom knows (`copied_of`), so
+    kept copied text is never stored under a weaker class; else `own`."""
+    return stricter_class(own, held) if copied_of(own, held) else own
 
 
 # The mark of an OKF import (`loom import`). It starts the `source_trace` of every row

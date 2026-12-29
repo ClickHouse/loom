@@ -317,56 +317,45 @@ BUILT_FROM = [{"source_uri": "kb://b.md", "revision": 1}]
 
 
 @pytest.mark.parametrize(
-    ("held", "stamped", "stored"),
+    ("held", "stamped", "kept", "changed"),
     [
-        ("imported", "derived", "imported"),
-        ("derived", "imported", "imported"),
-        ("asserted", "derived", "derived"),
-        ("asserted", "imported", "imported"),
-        ("external", "asserted", "external"),
-        ("derived", "asserted", "derived"),
-        ("asserted", "asserted", "asserted"),
+        ("imported", "derived", "imported", "imported"),
+        ("external", "asserted", "external", "external"),
+        # A rewrite's stamp declares nothing of the text it keeps: a class Loom knows
+        # stays the document's, and other text takes the stricter of the two.
+        ("derived", "imported", "derived", "imported"),
+        ("asserted", "derived", "asserted", "derived"),
+        ("asserted", "imported", "asserted", "imported"),
+        ("derived", "asserted", "derived", "derived"),
+        ("asserted", "asserted", "asserted", "asserted"),
         # A head that stores no class is read as copied text, and a rewrite that declares
         # no copied class leaves it as it is.
-        ("", "asserted", ""),
-        ("", "imported", "imported"),
+        ("", "asserted", "", ""),
+        ("", "imported", "imported", "imported"),
     ],
 )
 @pytest.mark.parametrize("content", ["text", "other"])
-def test_an_internal_rewrite_stores_the_stricter_of_its_stamps_class_and_the_documents(
-    content: str, held: str, stamped: str, stored: str
+def test_an_internal_rewrite_that_keeps_the_text_keeps_a_class_loom_knows(
+    content: str, held: str, stamped: str, kept: str, changed: str
 ) -> None:
     """A rewrite of a stored document (a key rewrite, a rechunk, a speaker's erasure)
-    writes it again under the class its request is stamped with. Fails when one, of the
-    document's text or of other text, stores a weaker class than the document holds or
-    than its stamp declares; when one that keeps the text stores another author than the
-    document's, or one of other text another than its stamp's; or when either changes
-    the kind of the text."""
+    writes it again as its request is stamped. Fails when one that keeps the document's
+    text stores another class than the one the document holds, where Loom knows that
+    class; when one of other text, or over a document that holds no class Loom knows,
+    stores a weaker class than the document holds or than its stamp declares; when one
+    that keeps the text stores another author than the document's, or one of other text
+    another than its stamp's; or when either changes the kind of the text."""
     head = _head(**BO, source_class=held, author_kind="person")
     plan = writes._plan(head, _body(content=content), _loader(stamped), kind="", keep_kind=True)
-    who = {**_loader(stamped), **(BO if content == head.content else {})}
-    assert plan.author == {**who, "source_class": stored}
+    same_text = content == head.content
+    who = {**_loader(stamped), **(BO if same_text else {})}
+    assert plan.author == {**who, "source_class": kept if same_text else changed}
     assert plan.author_kind == "person"
     # Over a deleted document, and at an address that holds none, the stamp's own class.
     gone = head.model_copy(update={"superseded_at": WHEN})
     for over in (gone, None):
         fresh = writes._plan(over, _body(content=content), _loader(stamped), keep_kind=True)
         assert fresh.author == _loader(stamped)
-
-
-def test_a_guarded_rewrite_settles_by_the_class_a_rewrite_stores() -> None:
-    """Fails when a rewrite that names the live revision settles by the class another
-    write would store: stamped with a stricter class than the document holds it stores
-    that class, so it is no unchanged write, where a write that is no rewrite keeps the
-    document's class of Loom's own and stores nothing."""
-    head = _head(**BO, source_class="asserted", revision=3)
-    guarded = _body(expected_revision=3)
-    rewritten = writes.settle_text(guarded, head, _loader("derived"), kind=None, rewrite=True)
-    assert rewritten is None
-    resent = writes.settle_text(guarded, head, _loader("derived"), kind=None)
-    assert resent is not None and resent.outcome == "unchanged"
-    same = writes.settle_text(guarded, head, _loader("asserted"), kind=None, rewrite=True)
-    assert same is not None and same.outcome == "unchanged"
 
 
 def _other_original() -> writes._Fresh:
@@ -649,11 +638,14 @@ def test_a_draft_keeps_the_kind_and_class_its_writer_declared() -> None:
     from server.knowledge.store import document_drafts
 
     declared = writes.proposal_of(
-        _body(author_kind="bot", evidence_class="reported"), kind="person"
+        _body(author_kind="bot", evidence_class="reported"), kind="person", source_class="asserted"
     )
     assert (declared.author_kind, declared.evidence_class) == ("bot", "reported")
-    assert writes.proposal_of(_body(), kind="agent").author_kind == "agent"
-    before = writes.proposal_of(_body(author_kind="bot", evidence_class="reported"), kind=None)
+    own = writes.proposal_of(_body(), kind="agent", source_class="asserted")
+    assert own.author_kind == "agent"
+    before = writes.proposal_of(
+        _body(author_kind="bot", evidence_class="reported"), kind=None, source_class="asserted"
+    )
     assert (before.author_kind, before.evidence_class) == ("", "")
     stamp = {"agent": "ci-bot", "user_id": "-", "session_id": "s1", "actor": AGENT_ACTOR}
     row = drafts_app._draft_row(
@@ -735,7 +727,7 @@ def test_a_held_write_s_class_publishes_as_its_writer_sent_it(
     from tests.unit.test_document_drafts import _row
 
     body = _body() if sent is None else _body(evidence_class=sent)
-    proposed = writes.proposal_of(body, kind="agent")
+    proposed = writes.proposal_of(body, kind="agent", source_class="asserted")
     stored = document_drafts.decoded(
         document_drafts.encoded(_row(content="text", evidence_class=proposed.evidence_class))
     )
@@ -744,3 +736,32 @@ def test_a_held_write_s_class_publishes_as_its_writer_sent_it(
     head = _head(evidence_class="inferred")
     plan = writes._plan(head, upsert, drafts_app._author_stamp(stored), kind="agent")
     assert plan.evidence_class == published
+
+
+@pytest.mark.parametrize(
+    ("held", "content", "stored"),
+    [
+        # The text the document holds: the document's own value when it stores no class
+        # either, else `imported`, the class a row that stores none is read by.
+        ("", "text", ""),
+        ("asserted", "text", "imported"),
+        ("external", "text", "imported"),
+        # Other text: the draft's own value, which a read names copied.
+        ("asserted", "other", ""),
+        ("", "other", ""),
+    ],
+)
+def test_a_draft_row_that_stores_no_class_never_publishes_as_text_written_in_loom(
+    held: str, content: str, stored: str
+) -> None:
+    """A draft row stores no class when its write kept the text of a document that stores
+    none. Fails when its publish stores a class of Loom's own on the document: the text
+    of a row that stores no class is read as copied, and stays so."""
+    from server.knowledge.app import drafts as drafts_app
+    from tests.unit.test_document_drafts import _row
+
+    draft = _row(content=content, source_class="")
+    upsert = asyncio.run(drafts_app._body(draft))
+    head = _head(source_class=held)
+    plan = writes._plan(head, upsert, drafts_app._author_stamp(draft), kind="agent")
+    assert plan.author["source_class"] == stored

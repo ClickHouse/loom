@@ -1824,8 +1824,9 @@ whatever the namespace's review policy, the first version included, and counts a
 the caller's drafts caps. Its metadata carries `loom_code_doc`: the digest of the inputs
 it was drafted from, the commit, the hash of the drafted text and the scope it covers,
 with the first sentence of the purpose it prints and, in `purpose_from`, where that
-purpose came from: `model` for one a model wrote from the facts, `repository` for a
-docstring or a README paragraph.
+purpose came from, as the call's row for the document names it: `docstring` or `readme`
+for one quoted from the repository, `model` for one a model wrote from the facts, and
+`none` for a draft that prints none.
 
 A redraft compares the new digest before it asks a model or writes anything:
 

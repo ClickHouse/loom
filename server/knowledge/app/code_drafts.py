@@ -74,8 +74,8 @@ NO_PURPOSE: Final = PurposeLine("", "")
 # wrote it for the caller: an open draft of another actor, whose agent name a request can
 # send; a live document, whose metadata a later write that keeps its text and its author
 # can change; and the caller's own open draft that records its purpose as quoted from
-# the repository or records no origin (`CodeDocMeta.purpose_from`). The page that prints
-# it is stored as copied text, so a read fences it.
+# a docstring or a README paragraph or records no origin (`CodeDocMeta.purpose_from`).
+# The page that prints it is stored as copied text, so a read fences it.
 UNPROVEN_CLASS: Final = "imported"
 
 
@@ -188,7 +188,7 @@ async def purpose_lines(
     computes the same page. Its class is the row's own only for an open draft whose
     `actor` is `requester` (`write_code_draft` writes as the caller, read from its
     credential) and whose metadata records that a model wrote the purpose
-    (`code_doc_meta.PURPOSE_FROM_MODEL`), and `UNPROVEN_CLASS` for every other row: a
+    (`CodeDocMeta.purpose_from` is `model`), and `UNPROVEN_CLASS` for every other row: a
     purpose quoted from the repository, and one whose row records no origin. An address
     whose newest row the label condition leaves out (`documents.label_hidden`) reads as
     not drafted yet, none of its drafts read, as `knowledge.get` answers it. Reads without
@@ -212,7 +212,7 @@ async def purpose_lines(
         head = heads.get(r.source_uri)
         live = Live(True, int(head.get("revision") or 0)) if head is not None else Live(False, 0)
         if drafts.effective_state(r, live) == "open" and (meta := _draft_meta(r)) is not None:
-            own = r.actor == requester and meta.purpose_from == code_doc_meta.PURPOSE_FROM_MODEL
+            own = r.actor == requester and meta.purpose_from == "model"
             lines[r.source_uri] = _purpose_line(meta, r.source_class if own else UNPROVEN_CLASS)
     for uri, head in heads.items():
         if uri not in lines:

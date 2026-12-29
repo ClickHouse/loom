@@ -7,17 +7,12 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, get_args
 
 from server.code.domain import draft_doc
 
 META_KEY = "loom_code_doc"
 PURPOSE_LINE_CHARS_MAX = 200  # not a setting: the index page's line for a module
-# Where the purpose a draft prints came from, as its `purpose_from` records it: a model
-# wrote it from the facts, or it is quoted from the repository (a docstring or a README
-# paragraph).
-PURPOSE_FROM_MODEL = "model"
-PURPOSE_FROM_REPOSITORY = "repository"
 
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 _HEX12 = re.compile(r"[0-9a-f]{12}")
@@ -31,8 +26,10 @@ class CodeDocMeta:
     paths: tuple[str, ...]  # the scope it covers; "/" for the repository root
     tree_root: str  # "" for a call on one path; the tree call's scope otherwise
     purpose: str  # the first purpose sentence without its citation; "" for none
-    # `PURPOSE_FROM_MODEL` or `PURPOSE_FROM_REPOSITORY`; "" for no purpose, and for a
-    # purpose whose origin the object does not record
+    # Where the purpose the draft prints came from, as its drafted row names it
+    # (`draft_doc.PurposeFrom`): `docstring` or `readme` for one quoted from the
+    # repository, `model` for one a model wrote from the facts, `none` for a draft that
+    # prints none; "" for an object that records no origin
     purpose_from: str = ""
 
 
@@ -72,7 +69,7 @@ def meta_of(metadata: object) -> CodeDocMeta | None:
         paths=tuple(paths),
         tree_root=text("tree_root"),
         purpose=text("purpose")[:PURPOSE_LINE_CHARS_MAX],
-        purpose_from=origin if origin in (PURPOSE_FROM_MODEL, PURPOSE_FROM_REPOSITORY) else "",
+        purpose_from=origin if origin in get_args(draft_doc.PurposeFrom) else "",
     )
 
 

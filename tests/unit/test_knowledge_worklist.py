@@ -299,20 +299,31 @@ def test_a_caller_below_admin_never_reaches_the_report_reads(
 # ---- Stale sections ----
 
 
+# The hash and version of the text the indexed document's parse record was built from.
+PARSED = ("5f" * 32, 3)
+
+
 class _Marks:
     """The namespace's open marks that alarm, oldest first, the parse records of their
     documents and the class each live document stores (`classes`; a document it does not
-    name has no live row). The two mark reads answer as their statements do: without the
-    rows of the copies their `exclude` term leaves out, before the cap or limit."""
+    name has no live row). `head` and `parsed`: the hash and version of each live
+    document's text and of the text the indexed document's record was built from, the
+    same unless a test moves one. The two mark reads answer as their statements do:
+    without the rows of the copies their `exclude` term leaves out, before the cap or
+    limit."""
 
     def __init__(
         self,
         monkeypatch: pytest.MonkeyPatch,
         rows: list[dict[str, Any]],
         classes: dict[str, str] | None = None,
+        *,
+        head: tuple[str, int] = PARSED,
+        parsed: tuple[str, int] = PARSED,
     ) -> None:
         self.rows = rows
         self.classes = classes or {}
+        self.head, self.parsed = head, parsed
         self.counted: list[int] = []
         self.indexed: list[list[tuple[str, str]]] = []
         self.classed: list[list[str]] = []
@@ -325,10 +336,19 @@ class _Marks:
         self, org: str, namespace: str, uris: list[str], columns: tuple[str, ...], *, deleted: bool
     ) -> dict[str, dict[str, Any]]:
         """The live head of each of `uris` that has one, as `documents.head_columns`."""
-        assert (columns, deleted) == (("source_class",), False)
+        assert (columns, deleted) == (("source_class", "content_sha256"), False)
         self.classed.append(uris)
+        sha, version = self.head
         return {
-            u: {"source_uri": u, "source_class": self.classes[u]} for u in uris if u in self.classes
+            u: {
+                "source_uri": u,
+                "version": version,
+                "superseded_at": None,
+                "source_class": self.classes[u],
+                "content_sha256": sha,
+            }
+            for u in uris
+            if u in self.classes
         }
 
     async def open_count(self, org: str, namespace: str, cap: int, *, exclude: Term) -> int:
@@ -348,8 +368,13 @@ class _Marks:
     async def index(self, org: str, keys: list[tuple[str, str]]) -> dict[Any, Any]:
         self.indexed.append(keys)
         text = "# Guide\n## Auth\n\nbody\n"
+        sha, version = self.parsed
         return {
-            k: {"sections": sections.to_record(sections.keyed(k[1], text, []))}
+            k: {
+                "content_sha256": sha,
+                "doc_version": version,
+                "sections": sections.to_record(sections.keyed(k[1], text, [])),
+            }
             for k in keys
             if k[1] == "doc://indexed.md"
         }
@@ -453,6 +478,53 @@ def test_a_stale_section_names_the_copied_class_of_the_document_whose_headings_i
         ("doc://whole.md", "(whole document)", None),
     ]
     assert reads.classed == [["doc://indexed.md"]]
+
+
+OTHER_TEXT = ("6a" * 32, 4)
+
+
+@pytest.mark.parametrize(
+    ("uri", "indexed", "head", "parsed", "named"),
+    [
+        # The index of the live text spelled the label: the document's class reads it.
+        ("doc://indexed.md", True, PARSED, PARSED, None),
+        # A write that left the text moved the document's version only.
+        ("doc://indexed.md", True, (PARSED[0], 4), PARSED, None),
+        # A record stored without a hash is the live text's by its version.
+        ("doc://indexed.md", True, PARSED, ("", 3), None),
+        ("doc://indexed.md", True, (PARSED[0], 4), ("", 3), "imported"),
+        # The index is of another text than the live one.
+        ("doc://indexed.md", True, OTHER_TEXT, PARSED, "imported"),
+        # The index holds no such section, or the document has no index: the label is
+        # the path the mark stored.
+        ("doc://indexed.md", False, PARSED, PARSED, "imported"),
+        ("doc://plain.md", False, PARSED, PARSED, "imported"),
+    ],
+)
+def test_a_stale_section_label_the_live_index_did_not_spell_names_imported(
+    monkeypatch: pytest.MonkeyPatch,
+    uri: str,
+    indexed: bool,
+    head: tuple[str, int],
+    parsed: tuple[str, int],
+    named: str | None,
+) -> None:
+    """Fails when a label that spells the path its mark stored, or a section index of
+    another text than the live document's, is read by the class the document stores:
+    that class describes the live text only, so such a label names `imported`; or when a
+    label the live text's index spelled names a class for a document written in Loom."""
+    auth = sections.keyed("doc://indexed.md", "# Guide\n## Auth\n\nbody\n", [])[1]
+    _Marks(
+        monkeypatch,
+        [_open(uri, auth.key if indexed else "k9", ("Guide", "Auth"), 0)],
+        {uri: "asserted"},
+        head=head,
+        parsed=parsed,
+    )
+    _, _, (entry,) = asyncio.run(
+        knowledge_worklist.stale_sections("o", "n", 10, Caller("viewer", "bob"))
+    )
+    assert (entry.label, entry.source_class) == ("Auth" if indexed else "Guide > Auth", named)
 
 
 def test_withheld_copies_take_no_place_of_the_stale_count_or_page(

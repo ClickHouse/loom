@@ -37,10 +37,13 @@ def test_meta_round_trips() -> None:
     ("stored", "read"),
     [
         ({"purpose_from": "model"}, "model"),
-        ({"purpose_from": "repository"}, "repository"),
+        ({"purpose_from": "docstring"}, "docstring"),
+        ({"purpose_from": "readme"}, "readme"),
+        ({"purpose_from": "none"}, "none"),
         ({"purpose_from": ""}, ""),
         # A draft written before a draft recorded it, and values no draft records.
         ({}, ""),
+        ({"purpose_from": "repository"}, ""),
         ({"purpose_from": "person"}, ""),
         ({"purpose_from": ["model"]}, ""),
     ],
@@ -49,9 +52,9 @@ def test_the_origin_of_a_purpose_reads_as_recorded_or_as_none(
     stored: dict[str, Any], read: str
 ) -> None:
     """Fails when the object reads an origin its draft did not record, or one that is
-    neither of the two a draft records, so a purpose would be read by its row's class
-    without a record that a model wrote it; or when a recorded origin is not written
-    back."""
+    none of the four a drafted row names (`draft_doc.PurposeFrom`), so a purpose would
+    be read by its row's class without a record that a model wrote it; or when a
+    recorded origin is not written back."""
     raw = {k: v for k, v in meta_json(META)[META_KEY].items() if k != "purpose_from"} | stored
     got = meta_of({META_KEY: raw})
     assert got is not None and got.purpose_from == read

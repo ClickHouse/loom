@@ -136,7 +136,9 @@ async def _held(monkeypatch: pytest.MonkeyPatch, source_class: str) -> DraftRow:
         URI,
         None,
         stamp,
-        writes.proposal_of(body, kind="agent"),
+        writes.proposal_of(
+            body, kind="agent", source_class=writes._stored_class(None, body, stamp)
+        ),
         "c" * 64,
         (),
         Live(False, 0),
@@ -444,10 +446,13 @@ def _stating(purpose: str, purpose_from: str | None) -> str:
     ("purpose_from", "lent"),
     [
         ("model", "external"),
-        ("repository", "imported"),
+        ("docstring", "imported"),
+        ("readme", "imported"),
+        ("none", "imported"),
         (None, "imported"),
         ("", "imported"),
         # No value a draft records.
+        ("repository", "imported"),
         ("person", "imported"),
         (7, "imported"),
     ],

@@ -62,8 +62,6 @@ from server.knowledge.app import drafts as drafts_app
 from server.knowledge.app.code_drafts import CodeDraftResult, CodeDraftState
 from server.knowledge.domain import mark_notes
 from server.knowledge.domain.code_doc_meta import (
-    PURPOSE_FROM_MODEL,
-    PURPOSE_FROM_REPOSITORY,
     PURPOSE_LINE_CHARS_MAX,
     CodeDocMeta,
     meta_json,
@@ -507,7 +505,7 @@ async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
         paths=(sf.scope.key,),
         tree_root=tree_root,
         purpose=purpose[0].text[:PURPOSE_LINE_CHARS_MAX] if purpose else "",
-        purpose_from=_purpose_origin(purpose_from, purpose),
+        purpose_from=purpose_from,
     )
     n_facts = _count(cut) + len(purpose)
     note = dd.change_note(
@@ -566,16 +564,6 @@ def _flat(cut: dd.Cut) -> list[Fact]:
 
 def _count(cut: dd.Cut) -> int:
     return sum(len(fs) for fs in cut.listed.values())
-
-
-def _purpose_origin(purpose_from: dd.PurposeFrom, purpose: Sequence[Fact]) -> str:
-    """Where the purpose a draft prints came from, as its metadata records it
-    (`CodeDocMeta.purpose_from`), by which an index page reads that purpose
-    (`code_drafts.purpose_lines`): a model's, else the repository's (a docstring or a
-    README paragraph); '' for a draft that prints none."""
-    if not purpose:
-        return ""
-    return PURPOSE_FROM_MODEL if purpose_from == "model" else PURPOSE_FROM_REPOSITORY
 
 
 def _drafted_class(decided: str, purpose_from: dd.PurposeFrom, cut: dd.Cut) -> str:
@@ -1060,6 +1048,7 @@ async def _index(call: _Call, sf: ScopeFiles, *, head: str) -> DraftDocRow:
         paths=(scope.key,),
         tree_root=scope.key,
         purpose="",
+        purpose_from="none",
     )
     note = dd.INDEX_CHANGE_NOTE.format(
         commit=head[:12], n=dd.modules_count(total, more_exist=capped)

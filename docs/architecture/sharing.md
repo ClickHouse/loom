@@ -1103,7 +1103,8 @@ and `knowledge.search` returns all of them on each hit and filters on the sessio
 class. A rewrite of the same text keeps them; new text, or a new original, takes the
 writer's. The class has one more rule: no write that keeps the text stores an `imported`
 or `external` document under a weaker class, and one that declares the text copied stores
-that ([provenance](../features/provenance.md#fields)).
+the stricter of that class and the document's, so `external` declared over `imported`
+stores `imported` ([provenance](../features/provenance.md#fields)).
 
 A user erasure (`scope_type = user_id`) deletes every version of the documents and chunks
 that user wrote in any namespace of the org (an end-user token, or a token minted with

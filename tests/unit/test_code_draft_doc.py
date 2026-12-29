@@ -740,18 +740,15 @@ async def test_a_draft_whose_purpose_is_quoted_from_the_repository_is_stored_imp
     assert write["source_class"] == "imported"
 
 
-@pytest.mark.parametrize(
-    ("origin", "recorded"),
-    [("docstring", "repository"), ("readme", "repository"), ("model", "model"), ("none", "")],
-)
+@pytest.mark.parametrize("origin", ["docstring", "readme", "model", "none"])
 async def test_a_draft_records_where_the_purpose_it_prints_came_from(
-    world: World, monkeypatch: pytest.MonkeyPatch, origin: dd.PurposeFrom, recorded: str
+    world: World, monkeypatch: pytest.MonkeyPatch, origin: dd.PurposeFrom
 ) -> None:
-    """A draft's `loom_code_doc` records where the purpose it prints came from, by which
-    an index page reads that purpose (`code_drafts.purpose_lines`). Fails when a draft
-    that quotes a docstring or a README paragraph, or one whose purpose a model wrote,
-    records another origin or none; or when a draft or an index page that prints no
-    purpose records one."""
+    """A draft's `loom_code_doc` records where the purpose it prints came from, in the
+    word its row answers (`purpose_from`), by which an index page reads that purpose
+    (`code_drafts.purpose_lines`). Fails when a draft that quotes a docstring or a
+    README paragraph, or one whose purpose a model wrote, records another origin; or
+    when a draft or an index page that prints no purpose records anything but `none`."""
     world.index.facts = {"svc": (PUBLIC,), "svc/m0": (PUBLIC,)}
     world.index.groups = ["svc/m0"]
     if origin in dd.QUOTED_PURPOSES:
@@ -761,8 +758,8 @@ async def test_a_draft_records_where_the_purpose_it_prints_came_from(
     out = await _call(path="svc", tree=True)
     assert out.documents[0].purpose_from == origin
     module, index = (w["metadata"][code_doc_meta.META_KEY] for w in world.drafts.writes)
-    assert (bool(module["purpose"]), module["purpose_from"]) == (origin != "none", recorded)
-    assert (index["purpose"], index["purpose_from"]) == ("", "")
+    assert (bool(module["purpose"]), module["purpose_from"]) == (origin != "none", origin)
+    assert (index["purpose"], index["purpose_from"]) == ("", "none")
 
 
 async def test_a_draft_whose_quoted_purpose_fails_its_citation_is_stored_derived(
