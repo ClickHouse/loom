@@ -599,17 +599,26 @@ async def test_recover_of_an_aborted_move_settles_it_before_letting_the_cells_go
     assert got["state"] == "aborted"
     assert steps == ["end_before_flip", "recovered", "release"]
     # A run that stopped after settling left the move unstopped, holding its cells: the rerun
-    # names `abort`, which frees them, and no other step.
-    with pytest.raises(move.Refused) as rerun:
+    # names `abort`, which frees them.
+    with pytest.raises(move.Refused, match="run `loom cell move abort` to end it"):
         await _recover(monkeypatch, {**found, "stopped": False}, None, None)
-    assert "run `loom cell move abort` to end it" in str(rerun.value)
-    assert "apply" not in str(rerun.value) and "remove" not in str(rerun.value)
 
 
-async def test_recover_names_the_steps_of_a_move_no_restore_stopped(monkeypatch):
-    found = {**_stopped("open", []), "stopped": False}
-    with pytest.raises(move.Refused, match="run `apply`, `abort` or `remove`"):
+@pytest.mark.parametrize(
+    ("state", "steps"),
+    [
+        ("open", "`loom cell move apply` or `loom cell move abort`"),
+        ("flipping", "`loom cell move apply` or `loom cell move abort`"),
+        # `abort` refuses a flipped move, and `apply` and `remove` an aborted one.
+        ("flipped", "`loom cell move apply` or `loom cell move remove`"),
+        ("aborted", "`loom cell move abort` to end it"),
+    ],
+)
+async def test_recover_names_the_steps_of_a_move_no_restore_stopped(monkeypatch, state, steps):
+    found = {**_stopped(state, []), "stopped": False}
+    with pytest.raises(move.Refused) as refused:
         await _recover(monkeypatch, found, None, None)
+    assert str(refused.value) == f"no restore stopped move {found['move_id']}: run {steps}"
 
 
 async def test_a_removal_rerun_after_the_end_clears_the_target_row(monkeypatch):
@@ -638,9 +647,10 @@ async def test_a_removal_rerun_after_the_end_clears_the_target_row(monkeypatch):
 @pytest.mark.parametrize(
     ("state", "said"),
     [
-        ("aborted", "aborted; run `loom cell move abort` to end it"),
-        ("open", "`apply` flips it first"),
-        ("flipping", "`apply` flips it first"),
+        # An aborted move never flips: `abort` alone ends it.
+        ("aborted", "is aborted; run `loom cell move abort` to end it"),
+        ("open", "is open: `apply` flips it first"),
+        ("flipping", "is flipping: `apply` flips it first"),
     ],
 )
 async def test_remove_names_the_step_an_unflipped_move_needs(monkeypatch, state, said):
@@ -657,9 +667,7 @@ async def test_remove_names_the_step_an_unflipped_move_needs(monkeypatch, state,
     cells = SimpleNamespace(source=SimpleNamespace(cell="c1"))
     with pytest.raises(move.Refused) as refused:
         await remove.remove(cells, Unflipped(), "acme")
-    assert said in str(refused.value)
-    # An aborted move never flips: `abort` alone ends it.
-    assert state != "aborted" or "apply" not in str(refused.value)
+    assert str(refused.value) == f"move {THE.move_id} {said}"
 
 
 # --- `loom cell restore` ------------------------------------------------------------------

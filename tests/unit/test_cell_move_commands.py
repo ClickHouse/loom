@@ -4,8 +4,9 @@ docs pages, parses with the move's own parser (`cell_move.add_move_parser`, whic
 
 The rule has three parts. A backticked `loom cell move` span that carries an option is a
 whole command, which the parser takes. A value its printer holds is printed, quoted for a
-POSIX shell; a value it cannot hold is a `<placeholder>` word, such as `<file>` for the
-source cell's env file. A span without an option names a subcommand."""
+POSIX shell and each character that does not print written as its escape; a value it
+cannot hold is a `<placeholder>` word, such as `<file>` for the source cell's env file. A
+span without an option names a subcommand."""
 
 from __future__ import annotations
 
@@ -21,45 +22,46 @@ from pathlib import Path
 import pytest
 
 import server
-from server.cli import cell_move
+from server.cli import _client, cell_move
 from server.cli import cell_move_remove as remove
 from server.cli import cell_restore_moves as restore_moves
 from server.router import moves
 from server.settings import settings
-from tests.unit.cli_commands import command_words, page_text
+from tests.unit.cli_commands import command_words
+from tests.unit.sql_strings import literals
 
 ROOT = Path(server.__file__).parent.parent
 _SPAN = re.compile(r"`([^`]+)`")
 # A code block, one in a list item included.
 _FENCE = re.compile(r"^[ \t]*(```|~~~).*?^[ \t]*\1", re.MULTILINE | re.DOTALL)
+# The end of a code block's line that goes on with the next, as `page_text` joins it.
+_CONTINUED = re.compile(r"\\\n[ \t]*")
 _MOVE = ["loom", "cell", "move"]
 _WORD_CELL, _WORD_MOVE = re.compile(r"\bcell\b"), re.compile(r"\bmove\b")
 
-
-def _parser() -> tuple[argparse.ArgumentParser, set[str]]:
-    """`loom cell`'s parser with the move's commands alone, and their names."""
-    parser = argparse.ArgumentParser(prog="loom cell")
-    sub = parser.add_subparsers(dest="cmd", required=True)
-    cell_move.add_move_parser(sub)
-    move = sub.choices["move"]
-    group = next(a for a in move._actions if isinstance(a, argparse._SubParsersAction))
-    return parser, set(group.choices)
+# `loom cell`'s parser with the move's commands alone, and the names of those commands.
+_PARSER = argparse.ArgumentParser(prog="loom cell")
+_CELL = _PARSER.add_subparsers(dest="cmd", required=True)
+cell_move.add_move_parser(_CELL)
+_STEPS = set(
+    next(
+        a for a in _CELL.choices["move"]._actions if isinstance(a, argparse._SubParsersAction)
+    ).choices
+)
 
 
 def _parsed(words: list[str]) -> argparse.Namespace:
     """The arguments the move's parser takes from `loom cell move ...`; a line it refuses
     exits."""
-    parser, _ = _parser()
     with contextlib.redirect_stderr(io.StringIO()):
-        return parser.parse_args(words[2:])
+        return _PARSER.parse_args(words[2:])
 
 
 def _fault(words: list[str]) -> str:
     """Why `words`, a `loom cell move` command, is not one the move takes ('' when it is)."""
     rest = words[len(_MOVE) :]
     if not any(word.startswith("-") for word in rest):
-        _, names = _parser()
-        return "" if rest == [] or (len(rest) == 1 and rest[0] in names) else "no subcommand"
+        return "" if rest == [] or (len(rest) == 1 and rest[0] in _STEPS) else "no subcommand"
     try:
         _parsed(words)
     except SystemExit:
@@ -81,31 +83,24 @@ def _faults(where: str, commands: list[str]) -> list[str]:
     return faults
 
 
-def _stopped_at_removal(monkeypatch: pytest.MonkeyPatch) -> str:
-    monkeypatch.setattr(settings, "cell", "c2")
-    return remove._stopped("acme")
+_STOPPED = moves.Move("m" * 32, "acme", "c1", "c2", "aborted", "o" * 32)
+# Each line that sends the person to `recover` for a stopped move of `acme` into c2.
+_PRINTERS: dict[str, Callable[[], str]] = {
+    "remove": lambda: remove._stopped("acme"),
+    "restore": lambda: restore_moves.recover_hint({"org": "acme", "to_cell": "c2"}),
+    "router": lambda: moves._stopped_reason(_STOPPED),
+}
 
 
-def _stopped_at_restore(_monkeypatch: pytest.MonkeyPatch) -> str:
-    found = {"org": "acme", "move_id": "m" * 32, "state": "open", "to_cell": "c2"}
-    return restore_moves.recover_hint(found)
-
-
-def _stopped_at_router(_monkeypatch: pytest.MonkeyPatch) -> str:
-    return moves._stopped_reason(moves.Move("m" * 32, "acme", "c1", "c2", "aborted", "o" * 32))
-
-
-@pytest.mark.parametrize(
-    "printed",
-    [_stopped_at_removal, _stopped_at_restore, _stopped_at_router],
-    ids=["remove", "restore", "router"],
-)
+@pytest.mark.parametrize("printer", list(_PRINTERS))
 def test_each_recover_command_the_move_prints_parses(
-    monkeypatch: pytest.MonkeyPatch, printed: Callable[[pytest.MonkeyPatch], str]
+    monkeypatch: pytest.MonkeyPatch, printer: str
 ) -> None:
     """Fails when a line that sends the person to `recover` leaves out an option the
-    command requires: run as printed, the parser refuses it."""
-    (command,) = _commands(printed(monkeypatch))
+    command requires: the parser refuses it."""
+    # Removal runs with the target's configuration.
+    monkeypatch.setattr(settings, "cell", "c2")
+    (command,) = _commands(_PRINTERS[printer]())
     args = _parsed(shlex.split(command))
     assert (args.move_cmd, args.org, args.to, args.source_env) == (
         "recover",
@@ -115,41 +110,23 @@ def test_each_recover_command_the_move_prints_parses(
     )
 
 
-def test_a_recover_command_runs_as_printed_for_any_org_name() -> None:
+def test_a_recover_command_gives_back_an_org_name_a_shell_would_split_as_one_word() -> None:
     """Fails when an org name a shell would split or unquote is printed as it is: the
-    command, run as printed, names another org."""
+    printed line parses with another org."""
     words = shlex.split(moves.recover_command("it's a b", "c2"))
     assert words[words.index("--org") + 1] == "it's a b"
     plain = moves.recover_command("acme", "c2")
     assert plain == "loom cell move recover --org acme --to c2 --source-env <file>"
 
 
-def _text(node: ast.JoinedStr) -> str:
-    """An f-string's text, each replacement field written as the word `x`."""
-    return "".join(part.value if isinstance(part, ast.Constant) else "x" for part in node.values)
-
-
-def _strings(tree: ast.Module) -> list[tuple[int, str]]:
-    """Each string constant and f-string of `tree` with its line, less the docstrings: the
-    first statement of a module, class or function. An f-string's parts are read only as
-    its text."""
-    skipped: set[int] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
-            first = node.body[0] if node.body else None
-            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
-                skipped.add(id(first.value))
-        if isinstance(node, ast.JoinedStr):
-            skipped.update(id(part) for part in ast.walk(node) if part is not node)
-    found = []
-    for node in ast.walk(tree):
-        if id(node) in skipped:
-            continue
-        if isinstance(node, ast.JoinedStr):
-            found.append((node.lineno, _text(node)))
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            found.append((node.lineno, node.value))
-    return found
+@pytest.mark.parametrize("org", ["a\x1b[2Jb", "a\nb"], ids=["escape", "line feed"])
+def test_a_recover_command_writes_what_does_not_print_as_its_escape(org: str) -> None:
+    """Fails when a character of a stored org name that does not print reaches the line
+    as it is, which breaks the line or drives the terminal, or is written other than the
+    CLI's printer writes it."""
+    printed = moves.recover_command(org, "c2")
+    assert printed.isprintable()
+    assert f" --org{_client.session_tail([org])} --to c2 " in printed
 
 
 def test_every_cell_move_command_in_the_server_source_parses() -> None:
@@ -164,10 +141,14 @@ def test_every_cell_move_command_in_the_server_source_parses() -> None:
         source = path.read_text(encoding="utf-8")
         if not (_WORD_CELL.search(source) and _WORD_MOVE.search(source)):
             continue
-        for line, text in _strings(ast.parse(source)):
-            where = f"{path.relative_to(ROOT)}:{line}"
-            faults.extend(_faults(where, _commands(text)))
+        for literal in literals(ast.parse(source)):
+            where = f"{path.relative_to(ROOT)}:{literal.line}"
+            faults.extend(_faults(where, _commands(literal.text)))
     assert faults == []
+
+
+def _line(text: str, at: int) -> int:
+    return text.count("\n", 0, at) + 1
 
 
 def test_every_cell_move_command_on_a_docs_page_parses() -> None:
@@ -175,10 +156,19 @@ def test_every_cell_move_command_on_a_docs_page_parses() -> None:
     block's line, that the move's parser refuses."""
     faults = []
     for page in sorted((ROOT / "docs").rglob("*.md")):
-        text = page_text(page)
-        where = str(page.relative_to(ROOT))
-        faults.extend(_faults(where, _commands(_FENCE.sub("", text))))
+        text = page.read_text(encoding="utf-8")
+        name = page.relative_to(ROOT)
+        # Each code block left as its line breaks, so every span keeps its line.
+        prose = _FENCE.sub(lambda block: "\n" * block.group(0).count("\n"), text)
+        for span in _SPAN.finditer(prose):
+            where = f"{name}:{_line(prose, span.start())}"
+            faults.extend(_faults(where, _commands(span.group(0))))
         for block in _FENCE.finditer(text):
-            lines = (line.strip().removeprefix("$ ") for line in block.group(0).splitlines())
-            faults.extend(_faults(where, [ln for ln in lines if ln.split()[:3] == _MOVE]))
+            lines = block.group(0).splitlines()
+            for n, line in enumerate(lines):
+                if line.strip().removeprefix("$ ").split()[:3] != _MOVE:
+                    continue
+                command = _CONTINUED.sub("", "\n".join(lines[n:])).split("\n", 1)[0]
+                where = f"{name}:{_line(text, block.start()) + n}"
+                faults.extend(_faults(where, [command.strip().removeprefix("$ ")]))
     assert faults == []

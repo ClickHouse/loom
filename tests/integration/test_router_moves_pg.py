@@ -127,7 +127,7 @@ async def test_a_move_opens_counts_aborts_and_releases(dsn: str) -> None:
         assert (await moves.waited(move.move_id, second.owner, [first.owner])) == waited
 
         # A run's owner cannot abort; an abort's owner takes over and aborts.
-        with pytest.raises(moves.MoveRefused, match="by an abort's or a recover's owner alone"):
+        with pytest.raises(moves.MoveRefused, match="only an abort's or a recover's owner aborts"):
             await moves.abort(move.move_id, second.owner)
         stopper = _owner("abort")
         await moves.take_over(move.move_id, second.owner, stopper)
