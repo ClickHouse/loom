@@ -32,7 +32,13 @@ from server.memory.app.served_superseded import hide_superseded, speaks_for
 from server.memory.domain.context_block import PROMOTED_MAX, is_tier0
 from server.memory.domain.replaced_names import TEXT_MAX, Name, mentions, names, tokens_of
 from server.memory.domain.search_sql import _build_where, names_key_sql
-from server.memory.domain.search_types import hit_row_key, is_replaced, record_row_key
+from server.memory.domain.search_types import (
+    RowKey,
+    hit_row_key,
+    is_replaced,
+    names_row,
+    record_row_key,
+)
 from server.memory.domain.temporal_sql import past_end
 from server.memory.store.dedup import CanonicalRow
 from server.memory.store.names_replaced import naming_sql
@@ -172,34 +178,41 @@ def _join(ctx: SearchContext, found: list[_Found]) -> None:
     others behind every row. The page keeps places for them where it is cut
     (`seat_promoted`), since the trims in between score the pool again."""
     input, home = ctx.input, str(ctx.input.namespace)
-    pooled = {hit_row_key(h, home): h for h in reversed(ctx.all_hits) if _is_fact(h)}
+    # Every copy of a row: `collapse_rows` keeps the best one, whichever leg brought it.
+    pooled: dict[RowKey, list[_MemorySearchHit]] = {}
+    for h in ctx.all_hits:
+        if names_row(h) and not is_replaced(h):
+            pooled.setdefault(hit_row_key(h, home), []).append(h)
     last = min((h for h in ctx.all_hits if not is_tier0(h)), key=_rank, default=None)
     score = last.rank_score if last else 0.0
     # The digests take their scores from the band of the raw ones: stay inside it.
-    raws = [h.score_components.get("rank_score_raw", h.rank_score) for h in pooled.values()]
+    facts = [h for h in ctx.all_hits if _is_fact(h)]
+    raws = [h.score_components.get("rank_score_raw", h.rank_score) for h in facts]
     added: list[_MemorySearchHit] = []
     for f in found:
         old, key = f.match.hit, record_row_key(f.row)
-        held = pooled.get(key)
-        if held is not None and held.matched_via_superseded:
+        held = pooled.get(key, [])
+        if any(h.matched_via_superseded for h in held):
             continue
-        hit = held or _seated(f, home)
+        copies = held or [_seated(f, home)]
         # One user's replaced fact speaks only for a fact of that user.
-        if not speaks_for(hit, old) or tag_demoted(input, hit):
+        if any(not speaks_for(h, old) or tag_demoted(input, h) for h in copies):
             continue
-        if held is None:
+        if not held:
             if len(added) == PROMOTED_MAX:
                 continue
+            hit = copies[0]
             score = math.nextafter(score, -math.inf) if last else hit.similarity
             hit.rank_score = score
             raw = min(raws, default=score)
             hit.score_components |= {"rank_score": score, "rank_score_raw": raw}
             added.append(hit)
-        if old.similarity > hit.similarity:
-            hit.similarity, hit.distance = old.similarity, old.distance
-        hit.matched_via_superseded = old.memory_key
-        hit._superseded_names = f.match.names
-        pooled[key] = hit
+        for hit in copies:
+            if old.similarity > hit.similarity:
+                hit.similarity, hit.distance = old.similarity, old.distance
+            hit.matched_via_superseded = old.memory_key
+            hit._superseded_names = f.match.names
+        pooled[key] = copies
     ctx.all_hits += added
 
 

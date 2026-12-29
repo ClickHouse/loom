@@ -211,6 +211,18 @@ async def test_no_other_row_pushes_a_promoted_fact_off_the_page(
     assert await page(_hit("x1", 0.8), _hit("x2", 0.8), top_k=2) == ["x1", "new"]
 
 
+@pytest.mark.parametrize("source", ["fact", "chunk"])
+@pytest.mark.parametrize("ranks", [(0.1, 0.2), (0.2, 0.1)], ids=str)
+async def test_a_live_fact_pooled_twice_keeps_its_place(
+    store: _Store, ranks: tuple[float, float], source: str
+) -> None:
+    """Two legs can each bring the row; the copy that is kept carries the mark."""
+    copies = [_hit("new", ranks[0]), _hit("new", ranks[1], source=source)]
+    ctx = _search(_hit("x", 0.9), _hit("y", 0.8), *copies, top_k=2)
+    assert await _served(ctx) == ["x", "new"]
+    assert [h.matched_via_superseded for h in ctx.all_hits if h.memory_key == "new"] == ["old"]
+
+
 async def test_a_named_answer_keeps_its_place(store: _Store) -> None:
     named = [_hit("x", 0.9), _hit("y", 0.8)]
     for h in named:
