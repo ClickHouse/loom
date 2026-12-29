@@ -143,6 +143,8 @@ _CALLERS = {
     "server/memory/app/code_unlinked.py": "the heads' seqs tell a read memory from an "
     "unread one for a report; sends nothing",
     "server/memory/app/conflicts.py": "refuses a write before its commit",
+    "server/memory/app/decision_moves.py": "a decision's move stops while the journal holds a "
+    "version ClickHouse does not hold yet; the versions it copies are read from ClickHouse",
     "server/memory/app/decision_purge.py": "a decision purge deletes in Postgres before "
     "ClickHouse and sends ClickHouse only deletes; a head its residue check reads keeps "
     "its key unconfirmed for a later pass; a people-tag clear writes over the heads it "
@@ -150,6 +152,8 @@ _CALLERS = {
     "server/memory/app/derived_erasure.py": "the heads a person erasure judges decide its "
     "tombstones and redactions, which commit; its residue check counts what a key still "
     "holds and sends nothing",
+    "server/memory/app/consolidate.py": "a comparison still owed keeps both its rows out of a "
+    "merge; the merge commits",
     "server/memory/app/curation.py": "scrubs delete; a row kept for a head a failover "
     "loses is residue the reconcile removes; the versions a history lists answer the "
     "caller and send nothing",

@@ -14987,9 +14987,9 @@ export interface ConsolidateGrantOffer {
   role?: "viewer";
   /** The people named in losing_reach the grant keeps reading; a grant to everyone also keeps the org's other people. */
   keeps?: number;
-  /** The other sources at and under the namespace the grant opens, at most 20. */
+  /** The other sources at and under the namespace that every reader of their namespace reads, which the grant opens, each listed only where you read its namespace… */
   opens?: ConsolidateOpened[];
-  /** The grant opens more sources than listed. */
+  /** More such sources than `opens` lists: past 20. A source in a namespace you do not read, or read per item or by its owner alone, is not counted. */
   opens_truncated?: boolean;
   /** What grants.create renews with it: the acknowledgements it widens and the preview_sha256 that grant sends. */
   renewal?: GrantRenewalPreview;
@@ -34737,7 +34737,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.suites.publish", group: "knowledge", method: "suitesPublish", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.suites.results", group: "knowledge", method: "suitesResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.suites.submit_results", group: "knowledge", method: "suitesSubmitResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
-  { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, replays: false, appliedFields: {"include_hidden": "", "include_turns": "", "audience": "audience"} },
+  { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, clientTimeoutMs: 300000, replays: false, appliedFields: {"include_hidden": "", "include_turns": "", "audience": "audience"} },
   { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"auto_anchors": "", "check": "", "confirm": "confirm_results", "expected_revision": "outcome", "hidden_visible": "hidden_visible", "replaces": "", "protected": "protected", "audience": "audience"} },
   { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: false, readOnly: false, appliedFields: {"change_note": "", "decisions": "", "derived_from": "", "derived_from_complete": "label_checked", "derived_from_run": "label_checked", "expected_draft_sha256": "", "expected_revision": "outcome", "labels": "label_checked", "replaces": "", "per_item_outcome": "", "audience": "audience"}, storesContent: true },
   { name: "knowledge.vector_search_report", group: "knowledge", method: "vectorSearchReport", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, replays: false },

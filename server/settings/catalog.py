@@ -11342,8 +11342,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # copies split by whether the survivor holds them, the item check of those only it
     # holds and the label sets carrying them (or, into a collection-wide survivor, the
     # shared ones), and its decision tally; the readers of every namespace named in one
-    # read, the lineage grants, the group members, and per offered grant (at most 50) its
-    # renewal's dry run. Not measured.
+    # read, the lineage grants and the group members; where it offers a grant, the active
+    # sources at and under the survivor's namespace in one read, one reach check per
+    # namespace holding one that every reader of it reads, and one count for each of at
+    # most 20 of those in a namespace the caller reads, eight at a time; and per offered
+    # grant (at most 50) its renewal's dry run. Not measured.
     "knowledge.source.consolidate": 10000,
     # Two reads of the state, the plan of the items past the new cut-off (at most 200,000
     # addresses), the decision counts of at most 5,000 of them and the preview hash in a

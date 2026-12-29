@@ -1,0 +1,50 @@
+[project]
+name = "pipecat-clickhouse-loom"
+version = "0.1.0"
+description = "ClickHouse Loom memory processors for a Pipecat pipeline."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "ClickHouse, Inc." }]
+keywords = ["pipecat", "clickhouse-loom", "memory", "voice-agents"]
+classifiers = [
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Typing :: Typed",
+]
+# The processors live in clickhouse-loom. This package re-exports them under the
+# name Pipecat's community listing requires. The extra's pipecat-ai range is the
+# one the SDK adapter declares.
+dependencies = ["clickhouse-loom[pipecat]>=1.4.1,<2"]
+
+[project.urls]
+Repository = "https://github.com/ClickHouse/loom"
+Documentation = "https://github.com/ClickHouse/loom/tree/main/integrations/pipecat-clickhouse-loom"
+Issues = "https://github.com/ClickHouse/loom/issues"
+
+[build-system]
+requires = ["hatchling==1.31.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pipecat_clickhouse_loom"]
+
+[tool.hatch.build.targets.sdist]
+only-include = [
+  "src/pipecat_clickhouse_loom",
+  "examples",
+  "pyproject.toml",
+  "README.md",
+  "CHANGELOG.md",
+  "LICENSE",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

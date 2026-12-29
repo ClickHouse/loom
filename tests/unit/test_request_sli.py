@@ -1517,6 +1517,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # `identity: source_overlaps_unverified`)
         ("server/knowledge/app/source_covering.py", "warning_for", never),
         ("server/knowledge/app/overlap.py", "shown", never),
+        # (the other sources a consolidation's dry run lists under an offered grant, in the
+        # collections at and under the survivor's that the caller reads:
+        # `identity: source_opens_unverified`)
+        ("server/knowledge/app/consolidate.py", "_opened", never),
         # (the namespaces a coding session's rows lie in, that a listing names or else the
         # caller's runs', or the one a lookup of a request's receipts names:
         # `identity: session_reach_unverified`; a receipt, listing or lookup an unverified

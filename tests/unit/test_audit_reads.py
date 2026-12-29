@@ -30,7 +30,12 @@ from server.core import grant_cache, instances, request_work
 from server.core.cursor_envelope import filters_digest
 from server.core.cursors import encode_bound_cursor
 from server.core.datetimes import as_aware_utc
-from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    OverloadedError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.insights.api.models_reads import AuditReadsInput, ReceiptRow
 from server.insights.app import reads
 from server.insights.store import receipts
@@ -799,6 +804,27 @@ async def test_a_person_filter_matches_every_spelling_lower_cased(world: World) 
     assert page["params"]["f_person"] == ["ben", "ben.smith@example.com"]
     assert page["params"]["f_audience"] == ["user:ben", "user:ben.smith@example.com"]
     assert "lowerUTF8(person) IN {f_person:Array(String)}" in page["where"]
+
+
+async def test_a_person_more_pairs_name_than_the_directory_read_takes_is_refused(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a person filter past the bound of `aliases.spellings` reads a page, or
+    answers anything but 409 `PRECONDITION_FAILED` that says the bound and the filter to
+    send instead."""
+    from server.auth import aliases
+
+    async def past_the_bound(org: str, subject: str, **k: Any) -> list[str]:
+        raise aliases.TooManySpellings
+
+    monkeypatch.setattr(aliases, "spellings", past_the_bound)
+    with pytest.raises(PreconditionFailedError) as refused:
+        await reads.handle_audit_reads(AuditReadsInput(org=ORG, namespace="n1", person="ben"))
+    detail = refused.value.to_detail()
+    assert (detail["code"], detail["reason"]) == ("PRECONDITION_FAILED", "too_many_spellings")
+    assert f"more than {aliases.WHOLE_TIE_ROWS:,} pairs" in detail["message"]
+    assert "`actor`" in detail["message"]
+    assert world.pages == []
 
 
 def test_the_limit_defaults_to_fifty_and_is_bounded() -> None:

@@ -36,6 +36,7 @@ from server.code.app.stable_head import at_stable_head, unfinished
 from server.code.domain import draft_doc as dd
 from server.code.domain.draft_doc import DecisionLine, DocText, Fact, IndexEntry, Scope
 from server.code.domain.index import citations as cit
+from server.code.domain.index import repo_documents
 from server.code.domain.index.remote import written_ref
 from server.code.store.index import CodeRepo
 from server.core import ch, cursors, request_work
@@ -60,7 +61,11 @@ from server.knowledge.app import code_drafts, document_rules
 from server.knowledge.app import drafts as drafts_app
 from server.knowledge.app.code_drafts import CodeDraftResult, CodeDraftState
 from server.knowledge.domain import mark_notes
-from server.knowledge.domain.code_doc_meta import PURPOSE_LINE_CHARS_MAX, CodeDocMeta, meta_json
+from server.knowledge.domain.code_doc_meta import (
+    PURPOSE_LINE_CHARS_MAX,
+    CodeDocMeta,
+    meta_json,
+)
 from server.knowledge.domain.decision_links import DECISION_LINKS_MIGRATION
 from server.llm import endpoint_posture
 from server.llm.client import LLMClient, get_llm_client_for_model, provider_key_missing
@@ -500,6 +505,7 @@ async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
         paths=(sf.scope.key,),
         tree_root=tree_root,
         purpose=purpose[0].text[:PURPOSE_LINE_CHARS_MAX] if purpose else "",
+        purpose_from=purpose_from,
     )
     n_facts = _count(cut) + len(purpose)
     note = dd.change_note(
@@ -511,7 +517,16 @@ async def _one(call: _Call, sf: ScopeFiles, *, tree_root: str) -> DraftDocRow:
         replaces_edits=_edited(st),
         files_truncated=facts.files_truncated,
     )
-    res = await _write(call, uri, title, content, meta, note, st, source_class=source_class)
+    res = await _write(
+        call,
+        uri,
+        title,
+        content,
+        meta,
+        note,
+        st,
+        source_class=_drafted_class(source_class, purpose_from, cut),
+    )
     return _written_row(
         call,
         sf.scope,
@@ -551,10 +566,23 @@ def _count(cut: dd.Cut) -> int:
     return sum(len(fs) for fs in cut.listed.values())
 
 
+def _drafted_class(decided: str, purpose_from: dd.PurposeFrom, cut: dd.Cut) -> str:
+    """The class a document's draft is stored with: `decided`, its listed decisions'
+    (`_decisions`), and the class the code pass stores a repository file's document with
+    (`repo_documents.SOURCE_CLASS`) when the draft prints its authors' prose: a Purpose
+    quoted from a docstring or a README paragraph, or a doc comment's sentence on a
+    listed symbol's line (`Fact.quotes_doc`). A read of the draft and of the document
+    published from it then fences that text. A purpose a model wrote, or none, adds no
+    class, and neither does a line that holds only names the index read."""
+    if purpose_from in dd.QUOTED_PURPOSES or any(f.quotes_doc for f in _flat(cut)):
+        return strictest_of(decided, repo_documents.SOURCE_CLASS)
+    return decided
+
+
 def _plan(call: _Call, facts: dd.Facts, purpose: tuple[Fact, ...]) -> tuple[str, dd.PurposeFrom]:
     """How the purpose is written: the verified docstring or README sentences by their
     sha, else a configured model, else none."""
-    if purpose and facts.purpose_from in ("docstring", "readme"):
+    if purpose and facts.purpose_from in dd.QUOTED_PURPOSES:
         sha = hashlib.sha256("\n".join(f.text for f in purpose).encode()).hexdigest()
         return dd.purpose_plan(facts.purpose_from, text_sha=sha), facts.purpose_from
     if call.model is not None:
@@ -992,10 +1020,14 @@ async def _index(call: _Call, sf: ScopeFiles, *, head: str) -> DraftDocRow:
         dd.address(scope=Scope(p, is_dir=True), in_trunk=call.in_trunk, repo_ref=call.repo_ref)
         for p in paths
     ]
-    lines = await code_drafts.purpose_lines(call.org, call.target, uris)
+    lines = await code_drafts.purpose_lines(call.org, call.target, uris, requester=call.requester)
     origin = drafts_app.dashboard_origin()
     entries = [
-        IndexEntry(path=p, url=origin + dd.library_path(call.target, u), purpose=lines.get(u))
+        IndexEntry(
+            path=p,
+            url=origin + dd.library_path(call.target, u),
+            purpose=line.text if (line := lines.get(u)) is not None else None,
+        )
         for p, u in zip(paths, uris, strict=True)
     ]
     uri = dd.index_address(scope=scope, in_trunk=call.in_trunk, repo_ref=call.repo_ref)
@@ -1016,6 +1048,7 @@ async def _index(call: _Call, sf: ScopeFiles, *, head: str) -> DraftDocRow:
         paths=(scope.key,),
         tree_root=scope.key,
         purpose="",
+        purpose_from="none",
     )
     note = dd.INDEX_CHANGE_NOTE.format(
         commit=head[:12], n=dd.modules_count(total, more_exist=capped)
@@ -1023,8 +1056,14 @@ async def _index(call: _Call, sf: ScopeFiles, *, head: str) -> DraftDocRow:
     if _edited(st):
         note += dd.REPLACES_EDITS
     # An index page quotes no decision: its lines are its modules' purpose lines, each read
-    # from the metadata of the module's code draft or live document (`purpose_lines`).
-    res = await _write(call, uri, title, content, meta, note, st, source_class="derived")
+    # from the metadata of the module's code draft or live document (`purpose_lines`). It
+    # is stored with the strictest class those lines are read by: a line a model wrote for
+    # the caller's own open draft by that draft's class, any other as copied text, so a
+    # read fences a page that prints text its drafter did not write.
+    printed = (line.source_class for line in lines.values() if line is not None and line.text)
+    res = await _write(
+        call, uri, title, content, meta, note, st, source_class=strictest_of("derived", *printed)
+    )
     return _written_row(
         call, scope, uri, res, facts=0, checked=0, dropped=0, purpose_from="none", cost=0.0
     )

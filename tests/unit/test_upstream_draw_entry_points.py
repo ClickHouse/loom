@@ -34,6 +34,7 @@ _NONE = "none"  # it sends nothing that draws
 
 # Each importer, how its calls are accounted for, and where.
 _SCOPED: dict[str, tuple[str, str]] = {
+    "server.cli.doctor": (_NONE, "collection_wide_ack's count of due sources, from their own rows"),
     "server.cli.instance_import": (
         _NONE,
         "collection_wide_ack's grant stamps, which read no upstream",
@@ -119,6 +120,10 @@ _SCOPED: dict[str, tuple[str, str]] = {
         _NONE,
         "each kind's METHOD_CLASSES and recording.credential_key, which send nothing",
     ),
+    "server.knowledge.app.source_freshness": (
+        _NONE,
+        "collection_wide_ack.withheld, judged on the registration it is given",
+    ),
     "server.knowledge.app.source_gate": (_NONE, "a constant of source_sync_recording"),
     "server.knowledge.app.source_gates": (_NONE, "a credential's form: client_credentials"),
     "server.knowledge.app.source_gdrive_items": (_UNDER, "source_sync._sync_turn"),
@@ -132,6 +137,10 @@ _SCOPED: dict[str, tuple[str, str]] = {
     ),
     "server.knowledge.app.source_probes": (_UNDER, "sources' and connected_sources' op scopes"),
     "server.knowledge.app.source_push": (_OPENS, "handle_configure live, renew_drive sync"),
+    "server.knowledge.app.source_retirements": (
+        _NONE,
+        "collection_wide_ack's grace stamps and count of due sources, from their own rows",
+    ),
     "server.knowledge.app.source_rules": (_NONE, "constants and a token exchange"),
     "server.knowledge.app.source_set_rules": (_OPENS, "a chat rule's token check: live_scope"),
     "server.knowledge.app.source_sync": (_OPENS, "_sync_turn: sync_scope"),
@@ -146,6 +155,10 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.source_sync_notion_unshare": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_sync_recording": (_UNDER, "source_sync._sync_turn"),
     "server.knowledge.app.source_sync_slack": (_UNDER, "source_sync._sync_turn"),
+    "server.knowledge.app.source_worker_turns": (
+        _NONE,
+        "collection_wide_ack.withheld, judged on the registration of the turn's source",
+    ),
     "server.knowledge.app.sources": (_OPENS, "add: adding_scope; update, check, rotate"),
     "server.knowledge.app.speaker_documents": (_OPENS, "resolve_slack_org: live_scope per token"),
     "server.knowledge.app.store_check": (_OPENS, "_slice: sync_scope"),
