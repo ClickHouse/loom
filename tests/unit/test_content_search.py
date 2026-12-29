@@ -929,18 +929,22 @@ class _Search:
     """A search's stores as fakes: the directory, the access scope, the embedder, the
     scope's term statistics and the shards' statements, each shard's candidate statement
     answering after `delays[shard]` seconds and each other kind (`plan`, `embed`, `stats`,
-    ...) after `delays[(kind, shard)]` or `delays[kind]`, and each kind or (kind, shard) of
-    `fail` failing; recording each candidate statement's shard and parameters, each other
-    statement that answered as (kind, shard), and each recall sample offered. A follow-up
+    ...) after `delays[(kind, shard)]` or `delays[kind]`, each kind or (kind, shard) of
+    `held` only once `release` is set, and each of `fail` failing; recording each candidate
+    statement's shard and parameters, each other statement as (kind, shard) when sent
+    (`asked`) and when answered (`done`), and each recall sample offered. A follow-up
     answers with `follow_placed` for the `placement` rows it names."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, entries: Sequence[Entry]) -> None:
         self.entries = list(entries)
         self.delays: dict[int | str | tuple[str, int], float] = {}
         self.fail: set[str | tuple[str, int]] = set()
+        self.held: set[str | tuple[str, int]] = set()
+        self.release = asyncio.Event()
         self.placed: dict[int, Placed] = {}
         self.follow_placed: dict[int, Placed] = {}
         self.sent: list[tuple[int, dict[str, Any]]] = []
+        self.asked: list[tuple[str, int]] = []
         self.done: list[tuple[str, int]] = []
         self.offered = 0
         self.shares: dict[int, float] = {}
@@ -958,6 +962,9 @@ class _Search:
             )
 
         async def act(kind: str, shard: int = 0) -> None:
+            self.asked.append((kind, shard))
+            if kind in self.held or (kind, shard) in self.held:
+                await self.release.wait()
             await asyncio.sleep(self.delays.get((kind, shard), self.delays.get(kind, 0.0)))
             if kind in self.fail or (kind, shard) in self.fail:
                 raise BackendUnavailableError(f"the {kind} statement failed")
@@ -1169,8 +1176,8 @@ async def test_a_process_with_no_stage_times_answers_from_the_shard_that_answere
 ) -> None:
     """Each stage keeps its floor alone while a stage after it is timed fewer than
     `content_hedge_min_samples` times: shard 1's statement is sent and answered, and its
-    candidates rescored and checked for the page, search after search, each answering by
-    the deadline. Shard 2's plan reads run on past the six searches, so none is kept."""
+    candidates rescored and checked for the page, search after search, each answering by the
+    deadline. Each shard's plan is read once: kept, or shared by the six searches."""
     fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
     monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.SOME, 200)
     monkeypatch.setattr(settings, "content_hedge_min_samples", 10)
@@ -1185,6 +1192,7 @@ async def test_a_process_with_no_stage_times_answers_from_the_shard_that_answere
         assert (answer.shards, answer.answered) == (2, 1)
         assert ("rescore", 1) in fakes.done and ("page", 1) in fakes.done
         assert _reasons(answer) == [("deadline", "partial")]
+    assert sorted(k for k in fakes.asked if k[0] == "plan") == [("plan", 1), ("plan", 2)]
 
 
 async def test_a_stage_that_sent_no_statement_is_not_timed(
@@ -1195,12 +1203,13 @@ async def test_a_stage_that_sent_no_statement_is_not_timed(
     fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
     monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.SOME, 200)
     # Every plan runs past its cut-off: no stage sends a statement.
-    fakes.delays["plan"] = 5.0
+    fakes.held.add("plan")
     answer = await fakes.search()
     assert answer.answered == 0 and not fakes.sent
     assert [_stage_p(app.SOME, stage) for stage in app.Stage] == [None, None, None]
-    # Every candidate statement runs past its cut-off: no rescoring or page is sent.
-    fakes.delays.pop("plan")
+    # Every candidate statement runs past its cut-off: no rescoring or page is sent. The
+    # plans, released, answer the next search, which waits for their reads.
+    fakes.release.set()
     fakes.delays[1] = fakes.delays[2] = 5.0
     answer = await fakes.search()
     assert answer.answered == 0 and len(fakes.sent) == 2
@@ -1238,18 +1247,17 @@ async def test_late_term_statistics_run_on_and_the_next_search_plans_from_them(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The rollup read runs past its cut-off: that search sends the vector leg alone, but
-    the read runs on and fills the scope's entry, so the next search plans its lexical leg
-    from it and reads the rollup no more."""
+    the read runs on, so the next search joins it and plans its lexical leg from it, and the
+    one after that from the scope's entry it filled. The rollup is read once."""
     scope_stats = content_bm25.scope_stats
     fakes = _Search(monkeypatch, [_entry("docs", NS, 1)])
     monkeypatch.setattr(content_bm25, "scope_stats", scope_stats)
     monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.ONE, 300)
-    content_bm25.reset_cache()
     reads: list[Sequence[int]] = []
 
     async def scope_rows(org_id: int, slices: Any, terms: Sequence[int]) -> list[Any]:
         reads.append(terms)
-        await asyncio.sleep(0.3)
+        await fakes.release.wait()
         corpus = {"refreshed_ms": 1, "chunks": 1000, "postings": 10_000}
         held = {"chunks": 100, "crossings": [(0, 0, 50_000)]}
         rows = [{"term": t, "ns_id": NS, "shard": 1, **held} for t in terms]
@@ -1259,33 +1267,55 @@ async def test_late_term_statistics_run_on_and_the_next_search_plans_from_them(
     answer = await fakes.search()
     [(_, params)] = fakes.sent
     assert "x_terms" not in params and _reasons(answer) == [("deadline", "partial")]
-    await asyncio.gather(*app._late_reads)
-    fakes.sent.clear()
-    answer = await fakes.search()
-    [(_, params)] = fakes.sent
-    assert params["x_terms"] == content_bm25.query_terms("alpha beta")
-    assert answer.coverage == [] and len(reads) == 1
-    content_bm25.reset_cache()
+    fakes.release.set()
+    for _ in range(2):
+        fakes.sent.clear()
+        answer = await fakes.search()
+        [(_, params)] = fakes.sent
+        assert params["x_terms"] == content_bm25.query_terms("alpha beta")
+        assert answer.coverage == [] and len(reads) == 1
 
 
 async def test_a_late_plan_runs_on_and_the_next_search_sends_its_shard_a_statement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Shard 2's plan runs past its cut-off: that search sends it no statement, but the read
-    runs on and is kept, so the next search plans shard 2 from it and sends both shards
-    their statements without reading a plan."""
+    runs on, so the next search joins it and sends both shards their statements, and the one
+    after that plans shard 2 from the plan it kept. Each plan is read once."""
     fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
     monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.SOME, 300)
-    fakes.delays[("plan", 2)] = 0.3
+    fakes.held.add(("plan", 2))
     answer = await fakes.search()
     assert [s for s, _ in fakes.sent] == [1] and _reasons(answer) == [("deadline", "partial")]
-    await asyncio.gather(*app._late_reads)
-    assert ("plan", 2) in fakes.done
-    fakes.sent.clear()
-    fakes.done.clear()
-    answer = await fakes.search()
-    assert sorted(s for s, _ in fakes.sent) == [1, 2] and answer.coverage == []
-    assert [kind for kind, _ in fakes.done if kind == "plan"] == []
+    fakes.release.set()
+    for _ in range(2):
+        fakes.sent.clear()
+        answer = await fakes.search()
+        assert sorted(s for s, _ in fakes.sent) == [1, 2] and answer.coverage == []
+        assert sorted(k for k in fakes.asked if k[0] == "plan") == [("plan", 1), ("plan", 2)]
+
+
+async def test_searches_that_miss_the_same_plan_or_term_statistics_share_one_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Searches at once over a cold scope: each shard's plan and the rollup are read once
+    for them all, and every search answers in full."""
+    scope_stats = content_bm25.scope_stats
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
+    monkeypatch.setattr(content_bm25, "scope_stats", scope_stats)
+    fakes.delays["plan"] = 0.05
+    reads: list[Sequence[int]] = []
+
+    async def scope_rows(org_id: int, slices: Any, terms: Sequence[int]) -> list[Any]:
+        reads.append(terms)
+        await asyncio.sleep(0.05)
+        return []
+
+    monkeypatch.setattr(content_term_stats, "scope_rows", scope_rows)
+    answers = await asyncio.gather(*(fakes.search() for _ in range(5)))
+    assert [(a.answered, a.coverage) for a in answers] == [(2, [])] * 5
+    assert sorted(k for k in fakes.asked if k[0] == "plan") == [("plan", 1), ("plan", 2)]
+    assert len(reads) == 1 and len(fakes.sent) == 10
 
 
 @pytest.mark.parametrize("failed", [True, False])

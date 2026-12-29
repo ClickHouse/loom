@@ -1086,9 +1086,11 @@ candidates, their segments and a mirrored copy's stored lists. A shard whose pla
 was not read by its cut-off is sent no candidate statement, and a model whose embed did not
 answer by then loses its slices' vector leg, while their lexical leg still runs. Term
 statistics that failed or were not read by then leave the lexical leg no plan, and each
-shard is sent its vector leg alone. The cut-off stops only the wait for a plan or the term
-statistics: their reads run on and fill their caches, so the next search of the scope finds
-them. A query with no term long enough to index reads no term statistics, as its lexical
+shard is sent its vector leg alone. The searches of a process that miss the same term
+statistics, or the same slices' plans for the same caller, share one read while it runs. The
+cut-off stops only a search's wait for that read: the read runs on and fills its cache, so
+the next search of the scope finds the term statistics, and the caller's next search the
+plans. A query with no term long enough to index reads no term statistics, as its lexical
 leg has nothing to read. An answer the deadline cut, a shard or the term statistics that
 failed or a lost vector leg, an early page a caller asked for, and a page still short after
 its last refill round each say so in the knowledge entry of its coverage, which names

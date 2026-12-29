@@ -27,8 +27,9 @@ class but never sooner than a share of the time left, and that share alone while
 stage is not timed yet (`content_search.cut_off`). A shard that has not answered by then, or
 whose plan or statement failed, loses its part of the answer, and so does the lexical leg
 when the term statistics were not read; the coverage says so without naming the shard. An
-early page, which a caller asks for, says so too. The reads of the term statistics and the
-shards' plans run on past their cut-off, so they fill their caches for the next search.
+early page, which a caller asks for, says so too. Searches that miss the same plan share one
+read of it, as those that miss the same term statistics do (`content_bm25`): a search that
+stops waiting at its cut-off leaves the read running, and it fills the cache.
 """
 
 from __future__ import annotations
@@ -36,17 +37,18 @@ from __future__ import annotations
 import asyncio
 import base64
 import dataclasses
+import functools
 import hashlib
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Final
 from uuid import UUID
 
-from server.core import ch, ch_request_cost, content_directory, content_placement, pg
+from server.core import background, ch, ch_request_cost, content_directory, content_placement, pg
 from server.core.background import TaskSet
 from server.core.content_directory import Entry
 from server.core.content_placement import Verdict
@@ -54,6 +56,7 @@ from server.core.errors import BackendUnavailableError
 from server.core.label_scope import LabelScope
 from server.core.naming import is_mirror_name
 from server.core.read_envelope import LegCoverage
+from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.embedding import content as content_embedding
 from server.knowledge.app import (
@@ -168,8 +171,6 @@ _times: dict[tuple[int, str], AnswerTimes] = {}
 _stage_times: dict[tuple[str, Stage], AnswerTimes] = {}
 # The losing statements' cancellations, which the winner's answer does not wait for.
 _cancels = TaskSet()
-# The term statistics and plan reads a search stopped waiting for at its cut-off.
-_late_reads = TaskSet()
 
 
 def answer_times(shard: int, kind: str) -> AnswerTimes:
@@ -279,7 +280,7 @@ async def _gather[K, T](
     sends: Mapping[K, Awaitable[T]], until: float
 ) -> tuple[dict[K, T], set[K], set[K]]:
     """Each statement's answer by the monotonic time `until`, by its key in `sends`: the
-    answers, the keys still waited on, whose statements are cancelled, and the keys whose
+    answers, the keys still waited on, whose waits are cancelled, and the keys whose
     statement failed, which the caller's coverage notes. Past `until` none is sent."""
     tasks: dict[asyncio.Future[T], K] = {asyncio.ensure_future(aw): k for k, aw in sends.items()}
     if not tasks:
@@ -330,12 +331,6 @@ class _Lost:
         self.cut = self.cut or other.cut
 
 
-def _kept[T](read: Coroutine[Any, Any, T], name: str) -> Awaitable[T]:
-    """`read` as a task that runs to its end whatever its waiter does: a wait stopped at a
-    cut-off stops only itself, and the read still fills its cache for the next search."""
-    return asyncio.shield(_late_reads.spawn(read, name=name))
-
-
 def _cut_off(shape: str, deadline: float, later: Sequence[Stage]) -> float:
     """A stage's cut-off, set now: the deadline less the p99 of each stage of `later` over
     this process's searches of class `shape`, never sooner than `content_stage_floor_share`
@@ -370,6 +365,11 @@ _slice_stats: TtlCache[tuple[int, int, int, str, bytes, frozenset[UUID]], SliceS
     name="knowledge.content_slice_stats",
     maxsize=50_000,
 )
+type _PlanRead = tuple[int, int, int, bytes, frozenset[UUID], frozenset[tuple[int, str]]]
+# The plan reads running, by (the cache's generation, shard, org_id, the caller's
+# principals' digest, the sources shown, each slice missing and its model). A read started
+# before a clear fills nothing, so later misses start another.
+_plan_reads: SingleFlight[_PlanRead, dict[int, SliceStats]] = SingleFlight()
 
 
 def _caller(scope: AccessScope) -> bytes:
@@ -399,7 +399,8 @@ async def _slice_plans(
     s: _Shard, org_id: int, models: Mapping[int, str], scope: AccessScope, shown: frozenset[UUID]
 ) -> dict[int, SliceStats]:
     """The plan of each slice of `models` (ns_id to its serving model) on `s` for the
-    caller: kept entries, and one statement for the slices missing."""
+    caller: kept entries, and one statement for the slices missing, shared with the other
+    searches that miss the same slices for the same caller while it runs."""
     caller = _caller(scope)
     found: dict[int, SliceStats] = {}
     for ns, model in models.items():
@@ -408,12 +409,24 @@ async def _slice_plans(
             found[ns] = kept
     missing = {ns: m for ns, m in models.items() if ns not in found}
     if missing:
-        client = await content_directory.search_client(s.shard)
-        read = await vector_codes.slice_stats(client, org_id, missing, scope, shown=shown)
-        for ns, stats in read.items():
-            _slice_stats.put((s.shard, org_id, ns, stats.model, caller, shown), stats)
-            found[ns] = stats
+        key = (_slice_stats.generation, s.shard, org_id, caller, shown, frozenset(missing.items()))
+        read = functools.partial(_read_plans, s.shard, org_id, missing, scope, shown)
+        found |= await _plan_reads.run(key, read, context=background.outside_request())
     return found
+
+
+async def _read_plans(
+    shard: int, org_id: int, models: Mapping[int, str], scope: AccessScope, shown: frozenset[UUID]
+) -> dict[int, SliceStats]:
+    """The plans of the slices of `models` on `shard` for the caller, in one statement,
+    kept for the caller's next search."""
+    generation, caller = _slice_stats.generation, _caller(scope)
+    client = await content_directory.search_client(shard)
+    read = await vector_codes.slice_stats(client, org_id, models, scope, shown=shown)
+    for ns, stats in read.items():
+        key = (shard, org_id, ns, stats.model, caller, shown)
+        _slice_stats.put(key, stats, generation=generation)
+    return read
 
 
 def _refresh(
@@ -583,8 +596,7 @@ async def _term_stats(
         return None
     try:
         async with asyncio.timeout(max(until - time.monotonic(), 0.0)):
-            read = content_bm25.scope_stats(org_id, content_bm25.slices(entries), terms)
-            return await _kept(read, "content-search-term-stats")
+            return await content_bm25.scope_stats(org_id, content_bm25.slices(entries), terms)
     except TimeoutError:
         found.stats_late = True
     except Exception as e:  # noqa: BLE001 — the vector leg answers without the statistics
@@ -643,13 +655,11 @@ async def _candidates(
         return await _slice_plans(s, org_id, served, access, shown) if served else {}
 
     # The plans are read beside the embeds, so each slice's model is planned: a slice whose
-    # model has no vector by the cut-off is then left out of its shard's statement. A plan
-    # read past the cut-off runs on, so the next search finds it.
-    planning = {shard: _kept(slice_plans(s), "content-search-plan") for shard, s in shards.items()}
+    # model has no vector by the cut-off is then left out of its shard's statement.
     (embedded, embed_late), stats, (plans, plan_late, plan_failed) = await asyncio.gather(
         _query_vectors(query, models, ready),
         _term_stats(org_id, entries, terms, ready, found),
-        _gather(planning, ready),
+        _gather({shard: slice_plans(s) for shard, s in shards.items()}, ready),
     )
     vectors.update(embedded)
     found.cut = embed_late or bool(plan_late)

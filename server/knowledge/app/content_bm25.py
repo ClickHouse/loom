@@ -8,20 +8,24 @@ process keeps each scope's merged statistics with the stamp it read, the write t
 slices' corpus rows, and serves them for `knowledge_bm25_corpus_ttl_s` after that read,
 whatever the rollup wrote since: an entry is at most that much older than the rollup. A
 read that finds the same stamp adds its terms to the entry; one that finds another replaces
-it. The cache only spares reads: a miss reads the rollup. ClickHouse-only and Loom Lite
-never call this module: only content shards feed the rollup."""
+it. The cache only spares reads: a miss reads the rollup, and the misses of one scope and
+terms share that read, which runs to its end and fills the entry even when every search
+waiting for it stopped. ClickHouse-only and Loom Lite never call this module: only content
+shards feed the rollup."""
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from server.core import bm25
+from server.core import background, bm25
 from server.core.content_directory import Entry
+from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.knowledge.domain import content_postings as postings
 from server.knowledge.domain.content_postings import (
@@ -69,6 +73,9 @@ _SCOPES: TtlCache[tuple[int, tuple[Slice, ...]], _Scope] = TtlCache(
     weigh=_weight,
     maxweight=_UNITS_KEPT,
 )
+# The rollup reads running, by (the cache's generation, org_id, the scope's slices, the
+# terms read). A read started before a clear fills nothing, so later misses start another.
+_READS: SingleFlight[tuple[int, int, tuple[Slice, ...], frozenset[int]], _Scope] = SingleFlight()
 
 
 def query_terms(text: str) -> list[int]:
@@ -105,8 +112,8 @@ def _read(
 async def scope_stats(org_id: int, scope: Sequence[Slice], terms: Sequence[int]) -> ScopeStats:
     """The statistics of the slices `scope` of org `org_id` for `terms`: the process's
     entry while it is younger than `knowledge_bm25_corpus_ttl_s` and holds every term, and
-    otherwise one read of the rollup. The merge runs off the event loop: a whole org's
-    slices take it tens of milliseconds a term."""
+    otherwise one read of the rollup, shared with the other misses of the same scope and
+    terms while it runs."""
     key = (org_id, tuple(sorted(set(scope))))
     terms = list(dict.fromkeys(t for t in terms if t != CORPUS_TERM))
     kept = _SCOPES.get(key)
@@ -114,15 +121,24 @@ async def scope_stats(org_id: int, scope: Sequence[Slice], terms: Sequence[int])
         kept is not None and time.monotonic() - kept.checked < settings.knowledge_bm25_corpus_ttl_s
     )
     if kept is None or not fresh or any(t not in kept.terms for t in terms):
-        started, generation = time.monotonic(), _SCOPES.generation
-        rows = await rollup.scope_rows(org_id, key[1], [CORPUS_TERM, *terms])
-        read = await asyncio.to_thread(_read, rows, key[1], terms, started)
-        if kept is not None and kept.stamp == read.stamp:
-            read = dataclasses.replace(read, terms={**kept.terms, **read.terms})
-        _SCOPES.put(key, read, started=started, generation=generation)
-        kept = read
+        reading = (_SCOPES.generation, *key, frozenset(terms))
+        fill = functools.partial(_fill, key, terms)
+        kept = await _READS.run(reading, fill, context=background.outside_request())
     found = {t: s for t in terms if (s := kept.terms.get(t)) is not None}
     return ScopeStats(kept.chunks, kept.length, found)
+
+
+async def _fill(key: tuple[int, tuple[Slice, ...]], terms: Sequence[int]) -> _Scope:
+    """One read of the rollup for the scope `key` and `terms`, kept as its entry. The merge
+    runs off the event loop: a whole org's slices take it tens of milliseconds a term."""
+    started, generation = time.monotonic(), _SCOPES.generation
+    rows = await rollup.scope_rows(key[0], key[1], [CORPUS_TERM, *terms])
+    read = await asyncio.to_thread(_read, rows, key[1], terms, started)
+    kept = _SCOPES.get(key)
+    if kept is not None and kept.stamp == read.stamp:
+        read = dataclasses.replace(read, terms={**kept.terms, **read.terms})
+    _SCOPES.put(key, read, started=started, generation=generation)
+    return read
 
 
 def lexical_plan(scope: ScopeStats, terms: Sequence[int], share: float | None) -> LexicalPlan:
