@@ -53,7 +53,6 @@ import pytest
 from tests.integration._in_process import on_port
 from tests.integration._per_item_entry import per_item_entry
 from tests.integration._resources import unique_org
-from tests.integration._session_protection import DECLARED
 from tests.integration.fixtures.access import expected_per_item, previous_build
 from tests.integration.per_item_world import ROWS as STORED
 from tests.integration.per_item_world import PerItemWorld
@@ -909,14 +908,15 @@ async def test_a_crew_s_memory_recall_reads_as_the_client_asks(
 
 
 async def _autogen_recall(
-    target: str, url: str, org: str, token: str, setting: bool | str
+    target: str, url: str, org: str, token: str, setting: bool | str, families: Path
 ) -> tuple[set[str], list[_Sent]]:
     """`_autogen_recall.py` run against `url` on `token` at `setting` by this interpreter
     with `-S -P`, whose path then holds `target` and the standard library alone: the rows of
-    `TEXTS` it served and the requests it sent. Its client sends `DECLARED`, as a client
-    in a process a case starts does."""
+    `TEXTS` it served and the requests it sent. Each text is read by a client of its own,
+    which binds a new session protection family under `families` and declares it, since a
+    family an answer marked stops its later automatic reads."""
     asked = {"base_url": url, "org": org, "namespace": ENG, "token": token, "setting": setting}
-    request = json.dumps({**asked, "headers": DECLARED, "texts": [*TEXTS.values()]})
+    request = json.dumps({**asked, "families": str(families), "texts": [*TEXTS.values()]})
     script = Path(__file__).with_name("_autogen_recall.py")
     child = await asyncio.create_subprocess_exec(
         sys.executable,
@@ -938,11 +938,13 @@ async def _autogen_recall(
 async def test_autogen_s_memory_recall_reads_as_the_client_asks(
     writes: Writes,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """AutoGen's `update_context` at each setting, in an interpreter whose path holds the
     private target `LOOM_AUTOGEN_CLIENT` names, with the SDK's `autogen` extra, and the
     standard library alone: the server's environment needs a later `protobuf` than
-    `autogen-core` allows. Fails as `_check_recall` and `_each_phase` say."""
+    `autogen-core` allows. Each text is read by a client that declares session protection
+    over a family of its own. Fails as `_check_recall` and `_each_phase` say."""
     target = os.environ.get("LOOM_AUTOGEN_CLIENT") or pytest.skip(
         "LOOM_AUTOGEN_CLIENT names no target holding the autogen extra"
     )
@@ -950,7 +952,8 @@ async def test_autogen_s_memory_recall_reads_as_the_client_asks(
     async with on_port(w.http._transport.app) as url:
 
         async def recall(token: str, setting: bool | str, clamped: bool) -> None:
-            found, sent = await _autogen_recall(target, url, w.org, token, setting)
+            families = tmp_path / "families"
+            found, sent = await _autogen_recall(target, url, w.org, token, setting, families)
             _check_recall(found, sent, setting, clamped)
 
         await _each_phase(writes, monkeypatch, "autogen", recall)
