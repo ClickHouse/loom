@@ -263,3 +263,13 @@ def test_unresolved_questions_print_function_names_and_line_numbers(
     status, out, err = _run(capsys, "batch", "--search-misses", question)
     assert status == 0 and not err
     assert out.splitlines()[-2:] == [f"\t{_ORIGIN}:1,3,4\tsubmit", f"\t{_TARGET}:1,2,4\ttariff"]
+
+
+def test_a_restricted_answer_does_not_print_names(
+    catalog: _Index, capsys: pytest.CaptureFixture[str]
+) -> None:
+    question = "A parcel amount turned negative, output only line numbers. Where is the amount checked? Which operation returns zero?"
+    _, out, err = _run(capsys, "batch", "--json", "--search-misses", question)
+    assert not err
+    row = json.loads(out)["results"][0]
+    assert "symbols" not in row and row["basis"] != "compare"

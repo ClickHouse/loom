@@ -31,6 +31,13 @@ if TYPE_CHECKING:
 # This is a reading aid. It preserves the order and membership of the preview.
 _NAME = re.compile(r"[a-zA-Z_$][a-zA-Z0-9_$.]{1,63}")
 _TEST = re.compile(r"(?:test(?:_|[A-Z])|Test[A-Z])")
+_OUTPUT_SCOPE = re.compile(
+    r"\b(?:please|kindly|hide|suppress|redact|conceal|withhold|exclude|omit|"
+    r"output|display|reveal|print|line numbers?|snippets?|symbols?|"
+    r"(?:function|method) names?|(?:just|only) (?:the )?(?:lines?|names?|locations?)|"
+    r"(?:lines?|names?|locations?) only)\b",
+    re.I,
+)
 _LINE_BYTES = 124
 
 
@@ -57,6 +64,7 @@ def _question(query: str, sources: SourceCatalog) -> _Question | None:
     if (
         query.count("?") != 2
         or not query.endswith("?")
+        or _OUTPUT_SCOPE.search(query)
         or _OTHER_INTENT.search(query)
         or _OTHER_OWNER.search(query)
         or _ONE_LOCATION.search(query)
