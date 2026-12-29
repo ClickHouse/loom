@@ -41,5 +41,5 @@ REQUIRED_CREDENTIALS: Final[tuple[str, ...]] = ()
 
 
 def factory(cfg: ChatAppConfig) -> MemoryPlatform:
-    """A workspace of one person: the directory read reports one that lists no one."""
+    """A platform with one person: a directory read that lists no one logs a warning."""
     return MemoryPlatform(people={"member-1": member("member-1")})
