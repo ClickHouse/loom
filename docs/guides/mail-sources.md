@@ -228,7 +228,8 @@ list. The pass's last commit reports, for each mailbox, only the list's SHA-256 
 addresses lower-cased, distinct and sorted, joined by newlines), its size and whether the
 listing was complete (`mailbox_members`); the source's sync state keeps those and the time,
 never an address. The server writes a thread only when its list hashes to its mailbox's
-latest complete report, so every thread written since that report carries the same list.
+latest report, when that listing was complete, so every thread written since that report
+carries the same list.
 The worker sends a thread only when it changed upstream or its list is due, at its first
 pass once the list is older than half the source's `permission_lag_bound_s`, so a thread
 that did not change keeps the list it was written with until then. A put is otherwise
@@ -263,7 +264,7 @@ first pass after that. A thread checked against the report before the change ans
 refused put left its held copy as it was: its revision still differs, or its list is
 still due. These checks hold once every live process runs the release that added them:
 until then the claim does not list `mail_terms` among its `server_features`, and the
-worker sends no member report. They hold only for a turn whose claim lists `mail_members`
+worker sends no member report. They hold only for a turn whose claim listed `mail_members`
 among its `features`, as a worker of that release does. A worker of an earlier release
 reports no member and knows none of these statuses, so a thread it sends with the list its
 mapping reads is written with that list unchecked, and one whose list is past the cap
