@@ -201,6 +201,15 @@ type AdminUsersOutput struct {
 	OrgAdminCount            Optional[int64]    `json:"org_admin_count,omitempty"`
 }
 
+// AffectedDecision is a model used by Loom operations.
+type AffectedDecision struct {
+	MemoryKey string    `json:"memory_key"`
+	Scenario  *string   `json:"scenario,omitempty"`
+	Moving    *[]string `json:"moving,omitempty"`
+	Staying   *[]string `json:"staying,omitempty"`
+	Rederive  *[]string `json:"rederive,omitempty"`
+}
+
 // AgentUseNote is a model used by Loom operations.
 type AgentUseNote struct {
 	Code   string             `json:"code"`
@@ -8838,8 +8847,10 @@ type DecisionStage struct {
 
 // DecisionSwitchPreview is a model used by Loom operations.
 type DecisionSwitchPreview struct {
-	Move   *int64 `json:"move,omitempty"`
-	Retire *int64 `json:"retire,omitempty"`
+	Move          *int64              `json:"move,omitempty"`
+	Retire        *int64              `json:"retire,omitempty"`
+	Affected      *[]AffectedDecision `json:"affected,omitempty"`
+	AffectedTotal *int64              `json:"affected_total,omitempty"`
 }
 
 // DecisionTotals is a model used by Loom operations.
@@ -16244,6 +16255,7 @@ type KnowledgeSourceTranscription struct {
 	BackfillDaysAtQuota Optional[int64]                 `json:"backfill_days_at_quota,omitempty"`
 	CostUsdPerWindow    Optional[float64]               `json:"cost_usd_per_window,omitempty"`
 	BackfillCostUsd     Optional[float64]               `json:"backfill_cost_usd,omitempty"`
+	PartlyLocal         *bool                           `json:"partly_local,omitempty"`
 	Route               string                          `json:"route"`
 	Untranscribed       *[]KnowledgeSourceUntranscribed `json:"untranscribed,omitempty"`
 	MeetingTranscripts  *bool                           `json:"meeting_transcripts,omitempty"`
@@ -28234,6 +28246,7 @@ type QueueRow struct {
 	Kind                 *string                       `json:"kind,omitempty"`
 	Kinds                *[]string                     `json:"kinds,omitempty"`
 	ProposedRevision     Optional[ProposedRevisionOut] `json:"proposed_revision,omitempty"`
+	Returned             Optional[ReturnedOut]         `json:"returned,omitempty"`
 }
 
 // QuoteOut is a model used by Loom operations.
@@ -28792,6 +28805,12 @@ type RetirementCount struct {
 	Cause     string `json:"cause"`
 	Count     int64  `json:"count"`
 	LastAt    string `json:"last_at"`
+}
+
+// ReturnedOut is a model used by Loom operations.
+type ReturnedOut struct {
+	ConfirmedBy *string `json:"confirmed_by,omitempty"`
+	ByYou       *bool   `json:"by_you,omitempty"`
 }
 
 // ReviewEntry is a model used by Loom operations.

@@ -19,12 +19,20 @@ from server.core.errors import OverloadedError
 from server.knowledge.app import discussion_writes, source_gate, source_sync, source_sync_slack
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import ItemMeta
-from server.knowledge.domain.legal_holds import HeldSet
+from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.source_rules import Rule, RuleSet, parse_rule
-from server.knowledge.domain.sources import source_tag
+from server.knowledge.domain.sources import KnowledgeSource, home, source_tag
 from server.knowledge.store import source_governance as gov_store
 from tests.unit.slack_fake import SCOPES, refused
-from tests.unit.test_knowledge_source_slack import DESIGN, LEADERSHIP, T0, _added, _turn, _World
+from tests.unit.test_knowledge_source_slack import (
+    DESIGN,
+    LEADERSHIP,
+    T0,
+    _added,
+    _detail,
+    _turn,
+    _World,
+)
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
 from tests.unit.test_knowledge_source_sync_slack import (
@@ -33,6 +41,7 @@ from tests.unit.test_knowledge_source_sync_slack import (
     _archived,
     _day_uri,
     _Docs,
+    _holds_now,
     _msg,
     _requests_of,
     _thread,
@@ -149,7 +158,9 @@ def test_with_retention_a_stored_thread_is_written_without_its_messages_past_it(
     message past it, the purge of its older version is not owed in the governance row
     (the turn's queue drops an entry past its bound or under a hold), a held thread loses
     a message, or a thread with the reaction is removed as retention rather than as an
-    opt-out."""
+    opt-out. The turn makes one read of the holds by address, in the source's org and the
+    namespace the source stores in: its own set covers one of the two threads it
+    writes."""
     src = _added(world, backfill_days=200)
     world.set_controls(src, retention_days=30, optout_reaction=REACTION)
     _with_reactions(world)
@@ -163,6 +174,7 @@ def test_with_retention_a_stored_thread_is_written_without_its_messages_past_it(
         docs.put(_thread_uri(DESIGN, ts), f"{DESIGN}/{ts}")
     docs.rows[_thread_uri(DESIGN, cut)]["first_message_at"] = start.isoformat()
     world.held = HeldSet({}, {_thread_uri(DESIGN, held): (1,)})
+    asked = _holds_now(monkeypatch, world.held)
     result = _turn(world, src, monkeypatch)
     items = {i.meta.address: i for _, i, _ in docs.items}
     kept = items[_thread_uri(DESIGN, cut)]
@@ -174,6 +186,7 @@ def test_with_retention_a_stored_thread_is_written_without_its_messages_past_it(
     assert _thread_uri(DESIGN, cut) not in result.kind_state["slack_purge_below"]
     assert len(items[_thread_uri(DESIGN, held)].turn_map.turns) == 2  # a hold keeps it whole
     assert docs.removals == [("optout", [_thread_uri(DESIGN, opted)])]
+    assert asked == [(src.org, home(src)[0])]
 
 
 def test_with_retention_a_cut_thread_keeps_its_start_and_a_starter_still_in_it(
@@ -330,6 +343,72 @@ def test_with_retention_a_thread_another_held_source_tags_is_written_whole(
     assert len(items[_thread_uri(DESIGN, free)].turn_map.turns) == 1
     assert world.owed == {src.name: {_thread_uri(DESIGN, free): 2}}
     assert uri not in result.kind_state["slack_purge_below"]
+
+
+def _stored_before_the_cut(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> tuple[KnowledgeSource, str]:
+    """A stored thread of three messages that started before the cut-off, its last reply
+    inside retention, beside a thread that started inside retention."""
+    src = _added(world, backfill_days=200)
+    world.set_controls(src, retention_days=30)
+    start = world.now[0] - timedelta(days=100)
+    recent = world.now[0] - timedelta(days=2)
+    ts = _thread(world, DESIGN, start, [start + timedelta(hours=1), recent])
+    _thread(world, DESIGN, world.now[0] - timedelta(days=3), [recent])
+    uri = _thread_uri(DESIGN, ts)
+    docs.put(uri, f"{DESIGN}/{ts}")
+    docs.rows[uri]["first_message_at"] = start.isoformat()
+    return src, uri
+
+
+def _returned_before_the_cut(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> tuple[KnowledgeSource, str]:
+    """A thread of three messages with no stored copy that started before the cut-off,
+    read by the returns round for its reply inside retention."""
+    src = _added(world, backfill_days=90)
+    world.set_controls(src, retention_days=30)
+    start = world.now[0] - timedelta(days=40)
+    ts = _thread(world, DESIGN, start, [start + timedelta(hours=1), world.now[0]])
+    _removed_days(monkeypatch, [(DESIGN, start.date())])
+    return src, _thread_uri(DESIGN, ts)
+
+
+@pytest.mark.parametrize(
+    ("thread", "target"),
+    [(_stored_before_the_cut, "document"), (_returned_before_the_cut, "source")],
+)
+def test_with_retention_a_thread_a_hold_covers_at_its_write_is_written_whole(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch, thread: Any, target: str
+) -> None:
+    """A thread that started before the cut-off is written whole and owes no purge when
+    a hold covers it at the read beside its write: by its address, or by its source for
+    a thread with no stored copy. One read for that thread, in the source's org and the
+    namespace the source stores in. The turn of the stored thread also writes a thread
+    that started inside retention, with no read."""
+    src, uri = thread(world, docs, monkeypatch)
+    held = HeldSet({}, {uri: (3,)}) if target == "document" else HeldSet({src.name: (3,)}, {})
+    asked = _holds_now(monkeypatch, held)
+    _turn(world, src, monkeypatch)
+    items = {i.meta.address: i for _, i, _ in docs.items}
+    assert len(items[uri].turn_map.turns) == 3
+    assert len(items) == (2 if target == "document" else 1)  # the one inside retention too
+    assert world.owed == {} and asked == [(src.org, home(src)[0])]
+
+
+def test_with_retention_holds_unread_before_a_cut_write_no_thread_and_end_the_turn_failed(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Holds that cannot be read before a cut write no thread and owe no purge: the turn
+    ends as a failed one, with its state written."""
+    src, uri = _stored_before_the_cut(world, docs, monkeypatch)
+    _holds_now(monkeypatch, HoldsUnreadable("the holds did not answer"))
+    result = _turn(world, src, monkeypatch)
+    assert uri not in docs.written() and world.owed == {}
+    assert (result.status, result.error) == ("failed", "HoldsUnreadable")
+    stored = _detail(world)
+    assert (stored["status"], stored["error"]) == ("failed", "HoldsUnreadable")
 
 
 def _removed_days(

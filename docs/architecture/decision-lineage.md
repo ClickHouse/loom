@@ -2040,7 +2040,7 @@ what an earlier one left.
   next widening finds the copy, and is named `purging`. A key with no row in the mirror
   whose namespace edges have no head beside them is such a removal, finished there, never
   a landed move.
-- **Budget.** A widening starts retires and moves for 20 seconds (`WIDEN_BUDGET_S`) and
+- **Budget.** A widening starts retires and moves for 20 seconds (`SWITCH_BUDGET_S`) and
   names the rest `later` in its `left`, so an assignment's call does not wait for every
   decision of a large source; the next assignment moves them.
 - **Repeats.** A repeat while the mirror's head stands runs every copy again. A memory
@@ -2060,13 +2060,218 @@ what an earlier one left.
   `tests/unit/test_decision_move_tables.py` fails for a table the purge gains until it is
   classed.
 - **Preview.** `knowledge.source.worker_assign_preview` answers
-  `decisions: {move, retire}` on either switch (`decision_moves.dry_run`), judged by the
-  same rule from the live and kept edges from the source's documents where they live now
-  and their copies there, outside `preview_sha256`: mining changes the counts while a
-  preview is open. A narrowing moves nothing yet; its counts say what a person stands
-  behind.
+  `decisions: {move, retire}` on either switch, outside `preview_sha256`: mining changes
+  the counts while a preview is open. They are judged by the same rule from the live and
+  kept edges from the source's documents where they live now and their copies there
+  (`decision_moves.dry_run`); a narrowing's come from `decision_narrowing.preview`, whose
+  `retire` also counts the unreviewed decisions another source supports that it retires,
+  and which lists the kept decisions with a version that moves or is stated again
+  ([narrowing a source](#narrowing-a-source)).
 - **Rollout.** Nothing moves before every live server runs migration 519 (rule 1059):
   before then no decision is mined into a mirror.
+
+## Narrowing a source
+
+The opposite switch (`knowledge.source.worker_assign` with `access: mirrored` on a source
+every reader of the collection reads) sends the source's documents to the collection's
+mirror, and the decisions mined from them follow (`decision_narrowing.narrow`, run as the
+sync worker once the switch is stored; the mirror is made first when the collection has
+none). A decision a person stands behind may also rest on other sources, which every
+reader still reads, so it is split by version rather than moved whole.
+
+- **Which decisions.** The source's unreviewed decisions retire as on a widening: the
+  mirror mines them again from the copies. So does an unreviewed decision another source
+  supports too that holds words only the source's documents gave
+  (`decision_moves.retire_shared`): a version no other source supports, one a document
+  of the source wrote that the other source keeps live, or versions that read none, when
+  which of them came from the source is not known. Left in the collection, those words
+  would stay readable to every reader of it. Once it is withdrawn, the other source's
+  documents whose live edges it dropped are asked to be mined again at their revision
+  (`decision_moves.mine_again`, through the mining row's compare keys), so they state
+  the decision again from their own words; each is a whole mining billed to its source's
+  budget. An ask not sent leaves the decision to come back at that document's next
+  change, and the run counts that document (`Narrowed.unasked`): no later run finds it,
+  since its edges left with the decision, so the switch's own run names the count
+  `documents_unasked` in the answer's `degraded`, and a retirement pass adds it to its
+  `narrowed_unasked`. Each decision the frozen rule keeps and that a live or kept own
+  edge from the source's documents supports is split, whatever its other sources. A run
+  finds all of them in one read of the source's lineage (`decision_moves.narrowing_of`).
+- **The split.** Each version is judged by its own live lineage (`decision_split.split`).
+  One no other source supports moves to the mirror, into one decision for each list
+  origin of the items that support it. One another source supports stays; when an item
+  of the source gave its text, it is stated again from that source's words, and its copy
+  with the item's text moves too. A version to state again that cannot be queued (no
+  person of the other source was told a model reads it, or the change reached its cap)
+  moves with the versions only the items support. The list origin of an item is the
+  address its copy takes in the mirror (its address with the source's id): that copy,
+  which carries its list, is sent after the switch, so no two items merge.
+- **The mirror's decisions.** Each list origin's part becomes a new decision of the mirror
+  at the collection decision's key under the part's list origin
+  (`decision_scope.under_origin`, then `decision_scope_keys.recorded_key`), which no
+  version's text changes. Its versions are written oldest first through the extractor's
+  write (`decision.copy_version`), with `scope` and `origin_item` the address of the part's
+  item in the mirror, which the per-item read admits the decision through, and the
+  decision's pin, the first under a key the mirror does not hold (`absent`) and each next
+  one at the previous one's hash. The decision's review records follow (`decision_moves`
+  store `copy_reviews`), each whole so that withdraws and clears fold on the copy as on
+  the decision, but with its reason and note kept only when the content it was made on
+  and the content it left are both the text of the part's versions: a person's words
+  about a version of another part, or one that stays, never reach the part's readers.
+  Then comes the attestation they project (`decision_review.project_copied`), and last
+  the part's edges with the copies' record ids; an edge that names only versions the
+  copy does not hold (a proposal's) is not copied, a copied edge keeps no quote of such
+  a version, which would read as a quote of the copy's active version, and a copy whose
+  review records were written short gets no edge, so it never reads as whole. A repeat
+  reads the copy an earlier run left: when it holds the part's first versions in order
+  (said at the same time, stating the same texts), cut off partway or outgrown by a
+  version its item supports since, the repeat writes the rest over the copy's served
+  hash, then the review records and every edge that names other versions than it should.
+  A copy that holds the part's edges, which go last, and a version said when each of the
+  part's versions was is whole: the repeat copies only the review records it lacks. So a
+  settle cut before it dropped the source's edges, after it purged versions whose copies
+  stay or stripped versions whose copies keep their words, is finished by the next run.
+  The mining of the item's copy derives the same key when the copy's list names no
+  origin, so a split run after the copies retired (an owed one, below) can find there the
+  decision the mirror mined from that copy, with its edge and no copy of the part, served
+  or retired by the cascade, which keeps its records and turns its edges `retired`: the
+  part's decision is then at that key disambiguated by the part's scope
+  (`decision_scope.disambiguated`), beside the mined one, which only the item's list reads
+  too. While the key under the part's list origin holds no copy of the part, the
+  disambiguated key is the part's once it holds anything, so every later run finds the
+  copy there, whatever mining did to the mined decision since: withdrew it or dropped its
+  edge. A key the mirror holds otherwise leaves the decision as it is, named `refused`.
+- **Nothing stays.** When no version stays, the part holding every version, the
+  originating item's first, keeps the decision's memory id and key: the other parts are
+  copied, then the decision moves whole ([path changes](#path-changes)). The move's
+  first step runs under the review lease its copy holds, so nothing mining writes before
+  the copy goes with it: the decision is read again there, unchanged and with still no
+  version to stay, every proposal a document outside the part stated is deleted, and
+  then every edge of such a document is dropped in any state (the other parts', the other
+  sources', and one of the source's documents that supports no version), last, so a
+  delete that fails leaves every edge for the next run. With no such part,
+  or when an earlier run copied that part already (one whose settle then found no
+  version left to stay), every part is copied, that copy reused rather than made twice,
+  and the decision is purged from the collection, under its review lease and read again
+  there unchanged, as below. No part keeps the id then: moving the decision under it
+  would take memory versions that hold another part's text, whose redaction in place
+  runs as a mutation the move could copy before it applies. Either way, the other sources'
+  documents whose live edges went with the decision are asked to be mined again, as for
+  a retired one, once the move is done or the purge is confirmed, before the rows the
+  change queued for the decision end; a move stopped at its copy asks too, so the
+  decision left in the collection gets those edges back. One whose purge was not
+  confirmed asks nothing, since a mining beside that purge could write over the row it
+  deletes, and a later run may hold those edges no more (the move dropped them, or the
+  purge landed since): the run counts each such document (`Narrowed.unasked`, reported
+  as for a retire), and the decision may come back only at its next change. The switch's
+  own run leaves the decision `purging`, named in its `decisions_left`.
+- **What stays.** Under the decision's review lease, with the decision read again and
+  unchanged since its copies were made (its head version, its review records and its
+  split), the collection's side is settled (`decision_removal.narrowing_plan`): each
+  version that moves is purged, each one to state again is stripped and queued for the
+  sources that support it (`decision_rederive.for_change`, under the removal's cap
+  counted per change, whose room the decisions of one run take one at a time), and every
+  edge of the source's documents is dropped. So is another source's edge that supports
+  only versions that leave (one to state again that could not be queued, say), and its
+  document is asked to be mined again, as for a decision purged whole. A version
+  queued is written again by the re-derivation worker; one not written again by its
+  deadline is purged, its row `moved` rather than `purged`, since the mirror holds its
+  copy. The mirror's decision then joins the collection's: by `restates` when its latest
+  version stays, else the later said of the two `revises` the other.
+- **A writer's own edit.** An edit through `memory.update_by_id` writes text no record
+  of the decision's key states, in any state, so the row and its memory versions alone
+  hold it, and the copies are built from the records. The records are read where a
+  redaction reads a kind's records (the version mirror, the current rows and, under the
+  Postgres authority, the heads and the pending record jobs), so a record whose send to
+  ClickHouse failed still states its text, and a key past the read's bound fails the
+  split rather than reading as an edit. Under that authority a memory version its journal
+  holds that ClickHouse, which the versions are read from, does not hold yet leaves the
+  decision `busy`, for a later run: it would go unjudged. A decision whose head states
+  such an edit is split only when it moves whole under its id, its memory versions going
+  with it, or when the version its row serves stays as it is. Otherwise, when that
+  version would leave or be stripped, or the decision would be purged, it is left
+  `edited`, nothing copied or purged: splitting it would delete what its writer wrote and
+  never asked to delete. A decision purged whole is also left `edited` when an earlier
+  memory version, one that a later version replaced, holds such an edit that a redaction
+  has not replaced. A version the extractor retired is no edit: its record stays,
+  tombstoned, and its memory versions keep its text.
+- **Returned.** A decision whose active version a narrowing's row stated again, and no
+  person confirmed since, waits in the Review queue as `returned`, at every date, naming
+  the person whose confirmation of that version stood: the newest standing confirm or
+  correct made at a content hash of the memory versions that held the version's words
+  before its strip, which the row keeps (`scrub`, only that version's for a narrowing),
+  never one of another version, and no one when none stands.
+- **No disclosure at the switch.** A moving version cannot be kept readable to the whole
+  collection by a disclosure made with the switch: the items' lists reach the mirror
+  only with the copies the switch sends, so no person's place on them can be checked
+  when the split runs, and a disclosure admitted on a role alone would show an item's
+  text past its list.
+- **Preview.** `knowledge.source.worker_assign_preview` answers `decisions.affected` for
+  a narrowing: at most 100 of the kept decisions it splits that have a version that moves
+  or is stated again, with their versions that move, stay and are stated again (one whose
+  every version stays reads the same to every reader after the split, so it is not
+  listed); `affected_total` counts every one, and `retire` counts the unreviewed
+  decisions another source supports that it retires among the others. Its
+  counts and its list come from one read of the source's lineage
+  (`decision_narrowing.preview`), and the list reads the versions of the decisions it
+  judges alone.
+- **Left and run again.** One run of a source's split works at a time, under its lease:
+  the switch's and its retirement's never split the same decisions together, and a run
+  that finds another holding the lease does nothing. A run starts no decision's retire
+  or split once its time is spent (the request's `decision_moves.SWITCH_BUDGET_S`, or
+  the retirement pass's budget), and a split once started runs to its end. A decision
+  whose mutations are behind, whose split changed under the lease, whose copy's key was
+  refused, whose purge was not confirmed, whose writer's own edit the split would lose
+  (`edited`), that a person stands behind and whose versions read none, the extractor
+  holding no active record of it (`unread`), that a person stood behind since the run's
+  read (`kept`) or that the run had no time to start (`later`) is named in
+  `decisions_left` in the answer's `degraded`, and keeps the source's edges. The
+  retirement of the copies the switch left in the collection (`source_retirements`)
+  splits the source's decisions again first and holds the retirement while a decision a
+  rerun may split is left, so their edges still name the source's documents. While it
+  holds, the source's next full turn, which waits for the retirement, sends no document
+  to the mirror, and another switch of the source's `access` answers `SOURCE_RETIRING`.
+  A decision left `edited`, `refused` or `unread` waits for a person, or for a record of
+  its versions, not a rerun (`decision_narrowing.FINAL_REASONS`), so once every decision
+  left is one of those the copies retire at once, each such decision staying in the
+  collection with its versions. Otherwise the hold lasts a day at most
+  (`SPLIT_WAIT_SECONDS`), past which the copies retire. The switch marks the split owed
+  in the source's sync state (`source_narrowing.SPLIT_OWED`, the entry's time, which
+  names the change) in the state write that queues its full turn, under the lease that
+  queues the entry. Once no retirement entry of the source waits, each pass of the copy
+  age scan runs the split again, within the scan's time, and clears the mark once a run
+  leaves no decision, or once the source is read by the whole collection again; while
+  the entry waits, its own pass runs the split instead. A decision left for a person
+  keeps the mark, so each scan counts it again while it stays readable to the whole
+  collection. A run that leaves only such decisions is noted beside the mark
+  (`source_retirements.SPLIT_HELD`: the switch, when it ran and how many it left), and
+  for an hour after it (`SPLIT_HELD_SECONDS`) each scan counts them from the note
+  instead of running the split, which would read each one's review state and history
+  again while nothing changes until a person acts; the first scan past that hour runs
+  the split, which splits one a person freed meanwhile. A retirement run that leaves any
+  decision, or raises, writes the mark when the switch did not (an entry a build N-1
+  switch queued), reading the state before it takes the sources lease. The split's lease
+  keeps the scan's run and the retirement's apart. A decision so left keeps its edges
+  from the source's documents, `kept` once the copies retire, which the split counts as
+  it counts a live edge. The switch's `decisions_left` note names each decision its run
+  left for a person, by reason (`edited: <key>; refused: <key>; unread: <key>`), so the
+  admin who made the switch learns which decisions stay readable to the whole
+  collection. The retirement worker's runs are private work, whose log lines are
+  dropped, so each pass counts what they leave, with no key or address, in its status
+  row (the `counts` of the `knowledge_source_retire` entry of
+  `GET /v1/admin/workers.status`): `narrowed_for_a_person`, the decisions left for a
+  person, and `narrowed_unasked`, the documents left unasked to be mined again. Each run
+  queues under the same change id (the switch's source id and when its retirement entry
+  was queued), so a version queued once is not queued twice.
+- **Rollout.** Nothing is split before every live server reads a scoped key (migration
+  519, rule 1059): until then a run reads only whether a decision holds a live or kept
+  edge from the source's documents (one key at most). When one does, it answers
+  `waiting`, the switch names `decisions_left`, and the retirement of the copies holds
+  them as for a decision left, for a day at most; when none does, it answers as a run
+  that left nothing. A build that does not know `on_fail` `move` ends such a row as
+  `purged`, which purges the same version. A build N-1 retirement worker that takes the
+  switch's entry retires the copies at once without running the split; the owed mark the
+  switch wrote with the entry, or an earlier retirement run wrote for an entry with none,
+  still has the copy age scan of a build N run the split again.
 
 ## Retiring one source of a decision
 
@@ -2391,12 +2596,13 @@ onto. That deferral is a wait, never a failed try: the document's mining row wai
 reason `rederiving` and is mined again, however long the re-derivation takes, until a run
 places the candidate once it ended.
 
-Each version that ends writes a `decision.version` audit row (action `rederived` or
-`rederive_purged`) with its record id, its reason and the removal's counts as its rows
-hold them then: `decision_versions_rederived`, `decision_versions_purged`,
-`decision_versions_pending` and `decision_rederive_usd`
+Each version that ends writes a `decision.version` audit row (action `rederived`,
+`rederive_moved` or `rederive_purged`) with its record id, its reason and the removal's
+counts as its rows hold them then: `decision_versions_rederived`,
+`decision_versions_purged`, `decision_versions_pending` and `decision_rederive_usd`
 (`decision_rederivations.receipt`), and counts one `loom.decision.rederive` with its
-outcome, `done` or `purged`. The rows hold references only: keys, record ids, the
+outcome, `done`, `moved` (a narrowing's version not stated again, whose copy the mirror
+holds) or `purged`. The rows hold references only: keys, record ids, the
 removal's id and the sources' addresses, never a source's words. A decision purge
 deletes the decision's pending rows, which would mark a later decision under the key as
 being stated again; the rows that ended stay, so the removal's counts keep every version

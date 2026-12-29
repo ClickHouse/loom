@@ -1429,18 +1429,26 @@ class KnowledgeSourceTranscription(BaseModel):
     cost_usd_per_window: float | None = Field(
         default=None,
         description="USD the window's hours cost on a priced remote transcriber "
-        "(knowledge_stt_price_per_minute_usd); null for a local one or no price.",
+        "(knowledge_stt_price_per_minute_usd), only those it takes when partly_local is set; "
+        "null for a local one or no price.",
     )
     backfill_cost_usd: float | None = Field(
         default=None,
         description="USD the first sync or backfill costs on a priced remote transcriber; "
         "null as for cost_usd_per_window.",
     )
+    partly_local: bool = Field(
+        default=False,
+        description="On route remote, a local transcriber takes some of the hours counted, "
+        "which cost nothing: cost_usd_per_window and backfill_cost_usd price only the hours "
+        "the remote one takes.",
+    )
     route: Literal["local", "remote", "none", "unpriced", "unread"] = Field(
         description="The transcriber the source's audio and video would go to: local or "
         "remote; none when nothing is transcribed, as this deployment has no transcriber for "
         "them, so each item is counted no_extractor, or not every process transcribes a "
-        "source's media yet, so each is counted skipped; unpriced when a remote one without "
+        "source's media yet, so a turn counts an item a transcriber takes skipped, and one "
+        "no transcriber takes no_extractor; unpriced when a remote one without "
         "knowledge_stt_price_per_minute_usd takes some of them, whose jobs end stt_unpriced, "
         "so those files are neither transcribed nor counted; unread when its capabilities, "
         "or the deployment's processes, could not be read."
@@ -6118,6 +6126,11 @@ class KnowledgeSourceAssignedItem(BaseModel):
     id: str = Field(..., max_length=MAX_ITEM_ID_BYTES)
 
 
+# not a setting: the wire bound on the kept decisions a narrowing's preview lists, which
+# clients validate against
+AFFECTED_DECISIONS_MAX = 100
+
+
 class WorkerAssignFields(BaseModel):
     """What knowledge.source.worker_assign and its preview send."""
 
@@ -6288,15 +6301,44 @@ AccessSwitch = Literal["", "narrow", "widen"]
 LOSING_REACH_MAX = 200  # not a setting: a wire bound clients validate against
 
 
+class AffectedDecision(BaseModel):
+    """A kept decision with a version a narrowing moves or states again, with its versions."""
+
+    memory_key: str
+    scenario: Annotated[str, CONTENT] = Field(
+        "",
+        description="'' for a sensitive decision, and for one whose row the caller does not read.",
+    )
+    moving: list[str] = Field(
+        default_factory=list,
+        description="Versions only the source's documents support: they move to decisions "
+        "only each document's readers see.",
+    )
+    staying: list[str] = Field(
+        default_factory=list,
+        description="Versions another of the collection's sources supports, or no document "
+        "of this one: they stay readable to every reader.",
+    )
+    rederive: list[str] = Field(
+        default_factory=list,
+        description="Of `staying`, those whose text a document of this source gave: their "
+        "text is stated again from the collection's other sources, and moves when it cannot "
+        "be.",
+    )
+
+
 class DecisionSwitchPreview(BaseModel):
     """The decisions mined from a source's copies that a switch of its access concerns.
 
     Counted from their lineage: only decisions the source's copies alone support, and one
     a person stands behind only while one of those copies is held. A widening moves the
     `move` decisions into the namespace with their ids and keys and removes the `retire`
-    ones, which the namespace's copies are mined for again; a narrowing keeps the `move`
-    decisions in the namespace and retires the `retire` ones with the namespace's copies,
-    and the mirror's copies are mined again."""
+    ones, which the namespace's copies are mined for again; a narrowing retires the
+    `retire` ones, which the mirror's copies are mined for again, and splits by version
+    every kept decision the source's copies support, the `move` ones among them. On a
+    narrowing, `retire` also counts the unreviewed decisions another source supports that
+    it retires, and `affected` lists the kept decisions with a version that moves or is
+    stated again."""
 
     move: int = Field(
         0,
@@ -6308,6 +6350,18 @@ class DecisionSwitchPreview(BaseModel):
         0,
         ge=0,
         description="Decisions mined from the source's copies that nobody reviewed.",
+    )
+    affected: list[AffectedDecision] = Field(
+        default_factory=list,
+        max_length=AFFECTED_DECISIONS_MAX,
+        description="With a narrowing: the kept decisions with a version that moves or is "
+        "stated again, by key, at most 100.",
+    )
+    affected_total: int = Field(
+        0,
+        ge=0,
+        description="With a narrowing: how many kept decisions have a version that moves or "
+        "is stated again, `affected` listing at most 100.",
     )
 
 
@@ -6324,9 +6378,11 @@ class KnowledgeSourceWorkerAssignInput(PerItemInput, WorkerAssignFields, Audienc
     a switch to `namespace` does, and so does a held namespace source the call makes a
     mail source. Another `access` switches a held source: its copies at
     the previous home are retired and its next turn, once they are gone, sends every
-    document again to the new one. A switch to `mirrored` applies at once; a switch to
-    `namespace` widens who reads the copies, so it needs the `preview_sha256` of
-    knowledge.source.worker_assign_preview for the switch (409 PRECONDITION_FAILED,
+    document again to the new one. A switch to `mirrored` applies at once: the decisions
+    mined from the copies that nobody reviewed are removed, and each version of a kept
+    decision only the copies support moves to a decision only each document's readers see.
+    A switch to `namespace` widens who reads the copies, so it needs the `preview_sha256`
+    of knowledge.source.worker_assign_preview for the switch (409 PRECONDITION_FAILED,
     `reason` `preview_required` without it, `preview_changed` when the preview no longer
     holds), and then moves the decisions people confirmed, pinned or edited into the
     namespace and removes the unreviewed ones (any later assignment moves those it left,
@@ -6420,8 +6476,8 @@ class KnowledgeSourceWorkerAssignPreviewInput(PerItemInput, WorkerAssignFields, 
     switch to `namespace`, the `preview_sha256` the assignment confirms it with, and for
     either way the people who read the copies and the decisions mined from them that move
     with them or retire; a switch to `mirrored` also names the grant subjects who lose
-    reach. It takes no lease, so it describes the moment it read: the assignment makes
-    every check again."""
+    reach and the kept decisions whose versions move or are stated again. It takes no
+    lease, so it describes the moment it read: the assignment makes every check again."""
 
 
 class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
@@ -6489,7 +6545,8 @@ class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
     decisions: DecisionSwitchPreview | None = Field(
         None,
         description="With a switch: the decisions mined from the source's copies that move "
-        "and those that retire, as of this preview and outside `preview_sha256`; null "
+        "and those that retire and, with a narrowing, the kept decisions with a version that "
+        "moves or is stated again, as of this preview and outside `preview_sha256`; null "
         "otherwise.",
     )
     mailboxes: list[KnowledgeSourceMailbox] | None = Field(

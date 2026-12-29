@@ -59,6 +59,9 @@ type AdminUsersInput = wire.AdminUsersInput
 // AdminUsersOutput is the response from admin.users.
 type AdminUsersOutput = wire.AdminUsersOutput
 
+// AffectedDecision is a model used by Loom operations.
+type AffectedDecision = wire.AffectedDecision
+
 // AgentUseNote is a model used by Loom operations.
 type AgentUseNote = wire.AgentUseNote
 
@@ -6562,6 +6565,9 @@ type RetentionValues = wire.RetentionValues
 
 // RetirementCount is a model used by Loom operations.
 type RetirementCount = wire.RetirementCount
+
+// ReturnedOut is a model used by Loom operations.
+type ReturnedOut = wire.ReturnedOut
 
 // ReviewEntry is a model used by Loom operations.
 type ReviewEntry = wire.ReviewEntry

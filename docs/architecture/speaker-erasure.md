@@ -732,8 +732,9 @@ version ClickHouse does not hold fails its step with `SpeakerHeadsUnpublished`, 
 `speaker.added` for a document they erase whole, `speaker.purge_versions` for a deleted
 document it removes for good, each of the three also for a restored head its purge deletes
 again, and `speaker.rewrite` for a deleted document it removes for good when the head is
-written after its own check. The ledger's `failure_reason` and the `erasure.failed` audit
-row name the step and that kind, and the server log counts the documents and names their
+written after its own check. The ledger's `failure_reason`, the `erasure.failed` audit row
+and, once the saga is abandoned, the `last_error` of its `erasure.abandoned` audit row
+name the step and that kind, and the server log counts the documents and names their
 namespace. The same reconcile publishes or deletes the head, and the erasure completes
 when the recovery worker runs it again, or `loom erasure-re-verify --id <id> --resume`
 does once recovery has stopped retrying it.

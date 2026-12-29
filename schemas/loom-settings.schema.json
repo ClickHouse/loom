@@ -7145,7 +7145,7 @@
         "memory_ask_premise_check": {
           "default": false,
           "type": "boolean",
-          "description": "When the window holds a pinned or human-verified memory, one judge call asks whether the question presupposes something it contradicts; if so the synthesizer holds the trusted fact and corrects the premise (premise_conflict / premise_note on the wire). One read per ask; an LLM call only with trusted rows in the window. A trusted row the window shows as its source passage (`bodies: \"source\"`) is not checked, and neither is a raw session turn that joined the window as a hit."
+          "description": "When the window holds a pinned or human-verified memory, one judge call asks whether the question presupposes something it contradicts; if so the synthesizer holds the trusted fact and corrects the premise (premise_conflict / premise_note on the wire). One read per ask; an LLM call only with trusted rows in the window. A trusted row the window shows as its source passage (`bodies: \"source\"`) is not checked, and neither is a raw session turn that joined the window as a hit, a chunk, a current-state observation or a governed definition."
         },
         "memory_ask_recency_weight": {
           "default": 0.2,

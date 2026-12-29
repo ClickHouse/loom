@@ -1368,9 +1368,12 @@ async def _scrub_version(
     ]
     await change_requests.purge_keys(org, target.namespace, asked_about)
     # A redacted value may already be quoted in a cached answer (7-day TTL), a precedent
-    # (30 days) or a cached code.ask answer; each carries the keys of the memory it was
-    # shown, so the text leaves with the row it quoted. A failure here is reported, not
-    # swallowed: an ADMIN scrub that left the quote in place is not a completed redaction.
+    # (30 days) or a cached code.ask answer, and every row that lists the key is deleted
+    # here. A cached answer lists a hit under the key of the memory it quotes where the hit
+    # carries one (`ask.synthesis._rendered_keys`), a precedent under the hit's own key
+    # alone; a row that does not list the key is found only through the other rows of its
+    # window, and otherwise leaves with its TTL. A failure here is reported, not swallowed:
+    # an ADMIN scrub that left the quote in place is not a completed redaction.
     # A scrubbed profile key may be the only row of a window that quoted the text, and so
     # may a shared copy's key, when the copy was promoted under another key. Windows hold
     # bare keys and every user's profile shares its key, so this reach is org-wide.
