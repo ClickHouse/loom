@@ -2262,18 +2262,17 @@ does, so a set a served row carries that no longer fits there, after the scopes 
 before it (those of rows left out among them) loaded theirs, is refused and the row is left
 out of the file. A mark of a read of a mirror its checks make marks nothing
 (`request_work.mirror_marks_unnoted`), and the answer marks what the rows it answers need
-(`LabelScope.per_item`, `LabelScope.own_only`).
-A `degraded` entry its checks note is dropped. A platform grant that admits a scope's gate
-or item checks is kept on the scope (`LabelScope.platform_access`), and by item for an
-item check (`ItemsChecked.platform`), and leaves its `namespace.platform_access` row each
-time a read takes the scope (`namespace_labels._note_taken`); one that admits the check of
-a per-item decision is kept for the request by the decision's mirror. The filter's own
-admissions are kept in a set it drops (`request_work.platform_access_held`), so it leaves
-no such row, and the answer leaves those of the scopes and decisions of the rows it
-answers. A count of left-out rows that failed while the filter took a scope still marks a
-snapshot's per-item entry as uncounted, whichever row the scope was taken for
-(`per_item_scope.deciding`): the count fails closed
-([reading the trail](../features/observability/audit.md#reading-the-trail)).
+(`LabelScope.per_item`, `LabelScope.own_only`). A `degraded` entry its checks note is
+dropped. A platform grant that admits a scope's gate or item checks is kept on the scope
+(`LabelScope.platform_access`), and by item for an item check (`ItemsChecked.platform`),
+and leaves its `namespace.platform_access` row each time a read takes the scope
+(`namespace_labels._note_taken`); one that admits the check of a per-item decision is kept
+for the request by the decision's mirror. The filter's own admissions are kept in a set it
+drops (`request_work.platform_access_held`), so it leaves no such row, and the answer
+leaves those of the scopes and decisions of the rows it answers. A count of left-out rows
+that failed while the filter took a scope still marks a snapshot's per-item entry as
+uncounted, whichever row the scope was taken for (`per_item_scope.deciding`): the count
+fails closed ([reading the trail](../features/observability/audit.md#reading-the-trail)).
 
 ### The request ledger of labelled rows
 
