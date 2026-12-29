@@ -4133,6 +4133,10 @@ class KnowledgeSettings(BaseModel):
     # the heads of the batches whose outcome no record names; a parsed batch takes several
     # times its payload. Read at each namespace; the default is an estimate.
     content_restore_page_bytes: Annotated[int, LIVE] = Field(default=64 * 1024 * 1024, ge=1)
+    # Queue rows a content shard's restore reads at once, with their heads, vectors and
+    # parked rows, while it deletes the rows of a namespace the drain has nothing to send
+    # for. Read at each namespace; the default is an estimate.
+    content_restore_queue_page_rows: Annotated[int, LIVE] = Field(default=10_000, ge=1, le=100_000)
     # The ClickHouse Cloud API, which the backup configuration of each content warehouse's
     # Cloud service is read from.
     content_cloud_api_url: str = "https://api.clickhouse.cloud"

@@ -8,9 +8,10 @@ serving shard's by its UUID, and kept whole where its `placement` table does not
 read of the logs ends at its bytes and reads only the payloads it returns, and a run stopped
 midway comes back the same when started again; one org's namespaces come back in place while
 another org's rows on the shard stay as they were; a batch whose outcome no record names is
-replayed, and a user erasure that may have missed it ends its versions again; a namespace a
-drop took after the run read it is refused, and one whose row was deleted since is left
-out."""
+replayed, and a user erasure that may have missed it ends its versions again; the queue
+rows the drain settled after the backup stay settled, and its next pass sends nothing and
+leaves the replaced shard out; a namespace a drop took after the run read it is refused,
+and one whose row was deleted since is left out."""
 
 from __future__ import annotations
 
@@ -31,7 +32,13 @@ from server.core import ch, content_directory, content_placement, leases, pg
 from server.core import content_backups as backups
 from server.core.content_directory import Shard, ShardRefused
 from server.erasure.app import content_masking
-from server.knowledge.app import content_recount, content_restore, content_term_stats, writer_client
+from server.knowledge.app import (
+    content_recount,
+    content_restore,
+    content_term_stats,
+    embed_drain,
+    writer_client,
+)
 from server.knowledge.app import content_writer as cw
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain.access_groups import namespace_group
@@ -44,6 +51,7 @@ from server.knowledge.store import content_restores as restore_store
 from server.knowledge.store import content_term_stats as term_stats_store
 from server.knowledge.store import content_vectors as vector_store
 from server.settings import settings
+from server.workers import pass_context
 from tests.integration._content_shards import Shards, refresh_term_stats, writer_shards
 from tests.integration._resources import unique_org
 
@@ -457,6 +465,49 @@ async def test_a_batch_the_backup_holds_in_part_comes_back_whole_and_term_df_is_
         assert await _rows(new, entry, tables) == served
         assert await vector_store.unembedded(new, entry.org_id, entry.ns_id, model) == 1
         assert report.rows >= len(served["segments"]) + len(served["postings"])
+    finally:
+        await cw.shut_down()
+        await _drop(report.target)
+
+
+async def test_queue_rows_the_drain_settled_after_the_backup_are_not_sent_again(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lost = shards.pooled[0]
+    entry = await directory_cases.place(unique_org("cr-drained"), "docs", lost)
+    model = entry.models[0]
+    written = [_write(entry, FIRST, "kept notes"), _write(entry, SECOND, "ended notes")]
+    assert await cw.submit(entry, written) == [None, None]
+    await _backed_up(monkeypatch, lost)
+    # After the backup the second document ends, and the drain lands the first one's vector
+    # and deletes both queue rows, deletes the batch logs do not hold.
+    second = await _current(entry, SECOND)
+    over = Read(second.content_version, second.head_version)
+    delete = Entry(SECOND, Op.DELETE, over=over, content_version=second.content_version)
+    assert await cw.submit(entry, [delete]) == [None]
+    for state in (embed_drain._fair, embed_drain._cannot, embed_drain._spend):
+        state.clear()
+    drained = await embed_drain.drain([lost])
+    assert (drained.landed, drained.ended) == (1, 1)
+    old = await _client(entry)
+    assert await vector_store.unembedded(old, entry.org_id, entry.ns_id, model) == 0
+
+    report = await content_restore.restore_shard(lost)
+    try:
+        new = await content_directory.writer_client(report.target)
+        found = await _rows(new, entry, ("vectors", "embed_queue"))
+        assert len(found["vectors"]) == 1 and found["embed_queue"] == []
+        assert await vector_store.unembedded(new, entry.org_id, entry.ns_id, model) == 0
+        # The next pass walks the shards that serve, sends nothing and takes no count off. It
+        # reads the directory and the registry afresh, as a process does once it hears of
+        # the run's changes.
+        failed: list[str] = []
+        monkeypatch.setattr(pass_context, "note_failure", lambda _e, what="": failed.append(what))
+        content_directory.clear()
+        again = await embed_drain.drain()
+        assert (again.embedded, again.tokens, again.ended, failed) == (0, 0, 0, [])
+        assert (await _rows(new, entry, ("vectors",)))["vectors"] == found["vectors"]
+        assert await vector_store.unembedded(new, entry.org_id, entry.ns_id, model) == 0
     finally:
         await cw.shut_down()
         await _drop(report.target)

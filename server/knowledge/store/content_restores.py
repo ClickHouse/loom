@@ -2,9 +2,9 @@
 #restore): on Postgres, the run's `loom.content_restores` row; on a warehouse's writer
 service, the `RESTORE` of a shard's database from its backup, the read of a database's UUID
 and the drop of a database no serving shard is registered in; on the restored shard, the
-presence reads of its replay, the deletes of the namespaces it does not restore and a
-per-org restore's copy back; on the cell's own service, the erasures a replay of a batch of
-unknown outcome writes over.
+presence reads of its replay, the read of the queue rows the drain has nothing to send for,
+the deletes of the namespaces it does not restore and a per-org restore's copy back; on the
+cell's own service, the erasures a replay of a batch of unknown outcome writes over.
 
 A shard statement goes through a `ch.ContentShardClient`, which sends it with the
 decision settings and under sequential consistency. ClickHouse-only and Loom Lite never
@@ -305,6 +305,79 @@ async def sizes(
         return {}
     rows = await c.query_all(_SIZES, {"pairs": sorted(pairs)})
     return {(int(r["org_id"]), int(r["ns_id"])): int(r["heads"]) for r in rows}
+
+
+# A queue row's key after its namespace: (queued at in milliseconds since the epoch, doc_key,
+# content_version, chunk, model), as `embed_queue.settle` takes it.
+QueueRow = tuple[int, bytes, int, int, str]
+_FIRST_ROW: Final[QueueRow] = (0, bytes(16), 0, 0, "")
+
+# A page of a namespace's queue rows in key order after a row, parked rows left out, each
+# with whether the drain has nothing to send for it: its version's newest head is not
+# `live`, or there is none, or its chunk has a vector or a parked row (`embed_queue.park`)
+# under its model. Each check reads only the page's documents or versions.
+_QUEUE_PAGE = """
+/* content:restore_queue_page */
+WITH page AS (
+    SELECT ins_time, doc_key, content_version, chunk, model FROM embed_queue
+    WHERE org_id = {org_id:UInt64} AND ins_time >= fromUnixTimestamp64Milli({at:Int64})
+      AND ins_time > toDateTime64(0, 3) AND ns_id = {ns_id:UInt64}
+      AND (toUnixTimestamp64Milli(ins_time), doc_key, content_version, chunk, model)
+          > ({at:Int64}, {doc_key:FixedString(16)}, {content_version:UInt64}, {chunk:UInt32},
+             {model:String})
+    ORDER BY ins_time, doc_key, content_version, chunk, model
+    LIMIT {rows:UInt64}
+)
+SELECT toUnixTimestamp64Milli(ins_time) AS at, doc_key, content_version, chunk, model,
+       (doc_key, content_version) NOT IN (
+           SELECT doc_key, content_version FROM heads
+           WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
+             AND doc_key IN (SELECT doc_key FROM page)
+           GROUP BY doc_key, content_version HAVING argMax(state, head_version) = 'live'
+       ) OR (doc_key, content_version, chunk, model) IN (
+           SELECT doc_key, content_version, chunk, model FROM vectors
+           WHERE content_version IN (SELECT content_version FROM page)
+             AND org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}
+       ) OR (doc_key, content_version, chunk, model) IN (
+           SELECT doc_key, content_version, chunk, model FROM embed_queue
+           WHERE org_id = {org_id:UInt64} AND ins_time = toDateTime64(0, 3)
+             AND ns_id = {ns_id:UInt64} AND doc_key IN (SELECT doc_key FROM page)
+       ) AS settled
+FROM page
+ORDER BY ins_time, doc_key, content_version, chunk, model
+"""
+
+
+async def queue_page(
+    c: ch.ContentShardClient, org_id: int, ns_id: int, after: QueueRow | None, rows: int
+) -> list[tuple[QueueRow, bool]]:
+    """Up to `rows` of the namespace's queue rows after `after` (from the first when None),
+    each with whether the drain has nothing to send for it (`_QUEUE_PAGE`)."""
+    at, doc_key, content_version, chunk, model = after or _FIRST_ROW
+    params = {
+        "org_id": org_id,
+        "ns_id": ns_id,
+        "at": at,
+        "doc_key": doc_key,
+        "content_version": content_version,
+        "chunk": chunk,
+        "model": model,
+        "rows": rows,
+    }
+    found = await c.query_all(_QUEUE_PAGE, params)
+    return [
+        (
+            (
+                int(r["at"]),
+                bytes(r["doc_key"]),
+                int(r["content_version"]),
+                int(r["chunk"]),
+                str(r["model"]),
+            ),
+            bool(r["settled"]),
+        )
+        for r in found
+    ]
 
 
 # -- the deletes of a restore -------------------------------------------------------------

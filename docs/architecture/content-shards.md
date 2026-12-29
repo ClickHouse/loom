@@ -1868,12 +1868,12 @@ returns their vectors to the writer (`server/knowledge/app/embed_drain.py`). It 
 the Postgres authority alone; ClickHouse-only and Lite have no content shard.
 
 A pass first steps the switching namespaces ([a change of model](#a-change-of-model)), then
-gives the cell's shards turns, each an even share of the time the pass has left, from a
-shard the process's holder name picks, so the workers pods spread over them. A turn holds
-the shard's lease, `content-drain:<shard>`, so one process drains a shard at a time, and
-runs batches until the queue is empty or its time is spent; a shard another process holds is
-passed over. A process that loses its lease stops, and a vector it returns late is dropped
-by the writer if its version's head moved.
+gives every shard of the cell but those a [restore](#restore) replaced a turn, each an even
+share of the time the pass has left, from a shard the process's holder name picks, so the
+workers pods spread over them. A turn holds the shard's lease, `content-drain:<shard>`, so
+one process drains a shard at a time, and runs batches until the queue is empty or its time
+is spent; a shard another process holds is passed over. A process that loses its lease
+stops, and a vector it returns late is dropped by the writer if its version's head moved.
 
 A turn's round-robin runs over a window of the shard's orgs with queued chunks, from the org
 after the one it served last, as many as `content_embed_drain_read_chunks` (10,000) holds a
@@ -2017,9 +2017,10 @@ read of the count is a read by key, however long it has counted. A writer's batc
 for each chunk it inserts without a vector, queued or outside its org's cap, and takes one
 off for each vector it inserts; the drain takes one off for each queued chunk whose vector
 the writer dropped or whose version ended before it was sent. A switch's exact read moves
-both models' counts to what it found ([a change of model](#a-change-of-model)); the counts
-are approximate otherwise, and a chunk outside the cap whose version ended keeps its count
-until a recount.
+both models' counts to what it found ([a change of model](#a-change-of-model)), and a
+[restore](#restore) moves each model's count of every namespace it brings back to an exact
+read; the counts are approximate otherwise, and a chunk outside the cap whose version ended
+keeps its count until a recount.
 
 A search reads the serving model's count in its slices' plan statement, which the process
 keeps with the slice's statistics (`vector_codes.slice_stats`), and names the namespaces
@@ -2259,9 +2260,14 @@ Each namespace, under its writer leases:
   (`content_recount.recount_now`) once its bitmaps are rebuilt (below), since the recount
   reads which chunks the namespace-wide bitmap holds, and its [term
   statistics](#term-statistics) are written whole before it serves, since the refresh leaves
-  out a namespace that is not `active`. Its count of chunks without a vector under each
-  model it queues under is moved to an exact read of its chunks, as a change of model moves
-  it ([unembedded chunks](#unembedded-chunks)). The tokens the drain sent since the backup
+  out a namespace that is not `active`. The drain's deletes of queue rows are not logged
+  either, so the replay puts back the rows it settled since the backup, and a backup copies
+  `embed_queue` and `vectors` at different times: the run deletes each queue row whose
+  version is not live or whose chunk has a vector or a parked row under its model, a page
+  of `content_restore_queue_page_rows` at a time, so the drain sends no chunk again and
+  takes no count off twice. Its count of chunks without a vector under each model it
+  queues under is then moved to an exact read of its chunks, as a change of model moves it
+  ([unembedded chunks](#unembedded-chunks)). The tokens the drain sent since the backup
   are not counted again, so its org's daily budget counts that day's spend from the backup.
 - A user erasure that ran after a batch of unknown outcome may have found none of its heads.
   For each such bucket the run reads the org's user erasures that are not failed and did not

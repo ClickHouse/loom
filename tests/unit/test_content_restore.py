@@ -1,12 +1,13 @@
 """A content shard's restore (server/knowledge/app/content_restore.py,
 server/knowledge/store/content_restores.py) without stores: the replay's pages and its order
-across writer buckets, the erasures a batch of unknown outcome is read against, the leases
-of buckets a change of count added, the target a whole shard's run restores into and what it
-drops there, the lost shard's database it drops, told from every serving shard's by its
-UUID, clears of this cell's rows where another cell's namespaces serve from it, or keeps
-whole where its `placement` does not read, a run on a replaced shard that does that step
-again, a per-org run's scratch database, the backups a run refuses, what the runs mean for
-the backups, and a restore whose status row is gone.
+across writer buckets, the erasures a batch of unknown outcome is read against, the queue
+rows the drain has nothing to send for, deleted a page at a time, the leases of buckets a
+change of count added, the target a whole shard's run restores into and what it drops
+there, the lost shard's database it drops, told from every serving shard's by its UUID,
+clears of this cell's rows where another cell's namespaces serve from it, or keeps whole
+where its `placement` does not read, a run on a replaced shard that does that step again, a
+per-org run's scratch database, the backups a run refuses, what the runs mean for the
+backups, and a restore whose status row is gone.
 tests/integration/test_content_restore_pg.py restores on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -294,6 +295,7 @@ async def test_the_recount_follows_the_rebuilt_bitmaps(monkeypatch: pytest.Monke
     monkeypatch.setattr(restore.mirrors, "stale_listings", step("listings"))
     monkeypatch.setattr(restore, "_vectors", step("vectors"))
     monkeypatch.setattr(restore.content_recount, "recount_now", step("recount"))
+    monkeypatch.setattr(restore, "_settle_queue", step("queue"))
     monkeypatch.setattr(restore, "_count_unembedded", step("unembedded"))
     monkeypatch.setattr(restore.content_term_stats, "refresh_namespace", step("term_stats"))
     monkeypatch.setattr(restore.content_placement, "insert", step("placement"))
@@ -316,6 +318,36 @@ async def test_the_recount_follows_the_rebuilt_bitmaps(monkeypatch: pytest.Monke
     )
     assert order.index("vectors") < order.index("recount") < order.index("serves")
     assert order.index("epochs") < order.index("unembedded") < order.index("serves")
+    # The queue rows the drain has nothing to send for go before the counts are read.
+    assert order.index("epochs") < order.index("queue") < order.index("unembedded")
+
+
+async def test_queue_rows_the_drain_has_nothing_to_send_for_are_deleted_a_page_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [(1000 + i, bytes([i]) * 16, 5, 0, "m") for i in range(5)]
+    # The second and fifth rows are still to embed; the others are settled.
+    found = [(r, i not in (1, 4)) for i, r in enumerate(rows)]
+    pages = [found[0:2], found[2:4], found[4:]]
+    asked: list[tuple[Any, int]] = []
+    settled: list[list[Any]] = []
+
+    async def queue_page(_c: Any, org_id: int, ns_id: int, after: Any, limit: int) -> Any:
+        assert (org_id, ns_id) == (7, 9)
+        asked.append((after, limit))
+        return pages[len(asked) - 1] if len(asked) <= len(pages) else []
+
+    async def settle(_c: Any, org_id: int, ns_id: int, deleted: list[Any]) -> None:
+        assert (org_id, ns_id) == (7, 9)
+        settled.append(deleted)
+
+    monkeypatch.setattr(store, "queue_page", queue_page)
+    monkeypatch.setattr(restore.embed_queue, "settle", settle)
+    monkeypatch.setattr(settings, "content_restore_queue_page_rows", 2)
+    assert await restore._settle_queue(object(), _entry()) == 3  # type: ignore[arg-type]
+    # Each read starts after the last row of the one before, whatever it found of it.
+    assert asked == [(None, 2), (rows[1], 2), (rows[3], 2), (rows[4], 2)]
+    assert settled == [[rows[0]], [rows[2], rows[3]], []]
 
 
 async def test_each_queued_models_unembedded_count_is_moved_to_an_exact_read(

@@ -4596,6 +4596,11 @@ settings:
   # [live]
   # content_restore_page_bytes: 67108864
 
+  # Queue rows a content shard's restore reads at once, with their heads, vectors and
+  # parked rows, while it deletes the rows of a namespace the drain has nothing to send
+  # for. Read at each namespace; the default is an estimate. [live]
+  # content_restore_queue_page_rows: 10000
+
   # The ClickHouse Cloud API, which the backup configuration of each content warehouse's
   # Cloud service is read from. [restart]
   # content_cloud_api_url: "https://api.clickhouse.cloud"

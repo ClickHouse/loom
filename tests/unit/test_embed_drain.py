@@ -15,8 +15,8 @@ the org's backlog, the writer's rows under the serving model or, while this proc
 embed that model, under the model a switch moves to; a model this process cannot embed with,
 a writer's batch still landing, an org whose model calls are held and an org past its daily
 budget or whose spend cannot be read hold no other chunk back; an embedder that fails leaves
-every unsent row queued. tests/integration/test_embed_drain_pg.py runs the statements on a
-shard and Postgres."""
+every unsent row queued; a pass leaves out a shard a restore replaced.
+tests/integration/test_embed_drain_pg.py runs the statements on a shard and Postgres."""
 
 from __future__ import annotations
 
@@ -1061,6 +1061,29 @@ async def test_an_embedder_that_fails_ends_the_pass_with_every_row_queued(
     assert [r["above"] is None for r in world.reads] == [True, False]
     base.down = None
     assert (await embed_drain.drain([1])).landed == 1 and world.queue == {}
+
+
+async def test_a_pass_walks_every_shard_but_one_a_restore_replaced(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    states = {1: "active", 2: content_directory.REPLACED, 3: "closed"}
+    shards = {
+        n: content_directory.Shard(n, "pooled", "", "w1", f"db{n}", s, 1 << 30)
+        for n, s in states.items()
+    }
+    turns: list[int] = []
+
+    async def registry() -> content_directory._Registry:
+        return content_directory._Registry(0, 0.0, shards, {})
+
+    async def turn(shard: int, *_args: Any) -> bool:
+        turns.append(shard)
+        return False
+
+    monkeypatch.setattr(content_directory, "registry", registry)
+    monkeypatch.setattr(embed_drain, "_turn", turn)
+    await embed_drain.drain()
+    assert sorted(turns) == [1, 3]
 
 
 async def test_an_org_whose_model_calls_are_held_waits_while_the_others_drain(

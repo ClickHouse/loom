@@ -160,6 +160,7 @@
  "content_rescore_round",
  "content_restore_page_bytes",
  "content_restore_page_rows",
+ "content_restore_queue_page_rows",
  "content_retrain_growth",
  "content_search_glossary",
  "content_shared_read_budgets",

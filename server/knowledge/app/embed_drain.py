@@ -3,10 +3,11 @@
 queued chunks to the content embedder and returns their vectors to their namespaces'
 writers.
 
-A pass gives the cell's shards turns, each an even share of the time the pass has left, from
-a shard this process's holder name picks, so the workers pods spread over them. A turn holds
-the shard's drain lease (`content-drain:<shard>`) and runs batches until its time is spent
-or the queue is empty; a shard another process drains is passed over.
+A pass gives every shard of the cell but those a restore replaced a turn, each an even share
+of the time the pass has left, from a shard this process's holder name picks, so the workers
+pods spread over them. A turn holds the shard's drain lease (`content-drain:<shard>`) and
+runs batches until its time is spent or the queue is empty; a shard another process drains
+is passed over.
 
 A turn's round-robin (`embed_drain.Fair`) runs over a window of the shard's orgs with queued
 chunks (`embed_queue.next_org`), from the org after the one it served last, as many as
@@ -207,15 +208,15 @@ def _rotated(shards: Sequence[int]) -> list[int]:
 
 
 async def drain(shards: Sequence[int] | None = None) -> Result:
-    """One pass over `shards`, every registered content shard by default, each turn an even
-    share of the time the pass has left. A shard whose turn failed sits out the rest of the
-    pass; an embedder that failed ends it."""
+    """One pass over `shards`, every content shard no restore replaced by default, each turn
+    an even share of the time the pass has left. A shard whose turn failed sits out the rest
+    of the pass; an embedder that failed ends it."""
     result = Result()
     refused = await org_registry.work_refused()
     if refused is None:
         return result
     if shards is None:
-        shards = sorted((await content_directory.registry()).shards)
+        shards = await content_directory.serving_shards()
     turns = _rotated(shards)
     pace = _Pace()
     left_work = failed = False

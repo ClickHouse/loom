@@ -3609,6 +3609,13 @@
           "type": "integer",
           "description": "Batch log rows a content shard's restore reads at once while it replays a namespace (docs/architecture/content-shards.md#restore), shared by its writer buckets as content_restore_page_bytes is: each bucket holds the rows it read until their batches are decided. One row is one batch, whose size no setting bounds. Read at each namespace; the default is an estimate."
         },
+        "content_restore_queue_page_rows": {
+          "default": 10000,
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Queue rows a content shard's restore reads at once, with their heads, vectors and parked rows, while it deletes the rows of a namespace the drain has nothing to send for. Read at each namespace; the default is an estimate."
+        },
         "content_retrain_growth": {
           "default": 2.0,
           "exclusiveMinimum": 1,
