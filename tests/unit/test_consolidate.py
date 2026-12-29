@@ -104,6 +104,8 @@ class World:
     admins_of: set[str] = field(default_factory=lambda: {SURVIVOR, TEAM})
     lines: dict[str, list[str]] = field(default_factory=lambda: {TEAM: [TEAM, SURVIVOR]})
     hidden: set[str] = field(default_factory=set)  # collections the caller may not list
+    under: list[str] = field(default_factory=lambda: [TEAM])  # those under the survivor's
+    unread: set[str] = field(default_factory=set)  # namespaces the gate refuses the caller
     withheld: set[str] = field(default_factory=set)  # stored addresses past a source's bound
     label_hidden: set[str] = field(default_factory=set)  # those the label condition hides
     homes: dict[str, str] = field(default_factory=dict)  # namespace -> its one live mirror
@@ -199,7 +201,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return w.lines.get(ns, [ns])
 
     async def below(org: str, ns: str) -> list[str]:
-        return [ns, TEAM]
+        return [ns, *w.under]
+
+    async def readable_among(org: str, nss: Any, *, unverified: str) -> list[str]:
+        return [ns for ns in nss if ns not in w.unread]
 
     async def grants_on(org: str, places: list[str]) -> list[tuple[str, str, int]]:
         w.grant_reads += 1
@@ -307,6 +312,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(labels, "repoint_items", repoint_items)
     monkeypatch.setattr(labels, "repoint_left", repoint_left)
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
+    monkeypatch.setattr(authz, "readable_among", readable_among)
     monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: True)
     monkeypatch.setattr(governance_journal, "record", record)
     monkeypatch.setattr(sources, "handle_knowledge_source_remove", remove)
@@ -429,6 +435,41 @@ def test_a_kept_registration_keeps_its_readers_and_an_offer_opens_it(world: Worl
     [offer] = out.offers
     assert offer.subject == "person:cy"
     assert [(o.namespace, o.name, o.items) for o in offer.opens] == [(TEAM, "wiki", 2)]
+
+
+def test_an_offer_opens_no_source_of_a_collection_its_caller_does_not_read(world: World) -> None:
+    """Fails when the dry run lists, under an offered grant, a source of a collection under
+    the survivor's that the gate refuses its caller, counts that source's items, or says
+    the grant opens more sources than listed on its account."""
+    world.under.append(OPS)
+    world.rows[(OPS, "notes")] = _src(OPS, "notes", tenant_key="notion:ws2")
+    world.held[f"source:notes@{OPS}"] = {"n1"}
+    world.unread.add(OPS)
+    [offer] = _call().offers
+    assert (offer.opens, offer.opens_truncated) == ([], False)
+    assert ("held_items", f"source:notes@{OPS}") not in world.reads
+    world.unread.clear()  # the same source, in a collection the caller reads
+    [offer] = _call().offers
+    assert [(o.namespace, o.name, o.items) for o in offer.opens] == [(OPS, "notes", 1)]
+
+
+def test_an_offer_opens_only_a_source_every_reader_of_its_namespace_reads(world: World) -> None:
+    """Fails when the dry run lists, under an offered grant, a source read per item or a
+    person's connected one, or counts its copies: a grant opens of them only what each
+    item's list admits, and their count is a figure a namespace's admin is not shown."""
+    drive = _src(TEAM, "drive", tenant_key="gdrive:d1", access="observed")
+    world.rows[(TEAM, "drive")] = drive
+    world.held[f"source-id:{drive.source_id}@{MIRROR}"] = {"d1", "d2"}
+    world.rows[(TEAM, "mine")] = _src(
+        TEAM, "mine", tenant_key="notion:ws3", credential_mode="connected", owner_subject="ann"
+    )
+    world.held[f"source:mine@{TEAM}"] = {"m1"}
+    world.rows[(TEAM, "notes")] = _src(TEAM, "notes", tenant_key="notion:ws2")
+    world.held[f"source:notes@{TEAM}"] = {"n1", "n2", "n3"}
+    [offer] = _call().offers
+    assert [(o.namespace, o.name, o.items) for o in offer.opens] == [(TEAM, "notes", 3)]
+    counted = {tag for read, tag in world.reads if read == "held_items"}
+    assert counted.isdisjoint({f"source-id:{drive.source_id}@{MIRROR}", f"source:mine@{TEAM}"})
 
 
 def test_a_per_item_copy_names_only_the_items_its_list_admits(world: World) -> None:
