@@ -691,22 +691,26 @@ async def _cut_slots(q: HybridSearchQuery) -> int:
     """The statements `_cut_nearest` sends at once at most, by what the request shows
     before its plan: the graph reads of the cut namespaces read through an index
     (`vector_index_read.page_reads`), more when label removals narrow them, beside one
-    scan for each scan method, whose ranking of complete copies reads its keys in as many
-    statements at once as a page's keyed read (`_held`) beside the scans of their
-    readable shadows, and the scans of the readable shadows of those read through an
-    index. The shadows are read by their own methods, for each precision a scan of the
-    chunks of those not filled and a ranking of the copy of those filled, whose keyed read
-    sends as many (`_shadow_parts`). Its plan's counts, before them, send fewer. The label
-    scope is the one the plan reads, loaded once for the request."""
+    scan for each scan method those namespaces can take, whose ranking of complete copies
+    reads its keys in as many statements at once as a page's keyed read (`_held`), and the
+    reads of their readable shadows. A shadow is read once, by a scan of its chunks or a
+    ranking of its copy, whose keyed read sends as many, and those of one precision and
+    place are read together (`_shadow_parts`), so few shadows send fewer than a read for
+    each part of each scan method and of the namespaces read through an index. A bound
+    that counted parts no shadow fills would pass the pool's own size, and the count
+    would never be sent. Its plan's counts, before them, send fewer. The label scope is
+    the one the plan reads, loaded once for the request."""
     # Imported here: the index read's module reads this one's query, hit and filters.
     from server.knowledge.app import vector_index_read
 
     cut = dataclasses.replace(q, namespaces=q.audience_withheld, audience_withheld=())
-    removals = (await label_scope.scope(q.org, cut.namespaces)).narrows
+    scope = await label_scope.scope(q.org, cut.namespaces)
     keyed = source_candidates.keyed_reads(int(q.top_k))
-    shadows = _SCAN_METHODS * (keyed + 1)
-    scans = _SCAN_METHODS * (keyed + shadows)
-    return vector_index_read.page_reads(cut, removals=removals) + scans + shadows
+    readable = len(label_scope.reads_shadows(scope, cut.namespaces))
+    parts = (_SCAN_METHODS + 1) * _SCAN_METHODS * (keyed + 1)
+    scans = min(_SCAN_METHODS, len(cut.namespaces)) * keyed
+    graphs = vector_index_read.page_reads(cut, removals=scope.narrows)
+    return graphs + scans + min(parts, readable * keyed)
 
 
 async def _cut_nearest(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:

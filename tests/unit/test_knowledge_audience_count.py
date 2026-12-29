@@ -481,29 +481,17 @@ async def test_a_count_beside_a_page_is_bounded_and_never_fails_it(
     assert stopped.is_set()
 
 
-# The reads of the readable shadows beside one scan: for each precision, the scan of the
-# unfilled ones' chunks and the ranking of the filled ones' copy, whose 135 candidate keys
-# of a page of 125 rows take three keyed reads.
-_SHADOW_READS = 2 * (1 + 3)
-
-
 @pytest.mark.parametrize(
     ("unheld", "over", "slots"),
     [
         # A page of 125 rows reads its 135 candidate keys in three keyed reads, in the
-        # graph read and in each of the exact and the codes-first scans of the copy,
-        # each scan beside the reads of the shadows, and the shadows of the graph's
-        # namespaces in as many more.
-        ({}, {}, 3 + 2 * (3 + _SHADOW_READS) + _SHADOW_READS),
+        # graph read and in the one scan of the copy one namespace takes.
+        ({}, {}, 3 + 3),
         # Removals on a cut namespace form two more groups, which a short page sends to
         # the rest of their candidates in up to eight keyed reads each.
-        ({"s": ("acme/private",)}, {}, 3 + 16 + 2 * (3 + _SHADOW_READS) + _SHADOW_READS),
+        ({"s": ("acme/private",)}, {}, 3 + 16 + 3),
         # A filter puts every leg in one group, whose short page reads up to eight at once.
-        (
-            {"s": ("acme/private",)},
-            {"tags": ["policy"]},
-            8 + 2 * (3 + _SHADOW_READS) + _SHADOW_READS,
-        ),
+        ({"s": ("acme/private",)}, {"tags": ["policy"]}, 8 + 3),
     ],
     ids=["plain", "removals", "filtered"],
 )
@@ -514,11 +502,9 @@ async def test_a_full_pool_sends_no_cut_read_and_serves_the_page(
     slots: int,
 ) -> None:
     """The cut read asks for a slot for each statement it can send at once, by what the
-    request shows before its plan: a scan per scan method, each with the keyed reads of
-    its ranking of the copy and the reads of the readable shadows beside it at each
-    precision, the reads of the readable shadows of the namespaces read through an index
-    at each precision too, and the keyed reads of the groups of graph legs it can form;
-    with no room it is not sent, and the page is served."""
+    request shows before its plan: the keyed reads of the ranking of the copy, and those
+    of the groups of graph legs it can form; with no room it is not sent, and the page is
+    served."""
     from server.core import label_scope
 
     async def scope(org: str, targets: Any) -> label_scope.LabelScope:
@@ -1004,6 +990,40 @@ async def test_the_shadow_of_a_cut_namespace_is_counted_beside_its_cut_read(
         "label": {("s~derived", "doc/w1")},
     }
     assert not tally.audience_uncounted
+
+
+@pytest.mark.parametrize(
+    ("cut", "shadows", "slots"),
+    [
+        # Eight keyed reads for each scan of a page of 500 rows, whose methods the
+        # namespaces fill, and as many for each shadow the request reads.
+        (("s",), [], 8),
+        (("s", "t"), [], 16),
+        (("s",), ["s~derived"], 16),
+        (("s", "t", "u"), ["s~derived", "t~derived"], 32),
+        # Every part of every scan method, once the shadows can fill them.
+        (("s", "t"), [f"n{i}~derived" for i in range(20)], 16 + 54),
+    ],
+)
+async def test_the_cut_read_reserves_slots_for_the_shadows_it_reads(
+    monkeypatch: pytest.MonkeyPatch, cut: tuple[str, ...], shadows: list[str], slots: int
+) -> None:
+    """Fails when the cut read asks the pool for the statements of shadows the request
+    does not read: at a page of 500 rows they alone pass a pool of the default size, so no
+    count is ever sent and every answer for an audience is short of one."""
+    from server.settings import Settings
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=tuple(sorted(targets)))
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(label_scope, "reads_shadows", lambda _scope, _targets: shadows)
+    assert (
+        await search._cut_slots(dataclasses.replace(_query(audience_withheld=cut), top_k=500))
+        == slots
+    )
+    if len(shadows) <= 2:
+        assert slots <= Settings.model_fields["ch_pool_maxsize"].default // 2
 
 
 async def test_a_label_count_that_fails_leaves_the_page_and_its_shadow_uncounted(
