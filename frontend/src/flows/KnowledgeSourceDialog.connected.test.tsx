@@ -300,6 +300,41 @@ describe("connected account to document source", () => {
     },
   );
 
+  // Fails when All file types, ticked on a connected Drive source, sends fewer kinds than
+  // the server reads, or the field does not say when its audio and video are transcribed.
+  // The route's warnings on Check are the case above's.
+  it("All file types on a connected source sends every kind and says when audio and video are transcribed", async () => {
+    open();
+    await fill();
+    fireEvent.click(screen.getByRole("checkbox", { name: "All file types" }));
+    expect(screen.getByRole("textbox", { name: "File types to pull" })).toHaveAccessibleDescription(
+      expect.stringContaining(
+        "Every audio and video file is pulled, whatever its extension, and transcribed where this deployment has a speech-to-text service it can run or pay for and a daily quota above 0 for this namespace; Check warns when it has none.",
+      ),
+    );
+    await check();
+    const [id, form, dry] = vi.mocked(addKnowledgeSource).mock.calls[0];
+    expect(sourceAddBody(id.org, id.namespace, form, dry)).toMatchObject({
+      credential_mode: "connected",
+      include: [
+        "docs",
+        "slides",
+        "pdf",
+        "pptx",
+        "docx",
+        "sheets",
+        "xlsx",
+        "md",
+        "txt",
+        "csv",
+        "html",
+        "audio",
+        "video",
+      ],
+      dry_run: true,
+    });
+  });
+
   it.each(["missing", "reordered"])("does not check access for a %s preview result", async (problem) => {
     open();
     await fill();

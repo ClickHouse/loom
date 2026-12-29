@@ -3,10 +3,11 @@
 queued chunks to the content embedder and returns their vectors to their namespaces'
 writers.
 
-A pass gives the cell's shards turns, each an even share of the time the pass has left, from
-a shard this process's holder name picks, so the workers pods spread over them. A turn holds
-the shard's drain lease (`content-drain:<shard>`) and runs batches until its time is spent
-or the queue is empty; a shard another process drains is passed over.
+A pass gives every shard of the cell but those a restore replaced a turn, each an even share
+of the time the pass has left, from a shard this process's holder name picks, so the workers
+pods spread over them. A turn holds the shard's drain lease (`content-drain:<shard>`) and
+runs batches until its time is spent or the queue is empty; a shard another process drains
+is passed over.
 
 A turn's round-robin (`embed_drain.Fair`) runs over a window of the shard's orgs with queued
 chunks (`embed_queue.next_org`), from the org after the one it served last, as many as
@@ -76,7 +77,7 @@ from server.knowledge.domain.segments import Segment
 from server.knowledge.store import content_metering, source_keys
 from server.knowledge.store import embed_queue as store
 from server.knowledge.store.content_vectors import unembedded_metric
-from server.knowledge.store.embed_queue import ChunkKey, Cursor, Queued, VersionKey
+from server.knowledge.store.embed_queue import ChunkKey, Cursor, Queued, QueueRow, VersionKey
 from server.llm import customer
 from server.llm.identity import Attribution
 from server.settings import settings
@@ -207,15 +208,15 @@ def _rotated(shards: Sequence[int]) -> list[int]:
 
 
 async def drain(shards: Sequence[int] | None = None) -> Result:
-    """One pass over `shards`, every registered content shard by default, each turn an even
-    share of the time the pass has left. A shard whose turn failed sits out the rest of the
-    pass; an embedder that failed ends it."""
+    """One pass over `shards`, every content shard no restore replaced by default, each turn
+    an even share of the time the pass has left. A shard whose turn failed sits out the rest
+    of the pass; an embedder that failed ends it."""
     result = Result()
     refused = await org_registry.work_refused()
     if refused is None:
         return result
     if shards is None:
-        shards = sorted((await content_directory.registry()).shards)
+        shards = await content_directory.serving_shards()
     turns = _rotated(shards)
     pace = _Pace()
     left_work = failed = False
@@ -603,7 +604,7 @@ async def _drop_retired(batch: _Batch, retired: Sequence[Queued]) -> None:
     """Delete the queue rows of `retired`, chunks of an id their namespace's name no longer
     holds (a namespace erasure gives the name a fresh one), unsent. Their counts stay under
     that id, which no search reads."""
-    rows: dict[tuple[int, int], list[tuple[int, bytes, int, int, str]]] = defaultdict(list)
+    rows: dict[tuple[int, int], list[QueueRow]] = defaultdict(list)
     for q in retired:
         rows[q.org_id, q.key[1]] += [(at, *q.key[2:], m) for at, m in q.rows]
     for (org_id, ns_id), found in sorted(rows.items()):
@@ -916,9 +917,7 @@ async def _settle(
     await store.meter(batch.client, metered)
 
 
-async def _backlog_rows(
-    batch: _Batch, entry: Entry, rows: Sequence[tuple[int, bytes, int, int, str]]
-) -> int:
+async def _backlog_rows(batch: _Batch, entry: Entry, rows: Sequence[QueueRow]) -> int:
     """How many of the namespace's queue rows `rows` are its org's backlog, which a sync
     turn's backpressure reads (`content_backpressure.backlog_models`): those under its
     serving model, or, while this process cannot embed that model, those under the model it
@@ -933,7 +932,7 @@ async def _backlog_rows(
     return len(mine)
 
 
-def _queue_rows(rows: Iterable[tuple[Queued, str]]) -> list[tuple[int, bytes, int, int, str]]:
+def _queue_rows(rows: Iterable[tuple[Queued, str]]) -> list[QueueRow]:
     """The queue rows of `rows`, each a chunk and one of its models, by their key after the
-    namespace: (queued at, doc_key, content_version, chunk, model)."""
+    namespace (`QueueRow`)."""
     return [(at, *q.key[2:], m) for q, m in rows for at, model in q.rows if model == m]

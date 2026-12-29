@@ -532,6 +532,19 @@ def _fed(name: str = "threads") -> KnowledgeSource:
     )
 
 
+def _bounded_terms(monkeypatch: pytest.MonkeyPatch, src: KnowledgeSource) -> dict[str, str]:
+    """`src`'s card terms, which bound its copies to seven days, as every card read
+    answers them; a case may change them in place."""
+    card = (src.namespace, src.name, src.source_id)
+    terms = {"terms_override": json.dumps({"storage": "bounded", "bounded_days": 7})}
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {card: terms} if card in [tuple(k) for k in keys] else {}
+
+    monkeypatch.setattr(rolling_sweep.source_windows.catalog_store, "read_cards", read_cards)
+    return terms
+
+
 async def test_a_worker_fed_source_under_bounded_terms_is_purged_and_never_fetched(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -541,13 +554,7 @@ async def test_a_worker_fed_source_under_bounded_terms_is_purged_and_never_fetch
     under terms with no bound is not swept."""
     src = _fed()
     world = World(monkeypatch, src)
-    card = (src.namespace, src.name, src.source_id)
-    terms = {"terms_override": json.dumps({"storage": "bounded", "bounded_days": 7})}
-
-    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
-        return {card: terms} if card in [tuple(k) for k in keys] else {}
-
-    monkeypatch.setattr(rolling_sweep.source_windows.catalog_store, "read_cards", read_cards)
+    terms = _bounded_terms(monkeypatch, src)
     world.rolling_since(src)
     tag = copy_tag(src)
     expire = rolling.Rolling(7, True).expire_age
@@ -797,12 +804,7 @@ async def test_an_old_copy_of_a_worker_fed_source_counts_no_overdue(
     purge, and nothing is behind."""
     src = _fed()
     world = World(monkeypatch, src)
-    terms = {"terms_override": json.dumps({"storage": "bounded", "bounded_days": 7})}
-
-    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
-        return {tuple(k): terms for k in keys}
-
-    monkeypatch.setattr(rolling_sweep.source_windows.catalog_store, "read_cards", read_cards)
+    _bounded_terms(monkeypatch, src)
     world.rolling_since(src)
     window = rolling.worker_window(Terms("bounded", 7))
     assert window is not None
@@ -899,13 +901,7 @@ async def test_a_worker_fed_namespace_sources_decisions_are_stamped_under_bounde
     decision citing one would outlive the window."""
     src = _fed()
     world = World(monkeypatch, src)
-    card = (src.namespace, src.name, src.source_id)
-    terms = {"terms_override": json.dumps({"storage": "bounded", "bounded_days": 7})}
-
-    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
-        return {card: terms} if card in [tuple(k) for k in keys] else {}
-
-    monkeypatch.setattr(rolling_sweep.source_windows.catalog_store, "read_cards", read_cards)
+    _bounded_terms(monkeypatch, src)
     world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
     cited = assigned_uri(src.source_id, "conv-1")
     world.edges = [
@@ -1001,13 +997,7 @@ async def test_a_worker_fed_mirrored_sources_decisions_in_its_mirror_are_stamped
     namespace, where a worker-fed source keeps it wherever its copies live."""
     src = replace(_fed(), access=MIRRORED_ACCESS, mirror=MIRROR)
     world = World(monkeypatch, src)
-    card = (src.namespace, src.name, src.source_id)
-    terms = {"terms_override": json.dumps({"storage": "bounded", "bounded_days": 7})}
-
-    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
-        return {card: terms} if card in [tuple(k) for k in keys] else {}
-
-    monkeypatch.setattr(rolling_sweep.source_windows.catalog_store, "read_cards", read_cards)
+    _bounded_terms(monkeypatch, src)
     world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
     earlier = "11111111-2222-4333-8444-000000000009"
     world.edges = [
@@ -1040,13 +1030,7 @@ async def test_a_worker_fed_sources_edges_are_read_whole_while_a_build_that_reco
     after the read would outlive the window. A native source's read is not held to it."""
     src, drive = replace(_fed(), access=MIRRORED_ACCESS, mirror=MIRROR), _src()
     world = World(monkeypatch, src, drive)
-    card = (src.namespace, src.name, src.source_id)
-    terms = {"terms_override": json.dumps({"storage": "bounded", "bounded_days": 7})}
-
-    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
-        return {card: terms} if card in [tuple(k) for k in keys] else {}
-
-    monkeypatch.setattr(rolling_sweep.source_windows.catalog_store, "read_cards", read_cards)
+    _bounded_terms(monkeypatch, src)
     for s in (src, drive):
         world.rolling_since(s, NOW - FORCED_SWEEP_EVERY)
     world.terms, world.unranged_live = True, True
@@ -1088,13 +1072,7 @@ async def test_a_worker_fed_sources_cut_read_resumes_while_a_build_that_records_
     monkeypatch.setattr(decision_lineage, "MARK_PAGE", 2)
     src = _fed()
     world = World(monkeypatch, src)
-    card = (src.namespace, src.name, src.source_id)
-    terms = {"terms_override": json.dumps({"storage": "bounded", "bounded_days": 7})}
-
-    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
-        return {card: terms} if card in [tuple(k) for k in keys] else {}
-
-    monkeypatch.setattr(rolling_sweep.source_windows.catalog_store, "read_cards", read_cards)
+    _bounded_terms(monkeypatch, src)
     world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
     world.terms, world.unranged_live = True, True
     uris = [assigned_uri(src.source_id, f"conv-{n}") for n in range(5)]
@@ -1118,6 +1096,58 @@ async def test_a_worker_fed_sources_cut_read_resumes_while_a_build_that_records_
     assert world.calls["edges_of_source"][0] == ("", "")
     assert _stamped(world) == ["decision:00"]
     assert world.failures == []
+
+
+async def test_a_cut_read_resumed_once_a_build_that_records_no_range_stopped_does_not_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a read of a worker-fed source's edges, cut while a build that reads no
+    window of it may write and resumed once that build stopped, counts as complete: it
+    began before the build's last write, which may have mined behind the cut. The read
+    from the first edge after it counts, and the next sweep reads no edge."""
+    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 2)
+    src = _fed()
+    world = World(monkeypatch, src)
+    _bounded_terms(monkeypatch, src)
+    world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
+    world.terms, world.unranged_live = True, True
+    uris = [assigned_uri(src.source_id, f"conv-{n}") for n in range(3)]
+    world.edges = [_edge(f"decision:{n}", u, source_name=src.name) for n, u in enumerate(uris)]
+    world.cut_after = ("set_edge_state", 1)
+    assert (await world.sweep()).behind
+    world.cut_after, world.unranged_live = None, False
+    first_reads = []
+    for _ in range(3):
+        world.now += rolling_sweep.SWEEP_EVERY
+        world.calls.clear()
+        await world.sweep()
+        first_reads.append(world.calls["edges_of_source"][:1])
+    assert first_reads == [[("decision:1", uris[1])], [("", "")], []]
+    assert world.failures == []
+
+
+async def test_a_cut_read_an_older_process_may_have_written_after_starts_from_the_first_edge(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read by revision the deadline cut resumes past its last page although
+    an older process ran after it began: that process's cascade may have kept a decision
+    the read stamped on an earlier page, which only a read from the first edge turns live."""
+    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 2)
+    src = _drive(world)
+    world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
+    world.terms = True
+    world.edges = [_edge(f"decision:{n}", f"https://example.com/{n}") for n in range(3)]
+    world.cut_after = ("set_edge_state", 1)
+    assert (await world.sweep()).behind and _stamped(world) == ["decision:0", "decision:1"]
+    # Between the two sweeps an older build runs, and its cascade keeps the first decision.
+    world.older_beat = NOW + timedelta(minutes=30)
+    world.edges[0] = replace(world.edges[0], state="kept", kept_by="pinned")
+    world.cut_after = None
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    tally = await world.sweep()
+    assert world.calls["edges_of_source"][0] == ("", "")
+    assert _stamped(world) == ["decision:0", "decision:2"] and tally.decisions_restated == 1
 
 
 async def test_a_cut_stamping_resumes_past_its_last_page(

@@ -263,9 +263,14 @@ def _at_least_read_class(seconds: float) -> Iterator[None]:
 
 
 async def _read(ns: _Marked, step: RecountStep, deadline: float) -> Corrections:
+    return await _corrections(ns.client, ns.mark.org_id, ns.mark.ns_id, step, deadline)
+
+
+async def _corrections(
+    c: ch.ContentShardClient, org_id: int, ns_id: int, step: RecountStep, deadline: float
+) -> Corrections:
     """A step's corrections: its term range in one statement, and each heavy term's counts
     summed over its document-key slices, less what `term_df` holds of it."""
-    c, org_id, ns_id = ns.client, ns.mark.org_id, ns.mark.ns_id
     heavy = [term for term, _ in step.heavy]
     with _until(deadline):
         rows = await store.recount(c, org_id, ns_id, step.lo, step.hi, heavy)
@@ -439,14 +444,36 @@ async def _sweep(ns: _Marked, reads: _Reads, result: Result) -> bool:
     return read
 
 
+async def recount_now(c: ch.ContentShardClient, org_id: int, ns_id: int, run: str) -> int:
+    """Recount one namespace's `term_df` from its live postings at once: every step read
+    and its corrections written as soon as read, with no settle and no mark. Only for a
+    namespace no batch writes meanwhile: a restore's, which holds its writer leases. `run`
+    names the restore in the corrections' deduplication tokens. The corrections written."""
+    span = settings.knowledge_content_recount_range_postings
+    found = await store.plan(c, org_id, ns_id, span)
+    written = 0
+    for step in recount_steps(found.postings, found.heavy, span, 0, LAST_TERM):
+        corrections = await _corrections(c, org_id, ns_id, step, math.inf)
+        rows = [
+            TermCount(org_id, ns_id, term, level, *counts)
+            for (term, level), counts in sorted(corrections.items())
+        ]
+        if rows:
+            digest = hashlib.sha256(repr(rows).encode()).hexdigest()[:32]
+            token = f"term_df:restore:{run}:{org_id}:{ns_id}:{step.lo}:{digest}"
+            await store.insert_term_counts(c, rows, token)
+            written += len(rows)
+    return written
+
+
 async def recount(shards: Sequence[int] | None = None) -> Result:
-    """One pass over `shards`, every registered content shard by default."""
+    """One pass over `shards`, every content shard no restore replaced by default."""
     result = Result()
     refused = await org_registry.work_refused()
     if refused is None:
         return result
     if shards is None:
-        shards = sorted((await content_directory.registry()).shards)
+        shards = await content_directory.serving_shards()
     marked: list[_Marked] = []
     for shard in shards:
         pass_context.check_stop()
@@ -496,4 +523,4 @@ async def recount(shards: Sequence[int] | None = None) -> Result:
     return result
 
 
-__all__ = ["Result", "recount"]
+__all__ = ["Result", "recount", "recount_now"]

@@ -2094,18 +2094,35 @@ was queued, counted as `documents_pending` is. The row stays active and keeps it
 `worker:knowledge-source-sync`, not the actor of the token that uploaded it. This is
 the one exception to the rule that a row's `actor` is the caller's
 ([invariants](memory-architecture.md#invariants)). The server sets it, never a request
-field, and only in the `put` handler after the turn is proved on an assigned source, so
-no other op writes as that actor. Ownership, counts and retirement find a source's
-copies by that actor inside the source's key range, and a document a member wrote at an
-address of that form keeps the member's actor, so one fixed actor is what keeps the two
-apart whichever worker subject the source is assigned to. The row still names who
-uploaded it: its metadata holds the worker subject as `source_worker_subject`. A
+field: in the `put` handler after the turn is proved on an assigned source, and in the
+two jobs that hold the source's turn lease (below). Ownership, counts and retirement
+find a source's copies by that actor inside the source's key range, and a document a
+member wrote at an address of that form keeps the member's actor, so one fixed actor is
+what keeps the two apart whichever worker subject the source is assigned to. The row
+still names who uploaded it: its metadata holds the worker subject as `source_worker_subject`. A
 writer's re-save of a copy's own text keeps the sync's actor on the row, so it is held
 to the copy's `source:*` tags and to the `source_*` keys of its metadata
 (`SOURCE_TAGS_LOCKED`, `SOURCE_METADATA_LOCKED`): what a row of that actor says of its
 source is what the sync recorded, and a search hit's `synced_from` reads it from there.
 A copy is `imported`, so the mining workers, which read conversation content, never
 mine it.
+
+**A job under the turn lease.** Two jobs write a source's copies without a turn: the
+media job that writes the transcript of a worker's audio or video original, which a
+proved turn's put queued, and a namespace admin's mail upload for a mailbox ([mail
+sources](../guides/mail-sources.md#uploading-mail)). Each holds the source's turn lease
+while it writes, so no turn writes beside it, and writes as the sync worker's actor. A
+mail upload's copy is the source's own: the reads scoped to that actor, the renewal of
+its list at a turn's end once it is off its mailbox's members or half the source's bound
+old, and the source's removal treat it
+as every other copy, and a document a member wrote at its address keeps the member's
+actor, so the upload's write there is refused (`source_address_taken`). The uploader is
+recorded in the audit log instead: one `knowledge.ingest` row for each part the job
+stores, written as soon as the part is stored, so a job or a thread's write stopped later
+leaves no stored part without one, under the uploader's actor, naming the source, the
+part's address hash, the mailbox's hash and the job. The
+copy itself names nobody who uploaded it, so no erasure has to find the uploader on it,
+and the audit log outlives every erasure.
 
 **Pacing.** The worker calls its upstream itself, so a turn paces its reader's steps,
 each a page of the listing, a fetch, or a removal or move check, to a share of the worker
@@ -8633,8 +8650,9 @@ The redirect URI to register with each store is
   live mirror sets it ([access follows the source](#access-follows-the-source)).
 - N-1 never operates on a source it cannot honour: such a source is stored with `kind`
   empty.
-- Only a proved turn on an assigned source writes as the sync worker's actor, and that
-  copy names the worker subject that uploaded it
+- Only a proved turn on an assigned source, or a job holding the source's turn lease,
+  writes as the sync worker's actor. A turn's copy names the worker subject that uploaded
+  it, and a mail upload's copy has an audit row that names its uploader
   ([a worker subject's turn](#a-worker-subjects-turn)).
 - No copy of an assigned source is retired on the evidence of a listing that was
   partial, failed or empty.

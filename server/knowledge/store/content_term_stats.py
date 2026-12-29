@@ -105,6 +105,15 @@ WHERE _partition_id = {partition:String} AND org_id IN {orgs:Array(UInt64)}
   AND (org_id, ns_id, term) <= ({org_id:UInt64}, {ns_id:UInt64}, {term:UInt64})
 """
 _DROP = "ALTER TABLE term_changes DROP PARTITION ID {partition:String}"
+# A page of one namespace's terms from a term on, with their counts as `term_df` sums them:
+# a restored namespace's rollup, refreshed whole before it serves.
+NAMESPACE_PAGE_SQL = f"""
+SELECT org_id, ns_id, term, chunks, postings, crossings FROM (
+    {stats_sql("org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND term >= {start:UInt64}")}
+)
+ORDER BY term
+LIMIT {{page:UInt32}}
+"""
 
 
 @dataclass(frozen=True)
@@ -161,6 +170,16 @@ async def carry(
         await c.execute(
             _CARRY_ORGS, {"partition": hour.partition, "orgs": part, **_key_params(after)}
         )
+
+
+async def namespace_page(
+    c: ch.ContentShardClient, org_id: int, ns_id: int, start: int, size: int
+) -> list[dict[str, Any]]:
+    """The next page of a namespace's terms from term `start` on, at most `size` of them,
+    with their counts, in term order (`NAMESPACE_PAGE_SQL`)."""
+    return await c.query_all(
+        NAMESPACE_PAGE_SQL, {"org_id": org_id, "ns_id": ns_id, "start": start, "page": size}
+    )
 
 
 async def drop_hour(c: ch.ContentShardClient, hour: Hour) -> None:

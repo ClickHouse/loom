@@ -1,0 +1,36 @@
+{
+  "live_ops": [
+    {
+      "name": "search_mail",
+      "description": "The caller's own mail whose text holds the words, newest first.",
+      "kind": "search",
+      "credential_mode": "connected",
+      "call": {
+        "tool": "search_mail",
+        "arguments": {"query": {"$param": "query"}, "since": {"$param": "since"}}
+      },
+      "result_path": "$.messages",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {"type": "string", "maxLength": 200, "description": "The words to find."},
+          "since": {
+            "type": "string",
+            "maxLength": 40,
+            "description": "Only mail sent on or after this date."
+          }
+        },
+        "required": ["query"],
+        "additionalProperties": false
+      },
+      "golden": {"query": "launch"},
+      "columns": [
+        {"name": "sender", "path": "$.from"},
+        {"name": "subject", "path": "$.subject"},
+        {"name": "sent_at", "path": "$.date"},
+        {"name": "link", "path": "$.link"}
+      ],
+      "item": {"id": "link", "title": "subject", "url": "link"}
+    }
+  ]
+}

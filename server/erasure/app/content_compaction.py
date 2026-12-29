@@ -90,9 +90,9 @@ class Result:
 
 
 async def run(only: Collection[int] | None = None) -> Result:
-    """One pass over every registered content shard, or over those of `only`."""
+    """One pass over every content shard no restore replaced, or over those of `only`."""
     result = Result()
-    shards = set((await content_directory.registry()).shards)
+    shards = set(await content_directory.serving_shards())
     if only is not None:
         shards &= set(only)
     for shard_id in sorted(shards):

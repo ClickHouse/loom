@@ -40,9 +40,12 @@ keys, so no document changes shard, and inserts the new buckets' lease rows rele
 
 A row's `state` is `active`, `moving` (its `target` holds the move's entries, in `shard`'s
 form), `restoring` or `dropping`; `target` is empty in every state but `moving`. A move's
-target names shards the namespace may use: never another org's dedicated shard or a closed
-one. A row changes only with its namespace's placement: creation, a move, a split, a change
-of writer buckets, a drop or a restore. A write batch never changes it.
+target names shards the namespace may use: never another org's dedicated shard or one that
+is not `active`. A shard is `active`, `closed` (it takes no new namespace) or `replaced`: a
+[whole shard's restore](content-shards.md#restore) moved its namespaces to the shard it
+registered, and no pass, backup or check reaches it again. A row changes only with its
+namespace's placement: creation, a move, a split, a change of writer buckets, a drop or a
+restore. A write batch never changes it.
 
 ## Ids
 
