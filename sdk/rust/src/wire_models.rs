@@ -10156,6 +10156,23 @@ pub struct Alternate {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum LinkAlertRelation {
+    #[serde(rename = "supersedes")]
+    Supersedes,
+    #[serde(rename = "contradicts")]
+    Contradicts,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LinkAlert {
+    pub relation: LinkAlertRelation,
+    #[serde(rename = "ref")]
+    pub r#ref: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum KnowledgeSearchHitCodeState {
     #[serde(rename = "")]
     Empty,
@@ -10369,6 +10386,10 @@ pub struct KnowledgeSearchHit {
     pub keys_matched: Vec<String>,
     #[serde(default = "default_knowledge_search_hit_glossary_name")]
     pub glossary_name: String,
+    #[serde(default = "default_knowledge_search_hit_link_score")]
+    pub link_score: Option<f64>,
+    #[serde(default = "default_knowledge_search_hit_link_alerts")]
+    pub link_alerts: Vec<LinkAlert>,
     #[serde(default = "default_knowledge_search_hit_noise")]
     pub noise: bool,
     #[serde(default = "default_knowledge_search_hit_hidden_spans")]
@@ -11320,6 +11341,12 @@ pub struct KnowledgeSearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub link_graph: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub glossary: Option<bool>,
     #[serde(
         default,
@@ -11465,6 +11492,7 @@ impl KnowledgeSearchInput {
             rerank: None,
             brute_force: None,
             known_as_of: None,
+            link_graph: None,
             glossary: None,
             glossary_namespaces: None,
             live_sources: None,
@@ -11704,6 +11732,10 @@ impl KnowledgeSearchInput {
     }
     pub fn known_as_of_null(mut self) -> Self {
         self.known_as_of = Some(None);
+        self
+    }
+    pub fn link_graph(mut self, link_graph: bool) -> Self {
+        self.link_graph = Some(link_graph);
         self
     }
     pub fn glossary(mut self, glossary: bool) -> Self {

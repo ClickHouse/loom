@@ -1806,6 +1806,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `rerank` | `str` | `''` | Reranker for the fused head: "" = the deployment default (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:&lt;model>]", "builtin:cohere[:&lt;model>]", "builtin:local[:&lt;alias>]" or an endpoint name in… |
 | `brute_force` | `bool` | `False` | Rank this request by the exact scan of every namespace, whatever its method: slower, highest recall; coverage names it `requested`. |
 | `known_as_of` | `datetime \| None` | `None` | Record time: search the passages `namespace` served at that instant, ranked with today's model, with a `coverage` block. |
+| `link_graph` | `bool` | `False` | Add passages one link from the hits and flag explicit replacements and conflicts. |
 | `glossary` | `bool` | `False` | Experimental: also return, after the hits, passages that hold another name of a governed definition the query names (docs/features/knowledge.md). |
 | `glossary_namespaces` | `list[str]` | *(computed)* | With `glossary`: the namespaces whose definitions are compared (at most 8, `@me` the caller's personal collection), each one the caller may read, else the call is refused (403). |
 | `live_sources` | `list[LiveSourceRef]` | *(computed)* | Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. |
@@ -1832,6 +1833,7 @@ Options this op takes and [`search.query`](search.md#searchquery) does not:
 | `glossary` | A block of definitions after the hits, which a fused answer has no place for. |
 | `glossary_namespaces` | The namespaces the glossary compares. |
 | `include_hidden` | A person's HTTP-only option, refused to agents and over MCP. |
+| `link_graph` | Ranks neighbors of the document hits on the knowledge.search page. |
 | `live_sources` | The connected-source search; search.query asks connected sources with live. |
 | `machine_authored` | search.query ranks passages bots or agents wrote after the rest. |
 | `since_seconds` | The relative form of since; search.query takes the instant. |

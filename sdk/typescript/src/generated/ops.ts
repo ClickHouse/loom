@@ -13996,6 +13996,7 @@ export interface KnowledgeSearchInput {
   rerank?: string;
   brute_force?: boolean;
   known_as_of?: string | null;
+  link_graph?: boolean;
   glossary?: boolean;
   glossary_namespaces?: string[];
   /** Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. Empty runs  */
@@ -14064,6 +14065,8 @@ export interface SearchHit {
   locator?: Record<string, unknown> | null;
   keys_matched?: string[];
   glossary_name?: string;
+  link_score?: number | null;
+  link_alerts?: LinkAlert[];
   noise?: boolean;
   hidden_spans?: number;
   synced_from?: SyncedFrom | null;
@@ -14100,6 +14103,11 @@ export interface Alternate {
   title?: string;
   synced_from?: SyncedFrom | null;
   why: "same_text" | "same_link" | "replaced";
+}
+
+export interface LinkAlert {
+  relation: "supersedes" | "contradicts";
+  ref: string;
 }
 
 export interface CodeLink {

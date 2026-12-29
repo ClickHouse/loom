@@ -229,6 +229,7 @@ def _as_served(hit: _SearchHit, ref: Mapping[str, Any], *, recent: bool) -> None
     of a hit a search ordered by date served unscored."""
     hit.ranked_by = ref.get("ranked_by")
     hit.siblings_folded = int(ref.get("siblings_folded") or 0)
+    hit.link_score = ref.get("link_score")
     hit.glossary_name = str(ref.get("glossary_name") or "")
     if recent:
         hit.source = UNSCORED_SOURCE

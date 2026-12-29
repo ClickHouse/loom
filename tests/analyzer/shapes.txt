@@ -7217,6 +7217,7 @@ db3bc9731bda	SELECT namespace, name, toString(source_id) AS source_id, created_a
 db3c3a4514c8	SELECT * FROM loom.machine_identities FINAL WHERE name > {after:String} ORDER BY name LIMIT {limit:UInt32}
 db4c9fd26e8d	SELECT count() AS n FROM loom.shared_versions WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 db4f60ab882a	SELECT count() AS n, uniqExact(scope, item_key, version) AS keys, countIf((scope, item_key, version) NOT IN (SELECT ?, arrayStringConcat([hex(kind), leftPad(hex(number), ?, ?)], ?), version FROM loom.
+db588d7a9cad	SELECT namespace, source_uri, content_sha256, doc_version, tombstoned_at, arrayMap(l -> [l.target_namespace, l.target_uri, l.alt_uri], md_links) AS targets FROM loom.document_parses FINAL WHERE org =
 db5a5fbbe345	SELECT c.agent AS agent, c.user_id AS user_id, c.session_id AS session_id, c.chunk_index AS chunk_index, c.parent_memory_key AS parent_memory_key, cosineDistance(c.embedding, {q:Array(Float32)}) AS di
 db5bddd1375b	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stems:Array(String)}, s), arrayDistinct(arrayMap( t -> stem(t, ?), splitByChar(?, translate(lower(memory_key), ?, ?))))) AS ks, arrayResi
 db697f963e5d	SELECT count() AS n FROM loom.llm_response_cache WHERE org = {org:String} AND has(window_keys, {key:String})

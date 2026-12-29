@@ -2725,7 +2725,7 @@ async def test_a_page_serves_a_document_hit_as_the_first_answer_did(
                 "siblings_folded": 2,
             },
         ),
-        (2, {"ns": NS, "uri": "doc://b", "ranked_by": "fusion"}),
+        (2, {"ns": NS, "uri": "doc://b", "ranked_by": "link_graph", "link_score": 1.25}),
         (
             3,
             {
@@ -2745,11 +2745,12 @@ async def test_a_page_serves_a_document_hit_as_the_first_answer_did(
     assert (narrowed.span, narrowed.span_start, narrowed.span_end) == ("The plan holds.", 19, 34)
     assert narrowed.span_similarity == 0.8
     assert (whole.span, whole.span_end) == ("", 0) and failed == 0
+    assert whole.link_score == 1.25 and parked._shown(whole)["link_score"] == 1.25
     assert [
         (h.ranked_by, h.siblings_folded, h.glossary_name) for h in (narrowed, whole, named)
     ] == [
         ("rerank:acme-rerank", 2, ""),
-        ("fusion", 0, ""),
+        ("link_graph", 0, ""),
         ("fusion", 0, "SLO"),
     ]
     assert {h.source for h in (narrowed, whole, named)} == {"knowledge"}

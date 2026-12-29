@@ -165,6 +165,7 @@ async def test_a_hit_another_step_placed_keeps_its_slot_and_carries_no_reason(
     assert all(h is p for h, p in zip(out[2:6], placed, strict=True))
     assert [items for _, items, _ in read.reads] == [[("document", NS, u) for u in "abyz"]]
     # A page of placed hits alone reads nothing: the prior cannot move any of them.
+    placed.append(_hit("graph", 0.1, link_score=1.5, ranked_by="link_graph"))
     assert await _reordered(placed, 1.0) is placed
     assert len(read.reads) == 1
 
