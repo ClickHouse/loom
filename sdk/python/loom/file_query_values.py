@@ -221,7 +221,7 @@ def _reported_choice(query: str, catalog: FileCatalog, *, cold: bool) -> str | N
         "query " not in query.lower()
         or "percent " not in query.lower()
         or not (ask := location_request(query))
-        or not go_package(catalog)
+        or not any(m.path.endswith(".go") for m in catalog._modules)
         or not re.fullmatch(
             r"(?:a|the|my) (?:url )?query (?:parameter|field|key) "
             r"(?:(?:occurs|appears) (?:twice|more than once)|is repeated),? (?:and|but) "
@@ -247,7 +247,8 @@ def _reported_choice(query: str, catalog: FileCatalog, *, cold: bool) -> str | N
     owner = receiver.capitalize()
     rows = catalog._owners.get(owner, ())
     if (
-        len(rows) != 1
+        not go_package(catalog)
+        or len(rows) != 1
         or rows[0].kind != "struct"
         or (
             receiver != owner
@@ -746,6 +747,7 @@ def _sole_mode_call(
     if not root:
         return False
     count = 0
+    checked: set[tuple[Node, str]] = set()
     for selector in _nodes(root, "selector_expression"):
         if _child(selector, "field") != name:
             continue
@@ -767,8 +769,10 @@ def _sole_mode_call(
         scope = call
         while scope.parent and scope.parent != root:
             scope = scope.parent
-        if actual not in distinct or _rebound(scope, actual):
-            return False
+        if (scope, actual) not in checked:
+            if actual not in distinct or _rebound(scope, actual):
+                return False
+            checked.add((scope, actual))
     return count == 1
 
 
@@ -826,21 +830,20 @@ def query_sites(
         ):
             continue
         host = link.caller.qualified.split("::")[-2]
+        sole: bool | None = None
         for key, api in decls.items():
             if api.row.path != link.caller.path or not key.startswith(host + "::"):
                 continue
             for arity in _registers(api.node, link.caller.name, slots, mode):
+                if not arity and sole is None and any(stages):
+                    sole = _sole_mode_call(
+                        scripts, api, link.caller.name, slots, mode.value, distinct
+                    )
                 for stage in stages:
                     label = digest(_label(key, stage, arity))
                     found[label] = path if label not in found else ""
                     # The receiver alone cannot distinguish multiple registrations.
-                    if (
-                        not arity
-                        and stage
-                        and _sole_mode_call(
-                            scripts, api, link.caller.name, slots, mode.value, distinct
-                        )
-                    ):
+                    if not arity and stage:
                         label = digest(_label(host, stage, 0))
-                        found[label] = path if label not in found else ""
+                        found[label] = path if sole and label not in found else ""
     return found

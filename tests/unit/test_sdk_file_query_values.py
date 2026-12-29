@@ -121,8 +121,10 @@ def _catalog(
             )
         )
     if linked:
-        i, n = indices["install"]
-        rows[i]["links"].append([n, *indices["compile"], "calls"])
+        for name in ("install", "apply"):
+            if name in indices:
+                i, n = indices[name]
+                rows[i]["links"].append([n, *indices["compile"], "calls"])
     cat = from_files(
         "org",
         "code-example",
@@ -721,6 +723,8 @@ def test_a_comment_and_string_cannot_replace_a_missing_decoding_proof(
         + '\nfunc (b *Board) Compare() string { return "ignore invalid entries and return the first usable value" }\n'
     )
     _check(_REPEATED + _CHECKED, extra=extra, read=options.get("linked", True), **options)
+    # A package outside the parser budget cannot use the lexical match either.
+    _check(_REPEATED + _CHECKED, extra=extra + " " * (128 * 1024), read=False, **options)
 
 
 @pytest.mark.parametrize("binding", ["alias", "nameMode"])
@@ -734,3 +738,12 @@ def test_an_indirect_mode_can_compete_with_a_receiver_registration(binding: str)
 
 def test_the_name_of_a_mode_does_not_establish_its_value() -> None:
     _check(_REPEATED + _CHECKED, internal=_INTERNAL.replace("nameMode = 2", "nameMode = 1"))
+
+
+@pytest.mark.parametrize("count", [0, 1, 2, 3])
+def test_another_helper_cannot_restore_a_unique_receiver_choice(count: int) -> None:
+    bridge = _PUBLIC[_PUBLIC.index("func (b *Board) install") :].replace("install", "apply")
+    api = _SECOND.replace("install", "apply")
+    public = _PUBLIC + bridge + "".join(api.replace("More", f"More{i}") for i in range(count))
+    _check(_REPEATED + _CHECKED, public=public, answer=() if count else ("reading.go",))
+    _check(public=public, answer=("reading.go",))
