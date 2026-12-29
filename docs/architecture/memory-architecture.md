@@ -116,8 +116,10 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    ([labels](labels.md#storing-a-labelled-write)).
    Pending proposals carry `requires_review` through revisions, rejection, deletion and
    snapshots. The storage commit checks the locked current head before activating it or
-   clearing that bit. Only `memory.proposal_decide` can grant a permit for the exact
-   source and destination revisions, after an independent authenticated human
+   clearing that bit. The proposal decision path grants a permit for the exact
+   source and destination revisions. An explicit [team publication rule](curator.md#publication-of-team-copies)
+   can authorize a graded copy without human verification. For a manual decision,
+   `memory.proposal_decide` grants the permit after an independent authenticated human
    administrator supplies the hash of the content reviewed, or, in a namespace that is
    the caller's own, after the writer of a session memory (an `extracted` proposal of
    one of its sessions) supplies the hash of its own text. Linked subjects count as

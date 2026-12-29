@@ -58,6 +58,7 @@ from server.memory.app import (
 )
 from server.memory.app import curator_gates as gates
 from server.memory.domain import curator as codes
+from server.memory.domain import team_contribution
 from server.memory.domain.finding_counts import Counts
 from server.memory.store import curator as store
 from server.memory.store import finding_counts as counts_store
@@ -483,9 +484,12 @@ async def _publish(org: str, namespace: str) -> int:
     rule = policy.promotion
     if not rule or not await gates.mode_on(org, namespace):
         return 0
-    rows = await store.opinion_rows(org, namespace, limit=settings.memory_proposals_scan_cap)
-    keys = sorted(
-        {row["memory_key"] for row in rows if row["memory_key"].startswith(rule.key_prefix)}
+    keys = await store.publication_keys(
+        org,
+        namespace,
+        prefix=rule.key_prefix,
+        tags=[team_contribution.SHARE, team_contribution.PUBLISH, rule.topic],
+        limit=settings.memory_proposals_scan_cap,
     )
     if not keys:
         return 0

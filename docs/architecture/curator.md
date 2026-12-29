@@ -564,9 +564,10 @@ Curator with an existing rule. An unknown or malformed promotion leaves publicat
 off and preserves valid rejection thresholds. A replica without the field cannot publish. An older writer replacing
 the policy may clear the field, so read the policy back after saving it.
 
-`run.grade` evaluates the keys used. A scheduled pass with pending proposals
-checks again within its scan cap, so a contribution arriving after a grade
-can complete a group. The pass stores only the count in `copies_published`.
+`run.grade` evaluates the keys used. A scheduled pass filters shared proposals
+by key prefix, topic and sharing tags before applying its scan cap. It checks
+eligible keys again so a contribution arriving after a grade can complete a group.
+The pass stores only the count in `copies_published`.
 Turning off the worker stops scheduled checks. Disabling publication or setting
 the namespace mode to `off` also stops grade-triggered publication.
 
@@ -582,8 +583,9 @@ the namespace mode to `off` also stops grade-triggered publication.
 3. `team_contribution.safe_lesson` screens the source and the copy. A conflict,
    harm report, sensitive value, failed required check, missing current revision
    or unreadable evidence leaves the decision for a person.
-4. `proposals.decide` rechecks the policy and every member's consent under the
-   claim that serializes rule changes. It checks all supporting heads at commit.
+4. `proposals.decide` rechecks group membership, grades, the policy and every
+   member's consent under the claim that serializes rule changes. A changed
+   group or grade defers the batch. It checks all supporting heads at commit.
    It flushes this replica's usage labels before reading harm counts. Reports
    buffered on another replica become visible after that replica flushes them.
    An automatic write uses the ordinary proposal version, deletion fence, suite

@@ -46,6 +46,21 @@ it("previews a scoped rule and requires fresh consent after an edit", async () =
     min_passes: 3,
   });
 });
+it("discards edits on cancel and reopens the saved rule without consent", async () => {
+  const user = userEvent.setup();
+  const promotion = { key_prefix: "ops/", topic: "lesson", min_contributors: 2, min_passes: 4 };
+  render(<TeamPromotionEditor ns={ns} policy={{ ...policy, promotion }} save={vi.fn()} locked={false} />);
+  const edit = () => user.click(screen.getByRole("button", { name: "Edit rule" }));
+  await edit();
+  const field = screen.getByLabelText("Required topic tag");
+  await user.clear(field);
+  await user.type(field, "incident");
+  await user.click(screen.getByRole("checkbox"));
+  await user.click(screen.getByRole("button", { name: "Cancel edit" }));
+  await edit();
+  expect(screen.getByLabelText("Required topic tag")).toHaveValue("lesson");
+  expect(screen.getByRole("checkbox")).not.toBeChecked();
+});
 it("explains why a protected team cannot auto-publish", () => {
   render(
     <TeamPromotionEditor ns={{ ...ns, review_policy: "independent" }} policy={policy} save={vi.fn()} locked={false} />,

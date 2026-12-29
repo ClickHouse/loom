@@ -3711,6 +3711,9 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The scheduled pass's selection and its read of one namespace's mode.
     await store.opted_in(limit=20, refused=["x"], ch=ch)
     await store.pass_mode(ORG, NS, ch=ch)
+    await store.publication_keys(
+        ORG, NS, prefix="tips/", tags=["share-with-team", "auto-publish", "lesson"], limit=20, ch=ch
+    )
     # The model step's reads: the proposals a model may be sent, then their cut text.
     await store.opinion_rows(ORG, NS, limit=20, ch=ch)
     # A request's read of the proposals it names.

@@ -22,11 +22,19 @@ export function TeamPromotionEditor({
   const id = useId();
   const current = policy.promotion;
   const [editing, setEditing] = useState(false);
-  const [topic, setTopic] = useState<string>(current?.topic ?? LESSONS[0].topic);
-  const [prefix, setPrefix] = useState<string>(current?.key_prefix ?? LESSONS[0].key_prefix);
-  const [passes, setPasses] = useState(String(current?.min_passes ?? Math.max(2, policy.min_passes)));
-  const [people, setPeople] = useState(String(current?.min_contributors ?? 1));
+  const [topic, setTopic] = useState("");
+  const [prefix, setPrefix] = useState("");
+  const [passes, setPasses] = useState("");
+  const [people, setPeople] = useState("");
   const [confirmedPasses, setConfirmedPasses] = useState<number | null>(null);
+  const startEditing = () => {
+    setTopic(current?.topic ?? LESSONS[0].topic);
+    setPrefix(current?.key_prefix ?? LESSONS[0].key_prefix);
+    setPasses(String(current?.min_passes ?? Math.max(2, policy.min_passes)));
+    setPeople(String(current?.min_contributors ?? 1));
+    setConfirmedPasses(null);
+    setEditing(true);
+  };
   const rule = { key_prefix: prefix, topic, min_passes: Number(passes), min_contributors: Number(people) };
   const requiredPasses = Math.max(policy.min_passes, rule.min_passes);
   const consent = confirmedPasses === requiredPasses;
@@ -60,7 +68,7 @@ export function TeamPromotionEditor({
       ) : null}
       {!editing && (
         <div className="flex flex-wrap gap-2">
-          <Button htmlType="button" type="secondary" disabled={blocked} onClick={() => setEditing(true)}>
+          <Button htmlType="button" type="secondary" disabled={blocked} onClick={startEditing}>
             {current ? "Edit rule" : "Set up publication"}
           </Button>
           {current && (
