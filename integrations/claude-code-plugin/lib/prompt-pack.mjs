@@ -1324,7 +1324,9 @@ export function definitionPathPointer(lookup, response, repo, token) {
     typeof flow?.head !== "string" ||
     !FLOW_REVISION.test(flow.head) ||
     flow.head !== repo?.asOf ||
-    (status != null && (status.fetch_overdue || status.git_head !== flow.head || !currentFlowEvidence(status, repo))) ||
+    !currentFlowEvidence(status, repo) ||
+    status.fetch_overdue ||
+    status.git_head !== flow.head ||
     !Array.isArray(prefixes) ||
     !currentFlowEvidence(response, repo) ||
     !currentFlowEvidence(flow, repo) ||

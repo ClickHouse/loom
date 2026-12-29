@@ -1616,7 +1616,7 @@ test("compact definition paths check Python module spellings against the returne
     return definitionPathPointer(
       { name: target, flowTo: "shop.store.save_item" },
       { flow: { status: "found", head, epistemic: "lower_bound", symbols: [s, t], hops: [hop] } },
-      { asOf: head, namespace: "code-x" },
+      { asOf: head, namespace: "code-x", status: { git_head: head } },
       "",
     );
   };
@@ -1745,6 +1745,8 @@ test("compact definition paths use the published head and keep file revisions se
   for (const change of [
     { asOf: undefined },
     { asOf: from.indexed_commit },
+    { status: undefined },
+    { status: null },
     { status: { git_head: from.indexed_commit } },
     { status: { git_head: head, repo: "o/y" } },
     { status: { git_head: head, fetch_overdue: true } },

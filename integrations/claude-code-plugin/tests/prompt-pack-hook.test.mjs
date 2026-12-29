@@ -2377,6 +2377,9 @@ test("compact definition questions carry a bounded ordered path or nothing", asy
     for (const key of Object.keys(reply)) delete reply[key];
     Object.assign(reply, backup);
   }
+  // A failed status lookup can leave only the head from the repository listing.
+  index({ asOf: head, status: null });
+  assert.equal(context(await ask(prompt)), "");
 });
 
 const traceQuestion =
