@@ -310,15 +310,17 @@ row is stored with a label set or in the namespace's shadow, or carries a remova
 ([labels](../../architecture/labels.md#reading-labelled-rows)). A labelling item is judged
 by its document's head at the head's revision, and one whose label columns that read did
 not return counts as carrying a label. A precision item is judged by the head of the
-decision it sampled, and a mined decision by its record, the extractor's where other
-writers hold one at its key too, under the Postgres memory authority by its writer's
-memory row. The stored report counts none of them: the gold of
-an item that carries a label counts neither as found nor as missed, a precision item whose
-decision carries one counts in no precision figure, and a mined decision that carries one
-pairs with no gold. Such an item's gold still settles where its two labels agree without
-reading a name, or by its adjudication, as a gone document's does. So the figures `get`
-answers, the gauge and the alert read are the same whichever admin reports, and count
-nothing an admin's label could refuse.
+decision it sampled. A mined decision is judged by one record of its key, read whatever
+the reporting admin reads: the extractor's, else the first by writer; under the Postgres
+memory authority the key's one head, judged by its writer's memory row. An admin who reads
+only another writer's record at the key, the extractor's carrying a removal they do not
+hold, stores what an admin who reads both stores. The stored report counts none of them:
+the gold of an item that carries a label counts neither as found nor as missed, a
+precision item whose decision carries one counts in no precision figure, and a mined
+decision that carries one pairs with no gold. Such an item's gold still settles where its
+two labels agree without reading a name, or by its adjudication, as a gone document's
+does. So the figures `get` answers, the gauge and the alert read are the same whichever
+admin reports, and count nothing an admin's label could refuse.
 
 A mined decision can carry a removal its document does not: its placement, or its
 comparison with another link scope's decisions, passes one on

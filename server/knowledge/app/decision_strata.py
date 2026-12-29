@@ -31,12 +31,13 @@ the task and read back by `get`, and a report writes nothing else: whether minin
 is the admin's call. The stored figures count only what every admin's read serves: no
 per-item item, one drawn from a mirror's document, no per-item decision, which the
 namespace's mirror holds, and no item, sampled decision or mined decision whose row
-carries a label (`audit_label.label_of`). So `get`, the gauge and the alert read the same
-figures for every admin whoever reported, and none counts what any admin's list or label
-condition could refuse. A report's own answer adds, for its caller alone, the per-item
-items whose copy the caller's list admits now, the per-item decisions the caller is
-admitted to, and the items and decisions that carry a label the caller's label condition
-admits, and names how many in `caller_counted`.
+carries a label (`audit_label.label_of`), a mined decision judged by one record of its
+key whoever reports (`MinedOn.carries_label`). So `get`, the gauge and the alert read
+the same figures for every admin whoever reported, and none counts what any admin's
+list or label condition could refuse. A report's own answer adds, for its caller alone,
+the per-item items whose copy the caller's list admits now, the per-item decisions the
+caller is admitted to, and the items and decisions that carry a label the caller's label
+condition admits, and names how many in `caller_counted`.
 
 Every write waits until every live process runs `DECISION_STRATA_MIGRATION`: an older
 process's erasure and privacy purge have no step for the table.
@@ -870,14 +871,15 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
 
     The stored figures count only what every admin's read serves: no per-item item, one
     drawn from a mirror's document, no per-item decision, and no item, sampled decision or
-    mined decision whose row carries a label (`audit_label.label_of`). So `get`, the gauge
-    and the alert read them alike for every admin, whatever each one's access lists and
-    label condition admit, and they are the same whoever reports. The answer adds, for its
-    caller alone, the per-item items whose copy the caller's list admits now and the
-    per-item decisions the caller is admitted to (`_caller_items`), and the items and
-    decisions that carry a label the caller's label condition admits, and says how many in
-    `caller_counted`. Those checks count and serve nothing, and one whose read failed, the
-    label condition's included (`_require_label_state`), raises before anything is stored."""
+    mined decision whose row carries a label (`audit_label.label_of`), a mined decision
+    judged by one record of its key whoever reports. So `get`, the gauge and the alert
+    read them alike for every admin, whatever each one's access lists and label condition
+    admit, and they are the same whoever reports. The answer adds, for its caller alone,
+    the per-item items whose copy the caller's list admits now and the per-item decisions
+    the caller is admitted to (`_caller_items`), and the items and decisions that carry a
+    label the caller's label condition admits, and says how many in `caller_counted`.
+    Those checks count and serve nothing, and one whose read failed, the label
+    condition's included (`_require_label_state`), raises before anything is stored."""
     await require_fleet()
     org, namespace, task_id = input.org, input.namespace, str(row["task_id"])
     rule = rule_from_json(row["body"])
@@ -1217,14 +1219,15 @@ async def _scored(
     which a report stores, reads no per-item item and no item whose head carries a label
     (`carrying`): each is as an item with no live document, so its gold neither counts as
     found nor reads as missed, and none of its names settles a set. No per-item decision,
-    and no decision whose record carries a label, pairs with any gold there. Every admin's
+    and no decision whose key's record carries a label or is missing, read whatever the
+    caller reads (`MinedOn.carries_label`), pairs with any gold there. Every admin's
     read serves what carries no label, so the first half is the same whoever reports. The
     second, which the report answers its caller with, reads every item the caller's read
     serves a head of, and so adds the per-item items whose copies the caller's list admits
     (`adding`) and the items that carry a label the caller's label condition admits, the
     per-item decisions of its mirror that quote them and that the caller is admitted to
-    (`decision_sample.per_item_on_items`), and the decisions that carry a label whose
-    record the caller's read returns (`decision_sample.mined_on_items`); it is the first
+    (`decision_sample.per_item_on_items`), and the other decisions whose record the
+    caller's read returns (`decision_sample.mined_on_items`); it is the first
     when it adds none. A per-item item is a set of its own and the scope of its own gold,
     so adding it changes no other item's pairs; an item that carries a label may share a
     set, so its names settle that set in the second half alone. A per-item item the

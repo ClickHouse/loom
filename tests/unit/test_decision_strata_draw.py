@@ -842,7 +842,7 @@ async def test_the_people_a_record_states_are_read_for_each_record_the_caller_re
         "due_basis": "field",
     }
 
-    async def active_decision_records(org: str, namespace: str, keys: list[str], **_: Any) -> list:
+    async def active_decision_records(org: str, namespace: str, keys: list[str]) -> list:
         asked.append((namespace, keys))
         at = datetime(2027, 1, 5)
         mined = (EXTRACTOR_AGENT, "-", "-")
@@ -881,13 +881,19 @@ async def test_a_report_counts_no_mined_decision_whose_record_the_caller_cannot_
             for key in ("decision:adopt", "decision:hidden")
         ]
 
-    async def active_decision_records(org: str, namespace: str, keys: list[str], **_: Any) -> list:
+    async def active_decision_records(org: str, namespace: str, keys: list[str]) -> list:
         mined = (EXTRACTOR_AGENT, "-", "-")
         at = datetime(2027, 1, 5)
         return [DecisionRecord("decision:adopt", "{}", at, False, "r1", mined)]
 
+    async def judged_record_labels(
+        org: str, namespace: str, keys: list[str], writer: tuple[str, str, str]
+    ) -> dict[str, bool]:
+        return dict.fromkeys(keys, False)
+
     monkeypatch.setattr(decision_sample, "edges_on_items", edges_on_items)
     monkeypatch.setattr(decision_sample.records, "active_decision_records", active_decision_records)
+    monkeypatch.setattr(decision_sample.records, "judged_record_labels", judged_record_labels)
     found = await decision_sample.mined_on_items("acme", "policies", [("policies", "doc://a", 3)])
     assert [(d.memory_key, d.quotes) for d in found] == [
         ("decision:adopt", (("policies", "doc://a", 0, 12),))
