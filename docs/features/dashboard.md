@@ -2428,14 +2428,15 @@ be: **All documents**, the namespace picked at the top, **My files**, the person
 that holds others shows or hides them, which the browser remembers per person and org;
 the one shown and its parents open by themselves), and **Shared with you**
 (`collection.list`); **New collection** at its foot turns into a title field that says
-where the collection goes: inside the collection shown when it is pressed, if the person
-writes there, else at the top level. Under the field it says who reads it, in the words
-**New collection** uses: one inside another inherits its grants, and one at the top level
-belongs to the org, not to the namespace shown, and only the members its maker adds read
-it. Narrower, a select above the list shows **All
+where the collection goes. A nested collection inherits every grant from its
+parent except public access, including grants to agents. With sign-in enabled,
+a new top-level collection starts with one admin grant for its creator.
+Platform administrators can access collections without a grant. Reusing a
+collection for a folder keeps its existing readers. With sign-in off, anyone who can reach
+the server can read it. In a narrower window a select above the list shows **All
 documents**, the namespace or one of the collections, as a tree with each one's title
-and description (its `col-…` address in **About this place**; a title shown twice
-carries its address); `?collection=` names it (`?place=all` names All documents). At
+and description (use **About this place** and **Copy namespace** to get its
+`col-…` address for the CLI, SDK or API); `?collection=` names it (`?place=all` names All documents). At
 every width the browser tab names the place shown.
 
 **All documents** is one list of the documents of every place the person reads on this
@@ -2497,7 +2498,7 @@ and pinned memories at session start (`namespace.list_mine`); one not taken up o
 **My files**, which is in them wherever the knowledge search spans personal collections,
 and **All documents** say nothing of it.
 
-**Share**, beside **Add** (its icon alone on a phone), opens the collection's
+**Share**, beside **Add document** (its icon alone on a phone), opens the collection's
 members in place for its admins (`grants.*`), titled with the collection's title and
 adding a member as a viewer unless another role is picked, with who else can see it through each
 parent listed beneath them, read-only and linked to the parent; anyone else gets **See
@@ -2512,7 +2513,7 @@ onto **Drop here for the top level**, opens that move set to it) and delete it, 
 erases what it holds (`collection.delete`). **New collection** creates one from a title,
 inside the one shown when the person writes there; the server derives its address, and a
 title already used inside the same collection (at the top level, one of the person's
-own) opens that one (with **Choose the address myself**, the title is kept as given)
+own) opens that one (with **Choose a custom namespace**, the title is kept as given)
 ([names and titles](../architecture/sharing.md)). The header's **New** adds to the
 header's namespace, so while the page shows a collection, or a namespace that holds
 no documents, it offers no **Document**: the page's own **Add** adds where
@@ -2521,14 +2522,13 @@ you type.
 
 #### Document sources
 
-**Document sources**, in the rail's **Sources** group (in the phone's **More** sheet),
-opens this page with its Sources panel open for the namespace picked above
-(`/library?namespace=<namespace>&sources=open`); **Documents** in the rail closes the
-panel and keeps the place and document in view. **Sources**, in the header's actions and
-counting them (its icon alone on a phone), opens and closes the same panel in place, with
-the focus kept on it, and Back closes a panel it opened. The rail marks whichever of the
-two entries is the page shown. The panel has three tabs, for every reader, the open one in
-`?sources_tab=`:
+Open **Documents**, select the namespace or collection, then choose **Sources**.
+The count matches the entries on the **Sources** tab, including source workers
+that read live. The **Live** tab lists the connections returned by `live.source.list`. The button opens and closes the panel in place. Back
+closes a panel opened with the button. A link can open it directly
+(`/documents?namespace=<namespace>&sources=open`). Choosing **Documents** in
+the sidebar closes the panel and keeps the current place and document.
+The panel has three tabs. The address records the open tab in `sources_tab`.
 
 - **Sources**: the document sources of the shared namespace or collection in view, each
   row with its name and state, then its kind, mode (how a source worker's registration

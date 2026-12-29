@@ -1303,7 +1303,9 @@ PLAIN_SCOPE: dict[str, str] = {
     "server.memory.store.records:scoped_record_rows": (
         "with `for_write` alone: a finding's record write decides on the namespace's own "
         "record whatever its writer may read, so a hidden one still moves the link and "
-        "retracts the stale confirmations, the link carrying its removals; the links read "
+        "retracts the stale confirmations, the link carrying its removals, and the decision "
+        "extractor finds the key a decision of its scope stands at as the record write that "
+        "revises it does, so a hidden one is never met by a second decision; the links read "
         "and the confirmation take the request's scope"
     ),
     "server.memory.store.records:held_decision_record_history": (

@@ -148,6 +148,7 @@ from server.knowledge.store import sources as store
 from server.knowledge.store.catalog import CardRow
 from server.knowledge.store.source_retirements import ACCESS_CHANGED
 from server.memory.app import decision_lineage
+from server.memory.domain.decision_scope import DECISION_SCOPE_MIGRATION
 from server.observability import degradations
 from server.observability.invocation import call_transport
 from server.settings import PERMISSION_LAG_CAP_SETTING, settings
@@ -853,8 +854,10 @@ class _Mining:
 
 
 def _require_minable(input: WorkerAssignFields, plan: _Plan) -> None:
-    """Refuse `mine_decisions: true` for a source whose documents are never mined, a
-    mirrored one (`mining.refuse`)."""
+    """Refuse `mine_decisions: true` for a source whose documents are never mined
+    (`mining.refuse`, with `mining.refusal`'s sentence). An assignment of its namespace or
+    a mirrored one mines: of the per-item sources only a person's connected account is
+    never mined, and no assignment is one."""
     mining.refuse(mining.refusal(plan.row), input.mine_decisions)
 
 
@@ -872,23 +875,24 @@ async def _mining_of(input: KnowledgeSourceWorkerAssignInput, plan: _Plan) -> _M
     write. The call that makes the source stores the switch sent, else the default for the
     origin of the shape it declares (`mining_defaults.choose`), with the reason; a later
     call stores only a switch it sends that the source does not hold, set by an admin
-    (`mining_defaults.set_switch`). A sent switch waits for every live process to mine
-    assigned sources (503 `rollout_incomplete`); a default is stored once this process
-    last saw every live one do so (`fleet_at_cached`, false too when the fleet is unread)
-    and before then stores nothing, so the source reads off, and the answer names
+    (`mining_defaults.set_switch`). A sent switch waits for every live process to mine the
+    source (503 `rollout_incomplete`, `_mining_gate`); a default is stored once this
+    process last saw every live one do so (`fleet_at_cached`, false too when the fleet is
+    unread) and before then stores nothing, so the source reads off, and the answer names
     `mining_default_unset` in `degraded`. A source whose documents are never mined stores
     none."""
     _require_minable(input, plan)
     sent = input.mine_decisions
+    gate = _mining_gate(plan.row)
     if not plan.created or mining.refusal(plan.row):
         later = _later_switch(input, plan)
         if later is not None:
-            await machines.require_fleet(ch.get_client(), mining.DECISION_MINING_MIGRATION)
+            await machines.require_fleet(ch.get_client(), gate)
         return _Mining(switch=later)
     origin = mining_defaults.source_origin(plan.row.kind, input.shape)
     if sent is not None:
-        await machines.require_fleet(ch.get_client(), mining.DECISION_MINING_MIGRATION)
-    elif not await instances.fleet_at_cached(mining.DECISION_MINING_MIGRATION):
+        await machines.require_fleet(ch.get_client(), gate)
+    elif not await instances.fleet_at_cached(gate):
         degradations.partial("knowledge.source.worker_assign", "mining_default_unset")
         return _Mining(origin=origin)
     choice = mining_defaults.choose(
@@ -902,6 +906,17 @@ async def _mining_of(input: KnowledgeSourceWorkerAssignInput, plan: _Plan) -> _M
         applied=mining_defaults.applied(choice),
         origin=origin,
     )
+
+
+def _mining_gate(row: KnowledgeSource) -> int:
+    """The migration every live process runs before `row`'s switch is stored: the one that
+    mines assigned sources, and for a mirrored assignment (`mining.mines_per_item`) the
+    latest of it and the one that mines a per-item document into the mirror, which an
+    older build refuses and never mines (`DECISION_SCOPE_MIGRATION`). A fleet at the
+    latest is at each, so one read answers both."""
+    if mining.mines_per_item(row):
+        return max(mining.DECISION_MINING_MIGRATION, DECISION_SCOPE_MIGRATION)
+    return mining.DECISION_MINING_MIGRATION
 
 
 async def _write_mining(plan: _Plan, mined: _Mining) -> bool:

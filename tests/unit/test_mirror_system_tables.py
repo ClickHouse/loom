@@ -71,7 +71,6 @@ SITES = {
     "server/cli/backup.py::restore_refusal": "a message",
     # Removal at a cell, under the move's org in `loom cell move remove` and behind the
     # cell's barrier in `loom cell restore`, which runs with the cell stopped.
-    "server/cli/cell_move_remove.py::_ch_count": "removal's count of the org's rows",
     "server/cli/cell_move_remove.py::_insert_row": "the `org.move_out` row of audit_log, no mirror",
     "server/cli/cell_move_remove.py::_move_records": "a Postgres statement",
     "server/cli/cell_move_remove.py::_pg_holds": "a Postgres statement",

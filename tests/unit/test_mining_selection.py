@@ -393,7 +393,8 @@ def test_mining_options_wait_for_every_process(
 def test_a_source_that_never_mines_takes_no_mining_options(
     fake: _Store, governed: _Governed
 ) -> None:
-    mirrored = dataclasses.replace(_native(fake), access=MIRRORED_ACCESS)
+    # A per-item rolling source: its decisions would outlive its copies in the mirror.
+    mirrored = dataclasses.replace(_native(fake), access=MIRRORED_ACCESS, kind_options={})
     fake.rows[(ORG, NS, mirrored.name)] = mirrored
     with pytest.raises(BadConfigError) as refused:
         _set(mirrored, mining={"daily_budget_usd": 5})

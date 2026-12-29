@@ -112,7 +112,7 @@ export function whoCanSee({
   }
   if (others.length === 0 && unseen.length === 0 && !cut) {
     return {
-      who: subjects.length > 0 ? "Only you" : "No one is named on it",
+      who: subjects.length > 0 ? "Only you" : "No members listed",
       how: subjects.length > 0 ? "Not shared with anyone" : "",
       onlyYou: subjects.length > 0,
     };
@@ -208,6 +208,7 @@ export function useAudience({
   byName,
   repeated,
   truncated = false,
+  inheritedOnly = false,
   empty = false,
   retryFocus = focusViewHeading,
 }: {
@@ -221,6 +222,8 @@ export function useAudience({
   repeated: Set<string>;
   /** The list of collections was cut short: a parent missing from it may be past its end. */
   truncated?: boolean;
+  /** Preview the grants a new child would inherit. */
+  inheritedOnly?: boolean;
   /** It holds no documents yet. */
   empty?: boolean;
   /** Where Retry sends the focus: the page's heading, as a list's Retry does. */
@@ -290,7 +293,16 @@ export function useAudience({
   const hiddenWords = above ? hiddenWhat(truncated) : null;
   const words =
     collection && !readsNoGrants && read
-      ? whoCanSee({ grants: read, me: whoami?.subject ?? "", org, titleOf, above: hiddenWords, empty })
+      ? whoCanSee({
+          grants: inheritedOnly
+            ? read.map((at) => ({ ...at, rows: at.rows.filter((r) => r.subject !== PUBLIC_SUBJECT) }))
+            : read,
+          me: whoami?.subject ?? "",
+          org,
+          titleOf,
+          above: hiddenWords,
+          empty,
+        })
       : null;
 
   let line: ReactNode = null;

@@ -112,13 +112,15 @@ describe("Library list", () => {
     expect(await screen.findByRole("menuitem", { name: "Download text (.md)" })).toBeInTheDocument();
   });
 
-  it("draws Superseded as a neutral badge and the row's chunks and time on its first line", async () => {
+  it("shows the document date and describes the chunk count on the preview button", async () => {
     render(<Documents />);
     const badge = await screen.findByText("Superseded");
     expect(badge.closest('[class*="state_neutral"]')).not.toBeNull();
     const row = screen.getByText("Refund escalation").closest("[data-doc-row]") as HTMLElement;
     expect(row.querySelector("time")).not.toBeNull();
-    expect(row).toHaveTextContent("48 chunks");
+    expect(within(row).getByRole("button", { name: "Preview Refund escalation" })).toHaveAccessibleDescription(
+      "48 chunks",
+    );
     // An untitled document falls back to its URI, as code.
     expect(screen.getByText("https://wiki.example/oncall").tagName).toBe("CODE");
   });
@@ -155,7 +157,9 @@ describe("Library list", () => {
     render(<Documents />);
     expect(await screen.findByText("No documents yet")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: /Add document/ })).toHaveLength(1);
-    expect(screen.getByText(/your agents search it, and you can download the original/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/You and your agents can search the text. You can download the original/),
+    ).toBeInTheDocument();
     expect(screen.queryByText(/knowledge\.search/)).toBeNull();
   });
 
@@ -243,9 +247,16 @@ describe("Library list", () => {
     await userEvent.click(item);
     return labels;
   };
+  it("shows each count next to its document when sorted by chunks", async () => {
+    render(<Documents />);
+    await screen.findByText("Refund escalation");
+    await pickSort("chunks");
+    for (const count of [48, 12, 3]) expect(await screen.findByText(`${count} chunks`)).not.toHaveClass("sr-only");
+  });
+
   const shownTitles = () =>
-    [...document.querySelectorAll<HTMLElement>("[data-doc-row] [data-row-open]")].map(
-      (el) => (el.textContent ?? "").split(/\d+ chunks/)[0],
+    [...document.querySelectorAll<HTMLElement>("[data-doc-row] [data-row-open]")].map((el) =>
+      el.getAttribute("aria-label")?.replace(/^Preview /, ""),
     );
 
   // The two orders by time are the server's: "Newest at the source" reads the list again by

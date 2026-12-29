@@ -40,6 +40,9 @@ class Gateway:
     def call(
         self, user: str, op: str, payload: dict[str, Any], *, agent: str = ""
     ) -> httpx.Response:
+        # The fixtures supply their own content, including when the gateway writes for a user.
+        if op in {"knowledge.upsert", "memory.set"}:
+            payload = {"labels": [], **payload}
         headers = {"Authorization": f"Bearer {end_user_issuer.mint(self.org, user, agent=agent)}"}
         r = httpx.post(
             f"{self.base}/v1/{op}", json={"org": self.org, **payload}, headers=headers, timeout=60
@@ -124,6 +127,15 @@ def test_a_document_added_to_a_shared_collection_reaches_the_group_at_once(gw: G
         ).status_code
         == 403
     )
+
+
+def test_a_personal_search_includes_the_collection_granted_to_everyone(gw: Gateway) -> None:
+    company = _collection(gw, "alice", f"col-company-{uuid.uuid4().hex[:6]}")
+    nonce = _nonce()
+    _add(gw, "alice", company, f"Company handbook {nonce}")
+    gw.ok("alice", "grants.create", {"namespace": company, "subject": "everyone", "role": "viewer"})
+    answer = gw.ok("bob", "search.query", {"namespace": "@me", "query": nonce})
+    assert {hit["namespace"] for hit in answer["knowledge"]["results"]} == {company}
 
 
 def test_a_removed_member_and_a_revoked_grant_read_nothing(gw: Gateway) -> None:
