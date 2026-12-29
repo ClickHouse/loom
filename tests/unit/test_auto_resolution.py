@@ -1513,3 +1513,46 @@ async def test_records_the_read_scope_leaves_out_take_no_place_on_a_page(audit_r
             assert second.next_cursor is None
     finally:
         bind_request_read_filters(None, WHOLE_NAMESPACE)
+
+
+async def test_a_cursor_sent_with_another_since_or_under_another_read_scope_is_refused(
+    audit_read,
+) -> None:
+    """`next_cursor` is bound to `since` and to the read scope it was answered under.
+    Fails when it pages a listing of another window or another user's scope, where its
+    position could stand past a record the other listing serves, or when it is refused
+    under the scope and window it was answered for."""
+    from server.core.errors import CursorInvalidError
+    from server.identity.domain.read_scope import (
+        WHOLE_NAMESPACE,
+        ReadFilters,
+        bind_request_read_filters,
+    )
+    from tests.unit.principals import acting_as, principal
+
+    since = datetime(2026, 9, 1, tzinfo=UTC)
+    audit_read.records = [_record(n, _entry(f"m{n}", "u1")) for n in (3, 2, 1)]
+    auth = principal("viewer", org="o", namespaces=("ns",))
+    try:
+        with acting_as(auth):
+            bind_request_read_filters(auth, ReadFilters("own_user", "u1", None))
+            first = await _retirements(limit=1, since=since)
+            cursor = first.next_cursor
+            assert [r.memory_id for r in first.rows] == ["m3"] and cursor is not None
+            for other in (datetime(2026, 9, 2, tzinfo=UTC), None):
+                with pytest.raises(CursorInvalidError) as refused:
+                    await _retirements(limit=1, since=other, cursor=cursor)
+                assert refused.value.status_code == 422
+                assert refused.value.code == "CURSOR_INVALID"
+            for scope in (
+                ReadFilters("own_user", "u2", None),
+                ReadFilters("own_session", "u1", "s"),
+            ):
+                bind_request_read_filters(auth, scope)
+                with pytest.raises(CursorInvalidError):
+                    await _retirements(limit=1, since=since, cursor=cursor)
+            bind_request_read_filters(auth, ReadFilters("own_user", "u1", None))
+            again = await _retirements(limit=1, since=since, cursor=cursor)
+            assert [r.memory_id for r in again.rows] == ["m2"]
+    finally:
+        bind_request_read_filters(None, WHOLE_NAMESPACE)

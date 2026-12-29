@@ -12,7 +12,8 @@ from server.auth import authz
 from server.auth.fail_closed import note_answered_unverified
 from server.code.app.audit_names import listed_namespaces
 from server.core import audit_label
-from server.core.ch import get_client, sequential_reads
+from server.core.ch import get_client, op_named, sequential_reads
+from server.core.diagnostics import private_work
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.erasure.domain.failure_reason import caller_audit_subject
 from server.identity.app.policy_gate import gate_row
@@ -38,12 +39,16 @@ async def audit_rows_for_request(
     """The audit events of request `request_id` in `namespace` of `org`, oldest first: the
     first `limit` the caller's label scope admits (`audit_label.served`), as `audit.list`
     lists them. The read takes every row of the request up to `WRITE_ROWS` before the
-    labels leave any out, so how many it answers tells nothing of those. The caller names
-    the namespace it already reads: the id alone names no tenant."""
-    rows = await audit_repo.list_by_request_id(
-        org, namespace, request_id, limit=audit_pages.WRITE_ROWS
-    )
-    return (await audit_pages.served(org, rows))[:limit]
+    labels leave any out, so how many it answers tells nothing of those, and the read and
+    the label filter run as private work, as a page's do (`audit_pages.filled`). The caller
+    names the namespace it already reads: the id alone names no tenant."""
+    with private_work(), op_named():
+        rows = await audit_repo.list_by_request_id(
+            org, namespace, request_id, limit=audit_pages.WRITE_ROWS
+        )
+        rows = (await audit_pages.served(org, rows))[:limit]
+    audit_label.mark_answered(r.subject for r in rows)
+    return rows
 
 
 async def namespace_events(
@@ -219,8 +224,12 @@ async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditL
     reads them, the namespaces an account's, a token's or a consent's row lists as held
     only as the caller's read of the whole org shows them, beside the namespace the row
     is filed under, and a repository group edit's members, or a trunk access change's
-    branches, only to one `code.repos` lists them to."""
-    return await _answered(org, await audit_pages.served(org, page))
+    branches, only to one `code.repos` lists them to. The label filter runs as private
+    work, as a page's does (`audit_pages.filled`)."""
+    with private_work(), op_named():
+        page = await audit_pages.served(org, page)
+    audit_label.mark_answered(r.subject for r in page)
+    return await _answered(org, page)
 
 
 async def _answered(org: str, page: list[audit_repo.AuditRow]) -> list[AuditListRow]:
@@ -271,10 +280,10 @@ async def org_wide_pages(
     """The rows an `audit.list` that names no namespace answers over [since, until),
     newest first, under `scope` (`org_wide_scope`, resolved once by the caller), in pages of
     `limit` rows read: each page read after the last one's keyset and never ended inside
-    one write (`audit_pages.whole_writes`), then cut to the rows the caller is served. A
-    page reads every row of the window older than its keyset to find its newest `limit`,
-    since the table is not sorted by time: a window of n rows costs about
-    n**2 / (2 * limit) rows read."""
+    one write (`audit_pages.whole_writes`), then cut to the rows the caller is served. The
+    reads run as private work, as a page's do (`audit_pages.filled`). A page reads every
+    row of the window older than its keyset to find its newest `limit`, since the table is
+    not sorted by time: a window of n rows costs about n**2 / (2 * limit) rows read."""
     where, params = scope
     read = partial(
         audit_repo.list_page,
@@ -287,7 +296,8 @@ async def org_wide_pages(
     )
     before: audit_pages.Position | None = None
     while True:
-        page, has_more = await audit_pages.whole_writes(read, before, limit)
+        with private_work(), op_named():
+            page, has_more = await audit_pages.whole_writes(read, before, limit)
         yield await _caller_rows(org, page)
         if not has_more:
             return

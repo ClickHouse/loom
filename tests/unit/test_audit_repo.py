@@ -220,9 +220,9 @@ async def test_a_page_never_ends_inside_one_writes_rows(monkeypatch) -> None:
     older = {**_row(), "ts": datetime(2026, 5, 16, 11, 0, 0, tzinfo=UTC), "request_id": "req-0"}
     ch = StubCH()
     # The first read (the page's size, one more and the row it looks ahead to, all of one
-    # write), the write read whole, whether anything is older, then the next read of the
-    # page, which finds the row that follows it.
-    ch.query_all_returns.extend([tied, tied, [older], [older]])
+    # write), the write read whole, then the next read of the page, which finds the row
+    # that follows it: three statements, with no read of whether anything is older between.
+    ch.query_all_returns.extend([tied, tied, [older]])
     monkeypatch.setattr(h, "get_client", lambda: ch)
     asked = AuditListInput(org="clickhouse", namespace="ns", limit=1)
     out = await h.handle_audit_list(asked)
@@ -234,11 +234,9 @@ async def test_a_page_never_ends_inside_one_writes_rows(monkeypatch) -> None:
     assert "AND ts = toDateTime64('2026-05-16 12:00:00.000', 3, 'UTC')" in sql
     assert "AND request_id = {w_rid:String}" in sql and "row_hash) <" not in sql
     assert params["w_rid"] == "req-1" and "c_hash" not in params
-    # Then whether anything is older than the write.
-    sql, params = ch.query_all_calls[2]
-    assert "AND (ts, request_id) < (" in sql and params["lim"] == 1
     # The next read starts after the write.
-    sql, params = ch.query_all_calls[3]
+    assert len(ch.query_all_calls) == 3
+    sql, params = ch.query_all_calls[2]
     assert "AND (ts, request_id) < (" in sql and params["c_rid"] == "req-1"
 
 

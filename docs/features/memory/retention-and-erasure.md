@@ -1687,11 +1687,14 @@ the first of them that such a part holds. In every scope an audit row the caller
 scope does not admit takes no place on a page either
 ([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)).
 A page of the audit section reads on past the rows it does not serve until it holds
-`section_limit` rows or the rows end, as an `audit.list` page does: its first read takes
-`section_limit` rows and one more, so a page that leaves no row out reads once, each later
-read four times as many, and each read checks the names of its own rows. It stops at the
-same bounds, at most 50,000 rows past `section_limit` for one scope value and no read
-after its first once 2 seconds have passed
+`section_limit` rows or the rows end, as an `audit.list` page does: its first read asks
+for `section_limit + 2` rows, the page, the served row after it and the row that tells
+whether more follow, so a page that leaves no row out reads once, and each later read
+asks for four times as many. Which rows a read serves is decided as the caller would be
+answered them, and the page is answered once, after its last read, so the checks of the
+names it answers, and the restricted-access rows they leave, are those of the rows it
+serves. It stops at the same bounds: at most 50,000 rows past `section_limit` for one
+scope value, and, once it has read 10,000 rows past it, no further read after 2 seconds
 ([reading the trail](../observability/audit.md#reading-the-trail)). A page that stops at a
 bound holds the rows it found, fewer than `section_limit` or none, and still names its
 `next`: a walk ends at a null `next`, never at a short page.

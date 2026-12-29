@@ -351,7 +351,7 @@ def audited(held: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, 
     async def _label_served(org, rows):
         return [r for r in rows if not json.loads(r["subject"]).get("labelled")]
 
-    async def _as_answered(org, events, rows):
+    async def _as_answered(org, events, rows, *, notes=True):
         return events, [{**r, "subject": _answered(json.loads(r["subject"]))} for r in rows]
 
     monkeypatch.setattr(store_exports, "export_audit_by_subject_substring", _audit)

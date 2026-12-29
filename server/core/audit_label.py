@@ -37,9 +37,11 @@ admits it, checked as a label's per-item entries are checked (`label_scope.item_
 for a request that serves the per-item rows its check admits and that is its caller's own
 read under no audience, the one read a per-item decision is served to
 (`install_copies_check`); a check that cannot answer, or no check, serves the row to
-nobody. The item rides a label entry so that a build that does not read `ITEMS` judges it
-by its columns, which no label scope admits, serves the row to nobody, and serves no
-reader the entry (`without_labels`).
+nobody. The answer that serves such a row is marked as one that read a mirror
+(`mark_answered`), once its rows are known: a row the check admits that the answer reads
+past and leaves out marks nothing. The item rides a label entry so that a build that does
+not read `ITEMS` judges it by its columns, which no label scope admits, serves the row to
+nobody, and serves no reader the entry (`without_labels`).
 """
 
 from __future__ import annotations
@@ -47,7 +49,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
@@ -295,7 +297,11 @@ async def served(org: str, subjects: Sequence[str]) -> list[bool]:
     a per-item decision names admits the request (`_items_admitted`, one check for the
     items of every subject), whatever the entry's columns. A subject that carries no label
     is served, and one whose labels cannot be read is not. A request with no caller reads
-    the plain filter and is served no subject with a label."""
+    the plain filter and is served no subject with a label.
+
+    It decides and marks nothing, so a reader may run it over rows it then leaves out (a
+    page's look-ahead, rows past its end): the caller marks the request with the subjects
+    it answers (`mark_answered`)."""
     parsed = [_entries(s) for s in subjects]
     targets = sorted(
         {naming.target_of(str(label["namespace"])) for e in parsed if e for label in e.labels}
@@ -341,14 +347,16 @@ async def _items_admitted(
     decision of `collections` is not read by (`_copies_check`). The check marks nothing
     and runs as private work, as a per-item decision's check does
     (`decision_mirror.admit`), so a refusal adds nothing to the answer's `Server-Timing`;
-    the request is marked as one that read a mirror once an item is admitted, and none is
-    admitted outside a request, where no answer can be marked. None with no check
-    installed, and none when the check could not verify its answer or failed."""
+    an answer that serves a row an item admits is marked as one that read a mirror
+    (`mark_answered`), so none is admitted outside a request, where no answer can be
+    marked, and no check is asked there. None with no check installed, and none when the
+    check could not verify its answer or failed."""
     check, copies = label_scope.item_check(), _copies_check
     scope = per_item_scope.current()
     if (
         check is None
         or copies is None
+        or not request_work.bound()
         or scope.items is not Items.ADMITTED
         or label_scope.request_mode() is not Rows.ADMITTED
         or not copies(collections)
@@ -365,9 +373,17 @@ async def _items_admitted(
             found = await check(org, items)
     except Exception as e:  # noqa: BLE001 — an item no check verified lists its rows to no one
         log.warning("audit item check of org %s failed: %s", log_value(org), error_summary(e))
-    if found is None or not found.admitted or not request_work.mark_mirrored():
-        return frozenset()
-    return found.admitted
+    return found.admitted if found is not None else frozenset()
+
+
+def mark_answered(subjects: Iterable[str]) -> None:
+    """Mark the current request as one that read a mirror when an audit subject of
+    `subjects` (as stored), the rows its answer serves, names an item (`ITEMS`): such a row
+    is served only once the item's current list admits the request (`served`), and a
+    marked answer carries no store part in its `Server-Timing`. Called once an answer's
+    rows are known, so a row the check admits that the answer leaves out marks nothing."""
+    if any(e is not None and e.items for e in map(_entries, subjects)):
+        request_work.mark_mirrored()
 
 
 # What starts a `derived_from` reference to a document, which may name a per-item item.

@@ -782,36 +782,33 @@ async def _export_audit_log(
     return _page(rows, limit, erasure_exports.AUDIT_KEY)
 
 
-async def _as_the_caller_reads(
-    org: str, evt_rows: list[dict[str, object]], aud_rows: list[dict[str, object]]
-) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
-    """The ledger and audit sections as the caller reads them: an audit row that names a
-    labelled row only when the caller's label scope admits its label (`_label_served`),
-    and every row as `_as_answered` answers it."""
-    return await _as_answered(org, evt_rows, await _label_served(org, aud_rows))
-
-
 async def _label_served(org: str, rows: list[dict[str, object]]) -> list[dict[str, object]]:
     """The audit rows of `rows` whose labels the caller's label scope admits
-    (`audit_label.served`)."""
+    (`audit_label.served`), which marks nothing: the caller marks the rows it answers
+    (`audit_label.mark_answered`)."""
     shown = await audit_label.served(org, [str(r.get("subject")) for r in rows])
     return [r for r, kept in zip(rows, shown, strict=True) if kept]
 
 
 async def _as_answered(
-    org: str, evt_rows: list[dict[str, object]], aud_rows: list[dict[str, object]]
+    org: str,
+    evt_rows: list[dict[str, object]],
+    aud_rows: list[dict[str, object]],
+    *,
+    notes: bool = True,
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
     """The ledger rows and the audit rows the caller is served as it reads them: an
     erasure failure an older build wrote with the driver's text is cut, a copy's source is
     named only to a caller who reads it, with one check per source of the rows given (each
-    call passes the rows of one read of one section), the namespaces of a changed default
+    call passes the rows of one page of one section), the namespaces of a changed default
     label, the namespace at the other end of a document move, the namespaces a
     declassification dropped, the namespace a restored snapshot was taken from and the
     namespace of a forked procedure's original only to one who reads them, the namespaces
     an account's, a token's or a consent's row lists as held only as the caller's read of
     the whole org shows them, beside the namespace the row is filed under, and a
     repository group edit's members, or a trunk access change's branches, only to one
-    `code.repos` lists them to."""
+    `code.repos` lists them to. With `notes` false, for rows the call only decides about,
+    a restricted namespace a check passes leaves no access row (`readable_names`)."""
     events = [(str(r.get("event_type")), str(r.get("subject"))) for r in aud_rows]
     readable = await readable_names(
         org,
@@ -819,6 +816,7 @@ async def _as_answered(
         op="erasure.export",
         ledger_rows=evt_rows,
         filed_under=[str(r.get("namespace")) for r in aud_rows],
+        notes=notes,
     )
     listed = await listed_namespaces(org, events)
     # The admins a label settings change names, only to an admin of the row's namespace.
@@ -849,10 +847,6 @@ async def _as_answered(
     return ledger, audited
 
 
-# The stored subject of a row, carried beside it through `_as_answered`.
-_STORED_SUBJECT = "_stored_subject"
-
-
 async def _audit_page(export: _Export, subject: int, after: Sequence[Any] | None) -> _KeyPage:
     """One page of the audit section of the scope at index `subject`: the rows stored
     about it that the caller is served. A row the caller's label scope does not admit
@@ -870,8 +864,11 @@ async def _audit_page(export: _Export, subject: int, after: Sequence[Any] | None
     holds `section_limit` rows and one more or the rows end, within the scan's bounds, so
     neither its count nor its `truncated` tells of a row left out; at a bound it serves the
     rows it has, with the position it read to, which the sealed cursor carries
-    (`export_pages.encode`). Its reads and the label filter run as private work; the
-    answer, which notes on the request a name check it could not make, runs outside it."""
+    (`export_pages.encode`). Its reads and what decides which rows it serves (the label
+    filter and, for a user id, `_naming`) run as private work and leave nothing on the
+    request. The page is answered once it is filled, so the checks that note on the
+    request, and the restricted-access rows they leave, are those of the rows it serves,
+    whatever it read past."""
     limit, key = export.limit, erasure_exports.AUDIT_KEY
     scope_type, value = export.subjects[subject]
     earlier = [v for _type, v in export.subjects[:subject]]
@@ -891,29 +888,31 @@ async def _audit_page(export: _Export, subject: int, after: Sequence[Any] | None
     async def keep(rows: list[dict[str, object]]) -> list[dict[str, object]]:
         with private_work(), ch.op_named():
             rows = await _label_served(export.org, rows)
-        return await _audit_served(export.org, scope_type, value, earlier, rows)
+            if scope_type == "user_id":
+                rows = await _naming(export.org, value, earlier, rows)
+        return rows
 
     def cut(rows: list[dict[str, object]]) -> tuple[list[dict[str, object]], bool]:
         page, last = erasure_exports.page_cut(rows, limit, key)
         return page, last is not None
 
     page, last = await audit_pages.fill(batch, keep, cut, key.of, after, size=limit)
-    return page, None if last is None else tuple(last)
+    audit_label.mark_answered(str(r.get("subject")) for r in page)
+    _, answered = await _as_answered(export.org, [], page)
+    return answered, None if last is None else tuple(last)
 
 
-async def _audit_served(
-    org: str, scope_type: str, value: str, earlier: Sequence[str], rows: list[dict[str, object]]
+async def _naming(
+    org: str, value: str, earlier: Sequence[str], rows: list[dict[str, object]]
 ) -> list[dict[str, object]]:
-    """The rows of one read of an audit section, each one the caller's label scope admits,
-    that `_audit_page` serves, as the caller is answered them; for a user id, those whose
-    answered part names `value` and none of the `earlier` ids."""
-    if scope_type != "user_id":
-        return (await _as_answered(org, [], rows))[1]
-    rows = [{**row, _STORED_SUBJECT: str(row.get("subject"))} for row in rows]
-    _, answered = await _as_answered(org, [], rows)
+    """The rows of `rows` whose subject, as the caller is answered it (`_as_answered`),
+    names the user id `value` and none of the `earlier` ids in the part its stored row
+    holds at the same place (`kept_as_stored`). The answers decide and are not served, so
+    their checks leave no restricted-access row (`notes=False`)."""
+    _, answered = await _as_answered(org, [], rows, notes=False)
     served: list[dict[str, object]] = []
-    for row in answered:
-        kept = kept_as_stored(str(row.pop(_STORED_SUBJECT)), str(row.get("subject")))
+    for row, shown in zip(rows, answered, strict=True):
+        kept = kept_as_stored(str(row.get("subject")), str(shown.get("subject")))
         if value in kept and not any(other in kept for other in earlier):
             served.append(row)
     return served
@@ -947,7 +946,7 @@ async def _user_rows(
         rows, last = await _export_agent_events(
             org, scope_type, scope_value, limit=limit, shown=shown, after=after, as_of=export.as_of
         )
-        ledger, _ = await _as_the_caller_reads(org, rows, [])
+        ledger, _ = await _as_answered(org, rows, [])
         return ledger, last
     return await _audit_page(export, subject, after)
 

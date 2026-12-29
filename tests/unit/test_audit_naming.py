@@ -580,7 +580,7 @@ async def test_the_readers_ask_for_a_restore_s_and_a_fork_s_source_in_the_row_s_
         {"event_type": event, "namespace": NS, "subject": stored}
         for event, stored in ELSEWHERE_PAGE
     ]
-    _, audited = await handlers._as_the_caller_reads(ORG, [], exported)
+    _, audited = await handlers._as_answered(ORG, [], exported)
     assert [json.loads(str(r["subject"])) for r in audited] == SCOPED_ELSEWHERE
     assert sorted(asked) == ["board", "legal"]
 
@@ -654,7 +654,7 @@ async def test_erasure_export_names_only_the_namespaces_the_caller_reads(
     rows: list[dict[str, object]] = [
         {"event_type": event, "namespace": NS, "subject": stored} for event, stored in PAGE
     ]
-    ledger, audited = await handlers._as_the_caller_reads(ORG, [], rows)
+    ledger, audited = await handlers._as_answered(ORG, [], rows)
     assert ledger == [] and [json.loads(str(r["subject"])) for r in audited] == SCOPED_PAGE
     assert sorted(asked) == ["board", "finance", "legal"]
 
@@ -881,7 +881,7 @@ async def test_the_readers_take_held_namespaces_from_the_caller_s_read_of_the_or
     exported: list[dict[str, object]] = [
         {"event_type": event, "namespace": "-", "subject": stored} for event, stored in HELD_PAGE
     ]
-    _, audited = await handlers._as_the_caller_reads(ORG, [], exported)
+    _, audited = await handlers._as_answered(ORG, [], exported)
     assert [json.loads(str(r["subject"])) for r in audited] == SCOPED_HELD_PAGE
     assert org_read == [["board", "finance", "legal"]] and asked == []
 
@@ -1166,7 +1166,7 @@ async def test_a_row_names_the_namespace_it_is_filed_under_to_every_reader_of_it
     exported: list[dict[str, object]] = [
         {"event_type": MINT, "namespace": filed, "subject": stored} for filed in ("board", "-")
     ]
-    _, audited = await handlers._as_the_caller_reads(ORG, [], exported)
+    _, audited = await handlers._as_answered(ORG, [], exported)
     assert audited[0]["subject"] == stored
     assert json.loads(str(audited[1]["subject"])) == hidden
 
@@ -1220,7 +1220,7 @@ async def test_rows_that_list_only_the_namespace_they_are_filed_under_read_no_or
     exported: list[dict[str, object]] = [
         {"event_type": MINT, "namespace": "board", "subject": stored} for _ in range(2)
     ]
-    _, audited = await handlers._as_the_caller_reads(ORG, [], exported)
+    _, audited = await handlers._as_answered(ORG, [], exported)
     assert [r["subject"] for r in audited] == [stored] * 2
 
     out = await _snapshot(monkeypatch, "board", [(MINT, stored)] * 2)

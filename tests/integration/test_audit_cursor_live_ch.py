@@ -120,10 +120,10 @@ async def previous_build(org: str, cursor: str | None) -> tuple[list[str], str |
     return [bytes(r["row_hash"]).decode()[0] for r in page], nxt
 
 
-async def walk(org: str, builds: list[Any]) -> list[str]:
+async def walk(org: str) -> list[str]:
     seen, cursor = [], None
-    for i in range(10):
-        page, cursor = await builds[i % len(builds)](org, cursor)
+    for _ in range(10):
+        page, cursor = await this_build(org, cursor)
         seen += page
         if cursor is None:
             return seen
@@ -132,7 +132,7 @@ async def walk(org: str, builds: list[Any]) -> list[str]:
 
 @pytest.mark.asyncio
 async def test_pages_of_this_build_return_every_row_once(org: str) -> None:
-    assert await walk(org, [this_build]) == list("cbadef")
+    assert await walk(org) == list("cbadef")
 
 
 @pytest.mark.asyncio

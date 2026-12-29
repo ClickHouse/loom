@@ -168,9 +168,10 @@ def op_named() -> Iterator[None]:
     work sends an empty one. For work that runs private only so that the request's counted
     work (`Server-Timing`) does not reflect rows its caller is not served, not to keep what
     it read from the operator, who reads every row of `system.query_log`: its statements
-    still group under the op there. The request id stays off, since it would join the
-    statements to the request's ledger row and count their compute in it
-    (`insights.store.usage_measures`), which the caller's org reads."""
+    still group under the op there. The request id stays off, in `log_comment` and in
+    `query_id`, which private work sends without it (`ch_request_cost.request_query_id`),
+    since it would join the statements to the request's ledger row and count their compute
+    in it (`insights.store.usage_measures`), which the caller's org reads."""
     token = _op_named_var.set(True)
     try:
         yield
