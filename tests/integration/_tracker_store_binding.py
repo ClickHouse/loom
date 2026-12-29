@@ -34,6 +34,7 @@ import pytest
 from server.core import instances
 from tests.integration._resources import ch_target, unique_org
 from tests.integration._tracker_contract_db import _TYPES, _create
+from tests.unit._fleet import lowest_live
 
 REPO = "acme/widgets"
 MOVED_FROM = "acme/gears"
@@ -322,9 +323,6 @@ async def tracker_store_binding(
     now = datetime.now(UTC).replace(microsecond=0)
     old_auth = current_auth()
 
-    async def every_replica_current(client: Any, migration: int) -> bool | None:
-        return True  # this process sends no heartbeat
-
     async def opened() -> bool:
         return True
 
@@ -338,7 +336,7 @@ async def tracker_store_binding(
         )
         ch_client.command(f"GRANT SELECT ON {b.database}.* TO {user}")
         _loom_rows(ch_client, b.org, b.read_ns, now)
-        monkeypatch.setattr(instances, "fleet_state", every_replica_current)
+        lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
         monkeypatch.setattr(item_links_write, "links_open", opened)
         await _board_links(b.org, b.read_ns)
         monkeypatch.setattr(settings, "auth_required", False)

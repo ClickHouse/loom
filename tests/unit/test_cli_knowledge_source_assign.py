@@ -85,7 +85,10 @@ def test_a_widening_without_its_hash_prints_the_preview_and_the_confirming_comma
         "This widens who reads the copies: every reader of docs reads them once you confirm."
     )
     assert "Copies now: 7, 2 with a list past its bound." in lines
-    assert "Live grants on the namespace: 3." in lines
+    readers = (
+        "Readers then: 3 people, through grants on the namespace and the collections above it."
+    )
+    assert readers in lines
     assert "Read by: every reader of the namespace." in lines
     assert "PRECONDITION_FAILED" not in err
     (confirm,) = [line for line in lines if line.startswith("To confirm: ")]
@@ -152,6 +155,30 @@ def test_a_dry_run_prints_the_switch_and_its_hash(
     assert "--preview-sha256" in out and "Nothing was written." in out
     assert run_source([*ASSIGN, "--dry-run"]) == 0
     assert "access" not in server.requests[-1][1]
+
+
+def test_a_narrowing_names_who_loses_reach_and_the_decisions_it_keeps() -> None:
+    """Fails when a narrowing's preview prints no line of the grant subjects who lose
+    reach, does not say when more do than it names, or leaves out the decisions it keeps;
+    or when an older server's answer, which carries neither, is printed as one where no
+    subject loses reach."""
+    narrow = {"switch": "narrow", "copies": 7, "decisions": {"move": 2}}
+    lines = cli._switch_lines(
+        {**narrow, "losing_reach": ["group:eng", "person:ann"], "losing_reach_truncated": True},
+        "docs",
+    )
+    assert lines[2] == (
+        "Loses reach: group:eng, person:ann and others you cannot see. Each then reads only "
+        "the items whose list names them."
+    )
+    assert lines[3] == "Decisions kept: 2."
+    none = {"switch": "narrow", "losing_reach": [], "decisions": {"move": 0}}
+    assert cli._switch_lines(none, "docs")[2:] == [
+        "Loses reach: no grant subject you can see. Each then reads only the items whose "
+        "list names them.",
+        "Decisions kept: 0.",
+    ]
+    assert cli._switch_lines({"switch": "narrow", "copies": 7}, "docs")[2:] == []
 
 
 def test_the_identity_options_are_sent_only_when_given(

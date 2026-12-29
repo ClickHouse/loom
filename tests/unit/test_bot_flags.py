@@ -481,11 +481,11 @@ async def test_the_fleet_state_follows_the_gate_migration(
 ) -> None:
     asked: list[int] = []
 
-    async def fleet_state(_ch: Any, migration: int) -> bool:
+    async def fleet_state_cached(migration: int) -> bool:
         asked.append(migration)
         return fleet
 
-    monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state_cached", fleet_state_cached)
     assert await bot_flags.state() == said
     assert asked == [bot_flags.BOT_FLAGS_MIGRATION]
 
@@ -517,14 +517,14 @@ async def test_an_enforced_fleet_is_read_once_per_period(monkeypatch: pytest.Mon
     from server.core import ttl_cache
 
     clock = ManualClock(t=100.0)
-    reads: list[int] = []
+    reads: list[Any] = []
 
-    async def fleet_state(_ch: Any, migration: int) -> bool:
-        reads.append(migration)
-        return True
+    async def fleet_schema_version(ch: Any) -> int:
+        reads.append(ch)
+        return bot_flags.BOT_FLAGS_MIGRATION
 
     monkeypatch.setattr(ttl_cache.time, "monotonic", clock.monotonic)
-    monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_schema_version", fleet_schema_version)
     assert [await bot_flags.state() for _ in range(3)] == ["enforced"] * 3
     assert len(reads) == 1
     clock.advance(instances.FLEET_CACHE_S)

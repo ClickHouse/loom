@@ -10,7 +10,7 @@
  * to when Slack's deletions and edits are reflected. The notice itself is
  * SlackNotice.test.tsx's.
  */
-import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -21,6 +21,7 @@ import {
   parseKnowledgeSourceLinks,
   updateKnowledgeSource,
 } from "../api/knowledgeSources";
+import type { KnowledgeSourceArchiveImport } from "../lib/archiveImport";
 import { ApiError } from "../lib/errors";
 import { listTimeTitle, utcDay } from "../lib/format";
 import {
@@ -36,10 +37,12 @@ import {
 } from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
 import { axeViolations, unlabeledControls } from "../test/axe";
+import ARCHIVE_FIXTURE from "./archiveImport.fixture.json";
 import { EditSourceItemsDialog } from "./EditSourceItemsDialog";
 import { AddSourceDialog, CheckSourceDialog } from "./KnowledgeSourceDialog";
 import { NO_NOTICE } from "./SlackNotice";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
+import { POLL_MS } from "./sourceDetail/ArchiveImportJob";
 
 vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
@@ -834,6 +837,41 @@ describe("a slack source's stopped channels", () => {
     expect(listKnowledgeSources).toHaveBeenCalledTimes(2);
     expect(onChanged).toHaveBeenCalled();
     await waitFor(() => expect(document.activeElement).toHaveTextContent(/^Channels/));
+  });
+
+  // Fails when a read of the details that started before a channel was removed, and answers
+  // after the list was reloaded in place, lists the channel again, or is not started again.
+  it("keeps a removed channel removed over a read of the details that started before the removal", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      // A running history import has the dialog read the details again every POLL_MS.
+      const polled = {
+        ...STOPPED,
+        archive_imports: [ARCHIVE_FIXTURE.jobs.running.inspect as KnowledgeSourceArchiveImport],
+      };
+      const kept = STOPPED.channels!.filter((c) => c.id !== GONE);
+      const inspect = vi.mocked(inspectKnowledgeSource).mockResolvedValue(polled);
+      vi.mocked(updateKnowledgeSource).mockResolvedValue(UPDATED);
+      vi.mocked(listKnowledgeSources).mockResolvedValue({ enabled: true, sources: [{ ...SOURCE, channels: kept }] });
+      details();
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const remove = await screen.findByRole("button", { name: `Remove ${GONE} from this source` });
+      // The dialog's next read of the details is in flight when the channel is removed.
+      let answer: (detail: KnowledgeSourceDetail) => void = () => {};
+      inspect.mockImplementationOnce(() => new Promise((resolve) => void (answer = resolve)));
+      await act(async () => void vi.advanceTimersByTime(POLL_MS));
+      await waitFor(() => expect(inspect).toHaveBeenCalledTimes(2));
+      // A read that starts after the removal answers the channels the source keeps.
+      inspect.mockResolvedValue({ ...polled, channels: kept });
+      await user.click(remove);
+      await waitFor(() => expect(screen.queryByText(GONE)).toBeNull());
+      await act(async () => answer(polled));
+      expect(screen.queryByText(GONE)).toBeNull();
+      await waitFor(() => expect(inspect).toHaveBeenCalledTimes(3));
+      expect(screen.queryByText(GONE)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reads a channel again and returns the focus to its row", async () => {

@@ -9,8 +9,9 @@ the server pods hold, never a caller's or the extractor's token; one without it 
 refused. A forward's (org, namespace) are the sending process's caller's, from its token.
 The holder refuses a forward for a bucket it does not hold, and a body it cannot read
 with 400, before its writer runs; it answers a failure it did not expect as a server error,
-which the sender reads as an outcome it cannot know. Forwards carry writes and the vectors
-the embedder returned. The sending side is `writer_client`.
+which the sender reads as an outcome it cannot know, and logs it at ERROR with its
+traceback. Forwards carry writes and the vectors the embedder returned. The sending side is
+`writer_client`.
 """
 
 from __future__ import annotations
@@ -93,8 +94,15 @@ async def _held[T](
         return JSONResponse({"detail": e.to_detail()}, status_code=e.status_code)
     except content_writer.NotHolder:
         return _refused(409, NOT_HOLDER, "this process holds no lease on the bucket")
-    except Exception as e:  # noqa: BLE001 — the sender reads this answer as an outcome unknown
-        log.warning("the writer listener could not answer a forward: %s: %s", type(e).__name__, e)
+    except Exception:  # the sender reads this answer as an outcome unknown
+        # At ERROR with the traceback, as the transport logs a local write's bug: the
+        # sender's log names only its outcome_unknown.
+        log.exception(
+            "the writer listener could not answer a forward: org=%s ns=%s bucket=%d",
+            org,
+            namespace,
+            bucket,
+        )
         return _refused(500, "INTERNAL_ERROR", "the namespace's writer failed")
 
 

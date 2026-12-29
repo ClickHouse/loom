@@ -432,6 +432,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
     and Health → Sources says the server does not filter by state yet. N-1 refuses the
     cursor of a filtered page N wrote, so a client paging a filtered list across replicas
     starts again; N reads N-1's, which binds no filter. Nothing is stored.
+    `knowledge.source.list_org`'s `rows: "duplicates"` and `knowledge.source.consolidate`
+    are N's alone: N-1 refuses the value as unknown (422) and the op as `UNKNOWN_OP`, so
+    the dashboard shows no Duplicates table and Consolidate… says the server does not
+    consolidate yet. A confirm's steps are idempotent, so one sent again to N after a
+    replica answered `UNKNOWN_OP` repeats none that finished. Each step a confirm runs is
+    recorded first as a `source_consolidation` evidence record, a kind N-1's
+    `loom reconcile` does not know: it refuses a run whose records hold one (exit 2), so a
+    restore after a consolidation is reconciled with N's.
+    `knowledge.source.worker_assign_preview`'s `losing_reach`, `losing_reach_truncated`
+    and `decisions` are absent from an N-1 answer, whose narrowing answers `readers` 0
+    and whose widening answers `readers` as the live grants on the namespace itself,
+    which N's CLI and dashboard show as people until every replica runs N; none decides
+    anything, and the switch's hash is the same on both.
     `memory.import`'s `valid_to` is a field of each entry, which an N-1 replica drops
     without naming it in `ignored_args`: it writes the entry with no end, so searches and
     the context served to a session keep serving it, and its answer carries no
@@ -11104,8 +11117,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      - Under Postgres, N-1 reads the key of `memory.update_by_id`, which it declares
        idempotent, and answers a `committed` key in `memory.set`'s shape, with no
        `updated` or `new_version`. So N commits an update's key with its revision only
-       once every replica runs migration 286 (`machines.fleet_at`); until then it stores
-       the answer as `done`, which both builds replay as it was sent.
+       once every replica runs migration 286 (`instances.fleet_at_cached`); until then
+       it stores the answer as `done`, which both builds replay as it was sent.
 
      A rollback leaves the column, which N-1 carries and never reads. Within a key's 24
      hours of a rollback, a resent `memory.update_by_id` whose answer was lost after N
@@ -12591,7 +12604,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      embeds the text; N-1 screens none, so a document N-1 writes while both serve holds
      its text as sent. N-1 rewrites a controls row without the two columns, which resets
      them, so N changes a source's `secret_policy` or `secret_allow_patterns` only once
-     `machines.fleet_at` says every live replica runs the migration: until then
+     `instances.fleet_at_cached` says every live replica runs the migration: until then
      `knowledge.source.update` answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
      `retry_after_s` 30) and writes nothing; N-1 names both fields in `ignored_args`.
      Until the gate N also writes nothing N-1 cannot read: `hold` masks as `redact`
@@ -26202,6 +26215,63 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_github_boards_turn.py` checks that a turn ended early keeps a
       board's entry and a deselected board's entry is dropped; the mixed-version gate does
       not check this rule.
+
+1048. **A promotion pass of N-1 counts a proven query for the writer of its newest
+      version** (no migration). N's `live_promotion` pass counts each record of a
+      statement shape for the person whose answer kept it: the writer of the record's
+      earliest version under the `live.proven:` trace in `loom.memory_versions`, and the
+      writer of its newest version when the history holds no such version. N-1's pass
+      counts the writer of the newest version, which a `memory.pin` that restates the
+      record, or a `memory.update_by_id` that keeps its text, writes under the name of
+      whoever sent it. A code-only release leaves the workers with N-1's leader until it
+      stops (rule 6): until then a shape whose records another person pinned or revised
+      can be proposed with more people than ran it, and a shape whose records one person
+      pinned or revised can go without its draft. A draft N-1 wrote keeps the runs and
+      people N-1 counted, since a shape is proposed once, and an operation approved from
+      it carries them in its description until an admin edits the spec. N's first pass
+      over the source proposes a shape N-1 left, among the 20 with the most runs of the
+      shapes past the thresholds that hold a record a spec may copy and have no draft and
+      no operation. No stored row changes, so a rollback needs no step: N-1's pass counts
+      the newest versions' writers. `tests/unit/test_live_promotion_pass.py` checks N's
+      side, and the mixed-version gate does not check this rule.
+
+1049. **A rolling source mines once an admin turns mining on, and its decisions purge with
+      the window, confirmed or not** (`515_rolling_mining_gate.sql`, no statement;
+      `sources.ROLLING_MINING_MIGRATION`). From N's deploy, with no gate, N's decision
+      cascade keeps no confirmed, pinned or restored decision for the terms cause
+      `rolling_expired` (`lineage.decide`), and N's decision mining worker passes a
+      rolling copy's revision to the extractor once it recorded it. N-1's cascade still
+      keeps such a decision and releases it once its documents are live, and N-1 reads
+      neither the `mining_enabled_at` option nor the `rolling_mined`,
+      `rolling_terms_read_at`, `rolling_terms_swept`, `rolling_terms_spent` and
+      `rolling_stamp_wanted_at` state keys. So
+      `mine_decisions: true` on a rolling source, which stamps `mining_enabled_at`, is
+      taken on `knowledge.source.add` and `.update` only once `machines.fleet_at` says
+      every live process runs the gate (503 `OVERLOADED`,
+      `reason: "rollout_incomplete"`). N's governance pass stamps each decision edge by
+      its mined revision at every sweep, and writes `live` an edge an earlier cascade kept
+      under the cause, only once no process below the gate may still write:
+      `instances.read_below` names none live, and its newest beat, which the heartbeats
+      keep after it stops, is a live window and the shutdown drain behind. Before that the
+      pass stamps every edge once a window, as N-1 does, so no decision is kept again at
+      each sweep. Heartbeats that cannot be read stamp nothing. With an N-1 process back
+      beside N, N stamps no source that mines, holds a mined range or was stamped by
+      revision in its window, logging a warning naming each, and an N-1 process that may
+      have written after a read of every edge began, even one live only between two
+      sweeps, has the next sweep read every edge again. N-1's step reads only
+      `rolling_decisions_done`, which N's sweep that begins a read by revision sets,
+      under the turn lease N-1's sweep also takes, so N-1 stamps none of that window's
+      decisions either.
+      N-1's `mining.refusal` refuses every rolling source, so its mining worker mines none
+      during the roll; N-1's rewrite of the row drops `mining_enabled_at`, which stops
+      mining until an admin turns it on again, and its turn keeps the state keys. A
+      decision's `window-expires:` tag, which N reserves to the extractor, is a plain tag
+      on N-1, where a caller's write may replace it; N's next mining of the copy sets it
+      again, and the purge goes by the edges, not the tag. A rollback leaves the option
+      and the keys stored, which N-1 ignores, and a decision N mined stays until the
+      cascade decides it: an N-1 cascade keeps it once a person confirmed it.
+      `tests/unit/test_knowledge_sources.py` and `tests/unit/test_rolling_sweep.py` check
+      the gate, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

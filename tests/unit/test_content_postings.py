@@ -11,11 +11,13 @@ import json
 import math
 import os
 import random
+import re
 import subprocess
 import sys
 from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -24,6 +26,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 
 from scripts.codegen import content_schema
 from server.core import bm25, ch, ch_params
+from server.core.ch_writes import mirrored_insert_settings
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import content_bm25, content_recount
 from server.knowledge.domain import content_postings as postings
@@ -32,6 +35,7 @@ from server.knowledge.domain.chunk_terms import TERM_MAX_BYTES
 from server.knowledge.domain.content_postings import Chunk, ScopeStats, TermStats
 from server.knowledge.domain.hidden_text import HELD, ChunkMark, HiddenSpan
 from server.knowledge.store import content_postings as store
+from server.knowledge.store import shard_writes
 from server.workers import leader, pass_context
 from tests.unit import clickhouse_local
 
@@ -1150,3 +1154,52 @@ async def test_clearing_a_mark_writes_its_own_insert_time() -> None:
     ((table, (row,), _),) = c.inserts
     assert table == "pass_marks" and row["cleared"] == 1
     assert row["ins_time"] == _AT.replace(tzinfo=UTC) and row["ins_time"].tzinfo is UTC
+
+
+async def test_a_term_df_insert_pins_the_view_deduplication() -> None:
+    """A retried `term_df` block the table drops still reaches `term_changes_mv`, and
+    `term_changes` drops it only with the view setting at 1, which a server's profile or a
+    `compatibility` level before 26.2 sets to 0: both `term_df` writers send it. Another
+    shard table is sent its token alone, or no settings without one."""
+    c = FakeShard()
+    rows = [postings.TermCount(1, 2, 7, 0, 1, 1)]
+    await shard_writes.insert(c, "term_df", [r._asdict() for r in rows], "tok")
+    await store.insert_term_counts(c, rows, "tok")
+    pinned = {**mirrored_insert_settings(), "insert_deduplication_token": "tok"}
+    assert pinned["deduplicate_blocks_in_dependent_materialized_views"] == 1
+    assert pinned["async_insert"] == 0
+    assert [(table, sent) for table, _, sent in c.inserts] == [("term_df", pinned)] * 2
+
+    c.inserts.clear()
+    await shard_writes.insert(c, "postings", [{"term": 7}], "tok")
+    await shard_writes.insert(c, "postings", [{"term": 7}])
+    assert [sent for _, _, sent in c.inserts] == [{"insert_deduplication_token": "tok"}, None]
+
+
+# An insert into a shard's `term_df`: the statement in any case, the table named alone or
+# after its database, or a typed insert naming the table as a literal, with the call it is
+# made through.
+_TERM_DF_INSERT = re.compile(
+    r"INSERT\s+INTO\s+(?:[\w{}.]+\.)?term_df\b"
+    r"|[\w.]*\binsert\(\s*(?:\w+,\s*)?(?:table\s*=\s*)?[\"']term_df[\"']",
+    re.IGNORECASE,
+)
+
+
+def test_every_term_df_insert_goes_through_shard_writes() -> None:
+    """Fails on a `term_df` insert, a statement or a call naming the table as a literal,
+    that does not go through `shard_writes.insert`, which pins the view's deduplication, and
+    on a site this test does not know: a new one is added here once it does. A table name
+    held in a constant is not found."""
+    root = Path(__file__).resolve().parents[2]
+    sites = {
+        path.relative_to(root).as_posix(): found
+        for path in (root / "server").rglob("*.py")
+        if (found := _TERM_DF_INSERT.findall(path.read_text()))
+    }
+    assert {path: len(found) for path, found in sites.items()} == {
+        "server/knowledge/app/content_writer.py": 1,
+        "server/knowledge/store/content_postings.py": 1,
+    }
+    for found in sites.values():
+        assert all(f.startswith("shard_writes.insert(") for f in found), found

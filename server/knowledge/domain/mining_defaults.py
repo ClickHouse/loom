@@ -101,8 +101,9 @@ def applied(choice: Choice) -> list[Applied]:
 
 def reason_options(choice: Choice) -> dict[str, str]:
     """The mining options a new native source stores for `choice`, whose switch is its
-    row's: the reason the switch holds."""
-    return {REASON_KEY: choice.reason}
+    row's: the reason the switch holds, none for a switch that holds by none (a rolling
+    source's, off until an admin turns mining on)."""
+    return {REASON_KEY: choice.reason} if choice.reason else {}
 
 
 def switch_options(choice: Choice) -> dict[str, bool | str]:

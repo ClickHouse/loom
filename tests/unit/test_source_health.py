@@ -5,7 +5,9 @@ shows it to a namespace's admins alone, the error a namespace's readers are show
 state, budget and admin reads run at once and a read that fails the call stops the others,
 a budget read that fails reads null, noted when a row would have shown a rate, a live read
 that fails reads empty with a note, and a live page keeps the legs of the registrations
-that stand in the active namespaces. A state filter reads at most `SCAN_PAGES` pages of
+that stand in the active namespaces. A duplicates page lists each registration of an
+upstream tenant another one also reads, in the active namespaces of the scope, naming the
+others the scope admits and counting the rest. A state filter reads at most `SCAN_PAGES` pages of
 sources, and the first synced page's totals read the page's scope, null with a note when
 that read fails. A row answers the full-listing times, listing progress and last good
 passes the same source's `knowledge.source.list` entry answers, from one
@@ -618,6 +620,8 @@ async def test_unread_totals_read_null_with_a_note(
         {"page_size": 201},
         {"rows": "live", "states": ["behind"]},
         {"rows": "live", "kinds": ["gdrive"]},
+        {"rows": "duplicates", "states": ["behind"]},
+        {"rows": "duplicates", "kinds": ["notion"]},
     ],
 )
 def test_filters_outside_their_bounds_are_refused(body: dict[str, Any]) -> None:
@@ -1313,3 +1317,67 @@ async def test_unread_pass_records_leave_the_rate_and_passes_out_with_a_note(
     assert (row.progress.documents_done, row.progress.rate_per_hour) == (40, None)
     assert row.last_good_pass == []
     assert degradations.current() == ["knowledge.source.list_org: passes_unread (TimeoutError)"]
+
+
+def _registration(namespace: str, name: str, tenant: str = "notion:ws1", **over: Any) -> Any:
+    """A page store registration holding its own credential, read collection-wide."""
+    return _source(namespace, name, kind="notion", tenant_key=tenant, **over)
+
+
+@pytest.fixture
+def registered(world: World, monkeypatch: pytest.MonkeyPatch) -> list[KnowledgeSource]:
+    """The org's sources holding their own credential, which the duplicates read lists."""
+    regs: list[KnowledgeSource] = []
+
+    async def shared_sources_of(org: str, kinds: Any) -> list[KnowledgeSource]:
+        assert org == ORG
+        return [r for r in regs if r.kind in kinds]
+
+    monkeypatch.setattr(store, "shared_sources_of", shared_sources_of)
+    return regs
+
+
+async def test_duplicates_list_the_registrations_a_tenant_has_more_than_one_of(
+    world: World, registered: list[KnowledgeSource]
+) -> None:
+    """Fails when a tenant one registration reads is listed, or a registration with no
+    tenant known, one that reads with a person's credential, or a chat source of a team
+    another one reads (each reads the channels it names); when a row of a namespace the
+    scope leaves out or of an inactive namespace is listed; when a row names a
+    registration out of scope instead of counting it; or when its kept reason is lost."""
+    registered += [
+        _registration("a", "wiki"),
+        _registration("b", "wiki", duplicate_reason="the team's own path"),
+        _registration("hidden", "wiki"),
+        _registration("gone", "wiki"),
+        _registration("c", "alone", tenant="notion:ws2"),
+        _registration("d", "unknown", tenant=""),
+        _registration("e", "own", credential_mode="connected"),
+        _source("f", "chat", kind="slack", tenant_key="slack:T1"),
+        _source("g", "chat", kind="slack", tenant_key="slack:T1"),
+    ]
+    world.inactive = {"gone"}
+    out = await _list(rows="duplicates")
+    assert [(r.namespace, r.name, r.hidden) for r in out.duplicates] == [
+        ("a", "wiki", 2),
+        ("b", "wiki", 2),
+    ]
+    first, second = out.duplicates
+    assert [(o.namespace, o.name) for o in first.others] == [("b", "wiki")]
+    assert (first.kind, first.tenant, first.access) == ("notion", "notion:ws1", "namespace")
+    assert (first.duplicate_reason, second.duplicate_reason) == ("", "the team's own path")
+    assert (out.sources, out.live, out.next) == ([], [], None)
+
+
+async def test_duplicate_pages_follow_their_cursor(
+    world: World, registered: list[KnowledgeSource]
+) -> None:
+    """Fails when a duplicates page holds more than its size, skips or repeats a row
+    across pages, or reads back a cursor of another rows value."""
+    registered += [_registration(ns, "wiki") for ns in ("a", "b", "c")]
+    first = await _list(rows="duplicates", page_size=2)
+    assert [r.namespace for r in first.duplicates] == ["a", "b"] and first.next is not None
+    second = await _list(rows="duplicates", page_size=2, cursor=first.next.arguments["cursor"])
+    assert [r.namespace for r in second.duplicates] == ["c"] and second.next is None
+    with pytest.raises(ValidationError):
+        await _list(rows="live", cursor=first.next.arguments["cursor"])

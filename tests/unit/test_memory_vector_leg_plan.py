@@ -11,17 +11,18 @@ found no row or failed read as a share, one past its time limit that turns the g
 off rather than serve it with the filtered candidate count and the scan behind a short
 page, a share counted again for a search that sends the same filters with another
 query, the scope's rows counted again for other filters, a count sent again by searches
-that miss it while it runs, a removals' count that waits for the scope's rows, a count
-or graph read outside its span, or filters counted outside the statement's `WHERE`; a read
-that asks for fewer than four candidates a row, or one past the ceiling, whether its
-page is a standard search's pool or a reranked one, that scans instead of being
-clamped; a graph's keys ranked from the codes, outside the identity `PREWHERE`, in
-another order than the scan's, or sent with a statement that does not name them; a
-short page of a graph that had more to give served as it is, or noted in `degraded`
-when only the terms every search carries filtered it; the search's other legs held back
-until the plan's reads end; a report that names none of it, or that a supplemental leg
-over the namespace rewrites; a search at a past record time named otherwise than its
-scan, reading a graph, or not saying that a graph would have served the scope.
+that miss it while it runs on their scan slot account, or one shared by the searches of
+two accounts, a removals' count that waits for the scope's rows, a count or graph read
+outside its span, or filters counted outside the statement's `WHERE`; a read that asks
+for fewer than four candidates a row, or one past the ceiling, whether its page is a
+standard search's pool or a reranked one, that scans instead of being clamped; a graph's
+keys ranked from the codes, outside the identity `PREWHERE`, in another order than the
+scan's, or sent with a statement that does not name them; a short page of a graph that
+had more to give served as it is, or noted in `degraded` when only the terms every
+search carries filtered it; the search's other legs held back until the plan's reads
+end; a report that names none of it, or that a supplemental leg over the namespace
+rewrites; a search at a past record time named otherwise than its scan, reading a graph,
+or not saying that a graph would have served the scope.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope, naming, per_item_scope
+from server.core import label_scope, naming, per_item_scope, scan_slots
 from server.core.per_item_scope import Items, PerItemScope, Rows
 from server.core.vectors import patch_parts
 from server.core.vectors.index import domain as vi
@@ -443,25 +444,47 @@ async def test_a_count_past_its_time_serves_the_graph_with_the_scan_behind_it(
     assert [r["count"] for r in world["reads"]] == [filtered] * 2
 
 
-async def test_searches_that_miss_a_count_while_it_runs_wait_for_it(
-    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("accounts", ["each its own", "one", "none"])
+async def test_a_count_is_shared_only_by_the_reads_of_one_scan_slot_account(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, accounts: str
 ) -> None:
+    """Under the Postgres authority each search sends its count on its own account, so
+    no search waits for another's claim or takes its refusal; a search's own tasks (its
+    main pass and a deferred child) hold one account and share it. Reads on no account
+    (the ClickHouse authority, a write's conflict read) share one as well."""
     monkeypatch.setattr(settings, "vector_filter_postfilter_min_share", 0.1)
     gate = asyncio.Event()
+    sent: list[tuple[str, Any]] = []
 
     class _Held(_CH):
         async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict]:
             if ROWS in sql or KEPT in sql:
+                sent.append((ROWS if ROWS in sql else KEPT, scan_slots.current_account()))
                 await gate.wait()
             return await super().query_all(sql, params, **kw)
 
+    one = scan_slots.Account(ORG, admitted=True, permits=0)
+
+    def _account() -> Any:
+        if accounts == "each its own":
+            return scan_slots.Account(ORG, admitted=True, permits=0)
+        return one if accounts == "one" else None
+
     ch = _Held(kept=50, n=100)
-    plans = [asyncio.create_task(_plan(_q(user_id="u1"), ch)) for _ in range(3)]
+
+    async def _search(account: Any) -> leg.MemoryLegPlan:
+        scan_slots.ACCOUNT.set(account)
+        return await _plan(_q(user_id="u1"), ch)
+
+    searching = [_account() for _ in range(3)]
+    plans = [asyncio.create_task(_search(account)) for account in searching]
     for _ in range(5):
         await asyncio.sleep(0)
     gate.set()
     assert [p.leg.method for p in await asyncio.gather(*plans)] == ["hnsw"] * 3
-    assert len(ch.counts(ROWS)) == 1 and len(ch.counts(KEPT)) == 1
+    # One count of each kind per account, sent on that account.
+    for kind in (ROWS, KEPT):
+        assert sorted(id(a) for k, a in sent if k == kind) == sorted({id(a) for a in searching})
 
 
 async def test_the_removals_count_is_sent_beside_the_base_count(world: dict[str, Any]) -> None:
