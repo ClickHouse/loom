@@ -526,7 +526,7 @@ async def acknowledge(src: KnowledgeSource, *, sent: str | None, rights: str | N
     ends withholding is asked for a full sync first (`resume`)."""
     from server.knowledge.app import sources as source_ops  # it imports this module
 
-    document_rules.require_person("collection_wide_ack")
+    document_rules.require_person("collection_wide_ack" if sent is not None else "upstream_rights")
     seen = declared(src, rights)
     found = (
         await exposure_of(seen, credential=_credential(seen), adding=False)
@@ -960,7 +960,9 @@ async def _stamp(stale: Sequence[Stale]) -> list[AckDue]:
     holds a deadline keeps it. The write that widened the source has landed and can no
     longer be refused, so builds that cannot be read stamp as after the mark: withheld,
     the narrower answer. This process reads each stamp it writes at once
-    (`copy_freshness.forget_due`), every other within `copy_freshness.WITHHOLD_FRESH_S`."""
+    (`copy_freshness.forget_due`), every other within `copy_freshness.WITHHOLD_FRESH_S`,
+    or, while its withhold read of the namespace fails, once the last good answer that
+    judges a native source expires (`copy_freshness.WITHHOLD_CARDS_STALE_S`)."""
     from server.knowledge.app import sources as source_ops  # it imports this module
 
     if not stale:

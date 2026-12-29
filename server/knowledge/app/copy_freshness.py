@@ -54,7 +54,11 @@ whose failure rule it shares). Neither is counted: a reader learns which sources
 withheld (`Withheld.ack_sources`), and which are due with a deadline still ahead
 (`Withheld.due`), and nothing of what they hold. A write that withholds a source at once
 drops this process's reads of its namespace (`forget_due`); every other process reads it
-within `WITHHOLD_FRESH_S`.
+within `WITHHOLD_FRESH_S`. While a process's withhold read fails, it judges a native
+source from the namespace's last good answer for up to `WITHHOLD_CARDS_STALE_S`, as it
+judges the cards: a deadline that answer holds is still compared with the clock, but a
+source stamped due since it was read serves there until a read succeeds or the answer
+expires. A worker source's copies are left out while their stamps cannot be read.
 
 An answer that reports coverage counts the copies its ranked statements withheld
 (`counted_rows`): the statement selects the withheld term's positive form as a column in
@@ -137,21 +141,21 @@ STAMP_READ_ROWS = 10_000  # not a setting: a bound on one statement
 
 class SourceStamp(NamedTuple):
     """An active assigned source and when its connection was last verified, with its name,
-    the deadline of an acknowledgement or a declaration it lacks ('' for none) and the
-    state that deadline ends (`state`), or a source whose copies a switch left in the
-    namespace, with `SWITCHED_STAMP`."""
+    the deadline of an acknowledgement or a declaration it lacks and the state that
+    deadline ends (`due` and `state`, set together: '' and None for no deadline), or a
+    source whose copies a switch left in the namespace, with `SWITCHED_STAMP`."""
 
     source_id: str
     stamp: datetime
     name: str = ""
     due: str = ""
-    state: exposure.State = "ack_due"
+    state: exposure.State | None = None
 
 
 class DueSource(NamedTuple):
-    """A source due an acknowledgement or a declaration it lacks whose deadline has not
-    come: its namespace and name, its state (`ack_due` or `declaration_due`) and its
-    stored deadline."""
+    """A source due an acknowledgement or a declaration it lacks, with a deadline: its
+    namespace and name, its state (`ack_due` or `declaration_due`) and its stored
+    deadline."""
 
     namespace: str
     name: str
@@ -229,14 +233,6 @@ class WithholdRow(NamedTuple):
     computed_at: datetime | None
 
 
-class AckDue(NamedTuple):
-    """A native source of a namespace read by its whole collection that takes an
-    acknowledgement or a declaration it lacks, and its stored deadline."""
-
-    name: str
-    due: str
-
-
 class _Withholding(NamedTuple):
     """A namespace's withhold cards of live native sources, each with its newest clocks
     row, and its native sources due an acknowledgement with a deadline (`due`), as one
@@ -246,7 +242,7 @@ class _Withholding(NamedTuple):
 
     rows: tuple[WithholdRow, ...] = ()
     whole: bool = True
-    due: tuple[AckDue, ...] = ()
+    due: tuple[DueSource, ...] = ()
 
 
 # How long a process answers a namespace's withhold cards from the read it kept.
@@ -342,8 +338,9 @@ async def _read_stamps(org: str, namespaces: list[str], ch: Any) -> _Stamps:
         detail = json_object(states.get((row.namespace, row.name), {}).get("detail", ""))
         stamp = schedule.verified_stamp(schedule.turn_state(detail), created_at=row.created_at)
         # What a deadline ends: a lacking declaration, else a lacking acknowledgement.
-        undeclared = bool(row.ack_due_at) and not row.declared
-        state: exposure.State = "declaration_due" if undeclared else "ack_due"
+        state: exposure.State | None = None
+        if row.ack_due_at:
+            state = "ack_due" if row.declared else "declaration_due"
         found[row.namespace].append(
             SourceStamp(row.source_id, stamp, row.name, row.ack_due_at, state)
         )
@@ -704,16 +701,18 @@ async def _with_clocks(
     return _answers(live, clocks, whole=True)
 
 
-def _ack_due(rows: Iterable[KnowledgeSource]) -> dict[str, tuple[AckDue, ...]]:
+def _ack_due(rows: Iterable[KnowledgeSource]) -> dict[str, tuple[DueSource, ...]]:
     """The native sources of `rows`, each holding a deadline, that take an acknowledgement
-    or a declaration they lack, by namespace: a source assigned to a worker is judged from
-    its stamp row (`_read_stamps`)."""
+    they lack, by namespace: a native source takes no declaration, and a source assigned
+    to a worker is judged from its stamp row (`_read_stamps`)."""
     now = utc_now()
-    found: dict[str, list[AckDue]] = {}
+    found: dict[str, list[DueSource]] = {}
     for src in rows:
         if is_assigned(src) or exposure.ack_state(src, exposure.caps_of(src.kind), now=now) is None:
             continue
-        found.setdefault(src.namespace, []).append(AckDue(src.name, src.ack_due_at))
+        found.setdefault(src.namespace, []).append(
+            DueSource(src.namespace, src.name, "ack_due", src.ack_due_at)
+        )
     return {namespace: tuple(due) for namespace, due in found.items()}
 
 
@@ -785,12 +784,12 @@ async def _native(org: str, namespaces: Sequence[str], ch: Any) -> Withheld:
     now = utc_now()
     acked: set[tuple[str, str]] = set()
     due: set[DueSource] = set()
-    for ns, answer in found.items():
+    for answer in found.values():
         for source in answer.due:
             if exposure.past_due(source.due, now):
-                acked.add((ns, source.name))
+                acked.add((source.namespace, source.name))
             else:
-                due.add(DueSource(ns, source.name, "ack_due", source.due))
+                due.add(source)
     tagged = frozenset(
         (ns, source_tag(row.name))
         for ns, answer in found.items()
@@ -874,7 +873,7 @@ async def withheld(
     due = set(native.due)
     for namespace, sources in found.items():
         for source in sources:
-            if not source.due:
+            if source.state is None:  # no deadline
                 continue
             if exposure.past_due(source.due, now):
                 acked.append((namespace, source))

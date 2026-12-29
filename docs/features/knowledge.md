@@ -352,6 +352,9 @@ operation.
   a switch to `access: mirrored` left it in the namespace until it is retired, its
   source is set to withhold and its deletion clock is past its bound
   ([a source past its deletion bound](../architecture/document-sources.md#a-source-past-its-deletion-bound)),
+  its source, read by its whole collection, is past the deadline of an acknowledgement or
+  an `upstream_rights` declaration it lacks
+  ([the grace period of a due source](#the-grace-period-of-a-due-source)),
   or it is any mirrored copy while sign-in is off, or a connected or crawl source's copy
   while `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is off.
 - `collection.settings_set` ([reference](../reference/operations/collection.md#collectionsettings_set)):
@@ -4255,7 +4258,10 @@ request for an admin to approve. Writes that grant outside these calls (adopting
 namespace, a snapshot restore, a repository's maintainers, an instance import, an accepted
 invitation) withhold each widened source until it is renewed: at once on the server
 that made the grant, and within 30 seconds on every other, as each keeps what it read of
-a namespace's sources that long. A grant to an agent (`grants.share_agent`) adds no reader
+a namespace's sources that long. A server whose read of the namespace's sources fails
+leaves a worker source's copies out, but judges a native source from the last answer it
+read, for up to 10 minutes, so a native source stamped since serves there until a read
+succeeds or that answer expires. A grant to an agent (`grants.share_agent`) adds no reader
 and stamps nothing. A dry run's audit row records `dry_run`, and an invitation's dry run
 names no invitation. An acknowledgement and a declaration store no person: the governance
 journal's record of the write names who made it.

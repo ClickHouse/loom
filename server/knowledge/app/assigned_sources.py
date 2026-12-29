@@ -989,7 +989,7 @@ def _require_declarer(carried: KnowledgeSource, row: KnowledgeSource) -> None:
     the namespace then reads the source with no acknowledgement. Checked under the lease,
     after MCP's person check (`assign_person_fields`) read the source without it."""
     if row is not carried and row.upstream_rights.get("value") == "none":
-        document_rules.require_person("collection_wide_ack")
+        document_rules.require_person("upstream_rights")
 
 
 def _asks(

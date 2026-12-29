@@ -324,9 +324,8 @@ from server.tracker.domain.scope import ReadScope
 from tests.unit import speaker_world as sw
 
 OFF = {"use_query_condition_cache": 0}
-# Kept before the unit suite's stand-ins replace them for every read of withheld sources.
+# Kept before the unit suite's stand-in replaces it for every read of withheld sources.
 _WITHHOLDING_CARDS = catalog_store.withholding_cards
-_ACK_DUE_IN = copy_freshness.store.ack_due_in
 
 
 def test_decision_settings_is_a_new_dict_on_every_call() -> None:
@@ -2276,7 +2275,6 @@ async def _withheld_sources(client: _SettingsRecorder) -> None:
     out of every read."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(catalog_store, "withholding_cards", _WITHHOLDING_CARDS)
-        patch.setattr(copy_freshness.store, "ack_due_in", _ACK_DUE_IN)
         await copy_freshness._read_withholding("acme", ["team"], client)
 
 
@@ -4664,6 +4662,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
 # The funnels whose store the unit suite stands in for in every other test
 # (`tests/unit/conftest.py`), by the marker that keeps the real one.
 _STOOD_IN = {
+    "withheld sources": pytest.mark.ack_due,
     "mail guard address history": pytest.mark.address_history,
     "source card mail fields": pytest.mark.source_controls,
     "disclosure rights": pytest.mark.source_controls,

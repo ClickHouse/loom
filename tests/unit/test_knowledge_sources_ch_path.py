@@ -37,9 +37,6 @@ from server.knowledge.store import mirrors, source_access, source_push, sources
 from tests.unit.ch_fake import RecordingCH
 
 GOLDEN = Path(__file__).parent / "fixtures" / "knowledge_sources_ch_statements.json"
-# The store's own read of the sources due an acknowledgement, taken before a test runs:
-# each test's fixture puts a read that answers none in its place (conftest).
-ACK_DUE_IN = sources.ack_due_in
 ORG, NS = "acme", "team"
 AT = datetime(2026, 1, 2, 3, 4, 5)
 
@@ -121,7 +118,7 @@ CALLS: dict[str, Call] = {
     "erase_worker_owner": lambda ch: sources.erase_worker_owner(ORG, NS, "sub", before=None, ch=ch),
     "holds_assigned": lambda ch: sources.holds_assigned(ORG, NS, ch=ch),
     "assigned_in": lambda ch: sources.assigned_in(ORG, [NS], limit=5, ch=ch),
-    "ack_due_in": lambda ch: ACK_DUE_IN(ORG, [NS], limit=5, ch=ch),
+    "ack_due_in": lambda ch: sources.ack_due_in(ORG, [NS], limit=5, ch=ch),
     "collection_wide_page": lambda ch: sources.collection_wide_page(
         stamped=False, after=(ORG, NS, "docs"), limit=5, ch=ch
     ),
@@ -255,8 +252,10 @@ def _clickhouse_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sources, "naive_utc_now_seconds", lambda: AT)
 
 
-# `assigned_in` runs as itself, not as the stand-in other unit tests read it through.
+# `assigned_in` and `ack_due_in` run as themselves, not as the stand-ins other unit tests
+# read them through.
 @pytest.mark.copy_stamps
+@pytest.mark.ack_due
 def test_each_function_sends_the_recorded_statements_and_no_postgres_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

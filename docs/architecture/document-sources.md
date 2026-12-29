@@ -1070,7 +1070,11 @@ read above also reads a namespace's native
 sources holding a deadline, kept and shared with the cards and failing the same way, and
 each request compares the deadline with its clock: a native source past it is left out by
 its `source:` tag, and a source assigned to a worker by its copy addresses, read from the
-copy stamps, whose failure rule it shares. Neither is counted in a coverage total; a read
+copy stamps, whose failure rule it shares. So a withhold read that fails judges native
+sources from the namespace's last answer, up to 600 s old: a deadline it holds still
+withholds on time, but a source stamped due at once since it was read, by a grant or an
+update, serves on that process until a read succeeds or the answer expires, while copy
+stamps that cannot be read leave a worker source's copies out. Neither is counted in a coverage total; a read
 names each withheld source by its name and collection in `coverage.source_withheld`, and
 nothing it holds. The same reads give a search each source due with a deadline still
 ahead (`Withheld.due`), which it names in `applied` by its collection, name and deadline,

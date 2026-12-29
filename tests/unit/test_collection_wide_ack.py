@@ -1333,7 +1333,7 @@ async def test_an_assignment_resending_its_declaration_keeps_the_sources_state(
     declined: Any = SimpleNamespace(upstream_rights="none", collection_wide_ack=None)
     with pytest.raises(AuthInsufficientError) as refused:
         await assigned_sources._acknowledged(plan, declined, mail=False, held_mail=False)
-    assert refused.value.extra["refused_action"] == "collection_wide_ack"
+    assert refused.value.extra["refused_action"] == "upstream_rights"
     monkeypatch.setattr(cwa.document_rules, "require_person", lambda *_a, **_k: None)
     after, registered = await assigned_sources._acknowledged(
         plan, declined, mail=False, held_mail=False
