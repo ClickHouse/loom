@@ -1756,7 +1756,7 @@ module ClickHouse
         end
 
         # `collection.list` (viewer, read-only, experimental).
-        # List the collections the caller can read, by name.
+        # Find document collections and their namespaces for knowledge.list.
         # Required: org.
         def list(body = nil, request_options: nil, **fields)
           call_op("collection.list", body, fields, request_options)
@@ -2850,7 +2850,7 @@ module ClickHouse
         end
 
         # `knowledge.list` (viewer, read-only).
-        # Paginated listing of the documents of one namespace or several, for curation tools.
+        # Browse stored documents by namespace or collection.
         # Required: org, namespace.
         def list(body = nil, request_options: nil, **fields)
           call_op("knowledge.list", body, fields, request_options)
@@ -3038,7 +3038,7 @@ module ClickHouse
         end
 
         # `knowledge.source.list` (viewer, read-only, experimental).
-        # A namespace's document sources, each with its sync state and who reads its copies.
+        # List document connections and sync status in a namespace or collection.
         # Required: org, namespace.
         def source_list(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.list", body, fields, request_options)

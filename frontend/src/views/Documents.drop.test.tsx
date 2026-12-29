@@ -189,7 +189,7 @@ describe("the empty Library's formats", () => {
     render(<Documents />);
     expect(
       await screen.findByText(
-        "Upload a Markdown or text file, or a folder of them: the server extracts each, your agents search them, and you can download the originals back any time.",
+        "Upload a Markdown or text file or a folder. You and your agents can search the text. You can download the originals at any time.",
       ),
     ).toBeInTheDocument();
     expect(api.knowledgeFormats).toHaveBeenCalledWith({ org: "acme", namespace: "col-runbooks" }, expect.anything());

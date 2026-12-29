@@ -1,8 +1,8 @@
-import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import type { CollectionEntry, Identity, KnowledgeFormats } from "../api";
+import { type CollectionEntry, type Identity, type KnowledgeFormats, isAuthDisabled } from "../api";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast } from "../components/Toast";
 import { Alert } from "../components/ui/Alert";
@@ -177,6 +177,7 @@ function FolderPreview({
   place: string;
   label: (path: string) => string;
 }) {
+  const readersId = useId();
   const made = plans.filter((p) => !p.existing).length;
   // At the top level only the dropped folders sit there; the folders inside them nest.
   const tops = plans.filter((p) => !p.existing && !p.parentPath).length;
@@ -189,12 +190,21 @@ function FolderPreview({
           ? `Creates ${made} collection${made === 1 ? "" : "s"}${where}:`
           : `Adds the files to collections already ${place || "at the top level"}:`}
       </p>
-      <ul aria-label="Collections the folders go to" className="space-y-0.5 text-text-muted">
+      <ul
+        aria-label="Collections the folders go to"
+        aria-describedby={place ? readersId : undefined}
+        className="space-y-0.5 text-text-muted"
+      >
         {shown.map((p) => (
           <li key={p.path}>{previewLine(p, label)}</li>
         ))}
         {plans.length > PREVIEW_LINES && <li>{`and ${plans.length - PREVIEW_LINES} more`}</li>}
       </ul>
+      {place && (
+        <p id={readersId} className="text-xs text-text-muted">
+          {newCollectionReaders(true, "", isAuthDisabled())}
+        </p>
+      )}
     </div>
   );
 }
@@ -693,10 +703,10 @@ export function BatchUpload({
           options={[
             {
               value: "collections",
-              hint: newCollectionReaders(false, tree?.shown ? "" : place),
+              hint: newCollectionReaders(false, tree?.shown ? "" : place, isAuthDisabled()),
               label:
                 topPlans.length !== 1
-                  ? "Make each dropped folder a top-level collection, its folders inside it"
+                  ? "Use one top-level collection per folder and nest its subfolders"
                   : topPlans[0].existing
                     ? `Add the files to ${folderLabel(topPlans[0], treeRows, repeated)}, its folders inside it`
                     : `Make ${topPlans[0].title} a top-level collection`,

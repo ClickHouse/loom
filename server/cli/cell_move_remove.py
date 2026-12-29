@@ -15,9 +15,9 @@ flip, and `remove` then empties C1 of the org and ends the move.
 3. records its start at the router: from here C1's copy is no longer whole;
 4. deletes the org's rows at C1 from every table removal empties
    (`cell_move_inventory.removed`, refresh targets included), Postgres in batches,
-   `namespaces` after ClickHouse, each batch and ClickHouse statement after a read of C2's
-   row, and each batch of `code_repos` marking the org in `code_repos_changes`; then the
-   org's move records and its registry row at C1;
+   `namespaces` after ClickHouse, each batch and ClickHouse delete after a read of C2's row,
+   and each batch of `code_repos` marking the org in `code_repos_changes`; then the org's
+   move records and its registry row at C1;
 5. proves C1 empty: every removed table, and every table whose rows refuse a move, holds
    no row of the org on any replica, and no table the inventory does not name holds one;
 6. deletes the org's Postgres erasure ledger rows at C1, last;
@@ -98,9 +98,9 @@ class Store:
         alias, table = name.split(".", 1)
         return f"{ch_names.quote(self.databases[alias])}.{ch_names.quote(table)}"
 
-    async def one(self, sql: str, params: dict[str, Any], *, every: bool) -> dict[str, Any]:
-        """The one row of `sql`, read with every replica's settings when `every` is set."""
-        rows = await self.ch.query_all(sql, params, settings=self.read_settings if every else None)
+    async def one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+        """The one row of `sql`, read with every replica's settings."""
+        rows = await self.ch.query_all(sql, params, settings=self.read_settings)
         return dict(rows[0])
 
 
@@ -183,20 +183,12 @@ async def _ch_tables(store: Store) -> dict[str, cell_move_copy.ChTarget]:
     return tables
 
 
-async def _ch_count(store: Store, physical: str, org: str) -> int:
-    row = await store.one(
-        f"SELECT count() AS n FROM (SELECT 1 FROM {physical} WHERE org = {{org:String}} LIMIT 1)",
-        {"org": org},
-        every=False,
-    )
-    return int(row["n"])
-
-
 async def empty(store: Store, the: cell_move_copy.Move, guard: Guard) -> dict[str, Any]:
     """Delete the org's rows at `store` from every table removal empties, on the move's
     own session (`the`'s id and owner, which the cell's row of the org must name), each
-    batch and ClickHouse statement after `guard()`. Returns the Postgres tables it deleted
-    from with their row counts, and the ClickHouse tables, whose deletes count nothing."""
+    Postgres batch and ClickHouse delete after `guard()`. Each ClickHouse table is read
+    once, by its clear. Returns the Postgres tables it deleted from with their row counts,
+    and the ClickHouse tables it deleted from, whose deletes count nothing."""
     from server.core import pg_code_repos
 
     org = the.org
@@ -220,11 +212,8 @@ async def empty(store: Store, the: cell_move_copy.Move, guard: Guard) -> dict[st
         await _pg(name)
     for name in inventory.removed(inventory.CLICKHOUSE):
         table = ch_found.get(name)
-        if table is None or not await _ch_count(store, table.physical, org):
-            continue
-        await guard()
-        await cell_move_copy.clear_ch(store.ch, table, org)
-        ch_tables.append(name)
+        if table is not None and await cell_move_copy.clear_ch(store.ch, table, org, before=guard):
+            ch_tables.append(name)
     for name in last:
         await _pg(name)
     await _move_records(store, the)
@@ -370,7 +359,6 @@ async def audit_days(store: Store, org: str, t: datetime, window_s: int) -> list
             f"FROM {log} WHERE org = {{org:String}} AND ts >= toDateTime64({{s:String}}, 3, "
             "'UTC') AND ts < toDateTime64({e:String}, 3, 'UTC')",
             {"org": org, "s": _ms(start), "e": _ms(end)},
-            every=True,
         )
         windows.append((start, int(found["n"]), str(found["digest"])))
     return fold_days(windows)
@@ -394,7 +382,6 @@ async def write_move_out(store: Store, the: cell_move_copy.Move, to_cell: str, t
         f"SELECT count() AS n FROM {log} WHERE org = {{org:String}} "
         "AND event_type = {e:String} AND request_id = {m:String}",
         {"org": the.org, "e": MOVE_OUT, "m": the.move_id},
-        every=True,
     )
     if int(found["n"]):
         return False

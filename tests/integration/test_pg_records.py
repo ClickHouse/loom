@@ -5,10 +5,11 @@ field rows under their keys' record locks and marks itself once; a user erasure 
 shared job takes the user's record and its half of a conflict; a redaction and the
 decision purge delete heads and scrub the jobs' copies under the record lock, waiting out
 a send in flight but not a job its writer ended; the record locks go in one order
-whatever the order given; the residue census counts heads and field rows; and a finding's
+whatever the order given; the residue census counts heads and field rows; a finding's
 record read judges each head by its writer's memory row at the key and serves no head past
-its end, a kind's excepted, to a links read or a confirmation, while its record write's read
-finds an ended one."""
+its end, a kind's excepted, to a links read or a confirmation, while its record write's
+read finds an ended one; and the probe of whether a namespace holds a decision counts its
+decision heads alone, of any writer."""
 
 from __future__ import annotations
 
@@ -511,6 +512,21 @@ async def test_a_derived_purge_deletes_the_writers_heads_of_every_schema(stores:
     assert await pg_records.writer_head_keys(org, NS, keys, **mine) == set()
     left = await pg.fetch("SELECT record_id::text AS rid FROM loom.records WHERE org = $1", org)
     assert [r["rid"] for r in left] == [theirs]
+
+
+async def test_the_decision_probe_counts_only_the_namespace_s_decision_heads(
+    stores: str,
+) -> None:
+    """Fails when the probe of whether a namespace holds a decision (`any_head`, which the
+    per-item reads ask of a mirror) counts a head of another schema or another namespace,
+    or misses a decision head of a writer other than the extractor."""
+    org = unique_org("records")
+    assert not await pg_records.any_head(org, NS, "decision")
+    await _head(org, "vendor:acme")
+    await _head(org, "decision:a", namespace="other", schema_name="decision")
+    assert not await pg_records.any_head(org, NS, "decision")
+    await _head(org, "decision:a", schema_name="decision")
+    assert await pg_records.any_head(org, NS, "decision")
 
 
 async def _granted_while_waiting(pid: int, taking: asyncio.Task[None]) -> int:

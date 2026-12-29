@@ -13091,6 +13091,7 @@ class DecisionRow(TypedDict, total=False):
     record_id: NotRequired[str]
     lineage_folded: NotRequired[int]
     rederiving: NotRequired[bool]
+    access: NotRequired[Literal["", "per_item"]]
 
 
 class Confirmation(TypedDict, total=False):
@@ -17478,7 +17479,7 @@ class ProtectedPrefixOut(TypedDict, total=False):
 
 
 class CollectionListInput(TypedDict, total=False):
-    "List the collections the caller can read, by name."
+    "Find document collections and their namespaces for knowledge.list."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -17493,7 +17494,7 @@ class CollectionListInput(TypedDict, total=False):
 
 
 class CollectionListBody(TypedDict, total=False):
-    "List the collections the caller can read, by name."
+    "Find document collections and their namespaces for knowledge.list."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -28120,7 +28121,7 @@ class KnowledgeLinksConfirmOutput(TypedDict, total=False):
 
 
 class KnowledgeListInput(TypedDict, total=False):
-    "Paginated listing of the documents of one namespace or several, for curation tools."
+    "Browse stored documents by namespace or collection."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -28157,7 +28158,7 @@ class KnowledgeListInput(TypedDict, total=False):
 
 
 class KnowledgeListBody(TypedDict, total=False):
-    "Paginated listing of the documents of one namespace or several, for curation tools."
+    "Browse stored documents by namespace or collection."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -31611,7 +31612,7 @@ class UnfurlStoredView(TypedDict, total=False):
 
 
 class KnowledgeSourceListInput(TypedDict, total=False):
-    "A namespace's document sources, each with its sync state and who reads its copies."
+    "List document connections and sync status in a namespace or collection."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -31626,7 +31627,7 @@ class KnowledgeSourceListInput(TypedDict, total=False):
 
 
 class KnowledgeSourceListBody(TypedDict, total=False):
-    "A namespace's document sources, each with its sync state and who reads its copies."
+    "List document connections and sync status in a namespace or collection."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -36975,6 +36976,7 @@ class MemorySearchHit(TypedDict, total=False):
     source_resource_id: NotRequired[str]
     source_class: NotRequired[str]
     audience_label: NotRequired[str]
+    access: NotRequired[Literal["", "per_item"]]
     verified: NotRequired[bool]
     use_guidance: NotRequired[Optional["UseGuidance"]]
     event: NotRequired[Optional["EventFlag"]]

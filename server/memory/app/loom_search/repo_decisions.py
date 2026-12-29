@@ -15,8 +15,8 @@ import logging
 import math
 from typing import Any, Literal
 
+from server.core.background import read_beside
 from server.core.errors import ValidationError, VectorInputTooLargeError
-from server.core.shielded import to_its_end
 from server.memory.api.models_search import (
     MemorySearchInput,
     MemorySearchOutput,
@@ -37,16 +37,23 @@ _TYPE_UNKNOWN = ("entity_type_unknown", "entity_type_pending")
 
 
 async def search_repo_decisions(
-    mem_input: MemorySearchInput, repo_namespace: str, checked: TypeCheck | None = None
+    mem_input: MemorySearchInput,
+    repo_namespace: str,
+    checked: TypeCheck | None = None,
+    *,
+    dropped: str = "repo_decisions_dropped",
+    abstains: bool = True,
 ) -> tuple[MemorySearchOutput, MemorySearchInput] | Literal["dropped"] | None:
     """The decision memories in `repo_namespace` that match `mem_input`'s
     query, with the input the search settled on; None when there is nothing to
     add, the search abstains or the repository's vocabulary names no accepted type by
-    `entity_type`, `dropped` on ordinary backend failures. Typed input
-    refusals propagate. The token read scope is pinned as for the base search.
-    Under `entity_type`, `checked` gains how the pass applied it, whatever it answers:
-    the repository in `skipped` when its vocabulary names no accepted type by it, else
-    the pass's own `type_check`."""
+    `entity_type`, `dropped` on ordinary backend failures, noted as the degradation
+    `dropped`. `abstains` False takes the decisions whatever the search's own verdict,
+    for a caller that keeps some of them and calibrates those alone, since the verdict
+    weighs every decision ranked. Typed input refusals propagate. The token read scope is
+    pinned as for the base search. Under `entity_type`, `checked` gains how the pass
+    applied it, whatever it answers: the repository in `skipped` when its vocabulary names
+    no accepted type by it, else the pass's own `type_check`."""
     from server.memory.app.search import handle_memory_search
 
     # The base search already reads its own namespace.
@@ -120,7 +127,7 @@ async def search_repo_decisions(
             if checked is not None:
                 checked.skipped.append(repo_namespace)
             return None  # a type the repository does not hold finds nothing there
-        degradations.partial("loom_search", "repo_decisions_dropped", e)
+        degradations.partial("loom_search", dropped, e)
         log.info(
             "repo decisions search on %s/%s did not answer: %s", mem_input.org, repo_namespace, e
         )
@@ -134,9 +141,9 @@ async def search_repo_decisions(
     decisions.sort(key=lambda h: h.rank_score, reverse=True)
     decisions = one_per_key(decisions, repo_namespace, mem_input.top_k)
     settled = out._settled_input
-    if out.abstain or not decisions or settled is None:
+    if (out.abstain and abstains) or not decisions or settled is None:
         if out._looked.failed:  # its vector leg failed open: not an answer of no decision
-            degradations.partial("loom_search", "repo_decisions_dropped", "vector_leg_empty")
+            degradations.partial("loom_search", dropped, "vector_leg_empty")
             return "dropped"
         return None
     for h in decisions:
@@ -213,21 +220,11 @@ async def memory_with_repo_decisions(
     if not repo_namespace:
         return await handle_memory_search(mem_input)
     checked = TypeCheck() if type_check.asked(mem_input) else None
-    extra = asyncio.create_task(search_repo_decisions(mem_input, repo_namespace, checked))
-
-    async def stopped() -> None:
-        await asyncio.gather(extra, return_exceptions=True)
-
-    try:
-        base = await handle_memory_search(mem_input)
-    except BaseException:
-        extra.cancel()
-        try:
-            await to_its_end(stopped(), name="memory.search.repo.cleanup")
-        except asyncio.CancelledError:
-            pass  # Preserve the base read's first failure after its sibling stops.
-        raise
-    found = await extra
+    base, found = await read_beside(
+        handle_memory_search(mem_input),
+        search_repo_decisions(mem_input, repo_namespace, checked),
+        name="memory.search.repo.cleanup",
+    )
     if checked is not None and base.type_check is not None:
         type_check.add(base.type_check, checked)
     if not isinstance(found, tuple):

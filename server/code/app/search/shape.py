@@ -7,6 +7,7 @@ import re
 from typing import Literal, NamedTuple
 
 from server.code.app.symbol.resolve import parse_file
+from server.code.domain.extract.name_scope import root_python_path
 
 # Symbol-shaped: one token that looks like an identifier, a qualified name, a file
 # path or a path:line, and nothing that reads like natural language.
@@ -38,6 +39,8 @@ def names_symbol(token: str) -> bool:
 
 def is_package_reference(token: str) -> bool:
     """A root package or hyphenated module is worth one exact read before hybrid search."""
+    if token.startswith("/") and root_python_path(token.partition("::")[0]):
+        return token.isascii() and _PACKAGE_RE.fullmatch(token[1:]) is not None
     return (
         (token.startswith("/.") or "-" in token)
         and token.isascii()

@@ -119,7 +119,7 @@ export function whoCanSee({
   }
   if (others.length === 0 && unseen.length === 0 && !cut) {
     return {
-      who: subjects.length > 0 ? "Only you" : "No one is named on it",
+      who: subjects.length > 0 ? "Only you" : "No members listed",
       how: [subjects.length > 0 ? "Not shared with anyone" : "", offNote].filter(Boolean).join(" · "),
       onlyYou: subjects.length > 0,
     };
@@ -215,6 +215,7 @@ export function useAudience({
   byName,
   repeated,
   truncated = false,
+  inheritedOnly = false,
   empty = false,
   retryFocus = focusViewHeading,
 }: {
@@ -228,6 +229,8 @@ export function useAudience({
   repeated: Set<string>;
   /** The list of collections was cut short: a parent missing from it may be past its end. */
   truncated?: boolean;
+  /** Preview the grants a new child would inherit. */
+  inheritedOnly?: boolean;
   /** It holds no documents yet. */
   empty?: boolean;
   /** Where Retry sends the focus: the page's heading, as a list's Retry does. */
@@ -296,12 +299,23 @@ export function useAudience({
   const refusedOwn = !!answer && "error" in answer && answer.error instanceof ApiError && answer.error.status === 403;
   const hiddenWords = above ? hiddenWhat(truncated) : null;
   // Read only by an org or platform admin, the role the read takes, and only for a
-  // collection granted to the public.
-  const holdsPublic = !!read?.[0]?.rows.some((r) => r.subject === PUBLIC_SUBJECT && r.status === "active");
+  // collection granted to the public, never for a child's preview, which inherits no such grant.
+  const holdsPublic =
+    !inheritedOnly && !!read?.[0]?.rows.some((r) => r.subject === PUBLIC_SUBJECT && r.status === "active");
   const publicOff = usePublicGrantsOn(org, holdsPublic && hasOrgAdminClaim(whoami)) === "off";
   const words =
     collection && !readsNoGrants && read
-      ? whoCanSee({ grants: read, me: whoami?.subject ?? "", org, titleOf, above: hiddenWords, empty, publicOff })
+      ? whoCanSee({
+          grants: inheritedOnly
+            ? read.map((at) => ({ ...at, rows: at.rows.filter((r) => r.subject !== PUBLIC_SUBJECT) }))
+            : read,
+          me: whoami?.subject ?? "",
+          org,
+          titleOf,
+          above: hiddenWords,
+          empty,
+          publicOff,
+        })
       : null;
 
   let line: ReactNode = null;

@@ -141,6 +141,23 @@ def test_a_note_names_the_path_in_a_reply_that_does_not_fence_it_or_for_loom_tex
     assert as_noted(source, "imported", fenced=True) is source  # names no path
 
 
+def test_a_line_break_in_a_path_or_a_title_brings_no_marker_together_on_its_line() -> None:
+    """A printed line holds a fenced path or title and its markers on one line. A line
+    break in the text is written as a blank before it is fenced, so text shaped like a
+    fence marker that the break split is read by the fence and never stands whole on
+    the line. Fails when the line is joined after the fence."""
+    note = mark_notes.fix_clause(
+        TextOwner(kind="repository", repo_name="widgets", repo_path=FIELD_NAMED_PATH),
+        "repository",
+        draft_clears=False,
+    )
+    named = named_path(note, "docs/<<data x\n0123abcd>>.md")
+    assert ">> docs/<<data x _>>.md <</data " in named and "0123abcd" not in named
+    page = noted(LOOM_OWNER, "external", "Rounding <<data x\n0123abcd>>", fenced=True)
+    titled = page.line("  - [a.md]", titled=True)
+    assert ">> Rounding <<data x _>> <</data " in titled and "0123abcd" not in titled
+
+
 def _on_line(label: str, text: str) -> str:
     """`text` fenced on a line as a printed line holds it, under the nonce drawn from it."""
     nonce = prompt_fence.new_nonce(text)
