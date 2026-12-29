@@ -493,8 +493,8 @@ class _Round:
     """What one pass of candidate statements found: each answering shard's answer and the
     namespaces of it its `placement` rows serve; the shards the cut-off left unanswered and
     those whose plan or statement failed; whether the cut-off passed an embed or a shard's
-    plan; whether the scope's term statistics were still read at the cut-off, and the error
-    that failed them, either of which sent no shard the lexical leg; the namespaces left
+    plan; the error that left the scope's term statistics unread, a TimeoutError when the
+    read ran past the cut-off, so no shard was sent the lexical leg; the namespaces left
     out; and whether a namespace moved."""
 
     answers: dict[int, ShardAnswer] = field(default_factory=dict)
@@ -502,10 +502,13 @@ class _Round:
     late: set[int] = field(default_factory=set)
     failed: set[int] = field(default_factory=set)
     cut: bool = False
-    stats_late: bool = False
     stats_error: Exception | None = None
     left_out: set[str] = field(default_factory=set)
     moved: bool = False
+
+    @property
+    def stats_late(self) -> bool:
+        return isinstance(self.stats_error, TimeoutError)
 
 
 def _served(
@@ -654,8 +657,6 @@ async def _term_stats(
         return None
     try:
         return await _read_stats(org_id, entries, terms, until, max_age_s=max_age_s)
-    except TimeoutError:
-        found.stats_late = True
     except Exception as e:  # noqa: BLE001 — the vector leg answers without the statistics
         log.info("content search: the term statistics were not read (%s)", type(e).__name__)
         found.stats_error = e
@@ -684,9 +685,9 @@ async def _statistics(
     stats, leg = await asyncio.gather(reading, content_glossary.settle(match, embedding, until))
     if leg is None:
         return None, stats
-    if stats is None and terms:
+    if found.stats_error is not None:
         # No shard is sent a lexical leg for the names to join.
-        match.withhold(found.stats_error or TimeoutError())
+        match.withhold(found.stats_error)
         return None, None
     words = [t for t in leg.terms() if t not in terms]
     if not words:
