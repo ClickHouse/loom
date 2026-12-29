@@ -18,6 +18,7 @@ from server.core.schema.partition_layout import TENANT_PARTITIONED
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 SERVER = Path(step.__file__).parents[2]
+KEPT, LATER = "remove_empty_parts = 0", "min_bytes_for_wide_part = 0"
 _KEPT = "ReplicatedMergeTree ORDER BY x SETTINGS remove_empty_parts = 0, index_granularity = 8192"
 _BARE = "ReplicatedMergeTree ORDER BY x SETTINGS index_granularity = 8192"
 _LAST = "ReplicatedMergeTree ORDER BY x SETTINGS index_granularity = 8192, remove_empty_parts = 0"
@@ -164,13 +165,26 @@ def test_only_a_replicated_table_not_partitioned_by_org_is_asked_about() -> None
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-@pytest.mark.parametrize("backed_up", [None, "0"], ids=["taken before the step", "taken after"])
-@pytest.mark.parametrize("migrated", [None, "0"], ids=["migrated without", "migrated with"])
+@pytest.mark.parametrize(
+    ("backed_up", "migrated"),
+    [
+        ((), ()),
+        ((), (KEPT,)),
+        ((KEPT,), ()),
+        ((KEPT,), (KEPT,)),
+        ((LATER,), (LATER, KEPT)),
+        ((LATER, KEPT), (LATER,)),
+        # A source that took a file's setting after this one, and did not run the step since.
+        ((KEPT, LATER), (LATER, KEPT)),
+        ((KEPT, LATER), (LATER,)),
+    ],
+)
 async def test_a_backup_restores_over_a_table_that_took_its_setting(
-    tmp_path: Path, backed_up: str | None, migrated: str | None
+    tmp_path: Path, backed_up: tuple[str, ...], migrated: tuple[str, ...]
 ) -> None:
     """ClickHouse's own `RESTORE` of `loom.audit_keys` into a table a migrate made, after
-    the restore's step. Without the step it refuses the two that differ."""
+    the restore's step. Without the step it refuses each that differs, in the order of the
+    settings alone too. Another setting is a migration's, so both have it or neither."""
     config, backup = tmp_path / "config.xml", f"File('{tmp_path}/backups/1')"
     config.write_text(
         f"<clickhouse><backups><allowed_path>{tmp_path}/backups</allowed_path></backups>"
@@ -181,9 +195,8 @@ async def test_a_backup_restores_over_a_table_that_took_its_setting(
     def sent(setup: list[str], sql: str, params: Any = None) -> list[dict[str, Any]]:
         return run(["USE loom", *setup], sql, params, path=tmp_path / "data", config=config)
 
-    def table(name: str, kept: str | None) -> list[str]:
-        alter = f"ALTER TABLE loom.{name} MODIFY SETTING remove_empty_parts = {kept}"
-        return [ddl(name), *([alter] if kept else [])]
+    def table(name: str, settings: tuple[str, ...]) -> list[str]:
+        return [ddl(name), *(f"ALTER TABLE loom.{name} MODIFY SETTING {s}" for s in settings)]
 
     class _Local:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:

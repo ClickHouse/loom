@@ -130,9 +130,9 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   ```
 
   Then run `loom migrate`, or the next delete can bring the error back: a boot with no pending
-  migration file does not set `remove_empty_parts`. A boot that stopped at
-  `setting:remove_empty_parts` has none pending when it starts again, so it needs `loom
-  migrate` too.
+  migration file does not set `remove_empty_parts`. A boot that applied its
+  files and stopped at a table setting (`setting:<name>` in its error) has none pending when
+  it starts again, so it needs `loom migrate` too.
 
 ### Writes take seconds after a ClickHouse Cloud replica restart
 
