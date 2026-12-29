@@ -49,6 +49,7 @@ from server.memory.domain.labels import (
 )
 from server.memory.domain.set_chunk_session import SetChunks
 from server.memory.domain.suite_gate import Held
+from server.observability import metrics
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.item_link_rows import insert_sql
@@ -777,6 +778,30 @@ async def test_each_entry_to_write_alone_past_the_bound_is_refused_on_its_own(
         assert r.next == labels.past_alone_max().message
     assert [r.memory_key for r in out.written[-2:]] == ["past", "k0"]
     assert found[-2] == R1 and out.labels_applied == labels.ALONE_MAX + 1
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["write", "dry run"])
+async def test_an_entry_refused_before_a_write_counts_rejected_once(
+    calls: Calls, monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    """Fails when an entry refused for its label or past the bound on writes alone, which
+    reaches neither the batch path nor a write alone, ticks nothing on
+    `loom.memory.writes`; when an entry one of the two wrote is counted here again; or
+    when a dry run ticks."""
+    counted: list[str] = []
+    monkeypatch.setattr(metrics, "record_memory_write", lambda *, outcome: counted.append(outcome))
+    monkeypatch.setattr(labels, "ALONE_MAX", 1)
+    await bulk_labels.write_labelled(
+        _input(
+            {"memory_key": "plain", "value": "one"},
+            {"memory_key": "labelled", "value": "two", "labels": ["r1"]},
+            {"memory_key": "refused", "value": "three", "labels": ["refused"]},
+            {"memory_key": "past", "value": "four", "labels": ["r1"]},
+        ),
+        op="memory.bulk_set",
+        dry_run=dry_run,
+    )
+    assert counted == ([] if dry_run else ["rejected", "rejected"])
 
 
 async def test_a_refused_entry_names_only_mcp_fields_over_mcp(

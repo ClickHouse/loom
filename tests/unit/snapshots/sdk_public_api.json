@@ -2631,6 +2631,14 @@
               "body",
               "options"
             ],
+            "owner_get": [
+              "body",
+              "options"
+            ],
+            "owner_set": [
+              "body",
+              "options"
+            ],
             "plan_ontology": [
               "body",
               "options"

@@ -26534,20 +26534,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       mixed-version gate does not check this rule.
 
 1057. **The removal timestamps in the analyst's grants** (no migration): N's grants for
-      `insights.query` add the column that says a row is removed on each allowlisted
-      table that has one, `tombstoned_at` of `loom.memory` and of
-      `loom.memory_record_conflicts` and `superseded_at` of `loom.documents`, and the
-      analyst entity version is 15. N builds each report's statement itself, reads such
-      a table with `FINAL` and tests the column after it, so the analyst needs the
-      grant; `insights.catalog` lists none of the three, and a report that names one is
-      refused with 422. A build writes the entities only when its version is at least
-      the stored one, so N-1 (version 14) never puts its narrower grants back over N's
-      (rule 108). The first N process writes the entities at its start, no N probe
-      passes before them, and N's probe requires the three grants: where the server's
-      ClickHouse user cannot manage access, N answers `insights.query` with 503
-      `ANALYSIS_UNAVAILABLE`, its probe naming the table that lacks its grants, until
-      `loom ch-setup --apply-analyst-sql` runs from N's build. N-1 runs the statement
-      its caller sends as the one analyst user, and an
+      `insights.query` add the column that says a row is removed on each allowlisted table
+      that has one, `tombstoned_at` of `loom.memory` and of `loom.memory_record_conflicts`
+      and `superseded_at` of `loom.documents`, and the analyst entity version is 15. N
+      builds each report's statement itself, reads such a table with `FINAL` and tests the
+      column after it, so the analyst needs the grant; `insights.catalog` lists none of
+      the three, and a report that names one is refused with 422. A build writes the
+      entities only when its version is at least the stored one, so N-1 (version 14) never
+      puts its narrower grants back over N's (rule 108). The first N process writes the
+      entities at its start, no N probe passes before them, and N's probe requires the
+      three grants: where the server's ClickHouse user cannot manage access, N answers
+      `insights.query` with 503 `ANALYSIS_UNAVAILABLE`, its probe naming the table that
+      lacks its grants, until `loom ch-setup --apply-analyst-sql` runs from N's build. N-1
+      runs the statement its caller sends as the one analyst user, and an
       [upgrade](../operations/upgrades.md) keeps such a replica out of client traffic: a
       statement that names a removal timestamp is refused there (422, ClickHouse's
       `ACCESS_DENIED`) until the first N process has written the entities and runs after
@@ -26555,10 +26554,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       row whose removal timestamp is NULL. After a rollback the entities stay at version
       15: N-1's probe checks its key canary and leaves the grants to the newer version,
       and `loom ch-setup` from N-1 refuses to write over them.
-      `tests/unit/test_analysis_boundary.py` pins the version to the digest of the
-      grants, `tests/unit/test_analysis_app.py` checks that N's probe finds a missing
-      removal timestamp, and the mixed-version gate checks that the stored entities are
-      at N's version while both builds answer `insights.query`.
+      `tests/unit/test_analysis_boundary.py` pins the version to the digest of the grants,
+      `tests/unit/test_analysis_app.py` checks that N's probe finds a missing removal
+      timestamp, and the mixed-version gate checks that the stored entities are at N's
+      version while both builds answer `insights.query`.
 
 1058. **`profile.render` takes `format` as `xml` or `markdown`** (no migration; a wire
       field narrowed to its two words, and nothing stored changes form): N's input model
@@ -27015,6 +27014,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_list_change_watermark.py` and
       `tests/integration/test_label_shadow_reads.py` check N's side; the mixed-version
       gate does not check this rule.
+
+1070. **An org keeps its owner address, and an owner claim is bound to the email its hash
+      covers** (`521_org_owner_email.sql` and router migration `015_org_owner_email.sql` add
+      `owner_email` to `loom.org_directory` and `loom_router.org_directory`; wire change:
+      `org.create` and `org.update` take `owner_email` and answer `emailed`, and the ops
+      `org.owner.get` and `org.owner.set` and the router route `POST .../orgs/owner` are
+      new). On N every writer of a directory row names the column, a create's request hash
+      covers the address, and a claim's binding to an email is read from its hash. N-1 binds
+      only a sign-up's first claim, so a claim N mailed would not redeem on N-1, and its
+      request hash of a create that named an address differs from N's. N is the first
+      release after 1.4, whose upgrade is a full stop, so no N-1 process serves on
+      migration 521. A sign-up link verified on N-1 and posted again on N answers
+      `ORG_EXISTS` in place of the org, since N's request hash covers its email; its claim
+      still redeems. `emailed` has a default on the wire, so a generated SDK of N decodes an
+      answer N-1 gave. The cells' copy in `loom.orgs` gains no column. A rollback is the
+      full stop's restore: N-1 reads no address, and an unredeemed claim bound to one is
+      reissued there. No gate holds the rollout. `tests/unit/test_org_owner_email.py`,
+      `tests/integration/test_org_owner_claims_ch.py` and
+      `tests/integration/test_org_directory_pg.py` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

@@ -419,7 +419,9 @@ async def _standing(
     pairs = {item_id: pair for s in sets.values() for item_id, pair in _pairs(s).items()}
     asked = _asked(pairs.values())
     mapped = items.keys() if turns else {i for i, span in asked if span.turn}
-    precision = [review_ref(r) for r in items.values() if r["item_kind"] == "precision"]
+    precision = [
+        review_ref(call.namespace, r) for r in items.values() if r["item_kind"] == "precision"
+    ]
     maps_by_key, texts, reviews = await asyncio.gather(
         turn_maps_many(
             call.org, [(*ds.item_address(items[i]), int(items[i]["revision"])) for i in mapped]
@@ -465,7 +467,7 @@ def _item(
         turns=len(tm.turns) if tm is not None else 0,
     )
     if s.kind == "precision":
-        review = standing.reviews.get(review_ref(row))
+        review = standing.reviews.get(review_ref(call.namespace, row))
         out.state = "reviewed" if review is not None and review.outcome != "pending" else "claimed"
         return out
     seated = standing.seated(s)
@@ -583,12 +585,14 @@ async def _with_room(call: _Call, scan: _Scan, part: Sequence[str]) -> list[str]
     if call.input.item_kind == "precision":
         free = [s for s in part if not scan.holders(s)]
         reviews = await decision_sample.reviews(
-            call.org, [review_ref(r) for s in free for r in scan.items[s]]
+            call.org, [review_ref(call.namespace, r) for s in free for r in scan.items[s]]
         )
         return [
             s
             for s in free
-            if all(reviews[review_ref(r)].outcome == "pending" for r in scan.items[s])
+            if all(
+                reviews[review_ref(call.namespace, r)].outcome == "pending" for r in scan.items[s]
+            )
         ]
     full = [
         s

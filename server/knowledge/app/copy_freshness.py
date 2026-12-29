@@ -308,7 +308,7 @@ async def _read(org: str, namespaces: list[str], ch: Any) -> _Stamps:
     set_query_tag("knowledge.copy_stamps")
     changed = [key for namespace in namespaces if _changed.pop(key := (org, namespace))]
     try:
-        with sequential_reads() if changed else contextlib.nullcontext():
+        with decision_reads(), sequential_reads() if changed else contextlib.nullcontext():
             return await _read_stamps(org, namespaces, ch)
     except BaseException:
         for key in changed:

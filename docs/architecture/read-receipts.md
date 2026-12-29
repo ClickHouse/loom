@@ -2178,8 +2178,8 @@ end-user token for them carries the subject `user:<id>`, which a row stores as i
   read's person read as or delegator, stays. So does a run's row that names no
   namespace read when its request named a namespace outside the erasure as its own: the
   row says nothing of the namespaces it read, and the erasure of that namespace's person
-  takes it. A trace row names no other identity, so its reader alone decides, and no
-  user erasure takes a Loom user's trace rows. A search made for an unmapped person by a
+  takes it. A trace row names only its reader. A user erasure deletes the rows whose
+  reader names the user under any of their spellings. A search made for an unmapped person by a
   trusted caller acting as itself, or for the end user a bot names, writes a trace row
   under the caller's reader that holds the person's query and names no one: the step
   cannot find it, and it stays until the table's 180-day TTL. Each run of the step then

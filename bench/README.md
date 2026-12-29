@@ -757,8 +757,9 @@ Latency, throughput and storage at scale.
   services, each figure's growth fit with one slope shared by its vector sources, and
   every gate of a rung judged against its line. The `rig` leg needs no server; a hosted
   rung refuses to start without its endpoints and an approved spend. Rungs `H1` and `H2`
-  run on ClickHouse Cloud services they stop and delete on the way out; the legs of `H3`
-  are not in the harness yet
+  run on ClickHouse Cloud services they stop and delete on the way out. Rung `H3` is
+  judged on its lines and on the generator's checks; its legs, which drive namespace
+  moves and org deletion, are not in the harness yet
   ([running](../docs/benchmarks/running.md#content-scale-ladder)).
 - **`graph_read_cost.py`** — what the graph reads cost: writes five namespaces
   straight into ClickHouse with the row builders the write path uses (a hub entity in

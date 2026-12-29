@@ -607,6 +607,12 @@ CREDIT_CITER = f"(has({{spellings:Array(String)}}, lowerUTF8(user_id)) OR {names
 # What a census counts of them: the credits stamped up to the second the erasure was
 # recorded in, as for `RECEIPT_READER_UP_TO`.
 CREDIT_CITER_UP_TO = f"({CREDIT_CITER} AND ts <= {{recorded_at:DateTime}})"
+# A search trace row whose reader (`actor`, a `kind:subject` principal) names the user
+# under any of their spellings.
+SEARCH_TRACE_READER = names_user("actor")
+# What a census counts of them: the traces stamped up to the second the erasure was
+# recorded in, as for `CREDIT_CITER_UP_TO` and `CODE_CALLER_UP_TO`.
+SEARCH_TRACE_READER_UP_TO = f"({SEARCH_TRACE_READER} AND ts <= {{recorded_at:DateTime}})"
 # A run read by the user: as end user, token subject, run family or one of the request's
 # principals, each stamped lower-cased into `subjects` when the row is written, so
 # `user_bloom` serves the step and the census.

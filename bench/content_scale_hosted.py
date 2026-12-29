@@ -21,7 +21,7 @@ for its slope check against the real vectors: H2 runs on real vectors. Its first
 `--queries` documents are held out as the queries: each one's first chunk, its vector and
 its first words. The documents are dealt over the ladder's namespaces as at rung L
 (`load.namespace_of`), one in 2,000 of them namespace-wide; the last namespace deals the
-others into groups in proportion to its size (one a `PER_GROUP` documents), the rest into
+others into groups in proportion to its size (`corpus.proportional_layout`), the rest into
 the corpus's fixed count.
 
 The load writes `--in-flight` batches at once, each batch's namespaces at once, and draws
@@ -99,7 +99,7 @@ import time
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from multiprocessing.sharedctypes import Synchronized
 from pathlib import Path
 from typing import Any, Protocol
@@ -134,7 +134,6 @@ CHECKPOINTS = {"H1": (10**5, 10**6, 10**7, 10**8), "H2": (10**6, 10**7, 10**8, 1
 SHARDS = {"H1": 1, "H2": len(load.NAMESPACES)}  # H2: a shard a namespace
 FIXED, PROPORTIONAL = load.NAMESPACES[0], load.NAMESPACES[-1]
 FILTERED = {"fixed": FIXED, "proportional": PROPORTIONAL}
-PER_GROUP = 10  # documents a group, in the proportional layout
 REPLICAS_POLL_S = 5.0
 # The namespaces whose groups are at the fixed count: the reader reads each one whole.
 WHOLE_READ = tuple(ns for ns in load.NAMESPACES if ns != PROPORTIONAL)
@@ -256,12 +255,15 @@ class Batch:
 @dataclass(frozen=True)
 class Source:
     """The run's documents, a batch at a time, and its held-out queries: `name` is the
-    vector source its points are fitted under. `batches` leaves out the documents the load
-    no longer wants (`Wanted`), the real corpus's before it chunks or embeds them."""
+    vector source its points are fitted under, and `spec` the generator's, recorded with
+    each growth point so `content_scale.py growth` ties the points to the rig that checked
+    it. `batches` leaves out the documents the load no longer wants (`Wanted`), the real
+    corpus's before it chunks or embeds them."""
 
     name: str
     queries: list[corpus.Query]
     batches: Callable[[Wanted], Iterator[Batch]]
+    spec: corpus.Spec | None = None
 
 
 async def _drawn(docs: list[corpus.Document]) -> list[corpus.Document]:
@@ -275,7 +277,7 @@ def generator_source(spec: corpus.Spec, total: int, count: int, batch: int) -> S
                 chunks = [(d.index, list(d.texts)) for d in kept]
                 yield Batch(chunks, functools.partial(_drawn, kept))
 
-    return Source(fits.GENERATOR, corpus.queries(spec, count), batches)
+    return Source(fits.GENERATOR, corpus.queries(spec, count), batches, spec)
 
 
 def texts(path: Path) -> Iterator[tuple[int, str]]:
@@ -422,12 +424,10 @@ def dealt(documents: int) -> Counter[str]:
 
 def layouts(documents: int) -> dict[str, corpus.Layout]:
     """Each namespace's groups: the corpus's fixed count, and in the last namespace one a
-    `PER_GROUP` of its documents."""
+    `corpus.PER_GROUP` of its documents."""
     fixed = corpus.Layout(documents)
     return {
-        ns: corpus.Layout(n, fixed_groups=max(1, -(-n // PER_GROUP)))
-        if ns == PROPORTIONAL
-        else fixed
+        ns: corpus.proportional_layout(n) if ns == PROPORTIONAL else fixed
         for ns, n in dealt(documents).items()
     }
 
@@ -767,6 +767,8 @@ async def growth_point(run: Run, n: int) -> None:
         "trained_rows": lists.generation.rows,
         "parts": await slices.parts(search, entry.ns_id),
     }
+    if run.source.spec is not None:
+        meta["spec"] = asdict(run.source.spec)
     run.points.append((fits.Point(run.source.name, float(n), records), meta))
     run.keep(run.points)
     run.results["checkpoints"] = [m for _, m in run.points]
