@@ -195,7 +195,7 @@ _PASSWORD = "x{tag}"
 @pytest.fixture
 async def users(ch: Any) -> AsyncIterator[dict[str, str]]:
     tag = uuid.uuid4().hex[:8]
-    names = {k: f"loom_it_{k}_{tag}" for k in ("writer", "narrow", "remote", "creator")}
+    names = {k: f"loom_it_{k}_{tag}" for k in ("writer", "narrow", "remote", "sources", "creator")}
     try:
         for name in names.values():
             password = _PASSWORD.format(tag=tag)
@@ -280,13 +280,14 @@ async def test_grants_are_read_as_the_server_keeps_them(
     ch: Any, scratch: tuple[str, str], users: dict[str, str]
 ) -> None:
     """From `system.grants` and `system.role_grants`: a per-table grant is not one on the
-    database, `READ ON REMOTE` reads as REMOTE, and a role granted but not a default role
-    still makes its holder a writer, since the user can set it."""
+    database, `READ ON REMOTE` and a grant of every source read as REMOTE, and a role granted
+    but not a default role still makes its holder a writer, since the user can set it."""
     schema, _ = scratch
     role = f"{users['writer']}_role"
     await ch.execute(_mergetree(f"{schema}.memory"))
     await ch.execute(f"GRANT SELECT ON {schema}.memory TO {users['narrow']}")
     await ch.execute(f"GRANT READ ON REMOTE TO {users['remote']}")
+    await ch.execute(f"GRANT SOURCES ON *.* TO {users['sources']}")
     try:
         await ch.execute(f"CREATE ROLE {role}")
         await ch.execute(f"GRANT INSERT ON {schema}.* TO {role}")
@@ -298,7 +299,8 @@ async def test_grants_are_read_as_the_server_keeps_them(
         assert f"SELECT ON {schema}.*" in cell_catalog.own_problems(
             grants[users["narrow"]], topology, [schema]
         )
-        assert cell_catalog.holds(grants[users["remote"]], "REMOTE"), grants[users["remote"]]
+        for name in ("remote", "sources"):
+            assert cell_catalog.holds(grants[users[name]], "REMOTE"), grants[users[name]]
         assert cell_writers.writer_reason(grants[users["writer"]], [schema]) == (
             f"holds INSERT on {schema}.*"
         )

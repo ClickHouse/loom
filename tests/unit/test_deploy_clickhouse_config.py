@@ -119,6 +119,13 @@ def test_the_text_log_keeps_information_and_above() -> None:
     assert root.findtext("text_log/level") == "information"
 
 
+def test_the_trace_log_keeps_addresses_without_resolving_them() -> None:
+    """The server resolves each stack as it writes the log unless told not to, which takes
+    up to a core; `addressToSymbol` resolves one when it is read."""
+    root = ET.parse(CFG / "system_logs.xml").getroot()
+    assert root.findtext("trace_log/symbolize") == "false"
+
+
 def test_the_helm_dev_clickhouse_keeps_the_same_system_logs() -> None:
     templates = CFG.parent / "helm" / "loom" / "templates"
     config = (templates / "dev-clickhouse-config.yaml").read_text(encoding="utf-8")

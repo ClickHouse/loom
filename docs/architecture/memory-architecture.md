@@ -3494,7 +3494,7 @@ names the missing rule, and the run after an operator adds it passes. The regist
 
 | List                     | Holds                                                                                                                                                                                    |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `_CENSUS`                | One `Substrate(table, user_pred, ns_step, user_step, ...)` per table that can hold content in scope. Any row in scope fails the saga.                                                    |
+| `_CENSUS`                | One `Substrate(table, user_pred, ns_step, user_step, ...)` per table that can hold content in scope. Any row it counts fails the saga.                                                   |
 | `STEP_ONLY_TABLES`       | Tables a step clears that the census does not count (the shared embeddings a user erasure deletes, consolidated tombstones, term aggregates, session outcomes, the code index purge, …). |
 | `CANONICAL_OWNER_TABLES` | Authentication registries keyed by canonical sign-in subject, erased by their owning lifecycle rather than a memory `user_id` or namespace saga.                                         |
 | `NO_MEMORY_CONTENT`      | Every other table, each with the reason it holds no content in scope.                                                                                                                    |
@@ -3605,8 +3605,10 @@ rewrites the user's name on other writers' documents.
 Every step deletes, none tombstones: lightweight
 `DELETE FROM` on the tables in `LIGHTWEIGHT_PURGE_TABLES`, `ALTER TABLE … DELETE` on the
 rest, each mutation tagged and polled to completion, and the census counts every row of the
-scope. `tests/unit/test_every_table_is_classified.py` fails on a table in none of the four
-lists. A lightweight delete leaves its rows masked in their parts until the compaction pass
+scope, or in some tables that activity in the scope goes on adding rows to, those up to
+the second the erasure was recorded in (the `*_UP_TO` predicates in `server/erasure/store/predicates.py`).
+`tests/unit/test_every_table_is_classified.py` fails on a table in none of the four lists.
+A lightweight delete leaves its rows masked in their parts until the compaction pass
 rewrites them. The first pass that started after the saga completed, by which every table
 the saga deletes had been rewritten since, stamps its `storage_clear_at` ([the compaction
 pass](../features/memory/retention-and-erasure.md#the-compaction-pass)).

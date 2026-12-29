@@ -564,12 +564,48 @@ def test_a_users_census_counts_the_receipts_up_to_the_second_the_erasure_was_rec
     # Outside an erasure the count runs up to now.
     monkeypatch.setattr(erasure_mutations, "_now_naive", lambda: datetime(2026, 3, 9, 1, 2, 3, 9))
     assert receipts_count()[1]["recorded_at"] == datetime(2026, 3, 9, 1, 2, 3)
-    # A namespace's census counts every receipt under it, whenever it was written.
+    # A namespace's census counts every receipt under it, whenever it was written, since a
+    # read of an erased namespace serves nothing and writes none.
     ch = _StubCH(count=0)
     asyncio.run(erasure_census.table_residue("o", "namespace", "n", ch=ch))
     counted = [c for c in ch.counts if "loom.read_receipts" in c[0]]
     assert len(counted) == 2
-    assert not [c for c in counted if "recorded_at" in c[0] or "recorded_at" in c[1]]
+    assert not [sql for sql, _ in counted if "recorded_at" in sql]
+
+
+@pytest.mark.parametrize(
+    ("scope_type", "value", "bound"),
+    [
+        ("namespace", "n", "(kind = 'item' OR {by_then})"),
+        (
+            "session",
+            '{"namespace": "n", "session_id": "s"}',
+            "session_id = {{sid:String}} AND {by_then}",
+        ),
+        ("user_id", "u", "hasAny(subjects, {{spellings:Array(String)}}) AND {by_then}"),
+    ],
+)
+def test_a_census_counts_the_run_reads_up_to_the_second_the_erasure_was_recorded_in(
+    scope_type: str, value: str, bound: str
+) -> None:
+    """A read of an erased scope records what its run read, whatever it finds, so a count of
+    the later rows would fail the erasure while a reader keeps asking. A namespace's item
+    rows all count: they end with its documents."""
+    ch = _StubCH(count=0)
+    kw = {"spellings": ["u"], "contact_keys": []} if scope_type == "user_id" else {}
+    asyncio.run(erasure_census.table_residue("o", scope_type, value, ch=ch, **kw))
+    [reads] = [sql for sql, _ in ch.counts if "loom.run_reads" in sql]
+    by_then = "toStartOfSecond(first_read_at) <= {recorded_at:DateTime}"
+    assert bound.format(by_then=by_then) in reads
+
+
+def test_a_namespaces_census_counts_the_latency_readings_up_to_the_erasures_second() -> None:
+    """A read of an erased namespace that runs over its latency budget records a reading
+    under the name, so a count of the later rows would fail the erasure too."""
+    ch = _StubCH(count=0)
+    asyncio.run(erasure_census.table_residue("o", "namespace", "n", ch=ch))
+    [readings] = [sql for sql, _ in ch.counts if "loom.events" in sql]
+    assert "namespace = {ns:String} AND toStartOfSecond(ts) <= {recorded_at:DateTime}" in readings
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
