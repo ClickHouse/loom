@@ -1688,6 +1688,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     ("decision.pr_block", true, true, &["namespace", "org"], &[]),
+    (
+        "decision.purge_orphaned",
+        false,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
     ("hypothesis.record", true, false, &["namespace", "org"], &[]),
     (
         "requirement.record",
@@ -1978,6 +1985,8 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("org.issuers.set", true, false, &["org"], &[]),
     ("org.issuers.get", true, false, &["org"], &[]),
     ("org.issuers.delete", true, false, &["org"], &[]),
+    ("org.owner.get", true, false, &["org"], &[]),
+    ("org.owner.set", true, false, &["org"], &[]),
     ("org.domain.add", true, false, &["org"], &[]),
     ("org.domain.verify", true, false, &["org"], &[]),
     ("org.domain.list", true, false, &["org"], &[]),
@@ -9093,6 +9102,8 @@ pub struct GraphNode {
     pub cut: Option<NodeCut>,
     #[serde(default = "default_graph_node_live")]
     pub live: Option<EntityLive>,
+    #[serde(default = "default_graph_node_access")]
+    pub access: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -10157,6 +10168,23 @@ pub struct Alternate {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum LinkAlertRelation {
+    #[serde(rename = "supersedes")]
+    Supersedes,
+    #[serde(rename = "contradicts")]
+    Contradicts,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LinkAlert {
+    pub relation: LinkAlertRelation,
+    #[serde(rename = "ref")]
+    pub r#ref: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum KnowledgeSearchHitCodeState {
     #[serde(rename = "")]
     Empty,
@@ -10370,6 +10398,10 @@ pub struct KnowledgeSearchHit {
     pub keys_matched: Vec<String>,
     #[serde(default = "default_knowledge_search_hit_glossary_name")]
     pub glossary_name: String,
+    #[serde(default = "default_knowledge_search_hit_link_score")]
+    pub link_score: Option<f64>,
+    #[serde(default = "default_knowledge_search_hit_link_alerts")]
+    pub link_alerts: Vec<LinkAlert>,
     #[serde(default = "default_knowledge_search_hit_noise")]
     pub noise: bool,
     #[serde(default = "default_knowledge_search_hit_hidden_spans")]
@@ -11321,6 +11353,12 @@ pub struct KnowledgeSearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub link_graph: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub glossary: Option<bool>,
     #[serde(
         default,
@@ -11466,6 +11504,7 @@ impl KnowledgeSearchInput {
             rerank: None,
             brute_force: None,
             known_as_of: None,
+            link_graph: None,
             glossary: None,
             glossary_namespaces: None,
             live_sources: None,
@@ -11705,6 +11744,10 @@ impl KnowledgeSearchInput {
     }
     pub fn known_as_of_null(mut self) -> Self {
         self.known_as_of = Some(None);
+        self
+    }
+    pub fn link_graph(mut self, link_graph: bool) -> Self {
+        self.link_graph = Some(link_graph);
         self
     }
     pub fn glossary(mut self, glossary: bool) -> Self {
@@ -12761,6 +12804,12 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub access: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -13948,6 +13997,8 @@ pub struct MemorySearchHit {
     pub score_components: std::collections::HashMap<String, f64>,
     #[serde(default = "default_memory_search_hit_resolved_from")]
     pub resolved_from: Option<String>,
+    #[serde(default = "default_memory_search_hit_matched_via_superseded")]
+    pub matched_via_superseded: Option<String>,
     #[serde(default = "default_memory_search_hit_entity_via")]
     pub entity_via: Option<String>,
 }
@@ -49875,6 +49926,73 @@ impl DecisionPrecedentsInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<DecisionPrecedentsOutput>, crate::CallFailure> {
         client.call("decision.precedents", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DecisionPurgeOrphanedOutput {
+    pub count: Integer,
+    #[serde(default = "default_decision_purge_orphaned_output_capped")]
+    pub capped: bool,
+    pub preview_sha256: String,
+    #[serde(default = "default_decision_purge_orphaned_output_queued")]
+    pub queued: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DecisionPurgeOrphanedInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub preview_sha256: Option<String>,
+}
+impl Default for DecisionPurgeOrphanedInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl DecisionPurgeOrphanedInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            preview_sha256: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
+        self.preview_sha256 = Some(preview_sha256.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<DecisionPurgeOrphanedOutput>, crate::CallFailure> {
+        client.call("decision.purge_orphaned", &self, options).await
     }
 }
 
@@ -106414,6 +106532,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub access: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub coverage: Option<Option<Coverage>>,
@@ -113703,6 +113827,8 @@ pub struct MemoryGetByIdOutput {
     pub memory_id: String,
     #[serde(default = "default_memory_get_by_id_output_namespace")]
     pub namespace: String,
+    #[serde(default = "default_memory_get_by_id_output_access")]
+    pub access: String,
     #[serde(default = "default_memory_get_by_id_output_agent")]
     pub agent: String,
     #[serde(default = "default_memory_get_by_id_output_user_id")]
@@ -114546,6 +114672,8 @@ pub struct MemoryHistoryOutput {
     pub coverage: Option<Coverage>,
     #[serde(default = "default_memory_history_output_decision_versions")]
     pub decision_versions: Vec<DecisionVersionOut>,
+    #[serde(default = "default_memory_history_output_access")]
+    pub access: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -117698,6 +117826,12 @@ pub struct MemoryListEntry {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub access: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub memory_id: Option<String>,
     #[serde(
         default,
@@ -117956,6 +118090,8 @@ pub struct MemoryListOutput {
     pub truncated: bool,
     #[serde(default = "default_memory_list_output_rows_read")]
     pub rows_read: Integer,
+    #[serde(default = "default_memory_list_output_next_mirror_cursor")]
+    pub next_mirror_cursor: Option<String>,
     #[serde(default = "default_memory_list_output_total")]
     pub total: Integer,
     #[serde(default = "default_memory_list_output_today")]
@@ -118190,6 +118326,12 @@ pub struct MemoryListInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub mirror_cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub count_only: Option<bool>,
@@ -118379,6 +118521,7 @@ impl MemoryListInput {
             source_trace: None,
             limit: None,
             offset: None,
+            mirror_cursor: None,
             count_only: None,
             preview_chars: None,
             sort_by: None,
@@ -118542,6 +118685,14 @@ impl MemoryListInput {
     }
     pub fn offset(mut self, offset: impl Into<Integer>) -> Self {
         self.offset = Some(offset.into());
+        self
+    }
+    pub fn mirror_cursor(mut self, mirror_cursor: impl Into<String>) -> Self {
+        self.mirror_cursor = Some(Some(mirror_cursor.into()));
+        self
+    }
+    pub fn mirror_cursor_null(mut self) -> Self {
+        self.mirror_cursor = Some(None);
         self
     }
     pub fn count_only(mut self, count_only: bool) -> Self {
@@ -127994,6 +128145,8 @@ pub struct MemoryTimelineEntry {
     pub namespace: String,
     #[serde(default = "default_memory_timeline_entry_source_class")]
     pub source_class: String,
+    #[serde(default = "default_memory_timeline_entry_access")]
+    pub access: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -145496,6 +145649,8 @@ pub struct OrgClaimed {
     pub deleted_at: Option<String>,
     pub owner_claim: String,
     pub claim_url: String,
+    #[serde(default = "default_org_claimed_emailed")]
+    pub emailed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -145508,16 +145663,27 @@ pub struct OrgCreateInput {
         deserialize_with = "present_value"
     )]
     pub display_name: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub owner_email: Option<String>,
 }
 impl OrgCreateInput {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
             display_name: None,
+            owner_email: None,
         }
     }
     pub fn display_name(mut self, display_name: impl Into<String>) -> Self {
         self.display_name = Some(display_name.into());
+        self
+    }
+    pub fn owner_email(mut self, owner_email: impl Into<String>) -> Self {
+        self.owner_email = Some(owner_email.into());
         self
     }
     pub async fn send(
@@ -146768,6 +146934,84 @@ impl OrgModelCallsInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<OrgModelCallsOutput>, crate::CallFailure> {
         client.call("org.model_calls", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgOwner {
+    pub org: String,
+    pub owner_email: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgOwnerGetInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+}
+impl Default for OrgOwnerGetInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl OrgOwnerGetInput {
+    pub fn new() -> Self {
+        Self { org: None }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgOwner>, crate::CallFailure> {
+        client.call("org.owner.get", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgOwnerSet {
+    pub org: String,
+    pub owner_email: String,
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgOwnerSetInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub owner_email: String,
+}
+impl OrgOwnerSetInput {
+    pub fn new(owner_email: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            owner_email: owner_email.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgOwnerSet>, crate::CallFailure> {
+        client.call("org.owner.set", &self, options).await
     }
 }
 
@@ -148602,6 +148846,12 @@ pub struct OrgUpdateInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub owner_email: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub state: Option<Option<OrgUpdateInputState>>,
@@ -148625,6 +148875,7 @@ impl OrgUpdateInput {
             version: version.into(),
             display_name: None,
             reissue_owner_claim: None,
+            owner_email: None,
             state: None,
             add_org_admin: None,
             remove_org_admin: None,
@@ -148640,6 +148891,10 @@ impl OrgUpdateInput {
     }
     pub fn reissue_owner_claim(mut self, reissue_owner_claim: bool) -> Self {
         self.reissue_owner_claim = Some(reissue_owner_claim);
+        self
+    }
+    pub fn owner_email(mut self, owner_email: impl Into<String>) -> Self {
+        self.owner_email = Some(owner_email.into());
         self
     }
     pub fn state(mut self, state: OrgUpdateInputState) -> Self {

@@ -69,6 +69,7 @@ from server.memory.app.bulk_rows import (
     _BulkWriteState,
     _Step,
     advise_branches,
+    entry_outcomes,
     holds_protected,
     settle_steps,
     write_step_results,
@@ -1516,11 +1517,13 @@ async def _record_evidence(input: MemoryBulkSetInput, memory_ids: list[str], wha
 async def _bulk_settle_then_audit(
     ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState, plan: BulkVerdictPlan
 ) -> None:
-    """Settle the verdicts, then write the audit row: a conflict whose mark did not land
-    is clear in the response, and the audit counts what the response says."""
+    """Settle the verdicts, then count the entries and write the audit row: a conflict
+    whose mark did not land is clear in the response, and the counter and the audit count
+    what the response says."""
     try:
         await _bulk_settle_verdicts(ch, input, state, plan)
     finally:
+        _bulk_record_write_metrics(state)
         await _bulk_audit(input, state, plan)
 
 
@@ -1540,7 +1543,8 @@ async def _bulk_audit(
 
 
 def _bulk_record_write_metrics(state: _BulkWriteState) -> None:
-    """Phase 12: one `loom.memory.writes` tick per entry outcome."""
+    """One `loom.memory.writes` tick per entry, under the outcome of its settled result
+    (`entry_outcomes`)."""
     # Count the write outcomes for this path too: this bulk/extract path inserts into
     # loom.memory directly and skips blacklisted/pinned entries with a log line rather than
     # raising, so without these ticks writes through memory.set_from_messages or the observe
@@ -1549,28 +1553,8 @@ def _bulk_record_write_metrics(state: _BulkWriteState) -> None:
     try:
         from server.observability.metrics import record_memory_write
 
-        # `skipped_unchanged` is a byte-identical restatement, the same shape `merged` means
-        # on the point-write path, so use the same outcome rather than inventing a second name.
-        for outcome, count in (
-            ("created", state.n_created),
-            ("updated", state.n_updated),
-            ("blacklisted", len(state.skipped_blacklisted)),
-            (
-                "rejected",
-                len(state.skipped_pinned)
-                + len(state.skipped_locked)
-                + len(state.skipped_review_required),
-            ),
-            ("protected", len(state.skipped_protected)),
-            # NOT the point path's `merged` (a canonical-form conflict merge).
-            # This is a byte-identical restatement, so it gets its own label
-            # rather than being indistinguishable in the same series.
-            ("unchanged", state.skipped_unchanged),
-            # The same bytes live under this identity already.
-            ("deduplicated", len(state.identity_duplicates)),
-        ):
-            for _ in range(count):
-                record_memory_write(outcome=outcome)
+        for outcome in entry_outcomes(state):
+            record_memory_write(outcome=outcome)
     except Exception:  # noqa: BLE001 — telemetry must not fail an ingest
         pass
 
@@ -2403,7 +2387,6 @@ async def _bulk_follow_ups(
         # A batch of proposals changes no row but its own: nothing is retired, superseded
         # or linked, and the triple plane has no retirement to follow.
         last_value_updates_linked.set(0)
-        _bulk_record_write_metrics(state)
         await _bulk_run_projections(ch, input, state, plan, embedder, entity_embeddings)
         clock.mark("projections")
         return
@@ -2416,8 +2399,6 @@ async def _bulk_follow_ups(
     same_key_pairs = [(f.loser, f.winner) for f in same_key_follows]
 
     clock.mark("value_updates")
-
-    _bulk_record_write_metrics(state)
 
     await _bulk_run_projections(ch, input, state, plan, embedder, entity_embeddings)
     clock.mark("projections")

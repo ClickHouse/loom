@@ -69,47 +69,44 @@ def provenance_rows(
     return rows
 
 
-def import_link_rows(
-    *,
-    org: str,
-    namespace: str,
-    agent: str,
-    chunks: list[tuple[str, int, str, int, int, list[str]]],
-    now: datetime,
-) -> list[dict[str, Any]]:
-    """memory.import_evidence's links: `chunks` is (session_id, chunk_index,
-    content_sha256, line_start, line_end, memory_keys) per imported chunk; one row
-    per chunk per non-empty key."""
+def import_link_rows(chunks: list[tuple[dict[str, Any], list[str]]]) -> list[dict[str, Any]]:
+    """Copy each written chunk's identity to every distinct key it backs."""
     rows: list[dict[str, Any]] = []
-    for session_id, chunk_index, sha, line_start, line_end, memory_keys in chunks:
-        for key in dict.fromkeys(k for k in memory_keys if k):
+    for chunk, keys in chunks:
+        for key in dict.fromkeys(k for k in keys if k):
             rows.append(
                 {
-                    "org": org,
-                    "namespace": namespace,
-                    "agent": agent or "",
-                    "session_id": session_id,
-                    "chunk_index": int(chunk_index),
-                    "content_sha256": sha,
+                    "org": chunk["org"],
+                    "namespace": chunk["namespace"],
+                    "agent": chunk["agent"],
+                    "session_id": chunk["session_id"],
+                    "import_user_id": chunk["import_user_id"],
+                    "chunk_index": chunk["chunk_index"],
+                    "content_sha256": chunk["content_sha256"],
                     "memory_key": key,
                     "evidence_id": None,
-                    "line_start": int(line_start or 0),
-                    "line_end": int(line_end or 0),
-                    "created_at": now,
+                    "line_start": chunk["line_start"],
+                    "line_end": chunk["line_end"],
+                    "created_at": chunk["created_at"],
                     "tombstoned_at": None,
                 }
             )
     return rows
 
 
-# The export's link read: keys per chunk.
+# A user-bound import can name the same session and index as a capture or another import.
+type ChunkAddress = tuple[str, int, str, str]
+
+
 KEYS_SQL = f"""
-SELECT session_id, chunk_index, groupUniqArray(memory_key) AS memory_keys
+SELECT session_id, chunk_index, import_user_id,
+       if(empty(import_user_id), '', toString(content_sha256)) AS link_hash,
+       groupUniqArray(memory_key) AS memory_keys
 FROM {SOURCES_TABLE} FINAL
 WHERE org = {{org:String}} AND namespace = {{ns:String}}
   AND session_id IN {{sessions:Array(String)}}
   AND tombstoned_at IS NULL AND memory_key != ''
-GROUP BY session_id, chunk_index
+GROUP BY session_id, chunk_index, import_user_id, link_hash
 """
 
 
@@ -118,16 +115,19 @@ async def chunk_memory_keys(
     *,
     org: str,
     namespace: str,
-    chunks: list[tuple[str, int]],
-) -> dict[tuple[str, int], list[str]]:
-    """(session_id, chunk_index) -> sorted memory keys, for the chunks given."""
+    chunks: list[ChunkAddress],
+) -> dict[ChunkAddress, list[str]]:
+    """Sorted memory keys by session, chunk index and bound importer."""
     if not chunks:
         return {}
-    sessions = sorted({sid for sid, _ in chunks})
+    sessions = sorted({sid for sid, _, _, _ in chunks})
     rows = await ch.query_all(KEYS_SQL, params={"org": org, "ns": namespace, "sessions": sessions})
     return {
-        (str(r["session_id"]), int(r["chunk_index"])): sorted(
-            str(k) for k in (r.get("memory_keys") or [])
-        )
+        (
+            str(r["session_id"]),
+            int(r["chunk_index"]),
+            str(r["import_user_id"]),
+            str(r["link_hash"]),
+        ): sorted(str(k) for k in (r.get("memory_keys") or []))
         for r in rows
     }

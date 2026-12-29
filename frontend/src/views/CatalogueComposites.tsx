@@ -49,6 +49,8 @@ export function CatalogueComposites({
 }: {
   org: string;
   namespace: string;
+  /** The catalogue's read took the caller as the namespace's admin: the pending versions,
+   *  Add from file, Approve, Discard this version and Remove, which all need that grant. */
   admin: boolean;
   /** The tab's read count: Refresh and `onChanged` bump it, and the list is read again. */
   refresh: number;

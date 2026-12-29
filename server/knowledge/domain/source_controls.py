@@ -137,6 +137,11 @@ class ControlsUnreadable(ValueError):
     """A stored controls or change row this build does not read."""
 
 
+class ControlsReadFailed(ControlsUnreadable):
+    """The read of a controls row failed, so what it stores is not known: the same read
+    can succeed later."""
+
+
 def utc_instant(at: datetime) -> datetime:
     """`at` as an aware UTC time cut to the millisecond, the precision of a DateTime64(3)
     column: a naive value is UTC (Loom's convention, server/core/ch.py marks naive times

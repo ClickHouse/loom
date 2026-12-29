@@ -1,7 +1,7 @@
 """bench/content_scale_corpus.py: the generator's documents the same in any batch and nested
 across sizes, its vectors of record as the server makes them, its calibration on real sizes
-below the held-out one, the layout's namespace-wide documents and access groups, and the
-share draws. Pure: no server."""
+below the held-out one, the layout's namespace-wide documents and access groups, the
+proportional layout's group count, and the share draws. Pure: no server."""
 
 from __future__ import annotations
 
@@ -138,6 +138,13 @@ def test_one_document_in_wide_every_is_namespace_wide_whatever_its_group() -> No
     # are as spread as any documents'.
     assert len({corpus._mix(d) % layout.groups for d in wide}) >= 0.9 * len(wide)
     assert corpus.Layout(10, wide_every=1).group_of(3) is None
+
+
+def test_the_proportional_layout_holds_one_group_a_per_group_documents() -> None:
+    found = [corpus.proportional_layout(n) for n in (1, 10, 11, 800)]
+
+    assert [layout.groups for layout in found] == [1, 1, 2, 800 // corpus.PER_GROUP]
+    assert {layout.wide_every for layout in found} == {corpus.WIDE_EVERY}
 
 
 def test_group_rows_count_the_namespace_wide_rows_apart() -> None:

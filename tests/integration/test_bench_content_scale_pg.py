@@ -16,7 +16,14 @@ server's int8 score with the queries sent as a table larger than a form field ho
 reader's top 10 from it by the server's bitmap scoring as the exact top 10 over the
 documents the reader reads, and its records over its own lists; and a slice grown since its
 training, short of the retraining growth, trained by its writer on the rows it holds at the
-harness's call (`hosted.trained_at_rows`)."""
+harness's call (`hosted.trained_at_rows`). And rung H2's legs
+(`bench/content_scale_hosted.py`) on the two pooled shards: the ladder's namespaces and a
+neighbour org's spread over both, the neighbour holding the first documents the load writes
+and no others; the org leg's whole-org searches reaching both shards complete, each with its
+candidate statements' CPU from every replica's query log; and the latency leg's searches at
+a rate, each answer complete, with the search service's replicas counted and its busiest
+replica's CPU a second read from every replica's metric log, then the victim's beside the
+neighbour's load in a process of its own."""
 
 from __future__ import annotations
 
@@ -28,6 +35,7 @@ import pytest
 
 from bench import content_scale_corpus as corpus
 from bench import content_scale_fit as fits
+from bench import content_scale_gates as gates
 from bench import content_scale_hosted as hosted
 from bench import content_scale_load as load
 from bench import content_scale_rig as rig
@@ -287,11 +295,90 @@ async def test_a_slice_grown_since_its_training_is_trained_on_the_rows_it_holds(
     rows = sum(len(d.texts) for d in docs)
     # Grown short of `content_retrain_growth` times its rows: the writer trains it no more.
     assert before.rows < rows
-    source = hosted.Source(fits.GENERATOR, [], lambda: iter(()))
-    harness = hosted.Run(SimpleNamespace(training_wait=120.0), shard, {"n": entry}, {}, source)
+    source = hosted.Source(fits.GENERATOR, [], lambda wanted: iter(()))
+    harness = hosted.Run(
+        SimpleNamespace(training_wait=120.0), {"n": entry}, {}, source, exhaustive_rows=0
+    )
 
     await hosted.trained_at_rows(harness, ["n"])
 
     after = await slices.settled(writer, entry.org_id, entry.ns_id, model, 60.0)
     assert after.generation > before.generation
     assert after.rows == rows
+
+
+async def test_h2s_legs_search_the_org_over_both_shards_beside_a_neighbour(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(load, "ORG", unique_org("ladder-h2"))
+    monkeypatch.setattr(gates, "NEIGHBOUR_COUNTS", (1,))
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[content_search.OP], content_search.ORG, 60_000)
+    # The cluster every replica's logs are read through: the test ClickHouse's own.
+    monkeypatch.setattr(settings, "ch_cluster", "default")
+    a, b = shards.pooled
+    spread = [a, b] * (len(load.NAMESPACES) // 2)
+    entries = await hosted.placed(spread)
+    neighbour = load.neighbour(1)
+    neighbours = {neighbour: await hosted.placed(spread, neighbour)}
+    assert {ns: e.shard_ids() for ns, e in entries.items()} == {
+        ns: (s,) for ns, s in zip(load.NAMESPACES, spread, strict=True)
+    }
+    spec = corpus.Spec(seed=7, dims=load.width(entries[hosted.FIXED]), topics=8, words=30)
+    total = 8 * len(load.NAMESPACES)
+    args = SimpleNamespace(
+        rung="H2",
+        latency_queries=2,
+        in_flight=2,
+        neighbour_documents=total // 2,
+        neighbour_concurrency=1,
+        peak_rate=4.0,
+        peak_seconds=1.0,
+    )
+    source = hosted.generator_source(spec, total, 4, total // 2)
+    run = hosted.Run(
+        args,
+        entries,
+        hosted.layouts(total),
+        source,
+        neighbours=neighbours,
+        exhaustive_rows=settings.content_exhaustive_rows,
+    )
+
+    loaded = await hosted.load_corpus(run, [1], lambda n: hosted.org_point(run, n))
+
+    assert (loaded["documents"], loaded["left_out"]) == (total, 0)
+    assert run.mirrored == {neighbour: total // 2}
+    with load.generator_embeds(source.queries):
+        for text in run.query_texts:
+            got = await content_search.search(
+                neighbour, list(load.NAMESPACES), text, run.caller, limit=50, whole_org=True
+            )
+            assert (got.shards, got.answered, got.coverage) == (2, 2, [])
+            assert got.hits
+            assert {load.document_of(h.source_uri) for h in got.hits} <= set(range(total // 2))
+
+    [point] = run.org_points
+    for cls in gates.CLASSES:
+        for found in point["classes"][cls].values():
+            assert found["complete"] == len(run.query_texts)
+            # ns0 is on one shard; the first five and the whole org span both
+            assert found["shards"] == (1 if cls == "one" else 2)
+            assert all(cpu is not None and cpu > 0 for cpu in found["cpu_s"]), (cls, found)
+
+    found = await hosted.peak(run, np.random.default_rng(0))
+
+    assert found["parts"] >= 1
+    for mix in found["mixes"]:
+        assert mix["errors"] == 0 and mix["offered_rate"] == args.peak_rate
+        assert mix["sent"] >= 1 and mix["answered_rate"] > 0
+        assert mix["late_p99_ms"] is not None
+        assert mix["replicas"] and mix["replicas"][0] >= 1
+        assert mix["replica_cpu_s"] is not None and mix["replica_cpu_s"] > 0
+        for figures in mix["classes"].values():
+            assert figures["searches"] >= 1 and figures["p99_ms"] > 0
+            assert figures["incomplete"] == 0
+    assert [r["neighbours"] for r in found["victim"]] == [0, 1]
+    for row in found["victim"]:
+        assert (row["errors"], row["neighbour_errors"]) == (0, 0)
+        assert row["incomplete"] == dict.fromkeys(gates.CLASSES, 0)
+        assert all(ms is not None for ms in row["p99_ms"].values())

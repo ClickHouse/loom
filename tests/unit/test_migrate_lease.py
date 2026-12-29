@@ -52,6 +52,8 @@ def _runner(monkeypatch, tmp_path: Path, *, applied_reads: list[dict[str, str]],
     monkeypatch.setattr(mig, "_acquire_lease", lambda ch: lease)
     # the table holds the wanted merge exclusion (test_chunks_text_index_merges.py)
     monkeypatch.setattr(mig.chunks_text_index_merges, "pending", lambda ch: None)
+    # and every quorum table keeps its empty parts (test_quorum_parts.py)
+    monkeypatch.setattr(mig.quorum_parts, "pending", lambda ch: [])
     return d, applied, recorded
 
 

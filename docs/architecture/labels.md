@@ -802,6 +802,28 @@ memory the condition hides is left out with the parent. The query-spelling roll-
 every row of a namespace, so a search reads it only while its scope leaves no row of the
 namespace out (`LabelScope.narrows`); otherwise it counts the rows it may read.
 
+The change watermark of a `memory.list` answer (`namespace_version`) is the later of the
+namespace's newest version and the newest among the rows of its shadow the request's scope
+reads (`reads.readable_shadow_version`); a `kept_only` list's is the newest among the rows
+of the person's kept sets alone. A write stored in the shadow alone moves it for the readers
+of that write and for no one else, so a `known_version` poll lists the write for a caller
+who may read it and answers `unchanged` to one who may not. The statement takes no `FINAL`:
+it serves no row, and each version is tested on its own label columns. The list's remembered
+counts key on the watermark, on the namespace's newest version, which a newer shadow row the
+request reads keeps out of the watermark, and on the newest version of the whole shadow,
+since a revision that adds an entry the caller does not hold takes the row out of its list.
+
+The watermark names a newest version, so a `known_version` poll can be answered `unchanged`
+after a change that leaves that version where it was; a list sent without `known_version` is
+always whole. A revision that adds an entry the caller does not hold moves that caller's
+watermark only when the version of the row the caller read was the watermark, and then only
+once ClickHouse has merged that version into the row's newest. A write draws its version
+from its writer's clock before it is stored (`rows.next_version`), so one can be stored
+under a version below one the watermark already names, and leaves the watermark as it was. A
+grant change, a removal entry that lapses, a change to an item's list, and a hard delete by
+an erasure or the retention window write no version: each can change what a caller lists and
+leave its watermark where it was.
+
 The agent list skips `FINAL` while the condition names the namespaces alone, which every
 version of a row matches alike; once it reads a label column (`LabelScope.reads_labels`)
 it merges versions first. A cache of a read's answer keys on the scope beside the read's
@@ -4404,6 +4426,15 @@ is no Loom account and name no Loom user (`speaker.receipts` for the item rows o
 privacy removal's whole purge of a document deletes the item reads of its address, by
 `item_bloom` in ClickHouse and by `run_read_items`' namespace index in Postgres
 (`pg_run_read_items.delete` takes the other scopes there).
+
+A reader who goes on asking for an erased namespace, or goes on reading in an erased
+session or as an erased user, records more reads. So each scope's residue census counts the
+reads recorded up to the second the erasure was recorded in, in both stores, and a
+later one does not fail the erasure; the step deletes every row it finds. The item reads of
+a session and of a user are bounded the same way. Those of a namespace all count, since each
+holds an address: once the namespace's documents and mirrors went, no read serves an item. A
+read answered before the last of them went, a held document's mirror included,
+can record one behind the step; that fails the erasure's try, and the next try deletes it.
 
 Publication requests go with their shadow's namespace erasure (`label_state.delete`, which
 deletes the shadow's requests before its label sets), and with the user erasure of a person

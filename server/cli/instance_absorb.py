@@ -2414,6 +2414,7 @@ def _suspend(src: Any, database: str, orgs: list[str], rows: dict[str, dict[str,
                 "request_hash": "",
                 "owner_claim_sha256": "",
                 "owner_claim_version": 0,
+                "owner_email": "",
                 "created_at": now,
                 "version": 0,
             }

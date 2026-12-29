@@ -360,7 +360,7 @@ def test_a_copy_rule_takes_star_as_its_source_but_not_its_destination(
     from server.memory.app.copy_rules import handle_copy_rule_set
     from server.memory.domain.copy_rules import CopyRuleConditions
 
-    monkeypatch.setattr("server.memory.app.copy_rules._rule_person", lambda: "")
+    monkeypatch.setattr("server.memory.app.copy_rules._rule_person", lambda org: "")
 
     def _set(namespace: str, source: str) -> None:
         inp = MemoryCopyRuleSetInput(

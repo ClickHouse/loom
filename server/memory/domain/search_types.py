@@ -625,6 +625,16 @@ class RowKey(NamedTuple):
     memory_key: str
 
 
+class SupersededMatch(NamedTuple):
+    """The replaced row a query matched a hit through (`matched_via_superseded`), and what the
+    hit had of its own: its similarity, None for one the match alone brought, and whether
+    that is below the abstain threshold. A later page checks the row for its own reader."""
+
+    row: RowKey
+    similarity: float | None
+    weak: bool = False
+
+
 class IdentityRecord(Protocol):
     """A record read with the five identity columns (frozen dataclasses fit)."""
 

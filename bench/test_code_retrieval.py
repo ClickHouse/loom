@@ -150,6 +150,7 @@ def test_read_costs_tokens_without_earning_credit_for_the_given_file():
     result = score(task, steps, "interactive")
     assert result["state"] == "ok" and result["rr"] == 0
     assert result["first_gold"] is None
+    assert result["all_gold"] is None
     assert result["estimated_tokens"] > score(task, steps, "static")["estimated_tokens"]
     steps[1]["reply"]["as_of"]["commit"] = "b" * 40
     assert not score(task, steps, "interactive")["ranked_files"]
@@ -272,7 +273,7 @@ def test_ranked_first_request_and_receipt(method, monkeypatch):
             return httpx.Response(200, json=task["recorded"][1]["reply"])
         assert args["fresh"] and args["top_k"] == 10
         assert args["connectivity"] == method and args["focus_paths"] == paths
-        work = {"stage_ms": "private"}
+        work: dict[str, str | int] = {"stage_ms": "private"}
         if method == "off":
             work.update(focus_paths=1, focus_swaps=0)
         else:
@@ -482,7 +483,7 @@ def test_rejected_followup_still_discloses_checkout_drift(reason):
         steps[1]["reply"]["as_of"] = stamp
         row = score(task, steps, "interactive")
         assert row["state"] == "unverified_revision"
-        assert row["first_gold"] is row["first_gold_rank"] is None
+        assert row["first_gold"] is row["all_gold"] is row["first_gold_rank"] is None
         assert summary([row])["first_gold"]["hits"] == 0
 
 
@@ -498,3 +499,71 @@ def test_summary_collision_stops_before_a_local_request(tmp_path, monkeypatch):
     with pytest.raises(FileExistsError):
         asyncio.run(main([str(manifest), str(predictions), "--local", "http://localhost"]))
     assert saved.read_text() == "keep" and not predictions.exists()
+
+
+def test_completion_charges_the_trace_until_the_last_distinct_expected_file():
+    from bench.code_retrieval import summary
+
+    task = query_fixture("python")
+    task["gold"] = ["order.py", "cart.py", "order.py"]
+    steps = task["recorded"]
+    steps[0]["reply"]["results"].extend(
+        [{"path": "order.py"}, {"path": "cart.py", "resolved": False}]
+    )
+    early = score(task, steps, "static")
+    complete = score(task, steps, "interactive")
+    assert early["first_gold"] == complete["first_gold"]
+    assert early["first_gold"]["calls"] == 1
+    assert early["all_gold"] is None
+    assert complete["all_gold"] == {
+        "calls": 2,
+        "latency_ms": 11,
+        "estimated_tokens": complete["estimated_tokens"],
+    }
+    miss = summary([early])["all_gold"]
+    assert not miss["hits"] and miss["p95_ms"] is miss["calls_per_hit"] is None
+    group = summary([early, complete])
+    assert group["first_gold"]["hits"] == 2
+    assert group["all_gold"]["hits"] == group["all_gold"]["misses"] == 1
+    assert group["all_gold"]["p95_calls"] == 2
+    assert group["all_gold"]["p95_ms"] == 11
+    assert group["all_gold"]["ms_per_hit"] == 15
+    assert group["all_gold"]["calls_per_hit"] == 3
+    assert group["all_gold"]["estimated_tokens_per_hit"] == (
+        complete["estimated_tokens"] + early["estimated_tokens"]
+    )
+
+
+def test_completion_keeps_the_earliest_cover_and_checks_later_revisions():
+    task = query_fixture("python")
+    task["gold"].append("order.py")
+    steps = task["recorded"]
+    steps[0]["reply"]["results"].append({"path": "cart.py"})
+    steps[0]["reply"]["partial"] = True
+    complete = score(task, steps, "interactive")
+    assert complete["state"] == "partial"
+    assert complete["first_gold"] == complete["all_gold"]
+    assert complete["all_gold"]["calls"] == 1
+    assert complete["all_gold"]["estimated_tokens"] < complete["estimated_tokens"]
+    steps[1]["reply"]["as_of"] = {"stale": False, "commit": "b" * 40}
+    invalid = score(task, steps, "interactive")
+    assert invalid["state"] == "unverified_revision"
+    assert invalid["first_gold"] is invalid["all_gold"] is None
+
+
+@pytest.mark.parametrize("reason", ["late", "oversize", "failed"])
+def test_completion_stops_before_a_rejected_final_file(reason):
+    task = query_fixture("python")
+    task["gold"].append("order.py")
+    steps = task["recorded"]
+    first = score(task, steps, "static")
+    if reason == "failed":
+        steps[1]["failed"] = True
+    elif reason == "late":
+        task["latency_ms"] = first["latency_ms"]
+    else:
+        task["tokens"] = first["estimated_tokens"]
+    result = score(task, steps, "interactive")
+    assert result["state"] == reason
+    assert result["first_gold"] == first["first_gold"]
+    assert result["all_gold"] is None

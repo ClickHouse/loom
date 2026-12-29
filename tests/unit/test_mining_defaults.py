@@ -22,12 +22,18 @@ from pydantic import ValidationError
 
 from server.auth import machines
 from server.core.decision_origins import RELEASED_DEFAULT_ORIGINS, STRATUM_ORIGINS
-from server.core.errors import BadConfigError, LoomServerError, OverloadedError
+from server.core.errors import (
+    BadConfigError,
+    LoomServerError,
+    OverloadedError,
+    PreconditionFailedError,
+)
 from server.core.read_envelope import Applied
 from server.knowledge.app import assigned_sources as assigned
 from server.knowledge.app import collection_wide_ack
 from server.knowledge.app import sources as app
 from server.knowledge.domain import mining
+from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain.kinds import Exposure
 from server.knowledge.domain.mail_guard import SHAPE as EMAIL_SHAPE
 from server.knowledge.domain.mining_defaults import (
@@ -436,6 +442,28 @@ def test_a_later_assignment_that_sends_only_the_switch_answers_and_previews_a_ch
     # Sent again, the switch is already as sent: nothing would be written, and nothing is.
     assert _preview(mine_decisions=True).changed is False
     assert _assign(mine_decisions=True).changed is False and len(kept["written"]) == 1
+
+
+def test_a_later_switch_over_controls_this_build_cannot_read_is_refused(
+    registry: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a later call's switch, or its preview, over controls this build cannot
+    read answers a 500 or writes the switch over a row it did not read."""
+    kept = _assigned_controls(monkeypatch, registry)
+    _assign()
+    written = len(registry.written)
+
+    async def unreadable(src: KnowledgeSource) -> Any:
+        raise controls_domain.ControlsUnreadable("a later build's value")
+
+    monkeypatch.setattr(assigned.source_controls, "stored_controls", unreadable)
+    for call in (_preview, _assign):
+        with pytest.raises(PreconditionFailedError) as refused:
+            call(mine_decisions=True)
+        detail = refused.value.to_detail()
+        assert detail["reason"] == "retention_unreadable"
+        assert "its mining options are unchanged" in detail["message"]
+    assert kept["written"] == [] and len(registry.written) == written
 
 
 def test_an_identical_assignment_again_keeps_the_switch_its_default_set(
