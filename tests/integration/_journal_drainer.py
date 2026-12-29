@@ -1,5 +1,6 @@
 """One governance journal drainer in a process of its own, for
-`tests/integration/test_governance_journal_load.py`. It reads the deployment's settings
+`tests/integration/test_governance_journal_load.py` and
+`tests/integration/test_governance_journal_replicas.py`. It reads the deployment's settings
 from the environment (LOOM_*), runs `governance_journal_drainer.run_pass` every INTERVAL_S
 for `--seconds`, and prints one JSON line a pass: whether the pass drained under the
 journal's lease, the outbox reading it holds, its failure, this process's clock less the

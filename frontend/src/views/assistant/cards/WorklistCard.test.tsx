@@ -1375,6 +1375,59 @@ describe("Assistant: the worklist card", () => {
     });
   });
 
+  // Fails when a collection's orphaned decisions are not counted as one entry, say no count
+  // or a capped count as exact, or open another place than the Decisions tab.
+  it("counts a collection's orphaned decisions on its one entry", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("decision_orphaned", 1, { settle_op: "decision.purge_orphaned" })],
+      entries: [
+        entry({
+          kind: "decision_orphaned",
+          target_kind: "memory",
+          target_key: "",
+          agent: "-",
+          ref: "",
+          revision: null,
+          state: "open",
+          label: "Orphaned decisions",
+          open_count: 5000,
+        }),
+      ],
+    });
+    // One entry for the collection, whatever its count of decisions.
+    const rows = rowsOf(card, "Orphaned decisions to delete");
+    expect(rows).toHaveLength(1);
+    const [row] = rows;
+    expect(row).toHaveTextContent("5,000 decisions · No one can read them · waiting since");
+    await userEvent.click(within(row).getByRole("button", { name: "Open the orphaned decisions in the Review queue" }));
+    expect(navigate).toHaveBeenLastCalledWith("admin:review_queue", { query: { tab: "meetings_chat" } });
+  });
+
+  it("says a capped count of orphaned decisions as a floor", async () => {
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, kind("decision_orphaned", 1, { settle_op: "decision.purge_orphaned" })],
+      entries: [
+        entry({
+          kind: "decision_orphaned",
+          target_kind: "memory",
+          target_key: "",
+          agent: "-",
+          ref: "",
+          revision: null,
+          state: "capped",
+          label: "Orphaned decisions",
+          open_count: 10_000,
+        }),
+      ],
+    });
+    const [row] = rowsOf(card, "Orphaned decisions to delete");
+    expect(row).toHaveTextContent("More than 10,000 decisions · No one can read them");
+  });
+
   // Fails when a memory that reads for nobody opens anything, hides its id, or reads its
   // state as the wire's word, or when a memory kept for a person who left is shown without
   // its id, or its person's first one without the count of the memories kept for them.

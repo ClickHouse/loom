@@ -17,7 +17,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal
 
-from server.auth import reach
+from server.auth import audience_label, reach
 from server.auth.aliases import canonical_subject
 from server.auth.answer_tokens import is_answer_token
 from server.auth.authz import check_authorized
@@ -556,7 +556,8 @@ class ReadPlan:
 
     def _note_admitted(self, items: Sequence[Admitted]) -> None:
         """Note each copy admitted under a bound group audience with the digest of its
-        group's member set, which the copy's read receipt records."""
+        group's member set, which the copy's read receipt records, and for a caller that
+        checks the reply's labels (`audience_label.watch_admitted_items`)."""
         from server.memory.app import read_receipts
 
         for item in items:
@@ -564,6 +565,7 @@ class ReadPlan:
             bound = (self.admission or {}).get((evidence.namespace, evidence.source_id))
             if bound is not None:
                 read_receipts.note_admitted(*_address(item), bound.digest)
+                audience_label.note_admitted_copy(_address(item))
 
     def _presents(self, item: AccessEvidence, *, at: datetime | None) -> bool:
         """Whether an observed copy admits the plan's reader: a person, never a bot on its
@@ -663,7 +665,8 @@ class ReadPlan:
         show the reader (`discoverable`), so no count moves with a copy they leave out. Every
         copy a set stands for carries its one list from its one source, so admission to
         the set, and its class, is each copy's. A failed read fails the whole plan and
-        admits nothing, as one of `check` does."""
+        admits nothing, as one of `check` does. It names no copy, so it notes none
+        (`_note_admitted`): a read that served copies on it alone would have to."""
         async with self._checking:
             if self.failed or self.unread or not self.sources or not sets:
                 return frozenset()

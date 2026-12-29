@@ -286,7 +286,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # mapping echoes it in `reads_as`, `{}` included. A server a release behind stores a
     # `reads_as` mapping sent with `dry_run`, unchecked, and names `dry_run` in
     # `ignored_args`, which alone tells. A server a release behind names `profile` and
-    # `dry_run` and changes nothing.
+    # `dry_run` and changes nothing. One before a mail source's sender rules keeps the
+    # card's and names the four sender fields there.
     "knowledge.source.update": {
         "disclosure": "",
         "repo": "",
@@ -317,6 +318,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "mining": "",
         "tier": "tier_check",
         "tier_override_reason": "tier_check",
+        "external_senders": "",
+        "sender_exclusions": "",
+        "automated_senders": "",
+        "attachment_names": "",
     },
     # A server a release behind answers the sources of every state and kind, with an
     # unfiltered `next`, and names `states` and `kinds` in `ignored_args`.
@@ -453,7 +458,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # names `access` and `permission_lag_bound_s` in `ignored_args`; one before
     # `discover_org_wide` stores none and names it there. One before the contract fields
     # names `modes` and `lag_bounds` there and refuses `terms` as a near spelling of
-    # `items` (UNKNOWN_ARGUMENT), writing nothing.
+    # `items` (UNKNOWN_ARGUMENT), writing nothing. One before a mail source's sender rules
+    # stores the source with the default rules and names the four sender fields there.
     "knowledge.source.worker_assign": {
         "access": "",
         "permission_lag_bound_s": "",
@@ -462,6 +468,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lag_bounds": "contract",
         "terms": "contract",
         "deletion_lag_action": "contract",
+        "external_senders": "",
+        "sender_exclusions": "",
+        "automated_senders": "",
+        "attachment_names": "",
     },
     "knowledge.source.worker_assign_preview": {
         "access": "",
@@ -471,6 +481,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lag_bounds": "",
         "terms": "",
         "deletion_lag_action": "",
+        "external_senders": "",
+        "sender_exclusions": "",
+        "automated_senders": "",
+        "attachment_names": "",
     },
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     # A server that confirms answers `confirm_results`; one that protects, `protected`.

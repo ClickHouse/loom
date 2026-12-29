@@ -1036,7 +1036,7 @@ async def _batch(monkeypatch: pytest.MonkeyPatch, state: Any, *keys: str) -> Any
 async def test_a_held_key_entry_builds_no_row(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when an entry over a key that holds a fact builds a row or queues an
     embedding, or when the entry beside it is not built."""
-    from server.memory.app.bulk_rows import _BulkWriteState
+    from server.memory.app.bulk_rows import _BulkWriteState, entry_outcomes
 
     state = _BulkWriteState(now_utc=NOW, review=True, fact_keys={"facts/held"})
     await _batch(monkeypatch, state, "facts/held", "facts/new", "facts/held")
@@ -1048,7 +1048,7 @@ async def test_a_held_key_entry_builds_no_row(monkeypatch: pytest.MonkeyPatch) -
     assert state.skipped_review_required == ["facts/held", "facts/held"]
     assert [r["memory_key"] for r in state.memory_rows] == ["facts/new"]
     assert [state.memory_rows[i]["memory_key"] for i, *_ in state.pending] == ["facts/new"]
-    assert (state.n_created, state.n_updated) == (1, 0)
+    assert entry_outcomes(state) == ["rejected", "created", "rejected"]
 
 
 @pytest.mark.suite_gate

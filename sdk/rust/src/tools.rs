@@ -352,6 +352,7 @@ const HIT_FIELDS: &[&str] = &[
     "superseded_by",
     "superseded_at",
     "resolved_from",
+    "matched_via_superseded",
     "body_truncated",
     "next",
     "source",

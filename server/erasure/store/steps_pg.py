@@ -129,8 +129,10 @@ from server.core import (
 )
 from server.core.ch_params import chunks, none_of
 from server.core.datetimes import as_aware_utc, to_naive_utc
+from server.core.errors import BackendUnavailableError
 from server.core.grant_sql import LIVE_GRANT
 from server.core.label_scope import WRITER_IDENTITY_PATTERN
+from server.core.listed_names import leading_names, quoted_name
 from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX, UNMAPPED, USER, personal_name
 from server.core.set_ids import pg_int64
 from server.erasure.domain.held_scope import HELD_PARAMS, DocFilter
@@ -147,7 +149,12 @@ from server.erasure.domain.scopes import (
 )
 from server.erasure.domain.speaker_match import run_read_is_persons
 from server.erasure.store import memory_names, pg_spellings
-from server.erasure.store.mutations import current_doc_filter, doc_filter_sql
+from server.erasure.store.mutations import (
+    current_doc_filter,
+    current_saga,
+    doc_filter_sql,
+    recorded_before,
+)
 from server.erasure.store.predicates import (
     ERASED_ANSWER,
     ERASED_RELEASED,
@@ -1824,16 +1831,18 @@ async def _erase_session_pages(org: str, delete: str, namespace: str, session_id
 
 async def _session_run_reads(org: str, scope_value: str, table: str = _RUN_READS) -> int:
     """The session's reads (or their item entries), of every namespace each read, as its
-    step deletes them."""
+    step deletes them, recorded up to the second the erasure was, as ClickHouse's census
+    counts them (`predicates.RUN_READ_SESSION_UP_TO`)."""
     session = parse_session_scope(scope_value)
     if pg.unstorable((org, session.namespace, session.session_id)):
         return 0
     n = await pg.fetchval(
         f"SELECT count(*) FROM {table} WHERE org = $1 AND session_namespace = $2 "
-        "AND session_id = $3",
+        "AND session_id = $3 AND first_read_at < $4",
         org,
         session.namespace,
         session.session_id,
+        recorded_before(),
     )
     return int(n or 0)
 
@@ -3561,6 +3570,38 @@ async def _delete_user_pages(
     return changed
 
 
+def _keys_name_alone(
+    org: str, kind: str, rows: Collection[tuple[str, str]]
+) -> BackendUnavailableError:
+    """What a user's page fails with when `rows` of it, each the namespace and id of a
+    `kind`, hold `person_keys` that name the user while none of their names does: a Loom
+    error, whose text the ledger keeps, that says how many they are and names none. The
+    page reads rows of every namespace and the ledger row carries the text to every
+    reader of the erasure, so the server log alone names the rows, in one warning written
+    here: the erasure, the org and each row's namespace and id as `quoted_name` writes
+    them, in order, the leading ones within the bound on listed names and the count of
+    the rest (`leading_names`)."""
+    what = (
+        f"1 {kind} of a page holds person_keys that name the user while none of its names does"
+        if len(rows) == 1
+        else f"{len(rows)} {kind}s of a page hold person_keys that name the user while none "
+        "of their names does"
+    )
+    listed, more = leading_names(
+        f"{quoted_name(namespace)}/{quoted_name(row_id)}" for namespace, row_id in sorted(rows)
+    )
+    log.warning(
+        "erasure %s: in org %s %s: %s%s",
+        current_saga()[0],
+        quoted_name(org),
+        what,
+        listed,
+        f" and {more} more" if more else "",
+    )
+    where = "it" if len(rows) == 1 else "as many of them as one line holds"
+    return BackendUnavailableError(f"{what}; the server log names {where}")
+
+
 async def delete_pg_reports_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
     """The namespaces' reports, a page at a time in report id order."""
     return await _delete_namespace_pages(
@@ -3600,9 +3641,10 @@ async def _erase_user_reports(
 ) -> int:
     """Delete the page's reports the user filed and clear the user from the others. Each
     row's keys named the user; a row none of whose names does would match every page, so
-    it fails the step rather than loop."""
+    such rows fail the step before the page writes, rather than loop (`_keys_name_alone`)."""
     dropped: list[Mapping[str, Any]] = []
     cleared: list[tuple[Mapping[str, Any], _Clears]] = []
+    alone: list[tuple[str, str]] = []
     for row in rows:
         clears = _report_clears(row, spelled)
         if clears is None:
@@ -3610,10 +3652,9 @@ async def _erase_user_reports(
         elif any(clears):
             cleared.append((row, clears))
         else:
-            raise RuntimeError(
-                f"report {row['namespace']}/{row['report_id']} holds person_keys that name "
-                "the user while none of its names does"
-            )
+            alone.append((str(row["namespace"]), str(row["report_id"])))
+    if alone:
+        raise _keys_name_alone(org, "report", alone)
     if dropped:
         await conn.execute(
             _DROP_USER_REPORTS,
@@ -3718,23 +3759,24 @@ async def _erase_user_corrections(
     one of `people`, or the user id) and clear the user from those they only decided. A
     head holds every person its versions named, since each stage only adds to `people`.
     Each row's keys named the user; a row none of whose names does would match every
-    page, so it fails the step rather than loop."""
+    page, so such rows fail the step before the page writes, rather than loop
+    (`_keys_name_alone`)."""
 
     def names_user(name: Any) -> bool:
         return str(name).lower() in spelled
 
     dropped: list[Mapping[str, Any]] = []
     decided: list[Mapping[str, Any]] = []
+    alone: list[tuple[str, str]] = []
     for row in rows:
         if any(names_user(p) for p in row["people"]) or names_user(row["user_id"]):
             dropped.append(row)
         elif names_user(row["decided_by"]):
             decided.append(row)
         else:
-            raise RuntimeError(
-                f"correction {row['namespace']}/{row['correction_id']} holds person_keys "
-                "that name the user while none of its names does"
-            )
+            alone.append((str(row["namespace"]), str(row["correction_id"])))
+    if alone:
+        raise _keys_name_alone(org, "correction", alone)
     if dropped:
         await conn.execute(
             _DROP_USER_CORRECTIONS,
@@ -4500,15 +4542,13 @@ async def _count_kept_tasks(
     updated up to the second the erasure was recorded in
     (`predicates.TASK_KEPT_LINE_UP_TO`), and the events kept for one of them that the outbox
     has not sent yet."""
-    from server.erasure.store import mutations
-
     names = [s for s in spellings if not pg.unstorable(s)]
     tasks = await conn.fetchval(
         f"SELECT count(*) FROM loom.tasks WHERE {_KEPT_TASK} AND updated_at < $3 "
         "AND task_id <> ALL($4::uuid[])",
         org,
         names,
-        mutations.recorded() + timedelta(seconds=1),
+        recorded_before(),
         list(besides),
     )
     unsent = await conn.fetchval(_KEPT_UNSENT, org, _kept_needles(names))
@@ -5558,8 +5598,9 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "dedicated shard its one org's name; no content."
     ),
     "loom.content_warehouses": (
-        "a content warehouse's writer and search service endpoints and its search "
-        "service's replica bounds; no tenant data."
+        "a content warehouse's writer and search service endpoints, its search "
+        "service's replica bounds and the ClickHouse Cloud service that backs it up; no "
+        "tenant data."
     ),
     "loom.content_seal": "whether a boot sealed the rows stored plain; no tenant data.",
     "loom.pg_migrations": "the migration ledger; no tenant data.",
@@ -6259,12 +6300,10 @@ async def _scope_tasks(
     `spellings` or hold a line kept for one of them, with the events kept for one of them
     that the outbox has not sent."""
     if scope_type != "namespace":
-        from server.erasure.store import mutations
-
         named, answered = await _person_tasks(conn, org, spellings)
         # An answer kept for them counts up to the second the erasure was recorded in, as a
         # kept line does (`_count_kept_tasks`).
-        before = mutations.recorded() + timedelta(seconds=1)
+        before = recorded_before()
         blanks = sum(r["updated_at"] < before for r in answered)
         # A question kept for them is one of `named`, which the step deletes whole.
         kept = await _count_kept_tasks(conn, org, spellings, named)
@@ -6286,12 +6325,19 @@ async def _scope_run_reads(
     conn: Any, org: str, scope_type: str, arg: Any, spellings: Sequence[str], table: str
 ) -> int:
     """A namespace's reads (or their item entries), or those whose `subjects` hold one of a
-    user's spellings."""
+    user's spellings, recorded up to the second the erasure was, as ClickHouse's census
+    counts them (`predicates.RUN_READ_NS_UP_TO`): a reader who goes on asking records more
+    behind the step. Each item entry of a namespace counts: it holds an address, and none
+    is served once the namespace's documents and mirrors went."""
     if scope_type == "namespace":
         pred, value = "namespace = ANY($2::text[])", arg
     else:
         pred, value = "subjects && $2::text[]", _person_spellings(str(arg), spellings)
-    n = await conn.fetchval(f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred}", org, value)
+    args: list[Any] = [org, value]
+    if scope_type != "namespace" or table != _RUN_READ_ITEMS:
+        pred += " AND first_read_at < $3"
+        args.append(recorded_before())
+    n = await conn.fetchval(f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred}", *args)
     return int(n or 0)
 
 

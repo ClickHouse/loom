@@ -2,11 +2,12 @@
 source keys of `loom.content_source_keys` and the org's speaker key in
 `loom.content_speaker_keys` (docs/architecture/storage-authority.md, "Content shard keys").
 
-A request reads its keys by number (`read_keys`), and a writer's batch gets the key that
-seals its new versions, made where there is none (`writer_keys`), reading them with the
-keys it opens and its namespace's holds in one statement (`batch_keys`). A caller holds the keys
-for its batch or request alone: nothing here keeps one. ClickHouse-only and Loom Lite never
-call this module.
+A request reads its keys by number (`read_keys`), the embedding drain those of several orgs
+at once (`read_org_keys`), and a writer's batch gets the key that seals its new versions,
+made where there is none (`writer_keys`), reading them with the keys it opens and its
+namespace's holds in one statement (`batch_keys`). A caller holds the keys for its batch or
+request alone: nothing here keeps one. ClickHouse-only and Loom Lite never call this
+module.
 """
 
 from __future__ import annotations
@@ -40,6 +41,18 @@ SELECT k.namespace, k.source_id, k.key_no,
 FROM unnest($2::text[], $3::uuid[], $4::smallint[]) AS m(namespace, source_id, key_no)
 JOIN loom.content_source_keys k
   ON k.org = $1 AND k.namespace = m.namespace AND k.source_id = m.source_id
+ AND k.key_no = m.key_no
+WHERE k.wrapped IS NOT NULL
+"""
+
+# `_READ` for keys of several orgs: each asked for by its org, its address and its number.
+_READ_ORGS = f"""
+SELECT k.org, k.namespace, k.source_id, k.key_no,
+       decrypt(k.wrapped, {wrap_key_sql("k", "generation")}, '{WRAP_MODE}') AS key
+FROM unnest($1::text[], $2::text[], $3::uuid[], $4::smallint[])
+     AS m(org, namespace, source_id, key_no)
+JOIN loom.content_source_keys k
+  ON k.org = m.org AND k.namespace = m.namespace AND k.source_id = m.source_id
  AND k.key_no = m.key_no
 WHERE k.wrapped IS NOT NULL
 """
@@ -231,6 +244,25 @@ async def read_keys(
     rows = await conn.fetch(_READ, org, *columns)
     return {
         (str(r["namespace"]), r["source_id"], int(r["key_no"])): SourceKey(_unwrapped(org, r))
+        for r in rows
+    }
+
+
+async def read_org_keys(
+    conn: Any, refs: Iterable[tuple[str, str, UUID, int]]
+) -> dict[tuple[str, str, UUID, int], SourceKey]:
+    """`read_keys` for the keys of several orgs, each ref (org, namespace, source, number),
+    in one read-only statement: the embedding drain's batch, whose chunks are of many orgs.
+    A ref left out was erased."""
+    wanted = sorted(set(refs))
+    if not wanted:
+        return {}
+    columns = [[r[i] for r in wanted] for i in range(4)]
+    rows = await conn.fetch(_READ_ORGS, *columns)
+    return {
+        (str(r["org"]), str(r["namespace"]), r["source_id"], int(r["key_no"])): SourceKey(
+            _unwrapped(str(r["org"]), r)
+        )
         for r in rows
     }
 

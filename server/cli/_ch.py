@@ -718,6 +718,11 @@ def _print_sql_surface(verdict: Verdict) -> None:
     unprobed is reported, not a failure."""
     if verdict.closed:
         print(f"  ✗ Postgres: the SQL surface admits no row: {verdict.closed}", file=sys.stderr)
+        print(
+            "    If ClickHouse needs a different address to reach Postgres, set "
+            "LOOM_SQL_SURFACE_PG_HOST to that host:port and run `loom migrate` again.",
+            file=sys.stderr,
+        )
     elif verdict.unpointed:
         print(f"  · Postgres: {verdict.unpointed}")
     elif verdict.unprobed:

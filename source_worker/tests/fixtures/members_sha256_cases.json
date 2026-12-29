@@ -1,0 +1,21 @@
+{
+  "about": "Member lists and the SHA-256 the server and the worker each compute of them: stripped, lower-cased, distinct and sorted, joined by newlines.",
+  "cases": [
+    {
+      "emails": ["ana@example.com", "ben@example.com"],
+      "members_sha256": "b4c1c2af23ced28c6d91869fd292d76d200bb9814473703a096be5076f55e28f"
+    },
+    {
+      "emails": [" Ben@Example.com ", "ana@example.com", "ANA@example.com"],
+      "members_sha256": "b4c1c2af23ced28c6d91869fd292d76d200bb9814473703a096be5076f55e28f"
+    },
+    {
+      "emails": ["desk-team@example.org"],
+      "members_sha256": "2a9cd3aeb785644bcdbea809bf579607266e62e378dcccf9ec8a1a1a12fb16b6"
+    },
+    {
+      "emails": [],
+      "members_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ]
+}

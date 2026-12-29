@@ -236,6 +236,8 @@ FIXED_FIELDS = (
     "linked_to",
     "not_linked",
     "facets",
+    # The fixture has no cross-document links for `link_graph` to follow.
+    "link_graph",
     # The fixture promotes no definition, so `glossary` would add nothing to measure.
     "glossary",
     "glossary_namespaces",

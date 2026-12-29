@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from bench import content_scale_fit as fits
 from bench import content_scale_gates as gates
 from bench import embedder_cost
 from bench.content_scale_fit import PlanningLine
@@ -177,6 +178,26 @@ def passing_results() -> dict[str, Any]:
             "erased_back": 0,
             "shard_recovery_hours": 2.0,
         },
+        "moves": {
+            "write_pause_s": 120.0,
+            "target_lost": {"acknowledged_lost": 0},
+            "org_move": {"acknowledged_lost": 0, "held_versions_lost": 0},
+            "restore_waited": True,
+        },
+        "org_deletion": {
+            "unreadable_s": 2.0,
+            "dropped_s": 400.0,
+            "objects_deleted_s": 9000.0,
+            "served_after_unreadable": 0,
+            "cached_bytes_at_done": {"replica-0": 0, "replica-1": 0},
+        },
+        "generator": {
+            **{
+                key: [{"name": name, "verdict": "pass", "detail": "inside"} for name in names]
+                for key, names in gates.GENERATOR_CHECKS
+            },
+            "slope": {"verdict": "pass", "detail": "0.510 against 0.520, 0.010 apart"},
+        },
     }
 
 
@@ -321,6 +342,16 @@ def passing_h2() -> dict[str, Any]:
     return results
 
 
+def passing_h3() -> dict[str, Any]:
+    """A rung H3 whose every gate passes."""
+    results = passing_results()
+    results["control_cell"] = {
+        kind: {"per_s": 2000.0, "cpu_ms": 0.3} for kind in gates.CONTROL_CELL
+    }
+    results["spend"] = [{"what": "rung H3", "hours": 240.0, "dollars": 9000.0}]
+    return results
+
+
 def _estimates(idle: float, busy: float) -> dict[str, dict[str, list[float]]]:
     """Each class's p50 and p99 under the idle-thread and busy-thread estimates."""
     return {
@@ -364,6 +395,7 @@ def passing_model() -> dict[str, Any]:
             "20": {c: 700.0 for c in gates.CLASSES},
         },
         "org_cpu_s_a_shard": 0.35,
+        "control_cell_ms": {"unwraps": 0.3},
     }
 
 
@@ -374,6 +406,11 @@ def _h1_line(name: str, results: dict[str, Any], model: dict[str, Any] | None = 
 
 def _h2_line(name: str, results: dict[str, Any], model: dict[str, Any] | None = None):
     line = gates.line_of(name, "H2")
+    return line(results, gates.Model.from_json(passing_model() if model is None else model))
+
+
+def _h3_line(name: str, results: dict[str, Any], model: dict[str, Any] | None = None):
+    line = gates.line_of(name, "H3")
     return line(results, gates.Model.from_json(passing_model() if model is None else model))
 
 
@@ -1450,16 +1487,18 @@ def test_statements_need_the_models_table() -> None:
 def test_the_rung_table() -> None:
     local, h1, h2, h3 = (gates.RUNGS[r] for r in ("L", "H1", "H2", "H3"))
 
-    assert set(local.gates) - {"dimensions", "vocabulary"} <= set(gates.LINES)
-    assert all(gates.line_of(name, "H1") is not None for name in h1.gates)
-    assert all(gates.line_of(name, "H2") is not None for name in h2.gates)
-    assert {gate for gate, rung in gates.RUNG_LINES} <= set(h1.gates) | set(h2.gates)
+    for rung in (local, h1, h2, h3):
+        for name in rung.gates:
+            if not gates.GATES[name].elsewhere:
+                assert callable(gates.line_of(name, rung.name)), (rung.name, name)
+    assert all(gate in gates.RUNGS[rung].gates for gate, rung in gates.RUNG_LINES)
     assert {"cost", "lexical", "restore", "backup", "org_fanout"} <= set(h2.gates)
     assert "cost" not in h1.gates and "cost" not in h3.gates
     assert "latency" in h2.gates and "latency" not in h3.gates
     for rung in (local, h1, h2, h3):
         assert {"faults", "leakage", "statements"} <= set(rung.gates)
-    assert {"moves", "org_deletion"} <= set(h3.gates)
+    assert {"moves", "org_deletion", "generator"} <= set(h3.gates)
+    assert "generator" not in set(local.gates) | set(h1.gates) | set(h2.gates)
     assert local.leakage == h1.leakage == gates.LEAKAGE_BASE
     assert h2.leakage == h3.leakage == (*gates.LEAKAGE_BASE, gates.LEAKAGE_RESTORE)
     assert [r.chunks // r.documents for r in (local, h1, h2, h3)] == [8, 8, 8, 8]
@@ -1503,7 +1542,14 @@ def test_rungs_refuse_to_start_without_what_they_need() -> None:
         assert (need.label in why) is not need.held()
     why = gates.refusal(gates.RUNGS["H3"])
     assert why is not None
-    assert gates.CUTOVER.label in why and gates.MOVES.label in why and gates.BACKUPS.label in why
+    assert gates.CUTOVER.label in why and gates.MOVES.label in why
+
+
+def test_h3_needs_what_h2_needs_since_its_moves_mask_and_its_org_deletion_erases() -> None:
+    h3 = gates.RUNGS["H3"].needs
+
+    assert set(gates.RUNGS["H2"].needs) <= set(h3)
+    assert gates.CUTOVER in h3 and gates.MOVES in h3
 
 
 def test_hosted_rungs_need_endpoints_and_an_approved_spend() -> None:
@@ -1530,12 +1576,41 @@ def test_judge_fails_a_rung_with_nothing_measured_and_passes_a_measured_one(monk
     assert {r.verdict for r in measured.values()} == {"pass", "recorded"}
 
 
-def test_judge_fails_a_gate_this_harness_has_no_line_for() -> None:
-    found = {r.gate: r for r in gates.judge(gates.RUNGS["H3"], passing_results(), gates.Model())}
+def test_judge_h3_on_its_own_lines_with_moves_and_org_deletion_held_until_they_exist(
+    monkeypatch,
+) -> None:
+    model = gates.Model.from_json({**passing_model(), "spend": {"H3": 10_000.0}})
+    monkeypatch.setattr(gates.Need, "held", lambda self: self is not gates.MOVES)
 
-    assert found["moves"].verdict == "fail"
-    assert found["moves"].checks[0].detail == "this harness has no line for it yet"
-    assert found["org_deletion"].verdict == "fail"
+    found = {r.gate: r for r in gates.judge(gates.RUNGS["H3"], passing_h3(), model)}
+
+    assert {found[g].verdict for g in ("moves", "org_deletion")} == {"held"}
+    assert found["moves"].checks[0].detail == f"waits for {gates.MOVES.label}"
+    monkeypatch.setattr(gates.Need, "held", lambda self: True)
+    found = {r.gate: r for r in gates.judge(gates.RUNGS["H3"], passing_h3(), model)}
+
+    assert gates.rung_verdict(list(found.values())) == "pass", [
+        (r.gate, c) for r in found.values() for c in r.checks if c.verdict == "fail"
+    ]
+    assert set(found) == {*gates.RUNGS["H3"].gates, "spend"}
+    assert "control cell: unwraps" in {c.name for c in found["statements"].checks}
+    assert found["spend"].checks[0].detail == (
+        "$9,000 over 240.0 h against the line's $10,000 (rung H3: $9,000)"
+    )
+
+
+def test_a_generator_that_failed_a_check_leaves_h3_unproven(monkeypatch) -> None:
+    monkeypatch.setattr(gates.Need, "held", lambda self: True)
+    model = gates.Model.from_json(passing_model())
+    results = passing_h3()
+    results["generator"]["slope"] = {"verdict": "fail", "detail": "0.08 apart"}
+
+    found = {r.gate: r for r in gates.judge(gates.RUNGS["H3"], results, model)}
+
+    assert found["generator"].verdict == "fail"
+    assert "unproven" in found["generator"].then
+    assert {found[g].verdict for g in ("moves", "org_deletion")} == {"pass"}
+    assert gates.rung_verdict(list(found.values())) == "fail"
 
 
 def test_judge_h2_on_its_own_lines_with_restore_and_backup_held_until_they_exist(
@@ -1613,4 +1688,164 @@ def test_model_reads_its_file() -> None:
     assert model.contention["E6"]["busy threads"]["org"] == (165.0, 550.0)
     assert model.org_classes[20.0] == {c: 700.0 for c in gates.CLASSES}
     assert (model.peak_rate, model.neighbours, model.largest_org_pb) == (100.0, 2, 5.0)
+    assert model.control_cell_ms == {"unwraps": 0.3}
     assert gates.Model.from_json({}) == gates.Model()
+
+
+# --- rung H3 ------------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("change", "check"),
+    [
+        ({"write_pause_s": 301.0}, "write pause"),
+        ({"target_lost": {"acknowledged_lost": 2}}, "a move, then its target lost and restored"),
+        (
+            {"org_move": {"acknowledged_lost": 1, "held_versions_lost": 0}},
+            "an org move across the authority switch",
+        ),
+        (
+            {"org_move": {"acknowledged_lost": 0, "held_versions_lost": 3}},
+            "held versions after the org move",
+        ),
+        ({"restore_waited": False}, "a per-org restore during step 9 waits it out"),
+    ],
+)
+def test_moves_fail_each_check_off_its_line(change, check) -> None:
+    results = passing_results()
+    results["moves"] = {**results["moves"], **change}
+
+    found = _line("moves", results)
+
+    assert found.verdict == "fail"
+    assert [c.name for c in found.checks if c.verdict == "fail"] == [check]
+    assert found.then == (
+        "another delta pass before the leases; "
+        "the source copy is kept until the target's next verified backup"
+    )
+
+
+def test_moves_need_each_case_measured() -> None:
+    results = passing_results()
+    results["moves"] = {"write_pause_s": 30.0}
+
+    found = _line("moves", results)
+
+    assert [c.name for c in found.checks if c.detail == "not measured"] == [
+        "a move, then its target lost and restored",
+        "an org move across the authority switch",
+        "held versions after the org move",
+        "a per-org restore during step 9 waits it out",
+    ]
+
+
+def test_org_deletion_records_its_times_and_judges_what_it_leaves() -> None:
+    found = _line("org_deletion", passing_results())
+
+    recorded = {c.name: c.detail for c in found.checks if c.verdict == "recorded"}
+    assert recorded == {
+        "unreadable at the key commit": "2 s",
+        "the shard step done": "400 s",
+        "every object deleted": "9,000 s",
+    }
+    assert found.verdict == "pass"
+
+
+@pytest.mark.parametrize(
+    ("change", "check", "detail"),
+    [
+        ({"served_after_unreadable": 4}, "hits served after the key commit", "4"),
+        (
+            {"cached_bytes_at_done": {"replica-0": 0, "replica-1": 4096}},
+            "every dedicated replica's cache empty at done",
+            "still cached on replica-1",
+        ),
+        (
+            {"cached_bytes_at_done": {}},
+            "every dedicated replica's cache empty at done",
+            "not measured",
+        ),
+        ({"dropped_s": None}, "the shard step done", "not measured"),
+    ],
+)
+def test_org_deletion_fails_each_check_off_its_line(change, check, detail) -> None:
+    results = passing_results()
+    results["org_deletion"] = {**results["org_deletion"], **change}
+
+    found = _line("org_deletion", results)
+
+    assert found.verdict == "fail"
+    [failed] = [c for c in found.checks if c.verdict == "fail"]
+    assert (failed.name, failed.detail) == (check, detail)
+    assert "the shard step reports done only once every replica's cache is empty" in found.then
+
+
+@pytest.mark.parametrize(
+    ("key", "drop"), [(key, name) for key, names in gates.GENERATOR_CHECKS for name in names]
+)
+def test_the_generator_needs_every_check_of_the_rig(key, drop) -> None:
+    results = passing_results()
+    section = results["generator"]
+    section[key] = [c for c in section[key] if c["name"] != drop]
+
+    found = _line("generator", results)
+
+    assert found.verdict == "fail"
+    assert [c.name for c in found.checks if c.detail == "not measured"] == [drop]
+
+
+@pytest.mark.parametrize(
+    ("key", "at", "name"),
+    [
+        ("generator_check", 0, fits.CALIBRATED),
+        ("generator_check", 2, fits.GENERATOR_FIGURES[1]),
+        ("filtered_check", 0, fits.FILTERED_FIGURES[0]),
+    ],
+)
+def test_the_generator_fails_on_any_check_it_failed(key, at, name) -> None:
+    results = passing_results()
+    results["generator"][key][at] = {"name": name, "verdict": "fail", "detail": "outside"}
+
+    found = _line("generator", results)
+
+    assert found.verdict == "fail"
+    assert [(c.name, c.detail) for c in found.checks if c.verdict == "fail"] == [(name, "outside")]
+    assert found.then == (
+        "the rung's gates are unproven: the generator is not pooled with real vectors"
+    )
+
+
+def test_the_generator_needs_the_slope_check() -> None:
+    results = passing_results()
+    del results["generator"]["slope"]
+
+    found = _line("generator", results)
+
+    assert [c.name for c in found.checks if c.detail == "not measured"] == [
+        "the generator's slope against the self-hosted vectors'"
+    ]
+
+
+def test_h3_statements_record_the_control_cells_cost_beside_the_estimates() -> None:
+    found = _h3_line("statements", passing_h3())
+
+    assert found.verdict == "pass"
+    details = {c.name: c.detail for c in found.checks if c.verdict == "recorded"}
+    assert details == {
+        "control cell: unwraps": "2,000 a second, 0.3 ms of CPU each against the estimate's 0.3 ms",
+        "control cell: lease renewals": "2,000 a second, 0.3 ms of CPU each, no estimate in the model",
+        "control cell: batch statements": "2,000 a second, 0.3 ms of CPU each, no estimate in the model",
+    }
+
+
+def test_h3_statements_need_the_control_cell_and_keep_the_op_counts() -> None:
+    results = passing_h3()
+    del results["control_cell"]["lease renewals"]
+    results["statements"] = {"content.search": 4, "content.write": 5}
+
+    found = _h3_line("statements", results)
+
+    failed = {c.name: c.detail for c in found.checks if c.verdict == "fail"}
+    assert failed == {
+        "control cell: lease renewals": "not measured",
+        "content.search": "4 against 3",
+    }
+    assert found.then == "fix the change that added statements"

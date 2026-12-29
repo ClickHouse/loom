@@ -281,6 +281,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.identity.workers.credential_upkeep",
         None,
         3600,
+        first_pass_due="first_pass_due",
     ),
     # Reads its LIVE switch and interval at each pass; the round runs past the pass.
     _Worker(
@@ -1172,6 +1173,30 @@ _WORKERS: tuple[_Worker, ...] = (
         runs_under="postgres",
         max_pass_setting="content_compaction_pass_seconds",
     ),
+    # Backs up the shards of the content warehouses no ClickHouse Cloud service backs up to
+    # content_backup_destination, and deletes the backups no restore in the window needs
+    # (Postgres authority: content shards): a look at each shard every hour, under the
+    # shard's lease.
+    _Worker(
+        "content_backups",
+        "server.knowledge.workers.content_backups",
+        None,
+        3600,
+        runs_under="postgres",
+    ),
+    # Steps the namespaces that change embedding model, then sends each content shard's
+    # queued chunks to the content embedder, every workers pod draining the shards whose
+    # lease it takes (Postgres authority: content shards). A pass runs up to its own
+    # setting, each shard's turn an even share of what is left.
+    _Worker(
+        "content_embed_drain",
+        "server.knowledge.workers.content_embed_drain",
+        None,
+        "content_embed_drain_interval_seconds",
+        runs_under="postgres",
+        max_pass_setting="content_embed_drain_pass_seconds",
+        sharded=True,
+    ),
     # Raises the probes of each content slice whose sampled recall@10 fell below the floor
     # (Postgres authority: content shards), once a day and at start; it writes only those
     # marks, which its next pass computes again from the recall counts.
@@ -1746,6 +1771,7 @@ ORG_FREE_WORKERS: dict[str, str] = {
         "rewrites content shards' parts without the rows deletes masked, and the centres"
         " those rows were averaged into: a deletion"
     ),
+    "content_backups": "backs up content shards whole and deletes their old backups",
     "org_usage_recount": "corrects each org's usage counters from its live rows; no org's rows",
     "usage_cost_rollup": "meters each org's share of the stores' work from their own records",
     "key_tables_rewrite": (
@@ -1793,6 +1819,14 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "content_term_stats": _picks(
         "server.knowledge.app.content_term_stats.refresh",
         "server.knowledge.app.content_term_stats._page",
+    ),
+    "content_embed_drain": _picks(
+        ("server.knowledge.app.embed_drain.drain", "server.knowledge.app.model_switch.step_all"),
+        (
+            "server.knowledge.app.embed_drain._fill",
+            "server.knowledge.app.embed_drain._prepare",
+            "server.knowledge.app.model_switch.step_all",
+        ),
     ),
     "content_recall": _picks(
         "server.knowledge.app.recall_check.adjust",

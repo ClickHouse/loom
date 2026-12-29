@@ -19,10 +19,12 @@ import pytest
 
 from server.code.app.index.pass_budget import PassBudget
 from server.core.datetimes import utc_now
+from server.core.errors import OverloadedError
+from server.knowledge.app import catalog_admin, mail_guard, source_retirements
 from server.knowledge.app import collection_wide_ack as cwa
-from server.knowledge.app import source_retirements
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import exposure
+from server.knowledge.domain.mail_guard import SHAPE
 from server.knowledge.domain.sources import KnowledgeSource, WorkerSourceHistory
 from server.settings import settings
 
@@ -57,19 +59,21 @@ def _assigned(name: str, **fields: Any) -> KnowledgeSource:
 
 class _Registry:
     """The source registry the pass reads and writes: rows by (org, namespace, name), the
-    pages it read, and each row it wrote."""
+    pages it read, each row it wrote, and the `mail` column the cards of the sources named
+    in `mail` hold."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, rows: list[KnowledgeSource]) -> None:
         self.rows = {(r.org, r.namespace, r.name): r for r in rows}
         self.pages: list[tuple[bool, tuple[str, str, str]]] = []
         self.written: list[KnowledgeSource] = []
         self.mail: set[str] = set()
+        self.mail_column = json.dumps({"shape": SHAPE, "mailboxes": ["m"]})
         self.refused: list[str] | None = []
         monkeypatch.setattr(cwa.store, "collection_wide_page", self._page)
         monkeypatch.setattr(cwa.catalog_store, "read_mail", self._read_mail)
         monkeypatch.setattr(cwa, "_held_now", self._held_now)
         monkeypatch.setattr(cwa, "_write", self._write)
-        monkeypatch.setattr(cwa, "stored_mail", self._stored_mail)
+        monkeypatch.setattr(catalog_admin, "stored_card", self._stored_card)
         monkeypatch.setattr(cwa.org_registry, "work_refused", self._work_refused)
         monkeypatch.setattr(cwa.org_registry, "takes_work", lambda org, refused: org not in refused)
         monkeypatch.setattr(cwa.leases, "cluster_lease", _held)
@@ -93,7 +97,7 @@ class _Registry:
     async def _read_mail(
         self, org: str, namespace: str, keys: list[tuple[str, str]]
     ) -> dict[tuple[str, str], str]:
-        return {(n, s): '{"mailboxes": ["m"]}' for n, s in keys if n in self.mail}
+        return {(n, s): self.mail_column for n, s in keys if n in self.mail}
 
     async def _held_now(self, src: KnowledgeSource) -> KnowledgeSource | None:
         return self.rows.get((src.org, src.namespace, src.name))
@@ -102,8 +106,8 @@ class _Registry:
         self.written.append(row)
         self.rows[(row.org, row.namespace, row.name)] = row
 
-    async def _stored_mail(self, src: KnowledgeSource) -> bool:
-        return src.name in self.mail
+    async def _stored_card(self, src: KnowledgeSource) -> dict[str, str]:
+        return {"mail": self.mail_column if src.name in self.mail else ""}
 
     async def _work_refused(self) -> list[str] | None:
         return self.refused
@@ -191,6 +195,22 @@ def test_an_acknowledgement_that_no_longer_covers_the_path_is_stamped(
     assert stamped == {"acked": "declaration_due", "mailed": "ack_due"}
 
 
+def test_a_mail_column_a_later_build_wrote_is_stamped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a worker source due only for the mail its card names is counted failed,
+    never stamped, because a later build wrote the card's `mail` column: the stamp pass
+    decides mail as its card read does (`exposure.names_mail`), not through the parser
+    that refuses such a column 503 `rollout_incomplete`."""
+    registry = _Registry(monkeypatch, [_assigned("mailed", upstream_rights={"value": "none"})])
+    registry.mail = {"mailed"}
+    registry.mail_column = json.dumps({"shape": f"{SHAPE}_v2", "mailboxes": ["m"]})
+    with pytest.raises(OverloadedError):
+        mail_guard.stored_config(registry.mail_column)
+    result = _pass()
+    assert (result.stamped, result.failed) == (1, 0)
+    [row] = registry.written
+    assert row.ack_due_at and cwa.state(row, mail=True) == "ack_due"
+
+
 def test_an_assignment_that_outgrew_its_acknowledgement_before_the_mark_is_stamped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -209,7 +229,7 @@ def test_an_assignment_that_outgrew_its_acknowledgement_before_the_mark_is_stamp
     wider = replace(held, worker_history=replace(held.worker_history, items_json='[{"id": "p2"}]'))
     plan = assigned_sources._Plan("wiki", wider, created=False, changed=True, held=held)
     sent: Any = SimpleNamespace(upstream_rights=None, collection_wide_ack=None)
-    after, _ = asyncio.run(assigned_sources._acknowledged(plan, sent, mail=False, held_mail=False))
+    after, _ = asyncio.run(assigned_sources._acknowledged(plan, sent, mail=None, held_mail=None))
     assert cwa.state(after.row) == "ack_due" and not after.row.ack_due_at
     registry = _Registry(monkeypatch, [after.row])
     assert _pass().stamped == 1

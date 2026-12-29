@@ -20,6 +20,9 @@
         <ttl>event_date + INTERVAL 30 DAY DELETE</ttl>
     </text_log>
     <trace_log>
+        <!-- Resolving a stack's names as it is written can take a CPU core; a query can
+             resolve them when it reads the row. -->
+        <symbolize>false</symbolize>
         <ttl>event_date + INTERVAL 30 DAY DELETE</ttl>
     </trace_log>
     <part_log>

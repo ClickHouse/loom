@@ -85,6 +85,10 @@ READS = {
         "review list --kind owner_inactive --namespace team",
         "it lists the decisions whose owner left, every departed owner's",
     ),
+    "decision_orphaned": (
+        "review purge-orphaned --namespace team",
+        "it counts the collection's orphaned decisions and prints the hash a purge takes",
+    ),
     "duplicate": (
         "call memory.dedup_list --namespace team",
         "it lists each duplicate under its canonical, with the ids and the canonical key"
@@ -689,6 +693,44 @@ def test_an_owner_who_left_prints_the_count_of_open_decisions_in_place_of_a_stat
     ]
 
 
+@pytest.mark.parametrize(
+    ("state", "count", "cell"),
+    [("open", 11, "11 open"), ("capped", 10_000, "at least 10000 open")],
+)
+def test_a_collections_orphaned_decisions_print_their_count(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    state: str,
+    count: int,
+    cell: str,
+) -> None:
+    """Fails when the collection's one orphaned entry prints its state in place of its
+    count, a capped count as exact, or a decision of its own."""
+    entries = [
+        WorklistEntry(
+            kind="decision_orphaned",
+            target_kind="memory",
+            target_key="",
+            agent="-",
+            ref="",
+            revision=None,
+            state=state,
+            label="Orphaned decisions",
+            waiting_since=AT,
+            open_count=count,
+        ),
+    ]
+    _wired(monkeypatch, tmp_path, _Server(entries=entries))
+    code, out, err = _run(capsys, "--kind", "decision_orphaned")
+    assert (code, err) == (0, "")
+    assert out.split("\n")[-3:] == [
+        "decision_orphaned: 1 of 1 listed",
+        f"  -  Orphaned decisions  {cell}  memory -  waiting 3d",
+        "",
+    ]
+
+
 def test_a_memory_that_reads_for_nobody_prints_the_call_that_deletes_it(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -890,8 +932,8 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         " row's first cell, listed with `--kind extractor_audit_due`; label its samples on"
         " Review queue → Link audits in the dashboard)"
     )
-    # Twenty-two kinds have a command that reads one row, each a kind the server declares.
-    assert len(READS) == 22
+    # Twenty-three kinds have a command that reads one row, each a kind the server declares.
+    assert len(READS) == 23
     assert set(cli_worklist.READ_COMMANDS) == set(READS) <= set(BY_NAME)
     # A settle command is the server CLI's, for a kind no command reads.
     assert set(cli_worklist.SETTLE_COMMANDS) == set(SETTLES) <= set(BY_NAME) - set(READS)
@@ -1052,6 +1094,7 @@ def test_the_commands_it_prints_parse(
         "review": ("stewardship", "show"),
         "discussion_decision": ("review", "show"),
         "decision_owner_inactive": ("review", "list"),
+        "decision_orphaned": ("review", "purge-orphaned"),
         "proposal": ("proposals", "show"),
         "learning": ("learnings", "show"),
         CURATOR_DRAFT_KIND: ("learnings", "show"),

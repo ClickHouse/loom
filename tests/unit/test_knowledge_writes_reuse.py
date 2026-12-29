@@ -40,7 +40,7 @@ ORG, NS = "o", "n"
 
 class _Calls:
     """Each `embed_reusing` call's scope, path, addresses, copied addresses and reuse
-    flag, and the lookups of stored vectors it sent (`vectors_by_input`), which find
+    flags, and the lookups of stored vectors it sent (`vectors_by_input`), which find
     none."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -60,9 +60,16 @@ class _Calls:
         monkeypatch.setattr(copy_repo, "vectors_by_input", found_none)
 
     def paths(self) -> list[tuple[str, list[str], list[str], bool]]:
+        """Each call's path, addresses, copied addresses and whether every input may reuse
+        a stored vector, whether the call said it at once or of each input."""
         return [
-            (c["path"], c["source_uris"], c["copies_of"], c.get("reuse", True)) for c in self.calls
+            (c["path"], c["source_uris"], c["copies_of"], _reuses_all(c.get("reuse", True)))
+            for c in self.calls
         ]
+
+
+def _reuses_all(reuse: bool | list[bool]) -> bool:
+    return reuse if isinstance(reuse, bool) else all(reuse)
 
 
 def _body(uri: str = "doc-a", **over: Any) -> dict[str, Any]:

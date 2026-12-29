@@ -25,10 +25,14 @@ from server.knowledge.app import collection_wide_ack as cwa
 from server.knowledge.domain import exposure
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.kinds import ExposureRoot
+from server.knowledge.domain.mail_guard import SHAPE, MailConfig
 from server.knowledge.domain.mcp_worker_source import WorkerSourceHistory
 from server.knowledge.domain.sources import KnowledgeSource
 
 _PERMS = {"document_permissions": "N"}
+# A mail source's card fields: one mailbox, and the same with a second one added.
+_HELP = MailConfig(SHAPE, ("help@acme.example.com",))
+_HELP_SALES = MailConfig(SHAPE, ("help@acme.example.com", "sales@acme.example.com"))
 # The time `collection_wide_ack` reads (`_fixed_clock`), a deadline that has not come by
 # it and one that has.
 _NOW = datetime(2026, 6, 1, tzinfo=UTC)
@@ -538,8 +542,8 @@ async def test_a_per_item_declaration_sent_alone_is_refused_or_stored_due(
     async def nothing(*_: Any) -> None:
         return None
 
-    async def no_mail(*_: Any) -> bool:
-        return False
+    async def no_mail(*_: Any) -> MailConfig | None:
+        return None
 
     monkeypatch.setattr(cwa.document_rules, "require_person", lambda *_a, **_k: None)
     monkeypatch.setattr(source_ops, "sources_lease", lease)
@@ -654,8 +658,8 @@ async def test_an_acknowledgement_that_ends_a_withhold_asks_for_a_full_sync(
     async def nothing(*_: Any) -> None:
         return None
 
-    async def no_mail(*_: Any) -> bool:
-        return False
+    async def no_mail(*_: Any) -> MailConfig | None:
+        return None
 
     asked: list[KnowledgeSource] = []
     fail = [False]
@@ -1327,27 +1331,27 @@ async def test_an_assignment_resending_its_declaration_keeps_the_sources_state(
     plan = assigned_sources._Plan("wiki", acked, created=False, changed=False, held=acked)
     resent: Any = SimpleNamespace(upstream_rights="per_item", collection_wide_ack=None)
     after, registered = await assigned_sources._acknowledged(
-        plan, resent, mail=False, held_mail=False
+        plan, resent, mail=None, held_mail=None
     )
     assert (registered.applied, after.changed, after.row.ack_due_at) == ([], False, "")
     declined: Any = SimpleNamespace(upstream_rights="none", collection_wide_ack=None)
     with pytest.raises(AuthInsufficientError) as refused:
-        await assigned_sources._acknowledged(plan, declined, mail=False, held_mail=False)
+        await assigned_sources._acknowledged(plan, declined, mail=None, held_mail=None)
     assert refused.value.extra["refused_action"] == "upstream_rights"
     monkeypatch.setattr(cwa.document_rules, "require_person", lambda *_a, **_k: None)
     after, registered = await assigned_sources._acknowledged(
-        plan, declined, mail=False, held_mail=False
+        plan, declined, mail=None, held_mail=None
     )
     assert after.changed and after.row.upstream_rights["value"] == "none"
     assert not after.row.collection_wide_ack and not after.row.ack_due_at
     # Its mail still needs one: the acknowledgement stays.
-    after, _ = await assigned_sources._acknowledged(plan, declined, mail=True, held_mail=True)
+    after, _ = await assigned_sources._acknowledged(plan, declined, mail=_HELP, held_mail=_HELP)
     assert after.row.collection_wide_ack["reader_count"] == 3
     # A source a bot stored due, holding no acknowledgement, is cleared of its stamp too.
     due = _assigned(upstream_rights={"value": "per_item"}, ack_due_at="2026-02-01T00:00:00")
     plan = assigned_sources._Plan("wiki", due, created=False, changed=False, held=due)
     after, registered = await assigned_sources._acknowledged(
-        plan, declined, mail=False, held_mail=False
+        plan, declined, mail=None, held_mail=None
     )
     assert (registered.applied, after.changed, after.row.ack_due_at) == ([], True, "")
     assert after.row.upstream_rights["value"] == "none"
@@ -1369,11 +1373,11 @@ async def test_an_assignment_adding_mail_to_a_held_source_asks_for_the_acknowled
     resent: Any = SimpleNamespace(upstream_rights=None, collection_wide_ack=None)
     _gate(monkeypatch, person=True, keeping=True)
     with pytest.raises(ValidationError) as refused:
-        await assigned_sources._acknowledged(plan, resent, mail=True, held_mail=False)
+        await assigned_sources._acknowledged(plan, resent, mail=_HELP, held_mail=None)
     assert refused.value.extra["reason"] == "acknowledgement_required"
     _gate(monkeypatch, person=False, keeping=True)
     after, registered = await assigned_sources._acknowledged(
-        plan, resent, mail=True, held_mail=False
+        plan, resent, mail=_HELP, held_mail=None
     )
     assert after.changed and after.row.ack_due_at and not after.row.collection_wide_ack
     assert [(a.field, a.reason) for a in registered.applied] == [
@@ -1381,7 +1385,7 @@ async def test_an_assignment_adding_mail_to_a_held_source_asks_for_the_acknowled
     ]
     _gate(monkeypatch, person=True, keeping=True)
     after, registered = await assigned_sources._acknowledged(
-        plan, resent, mail=True, held_mail=True
+        plan, resent, mail=_HELP, held_mail=_HELP
     )
     assert (registered.applied, after.changed, after.row.ack_due_at) == ([], False, "")
 
@@ -1408,11 +1412,11 @@ async def test_an_assignment_adding_a_root_asks_for_the_acknowledgement_again(
     resent: Any = SimpleNamespace(upstream_rights=None, collection_wide_ack=None)
     _gate(monkeypatch, person=True, keeping=True)
     with pytest.raises(ValidationError) as refused:
-        await assigned_sources._acknowledged(plan, resent, mail=False, held_mail=False)
+        await assigned_sources._acknowledged(plan, resent, mail=None, held_mail=None)
     assert refused.value.extra["reason"] == "acknowledgement_required"
     _gate(monkeypatch, person=False, keeping=True)
     after, registered = await assigned_sources._acknowledged(
-        plan, resent, mail=False, held_mail=False
+        plan, resent, mail=None, held_mail=None
     )
     assert cwa.state(after.row) == "withheld" and after.row.collection_wide_ack == ack
     assert [(a.field, a.reason) for a in registered.applied] == [
@@ -1422,7 +1426,7 @@ async def test_an_assignment_adding_a_root_asks_for_the_acknowledgement_again(
     # acknowledgement it outgrew dropped, so the first stamp pass after the mark sets one.
     _gate(monkeypatch, person=False, keeping=False)
     after, registered = await assigned_sources._acknowledged(
-        plan, resent, mail=False, held_mail=False
+        plan, resent, mail=None, held_mail=None
     )
     assert (after.row.collection_wide_ack, after.row.ack_due_at) == ({}, "") and after.changed
     assert cwa.state(after.row) == "ack_due" and cwa._due_unstamped(after.row, mail=False)
@@ -1432,7 +1436,7 @@ async def test_an_assignment_adding_a_root_asks_for_the_acknowledgement_again(
     narrower = assigned_sources._Plan("wiki", held, created=False, changed=True, held=plan.row)
     _gate(monkeypatch, person=True, keeping=True)
     after, registered = await assigned_sources._acknowledged(
-        narrower, resent, mail=False, held_mail=False
+        narrower, resent, mail=None, held_mail=None
     )
     assert (registered.applied, after.row.ack_due_at) == ([], "")
 
@@ -1450,16 +1454,18 @@ async def test_an_assignments_preview_states_the_acknowledgement_its_write_store
 
     from server.knowledge.app import assigned_sources
 
-    async def previewed(plan: Any, rights: str | None = None, mail: bool = False) -> Any:
+    async def previewed(
+        plan: Any, rights: str | None = None, mail: MailConfig | None = None
+    ) -> Any:
         carried = assigned_sources._carried(plan)
         row = cwa.declared(carried, rights)
-        shown = await assigned_sources._as_stored(plan, carried, row, mail=mail, held_mail=False)
-        return cwa.state(shown, mail=mail)
+        shown = await assigned_sources._as_stored(plan, carried, row, mail=mail, held_mail=None)
+        return cwa.state(shown, mail=mail is not None)
 
-    async def written(plan: Any, mail: bool = False) -> Any:
+    async def written(plan: Any, mail: MailConfig | None = None) -> Any:
         sent: Any = SimpleNamespace(upstream_rights=None, collection_wide_ack=None)
-        after, _ = await assigned_sources._acknowledged(plan, sent, mail=mail, held_mail=False)
-        return cwa.state(after.row, mail=mail)
+        after, _ = await assigned_sources._acknowledged(plan, sent, mail=mail, held_mail=None)
+        return cwa.state(after.row, mail=mail is not None)
 
     ack = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3}
     rights = {"value": "per_item", "at": "2026-01-01T00:00:00+00:00"}
@@ -1475,7 +1481,7 @@ async def test_an_assignments_preview_states_the_acknowledgement_its_write_store
     for keeping, due in ((True, "withheld"), (False, "ack_due")):
         _gate(monkeypatch, person=False, keeping=keeping)
         assert await previewed(wider) == due == await written(wider)
-        assert await previewed(mailed, mail=True) == due == await written(mailed, mail=True)
+        assert await previewed(mailed, mail=_HELP) == due == await written(mailed, mail=_HELP)
     same = assigned_sources._Plan("wiki", held, created=False, changed=False, held=held)
     assert await previewed(same) == "ok"
     assert await previewed(same, "none") is None
@@ -1504,15 +1510,141 @@ async def test_an_assignment_reads_the_held_cards_mail_when_the_call_read_no_car
 
     reads: list[str] = []
 
-    async def stored_mail(src: KnowledgeSource) -> bool:
+    async def stored_mail(src: KnowledgeSource) -> MailConfig | None:
         reads.append(src.name)
-        return True
+        return _HELP
 
     monkeypatch.setattr(cwa, "stored_mail", stored_mail)
     held = _assigned(upstream_rights={"value": "none"})
     plan = assigned_sources._Plan("wiki", held, created=False, changed=False, held=held)
-    assert await assigned_sources._held_mail(plan, None)
-    assert not await assigned_sources._held_mail(plan, cast(Any, {"mail": ""}))
+    assert await assigned_sources._held_mail(plan, None) == _HELP
+    assert await assigned_sources._held_mail(plan, cast(Any, {"mail": ""})) is None
+    stored = cast(Any, {"mail": _HELP_SALES.as_json()})
+    assert await assigned_sources._held_mail(plan, stored) == _HELP_SALES
     made = assigned_sources._Plan("wiki", held, created=True, changed=True)
-    assert not await assigned_sources._held_mail(made, None)
+    assert await assigned_sources._held_mail(made, None) is None
     assert reads == ["wiki"]
+
+
+async def test_an_assignment_adding_a_mailbox_asks_for_the_acknowledgement_again(
+    monkeypatch: pytest.MonkeyPatch, readers: list[int]
+) -> None:
+    """Fails when an assignment that adds a mailbox to an acknowledged mail source keeps
+    the acknowledgement given for fewer mailboxes: its hash bound them, so a person's call
+    without the new hash is refused and a bot's is stored withheld once every live process
+    keeps acknowledgements, due with no deadline and the acknowledgement dropped before
+    that, as a preview states. One that removes a mailbox asks nothing."""
+    from types import SimpleNamespace
+
+    from server.knowledge.app import assigned_sources
+
+    ack = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3}
+    rights = {"value": "none", "at": "2026-01-01T00:00:00+00:00"}
+    held = _assigned(collection_wide_ack=ack, upstream_rights=rights)
+    plan = assigned_sources._Plan("wiki", held, created=False, changed=False, held=held)
+    resent: Any = SimpleNamespace(upstream_rights=None, collection_wide_ack=None)
+    _gate(monkeypatch, person=True, keeping=True)
+    with pytest.raises(ValidationError) as refused:
+        await assigned_sources._acknowledged(plan, resent, mail=_HELP_SALES, held_mail=_HELP)
+    assert refused.value.extra["reason"] == "acknowledgement_required"
+    _gate(monkeypatch, person=False, keeping=True)
+    after, registered = await assigned_sources._acknowledged(
+        plan, resent, mail=_HELP_SALES, held_mail=_HELP
+    )
+    assert cwa.state(after.row, mail=True) == "withheld" and after.row.collection_wide_ack == ack
+    assert [(a.field, a.reason) for a in registered.applied] == [
+        ("collection_wide_ack", "acknowledgement_due")
+    ]
+    row = assigned_sources._carried(plan)
+    stored = await assigned_sources._as_stored(plan, row, row, mail=_HELP_SALES, held_mail=_HELP)
+    assert cwa.state(stored, mail=True) == "withheld"
+    _gate(monkeypatch, person=False, keeping=False)
+    after, _ = await assigned_sources._acknowledged(plan, resent, mail=_HELP_SALES, held_mail=_HELP)
+    assert (after.row.collection_wide_ack, after.row.ack_due_at) == ({}, "")
+    assert cwa.state(after.row, mail=True) == "ack_due"
+    stored = await assigned_sources._as_stored(plan, row, row, mail=_HELP_SALES, held_mail=_HELP)
+    assert cwa.state(stored, mail=True) == "ack_due"
+    _gate(monkeypatch, person=True, keeping=True)
+    after, registered = await assigned_sources._acknowledged(
+        plan, resent, mail=_HELP, held_mail=_HELP_SALES
+    )
+    assert (registered.applied, after.row.ack_due_at) == ([], "")
+    stored = await assigned_sources._as_stored(plan, row, row, mail=_HELP, held_mail=_HELP_SALES)
+    assert cwa.state(stored, mail=True) == "ok"
+
+
+async def test_a_card_write_adding_a_mailbox_withholds_the_source_until_renewed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a card edit that adds a mailbox to an acknowledged mail source leaves the
+    acknowledgement standing for what it no longer covers: once every live process keeps
+    acknowledgements the source is withheld until a person renews it, and before that it
+    is due with no deadline and the acknowledgement dropped. Fails too when one that
+    removes a mailbox, or adds one to a source holding no acknowledgement, writes the
+    source, or when a stamp answers no `applied` entry for the update to report."""
+    written: list[KnowledgeSource] = []
+
+    async def write(row: KnowledgeSource) -> None:
+        written.append(row)
+
+    monkeypatch.setattr(cwa, "_write", write)
+    _gate(monkeypatch, person=False, keeping=True)
+    ack = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3}
+    acked = _assigned(collection_wide_ack=ack, upstream_rights={"value": "none"})
+    assert await cwa.stamp_mailboxes(acked, _HELP_SALES, _HELP) == []
+    unacked = _assigned(upstream_rights={"value": "none"})
+    assert await cwa.stamp_mailboxes(unacked, _HELP, _HELP_SALES) == []
+    assert written == []
+    [applied] = await cwa.stamp_mailboxes(acked, _HELP, _HELP_SALES)
+    assert (applied.field, applied.reason) == ("collection_wide_ack", "acknowledgement_due")
+    [row] = written
+    assert cwa.state(row, mail=True) == "withheld" and row.collection_wide_ack == ack
+    _gate(monkeypatch, person=False, keeping=False)
+    await cwa.stamp_mailboxes(acked, _HELP, _HELP_SALES)
+    _, row = written
+    assert (row.collection_wide_ack, row.ack_due_at) == ({}, "")
+    assert cwa.state(row, mail=True) == "ack_due"
+
+
+def test_a_mail_sources_exposure_names_each_mailbox_with_its_members_and_threads() -> None:
+    """Fails when a mail source's acknowledgement leaves out a mailbox, shows a member count
+    from a listing that did not finish or none from one that did, counts its threads under
+    another mailbox, or hashes the same for a source naming another mailbox: the hash
+    binds the mailboxes, so adding one asks for the acknowledgement again."""
+    help_box, sales_box = _HELP_SALES.mailboxes
+    entries = {
+        help_box: {"members_sha256": "a" * 64, "members_n": 12, "complete": True},
+        sales_box: {"members_sha256": "b" * 64, "members_n": 4, "complete": False},
+    }
+    found = exposure.mailbox_exposure(_HELP_SALES.mailboxes, entries, {help_box: 30})
+    assert [(r.id, r.kind, r.members, r.items) for r in found.roots] == [
+        (help_box, "mailbox", 12, 30),
+        (sales_box, "mailbox", None, 0),
+    ]
+    assert (found.counted, found.complete, found.more_roots) == (30, True, 0)
+    shown = cwa.wire_exposure(found)
+    assert [(r.id, r.members, r.items) for r in shown.roots] == [
+        (help_box, 12, 30),
+        (sales_box, None, 0),
+    ]
+    assert exposure.summary(found)["roots"][0]["members"] == 12
+    uncounted = exposure.mailbox_exposure(_HELP_SALES.mailboxes, {}, None)
+    assert [(r.members, r.items) for r in uncounted.roots] == [(None, None), (None, None)]
+    # Counts are shown, not hashed; the mailboxes are.
+    assert exposure.ack_hash(found, 3) == exposure.ack_hash(uncounted, 3)
+    fewer = exposure.mailbox_exposure(_HELP.mailboxes, entries, {help_box: 30})
+    assert exposure.ack_hash(fewer, 3) != exposure.ack_hash(found, 3)
+
+
+def test_a_mail_sources_threads_that_name_no_mailbox_it_names_are_counted_under_none() -> None:
+    """Fails when a thread the source holds is left out of what its acknowledgement counts:
+    one whose copy names no mailbox (received only by Bcc or through an alias) or names a
+    mailbox the card no longer names is read collection-wide as any other."""
+    help_box, sales_box = _HELP_SALES.mailboxes
+    threads = {help_box: 30, "": 4, "gone@example.com": 2}
+    found = exposure.mailbox_exposure(_HELP_SALES.mailboxes, {}, threads)
+    assert [(r.id, r.items) for r in found.roots] == [(help_box, 30), (sales_box, 0)]
+    assert (found.other, found.counted, found.complete) == (6, 36, True)
+    shown = cwa.wire_exposure(found)
+    assert (shown.other, shown.counted) == (6, 36)
+    assert exposure.summary(found)["other"] == 6

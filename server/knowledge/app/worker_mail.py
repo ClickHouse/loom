@@ -41,9 +41,10 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerPutInput,
     KnowledgeSourceWorkerPutOutput,
 )
-from server.knowledge.app import document_state, mail_guard, worker_originals
+from server.knowledge.app import document_state, mail_access, mail_guard, worker_originals
 from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.domain import email_thread
+from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.assigned_source import assigned_uri, copy_uri
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta
 from server.knowledge.domain.email_thread import (
@@ -57,6 +58,7 @@ from server.knowledge.domain.entry_links import ENTRY_LINKS_KEY
 from server.knowledge.domain.item_links import WriteCounts
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
 from server.knowledge.domain.source_worker_observations import clean_title
+from server.knowledge.domain.sources import TOO_MANY_ENTRIES
 from server.knowledge.domain.thread_records import RecordInvalid
 from server.memory.app import labels as write_labels
 from server.observability import metrics
@@ -81,9 +83,10 @@ async def put(
 ) -> Answer:
     """A put of an email thread's record written as the source's copies, labelled from
     `declared` as a text put's copy is: `unchanged` for an address the exclusion list
-    names, `access_missing`, `unchanged` for one the source's retention or first-run
-    window keeps out, then invalid input for a payload that cannot be read or is not the
-    text `text_sha256` names, `too_large`, `invalid_format`, `mailbox_refused`, then as
+    names, `access_missing` (`acl_too_large` for a list past the entry cap), `unchanged`
+    for one the source's retention or first-run window keeps out, then invalid input for
+    a payload that cannot be read or is not the text `text_sha256` names, `too_large`,
+    `invalid_format`, `mailbox_refused`, the member check's status (`thread_of`), then as
     `write` answers. Its answer counts what of the upload its copies do not keep, as a
     text put's does."""
     checked = turns.checked_upload(input)
@@ -96,21 +99,51 @@ async def put(
 
 
 async def thread_of(
-    gate: mail_guard.ThreadGate, text: str, document_id: str
+    gate: mail_guard.ThreadGate, text: str, document_id: str, access: AccessList | None
 ) -> email_thread.Thread | Answer:
     """The record `text` holds, the thread `document_id`, read and composed off the event
-    loop once `gate` admits its mailbox; else the answer: `invalid_format` naming the first
-    field the format refuses, or `mailbox_refused` with the rule, before anything of it is
-    composed, then `too_large` for a thread of more than `email_thread.MAX_PARTS` parts,
-    none of which is composed."""
+    loop under the source's sender rules once `gate` admits its mailbox and the list
+    `access` it carries; else the answer, before anything of it is composed:
+    `invalid_format` naming the first field the format refuses, `mailbox_refused` with
+    the rule, or the member check's status (`mailbox_members_unknown`, `access_mismatch`),
+    then `too_large` for a thread of more than `email_thread.MAX_PARTS` parts, none of
+    which is composed. A put with no list was answered `access_missing` as its list was
+    read (`source_worker_turns.upload_home`). 503 when the org's verified domains, or the
+    live processes the member check waits for, cannot be read
+    (`mail_access.inside_domains`, `mail_access.fleet_unread`)."""
     try:
         record = await asyncio.to_thread(email_thread.parse, text)
     except RecordInvalid as e:
         return Answer(status="invalid_format", reason=e.location)
-    if rule := await gate.rule(email_thread.mailbox_of(record)):
+    mailbox = email_thread.mailbox_of(record)
+    if rule := await gate.rule(mailbox):
         return Answer(status="mailbox_refused", reason=rule)
-    thread = await _composed(record, document_id)
+    if status := await gate.access_status(mailbox, access):
+        return Answer(status=status)
+    thread = await _composed(record, document_id, await gate.senders())
     return Answer(status="too_large") if thread is None else thread
+
+
+async def past_cap(turn: turns.Turn, reason: str) -> bool:
+    """Whether a thread of `turn` whose list was refused for `reason` is answered
+    `acl_too_large`: its list is past the deployment's entry cap, never truncated, the
+    turn's claim listed `mail_access.MEMBERS_FEATURE` (`mail_access.members_declared`),
+    so its worker knows the status, and every live process runs the member check
+    (`mail_access.mail_terms_open`). Otherwise it stays `access_missing`, which every
+    worker counts."""
+    return (
+        reason == TOO_MANY_ENTRIES
+        and mail_access.members_declared(turn.detail, turn.holder)
+        and await mail_access.mail_terms_open()
+    )
+
+
+async def list_past_cap(turn: turns.Turn, answer: Answer) -> Answer:
+    """A thread's answer before its record is read: `acl_too_large` for a list past the
+    deployment's entry cap (`past_cap`); any other answer as it is."""
+    if answer.status == "access_missing" and await past_cap(turn, answer.reason):
+        return Answer(status=mail_access.TOO_LARGE)
+    return answer
 
 
 async def _admitted(
@@ -125,13 +158,18 @@ async def _admitted(
     the private scope of a mirror (`write`)."""
     admitted = await worker_originals.admit(turn, input, checked, now, fmt="")
     if isinstance(admitted, Answer):
-        return admitted
+        return await list_past_cap(turn, admitted)
     inflated = turns.upload_text(input)
     if inflated is None:
         return Answer(status="too_large")
     turn = admitted.turn
-    gate = mail_guard.ThreadGate(turn.src, turn.detail)
-    thread = await thread_of(gate, inflated[0], input.document_id)
+    gate = mail_guard.ThreadGate(
+        turn.src,
+        turn.detail,
+        functools.partial(turns.turn_terms, turn),
+        members=mail_access.members_declared(turn.detail, turn.holder),
+    )
+    thread = await thread_of(gate, inflated[0], input.document_id, admitted.access)
     if isinstance(thread, Answer):
         return thread
     filled = upload_of(checked, thread)
@@ -144,17 +182,21 @@ async def _admitted(
 
 
 async def _composed(
-    record: email_thread.EmailThreadRecord, document_id: str
+    record: email_thread.EmailThreadRecord,
+    document_id: str,
+    senders: email_thread.SenderRules,
 ) -> email_thread.Thread | None:
-    """`record`, the thread `document_id`, composed off the event loop under the thread
-    window and message bound in force: a thread of thousands of messages is many turns.
-    None for one of more than `email_thread.MAX_PARTS` parts (`email_thread.compose`)."""
+    """`record`, the thread `document_id`, composed off the event loop under the source's
+    sender rules (`senders`) and the thread window and message bound in force: a thread of
+    thousands of messages is many turns. None for one of more than
+    `email_thread.MAX_PARTS` parts (`email_thread.compose`)."""
     compose = functools.partial(
         email_thread.compose,
         record,
         document_id,
         window_days=settings.knowledge_mail_thread_window_days,
         per_thread_max=settings.knowledge_mail_messages_per_thread_max,
+        senders=senders,
     )
     return await asyncio.to_thread(compose)
 
@@ -262,6 +304,9 @@ async def _write_part(
     title, metadata, tags = copy.title, dict(copy.metadata), copy.tags
     if n == 0:
         metadata[PARTS_KEY] = len(thread.parts)
+        # The thread's messages the sender rules left out, counted once, on its first part.
+        metadata["external_left_out"] = thread.external_left_out
+        metadata["excluded_left_out"] = thread.excluded_left_out
     else:
         metadata, tags = email_thread.later_part_fields(part, metadata, tags)
         # A later part declares only the part it continues; the upload's own links stay
@@ -276,6 +321,7 @@ async def _write_part(
         "automated_left_out": composed.automated_left_out,
         "stripped_quotes": composed.stripped_quotes,
         "encrypted_messages": composed.encrypted_n,
+        "omitted_bodies": composed.omitted_n,
     }
     if part.names(thread.mailbox):
         # Only on a part that names its owner: a person erasure finds a copy by its turn
@@ -295,4 +341,12 @@ async def _write_part(
     return await discussion(turn, part_copy, item)
 
 
-__all__ = ["EMAIL_THREAD_SHAPE", "put", "thread_of", "upload_of", "write"]
+__all__ = [
+    "EMAIL_THREAD_SHAPE",
+    "list_past_cap",
+    "past_cap",
+    "put",
+    "thread_of",
+    "upload_of",
+    "write",
+]
