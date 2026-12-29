@@ -1003,7 +1003,9 @@ STAMP_TAG: Final = "knowledge.collection_wide_ack.stamp"
 
 @dataclass
 class StampPass:
-    """What one stamp pass did: the sources it stamped, those whose stamp failed, whether
+    """What one stamp pass did: the sources it stamped, the stamps and reads that failed
+    (one source's stamp, a namespace's cards, the page read that stops the stamps, or the
+    count), whether
     it stopped short of the registry's end (`cut`: its budget, or a read that failed), of
     the sources holding a deadline those due within
     `knowledge_collection_wide_ack_alert_days` of it (`due_soon`) and those past it
@@ -1063,6 +1065,7 @@ async def stamp_due(
             except Exception as e:  # noqa: BLE001 — a failed read stops the stamps; the count runs
                 log.warning("collection-wide sources' stamps stopped: %s", type(e).__name__)
                 result.cut = True
+                result.failed += 1
             started = time.monotonic()
             try:
                 counted = await count_due(
@@ -1072,6 +1075,7 @@ async def stamp_due(
                 )
             except Exception as e:  # noqa: BLE001 — a failed count keeps the stamps' outcome
                 log.warning("collection-wide sources due not counted: %s", type(e).__name__)
+                result.failed += 1
             else:
                 result.due_soon, result.withheld = counted.due_soon, counted.withheld
     except leases.LeaseBusy:

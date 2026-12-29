@@ -1077,7 +1077,7 @@ def test_a_declaration_names_who_made_it_from_its_calls_audit_row(
     monkeypatch.setattr(app.store, "declarers", declarers)
     notes, unread, plain = declared(), declared("none"), rule()
     named = [("notes", notes), ("unread", unread), ("plain", plain), ("none", None)]
-    asyncio.run(app._fill_declared_by(ORG, NS, named))
+    asyncio.run(app._fill_declared_by("knowledge.source.list", ORG, NS, named))
     assert notes.upstream_rights_by == "ana@example.com"
     assert unread.upstream_rights_by is None and plain.upstream_rights_by is None
     # Each from a moment before its stored time, so a clock step never misses its row, to
@@ -1088,7 +1088,7 @@ def test_a_declaration_names_who_made_it_from_its_calls_audit_row(
         store.Declaration("unread", "none", *span),
     ]
     assert asked == [(ORG, NS, wanted, sorted(app._DECLARING_OPS))]
-    asyncio.run(app._fill_declared_by(ORG, NS, [("plain", plain)]))
+    asyncio.run(app._fill_declared_by("knowledge.source.list", ORG, NS, [("plain", plain)]))
     assert len(asked) == 1
 
     async def failing(*_a: Any, **_k: Any) -> dict[str, str]:
@@ -1099,12 +1099,12 @@ def test_a_declaration_names_who_made_it_from_its_calls_audit_row(
 
     async def fill_failing() -> list[str]:
         degradations.begin()
-        await app._fill_declared_by(ORG, NS, [("notes", late)])
+        await app._fill_declared_by("knowledge.source.inspect", ORG, NS, [("notes", late)])
         return degradations.current()
 
     notes_after = asyncio.run(fill_failing())
     assert late.upstream_rights_by is None
-    assert any("declarers_unread" in n for n in notes_after)
+    assert any(n.startswith("knowledge.source.inspect: declarers_unread") for n in notes_after)
 
 
 def test_the_audit_row_of_an_update_that_stores_a_declaration_names_it() -> None:

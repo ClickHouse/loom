@@ -4218,7 +4218,8 @@ that takes none. `acknowledgement_due_at` carries the deadline of a source that 
 declaration and when it was made. List and inspect also say who made it, in
 `upstream_rights_by`, as the audit row of the update or assignment that stored it names
 the caller (absent when that row cannot be read, as after `LOOM_RETENTION_AUDIT_LOG_DAYS`
-ages it out), and the card shows the declaration with who made it and when. They say,
+ages it out; a read of the audit log that fails also names `declarers_unread` in
+`degraded`), and the card shows the declaration with who made it and when. They say,
 in `public_grant`, whether a `public` grant on the source's own collection opens it, and
 the column and the card then name that grant in place of the count. A `public` grant on a
 collection above opens only that collection, so it changes nothing here. The source card's
