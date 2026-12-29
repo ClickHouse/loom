@@ -14,7 +14,7 @@ refusal after the router's flip exiting as unfinished; a re-run past the router'
 skipping the copy's checks; a flip that writes nothing at C2 unless C1 is sealed; C1's row
 `moved` checked after the flip; the seq lock before C2's row lock; database names quoted;
 the write pause, stopped at C2's switch; a read of C1's row whose reply is lost lifting the
-run, before the drain as before the seal; a lift that fails exiting 4, not 3; and the
+run, before the drain as before the seal; a stop whose lift fails exiting 4; and the
 command's limits, exit codes and lift advice."""
 
 from __future__ import annotations
@@ -670,8 +670,12 @@ async def test_what_keeps_the_org_at_c1_refuses_the_drain_or_lifts_at_the_seal(
 
 
 @pytest.mark.asyncio
-async def test_an_interrupted_run_before_the_flip_lifts(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Ctrl-C, and SIGTERM through the command's handler, reach `apply` as a cancellation.
+@pytest.mark.parametrize("lifts", [True, False])
+async def test_an_interrupted_run_before_the_flip_lifts(
+    monkeypatch: pytest.MonkeyPatch, lifts: bool
+) -> None:
+    # Ctrl-C, and SIGTERM through the command's handler, reach `apply` as a cancellation,
+    # which stays one when its lift fails.
     done: list[str] = []
     run = _run()
     run.directory = router = _Router()  # type: ignore[assignment]
@@ -682,7 +686,13 @@ async def test_an_interrupted_run_before_the_flip_lifts(monkeypatch: pytest.Monk
         done.append("drain")
         raise asyncio.CancelledError
 
+    async def _unlifted(*args: Any) -> None:
+        done.append("lift")
+        raise OSError("C1's Postgres is unreachable")
+
     monkeypatch.setattr(apply, "drain", _interrupted)
+    if not lifts:
+        monkeypatch.setattr(apply, "lift", _unlifted)
     with pytest.raises(asyncio.CancelledError):
         await apply.apply(run.cells, router, "x", run.limits, threads=1)  # type: ignore[arg-type]
     assert done[-2:] == ["drain", "lift"]
@@ -1116,6 +1126,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch) -> None:
         (cell_move.Blocked("parked"), 5),
         (cell_move_copy.CopyFailed("unit"), 5),
         (cell_move.Unfinished("after the router's flip: refused"), 4),
+        (cell_move.LiftFailed("lifting failed after Blocked: parked"), 4),
         (RuntimeError("lost"), 4),
         # SIGTERM, which `apply` lifts on before it stops.
         (Terminated("terminated by SIGTERM"), 4),
@@ -1147,29 +1158,39 @@ def test_a_lift_prints_the_next_step_its_cause_names(
     assert capsys.readouterr().err == f"loom cell move apply: {said}"
 
 
+# Long enough that a line cut at 200 characters would lose its end.
+_PARKED = "C1 holds parked deliveries of the org: " + "; ".join(f"hook {n}" for n in range(40))
+
+
 @pytest.mark.parametrize("lifts", [True, False])
 @pytest.mark.parametrize(
-    ("lost", "cause"),
+    ("lost", "answers", "code", "stop", "cause"),
     [
-        (2, "before the seal: the router did not answer the read of C1's row"),
-        (0, "the flip was refused: org 'x' is suspended"),
+        (2, {}, 3, "Lifted", "before the seal: the router did not answer the read of C1's row"),
+        (0, {}, 3, "Lifted", "the flip was refused: org 'x' is suspended"),
+        (0, {"blockers": [_PARKED]}, 5, "Blocked", _PARKED),
+        (0, {"switch_waits": "an earlier build"}, 2, "Refused", "an earlier build"),
     ],
 )
-def test_a_run_exits_as_lifted_only_when_its_lift_held(
+def test_a_run_exits_by_its_stop_only_when_its_lift_held(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     lost: int,
+    answers: dict[str, Any],
+    code: int,
+    stop: str,
     cause: str,
     lifts: bool,
 ) -> None:
-    """A lift exits 3: C1 serves the org again. A lift that fails leaves C1's row under the
-    move, so the same stop exits 4, and the re-run lifts first."""
+    """A stop before the flip lifts and exits by its cause: C1 serves the org again. A lift
+    that fails leaves C1's row under the move, so the same stop exits 4, named in full, and
+    the re-run lifts first."""
     _wire(monkeypatch)
     done: list[str] = []
     run = _run()
     run.directory = router = _Router(lost=lost)  # type: ignore[assignment]
     run.cells = _cells_of(source_pg=_Source([]), target_pg=None)
-    _steps_to_the_flip(monkeypatch, run, done)
+    _steps_to_the_flip(monkeypatch, run, done, **answers)
 
     async def _unlifted(*args: Any) -> None:
         raise OSError("C1's Postgres is unreachable")
@@ -1181,13 +1202,15 @@ def test_a_run_exits_as_lifted_only_when_its_lift_held(
         return await apply.apply(run.cells, router, "x", run.limits, threads=1)  # type: ignore[arg-type]
 
     args = argparse.Namespace(move_cmd="apply", source_env="s.env", org="x", to="eu-2")
-    assert cell_move._run(args, _apply) == (3 if lifts else 4)
+    assert cell_move._run(args, _apply) == (code if lifts else 4)
     err = capsys.readouterr().err
     assert "stop and rerun" not in err
     if lifts:
-        assert err.startswith(f"loom cell move apply: lifted: {cause}")
-        assert err.endswith("; run it again\n")
+        said = {"Lifted": "lifted", "Blocked": "stopped", "Refused": "refused"}[stop]
+        assert err.startswith(f"loom cell move apply: {said}: {cause}")
     else:
         assert "lifting failed too (C1's Postgres is unreachable)" in err
-        assert f"stopped (RuntimeError: lifting failed after: {cause}" in err
+        assert f"stopped: lifting failed after {stop}: {cause}" in err
+        # A lift's own next step, "run it again", comes after the re-run's lift.
+        assert "run it again" not in err
         assert err.endswith("; run the same command again\n")

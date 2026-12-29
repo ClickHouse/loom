@@ -105,6 +105,11 @@ class StoreUnopened(Exception):
     from the cell's settings (exit 4)."""
 
 
+class LiftFailed(Exception):
+    """`apply` stopped before the flip and its lift failed: the source's row stays under
+    the move, and the same command lifts first (exit 4). The text names the stop in full."""
+
+
 @dataclass
 class Cells:
     """Both cells' stores, open for one command."""
@@ -1006,6 +1011,9 @@ def _run(
         except (cell_move_copy.CopyFailed, Blocked) as e:
             print(f"{name}: stopped: {e}", file=sys.stderr)
             return 5
+        except LiftFailed as e:
+            print(f"{name}: stopped: {e}; run the same command again", file=sys.stderr)
+            return 4
         except asyncio.CancelledError:
             print(f"{name}: stopped; run the same command again", file=sys.stderr)
             raise

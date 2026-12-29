@@ -45,17 +45,17 @@ move kept (exit 3); so does a read of C1's directory row that the router did not
 before the drain as before the seal. Any other stop there lifts the same way and exits by
 its cause: a refusal 2, a blocker 5, SIGTERM or an unknown error 4, a lost reply to the read
 of the org's directory row included, with "run the same command again", which Ctrl-C prints
-too before it ends the command. A lift that fails leaves C1's row under the move, so a run
-that would exit 3 exits 4 instead. A reader whose row is older than its own quiet bound (it
-stopped reading) lifts the run when the seal's wait (a C1 reader) or 9c's (a C2 reader,
-checked in 7 and 9a) would hold it past `--max-window`; one that keeps reading is waited
-for, at the seal until `--max-window`. A refused call at 9a lifts too; any other failed call
-there leaves C1 sealed (exit 4), since the router may still commit the flip. From 9a on no
-failure lifts, and every one, a router's refusal included, leaves C1 sealed (exit 4 or 5). A
-re-run's takeover is ordered after that call: a re-run of a crashed apply lifts what it
-finds before 9a, before any check that may refuse it, and starts again from the drain; from
-9a on it finishes the flip, once C1's row reads `sealed` or `moved`, and runs none of the
-copy's checks.
+too before it ends the command. A lift that fails leaves C1's row under the move, so a stop
+that would exit 2, 3 or 5 exits 4 instead, named in full. A reader whose row is older than
+its own quiet bound (it stopped reading) lifts the run when the seal's wait (a C1 reader) or
+9c's (a C2 reader, checked in 7 and 9a) would hold it past `--max-window`; one that keeps
+reading is waited for, at the seal until `--max-window`. A refused call at 9a lifts too; any
+other failed call there leaves C1 sealed (exit 4), since the router may still commit the
+flip. From 9a on no failure lifts, and every one, a router's refusal included, leaves C1
+sealed (exit 4 or 5). A re-run's takeover is ordered after that call: a re-run of a crashed
+apply lifts what it finds before 9a, before any check that may refuse it, and starts again
+from the drain; from 9a on it finishes the flip, once C1's row reads `sealed` or `moved`,
+and runs none of the copy's checks.
 """
 
 from __future__ import annotations
@@ -72,9 +72,9 @@ from typing import Any
 from server.cli import cell_attach_pg, cell_move, cell_move_copy
 from server.cli import cell_move_fence as fence
 from server.cli import cell_move_inventory as inventory
-from server.cli.cell_move import Blocked, Lifted, Refused, Unfinished
+from server.cli.cell_move import Blocked, Lifted, LiftFailed, Refused, Unfinished
 from server.cli.copy_units import FORM
-from server.core import cell_ch, ch_names, org_move, org_registry, pg, pg_generations
+from server.core import cell_ch, ch_errors, ch_names, org_move, org_registry, pg, pg_generations
 from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 from server.settings import settings
 
@@ -1183,11 +1183,17 @@ async def apply(
 
 async def _lift_after_failure(run: Lifter, failure: BaseException) -> None:
     """Any failure before 9a gives C1 the org back; the failure itself is what exits. A
-    failed lift leaves C1's row under the move, so a `Lifted`, whose exit 3 says C1 serves
-    the org again, stops the run as an unknown outcome instead (exit 4)."""
+    failed lift leaves C1's row under the move, so whatever stopped the run, it stops as an
+    unknown outcome (exit 4) naming that stop; a cancellation keeps its own path."""
     try:
         await lift(run)
     except Exception as e:  # noqa: BLE001 — the run's own failure is the one reported
         note(f"lifting failed too ({e}): run `apply` again, which lifts first, or `abort`")
-        if isinstance(failure, Lifted):
-            raise RuntimeError(f"lifting failed after: {failure.reason}") from None
+        if isinstance(failure, Exception):
+            # A `Lifted`'s next step comes after the re-run's lift, so its reason alone is
+            # named; `error_line` leaves out the URL the driver appends.
+            if isinstance(failure, Lifted):
+                said = failure.reason
+            else:
+                said = ch_errors.error_line(failure, None)
+            raise LiftFailed(f"lifting failed after {type(failure).__name__}: {said}") from None
