@@ -240,7 +240,9 @@ def test_the_stopped_replica_recovers_alone_after_the_live_one_is_lost(
     at = {"org": org, "namespace": namespace, "agent": AGENT}
     memory = {**at, "memory_key": "fact/plan"}
     grant = {**at, "subject": _SUBJECT}
-    ok(post(stack.url, admin, "memory.set", {**memory, "value": "the plan moves to friday"}))
+    # A bot's write declares its derivation: this content is from outside Loom.
+    said = {**memory, "value": "the plan moves to friday", "labels": []}
+    ok(post(stack.url, admin, "memory.set", said))
     ok(post(stack.url, admin, "grants.create", {**grant, "role": "writer"}))
     ok(post(stack.url, leaver, "memory.get", memory))
 

@@ -134,8 +134,10 @@ class Proposed:
     tags: tuple[str, ...]
     # As the write stores it: its `source_link` and `source_modified_at` folded in.
     metadata: Mapping[str, Any]
-    # The class a write that decides it stores (one that sends `derived_from`); '' keeps
-    # the live document's.
+    # The class the write would store over the live document (`writes._stored_class`):
+    # for a write that keeps its text, that document's, the stricter of it and the
+    # write's when either is a copied class, or what a sent `derived_from` decides; ''
+    # leaves the class out of the comparison, as a draft does.
     source_class: str = ""
     # How the writer knows the text, as it declares it ('' unknown); None leaves it out of
     # the comparison: a write before every live process stores the class keeps the live
@@ -154,10 +156,10 @@ def holds_fields(prior: Head, proposed: Proposed) -> bool:
     """Whether `prior` is live with the text fields of `proposed`, the check every text
     write shares: the same title and text, character for character (the content hash
     folds whitespace and compatibility characters, so a re-indented block would match),
-    description, tags in order, metadata, the class the write decides, if it does (its
-    chunks carry it too), and the evidence class it states, if it does. `is_unchanged`
-    adds the original to it; an unguarded replacing load checks it alone, whatever
-    original `prior` holds (`writes._leaves_as_is`)."""
+    description, tags in order, metadata, the class the write would store, if it names
+    one (its chunks carry it too), and the evidence class it states, if it does.
+    `is_unchanged` adds the original to it; an unguarded replacing load checks it alone,
+    whatever original `prior` holds (`writes._leaves_as_is`)."""
     return (
         prior.superseded_at is None
         and prior.title == proposed.title

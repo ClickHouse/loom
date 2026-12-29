@@ -129,13 +129,22 @@ async def handle_context_offload(input: ContextOffloadInput) -> ContextOffloadOu
     return await _write_offload(input, archive=False)
 
 
-async def _write_offload(
-    input: ContextOffloadInput,
-    *,
-    archive: bool,
-    previous_version: int | None = None,
-    uncertain: Callable[[bool], None] | None = None,
-) -> ContextOffloadOutput:
+class _Parked(NamedTuple):
+    """What an offload stores for its input (`parked`)."""
+
+    raw: bytes
+    sha256: str
+    blob_key: str
+    summary: str
+
+
+def parked(input: ContextOffloadInput, *, archive: bool) -> _Parked:
+    """The bytes, digest, key and summary an offload of `input` stores, decided with no
+    I/O. Raises each refusal the offload makes before it writes: 413 for content over
+    `context_offload_max_bytes`, 422 `RESERVED_BLOB_KEY` for a key under the prefix of
+    memory.search's parked pages and, under the Postgres authority, 422 for a summary, a
+    content type or an identity Postgres cannot store. A caller that plans an archive
+    reads the refusals here (`working_memory._archive_request`)."""
     from fastapi import HTTPException
 
     raw = input.content.encode("utf-8")
@@ -155,17 +164,30 @@ async def _write_offload(
             code="RESERVED_BLOB_KEY",
         )
     summary = input.summary.strip() or default_summary(input.content)
-    now = _now()
-    expires = now + timedelta(seconds=int(input.ttl_seconds))
     if pg.enabled():
         if not input.summary.strip():
             # A preview, not the caller's text: Postgres stores no NUL.
             summary = summary.replace("\x00", "")
-        if uncertain is not None:
-            offload_heads.refuse_unstorable(
-                **_identity_row(input), content_type=input.content_type, summary=summary
-            )
-            uncertain(True)
+        offload_heads.refuse_unstorable(
+            **_identity_row(input), content_type=input.content_type, summary=summary
+        )
+    return _Parked(raw, sha, blob_key, summary)
+
+
+async def _write_offload(
+    input: ContextOffloadInput,
+    *,
+    archive: bool,
+    previous_version: int | None = None,
+    uncertain: Callable[[bool], None] | None = None,
+) -> ContextOffloadOutput:
+    raw, sha, blob_key, summary = parked(input, archive=archive)
+    now = _now()
+    expires = now + timedelta(seconds=int(input.ttl_seconds))
+    if uncertain is not None:
+        # Every refusal is behind: the write may land from here.
+        uncertain(True)
+    if pg.enabled():
         await offload_heads.offload(
             _identity_row(input),
             blob_key=blob_key,
@@ -178,8 +200,6 @@ async def _write_offload(
             expires_at=expires,
         )
     else:
-        if uncertain is not None:
-            uncertain(True)
         await _insert_row(input, blob_key, raw, sha, summary, now, expires, previous_version)
     lines = input.content.count("\n") + (0 if input.content.endswith("\n") else 1)
     return ContextOffloadOutput(

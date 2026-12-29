@@ -376,6 +376,41 @@ def test_the_generator_folds_drops_and_retypes_and_skips_refusals(tmp_path: Path
         content_schema.tables([a, b])
 
 
+def test_the_generator_replaces_or_adds_a_tables_ttl(tmp_path: Path) -> None:
+    a, b = tmp_path / "001_a.sql", tmp_path / "002_b.sql"
+    a.write_text(
+        "CREATE TABLE IF NOT EXISTS t\n(\n    `x` UInt8,\n    `d` DateTime\n)\n"
+        "ENGINE = MergeTree\nORDER BY x\nTTL d + toIntervalDay(1)\n"
+        "SETTINGS index_granularity = 8;\n"
+        "CREATE TABLE IF NOT EXISTS u\n(\n    `d` DateTime\n)\nENGINE = MergeTree\nORDER BY d\n"
+        "SETTINGS index_granularity = 8;\n"
+    )
+    b.write_text(
+        "ALTER TABLE t MODIFY TTL d + toIntervalDay(2) DELETE WHERE x != 0\n"
+        "SETTINGS materialize_ttl_after_modify = 0;\n"
+        "ALTER TABLE u MODIFY TTL d + toIntervalDay(3);\n"
+    )
+    found = content_schema.tables([a, b])
+    assert found["t"].clauses == [
+        "ENGINE = MergeTree",
+        "ORDER BY x",
+        "TTL d + toIntervalDay(2) DELETE WHERE x != 0",
+    ]
+    assert found["t"].settings == {"index_granularity": "8"}
+    assert found["u"].clauses == ["ENGINE = MergeTree", "ORDER BY d", "TTL d + toIntervalDay(3)"]
+    b.write_text(
+        "ALTER TABLE u MODIFY TTL d + toIntervalDay(4) SETTINGS materialize_ttl_after_modify = 0;\n"
+    )
+    assert content_schema.tables([a, b])["u"].clause("TTL") == "d + toIntervalDay(4)"
+    # Another setting, on the TTL's line or the next, would change the table's settings.
+    for gap in ("\n", " "):
+        b.write_text(
+            f"ALTER TABLE t MODIFY TTL d + toIntervalDay(2){gap}SETTINGS index_granularity = 4;\n"
+        )
+        with pytest.raises(ValueError, match="does not fold"):
+            content_schema.tables([a, b])
+
+
 def test_the_generator_replaces_a_modified_column_in_place(tmp_path: Path) -> None:
     a, b = tmp_path / "001_a.sql", tmp_path / "002_b.sql"
     a.write_text(
@@ -560,7 +595,9 @@ def test_the_pass_tables() -> None:
     assert {"source_id", "entry"} <= set(sets.columns)
     assert "list" not in sets.columns
     assert sets.clause("PARTITION BY") == "run"
-    assert sets.clause("TTL") == "toDateTime(ins_time) + toIntervalDay(30)"
+    # An abandoned run's keys expire; the restores' markers, partition 0, leave only with
+    # their namespace's drop.
+    assert sets.clause("TTL") == "toDateTime(ins_time) + toIntervalDay(30) DELETE WHERE run != 0"
     for name in ("hold_waits", "pass_sets"):
         own = set(TABLES[name].columns) - set(IDENTITY) - {"ins_time"}
         assert not [c for c in own if re.search(r"text|content$|_enc$|^enc$|by$|email", c)], name

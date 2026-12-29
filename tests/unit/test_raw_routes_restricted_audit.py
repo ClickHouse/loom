@@ -32,8 +32,8 @@ from httpx import ASGITransport, AsyncClient
 
 import server.identity.app.namespace_classification as nc
 from server.auth.jwt import AuthInfo
+from server.core.principals import actor_for
 from server.identity.app import token_grants
-from server.memory.domain.trust import actor_for
 from server.operations.base import Role
 from tests.unit.served_routes import flattened
 

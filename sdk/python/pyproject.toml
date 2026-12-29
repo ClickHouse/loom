@@ -116,6 +116,9 @@ pipecat = ["pipecat-ai>=1.16,<1.20,!=1.17.*,!=1.18.*"]
 # DSPy 3.5 has dspy.Tool with async functions and the dspy.retrievers callables the
 # adapter mirrors; DSPy changes its retrieval API between minor versions.
 dspy = ["dspy>=3.5,<3.6"]
+# Semantic Kernel 1.48 has KernelPlugin and kernel_function. A minor may change the
+# plugin API, so the extra allows only the minor the adapter tests have run against.
+semantic-kernel = ["semantic-kernel>=1.48,<1.49"]
 # The converter decodes compiler indexes and locates calls in the source.
 scip = [
   "protobuf>=7.35.1",

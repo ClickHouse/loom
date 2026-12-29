@@ -68,7 +68,9 @@ async def test_self_accept_and_claim_of_a_triaged_task_name_the_owner(
 ) -> None:
     await _register(fake)
     t = (await _post(fake)).task
-    patch_handlers(monkeypatch, "_caller_subject", lambda fallback="": fallback or "sa:public-bot")
+    patch_handlers(
+        monkeypatch, "_caller_subject", lambda _org, fallback="": fallback or "sa:public-bot"
+    )
     with pytest.raises(HTTPException) as e:
         await transitions.handle_task_accept(
             wire.TaskAcceptInput(**_caller("private", "x"), task_id=t.task_id)

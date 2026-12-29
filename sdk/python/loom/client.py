@@ -4829,6 +4829,15 @@ class OrgOps:
             await self._agent.call("org.plan_ontology", body, **options),
         )
 
+    async def platform_grants(
+        self, body: _ops.OrgPlatformGrantsBody | None = None, /, **options: Any
+    ) -> _ops.OrgPlatformGrantsOutput:
+        """`org.platform_grants`."""
+        return cast(
+            "_ops.OrgPlatformGrantsOutput",
+            await self._agent.call("org.platform_grants", body, **options),
+        )
+
     async def register_ontology(
         self, body: _ops.OrgRegisterOntologyBody | None = None, /, **options: Any
     ) -> _ops.OrgRegisterOntologyOutput:

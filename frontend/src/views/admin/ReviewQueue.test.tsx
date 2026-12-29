@@ -603,7 +603,9 @@ describe("ReviewQueue", () => {
     }
     act(() => deadline.abort());
     await user.click(await ask());
-    expect(await screen.findByText(/no saved comparisons for these pairs/)).toBeVisible();
+    expect(
+      await screen.findByText("No saved comparisons for the 2 loaded pairs. Check each pair below.", { exact: false }),
+    ).toBeVisible();
     expect(listConflicts).toHaveBeenCalledTimes(3);
     expect(listAuditLog).toHaveBeenCalledTimes(1);
   });
@@ -622,7 +624,9 @@ describe("ReviewQueue", () => {
     const ask = () => screen.findByRole("button", { name: "Show resolver suggestions" });
     await user.click(await ask());
     await user.click(await ask());
-    expect(await screen.findByText(/no saved comparisons for these pairs/)).toBeVisible();
+    expect(
+      await screen.findByText("No saved comparisons for the 2 loaded pairs. Check each pair below.", { exact: false }),
+    ).toBeVisible();
     expect(listConflicts).toHaveBeenCalledTimes(2);
     expect(listAuditLog).toHaveBeenCalledTimes(2);
   });
@@ -691,6 +695,10 @@ describe("ReviewQueue", () => {
   it.each([
     [null, /No recorded comparison was found for this pair/],
     [{ action: "clear", verdict: "related" }, /last comparison found no update/],
+    [{ action: "clear", reason: "peer_not_live", verdict: undefined }, /cleared a flag without comparing/],
+    [{ action: "clear", reason: "disputes_nothing", verdict: undefined }, /cleared a flag without comparing/],
+    [{ action: "retire", verdict: "update" }, /previously retired a memory/],
+    [{ action: "retire", verdict: "update", peer_sha256: "old" }, /previously retired a memory/],
     [{ action: "nothing", reason: "different_values" }, /apply in different situations, you can keep both/],
     [{ action: "flag", verdict: "unrelated", reason: "different_values" }, /Check the subject and dates/],
     [
@@ -3592,9 +3600,10 @@ describe("ReviewQueue", () => {
       ),
     ).toBeVisible();
     expect(screen.getByText("Flagged by similarity alone")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Still open after the resolver pass" })).toBeVisible();
     expect(
       screen.getByText(
-        "These totals count memories. A memory can appear in several conflicts. Comparing it with one memory doesn't cover its other pairs.",
+        "These totals count memories. One memory can belong to several pairs. The resolver can skip pinned memories, reach its retry limit or leave no saved comparison when confidence is low. Bulk updates need a saved comparison of both current values.",
       ),
     ).toBeVisible();
     expect(screen.queryByText(/caller-written|Cosine-only|backlog/i)).toBeNull();
@@ -4088,8 +4097,68 @@ describe("ReviewQueue", () => {
     expect(line).toHaveAttribute("aria-current", "true");
   });
 
+  it("separates a single missing comparison from entries without a visible partner", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({
+      rows: [...pairOf("first", "second", 30), conflict("third"), conflict("fourth")],
+      next_before_version: null,
+    });
+    vi.mocked(listAuditLog).mockResolvedValue({ rows: [], next_cursor: null });
+    vi.mocked(proposeRevision).mockResolvedValue({ found: true, suggestions: [] });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
+    const note = await screen.findByText(/No saved comparison for the one loaded pair/, {}, WAIT);
+    expect(note).toHaveTextContent("2 memories are listed without a pair.");
+    expect(note).not.toHaveTextContent("0 of 1");
+  });
+
+  it.each([
+    ["peer_not_live", false],
+    ["disputes_nothing", false],
+    ["peer_not_live", true],
+  ] as const)(
+    "counts comparisons for the loaded pairs after clearing a flag (%s, older update %s)",
+    async (reason, earlier) => {
+      const rows = pairOf("first", "second", 10).map((r) => ({ ...r, content_sha256: r.memory_key }));
+      vi.mocked(listConflicts).mockResolvedValue({ rows: [...rows, conflict("third")], next_before_version: null });
+      const record = (ts: string, pair: Record<string, unknown>) => ({
+        ts,
+        event_type: "memory.conflict_resolver",
+        actor: "process:loom",
+        request_id: "",
+        row_hash: ts,
+        subject: JSON.stringify({
+          memory_id: "id-first",
+          content_sha256: "first",
+          pairs: [{ peer_id: "id-second", ...pair }],
+        }),
+      });
+      const cleared = record("2026-01-03T00:00:00Z", { action: "clear", reason });
+      const previous = record("2026-01-02T00:00:00Z", {
+        action: "flag",
+        verdict: "update",
+        memory_sha256: "first",
+        peer_sha256: "second",
+        same_entity: true,
+        same_attribute: true,
+        confidence: 0.97,
+      });
+      vi.mocked(listAuditLog).mockResolvedValue({ rows: earlier ? [cleared, previous] : [cleared], next_cursor: null });
+      vi.mocked(proposeRevision).mockResolvedValue({ found: true, suggestions: [] });
+      seed("ns-a", "admin");
+      render(<ReviewQueue />);
+      await userEvent.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
+      const note = await screen.findByText(/The latest record for 1 pair only cleared a flag/, {}, WAIT);
+      expect(note).toHaveTextContent(
+        earlier ? "The one loaded pair has a saved comparison." : "No saved comparison for the one loaded pair.",
+      );
+      expect(screen.queryByText("Resolver update suggestions")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Accept selected" })).toBeNull();
+    },
+  );
+
   it("explains the loaded pairs even when one memory has several peers", async () => {
-    const names = ["no-history", "no-change", "unknown", "different", "changed"];
+    const names = ["no-history", "no-change", "unknown", "different", "changed", "retired"];
     const rows = [
       { ...conflict("main"), conflict_with: names.map((n) => `id-${n}`), content_sha256: "main" },
       ...names.map((n) => ({ ...conflict(n), content_sha256: n, conflict_with: ["id-main"] })),
@@ -4108,7 +4177,8 @@ describe("ReviewQueue", () => {
             memory_id: "id-main",
             content_sha256: "main",
             pairs: [
-              { peer_id: "id-no-change", action: "clear" },
+              { peer_id: "id-no-change", action: "clear", verdict: "related" },
+              { peer_id: "id-retired", action: "retire", verdict: "update", memory_sha256: "main", peer_sha256: "old" },
               { peer_id: "id-unknown", action: "flag" },
               { peer_id: "id-changed", action: "flag", memory_sha256: "main", peer_sha256: "old" },
               {
@@ -4129,11 +4199,13 @@ describe("ReviewQueue", () => {
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     await userEvent.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
-    const note = await screen.findByText(/5 pairs checked/, {}, WAIT);
-    expect(note).toHaveTextContent("1 without a saved comparison");
-    expect(note).toHaveTextContent("1 with no update to apply");
-    expect(note).toHaveTextContent("2 with changed or unverified versions");
-    expect(note).toHaveTextContent("1 needing an individual decision");
+    const note = await screen.findByText(/5 of 6 loaded pairs have a saved comparison/, {}, WAIT);
+    expect(note).toHaveTextContent("1 memory is listed without a pair.");
+    expect(note).not.toHaveTextContent("pairs checked");
+    expect(note).toHaveTextContent("There is no update to apply for 2 pairs.");
+    expect(note).not.toHaveTextContent("suggested no update");
+    expect(note).toHaveTextContent("The values changed or could not be verified for 2 pairs.");
+    expect(note).toHaveTextContent("1 pair needs an individual decision.");
     expect(screen.queryByRole("button", { name: "Load older suggestions" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Show resolver suggestions" })).toBeNull();
   });
@@ -4146,7 +4218,10 @@ describe("ReviewQueue", () => {
     const user = userEvent.setup();
     render(<ReviewQueue />);
     await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
-    expect(await screen.findByText("No verified updates to review in bulk.", {}, WAIT)).toBeVisible();
+    const summary = await screen.findByText("No verified updates to review in bulk.", {}, WAIT);
+    expect(summary.closest('[role="status"]')).toHaveTextContent(
+      "1 memory is listed without a pair. Review it individually.",
+    );
   });
 
   it("stays on Conflicts while a conflict is open, whatever else waits", async () => {

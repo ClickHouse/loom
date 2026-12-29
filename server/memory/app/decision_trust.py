@@ -45,6 +45,7 @@ from pydantic import BaseModel
 from server.auth import aliases as auth_aliases
 from server.auth.authz import row_reach
 from server.core.datetimes import as_aware_utc
+from server.core.principals import HUMAN_PREFIX
 from server.knowledge.app import discussion_reads, field_masking
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.memory.api.models_crud import MemoryGetByIdOutput, MemoryGetOutput
@@ -270,7 +271,7 @@ def took_part(caller: str, ids: CallerIds, origin: str, facts: ItemFacts | None)
     person keys among the keys of its participants and its speaker; a name never
     matches."""
     item = _item_facts(origin, facts)
-    if item is None or not caller.startswith(trust.HUMAN_PREFIX):
+    if item is None or not caller.startswith(HUMAN_PREFIX):
         return False
     return not item.participant_emails.isdisjoint(ids.spellings) or not (
         item.participant_keys.isdisjoint(ids.keys)
@@ -1014,7 +1015,7 @@ async def caller_ids(org: str, actor: str) -> CallerIds:
     cannot be read: the handle alone would refuse a participant. An entity key that
     cannot load keys none and notes `decision_people: person_unread`, so the caller is
     matched by their spellings alone."""
-    if not actor.startswith(trust.HUMAN_PREFIX):
+    if not actor.startswith(HUMAN_PREFIX):
         return CallerIds()
     tied, known = await auth_aliases.verified_tie(org, trust.subject_of(actor))
     spellings = tuple(auth_aliases.lowered(tied))

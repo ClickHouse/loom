@@ -8,6 +8,7 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_flow_roles import _ordinary
+from loom.file_intent import paired_locations
 from loom.file_keyed_records import private
 from loom.file_lookups import _assigned, _body
 from loom.file_validators import _bindings, _name
@@ -84,6 +85,15 @@ _PART = re.compile(
     r"(?:passed|used|set) as) (?:the |a )?"
     rf"(?:{_OWNER}'s file ?name|file ?name (?:of|for) (?:the|that|this) {_OWNER})"
 )
+
+
+def requested(query: str) -> bool:
+    """Both questions can fit the form while the report contradicts an operand."""
+    pair = paired_locations(query)
+    return pair is not None and bool(
+        (_TEXT.fullmatch(pair.first) and _REPEAT.fullmatch(pair.second))
+        or (_INFER.fullmatch(pair.first) and _PART.fullmatch(pair.second))
+    )
 
 
 def request(pair: LocationPair) -> Field | None:

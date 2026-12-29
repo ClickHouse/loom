@@ -235,11 +235,17 @@ def _published(monkeypatch: pytest.MonkeyPatch, target: str = "t", **cols: Any) 
 def test_a_kept_rows_copy_is_a_write_of_its_key_into_the_target(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    copy = _published(monkeypatch, agent="a", user_id="ana", tags=["plan"])
+    row = {"agent": "a", "user_id": "ana", "session_id": "s1", "memory_type": "episodic"}
+    copy = _published(monkeypatch, tags=["plan"], **row)
     assert (copy.org, copy.namespace, copy.agent, copy.user_id) == ("acme", "t", "a", "ana")
+    assert (copy.session_id, copy.memory_type) == ("s1", "episodic")
     assert (copy.memory_key, copy.value, copy.tags) == ("deploy-day", "Ship Friday.", ["plan"])
     # The copy carries the row's label without its kept entry, and the items it discloses.
     assert (copy._label.entries, copy._disclosed) == (("kb",), (P,))
+    # The namespace alone is named over the row's own: any other field of the row is not.
+    head = memory_head(org="acme", namespace="t~derived", memory_key="deploy-day")
+    with pytest.raises(TypeError):
+        disclose_row.set_input_from_row(head, namespace="t", memory_key="other")
 
 
 # Fails when a kept row's copy stores text from outside Loom as text its publisher stated,
