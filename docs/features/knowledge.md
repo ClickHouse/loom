@@ -4224,7 +4224,10 @@ otherwise). An update takes no `access`, so it never widens a source. The hash b
 roots the source exposes, so an assignment that adds an item to an acknowledged source asks
 again, as the first one did (a person's call without the preview's `ack_hash` is refused
 422 `acknowledgement_required`, a bot's is stored withheld), and an update that adds an
-item naming a new root withholds the source until the card's Renew. Removing items keeps the
+item naming a new root withholds the source until the card's Renew. Until every live
+process runs the build that keeps acknowledgements, both store the source due with no
+deadline instead and drop the acknowledgement it outgrew ([the grace
+period](#the-grace-period-of-a-due-source)). Removing items keeps the
 acknowledgement. `upstream_rights`
 sent to a source not assigned to a worker is refused 422 `upstream_rights`, a dry run's
 too. A declaration of `none` that leaves the source needing no acknowledgement drops the
@@ -4270,9 +4273,10 @@ audience: Per item reads "Only attendees" and sets `participants`, Collection-wi
 #### The grace period of a due source
 
 A source stored due with no deadline, as a build before the one that keeps
-acknowledgements stored every collection-wide source, serves for
+acknowledgements stored every collection-wide source and as any stamp stores one until
+every live process runs that build, serves for
 `knowledge_collection_wide_ack_grace_days` (14 by default) from the first
-`knowledge_source_retire` pass after every live process runs that build. That pass stores
+`knowledge_source_retire` pass after every live process runs it. That pass stores
 the deadline in the source's `ack_due_at` once, so every replica and every restart reads
 the same one, and it runs with source syncing off too. Until then the card's Access row
 reads "due by" the date, the worklist lists the source under `acknowledgement_due` or
@@ -4285,10 +4289,13 @@ From its deadline the source is withheld: every read leaves its documents out wi
 counting them, a search of its collection names it in `coverage.source_withheld` by its
 name and collection alone, its sync fetches nothing new and no decision is mined from it,
 while its deletions still apply. The card shows a banner. Renew, or a declaration of
-`none`, serves it again at once. Only a person over HTTP declares `none` on
-`knowledge.source.worker_assign` or `knowledge.source.update` (403 `person_only`
-otherwise, and MCP refuses the field), since it lets every reader of the collection read
-the source with no acknowledgement; `per_item` stays open to any caller.
+`none`, serves it again at once. `knowledge.source.worker_assign` takes
+`upstream_rights: per_item` from any caller, and a `none` the source does not hold
+already only from a person over HTTP, since it lets every reader of the collection read
+the source with no acknowledgement: MCP refuses the field (`OP_NOT_ON_MCP`), and any
+other caller is refused 403 `person_only`. `knowledge.source.update` takes either value
+only from a person over HTTP, as it takes an acknowledgement (403 `person_only`
+otherwise, MCP included).
 
 ### A shared source read per item
 

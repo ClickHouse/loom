@@ -1474,7 +1474,7 @@ def _access_rule(
     declared: dict[str, Any] = {}
     if rule.reader_policy == domain.POLICY_COLLECTION_WIDE:
         state = collection_wide_ack.state(src, mail=mail)
-        if domain.is_assigned(src) and src.upstream_rights.get("value") in ("per_item", "none"):
+        if domain.is_assigned(src) and src.upstream_rights.get("value") in exposure.RIGHTS:
             declared = src.upstream_rights
     return KnowledgeSourceAccessRule(
         reader_policy=rule.reader_policy,
@@ -6217,7 +6217,7 @@ async def _commit_update(
         if config is not None:
             updated = dataclasses.replace(updated, config=config)
         # An item added to an acknowledged source widens what every reader reads.
-        updated = collection_wide_ack.regrown(fresh, updated)
+        updated = await collection_wide_ack.regrown(fresh, updated)
         if updated.mining_enabled_at:
             window = rolling.window_of(updated.kind, updated.kind_options)
             if window is None:

@@ -151,6 +151,22 @@ def ack_state(
     return state
 
 
+def due_counts(
+    sources: Iterable[KnowledgeSource], *, now: datetime, soon: datetime
+) -> tuple[int, int]:
+    """Of `sources`, those due an acknowledgement or a declaration whose deadline comes
+    before `soon`, and those withheld past it at `now` (`ack_state`): what the stamp pass's
+    metric and `loom doctor` count. A due source with no deadline is neither."""
+    due_soon = withheld = 0
+    for src in sources:
+        state = ack_state(src, caps_of(src.kind), now=now)
+        if state == "withheld":
+            withheld += 1
+        elif state in DUE_STATES and (due_at(src.ack_due_at) or soon) < soon:
+            due_soon += 1
+    return due_soon, withheld
+
+
 def names_mail(mail: Any) -> bool:
     """Whether a source card's `mail` column, as stored or as an assignment writes it,
     names mail."""
@@ -255,6 +271,7 @@ __all__ = [
     "adds_root",
     "caps_of",
     "due_at",
+    "due_counts",
     "item_roots",
     "names_mail",
     "needs_ack",

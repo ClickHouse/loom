@@ -1060,7 +1060,9 @@ value: a source stored due before every live process kept acknowledgements holds
 until the first pass of the always-on retirement worker after that stamps it at now plus
 `knowledge_collection_wide_ack_grace_days`, under one cluster lease and the source's
 sources lease, rereading the row first, so two replicas' passes store one deadline and a
-second pass changes nothing. The withhold read above also reads a namespace's native
+second pass changes nothing. A pass its budget cuts leaves its place in the worker's
+stored cursor, beside the queue's and the copy age scan's, and the next pass reads on
+from it. The withhold read above also reads a namespace's native
 sources holding a deadline, kept and shared with the cards and failing the same way, and
 each request compares the deadline with its clock: a native source past it is left out by
 its `source:` tag, and a source assigned to a worker by its copy addresses, read from the
@@ -5493,14 +5495,24 @@ acknowledgement its readers outgrew. An add starts its index first.
 The acknowledged hash binds the roots, so a change that adds one outgrows the
 acknowledgement (`outgrown`, by `exposure.adds_root` over the roots the source's items
 name). An assignment that does registers again, as a new one would, and its preview
-states the acknowledgement `ack_due`, as the row is stored until a person sends the
-hash. An update that does (a native source's item change, a chat source's channels)
-stamps the source due in the same row (`regrown`), since an update takes no
-acknowledgement beside another change. Removing roots keeps the acknowledgement.
+states the acknowledgement the row is stored with until a person sends the hash, from
+the same decision (`assigned_sources._asks`). An update that does (a native source's
+item change, a chat source's channels) stamps the source due in the same row
+(`regrown`), since an update takes no acknowledgement beside another change. Removing
+roots keeps the acknowledgement. Every such stamp, a registration's and a grant's too,
+goes through `stored_due`: once every live process keeps acknowledgements it stores
+`ack_due_at` now, which withholds the source at once; before that it stores no deadline
+and drops the acknowledgement the source outgrew, since one held with no deadline reads
+`ok`, so no replica withholds a source an older one serves, and the first stamp pass
+after the mark gives it the grace deadline.
 
-`access_rule.acknowledgement` (`collection_wide_ack.card_state`) states, from the stored
-row, whether a collection-wide source takes an acknowledgement and whether it is due;
-list and inspect add `public_grant` from one read of the namespace's own grants
+`access_rule.acknowledgement` (`collection_wide_ack.state`) states, from the stored row
+alone, whether a collection-wide source takes an acknowledgement and where it stands:
+`ok` while it holds one and no stamp since; `ack_due` or `declaration_due` while it
+lacks one, serving until the deadline its options hold (`ack_due_at`, answered as
+`acknowledgement_due_at`), or until the next stamp pass sets one while it has none; and
+`withheld` from that deadline on, or at once when the deadline does not parse. List and
+inspect add `public_grant` from one read of the namespace's own grants
 (`collection_readers.opened_publicly`), since a `public` grant opens only the collection
 it names. A grant's renewal lists each source with its two counts and no exposure, since
 a root's title is the upstream's content and the person accepts the count.

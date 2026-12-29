@@ -2,15 +2,16 @@
 collection-wide source due an acknowledgement or a declaration with no deadline, once, in
 the orgs the registry admits, through the source-options write; a cut pass goes on where
 it stopped; and the retirement pass runs it only once every live process keeps
-acknowledgements."""
+acknowledgements, from the place its stored cursor keeps."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import time
 from collections.abc import AsyncIterator, Iterator
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -26,6 +27,8 @@ from server.knowledge.domain.sources import KnowledgeSource, WorkerSourceHistory
 from server.settings import settings
 
 ACKED = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3}
+Place = tuple[str, str, str]
+START = cwa.store.PAGE_START
 
 
 def _native(name: str, org: str = "acme", kind: str = "gdrive", **fields: Any) -> KnowledgeSource:
@@ -73,7 +76,6 @@ class _Registry:
         monkeypatch.setattr(source_ops, "sources_lease", _held)
         monkeypatch.setattr(cwa, "set_worker_identity", lambda *_a, **_k: None)
         monkeypatch.setattr(cwa, "STAMP_PAGE", 2)
-        monkeypatch.setattr(cwa, "_unstamped_after", [cwa._START])
         monkeypatch.setattr(settings, "knowledge_collection_wide_ack_grace_days", 14)
         monkeypatch.setattr(settings, "knowledge_collection_wide_ack_alert_days", 3)
 
@@ -112,9 +114,10 @@ async def _held(*_a: Any, **_k: Any) -> AsyncIterator[None]:
     yield
 
 
-def _pass(budget_s: float = 60.0) -> cwa.StampPass:
+def _pass(budget: PassBudget | None = None, after: Place = START) -> cwa.StampPass:
     now = time.monotonic()
-    return asyncio.run(cwa.stamp_due(PassBudget(now, now + budget_s), worker="w", actor="system"))
+    spent = budget or PassBudget(now, now + 60.0)
+    return asyncio.run(cwa.stamp_due(spent, after=after, worker="w", actor="system"))
 
 
 @pytest.fixture
@@ -188,6 +191,32 @@ def test_an_acknowledgement_that_no_longer_covers_the_path_is_stamped(
     assert stamped == {"acked": "declaration_due", "mailed": "ack_due"}
 
 
+def test_an_assignment_that_outgrew_its_acknowledgement_before_the_mark_is_stamped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an assignment that adds a root to an acknowledged worker source before
+    every live process keeps acknowledgements stores it holding the acknowledgement it
+    outgrew, which reads `ok`, so no stamp pass after the mark gives it a deadline and it
+    serves past the grace period."""
+    from types import SimpleNamespace
+
+    from server.knowledge.app import assigned_sources
+
+    monkeypatch.setattr(cwa.document_rules, "person_over_http", lambda **_: False)
+    rights = {"value": "per_item", "at": "2026-01-01T00:00:00+00:00"}
+    held = _assigned("wiki", collection_wide_ack=ACKED, upstream_rights=rights)
+    assert held.worker_history is not None
+    wider = replace(held, worker_history=replace(held.worker_history, items_json='[{"id": "p2"}]'))
+    plan = assigned_sources._Plan("wiki", wider, created=False, changed=True, held=held)
+    sent: Any = SimpleNamespace(upstream_rights=None, collection_wide_ack=None)
+    after, _ = asyncio.run(assigned_sources._acknowledged(plan, sent, mail=False, held_mail=False))
+    assert cwa.state(after.row) == "ack_due" and not after.row.ack_due_at
+    registry = _Registry(monkeypatch, [after.row])
+    assert _pass().stamped == 1
+    [row] = registry.written
+    assert cwa.state(row) == "ack_due" and exposure.due_at(row.ack_due_at) is not None
+
+
 def test_a_source_acknowledged_since_the_page_is_left(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the stamp writes over a source a person acknowledged between the page
     read and the lease: the row read again under the lease decides."""
@@ -205,26 +234,32 @@ def test_a_source_acknowledged_since_the_page_is_left(monkeypatch: pytest.Monkey
     assert _pass().stamped == 0 and registry.written == []
 
 
+@dataclass
 class _Spent(PassBudget):
-    """A budget spent after two sources."""
+    """A budget spent after it is checked twice."""
 
-    checks = 0
+    checks: int = 0
 
     def exhausted(self) -> bool:
-        _Spent.checks += 1
-        return _Spent.checks > 2
+        self.checks += 1
+        return self.checks > 2
 
 
 def test_a_cut_pass_goes_on_where_it_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when a pass the budget cuts starts over at the registry's start, so sources
-    past what one pass reads are never stamped, or when it is not reported cut."""
-    registry = _Registry(monkeypatch, [_native(f"s{n}", kind="slack") for n in range(5)])
+    """Fails when a pass the budget cuts answers the registry's start, so sources past
+    what one pass reads are never stamped, when it is not reported cut, or when a pass
+    that reads to the end does not answer the start for the next one."""
+    registry = _Registry(
+        monkeypatch, [_native("a0"), *(_native(f"s{n}", kind="slack") for n in range(4))]
+    )
     registry.rows[("acme", "docs", "s9")] = _native("s9")
-    first = asyncio.run(cwa.stamp_due(_Spent(0.0, 1.0), worker="w", actor="system"))
-    assert first.cut and first.stamped == 0
-    assert cwa._unstamped_after[0] == ("acme", "docs", "s1")
-    assert _pass().stamped == 1
-    assert registry.written[0].name == "s9" and cwa._unstamped_after[0] == cwa._START
+    first = _pass(_Spent(0.0, 1.0))
+    assert first.cut and first.stamped == 1 and first.after == ("acme", "docs", "s0")
+    read = len(registry.pages)
+    second = _pass(after=first.after)
+    assert registry.pages[read] == (False, first.after)
+    assert second.stamped == 1 and not second.cut and second.after == START
+    assert [r.name for r in registry.written] == ["a0", "s9"]
 
 
 def test_a_failed_stamp_is_counted_and_the_others_go_on(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -269,29 +304,49 @@ def test_the_retirement_pass_stamps_only_once_the_fleet_keeps_acknowledgements(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the retirement pass stamps before every live process keeps
-    acknowledgements, when it does not record the counts, or when a cut stamp pass lets
-    the pass be put off as idle."""
-    ran: list[float] = []
+    acknowledgements, when it does not record the counts, when a cut stamp pass lets the
+    pass be put off as idle, or when the stamps do not read on from the place the last
+    pass left."""
+    ran: list[tuple[float, Place]] = []
     fleet = [False]
+    held, cut = ("acme", "docs", "a"), ("acme", "docs", "b")
 
     async def fleet_at(_ch: Any, migration: int) -> bool:
         assert migration == exposure.COLLECTION_WIDE_ACK_MIGRATION
         return fleet[0]
 
-    async def stamp_due(budget: PassBudget, *, worker: str, actor: str) -> cwa.StampPass:
-        ran.append(budget.seconds)
-        return cwa.StampPass(stamped=1, cut=True, due_soon=2, withheld=3)
+    async def stamp_due(
+        budget: PassBudget, *, after: Place, worker: str, actor: str
+    ) -> cwa.StampPass:
+        ran.append((budget.seconds, after))
+        return cwa.StampPass(stamped=1, cut=True, due_soon=2, withheld=3, after=cut)
 
     monkeypatch.setattr(source_retirements.machines, "fleet_at", fleet_at)
     monkeypatch.setattr(source_retirements, "get_client", lambda: object())
     monkeypatch.setattr(source_retirements.collection_wide_ack, "stamp_due", stamp_due)
     found = source_retirements.Expired()
-    assert asyncio.run(source_retirements._stamp_due(found)) is True and ran == []
-    assert (found.ack_due_soon, found.ack_withheld) == (0, 0)
+    assert asyncio.run(source_retirements._stamp_due(found, held)) == (True, held)
+    assert ran == [] and (found.ack_due_soon, found.ack_withheld) == (0, 0)
     fleet[0] = True
-    assert asyncio.run(source_retirements._stamp_due(found)) is False
-    assert ran == [source_retirements.STAMP_SECONDS]
+    assert asyncio.run(source_retirements._stamp_due(found, held)) == (False, cut)
+    assert ran == [(source_retirements.STAMP_SECONDS, held)]
     assert (found.ack_due_soon, found.ack_withheld) == (2, 3)
+
+
+def test_the_stamps_place_is_kept_in_the_workers_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the place a cut stamp pass reached is not stored beside the queue's and
+    the scan's, so a restart or another replica's pass reads every source again, or when
+    a cursor that names no such place does not start the stamps over."""
+    queue_at, scan_at, stamp_at = ("k", "F" * 64), ("A" * 64, "n", "s"), ("acme", "docs", "b")
+    cursor = [source_retirements._cursor(queue_at, scan_at, stamp_at)]
+    monkeypatch.setattr(source_retirements.pass_context, "resume_cursor", lambda: cursor[0])
+    assert source_retirements._after() == (queue_at, scan_at, stamp_at)
+    cursor[0] = source_retirements._cursor(queue_at, START, stamp_at)
+    assert source_retirements._after() == (queue_at, START, stamp_at)
+    for written in (json.dumps(list(queue_at)), json.dumps([*queue_at[:1], "F" * 64 + '["a"]'])):
+        cursor[0] = written
+        assert source_retirements._after() == (queue_at, START, START)
+    assert source_retirements._cursor(("", ""), START, START) == json.dumps(["", ""])
 
 
 def test_a_due_at_that_cannot_be_read_withholds() -> None:

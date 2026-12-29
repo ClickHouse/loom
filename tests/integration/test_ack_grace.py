@@ -62,10 +62,10 @@ ADMIN = "ana@example.com"
 
 @pytest.fixture(autouse=True)
 def _fresh_process() -> Iterator[None]:
-    """Each test starts as a new process: no kept withhold answer, and a stamp pass that
-    reads from the start of the registry."""
+    """Each test starts as a new process: no kept withhold answer. A retirement pass run
+    outside the worker supervisor reads no stored cursor, so its stamps read from the
+    start of the registry."""
     copy_freshness.reset()
-    collection_wide_ack._unstamped_after[0] = collection_wide_ack._START
     yield
     copy_freshness.reset()
 
@@ -304,7 +304,6 @@ async def test_a_source_stored_due_serves_until_its_grace_deadline_and_is_withhe
 
     # A restart keeps no answer: the deadline the rows hold still withholds.
     copy_freshness.reset()
-    collection_wide_ack._unstamped_after[0] = collection_wide_ack._START
     async with _in_process.served(monkeypatch) as http:
         w = _World(http, org, mint_test_token)
         answer = await w.searched()

@@ -3507,21 +3507,34 @@ def test_update_refuses_a_source_replaced_during_its_probe(
 
 
 def test_an_update_adding_an_item_stamps_an_acknowledged_source_due(
-    fake: _Store, fleet: Any
+    fake: _Store, fleet: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when an update whose added item names a new root stores an acknowledged
-    source with no due stamp, its card reading `ok` for a collection the person never saw,
-    or drops the acknowledgement the source card's Renew starts from. One that removes the
-    item again stamps nothing more."""
+    source as it was, its card reading `ok` for a collection the person never saw. Before
+    every live process keeps acknowledgements it is due with no deadline, which no replica
+    withholds; after that it is withheld, keeping the acknowledgement the source card's
+    Renew starts from. One that removes the item again stamps nothing more."""
+    from server.knowledge.app import collection_wide_ack
+
     asyncio.run(app.handle_knowledge_source_add(_add()))
     key = (ORG, NS, "design-decks")
     ack = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3, "preview_sha256": "a" * 64}
-    fake.rows[key] = dataclasses.replace(fake.rows[key], collection_wide_ack=ack, ack_due_at="")
+    held = dataclasses.replace(fake.rows[key], collection_wide_ack=ack, ack_due_at="")
+    fake.rows[key] = held
     item = {"type": "file", "id": FILE}
     asyncio.run(app.handle_knowledge_source_update(_update(add_items=[item])))
     stored = _stored(fake)
-    assert item in stored.items and stored.ack_due_at
-    assert stored.collection_wide_ack == ack
+    assert item in stored.items and (stored.collection_wide_ack, stored.ack_due_at) == ({}, "")
+    assert collection_wide_ack.state(stored) == "ack_due"
+
+    async def keeping() -> bool:
+        return True
+
+    monkeypatch.setattr(collection_wide_ack, "keeping", keeping)
+    fake.rows[key] = held
+    asyncio.run(app.handle_knowledge_source_update(_update(add_items=[item])))
+    stored = _stored(fake)
+    assert collection_wide_ack.state(stored) == "withheld" and stored.collection_wide_ack == ack
     fake.rows[key] = dataclasses.replace(stored, ack_due_at="")
     asyncio.run(app.handle_knowledge_source_update(_update(remove_items=[item])))
     assert item not in _stored(fake).items and _stored(fake).ack_due_at == ""

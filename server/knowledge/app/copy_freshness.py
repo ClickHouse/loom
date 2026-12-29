@@ -76,12 +76,13 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Coroutine, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
 from server.core import ch_params
+from server.core.background import gather_or_cancel
 from server.core.ch import (
     decision_reads,
     decision_reads_var,
@@ -674,10 +675,14 @@ async def _read_withholding(org: str, namespaces: list[str], ch: Any) -> dict[st
     began = time.monotonic()
     with query_tag("copy_withheld_sources"), decision_reads():
         try:
-            cards, due = await asyncio.gather(
+            # A read that fails cancels the other: either failure fails the answer.
+            reads: tuple[Coroutine[Any, Any, Any], ...] = (
                 catalog_store.withholding_cards(org, namespaces, limit=STAMP_READ_ROWS + 1, ch=ch),
                 store.ack_due_in(org, namespaces, limit=STAMP_READ_ROWS + 1, ch=ch),
             )
+            cards: list[tuple[str, str, str]]
+            due: list[KnowledgeSource]
+            cards, due = await gather_or_cancel(*reads)
             if len(cards) > STAMP_READ_ROWS or len(due) > STAMP_READ_ROWS:
                 raise StampsUnread("withhold cards over the read's bound")
         except Exception as e:

@@ -750,6 +750,8 @@ async def acknowledged_in(
 # A row whose stored options hold a due stamp: a native row's own options, or a worker
 # row's history options, the same column.
 _HOLDS_DUE = f"JSONHas(options_json, '{ACK_DUE_AT}')"
+# The (org, namespace, name) before every source: `collection_wide_page` from the start.
+PAGE_START: tuple[str, str, str] = ("", "", "")
 
 
 async def collection_wide_page(
@@ -4191,6 +4193,7 @@ __all__ = [
     "DOCUMENTS_LIMIT",
     "DirectoryRow",
     "GapSource",
+    "PAGE_START",
     "REVISIONS_PAGE",
     "STATES_PAGE",
     "SUBJECT_SOURCES_MAX",

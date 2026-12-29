@@ -1229,20 +1229,14 @@ def _doctor_collection_wide_ack_check() -> tuple[str, str, str]:
         now = utc_now()
         soon = now + timedelta(days=int(setting_in_force(snapshot, ALERT_DAYS)))
         withheld = due_soon = 0
-        after = ("", "", "")
+        after = source_store.PAGE_START
         for _ in range(_ACK_DUE_PAGES):
             rows = await source_store.collection_wide_page(
                 stamped=True, after=after, limit=STAMP_PAGE, ch=client
             )
-            for src in rows:
-                state = exposure.ack_state(src, exposure.caps_of(src.kind), now=now)
-                if state == "withheld":
-                    withheld += 1
-                elif (
-                    state in exposure.DUE_STATES
-                    and (exposure.due_at(src.ack_due_at) or soon) < soon
-                ):
-                    due_soon += 1
+            soon_here, withheld_here = exposure.due_counts(rows, now=now, soon=soon)
+            due_soon += soon_here
+            withheld += withheld_here
             if len(rows) < STAMP_PAGE:
                 return withheld, due_soon, False
             after = (rows[-1].org, rows[-1].namespace, rows[-1].name)
