@@ -21205,7 +21205,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      and the stored subjects; the mixed-version gate checks N-1's refusals of a grant to
      `public` and of its dry run, N's 503 while a base build without migration 347
      serves, and beside one with it N's grant, in an org whose public grants N turned on
-     (rule 1074), which the base build's read for the audience `public` serves on the
+     (rule 1075), which the base build's read for the audience `public` serves on the
      collection and never on its child, and the base build's `audit.list` of the dry
      run's record, which holds no field the caller's reach, read scope or removal entries
      decide and not the hash N answered.
@@ -27197,7 +27197,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `source_worker/tests/test_sync_qualify_turn.py` check the gate, and the mixed-version
       gate does not check this rule.
 
-1074. **An org's public grants switch** (`525_org_public_grants.sql`, the table
+1075. **An org's public grants switch** (`526_org_public_grants.sql`, the table
       `loom.org_public_grants`, backed up with the governance group at backup layout
       2, the path tag `-g2`; `backup_groups.MOVES`). N serves a grant to `public` only
       while the org's switch is on, and an org with no row is off, so after the
