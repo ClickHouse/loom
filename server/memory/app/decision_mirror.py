@@ -38,9 +38,12 @@ there, and a source's title, speaker, link and place in a recording only for a s
 there (`said_in_item`, `withhold_words`).
 
 Every read made for that check runs as private work (`diagnostics.private_work`), its
-statements counted nowhere, so an answer that serves no per-item decision, its
-`Server-Timing` included, is the same whether refused decisions match the read or not: the
-request is marked as one that read a mirror only once a decision is admitted.
+statements counted nowhere, and a request that looks for a collection's one live mirror
+and finds it leaves the store parts out of its `Server-Timing`
+(`request_work.withhold_store_parts`), since the collection's own statements read more
+bytes where a refused decision passes their skip indexes. So an answer that serves no
+per-item decision is the same whether refused decisions match the read or not: the request
+is marked as one that read a mirror only once a decision is admitted.
 """
 
 from __future__ import annotations
@@ -97,7 +100,10 @@ async def item_mirrors(org: str, collections: Iterable[str]) -> dict[str, str]:
     names = [c for c in collections if not is_mirror_name(c)]
     if not names or not await decision_gates.per_item_ready():
         return {}
-    return await mirrors.single_live_mirrors(org, names)
+    found = await mirrors.single_live_mirrors(org, names)
+    if found:
+        request_work.withhold_store_parts()
+    return found
 
 
 async def item_mirror(org: str, collection: str) -> str:
@@ -107,7 +113,10 @@ async def item_mirror(org: str, collection: str) -> str:
     several, before then, and for a mirror itself."""
     if is_mirror_name(collection) or not await decision_gates.per_item_ready():
         return ""
-    return await mirrors.single_live_mirror(org, collection)
+    mirror = await mirrors.single_live_mirror(org, collection)
+    if mirror:
+        request_work.withhold_store_parts()
+    return mirror
 
 
 def governing_item(record: Mapping[str, Any]) -> str:
