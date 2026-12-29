@@ -65,6 +65,9 @@ DISCUSSION_DECISION = "discussion_decision"
 # The kind of the open decisions whose owner's account was deactivated or removed
 # (`server.memory.app.decision_owners`): one entry a person and namespace.
 DECISION_OWNER_INACTIVE = "decision_owner_inactive"
+# The kind of a collection's per-item decisions no list admits anyone to
+# (`server.memory.app.decision_orphans`): one entry a collection, its count on the entry.
+DECISION_ORPHANED = "decision_orphaned"
 # The kind of the rows stored as a duplicate of another live row.
 DUPLICATE = "duplicate"
 # The kind of the candidates a seeder proposed for promotion, but the curator's drafted
@@ -332,6 +335,19 @@ KINDS: tuple[Kind, ...] = (
         row=False,
         # Listed to the role that settles it: a reader below it is not shown who left.
         listing_role="writer",
+    ),
+    Kind(
+        kind=DECISION_ORPHANED,
+        reason=(
+            "Per-item decisions of the collection can't be served to anyone: the item they "
+            "came from is no longer listed. An admin of the collection deletes them with "
+            "decision.purge_orphaned, or each is served again once its item is listed. One "
+            "entry per collection, its count of them on the entry; it names no decision."
+        ),
+        settle_op="decision.purge_orphaned",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
     ),
     Kind(
         kind="proposal",
@@ -831,9 +847,10 @@ class Listed:
 class Entry:
     """One waiting thing that is not a memory row. It holds no value or text of the
     thing it names but the names it quotes (under `NAMES_REPLACED` those of its mark, in
-    `replaced`; under `DECISION_OWNER_INACTIVE` the owner's, in `label`), and no count
-    but an entity kind's open suggestions or a decision kind's open decisions, in
-    `open_count`."""
+    `replaced`; in `label`, under `DECISION_OWNER_INACTIVE` the owner's, under
+    `definition_dispute` the names its definitions hold, under the channel kinds the
+    channel's and under `STALE_SECTION` the section's headings), and no count but an
+    entity kind's open suggestions or a decision kind's open decisions, in `open_count`."""
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
@@ -879,19 +896,28 @@ class Entry:
     # kind.
     replaced: Mapping[str, Any] | None = None
     # Under `NAMES_REPLACED`, the memory's source class, by which the MCP fence tells a
-    # copied memory's mark. Under `DECISION_OWNER_INACTIVE`, the class the owner's name in
-    # its `label` is read by, by which the fence tells that label: the copied class of the
-    # decision that quotes it, else `imported` for an owner a source named; None there for
-    # an owner a writer or a person signed in gave of a decision written in Loom, and for
-    # a label that quotes none. None under every other kind.
+    # copied memory's mark. Under a kind whose `label` quotes a name
+    # (`prompt_fence.QUOTED_LABEL_KINDS`), the class that name is read by, by which the
+    # fence tells that label. `DECISION_OWNER_INACTIVE`: the copied class of the decision
+    # that quotes the owner, else `imported` for an owner a source named; None for an
+    # owner a writer or a person signed in gave of a decision written in Loom, and for a
+    # label that quotes none. `definition_dispute`: the strictest copied class of the
+    # dispute's definitions; None when each was written in Loom. `CHANNEL_PENDING_NOTICE`
+    # and `CHANNEL_PROPOSED`: `imported`, the class of every copy the sync stores of the
+    # channel. `STALE_SECTION`: the class the headings the label spells are read by: the
+    # document's copied class for a label the section index of its live text spelled,
+    # `imported` where that document stores no class, and `imported` for any other label;
+    # None for an index-spelled label of a document written in Loom and for an entry of
+    # the whole document. None under every other kind.
     source_class: str | None = None
     # On a stale section, to a writer of the namespace: the document's open drafts, each
     # with the marks publishing it clears; None to another reader and on other kinds.
     open_drafts: tuple[OpenDraft, ...] | None = None
     # Under `ENTITY_SUGGESTION`, the kind's open suggestions; under
     # `DECISION_OWNER_INACTIVE`, the person's open decisions; under `KEPT_PERSON_INACTIVE`,
-    # on the person's first entry, the rows kept for the person; None under every other
-    # kind and on the person's other entries.
+    # on the person's first entry, the rows kept for the person; under `DECISION_ORPHANED`,
+    # the collection's orphaned decisions, a floor when `state` is `capped`; None under every
+    # other kind and on the person's other entries.
     open_count: int | None = None
 
 

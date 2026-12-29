@@ -22,9 +22,10 @@ from typing import Any, Final, NamedTuple
 
 from server.auth import authz, machines
 from server.auth import context as auth_context
+from server.auth.aliases import WHOLE_TIE_ROWS, TooManySpellings
 from server.core import ch, governance_journal
 from server.core.ch_params import chunks
-from server.core.errors import HoldsUnreadableError, OverloadedError
+from server.core.errors import HoldsUnreadableError, OverloadedError, PreconditionFailedError
 from server.core.logging_config import log_value
 from server.core.naming import target_of
 from server.core.vectors.index import state as index_state
@@ -201,7 +202,8 @@ async def require_holds_rollout(org: str, scope_type: str, scope_value: str) -> 
     """Refuse, with a retryable 503, an erasure that would skip a held document while a
     replica that does not skip them may run its steps (rolling-upgrade rule); with no held
     document in scope the erasure runs as it always has. HoldsUnreadableError when the
-    holds cannot be read: nothing is recorded."""
+    holds cannot be read, and 409 `too_many_spellings` for a user id that more pairs of
+    handle and address name than the spellings read takes: nothing is recorded."""
     if scope_type not in ("user_id", "namespace", "namespace_list"):
         return
     from server.erasure.app import saga_steps
@@ -221,6 +223,14 @@ async def require_holds_rollout(org: str, scope_type: str, scope_value: str) -> 
         )
     except HoldsUnreadable as e:
         raise HoldsUnreadableError(unreadable_message("erase")) from e
+    except TooManySpellings as e:
+        raise PreconditionFailedError(
+            f"more than {WHOLE_TIE_ROWS:,} pairs of handle and address name this user id, "
+            "more than a user erasure reads: nothing is recorded; release the accounts that "
+            "store the address without holding it (`loom claim-release`), then request the "
+            "erasure again",
+            reason="too_many_spellings",
+        ) from e
     if held and not await machines.fleet_at(ch.get_client(), HOLD_WAITS_MIGRATION):
         raise OverloadedError(_NOT_READY, retry_after_s=30)
 

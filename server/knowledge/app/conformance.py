@@ -85,6 +85,7 @@ from server.knowledge.domain.source_contract import (
     person_listing_from,
     person_listing_of,
     tighter_bounds,
+    tighter_terms,
 )
 from server.knowledge.domain.source_worker_schedule import QUALIFY_REQUESTED_KEY, parsed_time
 from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
@@ -931,6 +932,36 @@ def declared_of(detail: Mapping[str, Any], digest: str) -> DeclaredContract | No
         return DeclaredContract.model_validate({"terms": {"storage": "forbidden"}})
 
 
+# The terms of a worker source whose declared contract states none, and of one before a
+# done commit stored its contract: copies allowed, outside senders' bodies not stated.
+UNSTATED_TERMS: Final = Terms("allowed")
+
+
+def _terms_of(declared: DeclaredContract) -> Terms:
+    return declared.terms.terms() if declared.terms is not None else UNSTATED_TERMS
+
+
+def declared_terms(src: KnowledgeSource, detail: Mapping[str, Any]) -> Terms | None:
+    """The terms of the contract a done commit stored for the source's assigned digest
+    (`declared_of`), `UNSTATED_TERMS` for one that states none; None before the worker's
+    first done commit and under another digest."""
+    declared = declared_of(detail, spec_digest(src))
+    return None if declared is None else _terms_of(declared)
+
+
+def terms_in_force(declared: Terms | None, admin: Terms | None) -> Terms:
+    """A worker source's terms in force: `declared` (`declared_terms`), or before they are
+    stored `UNSTATED_TERMS`, tightened by `admin`, its card's terms or those a preview
+    sends."""
+    return tighter_terms(declared if declared is not None else UNSTATED_TERMS, admin)
+
+
+def worker_terms(src: KnowledgeSource, detail: Mapping[str, Any], admin: Terms | None) -> Terms:
+    """The terms in force of the worker source `src`, whose sync state is `detail`, under
+    its card's terms `admin` (`terms_in_force`)."""
+    return terms_in_force(declared_terms(src, detail), admin)
+
+
 def contract_for(
     src: KnowledgeSource, detail: Mapping[str, Any], caps: Capabilities, *, bounds: LagBounds
 ) -> Contract:
@@ -962,7 +993,7 @@ def contract_for(
             data_sets=(DataSet(DEFAULT_DATA_SET, claimed),),
             capabilities=caps,
             lag_bounds=bounds,
-            terms=Terms("allowed"),
+            terms=UNSTATED_TERMS,
             credential_mode="service",
             rate_budget=None,
         )
@@ -976,7 +1007,7 @@ def contract_for(
         data_sets=data_sets or (DataSet(DEFAULT_DATA_SET, claimed),),
         capabilities=caps,
         lag_bounds=tighter_bounds(bounds, declared.lag_bounds.sent()),
-        terms=declared.terms.terms() if declared.terms is not None else Terms("allowed"),
+        terms=_terms_of(declared),
         credential_mode=declared.credential_mode,
         rate_budget=None,
     )

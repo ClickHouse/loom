@@ -45,6 +45,7 @@ from pydantic import BaseModel
 from server.auth import aliases as auth_aliases
 from server.auth.authz import row_reach
 from server.core.datetimes import as_aware_utc
+from server.core.principals import HUMAN_PREFIX
 from server.knowledge.app import discussion_reads, field_masking
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.memory.api.models_crud import MemoryGetByIdOutput, MemoryGetOutput
@@ -233,6 +234,8 @@ class TrustFields:
     # records went unread, and its pending proposed revision.
     review_kinds: list[str] | None = None
     proposed_revision: ProposedRevisionOut | None = None
+    # Where `proposed_revision` was stated: its document's namespace and address.
+    revision_source: DocAddress | None = None
 
     def offer_nothing(self) -> None:
         """No review action, for a read that could not decide which the caller may take."""
@@ -270,7 +273,7 @@ def took_part(caller: str, ids: CallerIds, origin: str, facts: ItemFacts | None)
     person keys among the keys of its participants and its speaker; a name never
     matches."""
     item = _item_facts(origin, facts)
-    if item is None or not caller.startswith(trust.HUMAN_PREFIX):
+    if item is None or not caller.startswith(HUMAN_PREFIX):
         return False
     return not item.participant_emails.isdisjoint(ids.spellings) or not (
         item.participant_keys.isdisjoint(ids.keys)
@@ -545,10 +548,12 @@ def _name_people_class(model: BaseModel, record_class: str) -> None:
     Loom, with the row's text beside them. A record that stores no class is read by its
     row's, which the model names already, and a model that names no class is left as it
     is: the fence reads a pack guidance entry's people on any class
-    (`prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_UNDER`) and a conflict row's beside their
-    basis (`prompt_fence.UNCLASSED_PEOPLE_UNDER`). A model that names the class its row
-    stores, '' for a row that stores none (`DecisionTrustOptional.names_stored_class`),
-    has the record's class joined to the one that row is read by (`fenced_class`)."""
+    (`prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_UNDER`) and a conflict row's too, beside
+    any basis and with none (`prompt_fence.UNCLASSED_PEOPLE_UNDER`). A model that names
+    the class its row stores, '' for a row that stores none
+    (`DecisionTrustOptional.names_stored_class`), has the record's class joined to the
+    one that row is read by (`fenced_class`), by which the fence reads the row with no
+    record too (`prompt_fence.STORED_CLASS_UNDER`)."""
     named = getattr(model, "source_class", None)
     if not record_class or not isinstance(named, str):
         return
@@ -1014,7 +1019,7 @@ async def caller_ids(org: str, actor: str) -> CallerIds:
     cannot be read: the handle alone would refuse a participant. An entity key that
     cannot load keys none and notes `decision_people: person_unread`, so the caller is
     matched by their spellings alone."""
-    if not actor.startswith(trust.HUMAN_PREFIX):
+    if not actor.startswith(HUMAN_PREFIX):
         return CallerIds()
     tied, known = await auth_aliases.verified_tie(org, trust.subject_of(actor))
     spellings = tuple(auth_aliases.lowered(tied))
@@ -1451,8 +1456,9 @@ async def _set_revisions(
         mid = str(_field(r, "memory_id"))
         p = held.get(mid)
         if p is not None:
-            doc = docs.get((p.doc_namespace, p.source_uri))
-            out[mid].proposed_revision = revision_out(p, active.get(mid), doc)
+            stated = (p.doc_namespace, p.source_uri)
+            out[mid].proposed_revision = revision_out(p, active.get(mid), docs.get(stated))
+            out[mid].revision_source = stated
 
 
 async def owners_left(org: str, rows: Sequence[Row]) -> set[str]:
@@ -1708,8 +1714,8 @@ class ReviewTexts(NamedTuple):
     """What a decision's review records name by content hash: the decision's statement
     text at each (`texts`), and the class of each version copied from outside Loom, or
     `imported` for one that names no class (`copied`, `provenance.copied_of`), which a
-    record of a decision rewritten in Loom since names, so its texts are fenced as that
-    version's."""
+    record of a decision rewritten in Loom since names. The fence wraps a record's two
+    texts whatever class it names (`prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_UNDER`)."""
 
     texts: dict[str, str | None]
     copied: dict[str, str]

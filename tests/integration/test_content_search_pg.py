@@ -224,7 +224,7 @@ async def test_a_whole_org_search_sends_one_candidate_statement_to_each_shard(
     ]
     client = ch_client_from_env()
     try:
-        client.command("SYSTEM FLUSH LOGS")
+        client.command("SYSTEM FLUSH LOGS query_log")
         # The log cuts the statement's text: the candidate statement is the search's one
         # read of a shard's postings.
         found = client.query(

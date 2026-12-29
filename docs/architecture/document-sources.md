@@ -1675,8 +1675,10 @@ tags, stay live under the new row, and the next `stored` lists the copy as searc
 the upload's revision. With a title or a text that differs in what the hash folds, or
 with other tags, the copy is written again whole, so it holds the text as uploaded and
 the title as `put` stores it, and the chunks a tag filter reads carry the tags of the
-row. A listing that changes every revision and no text, such as a site deploy, therefore
-costs one document row a document.
+row. So is a copy whose row does not store `imported`: a row written alone keeps the
+class it holds, and the whole write stores `imported` on the row and on each chunk. A
+listing that changes every revision and no text, such as a site deploy, therefore costs
+one document row a document.
 
 The cap is one count of the source's live copies before the write,
 with no lock between the two: puts of new documents in flight together can each count
@@ -3392,9 +3394,12 @@ offers, and reads the item names, labelled rows and decisions only once its hash
 - the grants it offers: each subject the caller may list granted read on a retiring
   copy's lineage whose people include someone losing reach, offered at viewer on the
   survivor's own namespace, a group's or `everyone`'s only when that is a collection,
-  with the other active sources at and under it that the consolidation does not retire
-  and their item counts, and the renewal dry run `grants.create` takes for it
-  (`collection_wide_ack.renew_for_grant`), read side by side. The grants are separate
+  with the other active sources at and under it that every reader of their namespace
+  reads (`source_passes.counts_shown`) and the consolidation does not retire, in the
+  namespaces the caller reads (`authz.readable_among`), and their item counts, and the
+  renewal dry run `grants.create` takes for it (`collection_wide_ack.renew_for_grant`),
+  read side by side. A source read per item or by its owner alone is not listed: a
+  grant opens of its copies only those an item's list admits. The grants are separate
   widenings, confirmed through `grants.create`: each keeps its own acknowledgement
   renewal, person check and audit row, and changes the grants the consolidation's hash
   covers, so the dialog runs the dry run again after it. A public grant is not offered;
@@ -5425,8 +5430,10 @@ a source stored collection-wide that holds its own credential and whose kind's
 tracker source with no private container excepted), and for a source assigned to a
 worker (its reader a worker, a push or a table) that declared `per_item` upstream rights
 or carries mail. A dry run answers what it exposes (read through the source's credential
-for a kind `_EXPOSURE_READERS` names, `notion_paths` for a page store; else the roots
-its items name and the copies it stores, `exposure.stored_exposure`), its readers
+for a kind `_EXPOSURE_READERS` names, `notion_paths` for a page store; a mail source's
+mailboxes, each with the member count its worker last reported complete and the threads
+it holds, `mail_access.exposure`; else the roots its items name and the copies it
+stores, `exposure.stored_exposure`), its readers
 (`server/identity/app/collection_readers.py`: the live grants of the collection and the
 collections above it as `sharing.reach_map` reads them, each group expanded through its
 members, a grant whose role ranks no read left out, a grant to `everyone` read as every
@@ -5511,17 +5518,21 @@ acknowledgement its readers outgrew. An add starts its index first.
 
 The acknowledged hash binds the roots, so a change that adds one outgrows the
 acknowledgement (`outgrown`, by `exposure.adds_root` over the roots the source's items
-name). An assignment that does registers again, as a new one would, and its preview
-states the acknowledgement the row is stored with until a person sends the hash, from
-the same decision (`assigned_sources._asks`). An update that does (a native source's
-item change, a chat source's channels) stamps the source due in the same row
-(`regrown`), since an update takes no acknowledgement beside another change. Removing
-roots keeps the acknowledgement. Every such stamp, a registration's and a grant's too,
-goes through `stored_due`: once every live process keeps acknowledgements it stores
-`ack_due_at` now, which withholds the source at once; before that it stores no deadline
-and drops the acknowledgement the source outgrew, since one held with no deadline reads
-`ok`, so no replica withholds a source an older one serves, and the first stamp pass
-after the mark gives it the grace deadline.
+name, or a mail source's mailboxes before and after the change). An assignment that does
+registers again, as a new one would, and its preview states the acknowledgement the row
+is stored with until a person sends the hash, from the same decision
+(`assigned_sources._asks`). An update that does (a native source's item change, a chat
+source's channels) stamps the source due in the same row (`regrown`), since an update
+takes no acknowledgement beside another change; a card edit that adds a mailbox stamps
+it under the same lease, before its card write (`stamp_mailboxes`), so a card write that
+fails after the stamp leaves the source stamped, and its answer's `applied` names the
+stamp. Removing roots keeps the acknowledgement. Every such stamp, a registration's and
+a grant's too, goes through `stored_due`: once every live process keeps acknowledgements
+it stores `ack_due_at` now, which withholds the source at once, so a card edit that adds
+a mailbox hides the source from every reader until a person renews the acknowledgement;
+before that it stores no deadline and drops the acknowledgement the source outgrew,
+since one held with no deadline reads `ok`, so no replica withholds a source an older
+one serves, and the first stamp pass after the mark gives it the grace deadline.
 
 `access_rule.acknowledgement` (`collection_wide_ack.state`) states, from the stored row
 alone, whether a collection-wide source takes an acknowledgement and where it stands:

@@ -58,7 +58,7 @@ from server.memory.domain.capture_review import is_capture, live_peers, split_pe
 from server.memory.domain.proposal_policy import ProposalPolicy, parse_policy
 from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.temporal_sql import VALUE_STATUSES
-from server.memory.domain.trust import hash_is_set, is_valid_actor, subject_of
+from server.memory.domain.trust import author_of, hash_is_set, is_valid_actor
 from server.memory.store import protection_gate
 from server.observability import degradations
 from server.settings import settings
@@ -524,7 +524,7 @@ async def _accepts_own(org: str, namespace: str, decider: Decider, picked: dict[
     if reviewer is None or not reviewer.own_call:
         return False
     proposers = {
-        subject_of(actor)
+        author_of(actor)
         for row in picked.values()
         if not isinstance(row, DecideResult)
         and is_valid_actor(actor := str(row.actor or ""))
@@ -864,7 +864,7 @@ def _refusal(
     if decision == "accept":
         if decider.reviewer is not None:
             known = is_valid_actor(proposer)
-            if decider.reviewer.independent_of({subject_of(proposer)} if known else ()):
+            if decider.reviewer.independent_of({author_of(proposer)} if known else ()):
                 return _bound_accept(row, sent, checks), ""
             if not mine and known and own:
                 return _bound_accept(row, sent, checks), SELF_ACCEPTED

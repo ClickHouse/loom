@@ -350,12 +350,19 @@ async def generations(client: ch.ContentShardClient, org_id: int, ns_id: int) ->
 
 
 async def centres(
-    client: ch.ContentShardClient, org_id: int, ns_id: int, model: str, generation: int
+    client: ch.ContentShardClient,
+    org_id: int,
+    ns_id: int,
+    model: str,
+    generation: int,
+    *,
+    level: int = FINE,
 ) -> Centres:
-    """Generation `generation`'s fine centres under `model`, the newest row of each list."""
+    """Generation `generation`'s centres at `level`, the fine ones by default, under
+    `model`, the newest row of each list."""
     rows = await client.query_all(
         _CENTRES,
-        {**_key(org_id, ns_id), "model": model, "generation": generation, "level": FINE},
+        {**_key(org_id, ns_id), "model": model, "generation": generation, "level": level},
     )
     return centres_of(generation, [(int(r["list"]), r["centre"], float(r["scale"])) for r in rows])
 

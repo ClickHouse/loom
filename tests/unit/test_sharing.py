@@ -1913,7 +1913,7 @@ def test_a_tree_write_whose_reply_is_lost_still_moves_the_watermark(
         moved.append(kind)
 
     monkeypatch.setattr(collections, "collections_change", _claim)
-    monkeypatch.setattr(collections, "resolve_subject", lambda: "user:alice")
+    monkeypatch.setattr(collections, "resolve_subject", lambda _org: "user:alice")
     monkeypatch.setattr(collections.collections_repo, "fetch", _fetch)
     monkeypatch.setattr(collections.collections_repo, "children", _children)
     monkeypatch.setattr(collections.collections_repo, "write", _lost)

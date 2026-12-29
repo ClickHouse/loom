@@ -29,13 +29,19 @@ from typing import Any, Final
 from server.auth import alias_rows, aliases, namespace_labels, namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
 from server.code.app.index import erasing
+from server.code.app.index.entry_lock import check_held
 from server.code.app.index.retire import code_tables_keyed_by_namespace, refresh_code_views
 from server.core import grant_cache, keyed_hash, leases, pg, pg_groups
-from server.core.ch import decision_reads, own_write_reads, sequential_reads
+from server.core.ch import (
+    checked_attempts,
+    decision_reads,
+    own_write_reads,
+    sequential_reads,
+)
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BackendUnavailableError, caller_text
-from server.core.listed_names import quoted_name, quoted_scope
+from server.core.listed_names import leading_names, quoted_name, quoted_scope
 from server.core.naming import (
     every_key_name,
     is_mirror_name,
@@ -356,10 +362,17 @@ async def names_the_users(org: str, user_ids: Sequence[str]) -> Callable[[Mappin
     registry and the links, whose copies and the aliases' run before the task copy: the
     holders read raises `mode_steps.StepOpen` until the links' and the aliases' copies
     have passed, the tie read of the registry head has no guard, so the caller requires
-    that copy passed, and a failed read raises. With no user, no directory read and no
-    task matches."""
-    spellings = sorted({s for user_id in user_ids for s in await folded_spellings(org, user_id)})
-    return pg_steps.names_the_user(spellings)
+    that copy passed, and a failed read raises. A user id that more pairs of handle and
+    address name than the spellings read takes (`aliases.TooManySpellings`) is matched
+    under the id alone, which every list of a user's spellings holds, so the boot goes
+    on. With no user, no directory read and no task matches."""
+    spellings: set[str] = set()
+    for user_id in user_ids:
+        try:
+            spellings.update(await folded_spellings(org, user_id))
+        except aliases.TooManySpellings:
+            spellings.add(user_id.lower())
+    return pg_steps.names_the_user(sorted(spellings))
 
 
 async def _step_delete_search_misses_by_user(org: str, user_id: str) -> int:
@@ -375,6 +388,14 @@ async def _step_delete_code_search_trace_by_user(org: str, user_id: str) -> int:
     made with a token of any of the user's spellings (`CODE_CALLER`)."""
     return await ledger_steps.delete_code_search_trace_by_user(
         org, user_id, await folded_spellings(org, user_id)
+    )
+
+
+async def _step_delete_search_trace_log_by_user(org: str, user_id: str) -> int:
+    """The search traces whose reader (`actor`) names the user under any of their
+    spellings (`SEARCH_TRACE_READER`)."""
+    return await ledger_steps.delete_search_trace_log_by_user(
+        org, await folded_spellings(org, user_id)
     )
 
 
@@ -613,15 +634,19 @@ async def _step_recompute_kinds_of_user(org: str, user_id: str) -> int:
 
 async def _step_delete_code_links_by_user(org: str, user_id: str) -> int:
     """The user's code links, erased under the link worker's queue lease, which every
-    cursor write is under: no pass then publishes a cursor it read before the erasure."""
+    cursor write is under: no pass then publishes a cursor it read before the erasure.
+    Nor does the step send a write once it lost the lease: under Postgres it deletes the
+    other versions of a cursor, one a worker wrote since among them."""
     async with queue_lease(wait_s=_LINK_PASS_WAIT_S):
-        return await memory_steps.delete_code_links_by_user(org, user_id)
+        with checked_attempts(check_held):
+            return await memory_steps.delete_code_links_by_user(org, user_id)
 
 
 async def _step_delete_code_links_by_ns(org: str, namespace: _NS) -> int:
     """The namespace's code links, as `_step_delete_code_links_by_user`."""
     async with queue_lease(wait_s=_LINK_PASS_WAIT_S):
-        return await memory_steps.delete_code_links_by_namespace(org, namespace)
+        with checked_attempts(check_held):
+            return await memory_steps.delete_code_links_by_namespace(org, namespace)
 
 
 async def _step_delete_living_documents_by_user(org: str, user_id: str) -> int:
@@ -827,7 +852,8 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     with `MutationsAhead`. Each counts the attempt: a mutation of the step's own or another
     writer's that keeps failing, or other writers' that never leave the tables idle, end
     the saga abandoned for a person to see. With none of them left, the step purges once
-    more, then fails, and the saga runs it again, which finds the key by its history."""
+    more, then fails counting the records left, as a Loom error, whose text the ledger
+    keeps, and the saga runs it again, which finds the key by its history."""
     own = (await proven_steps.proven_records(org, await folded_spellings(org, user_id))).own()
     every = [(ns, *_PROVEN_IDENTITY, k) for ns, k in sorted(own)]
     if not every:
@@ -857,7 +883,7 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
         if await _mutations_waited(tag, deadline):
             idle = False
         elif idle:
-            raise RuntimeError(unconfirmed)
+            raise BackendUnavailableError(unconfirmed)
         else:
             idle = True
 
@@ -1427,11 +1453,12 @@ async def _step_forget_optout_adder_by_user(org: str, user_id: str) -> int:
     blanked under the namespace's directory claim, the whole row carried. The entries
     stay: a person's opt-out outlives the admin who recorded it. The entries blanked. A
     list this build does not read (a newer build's) stops no other: the step blanks every
-    list it reads, then fails, so a later run reaches the rest. A replay of a completed
-    erasure names the second it completed in (`completed`): an entry the user added in a
-    later second is a new write and keeps its adder. The head's rewrite takes a second
-    above the row and never the clock (`keep_date`), so the row keeps the date of its last
-    writer, which the check after a Postgres failover reads."""
+    list it reads, then fails counting such lists (`_left_unread`), so a later run
+    reaches the rest. A replay of a completed erasure names the second it completed in
+    (`completed`): an entry the user added in a later second is a new write and keeps its
+    adder. The head's rewrite takes a second above the row and never the clock
+    (`keep_date`), so the row keeps the date of its last writer, which the check after a
+    Postgres failover reads."""
     forms = frozenset(ledger_steps.requester_forms(await folded_spellings(org, user_id)))
     through = completed()
     with own_write_reads():
@@ -1440,13 +1467,14 @@ async def _step_forget_optout_adder_by_user(org: str, user_id: str) -> int:
     def edit(held: dict[str, Any] | None) -> dict[str, Any] | None:
         return held and {**held, OPT_OUT: forget_adder(held.get(OPT_OUT), forms, through)[0]}
 
-    blanked, unread = 0, 0
+    blanked = 0
+    unread: list[str] = []
     for namespace in sorted(listed):
         try:
             if not forget_adder(listed[namespace], forms, through)[1]:
                 continue
         except ValueError:
-            unread += 1
+            unread.append(namespace)
             continue
         async with account_change(org, namespace):
             with own_write_reads():
@@ -1454,7 +1482,7 @@ async def _step_forget_optout_adder_by_user(org: str, user_id: str) -> int:
             try:
                 stored, n = forget_adder((row or {}).get(OPT_OUT), forms, through)
             except ValueError:
-                unread += 1
+                unread.append(namespace)
                 continue
             if row is None or n == 0:
                 continue
@@ -1464,7 +1492,12 @@ async def _step_forget_optout_adder_by_user(org: str, user_id: str) -> int:
             )
             blanked += n
     if unread:
-        raise ValueError(f"{unread} attribution opt-out lists did not read")
+        raise _left_unread(
+            org,
+            [quoted_name(namespace) for namespace in unread],
+            "1 attribution opt-out list did not read",
+            "attribution opt-out lists did not read",
+        )
     return blanked
 
 
@@ -1490,18 +1523,47 @@ async def _step_forget_accountable_by_user(org: str, user_id: str) -> int:
     then each older ClickHouse version that still names them deleted. The bindings stay
     and admit nothing. A row whose audience admission does not read (a newer build's, or
     a corrupt one) may name them too: the step rewrites and deletes all it reads, then
-    fails naming each such source, so a run on a build that reads it reaches the rest.
+    fails counting such sources (`_left_unread`), so a run on a build that reads it
+    reaches the rest.
     Under the Postgres authority the registry is a head, which a Postgres restore takes
     back: the step marks nothing in the ledger row, so it runs whenever the erasure does."""
     spellings = await folded_spellings(org, user_id)
     rewritten, unread = await forget_accountable(org, spellings)
     deleted = await source_version_steps.delete_replaced_accountable(org, spellings)
     if unread:
-        named = ", ".join(
-            f"{quoted_name(namespace)}/{quoted_name(name)}" for namespace, name in unread
+        raise _left_unread(
+            org,
+            [f"{quoted_name(namespace)}/{quoted_name(name)}" for namespace, name in unread],
+            "1 source holds an audience admission that did not read",
+            "sources hold an audience admission that did not read",
         )
-        raise ValueError(f"the audience admissions of {named} did not read")
     return rewritten + deleted
+
+
+def _left_unread(org: str, written: Sequence[str], one: str, many: str) -> BackendUnavailableError:
+    """What a user step fails with once it left as they are the rows it does not read,
+    `written` naming each as a log line holds it (`quoted_name`): a text that says how
+    many they are and names none, as a Loom error, whose text the ledger keeps. `one` is
+    what the text says of one such row, `many` what it says of several after their count.
+    The ledger row and the `erasure.failed` audit row carry the text to every reader of a
+    user erasure, an admin of the org among them (`authz.org_wide_admin`), from whom an
+    org-wide read hides some namespaces (`context.org_wide_read_hidden`), and the step
+    reads rows of every namespace. So the server log alone names them, in one warning
+    written here: the erasure, the org and each row as `written` names it, the leading
+    ones within the bound on listed names and the count of the rest (`leading_names`)."""
+    count = len(written)
+    what = one if count == 1 else f"{count} {many}"
+    listed, more = leading_names(written)
+    log.warning(
+        "erasure %s: in org %s %s: %s%s",
+        current_saga()[0],
+        quoted_name(org),
+        what,
+        listed,
+        f" and {more} more" if more else "",
+    )
+    where = "it" if count == 1 else "as many of them as one line holds"
+    return BackendUnavailableError(f"{what} and may name the user; the server log names {where}")
 
 
 async def _step_rewrite_org_identity_members_by_user(org: str, user_id: str) -> int:
@@ -1639,13 +1701,14 @@ async def _scrub_document_people(org: str, spellings: Sequence[str], sleep: _Sle
     the step waits out the writes of the addresses it rewrote (`_wait_out_writes`), looks
     again, and rewrites again, until a read finds no name. StepClaimBusy, with no holder,
     when the read after `_PEOPLE_PASSES` rewrites still finds one: the saga runs the step
-    again, and the server log names how many addresses and which namespaces. A run that
-    finds no name waits out no write, a resumed one too; its Postgres rewrite still waits
-    out the publishers an earlier run left (`scrub_pg_document_people`). Recovery's
-    stale threshold counts from the saga's last checkpoint, not from the end of a rewrite,
-    and `loom erasure-re-verify --resume` and a legal hold's release leg run the step
-    under no threshold: a write the run before met less than a claim's TTL and the margin
-    before the resume can store the name after this run ends, and a later
+    again, and the server log names how many addresses and which namespaces, the leading
+    ones within the bound on listed names and the count of the rest (`leading_names`). A
+    run that finds no name waits out no write, a resumed one too; its Postgres rewrite
+    still waits out the publishers an earlier run left (`scrub_pg_document_people`).
+    Recovery's stale threshold counts from the saga's last checkpoint, not from the end
+    of a rewrite, and `loom erasure-re-verify --resume` and a legal hold's release leg
+    run the step under no threshold: a write the run before met less than a claim's TTL
+    and the margin before the resume can store the name after this run ends, and a later
     `loom erasure-re-verify --completed-since` with `--resume` rewrites it. The versions
     rewritten."""
     rewritten, step = 0, current_saga()[1]
@@ -1672,12 +1735,14 @@ async def _scrub_document_people(org: str, spellings: Sequence[str], sleep: _Sle
         with sequential_reads(), step_scope(f"{step}#{run}.{rewrites}"):
             rewritten += await living_steps.scrub_document_people(org, spellings)
         await _wait_out_writes(org, named, sleep)
+    scopes, more = leading_names(sorted({quoted_scope(org, ns) for ns, _ in named}))
     log.warning(
-        "erasure %s: %d document addresses still name the user after %d rewrites, in %s",
+        "erasure %s: %d document addresses still name the user after %d rewrites, in %s%s",
         current_saga()[0],
         len(named),
         _PEOPLE_PASSES,
-        ", ".join(sorted({quoted_scope(org, ns) for ns, _ in named})),
+        scopes,
+        f" and {more} more namespaces" if more else "",
     )
     raise StepClaimBusy(
         f"documents still name the user after {_PEOPLE_PASSES} rewrites: writes in flight"
@@ -2821,6 +2886,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("pg_run_read_items.delete", _step_delete_pg_run_read_items_by_user),
     ("answer_feedback.delete", _step_delete_answer_feedback_by_user),
     ("decision_strata.delete", _step_delete_decision_strata_by_user),
+    ("search_trace_log.delete", _step_delete_search_trace_log_by_user),
     ("code_search_trace.delete", _step_delete_code_search_trace_by_user),
     ("live_handles.delete", _step_delete_live_handles_by_user),
     ("search_misses.delete", _step_delete_search_misses_by_user),

@@ -218,9 +218,11 @@ P_KEPT: tuple[Kept, ...] = (
         ["final:entity_canonical_map", "final:entity_decisions", "keeper:namespace_write_keys"],
         _IDENTITY,
     ),
-    # The nearest vectors of a write's peer candidates, and of a promotion's shared rows.
+    # The nearest vectors of a write's peer candidates, and of a promotion's shared rows. A
+    # new decision's verdict follows its answer (`set_after_answer`) and reads its peers
+    # itself, with no commit admitted against them.
     *_kept(
-        ("memory.set.if_match", "memory.pin", *_UPDATE, "memory.promote", _ACCEPT),
+        ("memory.set.if_match", "memory.pin", *_UPDATE, "memory.promote", _DECISION, _ACCEPT),
         ["final:memory_embeddings"],
         _VECTORS,
     ),
@@ -270,7 +272,7 @@ P_KEPT: tuple[Kept, ...] = (
     # The verdict's peers, the triples a revision links, a batch's keepers, and the
     # chunks, datasets and supersessions of a document.
     *_kept(
-        (*_SET, _PROPOSED, _DECISION, _ACCEPT),
+        (*_SET, _PROPOSED, _ACCEPT),
         _seq("memory.app.set_commit._pg_peer_rows", "memory_embeddings"),
         _VECTORS,
     ),
@@ -648,6 +650,9 @@ P_KEPT: tuple[Kept, ...] = (
                 "learnings_supporters",
             ),
             *_seq("erasure.store.ledger.open_user_erasures", "erasure_requests"),
+            # the same user's erasures that wait for a replay: this one takes their pinned
+            # hashes and ends those it covers
+            *_seq("erasure.store.ledger.waiting", "erasure_requests"),
             *_seq(
                 "erasure.store.refusals._record_sources",
                 "entity_summaries",

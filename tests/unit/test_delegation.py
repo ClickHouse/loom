@@ -351,7 +351,7 @@ async def test_an_answer_for_a_delegation_token_reads_as_the_person_and_ends_wit
     ttl = settings.auth_delegation_token_ttl_s
     parent = verify_token(_delegation_token(ttl_seconds=ttl))
     await runtime.authorize(parent, ORG, "a")
-    raw, _ = await runtime.answer_token(parent, ORG, ("a",), ["a"])
+    raw, _ = await runtime.answer_token(parent, ORG, ("a",), ["a"], jti=runtime.answer_jti())
     answer = verify_token(raw)
     assert (answer.act, answer.delegation_id) == ("sa:helpdesk", CONSENT)
     assert answer.ceiling_bound and answer.reads_as_creator and reader_subject(answer) == "alice"
@@ -386,7 +386,7 @@ async def test_an_answer_a_trusted_bot_asks_for_a_person_names_the_bot_and_the_p
         acting = dataclasses.replace(acting, creator="alice", ceiling_bound=True)
 
     async def answer_of(caller: AuthInfo) -> AuthInfo:
-        raw, _ = await runtime.answer_token(caller, ORG, ("a",), ["a"])
+        raw, _ = await runtime.answer_token(caller, ORG, ("a",), ["a"], jti=runtime.answer_jti())
         return verify_token(raw)
 
     answer = await answer_of(acting)
@@ -626,9 +626,9 @@ async def test_an_unreadable_classification_keeps_the_token_role_cap(world, monk
 @pytest.mark.asyncio
 async def test_a_cross_org_child_is_refused(world) -> None:
     assert "org" in await _refused(_login(), {"x": None}, org=OTHER)
-    # an org-wide parent names the org; the creator's grants there still decide
-    child = await _child(_login(org="*"), {"x": None}, org=OTHER)
-    assert child.org == OTHER and await _reaches(child, "x", org=OTHER)
+    # a parent of `*` claims no org's namespaces, so it mints a child in none, `*` included
+    for org in (OTHER, "*"):
+        assert "org" in await _refused(_login(org="*"), {"x": None}, org=org)
 
 
 @pytest.mark.asyncio

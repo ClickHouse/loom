@@ -291,11 +291,13 @@ class KnowledgeAddInput(PerItemInput, AudienceInput):
     # Built from: up to knowledge_derived_from_max (50 by default) source documents and the
     # revision of each this text was made from; the page is marked when one changes or is
     # deleted. Sending it replaces the stored list and stores the text as `derived` ([] as
-    # the writer's class); omitting it keeps the list. Sent with the text and class the
-    # document already holds, nothing is stored (`unchanged`) and the list still applies:
-    # naming a source's live revision clears its mark (a rebuild). Without
-    # expected_revision, a rebuild whose document another write changed in the meantime
-    # answers 409; send it again.
+    # the writer's class) unless the write declares another class; omitting it keeps the
+    # list. A write that keeps the text of a live document stored `imported` or
+    # `external`, or with no class, keeps that class whatever list it sends. Sent with the
+    # text and class the document already holds, nothing is stored (`unchanged`) and the
+    # list still applies: naming a source's live revision clears its mark (a rebuild).
+    # Without expected_revision, a rebuild whose document another write changed in the
+    # meantime answers 409; send it again.
     derived_from: list[DerivedFromIn] | None = Field(default=None, max_length=DERIVED_FROM_CEILING)
     # Documents this one replaces (supersession, renames): up to knowledge_replaces_max (10
     # by default) addresses in this namespace, or knowledge:<namespace>/<source_uri> in
@@ -324,14 +326,15 @@ class KnowledgeAddInput(PerItemInput, AudienceInput):
 
 
 class _DocumentWriteAnswer(BaseModel):
-    # What the call did: `published` (a new revision is live), `unchanged` (the live
-    # document already held what was sent; nothing was stored), `conflict` (the document
-    # changed since the read the call names, such as its `expected_revision`, or the write
-    # did not build on your draft; nothing was stored, see `current`), `deleted`,
-    # `updated` (knowledge.update_metadata stored a change), or, for an add or upsert,
-    # `draft` (under Agent drafts the write is held for a person's review; readers keep
-    # the live revision). Null from a server that does not report it, as `revision` and
-    # `written` are.
+    # What the call did: `published` (a new revision is live, also when the text is kept
+    # and a stricter class stored), `unchanged` (the live document already held what was
+    # sent; nothing was stored), `conflict`, `deleted`, `updated` or `draft`.
+    # `conflict`: the document changed since the read the call names, such as its
+    # `expected_revision`, or the write did not build on your draft; nothing was stored,
+    # see `current`. `updated`: knowledge.update_metadata stored a change. `draft`, for an
+    # add or upsert: under Agent drafts the write is held for a person's review; readers
+    # keep the live revision. Null from a server that does not report it, as `revision`
+    # and `written` are.
     outcome: Outcome | None = None
     # The live revision after the call; 0 when no document is live.
     revision: int | None = None
@@ -417,6 +420,11 @@ class KnowledgeUpsertInput(LabelFields, KnowledgeAddInput, PerItemOutcomeField):
     # The label columns the wire handler computed for the write (`labels.label_columns`),
     # which the document and its chunks store; empty keeps the head's. Never on the wire.
     _label_columns: dict[str, Any] = PrivateAttr(default_factory=dict)
+    # The live documents at the write's address, under the other name than the one it is
+    # stored under, that it replaces and its caller is served (`writes._labelled`): the
+    # write stores no weaker class than one of them holds for the same text
+    # (`writes._stored_class`). Never on the wire.
+    _replaced: tuple[Any, ...] = PrivateAttr(default=())
 
 
 class KnowledgeUpsertOutput(LabelReply, _TextWriteAnswer, AudienceEcho, PerItemRow, PerItemApplied):
@@ -487,6 +495,14 @@ class DecisionChangeOut(BaseModel):
     readable: bool
 
 
+class LinkAlert(BaseModel):
+    """Another hit in this search supersedes or contradicts this hit."""
+
+    relation: Literal["supersedes", "contradicts"]
+    # The other hit's evidence ref.
+    ref: str
+
+
 class _SearchHit(Evidence):
     model_config = ConfigDict(serialize_by_alias=True)
 
@@ -496,6 +512,10 @@ class _SearchHit(Evidence):
         if self.since is None:
             for name in _PAST_TIME_HIT_FIELDS:
                 data.pop(name, None)
+        if self.link_score is None:
+            data.pop("link_score", None)
+        if not self.link_alerts:
+            data.pop("link_alerts", None)
         if not self.glossary_name:
             data.pop("glossary_name", None)  # only a hit the glossary added carries it
         if not self.hidden_spans:
@@ -612,6 +632,10 @@ class _SearchHit(Evidence):
     # With `glossary`: the name of the query's definition this passage holds, which
     # brought it in after the ordinary hits; absent on an ordinary hit.
     glossary_name: str = ""
+    # Only on a passage added by link_graph. Orders the added passages among themselves.
+    link_score: float | None = None
+    # Explicit relations from other returned documents to this hit.
+    link_alerts: list[LinkAlert] = Field(default_factory=list)
     # True when the section is unanswered questions alone, or dated notes with no decision.
     noise: bool = False
     # The passages of the hit's document that reads leave out (comments, hidden markup,
@@ -945,6 +969,8 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # `live_sources`, `glossary`, `sources`, `kinds` and `date: "created"` are refused
     # with it. None = what is held now.
     known_as_of: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # Add passages one link from the hits and flag explicit replacements and conflicts.
+    link_graph: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Experimental: also return, after the hits, passages that hold another name of a
     # governed definition the query names (docs/features/knowledge.md). Default off.
     glossary: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
@@ -1038,6 +1064,7 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
         "live_sources": (
             "The connected-source search; search.query asks connected sources with live."
         ),
+        "link_graph": "Ranks neighbors of the document hits on the knowledge.search page.",
         "glossary": "A block of definitions after the hits, which a fused answer has no place for.",
         "glossary_namespaces": "The namespaces the glossary compares.",
         "include_hidden": "A person's HTTP-only option, refused to agents and over MCP.",
@@ -1051,6 +1078,12 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
         if len(set(named)) != len(named):
             raise ValueError("live_sources names a source more than once")
         return v
+
+    @model_validator(mode="after")
+    def _links_need_current_relevance(self) -> KnowledgeSearchInput:
+        if self.link_graph and (self.known_as_of is not None or self.order == "recent"):
+            raise ValueError("link_graph requires a present-time search ordered by relevance")
+        return self
 
     @model_validator(mode="after")
     def _glossary_namespaces_need_glossary(self) -> KnowledgeSearchInput:
@@ -1383,8 +1416,9 @@ class KnowledgeBulkAddInput(PerItemInput, AudienceInput, PerItemOutcomeField):
     # result) or `imported`. The server decides every other class.
     source_class: str | None = None
     # True skips an entry whose live document has the same title, description, content,
-    # tags and metadata and names it in `unchanged`; with or without it an entry
-    # replaces the document at its `source_uri`. False (the default) writes every entry.
+    # tags and metadata and the class the entry would store, and names it in `unchanged`;
+    # with or without it an entry replaces the document at its `source_uri`. False (the
+    # default) writes every entry.
     replace: bool = False
 
 
@@ -2010,14 +2044,17 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     abstain: bool = False
     # Why it abstained: `budget_capped` (over the cost cap), `llm_disabled`
     # (LOOM_LLM_PROVIDER=none), `no_chunks` (nothing to read), `needs_clarification`,
-    # `ambiguous`, `invalid_plan` (see `clarification`) or `empty_answer`.
+    # `ambiguous`, `invalid_plan` (see `clarification`), `empty_answer` or `timed_out`
+    # (240 s). A synthesis that did not end within 240 s abstains `timed_out`: name fewer
+    # documents or a lower `max_windows`.
     abstain_reason: str = ""
     # ambiguous: the question to ask; invalid_plan: why no plan held; needs_clarification:
     # the dataset to approve (knowledge.dataset_approve); empty otherwise.
     clarification: Annotated[str, CONTENT] = ""
     # The calculation run over the datasets, cited in `answer` as `[knowledge.query#1]`.
     calculations: list[SynthesizeCalculation] = Field(default_factory=list)
-    # LLM that wrote the notes and the answer; empty when it abstained before any call.
+    # LLM that wrote the notes and the answer; empty when it abstained before any call or
+    # at its time bound.
     model: str = ""
     # Hidden text
     # Chunks of the named documents whose text the original hid, not read.

@@ -788,18 +788,21 @@ _MIRROR_ONLY = {
     "server/knowledge/workers/vector_method_watch.py",
     "server/live/app/fresh.py",  # a mirrored copy is re-read under its registration's id and access list
     "server/llm/endpoint_posture.py",  # a mirror's copies are restricted whatever the directory says
+    # an act on a decision in a mirror picks again the item that decision is read through;
+    # a code store holds no decision
+    "server/memory/app/decision_cascade.py",
     "server/memory/app/decision_evidence.py",  # a mirrored copy's turns are read as private work, with sequential consistency
-    # a mirror's document is not mined: it is read through its own access list, which no
-    # decision row carries; a code store holds code chunks and no document
+    # a collection's per-item decisions are read from its one live mirror, and a mirror has
+    # none of its own
+    "server/memory/app/decision_mirror.py",
+    # a mirror's document is mined into the mirror, each decision read through its item's
+    # list; a code store holds code chunks and no document
     "server/memory/app/decision_extract.py",
     "server/memory/app/labels.py",  # a write made from a mirror's items is refused: each item has its own readers, which no label holds
     "server/memory/app/read_receipts.py",  # a mirrored document a read holds is noted as a served item, by its mirror and address
     "server/memory/app/run_reads.py",  # a run's read of a mirror is kept with the run that read it, for a write label's item evidence
     "server/observability/events.py",  # `write_private_event`
     "server/observability/otel_probes.py",  # only a recheck files a live leg under a mirror
-    # its docstring names the helper where it states the rule of a leg that leaves out a
-    # mirror's documents; the module reads no name
-    "server/workers/derivation_census.py",
 }
 
 

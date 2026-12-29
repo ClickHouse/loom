@@ -391,7 +391,7 @@ async def test_short_lists_read_their_postings_and_at_most_a_granule_more_a_rang
             assert len(await _arm(c, org_id, on, plan)) == 6 * len(on)
     client = ch_client_from_env()
     try:
-        client.command("SYSTEM FLUSH LOGS")
+        client.command("SYSTEM FLUSH LOGS query_log")
         [(read,)] = client.query(
             "SELECT sum(read_rows) FROM system.query_log WHERE type = 'QueryFinish' "
             "AND splitByChar(' ', log_comment)[1] = {tag:String} AND event_date >= yesterday()",
@@ -495,7 +495,7 @@ async def test_a_list_cut_where_a_level_ends_scans_its_own_range_beside_longer_s
     assert len(found) == 32 + 3
     client = ch_client_from_env()
     try:
-        client.command("SYSTEM FLUSH LOGS")
+        client.command("SYSTEM FLUSH LOGS query_log")
         [(read,)] = client.query(
             "SELECT sum(read_rows) FROM system.query_log WHERE type = 'QueryFinish' "
             "AND splitByChar(' ', log_comment)[1] = {tag:String} AND event_date >= yesterday()",

@@ -7,7 +7,8 @@ answers what the source exposes (`Exposure`, from the kind's own read or `stored
 and the readers who would read it, and `ack_hash` binds both, so a confirmation after the
 roots or the readers changed is refused, while a page added under a known root is not. A
 worker, push or table source declares instead whether its upstream restricts items at all
-(`upstream_rights`), and acknowledges only when it says `per_item`.
+(`upstream_rights`), and acknowledges only when it says `per_item` or it carries mail,
+whose mailboxes are its roots (`mailbox_exposure`).
 
 A source that takes an acknowledgement or a declaration it lacks is due (`ack_state`). Its
 deadline is its stored `ack_due_at`: before it the source serves, from it the source is
@@ -27,6 +28,7 @@ from server.core.hashing import sha256_text
 from server.knowledge.domain import kinds
 from server.knowledge.domain.assigned_source import with_ack_options
 from server.knowledge.domain.kinds.base import Exposure, ExposureRoot, Support, exposure_of
+from server.knowledge.domain.mail_guard import member_report
 from server.knowledge.domain.source_contract import Word
 from server.knowledge.domain.sources import (
     MIRROR_ACCESS,
@@ -196,12 +198,59 @@ def source_roots(src: KnowledgeSource) -> list[ExposureRoot]:
     return item_roots(src.items)
 
 
-def adds_root(held: KnowledgeSource, row: KnowledgeSource) -> bool:
-    """Whether `row`, a change of `held`, names a root `held` does not (`source_roots`):
-    what it exposes grew past what an acknowledgement of `held` covered. A removed root
-    only narrows it."""
-    before = {r.id for r in source_roots(held)}
-    return any(r.id not in before for r in source_roots(row))
+def root_ids(src: KnowledgeSource, mailboxes: Sequence[str] = ()) -> set[str]:
+    """The ids of the roots `src` exposes: a mail source's `mailboxes`, as its card names
+    them (`mailbox_exposure`), any other's its items' (`source_roots`)."""
+    return set(mailboxes) if mailboxes else {r.id for r in source_roots(src)}
+
+
+def adds_root(
+    held: KnowledgeSource,
+    row: KnowledgeSource,
+    *,
+    held_mailboxes: Sequence[str] = (),
+    mailboxes: Sequence[str] = (),
+) -> bool:
+    """Whether `row`, a change of `held`, names a root `held` does not (`root_ids`, a mail
+    source's mailboxes before and after the change): what it exposes grew past what an
+    acknowledgement of `held` covered. A removed root only narrows it."""
+    return bool(root_ids(row, mailboxes) - root_ids(held, held_mailboxes))
+
+
+def mailbox_exposure(
+    mailboxes: Sequence[str],
+    entries: Mapping[str, Mapping[str, Any]],
+    threads: Mapping[str, int] | None,
+) -> Exposure:
+    """What a mail source exposes: each of its `mailboxes` a root, with the members its
+    worker last reported in a complete listing of it (`entries`, the sync state's mailbox
+    entries; None before one) and the threads the source holds that name it (`threads`,
+    by the mailbox a thread's copy names; None when not counted). A thread that names none
+    of them, received only by Bcc or through an alias (key ''), or from a mailbox the
+    card no longer names, is counted under no root (`other`). Complete, since the
+    mailboxes are the source's own; no mailbox is reported narrower, since a provider
+    tells no one else who opens it."""
+    held = threads or {}
+    roots = [
+        ExposureRoot(
+            address,
+            "",
+            "mailbox",
+            None if threads is None else held.get(address, 0),
+            members=_members(entries.get(address)),
+        )
+        for address in mailboxes
+    ]
+    named = set(mailboxes)
+    other = sum(n for address, n in held.items() if address not in named)
+    counted = sum(r.items or 0 for r in roots) + other
+    return exposure_of(roots, other=other, counted=counted, complete=True, every_root=True)
+
+
+def _members(entry: Mapping[str, Any] | None) -> int | None:
+    """A mailbox's member count from its latest complete report; None with none."""
+    report = member_report(entry)
+    return report.count if report is not None else None
 
 
 def stored_exposure(roots: Iterable[ExposureRoot], *, counted: int) -> Exposure:
@@ -214,11 +263,14 @@ def stored_exposure(roots: Iterable[ExposureRoot], *, counted: int) -> Exposure:
 
 def summary(exposure: Exposure) -> dict[str, Any]:
     """What an acknowledgement keeps of the exposure it was given for: the first
-    SUMMARY_ROOTS roots with their titles and counts, and the counts of the rest. No title
-    of an item under a root."""
+    SUMMARY_ROOTS roots with their titles and counts (a mailbox's members included), and
+    the counts of the rest. No title of an item under a root, nor any member's address."""
     shown = exposure.roots[:SUMMARY_ROOTS]
     return {
-        "roots": [{"id": r.id, "title": r.title, "kind": r.kind, "items": r.items} for r in shown],
+        "roots": [
+            {"id": r.id, "title": r.title, "kind": r.kind, "items": r.items, "members": r.members}
+            for r in shown
+        ],
         "more_roots": exposure.more_roots + len(exposure.roots) - len(shown),
         "other": exposure.other,
         "counted": exposure.counted,
@@ -275,10 +327,12 @@ __all__ = [
     "due_at",
     "due_counts",
     "item_roots",
+    "mailbox_exposure",
     "names_mail",
     "needs_ack",
     "needs_declaration",
     "past_due",
+    "root_ids",
     "source_roots",
     "stored_exposure",
     "summary",

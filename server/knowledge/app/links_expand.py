@@ -67,6 +67,8 @@ class Expanding:
     applied: tuple[Applied, ...]
     failed: Exception | None = None
     expired: bool = False
+    # Internal ranking reads follow whichever of their relations a namespace has.
+    registered_only: bool = False
 
 
 # Resolves the namespaces whose hits a search may serve, once a check needs them.
@@ -158,20 +160,21 @@ async def _unregistered(
 
 
 def following(
-    ixs: Mapping[str, RelationIndex], names: Sequence[str] | None
+    ixs: Mapping[str, RelationIndex], names: Sequence[str] | None, *, registered_only: bool = False
 ) -> dict[str, Following]:
     """How the items shown in each namespace of `ixs` follow the relation `names` in both
     directions, as `knowledge.get` there reads them. A namespace whose registry lacks
     one of the names is left out, as the fetch there refuses it, so its hits carry no
-    linked item."""
+    linked item. An internal ranking read (`registered_only`) instead follows the
+    names the namespace registers."""
     if names is None:
         return {ns: Following(ix) for ns, ix in ixs.items()}
-    folded = [relations.fold(name) for name in names]
-    return {
-        ns: Following(ix, tuple(item_links_read.stored_pairs(ix, names, "both")))
-        for ns, ix in ixs.items()
-        if all(fold in ix.spellings for fold in folded)
-    }
+    follows = {}
+    for ns, ix in ixs.items():
+        known = [name for name in names if relations.fold(name) in ix.spellings]
+        if known and (registered_only or len(known) == len(names)):
+            follows[ns] = Following(ix, tuple(item_links_read.stored_pairs(ix, known, "both")))
+    return follows
 
 
 def _hit_at(hit: Any, namespace: str) -> HitAt:
@@ -225,7 +228,11 @@ async def decorate(
     try:
         async with budget:
             with query_tag(QUERY_TAG), plain_reads():
-                follows = following(await _registries(org, shown), expanding.req.relations)
+                follows = following(
+                    await _registries(org, shown),
+                    expanding.req.relations,
+                    registered_only=expanding.registered_only,
+                )
                 if not follows:
                     # No hit's namespace registers the relations sent: no hit carries a
                     # linked item, so no scope is built and no link is read.
@@ -274,13 +281,16 @@ def shed_linked(
     before any hit (`ReplyShape.shed`): first its `linked`, its `linked_cut` then counting
     them with the links past them and keeping the fetch that reads them all from the
     first, rendered by `render` for the connection; then that cut, which leaves the hit as
-    a search without `expand` serves it. None for a hit that carries neither."""
+    a search without `expand` serves it. Shed graph alerts before a budget can drop
+    the hit they name."""
     if not isinstance(hit, dict):
         return None
     if not hit.get("linked"):
-        if "linked_cut" not in hit:
-            return None
-        return {k: v for k, v in hit.items() if k != "linked_cut"}
+        if "linked_cut" in hit:
+            return {k: v for k, v in hit.items() if k != "linked_cut"}
+        if hit.get("link_alerts"):
+            return {k: v for k, v in hit.items() if k != "link_alerts"}
+        return None
     shown = len(hit["linked"])
     held = hit.get("linked_cut")
     if isinstance(held, dict):

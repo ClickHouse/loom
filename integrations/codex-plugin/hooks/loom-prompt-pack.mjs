@@ -13,8 +13,8 @@
 // names the checkout's remotes and no prompt text). `on`: the prompt is searched in
 // whatever index the lookup matched to the checkout. `off`: no request.
 //
-// Select one bounded lookup for a qualifying indexed-code question: symbol,
-// callers or impact for a clear named target, otherwise search. Self-contained
+// Select a bounded lookup for a qualifying indexed-code question. A compact
+// traceback comparison reads two definitions in one batch. Self-contained
 // and local-only tasks skip it. In compact mode LOOM_PROMPT_FOCUS=on
 // allows recent files to break ties and a verified inline read to retire
 // its exact location pointer. LOOM_PROMPT_OVERLAP=on lets reads break
@@ -117,6 +117,8 @@ import {
   checkPointer,
   codeLookup,
   editPointer,
+  definitionPathPointer,
+  dispatchPointer,
   requestsRecheck,
   lookupBody,
   packPayload,
@@ -125,6 +127,7 @@ import {
   pointerBlock,
   PROMPT_TIMEOUT_MS,
   renderPack,
+  tracebackText,
 } from "../lib/prompt-pack.mjs";
 import { symbolAnswerText } from "../lib/code-shunt.mjs";
 import { renderBlast } from "../lib/blast-radius.mjs";
@@ -200,8 +203,11 @@ function requestLookup(op, body, options) {
 
 function renderLookup(lookup, body, response, repo, token) {
   if (!response || response.abstain || response.ambiguous) return "";
+  if (lookup.dispatch) return dispatchPointer(lookup, response, repo, token);
   if (lookup.op === "code.edit_context") {
+    if (lookup.traceback) return tracebackText(lookup, response, repo, token);
     if (lookup.localRead) return editPointer(lookup.name, response, token);
+    if (lookup.definitions) return definitionPathPointer(lookup, response, repo, token);
     const flow = response.flow;
     if (flow?.status !== "found" || !Array.isArray(flow.hops) || !flow.hops.length) return "";
     const first = flow.hops[0];
@@ -363,6 +369,7 @@ async function main() {
         })
       : null;
   let text = sent ? sent.text : renderLookup(lookup, body, res, repo, token);
+  if (lookup.traceback && Date.now() >= until) text = "";
   if (body.connectivity && text && (res.partial || res.epistemic === "partial")) text = `Partial search. ${text}`;
   // Drop an oversized pointer whole. Truncating can change the path or hide uncertainty.
   if (lookup.compact) {

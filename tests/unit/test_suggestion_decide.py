@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import context as auth_context
 from server.core.ch import sequential_reads_active
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.memory.api.models_decision import SupersedeSkipped
@@ -329,7 +330,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(ops, "link_edge", w.link_edge)
     monkeypatch.setattr(decision_supersede, "supersede_keys", w.supersede_keys)
     monkeypatch.setattr(link_suggestions, "follow_beside_response", w.follow)
-    monkeypatch.setattr(ops, "edge_author", lambda: AUTHOR)
+    monkeypatch.setattr(auth_context, "caller_in", lambda _org: AUTHOR)
     monkeypatch.setattr(link_suggestions, "deciding_actor", lambda: ANA)
     monkeypatch.setattr(link_suggestions, "writer_actor", lambda: WRITER)
     scoped(monkeypatch, WHOLE_NAMESPACE)

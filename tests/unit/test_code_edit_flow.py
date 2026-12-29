@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any, Never
 
@@ -9,9 +10,10 @@ import pytest
 
 from server.code.api.models_symbol import CodeEditContextInput, CodeSymbolOutput
 from server.code.app.symbol import flow, handle_code_edit_context
-from server.code.domain.flow import inspect_body
+from server.code.domain.flow import Walk, inspect_body
 from server.code.domain.units import estimate_json_tokens
 from server.code.store.index.symbol_rank import _prefer_scip
+from server.core import ch
 from server.core.errors import ValidationError
 from tests.unit.code_edit_fakes import EditRepo, code_plane_on, edit_row
 
@@ -143,6 +145,66 @@ def test_ast_boundaries_keep_literals_and_ignore_comments_strings_and_nested_own
     ]
     assert facts.boundaries[-1]["snippet"] == '    table["job"]()'
     assert facts.calls == {(17, "choose"), (19, "regular")}
+
+
+@pytest.mark.parametrize(
+    ("path", "source", "form", "key"),
+    [
+        ("a.py", 'def run():\n    getattr(obj, # property\n        "send")', "reflection", "send"),
+        ("a.py", 'def run():\n    getattr( # receiver\n        "obj", name)', "reflection", ""),
+        ("a.py", 'def run():\n    __import__( # pkg\n        "jobs")', "dynamic_import", "jobs"),
+        ("a.py", 'def run():\n    table[ # key\n        "send"]()', "keyed_dispatch", "send"),
+        ("a.ts", 'function run() { Reflect.get(obj, /* name */ "send"); }', "reflection", "send"),
+        ("a.js", 'function run() { Reflect.get(/* obj */ "obj", key); }', "reflection", ""),
+        ("a.js", 'function run() { Reflect.get(...args, "fallback"); }', "reflection", ""),
+        ("a.js", 'function run() { import(/* chunk */ "jobs"); }', "dynamic_import", "jobs"),
+        ("A.java", 'void run() { Foo.class.getMethod(/* name */ "send"); }', "reflection", "send"),
+        (
+            "a.cpp",
+            'template<typename... Args> auto run(Args... args) { return py::getattr(/* params */ args..., "fallback"); }',
+            "reflection",
+            "",
+        ),
+        (
+            "a.cpp",
+            'auto run() { return py::getattr(obj, /* property */ "send"); }',
+            "reflection",
+            "send",
+        ),
+    ],
+)
+def test_boundary_keys_require_the_right_argument_or_subscript(
+    path: str, source: str, form: str, key: str
+) -> None:
+    lines = source.splitlines()
+    facts = inspect_body(edit_row("id", "run", path, end_line=9 + len(lines)), source)
+    (site,) = facts.boundaries
+    assert (site["form"], site["key"]) == (form, key)
+    offset = 1 if path.endswith(".py") else 0
+    assert (site["line"], site["snippet"]) == (10 + offset, lines[offset])
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        'table["send",]()',
+        'table["send", name]()',
+        'table["send", # extra\n        name]()',
+        'table["""send"""]()',
+        r'table["s\x65nd"]()',
+        r'getattr(obj, "s\x65nd")',
+        r'__import__("j\x6fbs")',
+        'getattr(*args, "fallback")',
+    ],
+)
+def test_unsupported_literal_keeps_the_boundary_without_a_key(call: str) -> None:
+    source = f"def run():\n    {call}"
+    facts = inspect_body(
+        edit_row("id", "run", "a.py", end_line=9 + len(source.splitlines())), source
+    )
+    (site,) = facts.boundaries
+    assert site["line"] == 11 and site["snippet"] == "    " + call.splitlines()[0]
+    assert site["key"] == "" and "selection" not in site
 
 
 async def test_path_keeps_direction_and_prefers_compiler_at_the_call(graph):
@@ -897,6 +959,126 @@ async def test_flow_batches_endpoint_metadata_and_rechecks_both_ends(graph, monk
     assert graph.file_reads == ["src/sink.py", "src/start.py"]
 
 
+@pytest.mark.parametrize("failure", ["", "caller", "target"])
+async def test_flow_reads_a_parser_caller_beside_its_new_target(
+    graph: Any, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    graph.node("start", "    middle()")
+    graph.node("middle", "    sink()")
+    graph.link("start", "middle")
+    graph.link("middle", "sink")
+    monkeypatch.setattr(ch, "pool_has_room", lambda slots: slots == 2)
+    together = asyncio.Barrier(2)
+    cancelled = asyncio.Event()
+    load = graph.symbols_by_ids
+    retained = flow._Read.retained
+
+    async def meet(role: str) -> None:
+        assert ch.statement_settings("SELECT 1").get("readonly") == 2
+        try:
+            await together.wait()
+            if role == failure:
+                raise OSError(role)
+            if failure:
+                await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    async def target(org: str, ns: str, ids: list[str], **kwargs: Any) -> Any:
+        if ids == ["middle"]:
+            await meet("target")
+        return await load(org, ns, ids, **kwargs)
+
+    async def caller(read: flow._Read, sid: str) -> str:
+        if sid == "start":
+            await meet("caller")
+        return await retained(read, sid)
+
+    monkeypatch.setattr(graph, "symbols_by_ids", target)
+    monkeypatch.setattr(flow._Read, "retained", caller)
+    async with asyncio.timeout(2):
+        if failure:
+            with pytest.raises(OSError, match=failure):
+                await run()
+            assert cancelled.is_set()
+        else:
+            assert (await run())["status"] == "found"
+            assert graph.bodies == ["start", "middle", "sink"]
+
+
+async def test_flow_loads_target_first_when_one_pool_slot_is_free(
+    graph: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    graph.node("start", "    middle()")
+    graph.node("middle")
+    graph.link("start", "middle")
+    read = flow._Read(graph, "o", "n")
+    await read.load(["start"])
+    original = read.retained
+    slots: list[int] = []
+
+    def room(count: int) -> bool:
+        slots.append(count)
+        return count <= 1
+
+    async def retained(sid: str) -> str:
+        assert "middle" in read.nodes
+        return await original(sid)
+
+    monkeypatch.setattr(ch, "pool_has_room", room)
+    monkeypatch.setattr(read, "retained", retained)
+    (hop,) = await read.layer(Walk("start", "sink"), 0)
+    assert hop["callee"] == "middle" and graph.bodies == ["start"]
+    assert slots == [2]
+
+
+@pytest.mark.parametrize("case", ["hidden", "unowned", "edge_limit", "source_limit", "missing"])
+async def test_forward_layer_does_not_speculate_on_source(
+    graph: Any, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    graph.node("start", "    middle()")
+    read = flow._Read(graph, "o", "n")
+    await read.load(["start"])
+    if case != "missing":
+        graph.link("start", "middle")
+    if case == "hidden":
+        graph.edges[0]["path"] = "private/start.py"
+    elif case == "unowned":
+        graph.edges[0]["from_qualified_name"] = "other"
+    elif case == "edge_limit":
+        read.remaining_edges = 1
+    elif case == "source_limit":
+        monkeypatch.setattr(flow, "_MAX_BODIES", 0)
+    assert await read.layer(Walk("start", "sink"), 0) == []
+    assert graph.bodies == []
+
+
+@pytest.mark.parametrize("joined", [False, True])
+async def test_missing_caller_text_is_verified_once_after_loading_the_target(
+    graph: Any, monkeypatch: pytest.MonkeyPatch, joined: bool
+) -> None:
+    graph.node("start", "    middle()")
+    graph.link("start", "middle")
+    if joined:
+        graph.rows.append(dict(graph.rows[-1], tier="scip", symbol_id="c_start", end_line=10))
+        graph.edges[0].update(tier="scip", from_symbol_id="c_start")
+    graph.node("middle")
+    body = graph.sources["start"]
+    graph.sources["start"] = ""
+    read = flow._Read(graph, "o", "n")
+    assert await read.endpoints(["start", "sink"]) == [["start"], ["sink"]]
+
+    async def verify(bodies: dict[str, str]) -> None:
+        assert "middle" in read.nodes and bodies == {"start": ""}
+        bodies["start"] = body
+
+    monkeypatch.setattr(read, "verify_missing", verify)
+    (hop,) = await read.layer(Walk("start", "sink"), 0)
+    assert hop["caller"] == "start" and hop["callee"] == "middle"
+    assert graph.bodies == ["start"]
+
+
 @pytest.mark.parametrize("name", ["start", "src/start.py::start"])
 async def test_new_compiler_id_can_change_a_previously_verified_site(graph, monkeypatch, name):
     graph.node("start", "    sink()")
@@ -1087,3 +1269,61 @@ async def test_external_flow_checks_both_sets_of_repair_queues(
         assert result["status"] == "found" and result["head"] == SHA
     assert reads == [False, change not in ("pending", "missing")]
     assert graph.generation == (1 if change in ("pending", "missing") else 2)
+
+
+@pytest.mark.parametrize(
+    ("body", "line"),
+    [
+        ('    actions = {"archive": store, "run": process}\n    return actions["run"](job)', 11),
+        (
+            "    actions = {\n        'archive': store,\n        'run': process,\n    }\n    actions['run'](job)",
+            13,
+        ),
+        ('    return {"run": process, "archive": store}["run"](job)', 11),
+    ],
+)
+def test_static_dispatch_names_the_selected_expression_without_making_a_call_edge(body, line):
+    source = "def start(job):\n" + body + "\n"
+    row = edit_row("id", "start", "src/jobs.py", end_line=9 + source.count("\n"))
+    facts = inspect_body(row, source)
+    assert facts.parsed and not facts.calls and not facts.sites
+    (site,) = facts.boundaries
+    assert site["key"] == "run" and site["selection"] == {"name": "process", "line": line}
+
+
+@pytest.mark.parametrize(
+    ("setup", "call"),
+    [
+        ('actions = {"run": process}', "actions[job]"),
+        ('actions = {"run": process}', 'actions["run",]'),
+        ('actions = {"run": process}', 'actions["run", job]'),
+        ('actions = {"run": process}', 'other["run"]'),
+        ('actions = {"run": process}', 'actions["unknown"]'),
+        ('actions = {"run": process, "run": drop}', 'actions["run"]'),
+        ('actions = {"run": process, **others}', 'actions["run"]'),
+        ('actions = {"run": process, job: drop}', 'actions["run"]'),
+        ('actions = {"run": process, "extra": fn()}', 'actions["run"]'),
+        ('actions = {"run": process, "r\\x75n": drop}', 'actions["run"]'),
+        ('actions = {"run": worker.process}', 'actions["run"]'),
+        ('actions = {"run": process}\n    actions.update(more)', 'actions["run"]'),
+        ('actions = {"run": process}\n    actions = other', 'actions["run"]'),
+        ('actions = {"run": process} if job else {}', 'actions["run"]'),
+        ('if job: actions = {"run": process}', 'actions["run"]'),
+        ('process=alt\n    actions = {"run": process}', 'actions["run"]'),
+        ('actions = {"run": job}', 'actions["run"]'),
+        ('actions = {"run": process}', 'actions[f"run"]'),
+        ('actions = {"run": process}', 'actions["""run"""]'),
+        ('actions = {"run": process}', 'actions["run"] if job else actions["run"]'),
+        ('actions = {"run": process}', 'mutate(actions) or actions["run"]'),
+        (
+            'actions = {"run": process, ' + "".join(f'"k{i}": other, ' for i in range(32)) + "}",
+            'actions["run"]',
+        ),
+    ],
+)
+def test_keyed_dispatch_leaves_uncertain_bindings_open(setup, call):
+    source = f"def start(job):\n    {setup}\n    return {call}(job)\n"
+    row = edit_row("id", "start", "src/jobs.py", end_line=9 + source.count("\n"))
+    facts = inspect_body(row, source)
+    assert facts.parsed and facts.boundaries
+    assert all("selection" not in site for site in facts.boundaries)

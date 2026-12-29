@@ -432,16 +432,18 @@ orgs, and one it may name loses their earlier tokens in each listed org that ver
 
 An event that fails a check answers 400 with its RFC 8935 code (`invalid_request`,
 `invalid_issuer`, `invalid_key`, `invalid_audience`); keys or stores that cannot be read
-answer 503 with `Retry-After: 30`, which the transmitter retries, and the setting unset
-answers 404. A session-revoked event naming an email is remembered by its issuer and `jti`
-once handled, for the day its `iat` lets it verify, in the sign-in state every replica
-shares: a replay answers 202 `ignored` and reads and audits nothing. A delivery that failed
-is not remembered, so the transmitter's retry finishes it. An `event_timestamp` later than
-the event's `iat` (with `jwt_leeway_seconds`) is refused, so even a redelivery's cutoff
-never passes the event's own time. The receiver reads no bearer and acts on no caller's org, and logs no subject or event:
-`loom.auth.security_events` counts each outcome. Each cell revokes only for the orgs it
-holds, so a deployment of several cells registers the receiver of each cell with the
-transmitter.
+answer 503 with `Retry-After: 30`, which the transmitter retries; an email that more pairs
+of handle and address name than a revocation reads answers 503 with `Retry-After: 3600`
+once every listed org is revoked in; and the setting unset answers 404. A session-revoked
+event naming an email is remembered by its issuer and `jti` once handled, for the day its
+`iat` lets it verify, in the sign-in state every replica shares: a replay answers 202
+`ignored` and reads and audits nothing. A delivery that failed is not remembered, so the
+transmitter's retry finishes it. An `event_timestamp` later than the event's `iat` (with
+`jwt_leeway_seconds`) is refused, so even a redelivery's cutoff never passes the event's
+own time. The receiver reads no bearer and acts on no caller's org, and logs no subject or
+event: `loom.auth.security_events` counts each outcome. Each cell revokes only for the
+orgs it holds, so a deployment of several cells registers the receiver of each cell with
+the transmitter.
 
 **A claim goes no further than the grant.** A token names namespaces, and a flat token's
 claim on one would otherwise admit it with the token's own role. Where the subject holds a
@@ -612,6 +614,91 @@ Each op declares `required_role`.
   Before a rollback starts an older replica, disable admin bots and revoke standalone
   CLI-minted admin subjects or tokens.
 
+#### Operators and tenant content
+
+An org's content is the org's: a token's claim reaches its own org only, and an operator of
+the deployment reads or writes a namespace of another org through a grant that org's admins
+gave it, audited in the org.
+
+- **A claim reaches its own org only.** A token's namespace claims (`namespaces`,
+  `ns_write`, `ns_roles`) name namespaces of the token's own org
+  (`AuthorizationClaims.claims_org`): every check that matched a token's org against `*`
+  matches its own org instead. A token of org `*` claims no org's namespaces, so in an org
+  it reaches only what a grant gives its subject. It spans orgs only as a wielded platform
+  admin or as a trusted caller acting for a subject (`authz._spans_orgs`), whose `*`
+  namespaces and `ns_roles` then count nowhere. A delegated child is minted in its parent's
+  own org (`delegation._child_org`), and `loom mint-token` mints `--org '*'` only with
+  `--platform-admin`. `tests/unit/test_star_org_claims.py` fails on a new comparison of a
+  token's org with `*`.
+- **A platform grant** is a namespace grant whose subject is `platform:<subject>`, a
+  reserved prefix that no account, sign-up or token takes (`principals.PLATFORM`). Only an
+  org admin of the org gives one, on its own token with org_admin itself among its roles
+  (`authz.holds_org_admin`), at `viewer` or `writer`, on a namespace that is neither
+  restricted nor a collection, with an expiry at most 30 days out and a reason
+  (`grants._check_platform`). On a repository it is `viewer`, and it is no membership
+  (`member_writes.is_member`), so the operator writes no team rule there. `grants.invite`,
+  `grants.approve` and `namespace.join` refuse the subject, and the grant store refuses a
+  row of any other shape but a revocation or an erasure's rewrite
+  (`grant_sql.platform_row_refusal`). The org's admins, on their own tokens, list the live
+  ones (`org.platform_grants`) and end one at once with `grants.revoke`. A snapshot's
+  restore and an instance import leave them out: they name an operator of the deployment
+  that wrote them.
+- **The gate's cross-org branch** admits a wielded platform admin in another org first
+  through a live platform grant (`authz._platform_grant_admits`) at the role the op needs,
+  `writer` at most and `viewer` on a repository, read under `platform:<subject>` alone,
+  never a restricted namespace or a collection. With none it falls through to platform reach
+  ([who wields platform_admin](#who-wields-platform_admin)); the gate's grant step reads no
+  `platform:` row (`authz._grant_role`), so none admits the operator past `writer`. Outside
+  a restricted namespace, which its own gate decides (`authz._check_restricted`), what
+  neither admits is refused in the generic words (`authz._denied_message`), with no join
+  hint: `namespace.join` refuses a `platform:` subject.
+- **Each use is audited in the org.** Each namespace a platform grant admits is noted in the
+  request (`request_work.note_platform_access`) once the whole check admitted it, the
+  audience and label steps included (`check_authorized`, which `CachedGate` and the
+  namespace fan-out ask), and written as one `namespace.platform_access` audit row per
+  namespace once the handler returns, naming the op, the transport and the token
+  (`restricted_access.note_platform_access`). A stored answer served for an idempotent retry
+  writes them again, and the routes outside the op registry write their own
+  (`tests/unit/test_raw_route_platform_access.py` holds every such route that calls the gate
+  to it).
+- **In another org the operator is `platform:<subject>`** (`principals.subject_in`,
+  `actor_in`, `in_org`). Its grants and aliases are read under that subject, so a member of
+  the org who shares the operator's handle lends it no grant, standing or inherited role
+  (`code.repos`, `grants.pending_for_me`, the collection reads), no verified identity to
+  read mirrored lists as (`reader_identity.reader_in`), no row kept for or labelled to the
+  member and no publication request naming it (`run_reads.person_read_as`,
+  `namespace_labels.requested`), no question the member asked (`tasks.per_item.identities`),
+  no consent of the member's to revoke or opt out of as the member (`delegation.revoke`), no
+  connected account of the member's for a live source's golden check (`live.source.approve`)
+  and no namespace to own (`own_namespace.caller_owns`). The person behind its token there
+  (`own_namespace.person_behind`, `knowledge.people.token_person`, both of which take the
+  org) is that subject too: its knowledge reports, corrections, gap misses and decision
+  labels name it, never the member, and it keeps no private notes in that org, where no home
+  is made for it (`private_notes.why_not`). The rows it writes, the sources it registers,
+  its attestations and locks, its read receipts and exposure ledger, the consents it ends or
+  sets there as an org-wide admin, and its audit rows, an op's own row on either transport
+  included (`transport._common.op_audit_actor`), name it as their actor or person, as does
+  the user either transport publishes for a call that names none, which the call's spans,
+  model calls and read receipts read. The self-service ops act as it
+  (`namespace.resolve_subject`), and an op that matches its caller against a subject a row
+  names, such as a task's poster or the subject that assigned a source, matches it, never
+  the member (`tasks.common._caller_subject`). It creates nothing there: the creator of a
+  namespace, a collection, a repository or a tracker source administers it, so
+  `namespace.register` of a new name, `namespace.restore`, `collection.create`,
+  `code.repo.add` and `tracker.source.add` refuse it before any write, and `code.repo.add`
+  before it reads the remote (`registration.refuse_platform_creator`).
+  `tests/unit/test_subject_in_census.py` fails on a grant read passed a token's subject
+  straight, an `actor_for` call fed one outside `server/core/principals.py`, and an unlisted
+  read of a token's subject (`auth.subject` or `getattr(auth, "subject")`) or call of a
+  person helper (`person_behind`, `token_person`, `reader_subject`, `signed_in_subject`,
+  `live_accounts_subject`), each listed with why it needs no spelling in an org.
+
+**Why.** An org admin can see which operator reads which namespace and until when, and end
+it, from the org's own audit log and grant list. A member's grants are the member's: the
+operator who shares a handle with one is someone else, so it never acts under the member's
+name or grants. A `*` claim was the widest path from one org into another, and narrowing
+every match of it only refuses a token where it admitted one before.
+
 #### Who wields platform_admin
 
 `platform_admin` spans every org, so it counts on a token only where its principal wields it
@@ -779,8 +866,9 @@ Every other refusal gives its own reason only. The `namespace.restricted_access`
 row of a token holding the role without wielding it records the counted roles beside the
 minted ones (`wielded_roles`).
 
-A trusted caller holding the role acts for subjects of its own org only, unless its
-token is org-wide (`*`), and there holds `writer` on its claim plus the subject's grants.
+A trusted caller holding the role acts for subjects of its own org only, unless its token is
+org-wide (`*`), and there holds only what the subject's live grants give: its claim names no
+org's namespaces ([operators and tenant content](#operators-and-tenant-content)).
 
 A third-party client's session keeps the person's claim, at `writer`, and their grants:
 through it the person reads and writes their own namespaces and administers the standard
@@ -1731,13 +1819,14 @@ fails refuses without naming a cause
 That standing, and a person's standing behind their connected accounts
 (`connected_accounts._standing`), read the revocation list under each spelling of the
 account, so both take the spellings from a read that says when it may be short
-(`aliases.whole_ties`). The directory read takes at most eight accounts that name a
-subject, in no order. Sign-up and sign-in tie a subject to an account or two, and nothing
-in the store holds the count under eight, so a read that returns eight is taken as cut.
-The rule's standing then answers `unverified`, and the connected account is refused with
-`CONNECTION_UNAVAILABLE` as for a directory that could not be read, never as the confirmed
-loss that stops the account. No retry changes either answer: each stands until fewer than
-eight accounts name the subject.
+(`aliases.whole_ties`). That read takes at most eight accounts that name a subject, in no
+order; the read a revocation is written through takes every one (`aliases.spellings`).
+Sign-up and sign-in tie a subject to an account or two, and nothing in the store holds the
+count under eight, so a read that returns eight is taken as cut. The rule's standing then
+answers `unverified`, and the connected account is refused with `CONNECTION_UNAVAILABLE`
+as for a directory that could not be read, never as the confirmed loss that stops the
+account. No retry changes either answer: each stands until fewer than eight accounts name
+the subject.
 
 ### Restricted namespaces
 
@@ -2440,10 +2529,10 @@ auditor's. The team's namespace never holds it (`server/memory/app/private_notes
   save the note in the namespace it names.
 - **Whose note.** The person behind the token (`own_namespace.person_behind`). Their own
   namespace is the oldest active one they own whose name has a personal form
-  (`private_notes.home_of`); a person who has none gets one. A service account
-  (`no_person`), a token that does not reach the namespace (`no_reach`) and a server without
-  sign-in (`no_sign_in`) are answered 403 `PRIVATE_UNAVAILABLE`, whose message says not to
-  save the text to the team instead.
+  (`private_notes.home_of`); a person who has none gets one. A service account or an
+  operator in an org other than its own (`no_person`), a token that does not reach the
+  namespace (`no_reach`) and a server without sign-in (`no_sign_in`) are answered 403
+  `PRIVATE_UNAVAILABLE`, whose message says not to save the text to the team instead.
 - **The mark.** The tag `private-to:<team>` marks the note. It is a reserved tag
   (`record_kinds.RESERVED`): the server drops one a caller sends, and keeps it through every
   rewrite and rename. A copy to another namespace has none. It is part of the memory's
@@ -2948,6 +3037,34 @@ the account's claims and is still reached by a subject revocation
 (`/v1/admin/revoke_subject`), where reaching further fails closed. So revoking the subject
 of an account that registered someone else's address also revokes that address; release
 such an account instead.
+
+A subject revocation, a user erasure and each other change keyed by exact spelling take
+the spellings from one read of every account that names the subject (`aliases.spellings`):
+each pair of handle and address once, its email verified or not, the subject first, then
+an email's lower case, then the tied spellings sorted. The read takes 1,000 pairs, and a
+subject that more pairs name raises (`aliases.TooManySpellings`). A subject revocation
+then records the subject as written, an email under its lower case too, each stored handle
+that is the subject in another case (`aliases.account_handles`), and each spelling, as
+stored, of the accounts that hold it as their handle or verified email (the same read over
+the verified pairs alone; past its bound too, none of those spellings), and fails:
+`/v1/admin/revoke_subject` answers 409 `PRECONDITION_FAILED` with `reason:
+"too_many_spellings"` and the `subjects` it revoked, and a session-revoked security event
+revokes in each of its orgs, answers 503 and is not marked handled, so the transmitter
+delivers it again. `audit.reads` answers the same 409 to a `person` filter, and
+`grants.revoke` to an address that no verified account holds and that never held a grant
+of its own in the namespace, taking no row. A `grants.revoke` that takes the address's own
+row revokes the grants of the tokens made under that row and under the address as written,
+and of no token the other accounts naming the address made. While a user erasure of the
+org is unfinished, a check of whether it names such a person answers that it does, so
+`assistant.feedback.close` is refused with `ERASURE_RUNNING`. `erasure.request` and
+`erasure.export` answer that 409 for such a user id before anything is recorded, the
+export before a section is read, and so does a review of a decision (`decision.review`,
+`memory.verify`, `stewardship.review`) that would store the record of such a person's
+earlier confirmation. The first boot's task copy under the Postgres authority leaves out
+the tasks that name such a user under the id alone. No other caller acts on a part of the
+spellings: a step of a user erasure recorded earlier fails. Release the accounts that
+store the address without holding it ([SSO](../operations/sso.md#accounts)) and send the
+call again.
 
 The mirrored-reader identity resolver reads verified contact rows without an alias
 cache. A canonical owner remains identifiable without a verified email; neither a raw
@@ -4609,9 +4726,14 @@ its answers to the group, and the person accountable for it.
   (`accountable_erased`). Naming another person is an added binding, which the confirm
   checks. A row whose stored admission does not read (a newer build's, or a corrupt
   one) may name the user too: the step rewrites every row it reads and then fails, so a
-  run on a build that reads it reaches the rest.
-  Under the Postgres authority the registry rows are heads, and the step runs again
-  whenever the erasure is replayed after a restore.
+  run on a build that reads it reaches the rest. The ledger's `failure_reason` and the
+  `erasure.failed` audit row name the step and count the sources whose admission did
+  not read, and name none of them: an admin of the org reads a user erasure through
+  `erasure.status`, and an org-wide read hides some namespaces from that admin
+  ([what an org admin reaches](#what-an-org-admin-reaches)). The server log names them,
+  each by its namespace and name, as many as one line holds, and counts the rest. Under
+  the Postgres authority the registry rows are heads, and the step runs again whenever
+  the erasure is replayed after a restore.
 
 ## Prompt safety
 
@@ -4803,13 +4925,14 @@ served past that bound still never reaches the answer:
   gives none of what a read withheld for the audience.
 - **Each item decides by its label, in a closed order.**
 
-  | Item label                                                        | `public` | `everyone` | a group or a person                                                         |
-  | ----------------------------------------------------------------- | -------- | ---------- | --------------------------------------------------------------------------- |
-  | `public`                                                          | read     | read       | read                                                                        |
-  | `internal`                                                        | withheld | read       | read                                                                        |
-  | `group:<id>` or `user:<person>`, refined for the audience         | withheld | withheld   | read when it is the audience's own spelling, unless refined from `labelled` |
-  | `members`, `restricted:<namespace>`                               | withheld | withheld   | read when the audience reads the namespace                                  |
-  | `labelled`, `item_access`, `personal`, `unknown`, any other label | withheld | withheld   | withheld                                                                    |
+  | Item label                                                | `public` | `everyone` | a group or a person                                                         |
+  | --------------------------------------------------------- | -------- | ---------- | --------------------------------------------------------------------------- |
+  | `public`                                                  | read     | read       | read                                                                        |
+  | `internal`                                                | withheld | read       | read                                                                        |
+  | `group:<id>` or `user:<person>`, refined for the audience | withheld | withheld   | read when it is the audience's own spelling, unless refined from `labelled` |
+  | `members`, `restricted:<namespace>`                       | withheld | withheld   | read when the audience reads the namespace                                  |
+  | `item_access`                                             | withheld | withheld   | read by a group when served from a copy admitted for it; else withheld      |
+  | `labelled`, `personal`, `unknown`, any other label        | withheld | withheld   | withheld                                                                    |
 
   A label refined from `labelled` reads `labelled`, whichever audience it names: a read
   names a derived shadow's row, or a row of a namespace whose settings carry a default
@@ -4819,6 +4942,16 @@ served past that bound still never reaches the answer:
   read notes each namespace it refined so, and an item labelled the audience's target in
   one of them, or naming no namespace while the read noted any, is withheld as
   `labelled`.
+
+  An `item_access` item reaches an answer for a group only as a per-item copy that a
+  bot's read admitted under a group its
+  [audience admission](#per-item-content-under-an-audience-bound-to-a-bot) names: the
+  copy's list admits every member, every accountable person and the person the bot acts for.
+  The read's check (`ReadPlan.check`) notes each copy it admits
+  (`audience_label.note_admitted_copy`), and the read notes, as it labels its reply, each
+  item it serves from one, by the namespace and ref the label names
+  (`note_labelled_item`). Any other `item_access` item, of the same namespace too, is
+  withheld, and so are two copies under one name when the read admitted only one.
 
   Whether the audience reads a namespace is looked up once per result for all its
   `members` and restricted items (`reach.audience_allows`). A lookup that fails ends the
@@ -5452,8 +5585,8 @@ Settings, the verifier's reports and offline verification are in
 
 `erasure.request` runs a checkpointed saga over every table that can hold a user's or a
 namespace's content, including federated backends (Langfuse and ClickStack;
-`server/erasure/app/backends.py`) that fail closed. It ends in a residue census; any row in
-scope, a tombstoned one too, fails the saga. The saga, the census registry and the rule for new tables are in
+`server/erasure/app/backends.py`) that fail closed. It ends in a residue census; any row it
+counts, a tombstoned one too, fails the saga. The saga, the census registry and the rule for new tables are in
 [memory architecture](memory-architecture.md#erasure-saga); the caller's view is in
 [retention and erasure](../features/memory/retention-and-erasure.md). Erasure and audit
 hashing are engineering primitives, not a compliance guarantee.
@@ -6394,6 +6527,13 @@ opened. With auth off a token grants nothing a tokenless call lacks, so the two 
 be equal: Loom Lite passes its directory's signing root as the sealing root when none is
 set, and `make bootstrap` and `loom up` set an auth-off `.env`'s signing root as its
 sealing root when the `.env` predates one.
+
+During a [stopped ClickHouse upgrade from 1.4](../operations/upgrades.md#clickhouse-docker-deployments-on-14),
+`loom secrets reseal --from-1-4` can read values the 1.4 server sealed with its
+signing root. Only the import task gets that reader. It checks live processes and
+the recorded signing root before it writes, seals only under a distinct destination
+root and checks the result again with the import reader removed. No server receives
+that reader.
 
 - **Key manager.** `LOOM_SEALING_KMS_COMMAND` is a JSON array, the argv of a command that
   reads the wrapped `LOOM_SEALING_KMS_KEY` on stdin and writes the root (at least 32

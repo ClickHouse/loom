@@ -224,7 +224,7 @@ async def handle_namespace_rollback(
                 event_type="namespace.rollback",
                 org=input.org,
                 namespace=input.namespace,
-                actor=resolve_subject(),
+                actor=resolve_subject(input.org),
                 subject={
                     "as_of": as_of.isoformat(),
                     "version_at": version_at,

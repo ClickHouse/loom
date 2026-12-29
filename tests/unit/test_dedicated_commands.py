@@ -75,6 +75,7 @@ CENSUS_COMMANDS: tuple[tuple[str, tuple[str, ...], str | None], ...] = (
     ("sdk", ("erasure", "speaker", "export"), None),
     ("sdk", ("erasure", "export"), "--json"),
     ("sdk", ("parity", "run"), None),
+    ("sdk", ("review", "purge-orphaned"), None),
     ("sdk", ("memory", "import"), None),
     ("sdk", ("namespace", "set"), None),
     ("sdk", ("suites", "decisions", "sample"), None),
