@@ -41,10 +41,11 @@ starts one asyncio task per enabled spec and owns its loop:
   name picks within 300 s, so the workers a boot finds due do not start in one
   tick. A restart does not move the pass; the plain interval counts, not the
   idle, behind or failed-leg wait the last pass chose. When a stop cut the last
-  pass short, the next one is due at once and resumes from its cursor; when a
-  stop cut that rerun too, the worker waits its interval, so a pass that keeps
-  losing the workers lease does not stop them every few minutes. A pass that
-  did work in a private source scope records only `ok` or `failed`, at its
+  pass short, the next one is due at once and resumes from its cursor (a
+  sharded worker on a workers pod with no cursor of its own starts over); when
+  a stop cut that rerun too, the worker waits its interval, so a pass that
+  keeps losing the workers lease does not stop them every few minutes. A pass
+  that did work in a private source scope records only `ok` or `failed`, at its
   start, so a cut one waits its interval from that start. A pass an operator
   ran (`trigger = 'manual'`) sets no due time. A worker with none waits
   `crc32(name) % interval` seconds, a hash stable across processes and

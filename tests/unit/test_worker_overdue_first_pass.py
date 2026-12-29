@@ -313,14 +313,14 @@ def test_the_last_pass_read_answers_the_newest_pass_and_how_it_ended() -> None:
         "SELECT generateUUIDv4(), w, l, p, s, g, t, t, 1 "
         f"FROM values('w String, l String, p String, s String, g String, t DateTime64(3)', {rows})",
         # A stop slower than its drain writes the cut pass's row, stamped when it lands,
-        # after the next holder's pass finished; its version, the finish stamp as
-        # `build_row` sets it, is the larger.
+        # after the next process on the same pod finished a pass; its version, the finish
+        # stamp as `build_row` sets it, is the larger.
         "INSERT INTO loom.worker_status (pass_id, worker, instance_label, process, status, "
         "trigger, pass_started, pass_finished, resume_cursor, version) "
         "SELECT generateUUIDv4(), 'late', l, p, s, 'interval', b, f, c, toUnixTimestamp64Nano(f) "
         "FROM values('l String, p String, s String, b DateTime64(3), f DateTime64(3), c String', "
         f"('{GREEN}', '{POD0}', 'cancelled', '2026-03-02 08:50:00', '2026-03-02 09:40:00', 'k=1'), "
-        f"('{BLUE}', '{POD1}', 'ok', '2026-03-02 09:00:00', '2026-03-02 09:30:00', 'k=2'))",
+        f"('{GREEN}', 'loom-workers-0:8', 'ok', '2026-03-02 09:00:00', '2026-03-02 09:30:00', 'k=2'))",
     ]
 
     def last(worker: str, host: str = "") -> tuple[str, ...]:
@@ -349,7 +349,7 @@ def test_the_last_pass_read_answers_the_newest_pass_and_how_it_ended() -> None:
     (family_row,) = run(setup, status_store.RESUME_CURSOR_SQL, {"worker": "late"})
     host_params = {"worker": "late", "host": "loom-workers-0:"}
     (host_row,) = run(setup, status_store.HOST_RESUME_CURSOR_SQL, host_params)
-    assert (family_row["cursor"], host_row["cursor"]) == ("k=2", "k=1")
+    assert (family_row["cursor"], host_row["cursor"]) == ("k=2", "k=2")
     six = "2026-03-02 06:00:00.000"
     assert [last(w) for w in ("failed", "partial", "idle")] == [
         (six, "failed", "interval", six, "failed", "interval", _ZERO),
