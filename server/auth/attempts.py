@@ -58,7 +58,7 @@ from server.core.ttl_cache import TtlCache
 TABLE = "loom.auth_attempts"
 # Seconds a key seen over its limit is refused here without a query.
 _KNOWN_OVER_S = 10.0
-# Seconds a check waits for a free slot before it is refused.
+# Seconds a check waits for a slot its key may take before it is refused.
 _SLOT_WAIT_S = 1.0
 # The kinds that count over a day (a row's kind less a `.ok` suffix); every other kind
 # counts over at most an hour (`tests/unit/test_attempt_windows.py`). The upgrade's copy
