@@ -41,7 +41,7 @@ from typing import NamedTuple
 from server.code.app.index import tier_checkout
 from server.code.app.index.delta_file import DeltaFile, open_delta
 from server.code.app.index.sandbox import sandbox_available
-from server.code.domain.index.repos import RepoConfig
+from server.code.domain.index.repos import RepoConfig, set_registry_repos
 from server.code.workers import scip_jvm_delta as w
 from server.settings import settings
 
@@ -180,6 +180,8 @@ def main(argv: list[str] | None = None) -> int:
     if not settings.code_sandbox_required:
         print("FAIL sandbox: LOOM_CODE_SANDBOX_REQUIRED is not true", flush=True)
         return 1
+    # The smoke reads no store: an empty registry answers the guard that lists the entries.
+    set_registry_repos([], frozenset())
     for name in [args.only] if args.only else sorted(FIXTURES):
         run = _Run(name)
         try:
