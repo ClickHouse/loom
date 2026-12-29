@@ -40,7 +40,7 @@ import { connectedSourceMayStop, ImportedCopiesNote, useImportedCopies } from ".
 import { PublicGrant, usePublicGrantsOn } from "./PublicGrant";
 import { unknownToServer } from "../lib/notApplied";
 import { placeTitles, rowsWords } from "../lib/withheldPlaces";
-import { PUBLIC_OFF_TYPED, PUBLIC_SUBJECT, PUBLIC_TYPED } from "../lib/publicGrantWords";
+import { PUBLIC_OFF_ROW, PUBLIC_OFF_TYPED, PUBLIC_SUBJECT, PUBLIC_TYPED } from "../lib/publicGrantWords";
 import { PUBLIC_COLLECTION_REASON, publicGrantAllowed } from "../lib/publicGrantGate";
 import { hasOrgAdminClaim } from "../lib/role";
 
@@ -512,9 +512,10 @@ export function MembersDialog({
     // Enter while an add is in flight would make a second invitation and email.
     if (!subj || busy === "__add__") return;
     // A grant to the public takes its dry run first, which its own control runs while the
-    // org's public grants are on. Anyone who cannot read the switch is told who may grant one.
+    // org's public grants are on; while the switch is read, the control may yet show. Anyone
+    // who cannot read the switch is told who may grant one.
     if (isCollection && subj.toLowerCase() === PUBLIC_SUBJECT) {
-      setErr(publicOn ? PUBLIC_TYPED : readsPublicSwitch ? PUBLIC_OFF_TYPED : PUBLIC_COLLECTION_REASON);
+      setErr(publicOn === false ? PUBLIC_OFF_TYPED : readsPublicSwitch ? PUBLIC_TYPED : PUBLIC_COLLECTION_REASON);
       return;
     }
     setBusy("__add__");
@@ -936,6 +937,9 @@ export function MembersDialog({
                   <RoleIcon role={r.role} word={roleWord(r.role)} />
                   <div className="min-w-0 flex-1">
                     <SubjectName r={r} me={me} org={org} />
+                    {r.subject === PUBLIC_SUBJECT && publicOn === false && (
+                      <div className="text-xs text-text-muted">{PUBLIC_OFF_ROW}</div>
+                    )}
                     <div className="text-xs text-text-muted">
                       {/* A request for more rewrites the row as the requester's, from the time they asked;
                           an admin who changes the role while it waits writes the row as theirs. */}

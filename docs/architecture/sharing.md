@@ -236,18 +236,31 @@ member takes effect within the consistency window below.
 
 A grant to `public` serves only while its org's public grants are on
 (`server/core/public_grants.py`): one row per org in `loom.org_public_grants`, set by
-`org.set_public_grants`, and an org with no row is off. The switch is read in two places,
-which every reader of a public grant goes through: `grant_cache.grant_map` answers the
-public principal an empty map while it is off, and `repo_audience.granted_namespaces`
-drops `public` from the grants it is asked for. So no caller's principals, audience read,
-label lapse rule or ceiling reads a stored public grant while it is off, and turning it on
-serves every one again. Each process keeps the switch as a grant-cache org value of its own
-kind (`PUBLIC_GRANTS`), dropped where it changes and within
+`org.set_public_grants`, and an org with no row is off. Every access decision reads it in
+one of two places: `grant_cache.grant_map` answers the public principal an empty map while
+it is off, and `repo_audience.granted_namespaces` drops `public` from the grants it is
+asked for. So no caller's principals, audience read, label lapse rule or ceiling reads a
+stored public grant while it is off, and turning it on serves every one again. The counts
+of who reads a place that `sharing.reach_map` takes from the stored grants drop the
+public's grant there too (`readers.people_holding` and `readers.holding`, which the
+publication requests and the outcome checks read, and `collection_readers.opened_publicly`,
+which a source's acknowledgement reads). Each process keeps the switch as a grant-cache org
+value of its own kind (`PUBLIC_GRANTS`), dropped where it changes and within
 `LOOM_ACL_WATERMARK_POLL_SECONDS` elsewhere, as a grant change is, and under the Postgres
 authority a change bumps the org's policy as a grant does, since a write's labels read the
 public's grants. The read is a decision read of the stored row; one that fails counts as
-off and is not kept. The listings, counts and journal records that read grants as stored
-(`grants.list`, `sharing.reach_map`, a repository's `audience_grants`) still show a public
+off, is not kept, and marks the request as answered unverified.
+
+The switch stays a ClickHouse table under the Postgres authority, as the repositories'
+audience grants do. `grant_map` reads it only once the public principal holds a live grant
+in the org, so an org with none, the common case, makes no ClickHouse read on the gate
+path; an org with one reads it once per cache period, and while ClickHouse cannot answer
+its public grants open nothing, which is the narrower answer. A Postgres head would make
+the gate independent of ClickHouse for those orgs too, at the cost of a second store, a
+boot copy and a mirror for one flag per org.
+
+The listings and journal records that read grants as stored (`grants.list`, a repository's
+`audience_grants`, a label setting's preview, a move's journal record) still show a public
 grant while the switch is off: they say what is stored, which the switch serves again, and
 an admin's edit of a repository's list keeps the `public` it holds rather than dropping it.
 `org.public_grants` counts those grants through `grant_cache.held_map` and
@@ -335,10 +348,10 @@ so a reply posted to a channel draws on nothing a member of the channel could no
 
 Every row counts a grant to `public` only while the org's public grants are on
 ([public grants](#public-grants)). An org-readable repository counts for an audience only
-while neither its entry nor its directory row restricts it, as the gate decides. A restricted one reaches a person
-audience through that person's direct grant on it, or through its audience grants naming
-one of their groups, and a group audience through its audience grants naming that
-group; it never reaches `public`. A repository branch that takes its trunk's readers is
+while neither its entry nor its directory row restricts it, as the gate decides. A
+restricted one reaches a person audience through that person's direct grant on it, or
+through its audience grants naming one of their groups, and a group audience through its
+audience grants naming that group; it never reaches `public`. A repository branch that takes its trunk's readers is
 read by every audience that reads the trunk. A narrowed read whose directory, or whose
 repositories' audience grants, cannot be read answers 503 `audience_directory_unread`, a
 retryable refusal, and serves nothing.

@@ -397,6 +397,21 @@ describe("A grant to the public in the members list", () => {
     expect(document.body.textContent?.toLowerCase()).not.toContain("link");
   });
 
+  it("says a stored grant serves nothing while the org's public grants are off", async () => {
+    const OFF_ROW = "Serves nothing while the org's public grants are off.";
+    switchReads(false);
+    signIn("admin_org_admin");
+    const { unmount } = render(dialog());
+    const row = (await screen.findByText("Public: readable outside the org")).closest("li");
+    expect(await within(row as HTMLElement).findByText(OFF_ROW)).toBeInTheDocument();
+    unmount();
+    switchReads(true);
+    render(dialog());
+    await screen.findByText("Public: readable outside the org");
+    await vi.mocked(guardrails.getOrgPublicGrants).mock.results.at(-1)?.value;
+    expect(screen.queryByText(OFF_ROW)).toBeNull();
+  });
+
   it("offers no field classes on the public grant, which reads none unmasked", async () => {
     signIn("admin_org_admin");
     vi.mocked(api.listGrants).mockResolvedValue({

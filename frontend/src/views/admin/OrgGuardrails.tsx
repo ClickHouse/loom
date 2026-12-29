@@ -17,7 +17,8 @@ import {
   type OrgPublicGrants,
   type PolicyScope,
 } from "../../api/guardrails";
-import { PUBLIC_SWITCH_LABEL, publicHeldWords } from "../../lib/publicGrantWords";
+import { PUBLIC_SWITCH_LABEL, PUBLIC_SWITCH_ON_REASON, publicHeldWords } from "../../lib/publicGrantWords";
+import { orgWideAdmin } from "../../lib/publicGrantGate";
 import { useIdentity, useStore } from "../../lib/state";
 import { hasPlatformAdminClaim } from "../../lib/role";
 import { useAbortableEffect } from "../../lib/hooks";
@@ -279,6 +280,9 @@ function ModelCallsPanel() {
  *  collections and repositories stop serving. Either way the grants stay stored. */
 function PublicGrantsPanel() {
   const identity = useIdentity();
+  // Turning the switch on takes the org-wide view (`authz.org_wide_admin`): an org admin on
+  // a scoped or delegated token turns it off only.
+  const mayTurnOn = useStore((s) => orgWideAdmin(s.whoami));
   const [state, setState] = useState<OrgPublicGrants | null>(null);
   const [reason, setReason] = useState("");
   const [error, setError] = useState<unknown>(null);
@@ -326,6 +330,7 @@ function PublicGrantsPanel() {
   };
 
   const held = state && publicHeldWords(state.collections, state.repositories);
+  const offOnly = !!state && !state.enabled && !mayTurnOn;
   return (
     <Panel>
       <SectionHeading
@@ -348,22 +353,25 @@ function PublicGrantsPanel() {
       )}
       {state && (
         <div className="mt-3 space-y-3">
-          <TextField
-            id="public-grants-reason"
-            label="Reason (sent with the public grants switch)"
-            value={reason}
-            onChange={setReason}
-            maxLength={MAX_REASON_CHARS}
-          />
+          {!offOnly && (
+            <TextField
+              id="public-grants-reason"
+              label="Reason (sent with the public grants switch)"
+              value={reason}
+              onChange={setReason}
+              maxLength={MAX_REASON_CHARS}
+            />
+          )}
           <div className="flex flex-wrap items-center gap-3">
             <Switch
               label={PUBLIC_SWITCH_LABEL}
               checked={state.enabled}
-              disabled={busy}
+              disabled={busy || offOnly}
               onCheckedChange={(v) => void flip(v === true)}
             />
             <Badge text={state.enabled ? "On" : "Off"} state={state.enabled ? "warning" : "neutral"} size="sm" />
           </div>
+          {offOnly && <p className="text-xs text-text-muted">{PUBLIC_SWITCH_ON_REASON}</p>}
           {held && (
             <p className="text-xs text-text-muted">
               {held} hold a public grant{state.enabled ? "." : ", which serves nothing while this is off."}

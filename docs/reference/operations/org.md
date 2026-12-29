@@ -489,8 +489,8 @@ The org's current setting, off when it was never set, with the collections and r
 | `reason` | `str` | The note given with the last change; "" when none. |
 | `updated_by` | `str` | Who made the last change; "" when it was never set. |
 | `updated_at` | `datetime \| None` | When the setting last changed (UTC), None when it was never set. |
-| `collections` | `int \| None` | The org's collections that hold a live grant to `public`: anyone a reply goes to reads them while the switch is on. |
-| `repositories` | `int \| None` | The org's repositories whose audience grants name `public`: served to anyone a reply goes to while the switch is on. |
+| `collections` | `int \| None` | How many of the org's collections hold a live grant to `public`, null when they could not be counted. |
+| `repositories` | `int \| None` | How many of the org's repositories name `public` in their audience grants, null when they could not be counted. |
 
 ## `org.register_ontology`
 
@@ -692,8 +692,8 @@ Turn the org's public grants on or off.
 | `reason` | `str` | The note given with the last change; "" when none. |
 | `updated_by` | `str` | Who made the last change; "" when it was never set. |
 | `updated_at` | `datetime \| None` | When the setting last changed (UTC), None when it was never set. |
-| `collections` | `int \| None` | The org's collections that hold a live grant to `public`: anyone a reply goes to reads them while the switch is on. |
-| `repositories` | `int \| None` | The org's repositories whose audience grants name `public`: served to anyone a reply goes to while the switch is on. |
+| `collections` | `int \| None` | How many of the org's collections hold a live grant to `public`, null when they could not be counted. |
+| `repositories` | `int \| None` | How many of the org's repositories name `public` in their audience grants, null when they could not be counted. |
 
 ## `org.set_retention`
 

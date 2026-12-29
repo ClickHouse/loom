@@ -17,7 +17,7 @@ from server.auth import authz, sharing
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.code.app import repo_audience
-from server.core import ch, grant_cache, public_grants
+from server.core import ch, grant_cache, public_grants, request_work
 from server.core.errors import AuthInsufficientError, BackendUnavailableError
 from server.core.principals import PUBLIC
 from server.identity.api import ops_public_grants
@@ -25,7 +25,8 @@ from server.identity.api.models_public_grants import (
     OrgPublicGrantsInput,
     OrgSetPublicGrantsInput,
 )
-from server.identity.app import org_public_grants
+from server.identity.app import collection_readers, org_public_grants, readers
+from server.identity.store import grants as grants_repo
 from server.identity.store import org_public_grants as repo
 from server.operations.base import Role
 from tests.unit.schema_ddl import column_names
@@ -187,14 +188,93 @@ async def test_a_switch_that_cannot_be_read_counts_as_off_and_is_read_again(
     grant_cache.clear()
     _public_holds(monkeypatch, {"col-docs": 1})
     switches.down = True
-    assert await public_grants.serves(ORG) is False
-    assert (await grant_cache.grant_map(ORG, PUBLIC)).ranks == {}
+    with request_work.bind(request_work.RequestWork()):
+        assert await public_grants.serves(ORG) is False
+        assert (await grant_cache.grant_map(ORG, PUBLIC)).ranks == {}
+        # answered without the public's grants because a read failed, not as asked
+        bag = request_work.current()
+        assert bag is not None and bag.answered_unverified
     with pytest.raises(BackendUnavailableError) as e:
         await public_grants.require_on(ORG)
     assert e.value.to_detail()["retryable"] is True
     switches.down = False
     assert await public_grants.serves(ORG) is True
     assert (await grant_cache.grant_map(ORG, PUBLIC)).ranks == {"col-docs": 1}
+
+
+async def test_an_org_whose_public_holds_no_live_grant_never_reads_the_switch(
+    switches: _Switches, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when every caller's grant read waits on the switch, which under the Postgres
+    authority is a ClickHouse read on the gate path, though the public principal holds no
+    live grant there to withhold."""
+    _public_holds(monkeypatch, {"col-old": 0})
+    assert (await grant_cache.grant_map(ORG, PUBLIC)).ranks == {"col-old": 0}
+    assert switches.reads == []
+
+
+async def test_who_reads_a_place_counts_its_public_grant_only_while_on(
+    switches: _Switches, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a stored public grant counts every person as a reader or holder of the
+    collection, or as opening it past its reader count, while the org's public grants are
+    off: a publication request would name holders who hold nothing, and a source's card
+    would say the collection is open to the public."""
+
+    async def lineage_grants(org: str, names: list[str], **_: Any) -> list[tuple[str, str, int]]:
+        return [("col-docs", "public", 1), ("col-docs", "human:ana", 1)]
+
+    monkeypatch.setattr(grants_repo, "lineage_grants", lineage_grants)
+    people = ["human:ana", "human:bo"]
+    assert await readers.people_reading(ORG, "col-docs") == {"human:ana"}
+    assert await readers.holding(ORG, "col-docs", "viewer", people) == {"human:ana"}
+    assert await collection_readers.opened_publicly(ORG, "col-docs") is False
+    await _set(True)
+    assert await readers.people_reading(ORG, "col-docs") is None
+    assert await readers.holding(ORG, "col-docs", "viewer", people) == set(people)
+    assert await collection_readers.opened_publicly(ORG, "col-docs") is True
+
+
+async def test_a_change_under_postgres_moves_the_switch_s_generation_and_the_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a change of the switch under the Postgres authority bumps no generation
+    every process hears, or leaves the org's policy where it was: a write admitted under
+    the old switch reads the public's grants in its labels."""
+    from contextlib import asynccontextmanager
+
+    from server.core import pg, pg_generations
+
+    bumped: list[tuple[str, list[str]]] = []
+    policies: list[str] = []
+    notified: list[list[str]] = []
+
+    @asynccontextmanager
+    async def transaction() -> Any:
+        yield object()
+
+    async def bump(conn: Any, org: str, kinds: Any, namespace: str = "") -> list[str]:
+        bumped.append((org, list(kinds)))
+        return [f"{k}:1:{org}" for k in kinds]
+
+    async def bump_policy_in(conn: Any, org: str) -> None:
+        policies.append(org)
+
+    async def notify(notices: list[str]) -> None:
+        notified.append(notices)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(pg, "bump_policy_in", bump_policy_in)
+    monkeypatch.setattr(pg_generations, "bump", bump)
+    monkeypatch.setattr(pg_generations, "notify", notify)
+    async with public_grants.change(ORG):
+        pass
+    assert (bumped, policies, notified) == (
+        [(ORG, [grant_cache.PUBLIC_GRANTS])],
+        [ORG],
+        [[f"{grant_cache.PUBLIC_GRANTS}:1:{ORG}"]],
+    )
 
 
 @pytest.mark.sharing_loads

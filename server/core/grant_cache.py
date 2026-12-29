@@ -247,13 +247,15 @@ def _stored_done(
 async def grant_map(org: str, subject: str) -> GrantMap:
     """The grants `subject`, under any of its spellings, holds on `org`. The public
     principal holds none while the org's public grants are off (`public_grants.serves`):
-    its stored grants stay as they are and open nothing."""
-    if is_public(subject):
+    its stored grants stay as they are and open nothing. The switch is read only when the
+    public principal holds a live grant, so an org that holds none never reads it."""
+    held = await held_map(org, subject)
+    if is_public(subject) and any(held.ranks.values()):
         from server.core import public_grants  # it reads its switch through this module
 
         if not await public_grants.serves(org):
             return _PUBLIC_OFF
-    return await held_map(org, subject)
+    return held
 
 
 # The public principal's map while its org's public grants are off.

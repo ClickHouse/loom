@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from server.auth import sharing
 from server.auth.bot_flags import is_person_subject
 from server.auth.context import current_auth
+from server.core import public_grants
 from server.core.principals import EVERYONE, ORG_WIDE, PUBLIC, is_public
 from server.identity.store import grants as grants_repo
 from server.operations.base import Role
@@ -165,9 +166,12 @@ async def listed_to_caller(org: str, collections: Collection[str]) -> set[str]:
 
 async def opened_publicly(org: str, namespace: str) -> bool:
     """Whether a live `public` grant on `namespace` itself opens it past any count of its
-    readers: one on a collection above it opens only that collection."""
+    readers: one on a collection above it opens only that collection, and none opens
+    anything while the org's public grants are off (`public_grants.serves`)."""
     granted = await grants_repo.lineage_grants(org, [namespace])
-    return any(is_public(s) for s in sharing.reach_map(namespace, granted))
+    return any(
+        is_public(s) for s in sharing.reach_map(namespace, granted)
+    ) and await public_grants.serves(org)
 
 
 __all__ = [

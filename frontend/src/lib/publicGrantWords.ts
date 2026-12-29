@@ -23,6 +23,12 @@ export const PUBLIC_TYPED = `To make it readable outside the org, use ${PUBLIC_G
  *  `public` there answers: the server refuses the grant (`public_grants_off`) until an org admin
  *  turns public grants on. */
 export const PUBLIC_OFF_TYPED = "Public grants are off for this org. An org admin turns them on in Guardrails.";
+/** Under a stored public grant in a members list while the org's switch is off. */
+export const PUBLIC_OFF_ROW = "Serves nothing while the org's public grants are off.";
+/** Why an org admin on a scoped or delegated token cannot turn the switch on: turning it on
+ *  takes the org-wide view a public grant takes (`authz.org_wide_admin`). */
+export const PUBLIC_SWITCH_ON_REASON =
+  "Only an org admin signed in with their own account, or a platform admin, can turn public grants on.";
 /** The org switch on the Guardrails page (`org.set_public_grants`). */
 export const PUBLIC_SWITCH_LABEL = "Public grants";
 

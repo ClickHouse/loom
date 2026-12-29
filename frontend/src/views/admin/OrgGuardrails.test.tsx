@@ -50,6 +50,8 @@ const PUBLIC: OrgPublicGrants = {
   repositories: 1,
 };
 const scope = { org: "acme", namespace: "team" };
+/** An org admin of acme on a token they use themselves. */
+const ORG_ADMIN = { authenticated: true, subject: "ops@acme.example", org: "acme", roles: ["org_admin"] };
 
 beforeEach(() => {
   useStore.setState({ identity: { ...scope, agent: "loom-ui" } });
@@ -183,6 +185,7 @@ describe("OrgGuardrails", () => {
   });
 
   it("turns public grants on only after a confirmation that says who can then read what they name", async () => {
+    useStore.setState({ whoami: ORG_ADMIN });
     vi.mocked(api.setOrgPublicGrants).mockResolvedValue({ ...PUBLIC, enabled: true, reason: "Partner docs" });
     render(<OrgGuardrails />);
     const toggle = await screen.findByRole("switch", { name: "Public grants" });
@@ -224,11 +227,28 @@ describe("OrgGuardrails", () => {
   });
 
   it("leaves public grants as they are when the confirmation is declined", async () => {
+    useStore.setState({ whoami: ORG_ADMIN });
     vi.mocked(confirmAction).mockResolvedValueOnce(false);
     render(<OrgGuardrails />);
     await userEvent.click(await screen.findByRole("switch", { name: "Public grants" }));
     expect(confirmAction).toHaveBeenCalledTimes(1);
     expect(api.setOrgPublicGrants).not.toHaveBeenCalled();
     expect(screen.getByRole("switch", { name: "Public grants" })).not.toBeChecked();
+  });
+
+  it("lets an org admin on a scoped token turn public grants off, never on", async () => {
+    useStore.setState({ whoami: { ...ORG_ADMIN, ns_roles: { team: "admin" } } });
+    const { unmount } = render(<OrgGuardrails />);
+    expect(await screen.findByRole("switch", { name: "Public grants" })).toBeDisabled();
+    expect(
+      screen.getByText(
+        "Only an org admin signed in with their own account, or a platform admin, can turn public grants on.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText("Reason (sent with the public grants switch)")).toBeNull();
+    unmount();
+    vi.mocked(api.getOrgPublicGrants).mockResolvedValue({ ...PUBLIC, enabled: true });
+    render(<OrgGuardrails />);
+    expect(await screen.findByRole("switch", { name: "Public grants" })).toBeEnabled();
   });
 });

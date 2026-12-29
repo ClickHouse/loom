@@ -11,7 +11,9 @@ on serves the stored grants again; nothing is deleted.
 Each process keeps an org's switch as a grant-cache value of its own (`PUBLIC_GRANTS`),
 dropped at once in the process that changes it and within `acl_watermark_poll_seconds`
 everywhere else, as a grant change is. A switch that cannot be read counts as off, and is
-read again by the next call: the read is never kept.
+read again by the next call: the read is never kept. A request answered so is marked as
+answered unverified (`request_work`), as a check that hid a row on a failed read is, and
+the failure is logged once until a read succeeds.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ import logging
 from contextlib import AbstractAsyncContextManager
 from typing import Final
 
-from server.core import grant_cache
+from server.core import grant_cache, request_work
 from server.core.errors import AuthInsufficientError, BackendUnavailableError
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
@@ -31,6 +33,8 @@ TABLE: Final = "loom.org_public_grants"
 _ENABLED: Final = (
     "SELECT enabled FROM loom.org_public_grants FINAL WHERE org = {org:String} LIMIT 1"
 )
+# Whether the last read failed and was logged: the next failure is not, until one succeeds.
+_unread_logged = False
 
 
 async def _enabled(org: str) -> bool:
@@ -38,22 +42,30 @@ async def _enabled(org: str) -> bool:
     would serve a switch turned off, or withhold one turned on."""
     from server.core.ch import decision_reads, get_client, own_write_reads
 
+    global _unread_logged
     with own_write_reads(), decision_reads():
         row = await get_client().query_one(_ENABLED, params={"org": org})
+    _unread_logged = False
     return bool(row and row["enabled"])
 
 
 async def serves(org: str) -> bool:
     """Whether the public principal's grants on `org` open anything. False while the
     org's switch is off, and when it cannot be read."""
+    global _unread_logged
     try:
         return await grant_cache.org_value(grant_cache.PUBLIC_GRANTS, org, _enabled)
     except Exception as e:  # noqa: BLE001 — an unread switch is off: public grants open nothing
-        log.warning(
-            "public-grant switch of %s unread, counted as off: %s",
-            log_value(org),
-            type(e).__name__,
-        )
+        bag = request_work.current()
+        if bag is not None:
+            bag.answered_unverified = True
+        if not _unread_logged:
+            _unread_logged = True
+            log.warning(
+                "public-grant switch of %s unread, counted as off: %s",
+                log_value(org),
+                type(e).__name__,
+            )
         return False
 
 

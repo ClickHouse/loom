@@ -993,9 +993,10 @@ namespace that follows the org's default), nor `extraction_policy.set` and
 the operator's text, so text an agent read must not become them), nor
 `org.set_model_calls` (on sends the org's data to a model, and off drops queued extraction
 work past `LOOM_MODEL_CALLS_OFF_MAX_WAIT_DAYS`), nor `org.set_public_grants` (on serves
-every grant of the org to `public`): `loom_op` and the tool name answer `OP_NOT_ON_MCP`. The reads of what an org trusts are hidden with their writes, since they
-answer its identity provider, its admin group, the claims a token must carry and the
-source whose directory it trusts (`org.identity_source`), which no agent's step needs. So
+every grant of the org to `public`): `loom_op` and the tool name answer `OP_NOT_ON_MCP`.
+The reads of what an org trusts are hidden with their writes, since they answer its
+identity provider, its admin group, the claims a token must carry and the source whose
+directory it trusts (`org.identity_source`), which no agent's step needs. So
 are `admin.users` (every account's contact email, admin flags and aliases) and the repair
 queue of failed projections (`ops.projection_failures.list`, `.resolve` and `.retry`,
 whose rows carry other namespaces' keys and payloads). `blacklist.add` stays on MCP for a
