@@ -1173,13 +1173,25 @@ async def test_the_graph_alone_of_a_mirrored_copy_masks_an_edge_by_the_copys_val
     """A read of the graph alone is masked under the namespace and address as sent,
     which hold no value when a mirrored copy answers the address: the copy's values are
     stored under its mirror's name and its own address. The copy's node and the edge of
-    the link the copy asserts both read `masked` in the place of the copy's value. Fails
-    when the edge is masked under the address as sent."""
+    the link the copy asserts both read `masked` in the place of the copy's value. The
+    copy alone asserts the link, with a note, so its page looks the address read up in
+    its mirror, which holds a second source's copy of that address that the plan does not
+    admit. The page's one head read names the copies of both sources at either end, and
+    the plan is asked to confirm the copy read, then, for the page, that copy and the
+    copy at the other end, each once. The edge records those two, and the one values
+    read names them beside the address as sent: the copy the plan does not admit is
+    neither recorded nor named. Fails when the edge is masked under the address as sent,
+    when the copies at the address read are read outside the page's one head read or one
+    of them is confirmed twice for the page, or when a copy the plan does not admit is
+    recorded."""
     world.reach.add("team")
     world.mirror_sources[(MIRROR, SID)] = "team"
     for uri, title in ((COPY, "Notes for ACME-7"), (OTHER, "Plan")):
         world.doc(uri, ns=MIRROR, tags=(f"source-id:{SID}",), title=title)
         world.admitted.add((MIRROR, uri))
+    second = "6a1b2c3d-4e5f-4a6b-8c9d-0e1f2a3b4c5d"
+    world.mirror_sources[(MIRROR, second)] = "team"
+    world.doc(f"drive/notes#{second}", ns=MIRROR, tags=(f"source-id:{second}",))
     world.link(COPY, "drive/notes", "drive/plan", ns=MIRROR, attributes={"note": "about ACME-7"})
     classed = classed_world(monkeypatch, [IN_TEAM])
     classed.owners[(ORG, MIRROR)] = "team"
@@ -1194,6 +1206,14 @@ async def test_the_graph_alone_of_a_mirrored_copy_masks_an_edge_by_the_copys_val
     assert out.graph is not None
     assert [n.title for n in out.graph.nodes] == [f"Notes for {MASKED}", "Plan"]
     assert [e.attributes for e in out.graph.edges] == [{"note": f"about {MASKED}"}]
+    recorded = ((MIRROR, COPY), (MIRROR, OTHER))
+    assert [e._masked_under for e in out.graph.edges] == [recorded]
+    assert [sorted(items) for items, _, _ in classed.reads] == [
+        [*recorded, ("team", "drive/notes")]
+    ]
+    copies = [COPY, f"drive/notes#{second}", OTHER, f"drive/plan#{second}"]
+    assert [reads for reads in world.head_reads if OTHER in reads[1]] == [(MIRROR, copies)]
+    assert world.confirmed == [(MIRROR, COPY), *recorded]
 
 
 @pytest.mark.parametrize("read", GRAPH_READS)
@@ -1845,25 +1865,40 @@ async def test_an_item_read_that_is_no_document_looks_up_no_item_at_its_own_addr
     assert world.head_reads == [] and alias_reads == []
 
 
+_ADDRESSES_READ = [(BILLING, False), (board_address(BoardId("acme", 7)), False), (Q, True)]
+
+
 @pytest.mark.parametrize(
-    ("read", "listed"),
-    [(BILLING, False), (board_address(BoardId("acme", 7)), False), (Q, True)],
+    ("read", "listed", "by"),
+    [
+        *((read, listed, "another item") for read, listed in _ADDRESSES_READ),
+        *((read, listed, "the item read") for read, listed in _ADDRESSES_READ),
+        (Q, True, "the item read, as the to end"),
+    ],
 )
 def test_the_rows_of_a_link_list_the_address_read_only_where_it_names_a_document(
-    world: LinkWorld, read: str, listed: bool
+    world: LinkWorld, read: str, listed: bool, by: str
 ) -> None:
-    """`P` asserts a link toward the address read. The link's end lists that address, by
-    key and address, for a document, and lists nothing for an entity or a board, where
-    no item is looked for. Fails when an item is looked for at the address of an entity
-    or of a board."""
-    world.link(P, P, read, relation="mentions")
+    """One link of the address read: `P` asserts it toward that address with no
+    attribute, or the item read itself asserts it with a note, from that address or, for
+    `Q`, toward it. The link's end lists the address its rows are read from, by their
+    key and address, for a document, and lists nothing for an entity or a board, where no
+    item is looked for. Fails when an item is looked for at the address of an entity or
+    of a board, also where it is looked for there because a row of the link carries an
+    attribute."""
+    if by == "another item":
+        world.link(P, P, read, relation="mentions")
+    elif by == "the item read":
+        world.link(read, read, P, relation="mentions", attributes=NOTE)
+    else:
+        world.link(read, P, read, relation="mentions", attributes=NOTE)
     at = addresses.key(ORG, read)
     seed = item_links_read.SeedRef("pub", read, read, "pub", (at,))
     rows = [r for r in world.ends.values() if r.end_key == at]
 
     [end] = item_links_read._ends(rows, seed).values()
 
-    assert end.owners == (("pub", P),)
+    assert end.owners == (("pub", P if by == "another item" else read),)
     assert end.listed == (((at, read),) if listed else ())
 
 
@@ -2115,6 +2150,46 @@ async def test_a_row_the_item_read_asserts_lists_the_address_read_only_where_its
     recorded = (("pub", Q), ("pub", P)) if end == P else (("pub", Q),)
     assert [e._masked_under for e in graph.edges] == [recorded]
     assert [sorted(items) for items, _, _ in classed.reads] == [sorted(recorded)]
+
+
+@pytest.mark.parametrize(
+    ("store", "read"),
+    [(item_links_read.store, "alias_rows"), (item_links_read.documents, "head_columns")],
+    ids=["the alias read", "the head read"],
+)
+async def test_a_failed_alias_read_or_head_read_of_the_address_read_fails_the_links_read(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch, store: Any, read: str
+) -> None:
+    """`pub`'s `Q` alone asserts one link with a note to an entity, so its page makes one
+    alias read and one head read, both for the address read alone. Where either fails, a
+    search expansion over the hit `Q` serves its hits as ranked with no linked item, its
+    leg `unavailable`, and notes `links_expand_dropped`, and a fetch of `Q` with `links`
+    raises the failure. Fails when the failure of either read is swallowed, the edge then
+    served under fewer items."""
+    classed = classed_world(monkeypatch, CLASSED)
+    classed.value(Q, "ACME-7", ns="pub")
+    world.doc(Q)
+    world.link(Q, Q, BILLING, attributes=NOTE)
+    plain = await _knowledge(monkeypatch, [_hit(Q)])
+    made = getattr(store, read)
+
+    async def broken(*a: Any, **k: Any) -> Any:
+        if not world.pages:  # the read of the hits' heads, before any page of links
+            return await made(*a, **k)
+        raise ConnectionError("the read failed")
+
+    monkeypatch.setattr(store, read, broken)
+    degradations.begin()
+    answer = await _knowledge(monkeypatch, [_hit(Q)], expand=EXPAND)
+    noted = degradations.current()
+
+    assert answer["results"] == plain["results"]
+    leg = _leg(answer)
+    assert leg is not None and (leg["state"], leg["reason"]) == ("unavailable", "INTERNAL_ERROR")
+    assert noted == ["search: links_expand_dropped (ConnectionError)"]
+    assert len(world.pages) == 1
+    with pytest.raises(ConnectionError, match="the read failed"):
+        await _document_graph(world, Q)
 
 
 @pytest.mark.parametrize("noted", [True, False], ids=["an attribute", "no attribute"])
