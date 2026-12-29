@@ -36,7 +36,7 @@ import logging
 import math
 import time
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -99,7 +99,6 @@ class _Read:
     scaled: bool = False
     users_read: int = 0
     routes: Routes | None = None  # as `_route` read them; None: not read
-    untranscribed: list[KnowledgeSourceUntranscribed] = field(default_factory=list)
 
     def full(self) -> bool:
         """Whether `PROJECTION_FILES` are counted: nothing more is, and the answer is cut."""
@@ -196,10 +195,10 @@ async def project(
         log.info("transcription projection of a %s source not read: %s", src.kind, type(e).__name__)
         return None
     _count_meetings(first, read)  # still held only when the deadline cut the routes' read
-    read.untranscribed = _untranscribed(src, read.routes)
+    untranscribed = _untranscribed(src, read.routes)
     if rs is None:
-        return _drive_answer(src, read, route, backend)
-    return _recording_answer(rs, probe, read, route, backend)
+        return _drive_answer(src, read, route, backend, untranscribed=untranscribed)
+    return _recording_answer(rs, probe, read, route, backend, untranscribed=untranscribed)
 
 
 async def unserved(
@@ -223,18 +222,23 @@ async def unserved(
             route, _, routes = await _route(src)
     except TimeoutError:
         return None
-    read = _Read(untranscribed=_untranscribed(src, routes))
+    untranscribed = _untranscribed(src, routes)
     no_quota = not int(settings.knowledge_stt_daily_audio_seconds)
-    if not (read.untranscribed or route == "unpriced" or no_quota):
+    if not (untranscribed or route == "unpriced" or no_quota):
         return None
     window = rolling.rolling_of(src)
     fits = not (no_quota and window is not None and window.rederive)
-    answer = _answer(read, route, "", backfill_s=0.0, fits=fits)
+    answer = _answer(_Read(), route, "", backfill_s=0.0, fits=fits, untranscribed=untranscribed)
     return answer.model_copy(update={"cost_usd_per_window": None, "backfill_cost_usd": None})
 
 
 def _drive_answer(
-    src: KnowledgeSource, read: _Read, route: Route, backend: str
+    src: KnowledgeSource,
+    read: _Read,
+    route: Route,
+    backend: str,
+    *,
+    untranscribed: list[KnowledgeSourceUntranscribed],
 ) -> KnowledgeSourceTranscription:
     """A Drive source's projection from the files `read`. A window that derives again
     asks for each file again at its copy's re-derive age: `days / rederive age` times a
@@ -244,7 +248,14 @@ def _drive_answer(
     source transcribes each file once, as it is new or changed."""
     window = rolling.rolling_of(src)
     if window is None or not window.rederive:
-        return _answer(read, route, backend, backfill_s=read.seconds, fits=True)
+        return _answer(
+            read,
+            route,
+            backend,
+            backfill_s=read.seconds,
+            fits=True,
+            untranscribed=untranscribed,
+        )
     margin = timedelta(hours=int(settings.knowledge_source_rolling_margin_hours))
     window_s = read.seconds * (timedelta(days=window.days) / window.rederive_age(margin))
     fits = _fits(read.seconds, window.expire_age / timedelta(days=1))
@@ -258,6 +269,7 @@ def _drive_answer(
         window_days=window.days,
         backfill_s=read.seconds,
         fits=fits,
+        untranscribed=untranscribed,
     )
 
 
@@ -267,6 +279,8 @@ def _recording_answer(
     read: _Read,
     route: Route,
     backend: str,
+    *,
+    untranscribed: list[KnowledgeSourceUntranscribed],
 ) -> KnowledgeSourceTranscription:
     """A recording source's projection from the meetings `read`: a month's meetings, the
     backfill's months, and `meeting_transcripts` when it keeps the store's own meeting
@@ -293,6 +307,7 @@ def _recording_answer(
         fits=_fits(seconds, recording_scope.WINDOW_DAYS),
         meeting_transcripts=rs.transcripts == "all"
         and all(m.get("feature") != "meeting_transcripts" for m in probe.missing_scopes),
+        untranscribed=untranscribed,
     )
 
 
@@ -619,6 +634,7 @@ def _answer(
     *,
     backfill_s: float,
     fits: bool,
+    untranscribed: list[KnowledgeSourceUntranscribed],
     window_s: float | None = None,
     window_days: int | None = None,
     backfill_days: int | None = None,
@@ -655,7 +671,7 @@ def _answer(
         backfill_cost_usd=cost(backfill_s),
         route=route,
         meeting_transcripts=meeting_transcripts,
-        untranscribed=read.untranscribed,
+        untranscribed=untranscribed,
     )
 
 

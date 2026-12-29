@@ -6231,15 +6231,16 @@ const projectedCost = (usd: number | null) => (usd == null ? "" : `, about $${_c
  *  hours a window transcribes against the namespace's daily quota (for a Drive source that
  *  transcribes each file once, that it does), the first sync's (Drive) or backfill's
  *  (recording) hours, days and cost, and a warning when the quota does not cover a window.
- *  In place of them one warning when no transcriber takes the media (`none`); before them
- *  one for each reason a kind no file of which is transcribed is named for
- *  (`untranscribed`), and one when a remote transcriber with no price takes some files
- *  though no kind is named for it, these alone when no file was counted (`files_counted`).
- *  With no file counted at a daily quota of 0, a warning that nothing is transcribed stands
- *  in place of the hours, after those. "At least" in place of "about" for a floor
- *  (`cut`), "about" for an estimate (`estimated`), else "at most" for a recording source
- *  that keeps the store's own meeting transcripts, with a line saying why. With none, the
- *  one line saying it could not be read (`unread`), else []. */
+ *  In place of them one warning when no transcriber takes the media (`none`), or when a
+ *  remote one with no price takes some of it and the answer, a previous build's, has no
+ *  `untranscribed`; before them one for each reason a kind no file of which is transcribed
+ *  is named for (`untranscribed`), and one when a remote transcriber with no price takes
+ *  some files though no kind is named for it, these alone when no file was counted
+ *  (`files_counted`). With no file counted at a daily quota of 0, a warning that nothing
+ *  is transcribed stands in place of the hours, after those. "At least" in place of
+ *  "about" for a floor (`cut`), "about" for an estimate (`estimated`), else "at most" for
+ *  a recording source that keeps the store's own meeting transcripts, with a line saying
+ *  why. With none, the one line saying it could not be read (`unread`), else []. */
 export function transcriptionLines(
   t: KnowledgeSourceTranscription | null | undefined,
   unread = false,
@@ -6265,6 +6266,8 @@ export function transcriptionLines(
       },
     ];
   }
+  // A previous build's hours count the files it never transcribes.
+  if (t.route === "unpriced" && t.untranscribed === undefined) return [UNPRICED];
   const warnings = untranscribedLines(t);
   const noQuota = t.backfill_days_at_quota == null;
   // A connected source's answer counts no file: a warning stands in place of the hours.
@@ -6286,7 +6289,7 @@ export function transcriptionLines(
     {
       text:
         t.audio_hours_per_window == null
-          ? `An audio or video file is transcribed once, as it is new or changed; ${quota}`
+          ? `Each audio or video file is transcribed once, as it is new or changed; ${quota}`
           : `${sentenceCase(about)} ${projectedHours(t.audio_hours_per_window)} of audio to transcribe every ` +
             `${window}${projectedCost(t.cost_usd_per_window)}; ${quota}`,
       warning: false,
@@ -6326,6 +6329,17 @@ export function transcriptionLines(
   return lines;
 }
 
+// The warning of a source some of whose media goes to a remote route with no price, when it
+// names no kind for it, as the CLI words it (`_UNPRICED`): those files are not transcribed.
+// The hours that follow leave them out; a previous build's answer, which has no
+// `untranscribed`, counts them, so the warning stands in place of its hours.
+const UNPRICED: TranscriptionLine = {
+  text:
+    "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so the files routed to it are " +
+    "not transcribed: each of their jobs ends stt_unpriced. A platform admin sets the price.",
+  warning: true,
+};
+
 // Each kind no file of which is transcribed, by why (`untranscribed`), as the CLI words it.
 const UNTRANSCRIBED: Record<KnowledgeSourceUntranscribed["reason"], (kinds: string) => string> = {
   no_route: (kinds) =>
@@ -6338,7 +6352,7 @@ const UNTRANSCRIBED: Record<KnowledgeSourceUntranscribed["reason"], (kinds: stri
 
 /** The warnings of a projection whose route is not `none` for the media it does not
  *  transcribe (the CLI's `_untranscribed_lines`): one for each reason `untranscribed`
- *  names kinds for, then the unpriced route's when no kind is named `unpriced`. */
+ *  names kinds for, then `UNPRICED` when no kind is named `unpriced`. */
 function untranscribedLines(t: KnowledgeSourceTranscription): TranscriptionLine[] {
   const named = t.untranscribed ?? [];
   const lines: TranscriptionLine[] = [];
@@ -6349,13 +6363,7 @@ function untranscribedLines(t: KnowledgeSourceTranscription): TranscriptionLine[
       .sort();
     if (kinds.length) lines.push({ text: UNTRANSCRIBED[reason](sentenceCase(kinds.join(" and "))), warning: true });
   }
-  if (t.route === "unpriced" && !named.some((u) => u.reason === "unpriced"))
-    lines.push({
-      text:
-        "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so the files routed to it are " +
-        "not transcribed: each of their jobs ends stt_unpriced. A platform admin sets the price.",
-      warning: true,
-    });
+  if (t.route === "unpriced" && !named.some((u) => u.reason === "unpriced")) lines.push(UNPRICED);
   return lines;
 }
 

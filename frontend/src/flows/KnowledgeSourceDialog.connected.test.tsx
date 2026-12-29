@@ -86,6 +86,7 @@ const unserved = (route: KnowledgeSourceTranscription["route"]): KnowledgeSource
   cost_usd_per_window: null,
   backfill_cost_usd: null,
   route,
+  untranscribed: [],
 });
 const parsedLinks = (links: string[]) => ({
   links: links.map((link) => {

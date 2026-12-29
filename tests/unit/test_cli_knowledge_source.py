@@ -5001,6 +5001,7 @@ UNSERVED = _projection(
     files_counted=0,
     backfill_hours=0.0,
     backfill_days_at_quota=0,
+    untranscribed=[],
 )
 
 
@@ -5039,10 +5040,14 @@ UNSERVED = _projection(
             _projection(route="none", backfill_days=30),
             [NO_ROUTE.format(item="meeting without a transcript")],
         ),
-        # Every file goes to the unpriced route, or none was counted (a connected source).
-        (_projection(route="unpriced", files_counted=0), [UNPRICED]),
-        # Audio goes to a local route and video to an unpriced remote one: the audio counts.
-        (_projection(route="unpriced"), [UNPRICED, *DRIVE_LINES]),
+        # Nothing counted, as a connected source's answer has it: the warning alone.
+        (_projection(route="unpriced", files_counted=0, untranscribed=[]), [UNPRICED]),
+        # Some of a kind's media types go to an unpriced remote route and the rest to a local
+        # one, which alone count: no kind is named.
+        (_projection(route="unpriced", untranscribed=[]), [UNPRICED, *DRIVE_LINES]),
+        # A previous build's answer has no `untranscribed` and counts the files it never
+        # transcribes: the warning stands in place of its hours and of the quota they pass.
+        (_projection(route="unpriced", fits=False), [UNPRICED]),
         # The answer names the kind: one warning says which, the general one is not added.
         (
             _projection(route="unpriced", untranscribed=_named(("video", "unpriced"))),
@@ -5099,7 +5104,7 @@ UNSERVED = _projection(
                 route="remote",
             ),
             [
-                "An audio or video file is transcribed once, as it is new or changed; this "
+                "Each audio or video file is transcribed once, as it is new or changed; this "
                 "namespace transcribes up to 1.0 h a day.",
                 "First sync: about 30.0 h of audio, about 30 days at the daily quota, about "
                 "$10.80.",
@@ -5155,6 +5160,7 @@ UNSERVED = _projection(
         "none-recording",
         "unpriced",
         "unpriced-mixed",
+        "unpriced-previous-build",
         "unpriced-named",
         "no-route-named",
         "uncounted-two-reasons",

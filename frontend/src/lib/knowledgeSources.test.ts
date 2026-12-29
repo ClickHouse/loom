@@ -1762,8 +1762,10 @@ describe("a transcription projection", () => {
     expect(transcriptionLines({ ...recording, route: "none" })).toEqual([
       { text: noRoute("meeting without a transcript"), warning: true },
     ]);
-    // Every file goes to the unpriced route, or none was counted (a connected source).
-    expect(transcriptionLines({ ...drive, route: "unpriced", files_counted: 0 })).toEqual([unpriced]);
+    // Nothing counted, as a connected source's answer has it: the warning alone.
+    expect(transcriptionLines({ ...drive, route: "unpriced", files_counted: 0, untranscribed: [] })).toEqual([
+      unpriced,
+    ]);
   });
 
   // Fails when a connected source's answer at a daily quota of 0, which counts nothing, is
@@ -1778,6 +1780,7 @@ describe("a transcription projection", () => {
       files_counted: 0,
       backfill_hours: 0,
       backfill_days_at_quota: null,
+      untranscribed: [],
     };
     const noQuota = {
       text: "This namespace's daily quota is 0, so it transcribes nothing until knowledge_stt_daily_audio_seconds is raised.",
@@ -1787,12 +1790,18 @@ describe("a transcription projection", () => {
     expect(transcriptionLines({ ...uncounted, route: "unpriced" })).toEqual([unpriced, noQuota]);
   });
 
-  // Fails when a source whose audio goes to a local route and whose video goes to an
-  // unpriced remote one is told nothing is transcribed, or not told the audio's hours.
+  // Fails when a source with some media types of a kind on an unpriced remote route and the
+  // rest on a local one is told nothing is transcribed, or not told the rest's hours.
   it("says what an unpriced route leaves untranscribed before the hours of the rest", () => {
-    const lines = transcriptionLines({ ...drive, route: "unpriced" });
+    const lines = transcriptionLines({ ...drive, route: "unpriced", untranscribed: [] });
     expect(lines).toEqual([unpriced, ...transcriptionLines(drive)]);
     expect(lines.some((l) => /nothing is transcribed/.test(l.text))).toBe(false);
+  });
+
+  // Fails when a previous build's answer, which has no `untranscribed` and counts the files
+  // an unpriced route never transcribes, is told those hours or the quota they pass.
+  it("says only the unpriced warning of a previous build's answer", () => {
+    expect(transcriptionLines({ ...drive, route: "unpriced", fits: false })).toEqual([unpriced]);
   });
 
   // Fails when a kind no file of which is transcribed is not warned of on a route that
@@ -1868,7 +1877,7 @@ describe("a transcription projection", () => {
     };
     expect(transcriptionLines(once)).toEqual([
       {
-        text: "An audio or video file is transcribed once, as it is new or changed; this namespace transcribes up to 1.0 h a day.",
+        text: "Each audio or video file is transcribed once, as it is new or changed; this namespace transcribes up to 1.0 h a day.",
         warning: false,
       },
       { text: "First sync: about 30.0 h of audio, about 30 days at the daily quota, about $10.80.", warning: false },
