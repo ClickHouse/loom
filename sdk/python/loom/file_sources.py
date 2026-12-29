@@ -27,6 +27,7 @@ from loom import (
     file_class_choices,
     file_class_handlers,
     file_class_operands,
+    file_composition,
     file_converters,
     file_decoder_pairs,
     file_encoders,
@@ -895,6 +896,12 @@ def _report_question(query: str) -> str:
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     if file_passages.restricted_report(query):
         return False
+    if file_composition.requested(catalog, query):
+        return bool(
+            file_composition.request(query, _digest)
+            and file_composition.calls(catalog)
+            and _available(catalog)
+        )
     if (decode := file_decoder_pairs.paths(catalog, query)) is not None:
         return bool(decode)
     if values := file_call_values.request(query):
@@ -978,7 +985,12 @@ def can_use_sources(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
     if needs_recovery(query, catalog):
         return _can_use_local(query, paths, catalog)
     # A live pair can use source even when a single-file hint cannot.
-    if len(paths) >= 2 and _stage_terms(query, allow_report=True) and _locations(query, paths[:2]):
+    if (
+        len(paths) >= 2
+        and not file_composition.requested(catalog, query)
+        and _stage_terms(query, allow_report=True)
+        and _locations(query, paths[:2])
+    ):
         return not file_passages.restricted_report(query)
     return _can_use_local(query, paths, catalog)
 
@@ -2355,6 +2367,8 @@ class SourceCatalog:
 
     def _specific_paths(self, query: str) -> tuple[str, ...] | None:
         """A recognized condition, writer flag or string request requires source evidence."""
+        if file_composition.requested(self.catalog, query):
+            return file_composition.paths(query, self._branches.composition, _digest)
         if (decode := file_decoder_pairs.paths(self.catalog, query, self._decoders)) is not None:
             return decode
         if values := file_call_values.request(query):
