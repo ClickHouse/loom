@@ -637,6 +637,27 @@ def _sample_only(monkeypatch: pytest.MonkeyPatch, sample: Any) -> None:
     monkeypatch.setattr(vt, "_keep_only", keep_only)
 
 
+@pytest.mark.parametrize(("bound", "drawn"), [(10_000, 5_000 // 355 * 76), (200, 2 * 76), (50, 50)])
+async def test_a_training_draws_at_most_the_sample_bound(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bound: int, drawn: int
+) -> None:
+    """Fails when a training of 5,000 rows samples more than 76 vectors a list, gives a
+    slice more lists than `content_training_sample_rows` holds 76 of, or samples past that
+    bound where it holds fewer than one list's."""
+    _lock_path(monkeypatch, tmp_path)
+    monkeypatch.setattr(settings, "content_list_rows", 355)
+    monkeypatch.setattr(settings, "content_training_sample_rows", bound)
+    asked: list[int] = []
+
+    async def sample(*_a: Any, rows: int, **_k: Any) -> np.ndarray:
+        asked.append(rows)
+        return np.zeros((0, 2), dtype=np.int8)
+
+    _sample_only(monkeypatch, sample)
+    await vt._build(_trainer(), "m", [], {("m", 0): 5000}, None)
+    assert asked == [drawn]
+
+
 @pytest.mark.parametrize("ending", ["fails", "stops", "is empty"])
 async def test_a_training_whose_sample_fails_stops_or_is_empty_releases_the_lock(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ending: str

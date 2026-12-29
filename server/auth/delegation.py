@@ -112,7 +112,11 @@ class Delegated:
         session_protection: bool = False,
         answer_mirrors: bool = False,
         traffic_class: str | None = None,
+        impersonated_by: str = "",
     ) -> str:
+        """The child token for `subject`. `impersonated_by` is an assistant answer's alone:
+        the bot whose call for `subject` the answer serves (`jwt._impersonated_by_claim`),
+        which no other child carries."""
         return jwt_mod.mint_token(
             subject=subject,
             org=self.org,
@@ -145,6 +149,7 @@ class Delegated:
             delegation_group=self.delegation_group,
             aud_principal=self.aud_principal,
             credential_kind=self.credential_kind,
+            impersonated_by=impersonated_by,
         )
 
     def as_auth(self, subject: str) -> AuthInfo:

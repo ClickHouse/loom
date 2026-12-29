@@ -47,7 +47,7 @@ from server.core.errors import (
     PastTimeUnsupportedError,
     ValidationError,
 )
-from server.core.hashing import served_content_sha256
+from server.core.hashing import served_content_sha256, sha256_value_json
 from server.core.naming import SENTINEL, named
 from server.core.past_time import Instants
 from server.core.per_item_scope import OwnKept
@@ -118,7 +118,11 @@ from server.memory.app.write import handle_memory_set
 from server.memory.domain import fact_scope, protection
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust as _trust
-from server.memory.domain.delete_marks import delete_version_trace
+from server.memory.domain.delete_marks import (
+    CORRECTION_TRACE,
+    delete_version_trace,
+    trace_body,
+)
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.event_refs import EventRef
 from server.memory.domain.fact_scope import ServeLine
@@ -666,8 +670,10 @@ def _within_read_scope(input: MemoryGetInput) -> MemoryGetInput:
 
 class ReadableRow(NamedTuple):
     """A row `readable_version` found: its version, its served content hash, the identity
-    tuple it is stored under, its status, whether it awaits review and its provenance
-    pointer, never its value."""
+    tuple it is stored under, its status, whether it awaits review, its provenance
+    pointer as `memory.get` serves it (`delete_marks.trace_body`) and, for a row an
+    accepted correction plan published, the hash its write took of its value, never its
+    value."""
 
     version: int
     content_sha256: str
@@ -677,6 +683,30 @@ class ReadableRow(NamedTuple):
     status: str
     requires_review: bool
     source_trace: str
+    # The content hash of the value the row's stored text holds, which its write took,
+    # where `content_sha256` is the hash of the value a read serves. Taken of a row whose
+    # trace names a correction plan's item, which `correction_plan.own_write` alone
+    # compares; '' for any other row and for one read without its text.
+    written_sha256: str = ""
+
+
+def _readable(row: MemoryRow) -> ReadableRow:
+    """`row`, a row a point read found, as a `ReadableRow`."""
+    trace = trace_body(row.source_trace)
+    written = ""
+    if row.value_text and trace.startswith(CORRECTION_TRACE):
+        written = sha256_value_json(row.value_text)
+    return ReadableRow(
+        int(row.version or 0),
+        served_content_sha256(row.value),
+        row.agent,
+        row.user_id,
+        row.session_id,
+        row.status,
+        row.requires_review,
+        trace,
+        written,
+    )
 
 
 async def readable_version(input: MemoryGetInput, *, exact: bool = False) -> ReadableRow | None:
@@ -699,35 +729,13 @@ async def readable_version(input: MemoryGetInput, *, exact: bool = False) -> Rea
     )
     with own_write_reads():
         row = await _point_lookup(identity, input, wide=not exact)
-    if row is None:
-        return None
-    return ReadableRow(
-        int(row.version or 0),
-        served_content_sha256(row.value),
-        row.agent,
-        row.user_id,
-        row.session_id,
-        row.status,
-        row.requires_review,
-        row.source_trace,
-    )
+    return None if row is None else _readable(row)
 
 
 async def readable_by_id(org: str, namespace: str, memory_id: str) -> ReadableRow | None:
     """What `live_row_by_id` finds for `memory_id` in `namespace`, as a `ReadableRow`."""
     row = await live_row_by_id(org, namespace, memory_id)
-    if row is None:
-        return None
-    return ReadableRow(
-        int(row.version or 0),
-        served_content_sha256(row.value),
-        row.agent,
-        row.user_id,
-        row.session_id,
-        row.status,
-        row.requires_review,
-        row.source_trace,
-    )
+    return None if row is None else _readable(row)
 
 
 async def live_row_by_id(org: str, namespace: str, memory_id: str) -> Any | None:

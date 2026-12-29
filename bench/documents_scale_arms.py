@@ -47,6 +47,7 @@ from bench.scale_load import (
 )
 
 if TYPE_CHECKING:
+    from bench.documents_scale_corpus import CorpusSpec
     from tests.integration._fake_idp import FakeIdP
 
 IDP_HOST: Final = "127.0.0.1"
@@ -57,6 +58,10 @@ RENEW_S: Final = 300  # a session this close to its expiry signs in again
 GRANT_ATTEMPTS: Final = 5  # a grants op refused with a 429 is sent again after its Retry-After
 REQUEST_TIMEOUT_S: Final = 130.0
 PAIRED_IN_FLIGHT: Final = 64
+RUN_HEADER: Final = "X-Loom-Run-Id"  # the one way a read joins a run
+RUN_READ_ADDED_P95_MS: Final = 20.0  # what recording a run's reads may add to a read's p95
+KNOWLEDGE_P95_MS: Final = 1_500  # the knowledge read bars, on every read kind
+KNOWLEDGE_P99_MS: Final = 3_000
 
 Row = dict[str, Any]
 
@@ -81,7 +86,15 @@ class ArmRun(Protocol):
         ...
 
     @property
+    def env(self) -> Mapping[str, str]: ...
+
+    @property
     def admin(self) -> dict[str, str]: ...
+
+    @property
+    def corpus(self) -> CorpusSpec | None:
+        """The staged corpus the run's mirror holds, None before it is staged."""
+        ...
 
     def entry_rate(self, entry: str) -> float:
         """The mix's arrivals a second of its entry `entry` at the design rate."""
@@ -285,6 +298,29 @@ class Paired:
     judged: int
     sent: tuple[tuple[int, Sent, Sent], ...] = field(repr=False)
 
+    @classmethod
+    def of(
+        cls,
+        sent: Sequence[tuple[int, Sent, Sent]],
+        judged: Callable[[int, Sent, Sent], bool] = lambda i, a, b: True,
+    ) -> Paired:
+        """The figures of the pairs `sent`, each with its pair number: the p95 of each side
+        over the pairs whose two calls were answered and that `judged` keeps, which it
+        reads by their pair number, and the errors of each side (`Sent.error`)."""
+        kept = [(a, b) for i, a, b in sent if a.ok and b.ok and judged(i, a, b)]
+        p95_a = _pct([a.ms for a, _b in kept], 0.95)
+        p95_b = _pct([b.ms for _a, b in kept], 0.95)
+        return cls(
+            p95_a_ms=round(p95_a, 1),
+            p95_b_ms=round(p95_b, 1),
+            delta_ms=round(p95_a - p95_b, 1),
+            calls=len(sent),
+            errors_a=sum(a.error for _i, a, _b in sent),
+            errors_b=sum(b.error for _i, _a, b in sent),
+            judged=len(kept),
+            sent=tuple(sent),
+        )
+
 
 Send = Callable[[int], Awaitable[httpx.Response]]
 
@@ -315,20 +351,20 @@ async def paired_delta(
 
     total = 2 * pairs
     await open_loop_at([n / rate for n in range(total)], PAIRED_IN_FLIGHT, one, span_s=total / rate)
-    sent = tuple((i, a, b) for i, (a, b) in enumerate(got) if a is not None and b is not None)
-    kept = [(a, b) for i, a, b in sent if a.ok and b.ok and judged(i, a, b)]
-    p95_a = _pct([a.ms for a, _b in kept], 0.95)
-    p95_b = _pct([b.ms for _a, b in kept], 0.95)
-    return Paired(
-        p95_a_ms=round(p95_a, 1),
-        p95_b_ms=round(p95_b, 1),
-        delta_ms=round(p95_a - p95_b, 1),
-        calls=len(sent),
-        errors_a=sum(a.error for _i, a, _b in sent),
-        errors_b=sum(b.error for _i, _a, b in sent),
-        judged=len(kept),
-        sent=sent,
+    return Paired.of(
+        [(i, a, b) for i, (a, b) in enumerate(got) if a is not None and b is not None], judged
     )
+
+
+def run_read_miss(paired: Paired) -> str:
+    """Why paired reads inside a run (side a) and outside one (side b) miss the run-read
+    bound: none answered, or the run adds more than `RUN_READ_ADDED_P95_MS` at p95; ''
+    when they hold."""
+    if not paired.judged:
+        return "the paired reads answered nothing"
+    if paired.delta_ms > RUN_READ_ADDED_P95_MS:
+        return f"a read inside a run adds {paired.delta_ms} ms at p95, over {RUN_READ_ADDED_P95_MS}"
+    return ""
 
 
 # --- people -------------------------------------------------------------------------------
@@ -532,7 +568,11 @@ __all__ = [
     "IDP_EMAIL",
     "IDP_HOST",
     "IDP_PORT",
+    "KNOWLEDGE_P95_MS",
+    "KNOWLEDGE_P99_MS",
     "PEOPLE_CONCURRENCY",
+    "RUN_HEADER",
+    "RUN_READ_ADDED_P95_MS",
     "Arm",
     "ArmResult",
     "ArmRun",
@@ -551,6 +591,7 @@ __all__ = [
     "people_preflight",
     "probe_built",
     "run_arm",
+    "run_read_miss",
     "serving_idp",
     "session_for",
     "wall",

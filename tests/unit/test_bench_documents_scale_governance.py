@@ -12,6 +12,7 @@ import contextlib
 import io
 import itertools
 import json
+import random
 import re
 import subprocess
 import sys
@@ -19,12 +20,14 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 import pytest
 from loom import cli_erasure_export
 
+from bench import documents_scale_arms as arms
 from bench import documents_scale_class as dsc
 from bench import documents_scale_governance as gov
 from server.core import naming, replicas, set_ids
@@ -1462,12 +1465,60 @@ def test_the_shadow_copy_inserts_copy_rows_chunks_and_documents_and_changes_no_r
     assert "NOT IN (SELECT source_uri FROM loom.documents" in gov.SHADOW_DOCUMENTS_SQL
 
 
+def _pairs(inside: list[float], outside: list[float]) -> arms.Paired:
+    ok = httpx.Response(200)
+    return arms.Paired.of(
+        [
+            (i, arms.Sent(a, ok), arms.Sent(b, ok))
+            for i, (a, b) in enumerate(zip(inside, outside, strict=True))
+        ]
+    )
+
+
 def test_the_run_read_cost_misses_past_its_added_p95() -> None:
-    cheap = gov.Paired(inside=[100.0 + i % 10 for i in range(500)], outside=[95.0] * 500)
-    assert gov.paired_miss(cheap) == ""
-    dear = gov.Paired(inside=[150.0] * 500, outside=[100.0] * 500)
-    assert "adds 50.0 ms" in gov.paired_miss(dear)
-    assert gov.paired_miss(gov.Paired()) != ""
+    cheap = _pairs([100.0 + i % 10 for i in range(500)], [95.0] * 500)
+    # The labelled leg's figures on these samples: p95 inside 109, outside 95.
+    assert (cheap.p95_a_ms, cheap.p95_b_ms, cheap.delta_ms) == (109.0, 95.0, 14.0)
+    assert arms.run_read_miss(cheap) == ""
+    dear = _pairs([150.0] * 500, [100.0] * 500)
+    assert "adds 50.0 ms" in arms.run_read_miss(dear)
+    assert arms.run_read_miss(arms.Paired.of([])) == "the paired reads answered nothing"
+
+
+async def test_the_paired_reads_run_through_the_shared_paired_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[tuple[str, dict[str, str]]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append((json.loads(request.content)["query"], dict(request.headers)))
+        return httpx.Response(200, json={})
+
+    async def paired(send_a: Any, send_b: Any, *, pairs: int, rate: float) -> arms.Paired:
+        assert (pairs, rate) == (gov.PAIRED_CALLS, 1.0)
+        await send_a(3)
+        await send_b(3)
+        return arms.Paired.of([])
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        gov.httpx, "AsyncClient", lambda **kw: real(**kw, transport=httpx.MockTransport(handle))
+    )
+    monkeypatch.setattr(gov, "paired_delta", paired)
+    load = dsc.dsl.LoadRun(
+        dsc.ds.Run("http://x", {}, None, dsc.ds.SIZES["fifth"], 1.0, random.Random(0), {}),
+        {"bot": {"Authorization": "Bearer bot"}},
+        [],
+    )
+    monkeypatch.setattr(gov, "need_load", lambda _run: load)
+    run = SimpleNamespace(base_url="http://x")
+    await gov.paired_reads(run, "run-1", "p", "writer")  # type: ignore[arg-type]
+    (q_in, inside), (q_out, outside) = sent
+    # A pair sends one query inside the run as the writer and outside it as the bot.
+    assert q_in == q_out
+    assert inside[gov.RUN_HEADER.lower()] == "run-1"
+    assert inside["authorization"] == "Bearer writer"
+    assert gov.RUN_HEADER.lower() not in outside and outside["authorization"] == "Bearer bot"
 
 
 def test_the_status_must_list_the_derived_scope_with_its_rows() -> None:

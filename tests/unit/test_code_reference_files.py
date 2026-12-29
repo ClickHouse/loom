@@ -98,6 +98,7 @@ class _Repo:
     def __init__(self) -> None:
         self.reads: list[str] = []
         self.inserts: list[tuple[str, list[dict[str, Any]]]] = []
+        self.files: list[dict[str, Any]] = []
 
     async def live_chunk_index_for_path(self, *_: Any) -> list[dict[str, Any]]:
         self.reads.append("code_chunks")
@@ -122,6 +123,26 @@ class _Repo:
     async def live_call_misses_for_path(self, *_: Any) -> list[dict[str, Any]]:
         self.reads.append("code_call_sites_unresolved")
         return []
+
+    async def live_chunks_for_path(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
+        self.reads.append("code_chunks:live")
+        return []
+
+    async def live_call_guards_for_path(self, *_: Any) -> list[dict[str, Any]]:
+        self.reads.append("code_caller_guards")
+        return []
+
+    async def live_contracts_for_path(self, *_: Any) -> list[dict[str, Any]]:
+        self.reads.append("code_contract_facets")
+        return []
+
+    async def live_registrations_for_path(self, *_: Any) -> list[dict[str, Any]]:
+        self.reads.append("code_registrations")
+        return []
+
+    async def live_files_for_path(self, *_: Any) -> list[dict[str, Any]]:
+        self.reads.append("code_files")
+        return list(self.files)
 
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         self.inserts.append((table, rows))
@@ -190,16 +211,19 @@ def test_ingest_of_a_long_fixture_records_the_truncation_in_the_description() ->
     assert len(row["content"]) < 4100
 
 
-def test_ingest_skips_a_fixture_over_the_byte_cap_without_a_row(
+def test_a_fixture_grown_over_the_byte_cap_is_skipped_and_its_rows_retired(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # the global file cap (code_ingest_max_file_bytes) runs first and records
-    # an error row; with it out of the way the reference rule itself skips
-    # the file outright — no chunk, no file row
+    # the global file cap (code_ingest_max_file_bytes) runs first and records an error row;
+    # with it off, the reference rule skips the file, whose earlier rows are retired
     monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 0)
     repo = _Repo()
+    repo.files = [{"org": "o", "namespace": "n", "path": REF, "lang": "reference", "version": 1}]
     stats = _ingest(repo, b"x" * (lr.REFERENCE_MAX_BYTES + 1))
-    assert stats.skipped and repo.inserts == []
+    assert stats.skipped
+    assert [t for t, rows in repo.inserts if rows] == ["code_files"]
+    (gone,) = repo.rows("code_files")
+    assert gone["path"] == REF and gone["version"] > 1 and gone["tombstoned_at"] is not None
     repo = _Repo()
     stats = _ingest(repo, b"x" * lr.REFERENCE_MAX_BYTES)
     assert not stats.skipped and len(repo.rows("code_chunks")) == 1

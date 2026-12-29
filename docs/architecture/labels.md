@@ -2807,8 +2807,8 @@ before them, and a failed link write stores no chunk
 columns and the call's evidence ids: the shadow holds every attributed capture's turns of
 the session, each under its own label, so the retry chunks and links the call's turns
 alone, and a failure that names no id stays active. None is recorded as
-`memory_chunk_sources`, whose repair links every chunk of the session to every turn of the
-source, another capture's included. The user corrections the turns hold and the assistant
+`memory_chunk_sources`, whose repair links chunks that are already stored: until it ran, a
+person erasure would not find them. The user corrections the turns hold and the assistant
 rules filed from them as learning candidates are not stored: neither table carries a
 label, the namespace's admins read every author's correction events and review the
 candidates, and an accepted offer or a promoted rule is stored for every reader. The call

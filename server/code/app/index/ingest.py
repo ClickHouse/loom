@@ -172,9 +172,11 @@ async def ingest_file(
     parsed: tuple[ParsedFile | None, str] | None = None,
 ) -> FileIngestStats:
     """Ingest one file at one commit: chunks (+embeddings), treesitter symbols,
-    name-resolved edges; tombstone rows that disappeared. `parsed` is the `(ParsedFile,
-    error)` a round's `parse_for_round` already produced for this source, so a batched
-    file is parsed once.
+    name-resolved edges; tombstone rows that disappeared. A file the denylist refuses or no
+    parser reads indexes nothing and has the path's earlier rows tombstoned; one no parser
+    reads keeps them under `edges_only` and under a scoped heal over unchanged bytes
+    (`heal_scope`). `parsed` is the `(ParsedFile, error)` a round's `parse_for_round`
+    already produced for this source, so a batched file is parsed once.
 
     `stages` is a heal's scope: the stages whose extractor stamp moved since the
     namespace last converged (`extractor_stamp.STAGES`). None runs every stage — the
@@ -219,8 +221,12 @@ async def ingest_file(
     pf, stats.error = (
         parsed if parsed is not None else await asyncio.to_thread(parse_for_ingest, path, source)
     )
+    scope = heal_scope(stages, source, live_content_hash)
     if pf is None:
         stats.skipped = True
+        # the earlier content's rows would answer for bytes the path no longer holds
+        if not edges_only and scope is None:
+            await _retire(repo, org, ns, path=path, embedding_model=embedding_model, stats=stats)
         return stats
     if edges_only:
         if stats.error:
@@ -230,7 +236,6 @@ async def ingest_file(
         return stats
     parse_ok = not stats.error  # kept: the edge stage adds its own error to it
 
-    scope = heal_scope(stages, source, live_content_hash)
     if scope is not None:
         stats.stages_run = tuple(s for s in _STAGES if s in scope)
     # A reference fixture has no symbol semantics and no edges: the symbol and edge
@@ -374,8 +379,7 @@ async def _refused(
     if reason and not declared_only:
         stats.skipped = True
         stats.excluded = reason
-        gone = await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model)
-        stats.caller_moves, stats.call_sources = gone.caller_moves, gone.call_sources
+        await _retire(repo, org, ns, path=path, embedding_model=embedding_model, stats=stats)
         return True, declared_only
 
     cap = int(_settings.code_ingest_max_file_bytes)
@@ -427,8 +431,7 @@ async def record_oversize(
     if reason and not _declared_not_searched(reason, stats):
         stats.skipped = True
         stats.excluded = reason
-        gone = await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model)
-        stats.caller_moves, stats.call_sources = gone.caller_moves, gone.call_sources
+        await _retire(repo, org, ns, path=path, embedding_model=embedding_model, stats=stats)
         return stats
     cap = int(_settings.code_ingest_max_file_bytes)
     stats.error = f"{SKIPPED}: {too_large.size} bytes > code_ingest_max_file_bytes ({cap})"
@@ -878,6 +881,15 @@ def _file_row(
     )
 
 
+async def _retire(
+    repo: CodeRepo, org: str, ns: str, *, path: str, embedding_model: str, stats: FileIngestStats
+) -> None:
+    """Tombstones the path's rows and keeps the callers they leave in `stats` for the risk
+    refresh."""
+    gone = await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model)
+    stats.caller_moves, stats.call_sources = gone.caller_moves, gone.call_sources
+
+
 async def tombstone_file(
     repo: CodeRepo,
     org: str,
@@ -887,9 +899,10 @@ async def tombstone_file(
     embedding_model: str,
     file_tombstones: list[dict[str, Any]] | None = None,
 ) -> FileIngestStats:
-    """A file deleted at HEAD: tombstone its chunks, treesitter symbols, edges, declined
-    sites, contract facts, registration facts and the file row. Returns the names and ids it
-    retired, so the commit's dependents set can re-resolve the files that called into this one.
+    """A file deleted at HEAD, refused or no longer read by any parser: tombstone its
+    chunks, treesitter symbols, edges, caller guards, declined sites, contract facts,
+    registration facts and the file row. Returns the names and ids it retired, so the
+    commit's dependents set can re-resolve the files that called into this one.
 
     `file_tombstones`: a caller that passes a list gets the file row's tombstones
     appended to it in place of the write, and writes them itself once the path's other

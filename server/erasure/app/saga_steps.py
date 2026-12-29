@@ -41,7 +41,7 @@ from server.core.ch import (
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BackendUnavailableError, caller_text
-from server.core.listed_names import quoted_scope
+from server.core.listed_names import quoted_name, quoted_scope
 from server.core.naming import (
     every_key_name,
     is_mirror_name,
@@ -1476,7 +1476,9 @@ async def _step_forget_accountable_by_user(org: str, user_id: str) -> int:
     rewritten, unread = await forget_accountable(org, spellings)
     deleted = await source_version_steps.delete_replaced_accountable(org, spellings)
     if unread:
-        named = ", ".join(f"{namespace}/{name}" for namespace, name in unread)
+        named = ", ".join(
+            f"{quoted_name(namespace)}/{quoted_name(name)}" for namespace, name in unread
+        )
         raise ValueError(f"the audience admissions of {named} did not read")
     return rewritten + deleted
 

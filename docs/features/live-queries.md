@@ -721,8 +721,8 @@ written after the answer as its asker. Its value holds:
 - `registration` and `source_id`, the live source it ran on, `as_of`, when it ran, and
   `run`, 12 hex of the answer's run, which never holds the run's id.
 
-Under the ClickHouse authority `memory.get` serves the value as its JSON column renders
-it ([versions](memory/history-and-provenance.md#versions-memoryhistory)): without the
+Under the ClickHouse authority `memory.get` serves the value as its JSON column renders it
+([versions](memory/history-and-provenance.md#versions-memoryhistory)): without the
 `example` of a statement with no parameter, without an `as_of` that is null, and with a
 whole `Float64` value of `example` as an integer.
 
