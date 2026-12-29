@@ -1279,11 +1279,15 @@ The label is gathered from:
   documents keep no label per revision, so the head's is the one label Loom holds for the
   address, and a deleted source, which `knowledge.get` no longer serves, adds nothing. The
   head is the one `knowledge.get` serves the writer: the newest under the namespace or its
-  derived shadow that the writer's label scope admits, else a copy a mirror the namespace
-  marks holds (`document_reads.readable_heads`). So a document stored under a label passes
-  that label on, and one whose label the scope does not admit adds what a missing one
-  does. An address left out only because what its namespace withholds could not be read
-  refuses the write, as an item that cannot be read does;
+  derived shadow that the writer's label scope admits, else a copy that a mirror the
+  namespace marks holds and the writer's access admits (`document_reads.readable_heads`).
+  So a document stored under a label passes that label on, and one whose label the scope
+  does not admit adds what a missing one does. An address left out only because what its
+  namespace withholds could not be read refuses the write, as an item that cannot be read
+  does, and so does a memory or document read under a label scope that may lack a set the
+  writer reads: the namespace's label sets, or a grant one names, went unread, or a set
+  that carries items was refused before every item was checked
+  (`namespace_labels.whole_scope`);
 - the namespaces `labels` names, with those their default labels name when the writer
   reads the namespace. One it does not read adds only itself, and no removal drops it, so
   neither a refusal nor the width says what its settings or grants hold. `labels: []`
@@ -1364,10 +1368,14 @@ it, that bot's row, never from a cache (`run_reads.companion_of`). A person's wr
 target that labels people's writes also reads its run's incomplete markers
 (`run_reads.marked_reads`), since a run that lost reads refuses it. The heads of the items
 of each namespace the write cites are read together, eight namespaces at a time, as
-decision statements. The incarnations of the namespaces `labels` declares and of the cited
-items' namespaces are read in one statement, and one more only when a default label names a
-namespace outside them. The target's default label, whether it labels people's writes, and
-the grants to everyone in the org come from the org's cached values.
+decision statements; a namespace's documents take one statement more, for its derived
+shadow, when the writer's label scope reads a row there. That statement runs as private
+work, counted in no part of `Server-Timing` or of the request's ledger row, so a hidden
+document there changes no count the writer is served. The incarnations of the namespaces
+`labels` declares and of the cited items' namespaces are read in one statement, and one
+more only when a default label names a namespace outside them. The target's default label,
+whether it labels people's writes, and the grants to everyone in the org come from the
+org's cached values.
 
 A write whose label is empty is stored in its target, with the label's removals in
 `reach_removed`. The audit row of a stored write (`memory.set`'s receipt, and one

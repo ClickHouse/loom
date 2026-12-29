@@ -828,6 +828,29 @@ async def test_a_cited_document_whose_label_the_writer_lacks_adds_what_a_missing
     assert (asked, world.state_reads, world.reach_asked) == reads
 
 
+@pytest.mark.parametrize(
+    "scope",
+    [
+        pytest.param(LabelScope(targets=("r1",), shadows_unread=True), id="label sets unread"),
+        pytest.param(LabelScope(targets=("r1",), items_unchecked=True), id="items unchecked"),
+    ],
+)
+@pytest.mark.parametrize("ref", ["memory:r1/k", "knowledge:r1/a.md"])
+async def test_an_item_whose_label_sets_went_unread_is_derivation_pending(
+    world: World, monkeypatch: pytest.MonkeyPatch, scope: LabelScope, ref: str
+) -> None:
+    """Fails when a cited memory or document is read under a label scope that may lack a
+    set the writer reads (its label sets, or a grant one names, unread; a set of items
+    refused unchecked): a labelled item the writer may read would be answered as missing,
+    and the write stored with none of its label. Refused 503 before any item is read."""
+    asked = _cite_stored_documents(monkeypatch, {("r1", "a.md"): _row("r1")}, scope)
+    world.memory[("r1", "k")] = _row("r1")
+    with pytest.raises(DerivationPendingError) as e:
+        await _label(refs=(ref,))
+    assert isinstance(e.value.__cause__, LabelStateUnavailable)
+    assert world.item_reads == [] and asked == []
+
+
 async def test_an_unverifiable_item_reach_is_derivation_pending(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

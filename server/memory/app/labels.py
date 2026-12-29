@@ -2201,14 +2201,18 @@ async def _items(
 ) -> Sequence[Mapping[str, Any]]:
     """The items at `keys` of one namespace as the writer reads them, by their namespace
     and label columns; none when it may not read the namespace. Raises
-    `LabelStateUnavailable` when its reach on the namespace could not be verified or the
-    items could not be read: an item it may have read is never left out of the label."""
+    `LabelStateUnavailable` when its reach on the namespace could not be verified, when the
+    request's label scope could not read the namespace's label sets whole
+    (`namespace_labels.whole_scope`, which the document read takes too), or when the items
+    could not be read: an item it may have read is never left out of the label."""
     if not await _reaches(org, namespace):
         return ()
     try:
         if kind == "memory":
             import server.memory.store as memory_repo
 
+            # The read below takes this scope from the request's memo.
+            await namespace_labels.whole_scope(org, [namespace])
             # The keys under any agent, user and session the request's own scope reads.
             identity = memory_repo.Identity(
                 org=org, namespace=namespace, agent="*", user_id="*", session_id="*"

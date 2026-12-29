@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from server.auth.namespace_labels import LabelStateUnavailable
-from server.core import label_scope, naming
+from server.core import label_scope, naming, request_work
 from server.core.label_scope import LabelScope
 from server.knowledge.app import copy_freshness, document_reads, source_access, source_documents
 from server.knowledge.app.source_access import Admitted
@@ -51,7 +51,7 @@ def _copy(mirror: str, uri: str, at: int) -> Admitted:
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     state: dict[str, Any] = {
         "heads": {NS: {OWN}},
-        # A head's columns other than `_head`'s, by (namespace, address).
+        # The columns of a head that differ from `_head`'s defaults, by (namespace, address).
         "labelled": {},
         "scope": LabelScope(targets=(NS,)),
         "admitted": [],
@@ -74,11 +74,19 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def head_reach(org: str, namespace: str, uris: list[str]) -> dict[str, Any]:
         state["head_reads"].append((namespace, sorted(uris)))
         held = state["heads"].get(namespace, set())
-        return {
+        found = {
             u: _head(namespace, u, **state["labelled"].get((namespace, u), {}))
             for u in uris
             if u in held
         }
+        # One statement, and under the Postgres authority one more for each head found
+        # (`documents._newest`), on the request's counted work.
+        request_work.note_ch_summary(
+            {"read_rows": len(found), "read_bytes": 100 * len(found), "elapsed_ns": 1000}
+        )
+        for _ in found:
+            request_work.note_pg_statement(1.0)
+        return found
 
     async def scope(org: str, names: Any) -> LabelScope:
         assert list(names) == [NS]
@@ -149,6 +157,36 @@ async def test_an_unread_mirror_check_refuses(world: dict[str, Any]) -> None:
         await document_reads.readable_heads(ORG, NS, [OWN, ONE])
 
 
+@pytest.mark.parametrize(
+    "scope",
+    [
+        pytest.param(LabelScope(targets=(NS,), shadows_unread=True), id="label sets unread"),
+        pytest.param(LabelScope(targets=(NS,), items_unchecked=True), id="items unchecked"),
+    ],
+)
+async def test_a_scope_that_could_not_read_the_label_sets_whole_refuses(
+    world: dict[str, Any], scope: LabelScope
+) -> None:
+    """Fails when a scope that may lack a set the caller reads, because the label sets or
+    a grant one names went unread or a set of items was refused unchecked, answers the
+    shadow's documents as missing: a labelled document the caller may read would label
+    the write with nothing. It refuses before any head is read."""
+    world["scope"] = scope
+    world["heads"][SHADOW] = {ONE}
+    world["labelled"][(SHADOW, ONE)] = LABELLED
+    with pytest.raises(LabelStateUnavailable):
+        await document_reads.readable_heads(ORG, NS, [OWN, ONE])
+    assert world["head_reads"] == [] and world["checks"] == []
+
+
+async def test_a_set_refused_past_a_bound_reads_as_before(world: dict[str, Any]) -> None:
+    """Fails when a set refused past a bound refuses the read: every read refuses it
+    again, so its rows are ones the caller may not read, and a refusal would stop every
+    write that cites the namespace for good."""
+    world["scope"] = LabelScope(targets=(NS,), items_past_bound=True)
+    assert await document_reads.readable_heads(ORG, NS, [OWN]) == [_head(NS, OWN)]
+
+
 LABELLED = {"label_set_id": 7, "input_namespaces": ["hr#0"], "version": 2}
 
 
@@ -189,21 +227,50 @@ async def test_the_newer_head_under_either_name_is_read(world: dict[str, Any]) -
         pytest.param(LabelScope(targets=(NS,), shadows={SHADOW: (8,)}), id="another set"),
     ],
 )
+@pytest.mark.parametrize(
+    "held",
+    [
+        pytest.param(ONE, id="an address the namespace does not hold"),
+        pytest.param(OWN, id="newer than the namespace's head"),
+    ],
+)
 async def test_a_shadow_head_the_scope_does_not_admit_reads_as_a_missing_one(
-    world: dict[str, Any], scope: LabelScope
+    world: dict[str, Any], scope: LabelScope, held: str
 ) -> None:
     """Fails when a shadow head the request's label scope leaves out is answered, or
-    changes what the read does: the address then reads its mirrors' copies, the same
-    statements in the same order as for an address the shadow does not hold, so nothing
-    the caller sees depends on a document its labels hide."""
+    changes what the read does: an address the namespace does not hold then reads its
+    mirrors' copies, one it holds answers the namespace's older head (not the newest head
+    left out after the pick), and the same statements run in the same order as when the
+    shadow holds nothing, so nothing the caller sees depends on a document its labels
+    hide."""
     world["scope"] = scope
     world["heads"][SHADOW] = set()
     missing = await document_reads.readable_heads(ORG, NS, [OWN, ONE])
     calls = (list(world["head_reads"]), list(world["checks"]))
     world["head_reads"].clear()
     world["checks"].clear()
-    world["heads"][SHADOW] = {ONE}
-    world["labelled"][(SHADOW, ONE)] = LABELLED
+    world["heads"][SHADOW] = {held}
+    world["labelled"][(SHADOW, held)] = LABELLED
     hidden = await document_reads.readable_heads(ORG, NS, [OWN, ONE])
     assert hidden == missing == [_head(NS, OWN)]
     assert (world["head_reads"], world["checks"]) == calls
+
+
+async def test_the_shadows_statements_count_in_no_work_of_the_request(
+    world: dict[str, Any],
+) -> None:
+    """Fails when the shadow's head read counts its statements on the request: under the
+    Postgres authority a head found there takes more statements (`documents._newest`), so
+    a hidden one would change the call's `Server-Timing` counts and bytes. The
+    namespace's own read counts as before."""
+    world["scope"] = LabelScope(targets=(NS,), shadows={SHADOW: (8,)})
+
+    async def counted(shadow: set[str]) -> tuple[int, int, int, int]:
+        world["heads"][SHADOW] = shadow
+        bag = request_work.RequestWork()
+        with request_work.bind(bag):
+            await document_reads.readable_heads(ORG, NS, [OWN, ONE])
+        return bag.ch_statements, bag.ch_read_rows, bag.ch_read_bytes, bag.pg_statements
+
+    world["labelled"][(SHADOW, ONE)] = LABELLED
+    assert await counted({ONE}) == await counted(set()) == (1, 1, 100, 1)

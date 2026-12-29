@@ -2121,6 +2121,20 @@ async def shared_scope(org: str, targets: Iterable[str]) -> LabelScope:
     return scope
 
 
+async def whole_scope(org: str, targets: Iterable[str]) -> LabelScope:
+    """The request's scope over `targets` (`label_scope.scope`), for a read that must find
+    every row the request may read, as a write's label reads the items it cites. Raises
+    `LabelStateUnavailable` when the scope may lack a set the request reads: a target's
+    label sets, or a grant one names, went unread (`LabelScope.shadows_unread`), or a set
+    that carries items was refused before every item was checked (`items_unchecked`). A
+    set refused past a bound (`items_past_bound`) is refused again by every read, so a row
+    of it is one the request may not read."""
+    scope = await label_scope.scope(org, targets)
+    if scope.shadows_unread or scope.items_unchecked:
+        raise LabelStateUnavailable("The label sets a read needs could not be read whole.")
+    return scope
+
+
 async def scope_apart(org: str, sets: Mapping[str, Collection[int]]) -> tuple[LabelScope, bool]:
     """The request's scope over the targets of the shadows `sets` names, read apart from the
     request, for a count that serves no row: it checks the items of those label sets alone,

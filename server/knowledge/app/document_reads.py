@@ -2195,21 +2195,32 @@ async def readable_heads(
     else the admitted copy of a mirror the namespace marks (`_admitted_copy_heads`); an
     address that holds neither is left out. So a document stored under a label passes that
     label on, and one the scope leaves out reads as a missing one. The shadow is read only
-    when the scope may read a row there (`label_scope.reads_shadows`). Raises
-    `StampsUnread` when what the namespace withholds could not be read
-    (`copy_freshness.served` with `strict`), and `LabelStateUnavailable` when a mirror's
-    check could not be read, so a document the caller may read is never answered as
-    missing."""
+    when the scope may read a row there (`label_scope.reads_shadows`), as private work:
+    under the Postgres authority a head found there can take more statements
+    (`documents._newest`), and a hidden one must not show in the call's counted work.
+    Raises `StampsUnread` when what the namespace withholds could not be read
+    (`copy_freshness.served` with `strict`), and `LabelStateUnavailable` when the scope
+    could not read the namespace's label sets whole (`namespace_labels.whole_scope`) or a
+    mirror's check could not be read, so a document the caller may read is never answered
+    as missing."""
     # not served: the label reads the rows' namespace and label columns
+    from server.auth import namespace_labels
+    from server.core.ch import current_query_tag, query_tag
     from server.knowledge.app import source_access
     from server.knowledge.store import documents as documents_repo
 
+    async def shadow_heads(name: str, uris: list[str]) -> dict[str, dict[str, Any]]:
+        # Counted in no work of the request, untagged: the call's tag is back after them.
+        with private_work(), query_tag(current_query_tag()):
+            return await documents_repo.head_reach(org, name, uris)
+
     served = await copy_freshness.served(org, namespace, source_uris, strict=True)
-    scope = await label_scope.scope(org, [namespace])
-    names = (namespace, *label_scope.reads_shadows(scope, [namespace]))
+    scope = await namespace_labels.whole_scope(org, [namespace])
+    shadows = label_scope.reads_shadows(scope, [namespace])
     found: dict[str, dict[str, Any]] = {}
     for heads in await asyncio.gather(
-        *(documents_repo.head_reach(org, name, served) for name in names)
+        documents_repo.head_reach(org, namespace, served),
+        *(shadow_heads(name, served) for name in shadows),
     ):
         for uri, row in heads.items():
             newer = uri not in found or int(row["version"]) > int(found[uri]["version"])
