@@ -1486,8 +1486,7 @@ _WORKERS: tuple[_Worker, ...] = (
         # one bounded tracker read per issue of the window (~2,300 for 90
         # days), sequential: minutes, not the four-interval default
         max_pass_setting="tracker_links_max_pass_seconds",
-        # A namespace with no candidate row runs at boot, not after
-        # crc32(name) % 86400 seconds
+        # A namespace with no candidate row runs at boot, not after the boot wait
         owned_tables=True,
     ),
     _Worker(

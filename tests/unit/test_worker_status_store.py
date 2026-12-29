@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -287,8 +288,8 @@ async def test_a_rerun_a_stop_cuts_writes_its_trigger_on_the_cancelled_row(
     would then rerun it at once again, and a pass that loses the lease itself would stop
     every worker each few minutes."""
     cut = store.LastPasses(datetime.now(UTC) - timedelta(minutes=5), None, cut=True)
-    monkeypatch.setattr(store, "last_passes", _answer(cut))
-    monkeypatch.setattr(sup, "first_pass_is_due", _answer(False))
+    monkeypatch.setattr(store, "last_passes", AsyncMock(return_value=cut))
+    monkeypatch.setattr(sup, "first_pass_is_due", AsyncMock(return_value=False))
     running = asyncio.Event()
     s = sup.WorkerSupervisor()
 
@@ -309,13 +310,6 @@ async def test_a_rerun_a_stop_cuts_writes_its_trigger_on_the_cancelled_row(
     await store.flush()
     (row,) = _rows(ch)
     assert (row["status"], row["trigger"]) == ("cancelled", "rerun")
-
-
-def _answer(value: Any) -> Any:
-    async def _read(*_: Any, **__: Any) -> Any:
-        return value
-
-    return _read
 
 
 async def test_three_failures_write_the_degraded_verdict_on_the_row(ch: _FakeCH) -> None:
