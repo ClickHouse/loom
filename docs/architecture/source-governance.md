@@ -233,9 +233,10 @@ before the terms bound its copies, or by an earlier build, carries no stamp and 
 while they bind them. For a copy at an assigned source's addresses that source is the one
 its address names, registered in the copy's namespace (for a mirrored copy, the namespace
 the mirror serves); for any other copy it is the source of its name, of the copy's kind. A
-copy whose source is not found, such as one whose name another source took since, or one
-of a removed source, whose removal blanked its card and so the terms that bound its
-copies, is under the default window of 28 days until it is purged. The ask, the curator
+copy whose source is not found, such as a copy at an assigned source's addresses whose
+source's name another source took since, or one of a removed source, whose removal
+blanked its card and so the terms that bound its copies, is under the default window of
+28 days until it is purged. The ask, the curator
 and the restatement check below keep the stamp only as a mark: they count a stamped copy,
 and any copy of a rolling kind, as rolling with no source read, even once its source's
 terms bind none.

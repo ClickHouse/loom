@@ -305,7 +305,8 @@ async def test_an_ask_reads_each_source_behind_its_worker_fed_copies_once(
     await hit_documents.fill("o", hits)
     assert await hit_documents.any_rolling("o", hits) is True
     assert windows.sources == [sorted([THREADS.source_id, MAIL.source_id])]
-    assert sorted(*windows.reads) == ["mail", "threads"] and windows.named == []
+    assert len(windows.reads) == 1 and sorted(windows.reads[0]) == ["mail", "threads"]
+    assert windows.named == []
     assert [h._rolling for h in hits] == [True, True, True]
 
 
@@ -364,13 +365,15 @@ async def test_a_source_registered_in_another_namespace_never_decides_a_copy(
 ) -> None:
     """Fails when the source a copy's address names is matched by its id alone: the id's
     latest row is registered in another namespace, so it never wrote this copy and its
-    window, here none, never decides. The copy is under the default window."""
+    window, here none, never decides and is never read. The copy is under the default
+    window."""
     windows = _Windows(monkeypatch)
     windows.registry = [dataclasses.replace(THREADS, namespace="other")]
     copy = assigned_uri(THREADS.source_id, "conv-1")
     found = await source_windows.resolve_rolling("o", {copy: ("ns", copy, WORKER_UNSTAMPED)})
     assert found == {copy: Rolling(DEFAULT_DAYS, True)}
     assert windows.sources == [[THREADS.source_id]] and windows.named == []
+    assert windows.reads == []
 
 
 @pytest.mark.asyncio

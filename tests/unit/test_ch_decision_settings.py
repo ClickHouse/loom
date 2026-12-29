@@ -200,6 +200,7 @@ from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.addresses import decision_address
+from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.audience_admission import Binding, Enrolment
 from server.knowledge.domain.discussion import Turn, section_map
 from server.knowledge.domain.item_links import ItemRef, Writer
@@ -4800,6 +4801,17 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         lambda c: source_windows.fed_windows("acme", [(_ASSIGNED, {})])
     ),
     "sources' windows": _sequential(lambda c: source_windows.windows([_ASSIGNED])),
+    # The active source a copy's address or name names, whose window decides the copy: a
+    # removal's blanked card is never missed on a lagging replica.
+    "copies' writers": _sequential(
+        lambda c: source_windows.resolve_rolling(
+            "acme",
+            {
+                "copy": ("docs", assigned_uri("00000000-0000-4000-8000-000000000001", "c1"), {}),
+                "drive": ("docs", "gdrive://f1", {"source_kind": "gdrive", "source_name": "notes"}),
+            },
+        )
+    ),
     # A declassification's confirm widens exactly the rows its selection reads, and a
     # reviewed confirm settles the writes these read.
     "declassify selection": lambda c: declassify_store.select(

@@ -116,13 +116,14 @@ async def windows(srcs: Sequence[KnowledgeSource]) -> dict[str, rolling.Rolling 
 
 
 async def _held(
-    org: str, names: Collection[tuple[str, str]], ids: Collection[str]
+    org: str, names: Collection[tuple[str, str]], ids: Collection[tuple[str, str]]
 ) -> tuple[dict[tuple[str, str], Held], dict[tuple[str, str], Held]]:
     """The active source of `org` each `(namespace, name)` of `names` names, one registry
-    read per pair, and the active source of each source id of `ids`, keyed by its
-    `(namespace, source id)`, one registry read for them all; each with its `window`
-    (`windows`). A name no active source holds, a removed source's id and an id whose
-    name was assigned again since have no entry. A failed read raises."""
+    read per pair, and the active source each `(namespace, source id)` of `ids` names, one
+    registry read for them all; each with its `window` (`windows`). A name no active
+    source holds, a removed source's id, an id whose name was assigned again since and an
+    id registered in another namespace have no entry, and no window is read for them. A
+    failed read raises."""
     by_name: dict[tuple[str, str], KnowledgeSource] = {}
     with sequential_reads(), decision_reads():
         for namespace, name in sorted(names):
@@ -131,8 +132,12 @@ async def _held(
         # The latest row of each id, so a name assigned again since never decides; a
         # removed one is dropped, as its blanked card would leave its window to its
         # declared terms.
-        latest = await store.latest_by_id(org, sorted(ids)) if ids else []
-    by_id = {(s.namespace, s.source_id): s for s in latest if s.active}
+        latest = await store.latest_by_id(org, sorted({i for _, i in ids})) if ids else []
+    by_id = {
+        (s.namespace, s.source_id): s
+        for s in latest
+        if s.active and (s.namespace, s.source_id) in ids
+    }
     found = {s.source_id: s for s in (*by_name.values(), *by_id.values())}
     own = await windows(list(found.values())) if found else {}
     return (
@@ -163,7 +168,7 @@ async def resolve_rolling[K](org: str, copies: Mapping[K, Copy]) -> dict[K, roll
     and one of their cards. A copy whose writer is not found, a removed one included, is
     under the default window. None of these reads for no copies. A failed read raises,
     and a caller that keeps text past a request then counts every copy as rolling."""
-    ids = {owner for _, uri, _ in copies.values() if (owner := copy_source_id(uri))}
+    ids = {(ns, owner) for ns, uri, _ in copies.values() if (owner := copy_source_id(uri))}
     names = {
         (ns, name)
         for ns, uri, m in copies.values()
