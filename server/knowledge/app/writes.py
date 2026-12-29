@@ -156,6 +156,12 @@ from server.memory.domain import labels as label_rules
 from server.memory.domain import trust
 from server.memory.domain.labels import LabelSet, Pair, RowLabel
 from server.memory.domain.lineage import source_name_of
+from server.memory.domain.provenance import (
+    copied_of,
+    fenced_class,
+    kept_text_class,
+    stricter_class,
+)
 from server.observability import audit, metrics
 from server.observability.event_args import validation_error_text
 from server.observability.otel import traced
@@ -523,10 +529,60 @@ def _author_for(
     prior: DocumentRow | None, content: str, author: dict[str, str], fresh_sha: str = ""
 ) -> dict[str, str]:
     """`author`, unless the write leaves a live document's text as it was
-    (`_keeps_author`): then the document's own, so the writer's erasure still finds it."""
+    (`_keeps_author`): then the document's own, so the writer's erasure still finds it.
+    The class among them is the row's only where `_stored_class` keeps it."""
     if prior is not None and _keeps_author(prior, content, fresh_sha):
         return {c: str(getattr(prior, c)) for c in _AUTHOR_COLUMNS}
     return author
+
+
+def _stored_class(
+    head: DocumentRow | None,
+    body: KnowledgeAddInput | _KnowledgeBulkEntry,
+    stamp: dict[str, str],
+    fresh: _Fresh | None = None,
+    *,
+    rewrite: bool = False,
+) -> str:
+    """The class a write of `body` over `head` as `stamp` stores: the one rule every text
+    write takes its class from.
+    - `rewrite`, an internal rewrite of a live document, whose stamp declares nothing
+      of the text: one that keeps the document's text keeps the document's class when
+      that is one Loom knows; one that changes the text, or is over a document that
+      holds no class Loom knows, stores the stricter of the stamp's class and the
+      document's (`stricter_class`).
+    - A write that sends a live document's text again, with the original it holds,
+      another or none, stores the stricter of the two when either is a copied class or
+      the document holds none Loom knows (`copied_of`): kept copied text stays copied,
+      a copied class the document names is never weakened, and a write that declares
+      the text copied stores the stricter of that class and the document's, whatever
+      else it sends.
+    - Any other write stores what a sent `derived_from` decides (`_class_of`); without
+      one, the document's class when it keeps the document's text and file
+      (`_keeps_author`), else the stamp's.
+    Over what those give, a labelled write stores no weaker class than a copied class
+    a live document it replaces under the other name of its address names for the same
+    text, and the text stays copied where that document holds no class Loom knows
+    (`KnowledgeUpsertInput._replaced`, which `_labelled` sets; `kept_text_class`)."""
+    declared = own = stamp["source_class"]
+    live = head if head is not None and head.superseded_at is None else None
+    same = live is not None and live.content == body.content
+    if live is not None and rewrite:
+        # A maintenance pass relabels no person's own text copied: the purge keys on `imported`.
+        known = fenced_class(live.source_class) == live.source_class
+        stored = (
+            live.source_class if same and known else stricter_class(declared, live.source_class)
+        )
+    elif live is not None and same and copied_of(declared, live.source_class):
+        stored = stricter_class(declared, live.source_class)
+    else:
+        if live is not None and _keeps_author(live, body.content, _sha_of(fresh)):
+            own = live.source_class
+        stored = _class_of(stamp, body) if body.derived_from is not None else own
+    for other in getattr(body, "_replaced", ()):
+        if other.content == body.content:
+            stored = kept_text_class(stored, other.source_class)
+    return stored
 
 
 def actor_author_kind(actor: str, *, person: bool = False) -> str:
@@ -1050,25 +1106,31 @@ def _plan(
     (an internal rewrite of the head) it keeps both whatever the text and the body. None,
     before every live process stores them: new text stores neither, and a write that keeps
     the head's text keeps both. The time of the head's text (`written_at`) is kept only
-    with that text and its file (`_keeps_author`), whatever `keep_kind`.
+    with that text and its file (`_keeps_author`), whatever `keep_kind`. The author
+    columns are the head's with that text and file, else the stamp's (`_author_for`), and
+    the class the rows store is `_stored_class`'s, with `keep_kind` as its `rewrite`.
     A write that leaves a live source's schema card exactly as
     it is passes the card's lock: a rechunk sends its stored fields again, and its rows keep
     the cards writer as their author. One that sends `derived_from` or `replaces` does not,
     since their links apply to the card, nor one that sends a `change_note`, which its
-    revision would store and serve as the cards writer's. Pure: made on the read before the
-    claim, and again on a head that moved since, under the claim. `past`: the head the
-    revision is numbered past when it is not `head`, a document the write decides over as
-    none (`_seen`)."""
-    author = _author_for(head, body.content, stamp, _sha_of(fresh))
-    if body.derived_from is not None:  # the sent list decides the class, whoever wrote the text
-        author = {**author, "source_class": _class_of(stamp, body)}
+    revision would store and serve as the cards writer's, nor one that declares the
+    card's text copied, which would store that class on it. Pure: made on the read before
+    the claim, and again on a head that moved since, under the claim. `past`: the head
+    the revision is numbered past when it is not `head`, a document the write decides
+    over as none (`_seen`)."""
+    author = {
+        **_author_for(head, body.content, stamp, _sha_of(fresh)),
+        "source_class": _stored_class(head, body, stamp, fresh, rewrite=keep_kind),
+    }
     _require_source_tags_kept(head, stamp["actor"], author["actor"], body.tags)
     _require_source_metadata_kept(head, stamp["actor"], author["actor"], body.metadata)
     if body.source_uri.startswith(LIVE_CARD_ROOT) and (
         body.derived_from is not None
         or body.replaces is not None
         or bool(body.change_note)
-        or not write_outcome.is_unchanged(head, _proposed(body, stamp, fresh, kind=kind))
+        or not write_outcome.is_unchanged(
+            head, _proposed(body, fresh, kind=kind, source_class=author["source_class"])
+        )
     ):
         require_live_card_writer(body.source_uri, stamp["actor"])
     revision = next_revision(past or head)
@@ -1128,17 +1190,16 @@ def _class_of(stamp: dict[str, str], body: KnowledgeAddInput | _KnowledgeBulkEnt
 
 def _proposed(
     body: KnowledgeAddInput | _KnowledgeBulkEntry,
-    stamp: dict[str, str],
     fresh: _Fresh | None = None,
     *,
     kind: str | None,
+    source_class: str,
 ) -> write_outcome.Proposed:
-    """What writing `body` as `stamp` would store, as `write_outcome.is_unchanged` compares
-    it with the live document: with `derived_from`, the class the list decides
-    (`_class_of`), and the body's evidence class, which a write keeps the head's in place
-    of when the body sends none or while `kind` (`writer_author_kind`) is None (`_plan`);
-    the `fresh` original it brings; a bulk entry carries no original."""
-    source_class = _class_of(stamp, body) if body.derived_from is not None else ""
+    """What writing `body` would store, as `write_outcome.is_unchanged` compares it with
+    the live document: `source_class`, the class of its rows over that document
+    (`_stored_class`); the body's evidence class, which a write keeps the head's in
+    place of when the body sends none or while `kind` (`writer_author_kind`) is None
+    (`_plan`); the `fresh` original it brings; a bulk entry carries no original."""
     evidence_class = None if kind is None else body.evidence_class
     if isinstance(body, _KnowledgeBulkEntry):
         return write_outcome.Proposed(
@@ -1178,11 +1239,14 @@ def settle_text(
     write or one that sends `derived_from` or `replaces` (its list still applies), since an
     unguarded one that sends the text the document holds means to store it again (a
     reindex, a rechunk): a window whose embedding input is unchanged keeps its stored
-    vector, so only a new embedding model embeds it again."""
+    vector, so only a new embedding model embeds it again. A write that decides is
+    compared under the class it would store (`_stored_class`); an internal rewrite sends
+    no field that decides."""
     # `replaces: []` counts: it ends the links the document's field declares.
     sends_link_fields = body.derived_from is not None or body.replaces is not None
     decides = body.expected_revision is not None or sends_link_fields
-    proposed = _proposed(body, stamp, fresh, kind=kind)
+    stored = _stored_class(head, body, stamp, fresh)
+    proposed = _proposed(body, fresh, kind=kind, source_class=stored)
     unchanged = decides and write_outcome.is_unchanged(head, proposed)
     return write_outcome.settle(
         body.expected_revision, write_outcome.live_of(head), unchanged=unchanged
@@ -1700,12 +1764,16 @@ def proposal_of(
     screened: screening.Screened | None = None,
     *,
     kind: str | None,
+    source_class: str,
 ) -> drafts.Proposal:
     """What a write held as a draft proposes, its link fields as sent; with `screened`, the
     screen of its text, each value held there masked (`screening.draft_text`). `kind`: the
     writer's author kind (`writer_author_kind`), which the body may declare machine-written
     and the draft keeps with the body's evidence class for its publish, since the person
-    who publishes it did not write it; None stores neither."""
+    who publishes it did not write it; None stores neither. `source_class`: the class the
+    write would store over the document the draft is held over (`_stored_class`), which
+    the draft row stores, so a draft of a live document's text holds no weaker class than
+    that document."""
     sources = body.derived_from
     return drafts.Proposal(
         title=body.title,
@@ -1715,6 +1783,7 @@ def proposal_of(
         metadata=json.dumps(body.metadata, sort_keys=True),
         change_note=body.change_note,
         expected_draft_sha256=body.expected_draft_sha256,
+        source_class=source_class,
         replaces=tuple(body.replaces) if body.replaces is not None else None,
         derived_from=(
             json.dumps([s.model_dump() for s in sources], sort_keys=True)
@@ -1879,7 +1948,9 @@ async def commit_text(
             source_uri=uri,
             prior=seen,
             stamp=p.stamp,
-            proposal=proposal_of(body, p.screened, kind=p.writer_kind),
+            proposal=proposal_of(
+                body, p.screened, kind=p.writer_kind, source_class=plan.author["source_class"]
+            ),
             at=naive_utc_now_ms(),
         )
     if p.text is None or p.admission is None:
@@ -2109,7 +2180,7 @@ async def _rebuild(
     links no draft carries, a bare `replaces: []`); a guarded write over a head that
     moved settles again (`conflict`). An unguarded write over a head that now holds other
     text is HeadMoved (409, retried): its text was never embedded, so there is nothing to
-    store. `kind`: the writer's author kind, as the write settled it first (`settle_text`).
+    store. `kind`: the writer's author kind, as the write settled first (`settle_text`).
     A head the request's label `scope` does not admit is read as none (`_seen`)."""
     # not served: a write's prior row; the write serves no text
     org, ns, uri = body.org, body.namespace, body.source_uri
@@ -2129,7 +2200,9 @@ async def _rebuild(
             source_uri=uri,
             prior=head,
             stamp=stamp,
-            proposal=proposal_of(body, kind=kind),
+            proposal=proposal_of(
+                body, kind=kind, source_class=_stored_class(head, body, stamp, fresh)
+            ),
             at=naive_utc_now_ms(),
         )
     ctx = WriteContext(org, ns, uri, route, stamp["actor"], head, head, None, links)
@@ -2166,11 +2239,12 @@ async def _commit_or_rebuild(
 ) -> CommitResult | write_outcome.Settled | _Rebuilt | drafts.DraftStored:
     """`commit_text` under the source's claim, and a write that settles `unchanged` with
     links rebuilt there, judged as `review_route` ('': `route`) and settled again for the
-    writer's author kind `writer_kind`, as `prepare_text` took it; any other settled write
-    takes no claim. A write that names `moved_from` holds that document's address with
-    its own as one claim: it reads the document there and stores its sticky columns, so
-    a user erasure that rewrote a name at that address waits for this write too. `scope`:
-    the request's label scope of the target, which a rebuild reads its head through."""
+    writer's author kind `writer_kind`, as `prepare_text` took it; any other settled
+    write takes no claim. A write that names `moved_from` holds that document's address
+    with its own as one claim: it reads the document there and stores its sticky columns,
+    so a user erasure that rewrote a name at that address waits for this write too.
+    `scope`: the request's label scope of the target, which a rebuild reads its head
+    through."""
     if isinstance(p, write_outcome.Settled) and not _rebuilds(p, links):
         return p
     async with _claim_of(body, moved_from):
@@ -2417,7 +2491,12 @@ async def _labelled(
     kept document (`Pair.others`), and a write that would land on the other side of the
     address under its own name is refused (`labels.refuse_over_other_side`); a label that
     names a namespace addresses the body to the target's derived shadow (`_apart`, which
-    refuses `replaces`), and the label's columns go on the body (`_label_columns`)."""
+    refuses `replaces`), and the label's columns go on the body (`_label_columns`), with
+    the documents judged here (`_replaced`): the write stores no weaker class than a
+    copied class one of them names for the same text, and text one of them holds under
+    no class Loom knows stays copied (`_stored_class`). They are read before the
+    address's claim, so a write under the other name between that read and the claim is
+    not among them and its class sets no floor."""
     stamp = authorship(input)
     if person := await write_labels.person_user(ctx, label, stamp["user_id"]):
         stamp["user_id"] = person
@@ -2427,9 +2506,11 @@ async def _labelled(
     head = next((d for d in pair.live if d.namespace == store_in), None)
     write_labels.refuse_over_other_side(pair, head, label, document=True)
     elsewhere = pair.others(store_in, kept=write_labels.is_kept(label))
-    await _judge_removed(input.org, pair.admitted(elsewhere), ctx.op.name)
+    served = pair.admitted(elsewhere)
+    await _judge_removed(input.org, served, ctx.op.name)
     body = _apart(input, label) if store_in != input.namespace else input.model_copy()
     body._label_columns = write_labels.label_columns(label)
+    body._replaced = served
     return _Labelled(body, label, store_in, stamp if person else None, elsewhere)
 
 
@@ -2685,8 +2766,9 @@ async def handle_knowledge_upsert(
 
     `stamp`: the authorship an in-process rewrite (a speaker erasure's, as `process:erasure`
     with the head's identity) or a write whose label names a person (as that person) stores;
-    None stamps the caller's (`authorship`). Only `rewrite` keeps the head's kind and class.
-    Never a field of the op, and refused beside `author`.
+    None stamps the caller's (`authorship`). Only `rewrite` keeps the head's kind and, over
+    the head's own text, its known class; else it stores the stricter of the stamp's class
+    and the head's (`_stored_class`). Never a field of the op, and refused beside `author`.
 
     `carry_original`: false for a speaker erasure's rewrite, whose new version serves no
     original download (the head's bytes hold the removed turns). `stored_original`: a
@@ -3901,9 +3983,10 @@ def _leaves_as_is(
 ) -> bool:
     """Whether a replacing load's `entry`, written as `stamp` (of author kind `kind`), would
     leave the live `head` as it is: an unguarded one when `head` holds the fields an entry
-    sends, whatever its original, as the `replace` field promises; a guarded one by the
-    rule of every guarded write (`write_outcome.is_unchanged`)."""
-    proposed = _proposed(entry, stamp, kind=kind)
+    sends and the class it would store, whatever its original, as the `replace` field
+    promises; a guarded one by the rule of every guarded write
+    (`write_outcome.is_unchanged`)."""
+    proposed = _proposed(entry, kind=kind, source_class=_stored_class(head, entry, stamp))
     if entry.expected_revision is None:
         return write_outcome.holds_fields(head, proposed)
     return write_outcome.is_unchanged(head, proposed)
@@ -3919,11 +4002,11 @@ async def _unchanged(
     kind: str | None,
 ) -> set[str]:
     """The sources a replacing load leaves as they are: the live document (of `heads`)
-    holds the entry's title, description, content, tags and metadata (`_leaves_as_is`),
-    and the source's live chunks under `embedding_model` are that document version's
-    alone. A source with an older version still live, with no chunks under the model, or
-    whose row a metadata edit rewrote without its chunks is written again, which retires
-    the rest."""
+    holds the entry's title, description, content, tags and metadata under the class the
+    entry would store (`_leaves_as_is`), and the source's live chunks under
+    `embedding_model` are that document version's alone. A source with an older version
+    still live, with no chunks under the model, or whose row a metadata edit rewrote
+    without its chunks is written again, which retires the rest."""
     same = {
         e.source_uri: head.version
         for e in entries
@@ -4352,7 +4435,13 @@ async def _hold_drafts(
     for e in entries:
         uri, head = e.source_uri, heads.get(e.source_uri)
         try:
-            d = await batch.store(uri, head, proposal_of(e, b.screens.get(uri), kind=b.writer_kind))
+            proposal = proposal_of(
+                e,
+                b.screens.get(uri),
+                kind=b.writer_kind,
+                source_class=_stored_class(head, e, b.stamp),
+            )
+            d = await batch.store(uri, head, proposal)
         except DraftLimitError as no:
             why = _KnowledgeEntryRefusal(code=no.code, reason=str(no.extra.get("reason") or ""))
             b.outcomes[uri] = _entry_outcome(

@@ -291,11 +291,13 @@ class KnowledgeAddInput(PerItemInput, AudienceInput):
     # Built from: up to knowledge_derived_from_max (50 by default) source documents and the
     # revision of each this text was made from; the page is marked when one changes or is
     # deleted. Sending it replaces the stored list and stores the text as `derived` ([] as
-    # the writer's class); omitting it keeps the list. Sent with the text and class the
-    # document already holds, nothing is stored (`unchanged`) and the list still applies:
-    # naming a source's live revision clears its mark (a rebuild). Without
-    # expected_revision, a rebuild whose document another write changed in the meantime
-    # answers 409; send it again.
+    # the writer's class) unless the write declares another class; omitting it keeps the
+    # list. A write that keeps the text of a live document stored `imported` or
+    # `external`, or with no class, keeps that class whatever list it sends. Sent with the
+    # text and class the document already holds, nothing is stored (`unchanged`) and the
+    # list still applies: naming a source's live revision clears its mark (a rebuild).
+    # Without expected_revision, a rebuild whose document another write changed in the
+    # meantime answers 409; send it again.
     derived_from: list[DerivedFromIn] | None = Field(default=None, max_length=DERIVED_FROM_CEILING)
     # Documents this one replaces (supersession, renames): up to knowledge_replaces_max (10
     # by default) addresses in this namespace, or knowledge:<namespace>/<source_uri> in
@@ -324,14 +326,15 @@ class KnowledgeAddInput(PerItemInput, AudienceInput):
 
 
 class _DocumentWriteAnswer(BaseModel):
-    # What the call did: `published` (a new revision is live), `unchanged` (the live
-    # document already held what was sent; nothing was stored), `conflict` (the document
-    # changed since the read the call names, such as its `expected_revision`, or the write
-    # did not build on your draft; nothing was stored, see `current`), `deleted`,
-    # `updated` (knowledge.update_metadata stored a change), or, for an add or upsert,
-    # `draft` (under Agent drafts the write is held for a person's review; readers keep
-    # the live revision). Null from a server that does not report it, as `revision` and
-    # `written` are.
+    # What the call did: `published` (a new revision is live, also when the text is kept
+    # and a stricter class stored), `unchanged` (the live document already held what was
+    # sent; nothing was stored), `conflict`, `deleted`, `updated` or `draft`.
+    # `conflict`: the document changed since the read the call names, such as its
+    # `expected_revision`, or the write did not build on your draft; nothing was stored,
+    # see `current`. `updated`: knowledge.update_metadata stored a change. `draft`, for an
+    # add or upsert: under Agent drafts the write is held for a person's review; readers
+    # keep the live revision. Null from a server that does not report it, as `revision`
+    # and `written` are.
     outcome: Outcome | None = None
     # The live revision after the call; 0 when no document is live.
     revision: int | None = None
@@ -417,6 +420,11 @@ class KnowledgeUpsertInput(LabelFields, KnowledgeAddInput, PerItemOutcomeField):
     # The label columns the wire handler computed for the write (`labels.label_columns`),
     # which the document and its chunks store; empty keeps the head's. Never on the wire.
     _label_columns: dict[str, Any] = PrivateAttr(default_factory=dict)
+    # The live documents at the write's address, under the other name than the one it is
+    # stored under, that it replaces and its caller is served (`writes._labelled`): the
+    # write stores no weaker class than one of them holds for the same text
+    # (`writes._stored_class`). Never on the wire.
+    _replaced: tuple[Any, ...] = PrivateAttr(default=())
 
 
 class KnowledgeUpsertOutput(LabelReply, _TextWriteAnswer, AudienceEcho, PerItemRow, PerItemApplied):
@@ -1383,8 +1391,9 @@ class KnowledgeBulkAddInput(PerItemInput, AudienceInput, PerItemOutcomeField):
     # result) or `imported`. The server decides every other class.
     source_class: str | None = None
     # True skips an entry whose live document has the same title, description, content,
-    # tags and metadata and names it in `unchanged`; with or without it an entry
-    # replaces the document at its `source_uri`. False (the default) writes every entry.
+    # tags and metadata and the class the entry would store, and names it in `unchanged`;
+    # with or without it an entry replaces the document at its `source_uri`. False (the
+    # default) writes every entry.
     replace: bool = False
 
 

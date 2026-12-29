@@ -1231,13 +1231,20 @@ that links to the trunk's Memories page, and never named. A decision
 [set aside](../../concepts/memory.md#set-aside-not-refuted) is neither listed nor counted
 until it is restored. A draft that lists a decision copied from outside Loom is stored
 with the copied class that decision is read by (`imported` or `external`, `imported`
-when it lists both) and any other draft as `derived`. The document published from a
-draft stores the draft's class, unless the publish leaves a live document's text as it
-is, which keeps the class that document holds; a read of a copied draft or document
-fences it ([provenance](../provenance.md#copied-text-reaching-a-model)).
+when it lists both), a draft that prints prose of the repository's authors as `imported`,
+and any other draft as `derived`. The document published from a draft stores the draft's
+class. A publish that leaves a live document's text as it is keeps the class that document
+holds, unless the draft's class is a copied one: the document then stores the stricter
+of the two, `imported` over `external`. A read of a copied draft or document fences it
+([provenance](../provenance.md#copied-text-reaching-a-model)).
 
-The Purpose is the module's docstring or its README's first paragraph, cited. Without
-either, a model writes it from the facts when `code_draft_doc_model` (or the deployment's
+The Purpose is the module's docstring or its README's first paragraph, cited. Either is
+the repository's own text, which Loom stores as `imported` where it mirrors a repository
+file as a document, so a draft that prints one is stored `imported`, and so is a draft
+whose line for a listed symbol ends in the first sentence of that symbol's doc comment. A
+Purpose a model wrote, or none, adds no class to the draft, and neither does a line that
+holds only names read from the index. Without a docstring or a README paragraph, a model
+writes the Purpose from the facts when `code_draft_doc_model` (or the deployment's
 `llm_model`) is a configured, non-fake model, under the heading "Purpose (written by a
 model from the facts below)"; with no such model it reads "Purpose: not stated in the
 code.". A sentence that does not cite one of the facts sent to it is dropped; of the rest,
@@ -1263,12 +1270,20 @@ after 90 seconds. Pass its `next_cursor` as `cursor` (`--resume`) to go on; the 
 is written last, once every module was considered. `remaining` counts the modules left;
 when more than 2,000 lay past the cursor it counts no further, and `remaining_lower_bound`
 is true. The index page lists the first 500 modules, each with its first purpose sentence
-or `not drafted yet`, then how many more. A drafts cap stops a tree with `stopped` and the
-rows written so far. A document a person protected against agents' writes refuses an
-agent's call before any model is asked: a tree passes it over and reports
-`protected_skipped` in `degraded`, and a one-path call answers 423. A module whose path a
-document's `paths` entry cannot hold is passed over with `paths_refused_skipped`, and a
-one-path call on it answers 422.
+or `not drafted yet`, then how many more. Each purpose is read from the module's newest
+open draft from code, else from its live document, so every caller is given the same page.
+The page is stored with the strictest class its purposes are read by. A draft records in
+its metadata where the purpose it prints came from, in the word its row answers
+(`purpose_from`: `docstring`, `readme`, `model` or `none`). A purpose a model wrote for the
+caller's own open draft is read by the class that draft stores. Any other is read as
+`imported`: a purpose quoted from the repository, one whose draft records no origin, and
+one of another caller's draft or of a live document, since the row that states it does not
+show that the caller wrote it. A page that prints no purpose is stored `derived`. A drafts
+cap stops a tree with `stopped` and the rows written so far. A document a person protected
+against agents' writes refuses an agent's call before any model is asked: a tree passes it
+over and reports `protected_skipped` in `degraded`, and a one-path call answers 423. A
+module whose path a document's `paths` entry cannot hold is passed over with
+`paths_refused_skipped`, and a one-path call on it answers 422.
 
 Refusals: a repository the caller cannot read answers as missing (404); a path that is not
 indexed answers 404 with `reason: path_not_indexed`, the head and the closest indexed paths;

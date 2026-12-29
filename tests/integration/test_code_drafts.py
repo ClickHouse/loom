@@ -126,12 +126,13 @@ async def _draft(namespace: str, text: str, **fields: Any) -> Any:
     from server.knowledge.domain.code_doc_meta import CodeDocMeta, meta_json
 
     meta = CodeDocMeta(
-        digest="a" * 64,
+        digest=fields.get("digest", "a" * 64),
         commit="b" * 12,
         drafted_sha256=sha256_document_text(f"{TITLE}\n{text}"),
         paths=("src",),
         tree_root="",
         purpose="The source tree.",
+        purpose_from="model",
     )
     return await write_code_draft(
         ORG,
@@ -365,3 +366,57 @@ async def test_a_code_draft_and_the_document_published_from_it_store_its_copied_
     assert stored.source_class == source_class
     assert (out.outcome, out.revision) == ("published", 1)
     assert live is not None and live.source_class == source_class
+
+
+@pytest.mark.parametrize("source_class", ["imported", "external"])
+async def test_a_copied_code_draft_published_over_the_same_live_text_stores_its_class(
+    trunk: str, ch_client: Any, source_class: str
+) -> None:
+    """A draft from code written with a copied class over a live document of the same
+    text, which Loom's own inference wrote: the revision a maintainer publishes from it
+    keeps the document's writer and stores the draft's class, on the document and on
+    each chunk a search reads."""
+    from server.knowledge.api.models_drafts import KnowledgeDraftDecideInput
+    from server.knowledge.app.drafts import handle_knowledge_draft_decide
+    from server.knowledge.domain.live_chunks import live_chunk_sql
+    from server.knowledge.store import documents as documents_repo
+
+    async def publish(held: Any) -> Any:
+        return await handle_knowledge_draft_decide(
+            KnowledgeDraftDecideInput(
+                org=ORG,
+                namespace=trunk,
+                source_uri=URI,
+                draft_id=held.draft_id,
+                decision="publish",
+                approved_sha256=held.content_sha256,
+            )
+        )
+
+    with acting(MAINTAINER, trunk, "admin"):
+        first = await publish(await _draft(trunk, _text()))
+        own = await documents_repo.get_one(ORG, trunk, URI)
+        # The same text drafted again from a later state of the code: its metadata
+        # differs, so it is held, and it lists a decision copied from outside Loom.
+        held = await _draft(trunk, _text(), digest="c" * 64, source_class=source_class)
+        second = await publish(held)
+        live = await documents_repo.get_one(ORG, trunk, URI)
+    assert own is not None and live is not None
+    assert (first.outcome, first.revision, own.source_class) == ("published", 1, "derived")
+    assert (held.outcome, held.base_revision) == ("draft", 1)
+    assert (second.outcome, second.revision) == ("published", 2)
+    assert (live.revision, live.content, live.content_sha256) == (
+        2,
+        own.content,
+        own.content_sha256,
+    )
+    writer = (own.agent, own.user_id, own.session_id, own.actor, own.author_kind)
+    assert (live.agent, live.user_id, live.session_id, live.actor, live.author_kind) == writer
+    assert live.source_class == source_class
+    chunks = ch_client.query(
+        "SELECT agent, user_id, session_id, source_class FROM loom.chunks "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {su:String} AND "
+        + live_chunk_sql(namespace="ns"),
+        parameters={"org": ORG, "ns": trunk, "su": URI},
+    ).result_rows
+    assert chunks and set(chunks) == {(live.agent, live.user_id, live.session_id, source_class)}
