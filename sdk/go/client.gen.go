@@ -1352,8 +1352,17 @@ type ConsolidateApplyMember = wire.ConsolidateApplyMember
 // ConsolidateApplyResult is a model used by Loom operations.
 type ConsolidateApplyResult = wire.ConsolidateApplyResult
 
+// ConsolidateGrantOffer is a model used by Loom operations.
+type ConsolidateGrantOffer = wire.ConsolidateGrantOffer
+
 // ConsolidateMember is a model used by Loom operations.
 type ConsolidateMember = wire.ConsolidateMember
+
+// ConsolidateOpened is a model used by Loom operations.
+type ConsolidateOpened = wire.ConsolidateOpened
+
+// ConsolidateRetiring is a model used by Loom operations.
+type ConsolidateRetiring = wire.ConsolidateRetiring
 
 // ConsolidationRunRow is a model used by Loom operations.
 type ConsolidationRunRow = wire.ConsolidationRunRow
@@ -1864,6 +1873,9 @@ type DecisionSampleOutput = wire.DecisionSampleOutput
 
 // DecisionStage is a model used by Loom operations.
 type DecisionStage = wire.DecisionStage
+
+// DecisionSwitchPreview is a model used by Loom operations.
+type DecisionSwitchPreview = wire.DecisionSwitchPreview
 
 // DecisionTotals is a model used by Loom operations.
 type DecisionTotals = wire.DecisionTotals
@@ -3355,6 +3367,12 @@ type KnowledgeSourceCheckInput = wire.KnowledgeSourceCheckInput
 
 // KnowledgeSourceCheckOutput is the response from knowledge.source.check.
 type KnowledgeSourceCheckOutput = wire.KnowledgeSourceCheckOutput
+
+// KnowledgeSourceConsolidateInput is the request to knowledge.source.consolidate.
+type KnowledgeSourceConsolidateInput = wire.KnowledgeSourceConsolidateInput
+
+// KnowledgeSourceConsolidateOutput is the response from knowledge.source.consolidate.
+type KnowledgeSourceConsolidateOutput = wire.KnowledgeSourceConsolidateOutput
 
 // KnowledgeSourceContainer is a model used by Loom operations.
 type KnowledgeSourceContainer = wire.KnowledgeSourceContainer
@@ -5578,6 +5596,12 @@ type OrgDomainVerifyInput = wire.OrgDomainVerifyInput
 
 // OrgDomainVerifyOutput is the response from org.domain.verify.
 type OrgDomainVerifyOutput = wire.OrgDomainVerifyOutput
+
+// OrgDuplicateOther is a model used by Loom operations.
+type OrgDuplicateOther = wire.OrgDuplicateOther
+
+// OrgDuplicateRow is a model used by Loom operations.
+type OrgDuplicateRow = wire.OrgDuplicateRow
 
 // OrgExportOntologyInput is the request to org.export_ontology.
 type OrgExportOntologyInput = wire.OrgExportOntologyInput
@@ -11900,6 +11924,14 @@ func (s KnowledgeService) SourceCheck(ctx context.Context, name string, opts ...
 	return callOperation[KnowledgeSourceCheckOutput](s.client, ctx, "knowledge.source.check", in)
 }
 
+// SourceConsolidate calls knowledge.source.consolidate.
+func (s KnowledgeService) SourceConsolidate(ctx context.Context, in KnowledgeSourceConsolidateInput) (*KnowledgeSourceConsolidateOutput, error) {
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceConsolidateOutput](s.client, ctx, "knowledge.source.consolidate", in)
+}
+
 // SourceExclude calls knowledge.source.exclude.
 // Use WithInput to supply additional request fields.
 func (s KnowledgeService) SourceExclude(ctx context.Context, name string, opts ...Option[KnowledgeSourceExcludeInput]) (*KnowledgeSourceExcludeOutput, error) {
@@ -17096,6 +17128,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.search":                       {idempotent: true, readOnly: true, replays: true},
 	"knowledge.source.add":                   {idempotent: false, readOnly: false, replays: true},
 	"knowledge.source.check":                 {idempotent: true, readOnly: false, replays: true},
+	"knowledge.source.consolidate":           {idempotent: false, readOnly: false, replays: false},
 	"knowledge.source.exclude":               {idempotent: false, readOnly: false, replays: true},
 	"knowledge.source.held":                  {idempotent: false, readOnly: false, replays: true},
 	"knowledge.source.import_archive":        {idempotent: false, readOnly: false, replays: true},
@@ -17176,7 +17209,7 @@ var operationPolicies = map[string]operationPolicy{
 	"memory.bulk_get":                        {idempotent: true, readOnly: true, replays: true},
 	"memory.bulk_set":                        {idempotent: true, readOnly: false, replays: true},
 	"memory.chain":                           {idempotent: true, readOnly: true, replays: true},
-	"memory.change_request_decide":           {idempotent: true, readOnly: false, replays: true},
+	"memory.change_request_decide":           {idempotent: true, readOnly: false, replays: false},
 	"memory.change_requests":                 {idempotent: true, readOnly: true, replays: true},
 	"memory.changes":                         {idempotent: true, readOnly: true, replays: true},
 	"memory.clean_up":                        {idempotent: true, readOnly: true, replays: true},
@@ -17410,7 +17443,7 @@ var operationPolicies = map[string]operationPolicy{
 	"skill.fork":                             {idempotent: true, readOnly: false, replays: true},
 	"skill.get":                              {idempotent: true, readOnly: true, replays: true},
 	"skill.list":                             {idempotent: true, readOnly: true, replays: true},
-	"skill.review":                           {idempotent: true, readOnly: false, replays: true},
+	"skill.review":                           {idempotent: true, readOnly: false, replays: false},
 	"skill.save":                             {idempotent: true, readOnly: false, replays: true},
 	"skill.usage":                            {idempotent: true, readOnly: true, replays: true},
 	"stewardship.assign":                     {idempotent: true, readOnly: false, replays: true},

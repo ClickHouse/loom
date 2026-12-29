@@ -632,6 +632,29 @@ def test_turning_mining_on_prints_the_notice_and_the_command_for_the_waiting_cha
     assert capsys.readouterr().err == ""
 
 
+def test_turning_mining_on_for_a_rolling_source_says_its_decisions_go_with_the_window(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an update that turned mining on for a rolling source does not say that
+    its decisions, confirmed ones too, are purged with the window, or says so for a
+    source under no window or for mining turned off."""
+    update = ["update", "--namespace", "docs", "--org", "acme", "--name", "decks"]
+    rolling = {"name": "decks", "kind_options": {"rolling_days": 14}}
+    answer_every_call(monkeypatch, 200, rolling)
+    assert run_source([*update, "--mining"]) == 0
+    assert capsys.readouterr().err.strip() == (
+        "Mining is on for a rolling source: its decisions, confirmed or not, and what is "
+        "derived from them are purged with its window."
+    )
+    assert run_source([*update, "--no-mining"]) == 0
+    assert capsys.readouterr().err == ""
+    # An attested source keeping no window, and a source of another kind.
+    for answer in ({"name": "decks", "kind_options": {"rolling_days": None}}, {"name": "decks"}):
+        answer_every_call(monkeypatch, 200, answer)
+        assert run_source([*update, "--mining"]) == 0
+        assert capsys.readouterr().err == ""
+
+
 def test_remove_without_confirm_sends_nothing(
     calls: list[Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1029,6 +1052,27 @@ def test_an_add_dry_run_prints_the_offers_and_takes_the_hash(
     assert f"--collection-wide-ack {'cd' * 32}" in err
     assert run_source([*add, "--collection-wide-ack", "cd" * 32]) == 0
     assert sent[-1]["collection_wide_ack"] == "cd" * 32 and "access" not in sent[-1]
+
+
+def test_an_add_naming_no_path_prints_the_server_s_text_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the refusal of a page store add that names no permission path is cut,
+    as a refusal's line cuts a long message, or is worded otherwise than the server and
+    the dashboard word it (`sdk/testdata/refusals/permission_path_missing.json`)."""
+    root = Path(__file__).resolve().parents[2]
+    held = json.loads((root / "sdk/testdata/refusals/permission_path_missing.json").read_text())
+    key = tmp_path / "token"
+    key.write_text("ntn_example", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--org", "acme", "--name", "wiki", "--kind", "notion"]
+    add += ["--item", "workspace", "--credential-file", str(key)]
+    for case in held["cases"].values():
+        detail = {"code": held["code"], "message": case["message"], "reason": held["reason"]}
+        answer_every_call(
+            monkeypatch, held["status"], {"detail": {**detail, "paths": case["paths"]}}
+        )
+        assert run_source(add) == 1
+        assert capsys.readouterr().err.splitlines() == [case["message"], cli._PATH_HINT]
 
 
 def test_an_update_dry_run_alone_asks_for_the_acknowledgement(
@@ -2363,6 +2407,12 @@ def test_list_says_how_long_a_rolling_source_keeps_its_copies(
         assert _list_lines(monkeypatch, capsys, {**decks, "sync": young}) == [
             f"decks: 28-day window: 12 copies re-derived; oldest copy {words}"
         ]
+    # One that mines, which an admin turned on: its decisions go with the window.
+    mined = {**short, "mine_decisions": True}
+    assert _list_lines(monkeypatch, capsys, mined) == [
+        "decks: 14-day window: 0 copies re-derived",
+        "decks: mining on: decisions purged with the 14-day window",
+    ]
     # Below the gate, and from an older server: no line.
     for quiet in ({**decks, "sync": {"rolling_since": ""}}, {**decks, "sync": {}}):
         assert _list_lines(monkeypatch, capsys, quiet) == [""]

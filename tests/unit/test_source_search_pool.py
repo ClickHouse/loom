@@ -45,6 +45,8 @@ def world(monkeypatch):
         reader=None,
         discovery_reader=None,
         discovery_keys=lambda: ["anyone"],
+        discovery_tags=lambda: [],
+        unpresented=lambda: [],
         failed=False,
         unread=False,
     )

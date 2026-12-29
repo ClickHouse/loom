@@ -312,6 +312,8 @@ async def test_the_filters_reach_every_leg_and_the_mirrored_pass(
         discovery_sources={(MIRROR, SID): "ns"},
         discovery_reader=None,
         discovery_keys=lambda: ["anyone"],
+        discovery_tags=lambda: [],
+        unpresented=lambda: [],
         failed=False,
         unread=False,
         check=AsyncMock(return_value=[]),

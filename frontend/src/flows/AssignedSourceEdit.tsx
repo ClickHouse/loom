@@ -227,7 +227,13 @@ function copyLines(out: AssignmentPreview): string[] {
 /** What a reviewed switch of who reads the copies does, as of the review; none for no switch. */
 function switchLines(out: AssignmentPreview, noun: PlaceNoun): string[] {
   if (out.switch === "widen") return [ASSIGN_WORDS.widens(out.copies ?? 0, out.readers ?? 0, noun)];
-  if (out.switch === "narrow") return [ASSIGN_WORDS.narrows];
+  if (out.switch === "narrow") {
+    const lines: string[] = [ASSIGN_WORDS.narrows];
+    // An older server answers neither.
+    if (out.losing_reach) lines.push(ASSIGN_WORDS.losesReach(out.losing_reach, !!out.losing_reach_truncated));
+    if (out.decisions) lines.push(ASSIGN_WORDS.decisionsKept(out.decisions.move));
+    return lines;
+  }
   return [];
 }
 

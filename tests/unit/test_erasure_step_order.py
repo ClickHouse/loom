@@ -166,7 +166,8 @@ _MEMORY_CHUNK_VECTORS_USER = (
 )
 _MEMORY_CHUNK_VECTORS_NS = ("memory_chunk_vectors.drop", _MEMORY_CHUNK_DROP)
 # The memory coded copies and memory centroids, by lightweight delete: a user erasure
-# writes a reset request before the deletes and after them.
+# writes a reset request before the deletes and after them, and before the second deletes
+# its targets' derived shadow build rows, whose recall reference holds the shadows' keys.
 _MEMORY_COPIES = (
     (L, "loom.memory_ivf"),
     (L, "loom.memory_chunk_ivf"),
@@ -174,7 +175,12 @@ _MEMORY_COPIES = (
 )
 _MEMORY_COPIES_USER = (
     "memory_copies.delete",
-    (("OTHER", "INSERT"), *_MEMORY_COPIES, ("OTHER", "INSERT")),
+    (
+        ("OTHER", "INSERT"),
+        *_MEMORY_COPIES,
+        (L, "loom.memory_vector_state"),
+        ("OTHER", "INSERT"),
+    ),
 )
 _MEMORY_COPIES_NS = ("memory_copies.delete", _MEMORY_COPIES)
 # The spelling counts: once a refresh pass that may have read the erased rows has ended,

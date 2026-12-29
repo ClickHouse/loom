@@ -107,6 +107,7 @@ class _Pass:
 
     def __init__(self, records: list[Deletion], budget_s: float, now: datetime) -> None:
         self.records = records
+        self.budget_s = budget_s
         self.ends = time.monotonic() + budget_s
         self.now = now  # the store's clock; read again before the count
 
@@ -306,7 +307,7 @@ class _Logs(NamedTuple):
     """The batch-log rows of the orgs of a step (`_logs_held`)."""
 
     held: dict[str, int]
-    # The orgs whose rows were not counted, and why; '' when the pass's time ran out.
+    # The orgs whose rows were not counted, and why; '' when other work took the pass's time.
     unread: Collection[str] = ()
     why: str = ""
 
@@ -314,7 +315,10 @@ class _Logs(NamedTuple):
 async def _logs_held(work: _Pass, orgs: list[str]) -> _Logs:
     """The batch-log rows of `orgs`, counted within the pass's time left. Only an org the
     content directory holds an id of has any, so a failed count or replica sync leaves those
-    alone unread, and a failed read of the directory all of `orgs`."""
+    alone unread, and a failed read of the directory all of `orgs`. A count the pass's end
+    cuts fails when it had more than half of the pass's budget, since a later pass gives it
+    less than twice that; with less, other work took the time, and it waits for the next
+    pass."""
     try:
         ids = await org_scope.content_org_ids(orgs)
     except Exception as e:  # noqa: BLE001 — an unread directory holds the batch, not the pass
@@ -328,9 +332,12 @@ async def _logs_held(work: _Pass, orgs: list[str]) -> _Logs:
         async with asyncio.timeout(left) as pass_ends:
             return _Logs(await org_scope.count_batch_logs(ids))
     except Exception as e:  # noqa: BLE001 — unread batch logs hold their orgs, not the pass
-        if pass_ends.expired():
+        if not pass_ends.expired():
+            return _logs_failed(ids.values(), e)
+        if left <= work.budget_s / 2:
             return _logs_later(ids.values())
-        return _logs_failed(ids.values(), e)
+        cut = TimeoutError(f"it did not end in the {left:.0f} s the pass had left")
+        return _logs_failed(ids.values(), cut)
 
 
 def _logs_later(unread: Collection[str]) -> _Logs:
@@ -353,7 +360,8 @@ def _logs_failed(unread: Collection[str], e: Exception, what: str = "count") -> 
 async def _counted(batch: list[Deletion], logs: _Logs, failed: str = "") -> list[Deletion]:
     """The orgs of `batch` whose batch logs were counted, which go on. Every other stays at
     its step, with a round counted and saved for the count's failure or for `failed`, a
-    delete's of the same pass; with neither, the pass's time ran out and it counts none."""
+    delete's of the same pass; with neither, other work took the pass's time and it counts
+    none."""
     why = "; ".join(w for w in (failed, logs.why) if w)
     for record in batch:
         if why and record.org in logs.unread:
@@ -395,7 +403,8 @@ async def _delete_tables(work: _Pass, orgs: list[str]) -> tuple[bool, str, _Logs
         except Exception as e:
             if table != org_scope.BATCH_LOGS:
                 raise
-            # It reads the directory again: a failure holds the orgs with rows there.
+            # Its read of the directory failed, or ClickHouse refused the DELETE or did not
+            # answer it in time: either holds the orgs with rows there.
             logs = _logs_failed(held, e, "delete")
     return finished, failed, logs
 
@@ -454,9 +463,9 @@ _MARKER_FIRST = (
 
 
 _LOGS_FIRST = (
-    "fix the failing replica sync or count of loom.content_batch_logs, or the read of "
-    "loom.content_orgs, first (the warning before this line gives its error), then "
-    "`loom org erase` runs it again"
+    "fix the failing or hanging replica sync, count or delete of loom.content_batch_logs, or "
+    "the read of loom.content_orgs, first (the warning before this line gives its error), "
+    "then `loom org erase` runs it again"
 )
 
 
@@ -540,7 +549,8 @@ async def _count(work: _Pass) -> None:
     exists, each org's rows there, counted in the time the pass has left. An org stays at
     this step with no round counted when that time runs out or every long Postgres session
     of this process is in use, and with one when the count of the pre-copy or of the batch
-    logs fails or the marker cannot be read."""
+    logs fails, the latter also by not ending in most of a pass, or the marker cannot be
+    read."""
     batch = work.due(COUNT)[:ORGS_PER_DELETE]
     if not batch:
         return

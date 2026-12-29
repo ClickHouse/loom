@@ -22,6 +22,7 @@ server/code/app/answers_cache.py::cited_namespace::1                            
 server/code/app/answers_cache.py::reuse_allowed::1                                     cache_fallback
 server/code/app/ask.py::handle_code_ask::2                                             telemetry
 server/code/app/ask.py::handle_code_ask::3                                             telemetry
+server/code/app/backport.py::read_ledger_backports::1                                  cache_fallback  # the pass's read of a branch's titled backports: unread, each fix reads the branch alone, and a failure of that read is noted
 server/code/app/bisect.py::_time_window::1                                             logged_only_nonanswer
 server/code/app/branch_diff.py::_definitions_outside_head::timeout::1                  fail_closed  # a source blob read past the divergence budget counts as an unfinished publish: heads_stable is false
 server/code/app/closing.py::record::1                                                  write
@@ -198,6 +199,7 @@ server/knowledge/app/catalog_section.py::_refresh_noted::1                      
 server/knowledge/app/catalog_section.py::search::1                                     noted_by_caller  # an embed that fails serves the exact names alone; CatalogSection.run answers the catalog leg partial with the error's code
 server/knowledge/app/chunk_writes.py::reset_after_erasure::1                           write  # the index reset or partition drop after an erased write; the write's own answer stands and the erasure step resets too
 server/knowledge/app/citation_credits.py::record::1                                    telemetry  # a citation credit, queued after the citing call answered; counted as an error and logged once a minute
+server/knowledge/app/collection_wide_ack.py::recheck::1                                write  # the readers read again after the acknowledgement was written: unread, the source is stamped due, as a widening would stamp it
 server/knowledge/app/composite_run.py::_part::1                                        answer  # a part that fails answers status unavailable, reason internal_error, beside the others: its coverage leg says so and call_status counts it in the call's status
 server/knowledge/app/composite_run.py::_part::timeout::1                               answer  # a part not answered in time answers cut_off: deadline at the call's deadline, or unavailable: timeout at a timer of its handler's own, beside the others: its coverage leg says so and call_status counts it in the call's status
 server/knowledge/app/composite_run.py::route::timeout::1                               deadline  # the serving read outlived the live.query request's deadline: the call answers cut_off, reason deadline, naming nothing
@@ -213,9 +215,12 @@ server/knowledge/app/content_term_stats.py::refresh::1                          
 server/knowledge/app/content_writer.py::_each_bucket::gather::1                        answer  # _raise_first raised the first failed target above, so the filter drops none
 server/knowledge/app/content_writer.py::_flush::1                                      answer  # each queued caller's future is failed with the batch's error, which its write raises
 server/knowledge/app/content_writer.py::_insert::2                                     write  # the recount mark after a batch's heads landed: the write answers written, and the batch stays unclosed, so its close sends the mark before the next batch or the release
+server/knowledge/app/content_writer.py::_insert::3                                     write  # the sync entries after a batch committed: the write answers written, and the source's cursor stays behind the entries, so its next sync sends them again
+server/knowledge/app/content_writer.py::_let_go::1                                     write  # the release of the row a failed take may hold: the take raises its own error, and a row left taken expires by its TTL
 server/knowledge/app/content_writer.py::_release_quietly::1                            logged_only_nonanswer  # an idle or shutdown release of a writer lease, run apart from any request: logged, and no request waits on it; the row, no longer renewed, expires
 server/knowledge/app/content_writer.py::_renew_loop::1                                 logged_only_nonanswer  # one tick of the writer lease renewals: logged, and the next tick renews; a batch waits for a renewal to land
 server/knowledge/app/content_writer.py::change_buckets::1                              write  # the hand-back of an operation's lease after a bucket-count change: the change's answer or its error stands, and a lease left held expires by its TTL
+server/knowledge/app/content_writer.py::hand_over::suppress::timeout::1                deadline  # a handover request's wait for a take of the row still running ends at half the TTL: it answers by the bucket the take made, or None, within the requester's wait of the TTL
 server/knowledge/app/content_writer.py::release::1                                     write  # the closing record of a release or a handover: the lease is still released or handed over, and the next holder's take closes the bucket's last batch (close_epoch, close_batch)
 server/knowledge/app/content_writer.py::shut_down::suppress::timeout::1                deadline  # the shutdown's releases run within SHUTDOWN_RELEASE_S; a lease still being released expires by its TTL
 server/knowledge/app/conversations.py::_embed_turns::1                                 write  # conversation.append: the turn is stored; its embedding row records the failure
@@ -528,6 +533,9 @@ server/knowledge/app/vector_ivf_maintenance.py::run_once::1                     
 server/knowledge/app/vector_method_move.py::run_once::1                                logged_only_nonanswer  # the index worker's move check: one namespace's failure is noted on the pass and counted, and its move stays as it is
 server/knowledge/app/vector_reuse.py::_lookup::1                                       cache_fallback  # stored vectors a write reuses: a lookup that cannot answer embeds every input it did not find, and loom.embed.reuse counts them `lookup_failed`
 server/knowledge/app/vector_search_option.py::_read::1                                 noted_by_caller  # a fact that decides whether `hnsw` may be set: unreadable refuses it, and the status answers the sentence that names the unread fact as `refusal`
+server/knowledge/app/vector_training.py::_active::1                                    logged_only_nonanswer  # a writer bucket's training check: a directory row it cannot read starts no training, its mark is cleared, and a later check reads the row again
+server/knowledge/app/vector_training.py::_marked::2                                    logged_only_nonanswer  # the clear of a failed training's mark: logged, and the training's own error is raised; a mark left live reads as stopped once the lease changes hands
+server/knowledge/app/vector_training.py::run::1                                        logged_only_nonanswer  # a writer bucket's training check, run apart from any request: logged, and the next check tries again
 server/knowledge/app/writer_listener.py::Listener.stop::1                              logged_only_nonanswer  # the writer listener's stop at shutdown: logged, and the shutdown goes on
 server/knowledge/app/writer_listener.py::_hand_over::1                                 answer  # a handover whose stop failed answers 500, which the operation reads as no token and waits the row out (writer_client.ask_hand_over)
 server/knowledge/app/writer_listener.py::_held::1                                      answer  # a forward the writer failed answers 500, which the sender raises as OutcomeUnknown (writer_client.error)
@@ -903,6 +911,7 @@ server/memory/app/retrieval/memory_vector_leg.py::_clustered::1                 
 server/memory/app/retrieval/memory_vector_leg.py::_graph::1                            noted_by_caller  # a failed read of a scope's graph: the scan answers in full, and `memory_vector_leg.record` names the namespace `failed`
 server/memory/app/retrieval/memory_vector_leg.py::_counted.once::1                     full_answer_fallback  # a failed count of the rows a request's terms keep: the scan answers in full, and `memory_vector_leg.record` names the namespace `filtered` or `permission`; a count past its time limit is an answer, which leaves the graph serving with the larger candidate count and the scan behind a short page; a write's conflict read whose count fails ranks the scope by its scan, in full
 server/memory/app/retrieval/memory_vector_leg.py::peer_keys::1                         full_answer_fallback  # a failed read of the graph or the clusters a write's conflict read takes its candidates from: the read ranks the scope by its scan, in full, as it does with no index
+server/memory/app/retrieval/memory_vector_leg.py::_shadow_keys::1                      noted_by_caller  # a failed read of a readable shadow's clusters: the scan answers in full, and `memory_vector_leg.record` names the namespace `failed`
 server/memory/app/retrieval/pool.py::_set_chunk_rows::1                                full_answer_fallback  # a failed read beside stage 2: the read after the legs takes its keys, and notes set_chunks_dropped when it fails too
 server/memory/app/retrieval/retry.py::_call_retrying_empty_block::1                    full_answer_fallback
 server/memory/app/rows_left_out.py::note_total_left_out::1                             fail_closed  # a listing's total of the rows its scope leaves out, unread: no row is counted and the answer's include_per_item entry names no count
@@ -956,6 +965,7 @@ server/memory/app/set_chunks.py::write_set_chunks_fail_open::1                  
 server/memory/app/set_commit.py::_project_set_entities_fail_open::1                    write
 server/memory/app/set_commit.py::count_attribute_tags::1                               telemetry
 server/memory/app/set_commit.py::count_write::1                                        telemetry
+server/memory/app/shadow_clusters.py::run_once::1                                      logged_only_nonanswer  # the index worker's memory shadow clusters builds: one target's failure is noted on the pass and counted, and its build stays as it is
 server/memory/app/standing.py::as_successor::1                                         write
 server/memory/app/standing.py::behind.one::1                                           write
 server/memory/app/stored_advice.py::_compute_and_store::1                              write

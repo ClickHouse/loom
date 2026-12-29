@@ -35,6 +35,7 @@
     "knowledge.legal_hold.get",
     "knowledge.legal_hold.list",
     "knowledge.source.check",
+    "knowledge.source.worker_assign_preview",
     "knowledge.source.worker_resources",
     "knowledge.suites.get",
     "knowledge.synthesize",

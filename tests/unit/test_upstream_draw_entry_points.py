@@ -117,6 +117,10 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.source_gate": (_NONE, "a constant of source_sync_recording"),
     "server.knowledge.app.source_gates": (_NONE, "a credential's form: client_credentials"),
     "server.knowledge.app.source_gdrive_items": (_UNDER, "source_sync._sync_turn"),
+    "server.knowledge.app.source_paths": (
+        _NONE,
+        "the path offers of an add, from its kind's spec and the fleet marks",
+    ),
     "server.knowledge.app.source_probes": (_UNDER, "sources' and connected_sources' op scopes"),
     "server.knowledge.app.source_push": (_OPENS, "handle_configure live, renew_drive sync"),
     "server.knowledge.app.source_rules": (_NONE, "constants and a token exchange"),

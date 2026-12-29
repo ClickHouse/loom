@@ -49,7 +49,7 @@ from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client, _Reads
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.schema.vector_codec_ddl import codec_width
-from server.core.vectors.index import copy_fill
+from server.core.vectors.index import access_sets, copy_fill
 from server.core.vectors.index.domain import COPY_NAMESPACES, copy_set_id_sql
 
 # A copy statement stops at the index fill's limit, short of the build's fill limit by
@@ -1167,20 +1167,6 @@ def candidates_sql(
     )
 
 
-def _key_ranges(pairs: Sequence[tuple[str, int]], param: str) -> tuple[str, dict[str, Any]]:
-    """The term that keeps a read of the copy to the (namespace, set id) key ranges
-    `pairs`, typed tuple parameters, which ClickHouse keeps a key condition, and its
-    parameters: one named `param` while the pairs fit a form field, else one a field's
-    worth each (`ch_params.one_of`), so many readable namespaces near `MAX_SET_RANGES`
-    sets each never pass ClickHouse's field limit."""
-    return ch_params.one_of(
-        "(namespace, set_id)",
-        [(ns, int(s)) for ns, s in pairs],
-        param,
-        of="Tuple(String, UInt64)",
-    )
-
-
 # A mirror search's read of the copies of the sources it reads, by the source id each
 # mirrored address ends with (`sources.mirror_uri`), beside the reader's access sets as
 # key ranges (`access_sets.reader_sets`).
@@ -1201,7 +1187,7 @@ async def set_candidates(
     key and distance. `where` is the search's scope over the copy rows
     (`search._common_where`), the label condition among its terms, and `params` binds it
     and the query's vector `q`. The ranges only prune: the per-row check decides."""
-    in_ranges, ranges_params = _key_ranges(ranges, "set_ranges")
+    in_ranges, ranges_params = access_sets.key_ranges(ranges, "set_ranges")
     terms = [*where, in_ranges, _OF_SOURCES]
     sql = (
         "SELECT namespace, source_uri, chunk_idx, doc_version, "
@@ -1228,28 +1214,13 @@ def shadow_ranges_sql(
     clusters: Sequence[tuple[str, int, int]] = (),
 ) -> str:
     """The term of a read of the copy's shadow rows that keeps it to the key ranges
-    `pairs`, the (shadow, set id, cluster) ranges `clusters` of the clustered label sets
-    a query routes to (`shadow_clusters.ranges`) and the shadows `whole` read whole,
-    bound in `params`; '' for none. The read's label condition is a term of its own: the
-    ranges only prune."""
-    terms = []
-    if pairs:
-        in_ranges, bound = _key_ranges(pairs, "shadow_ranges")
-        params.update(bound)
-        terms.append(in_ranges)
-    if clusters:
-        in_clusters, bound = ch_params.one_of(
-            "(namespace, set_id, cid)",
-            [(ns, int(s), int(c)) for ns, s, c in clusters],
-            "shadow_clusters",
-            of="Tuple(String, UInt64, UInt32)",
-        )
-        params.update(bound)
-        terms.append(in_clusters)
-    if whole:
-        params["whole_shadows"] = list(whole)
-        terms.append(_WHOLE_SHADOWS)
-    return f"({' OR '.join(terms)})" if terms else ""
+    `pairs` and `clusters` (`access_sets.shadow_ranges_sql`) and the shadows `whole`
+    read whole, bound in `params`; '' for none. The read's label condition is a term of
+    its own: the ranges only prune."""
+    if not whole:
+        return access_sets.shadow_ranges_sql(pairs, clusters, params)
+    params["whole_shadows"] = list(whole)
+    return access_sets.shadow_ranges_sql(pairs, clusters, params, _WHOLE_SHADOWS)
 
 
 # --- A derived shadow's clusters, trained within its label sets ---

@@ -9,7 +9,8 @@ account's active users are listed in pages, each instance's TRANSCRIPT WebVTT fi
 downloaded, or its meeting transcript when it has no cloud transcript, and its past
 participants are read when the token holds a participants scope. A meeting's summary is
 read as the store's Markdown. Every source on one store account and app shares one
-upstream budget (`credential_key`).
+upstream budget (`credential_key`), and every source on one store account is one tenant
+(`tenant_key`).
 
 Tokens must report read-only scopes. API hosts are fixed, and downloads, a streamed
 recording's redirects included, go only to the store's HTTPS hosts. A recording's share
@@ -181,6 +182,14 @@ def credential_key(credential: str) -> str:
     fields = _credential(credential, ("account_id", "client_id"), "a server-to-server app's JSON")
     joined = f"{fields['account_id']}\n{fields['client_id']}"
     return hashlib.sha256(joined.encode()).hexdigest()[:32]
+
+
+def tenant_key(credential: str) -> str:
+    """The store account a credential belongs to, as a duplicate registration is told: a
+    digest of its account id alone, so every app of one account is one tenant, never its
+    client id or secret. CredentialRefused when the JSON does not read."""
+    fields = _credential(credential, ("account_id",), "a server-to-server app's JSON")
+    return hashlib.sha256(fields["account_id"].encode()).hexdigest()[:32]
 
 
 @dataclass(frozen=True, slots=True)

@@ -1073,6 +1073,22 @@ it ran, and turn each one that differs from what you want on or off (`loom knowl
 source update --namespace <ns> --name <source> --mining`, or `--no-mining`)
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 984).
 
+## Decisions mined from a rolling source
+
+From this release an admin can turn decision mining on for a rolling Drive source, with
+an explicit `mine_decisions: true` on `knowledge.source.add` or `.update` (or
+`loom knowledge source update --mining`), once every Loom process runs the release; a
+stored `mine_decisions` alone mines none, and a rolling source added without the field
+takes no origin default (`LOOM_KNOWLEDGE_MINE_DECISIONS_DEFAULT_ORIGINS`): it is
+registered with mining off. The source's decisions, and the rows derived from them, are
+then purged with its window, and a person's confirmation, pin or restore no
+longer keeps one: a provider's terms bound everything the source's text produced
+([terms causes](../architecture/decision-lineage.md#terms-causes)). This also reaches the
+decisions mined from a rolling source before its window that the decision cascade kept
+because a person stood behind them: the first governance pass after every process runs
+the release writes their edges `live` again, and the cascade purges them. A source with an
+org admin's terms attestation is not rolling, and its decisions are kept as before.
+
 ## Outbound host enforcement
 
 Migration 274 marks the first release whose every outbound client checks the
@@ -2161,10 +2177,12 @@ Migration 514 marks the first release that keeps a person's acknowledgement of a
 read by every reader of its collection ([acknowledging a collection-wide
 source](../features/knowledge.md#acknowledging-a-collection-wide-source)). Until every
 live replica runs it, an add or assignment that needs one and carries no valid hash is
-stored with the acknowledgement due and `applied` naming it, no grant is checked or
-stamped, and no join turns into a request; from then on a person's add needs the hash its
-dry run answered, and a grant that adds readers past a source's count is renewed in its
-own confirm. An older replica names `collection_wide_ack` and `upstream_rights` in
+stored with the acknowledgement due and `applied` naming it, except a shared `notion` add
+that names no path, which is refused 422 `permission_path_missing` ([a shared page
+store's paths](../features/knowledge.md#a-shared-page-stores-paths)); no grant is checked
+or stamped, and no join turns into a request; from then on a person's add needs the hash
+its dry run answered, and a grant that adds readers past a source's count is renewed in
+its own confirm. An older replica names `collection_wide_ack` and `upstream_rights` in
 `ignored_args`, and would run a grant's `dry_run` for real, so the dashboard sends that
 only after this release refused the grant ([rolling
 upgrades](../architecture/rolling-upgrades.md), rule 1044). No step is needed. Sources

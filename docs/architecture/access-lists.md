@@ -633,11 +633,14 @@ row: one at `"own"` serves the caller's own per-item rows alone and one at `fals
 so neither is marked by this rule. A read at `true` that checks a row's per-item entries
 against the mirrors that hold its items is marked by that check, whoever wrote the row;
 this rule ties the mark to the row served, and marks nothing for a principal's own kept
-or labelled rows. A read that serves the caller's own per-item rows alone, at `"own"` or
-as an earlier client's read that serves items and only its own rows, checks the items of
-the label sets holding them without marking its answer (`PerItemScope.checks_rows`); a
-mirrored copy it serves marks it as any read of a mirror does. Each entry of those reads
-carries its row's `label`, as `memory.get` answers it
+or labelled rows. A call addressed by a row's id that answers as for an id no namespace
+holds serves no row, and an answer that serves no row carries no `mirrored` mark: the
+call's mark returns to what it was before its lookup by the id
+(`request_work.drop_row_namespace`). A read that serves the caller's own per-item rows
+alone, at `"own"` or as an earlier client's read that serves items and only its own rows,
+checks the items of the label sets holding them without marking its answer
+(`PerItemScope.checks_rows`); a mirrored copy it serves marks it as any read of a mirror
+does. Each entry of those reads carries its row's `label`, as `memory.get` answers it
 ([labelled outputs](labels.md#labelled-outputs)).
 
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's
@@ -872,13 +875,25 @@ never a narrowing's copies left in the namespace with no entry that withholds th
   the namespace address of a source whose latest registration, active or not, is
   mirrored answers `knowledge.restore` with `not_restorable`, and so does a copy the
   switch retired once no registration names its source, so no namespace copy of a
-  narrowed source is served again.
+  narrowed source is served again. Its preview names who loses reach: a namespace
+  source stores no list, so every reader of the namespace does. `losing_reach` holds the
+  subjects of the live grants on each place of the namespace's lineage (the namespace,
+  and for a collection the collections above it), at most 200 sorted, from one read of
+  those grants past every acknowledged write (`collection_readers.grants_on`) that the
+  narrowing's `readers` count reads too; a collection above it is listed only where
+  `sharing.roles` gives the caller viewer on it, as `grants.list` needs, and
+  `losing_reach_truncated` says the cut dropped a subject or a hidden collection grants
+  one not listed. `readers`, filled both ways, is the count `collection_readers` gives,
+  the one the source's acknowledgement stores, and
+  `decisions.move` the decisions mined from the copies a person confirmed or pinned, or
+  whose outcome was recorded, which the switch keeps (`decision_lineage.source_decisions`,
+  which reads no edit). None of them is in the hash.
 - **Widening** (`mirrored` to `namespace`) shows the copies to every reader of the
   namespace, so the call confirms it with the `preview_sha256` of its preview. The hash
   covers the change (the op, the org, the namespace, the source's name, id and row
   version, and the new access) and the live grants made on the namespace itself, to
-  whichever subject, read strongly: the grants the preview counts as `readers`. Who
-  reads by another path is in neither: a group's members, a grant on a collection the
+  whichever subject, read strongly. Who reads by another path is not in it, though the
+  preview's `readers` counts them: a group's members, a grant on a collection the
   namespace sits under, a service account that inherits its creator's grants, a token's
   own claims. A confirm that also changes the items, the selection or `max_documents`
   still matches: those change what is synced, not who reads it, and the assignment

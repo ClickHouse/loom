@@ -29,8 +29,9 @@ warehouse whose shards are of the other kind or of another org, and a database t
 already holds.
 
 A directory row's `shard` is a list of entries, each a range of writer buckets and the shard
-that holds them. A new namespace has one entry covering its one bucket. A document key's
-bucket is its range of the 64-bit key space, so doubling the count splits each range in two.
+that holds them. A new namespace has one entry covering its one bucket. A document's bucket
+comes from the first 8 bytes of its 16-byte `doc_key`, read big-endian (`doc_bucket`):
+buckets are equal ranges of that number, so doubling the count splits each range in two.
 `check_ranges` refuses entries that do not cover the buckets once, in order, or a count past
 16 on one shard or 64 spread over shards; `set_state` checks a move's target with it. A
 change of count (`set_writer_buckets`, made while the namespace's [writers are

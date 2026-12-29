@@ -22,8 +22,6 @@ import {
   attendeesOnly,
   AUDIENCE_FIXED_TEXT,
   AUDIENCE_GROUPS_HELP,
-  AUDIENCE_OPTIONS,
-  AUDIENCE_PLACEHOLDER,
   allDocumentsOnly,
   ASSIGN_WORDS,
   credentialLabel,
@@ -32,6 +30,7 @@ import {
   FILE_TYPES_SUPPORTED,
   fileTypesProblem,
   historyKind,
+  isRolling,
   keptWithoutRetention,
   KIND_OPTIONS,
   LINEAR_CREDENTIAL_OPTIONS,
@@ -52,7 +51,10 @@ import {
   RECORDING_LINKS_HELP,
   RECORDING_LINKS_LABEL,
   RECORDING_SCOPE_OPTIONS,
+  RECORDING_WHO_READS,
+  recordingPathWord,
   retentionNotReady,
+  ROLLING_MINING_HELP,
   sharedOnlyKind,
   STORE_WORDS,
   SUMMARIES_LABEL,
@@ -201,10 +203,10 @@ function SourceFields({
   }
 }
 
-/** A recording source's fields: whose meetings it reads, who reads the copies, and its
- *  recording links, which only attendees turns off with the sentence the server answers.
- *  `edit`: a stored source's, whose audience is shown and never changed, and whose links
- *  Privacy and retention sets. */
+/** A recording source's fields: whose meetings it reads, who reads the copies (its Who
+ *  reads choice, which is its audience), and its recording links, which Per item turns off
+ *  with the sentence the server answers. `edit`: a stored source's, whose audience is shown
+ *  and never changed, and whose links Privacy and retention sets. */
 export function RecordingFields({ form, set, edit = false }: { form: SourceForm; set: SetField; edit?: boolean }) {
   const scoped = form.recordingScope !== "ids";
   const attendees = attendeesOnly(form);
@@ -298,26 +300,19 @@ export function RecordingFields({ form, set, edit = false }: { form: SourceForm;
       </div>
       {edit ? (
         <div className="text-sm">
-          <p>Who reads the copies: {AUDIENCE_OPTIONS.find((o) => o.value === form.audience)?.label}</p>
+          <p>Who reads: {recordingPathWord(attendees ? "participants" : "namespace")}</p>
           <p className="mt-1 text-xs text-text-muted">{AUDIENCE_FIXED_TEXT}</p>
         </div>
       ) : (
-        <div>
-          <Select
-            id="ksrc-audience"
-            label="Who reads the copies"
-            value={form.audience || (scoped ? undefined : "namespace")}
-            placeholder={AUDIENCE_PLACEHOLDER}
-            onSelect={chooseAudience}
-            options={AUDIENCE_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
-            aria-describedby={attendees ? "ksrc-attendees-only" : undefined}
-          />
-          {attendees && (
-            <p id="ksrc-attendees-only" className="mt-1 text-xs text-text-muted">
-              {ATTENDEES_ONLY_TEXT}
-            </p>
-          )}
-        </div>
+        // Listed meetings start read by the namespace; a scope that reads people starts
+        // with no choice, which keeps Check off until one is made.
+        <ChoiceGroup
+          label="Who reads"
+          value={form.audience || (scoped ? "" : "namespace")}
+          onChange={chooseAudience}
+          options={RECORDING_WHO_READS}
+          description={attendees ? ATTENDEES_ONLY_TEXT : undefined}
+        />
       )}
       {attendees && (
         <div>
@@ -477,8 +472,10 @@ export function SourceRegistrationFields({
   const whoami = useStore((s) => s.whoami);
   const connected = form.credentialMode === "connected";
   const worker = form.credentialMode === "worker";
-  // Why the new shared source is never mined: rolling, or kept in the namespace's mirror.
+  // Why the new shared source is never mined: kept in the namespace's mirror. Any other
+  // rolling one is mined only once its own switch is on.
   const notMined = addedNotMined(form);
+  const rolling = isRolling({ kind: form.kind });
   // The tracker kind whose issue history the source reads; null for any other source.
   const history = historyKind(form);
   // Where the place is picked, a shared credential, a recording and a slack source, which its admins alone
@@ -679,15 +676,28 @@ export function SourceRegistrationFields({
             )}
             {form.kind === "slack" && form.credentialMode === "shared" && slackPrivate}
             {/* A connected account's copies are mirrored, which are never mined: no control.
-                A shared source never mined, rolling or mirrored by its audience, shows the
-                reason alone. The default sends nothing, as the form cannot know the origin's
-                default before the answer. */}
+                A shared source never mined, mirrored by its audience or its Who reads pick,
+                shows the reason alone, and any other rolling one has its own switch, off
+                until turned on, since it takes no default. The default sends nothing, as the
+                form cannot know the origin's default before the answer. */}
             {form.credentialMode === "shared" && (
               <div>
                 {notMined ? (
                   <p className="text-sm">
                     {MINE_DECISIONS_LABEL}: {notMined}
                   </p>
+                ) : rolling ? (
+                  <>
+                    <Switch
+                      label={MINE_DECISIONS_LABEL}
+                      checked={form.mineRolling}
+                      onCheckedChange={(on) => set("mineRolling", on === true)}
+                      aria-describedby="ksrc-mining-help"
+                    />
+                    <p id="ksrc-mining-help" className="mt-1 text-xs text-text-muted">
+                      {ROLLING_MINING_HELP}
+                    </p>
+                  </>
                 ) : (
                   <>
                     <Select

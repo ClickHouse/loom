@@ -131,6 +131,7 @@ from tests.integration.test_private_reads import READS as PRIVATE_NOTE_READS
 from tests.integration.test_private_reads import _noted as _private_note_landed
 from tests.integration.test_private_reads import unhurried as unhurried  # the fixture
 from tests.integration.test_search_fanout_limit import lowered as lowered  # the fixture
+from tests.unit._fleet import lowest_live
 from tests.unit.delegation_tokens import delegation_token
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -2243,6 +2244,109 @@ async def test_two_lists_in_one_access_set_admit_each_copy_to_its_own_list_alone
         assert served == ["gdrive:ana-minutes"] and "bo-minutes" not in answer, answer
         served, answer = await _mirror_search(client, m, tokens["bo"], text)
         assert "gdrive:ana-minutes" not in served and "ana-minutes" not in answer, answer
+
+
+@pytest.mark.usefixtures("ch_target_required")
+async def test_an_observed_copy_reaches_no_reader_its_presenter_set_leaves_out(
+    mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An observed source's copy, whose presenter set names one person, counted into the
+    catalogue, in this process with mirrored sources on: a reader of the collection the
+    set leaves out, the named presenter once their last complete listing is past the
+    permission bound, and a service token of the collection find nothing of it through
+    `knowledge.search` in either mode, `search.query`, `knowledge.list`, `knowledge.get`,
+    `assistant.ask` or the catalogue, which counts none of it for them, and no answer
+    names its text, title, address or mirror. The control: the named presenter with a
+    fresh listing finds it on every search and list and reads it."""
+    from server.settings import settings
+    from tests.integration import _observed_copy
+    from tests.integration._delegation import add_grant, add_namespace
+    from tests.integration._resources import mirrored_sources_on
+
+    mirrored_sources_on(monkeypatch)
+    tag = uuid.uuid4().hex[:6]
+    org, ns, nonce = unique_org("leak-observed"), f"team-{tag}", _canary()
+    named, outsider = f"ada@{tag}.example.com", f"oscar@{tag}.example.com"
+    # Asked without the canary, so an answer that repeats its question names none of it.
+    question = "What do the minutes of the harbour board say?"
+
+    def person(subject: str) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=[ns],
+                roles=["viewer"],
+                subject=subject,
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+                first_party=True,
+            )
+        )
+
+    async with _in_process.served(monkeypatch) as client:
+        from server.core.ch import get_client
+
+        await add_namespace(get_client(), org, ns, classification="standard")
+        for subject in (named, outsider):
+            await add_grant(get_client(), org, ns, subject, "viewer")
+        copy = await _observed_copy.install(org, ns, f"{nonce} minutes of the board", [named])
+        await _observed_copy.present(copy, named)
+        await _observed_copy.count_into_catalogue(copy)
+        hidden = (nonce, copy.public_uri, copy.mirror, _observed_copy.TITLE)
+        at = {"org": org, "namespace": ns}
+
+        async def found_by(token: str) -> list[httpx.Response]:
+            """Every search, list and read of the copy."""
+            out = []
+            for mode in ("lexical", "hybrid"):
+                body = {**at, "query": nonce, "search_mode": mode, "namespace_scope": "this"}
+                out.append(await _post_in_process(client, token, "knowledge.search", body))
+            sections = {**at, "query": nonce, "sections": ["knowledge"], "namespace_scope": "this"}
+            out.append(await _post_in_process(client, token, "search.query", sections))
+            out.append(await _post_in_process(client, token, "knowledge.list", at))
+            got = {**at, "source_uri": copy.public_uri}
+            out.append(await _post_in_process(client, token, "knowledge.get", got))
+            return out
+
+        async def told_to(token: str) -> list[httpx.Response]:
+            """The answers and the catalogue: none quotes the copy to a caller it admits
+            either, so they are probed for a leak alone."""
+            ask = {**at, "question": question}
+            asked = await _post_in_process(client, token, "assistant.ask", ask)
+            listed = await _post_in_process(client, token, "knowledge.catalog", at)
+            return [listed] if _assistant_off(asked) else [asked, listed]
+
+        def documents(catalog: httpx.Response) -> Any:
+            """The documents the catalogue counts of the source for its caller; None when
+            it shows no card of it."""
+            assert catalog.status_code == 200, catalog.text[:300]
+            cards = catalog.json().get("sources") or []
+            return next(
+                (c.get("documents") for c in cards if c["name"] == _observed_copy.NAME), None
+            )
+
+        found = await found_by(person(named))
+        assert all(r.status_code == 200 for r in found), [r.text[:300] for r in found]
+        assert all(nonce in r.text or copy.public_uri in r.text for r in found), found
+
+        async def finds_nothing(who: str, token: str) -> None:
+            searched, told = await found_by(token), await told_to(token)
+            for r in searched:
+                assert r.status_code in (200, 404), (who, r.status_code, r.text[:300])
+            for r in told:
+                assert r.status_code < 500, (who, r.status_code, r.text[:300])
+            for r in (*searched, *told):
+                leaked = [s for s in hidden if s in r.text]
+                assert not leaked, (who, leaked)
+            assert not documents(told[-1]), (who, told[-1].text[:300])
+
+        await finds_nothing("outsider", person(outsider))
+        service = str(mint_test_token(org=org, namespaces=[ns], roles=["viewer"]))
+        await finds_nothing("service", service)
+        bound = int(settings.knowledge_source_acl_stale_seconds)
+        stale = datetime.now(UTC) - timedelta(seconds=2 * bound)
+        await _observed_copy.present(copy, named, last_complete_listing_at=stale)
+        await finds_nothing("stale presenter", person(named))
 
 
 def _seed_tracker_teams(
@@ -16085,10 +16189,7 @@ async def test_private_channel_listing_and_catalogue_per_viewer(
     fetched = _fetched_card(t, "n")
     assert not _names_the_channel(fetched), fetched
 
-    async def every_replica_current(ch: Any, migration: int) -> bool | None:
-        return True  # this process sends no heartbeat
-
-    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
     async with process_stores(t.base):
         assert await catalog_section.refresh_index(t.org, t.ns)
     # A private channel has no index line, so no viewer's search finds it by its name,
@@ -22781,10 +22882,7 @@ def test_a_catalogue_search_names_no_card_of_a_namespace_the_caller_cannot_read(
     from server.knowledge.domain.sources import KnowledgeSource
     from server.knowledge.store import sources
 
-    async def every_replica_current(ch: Any, migration: int) -> bool | None:
-        return True  # this process sends no heartbeat
-
-    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
     org, tag = unique_org("leak-catalog"), uuid.uuid4().hex[:6]
     ns_a, ns_b = f"a-{tag}", f"b-{tag}"
     names = [f"zq-{_canary()}" for _ in range(4)]
@@ -29468,12 +29566,11 @@ async def test_shadow_label_ranges_through_clusters(
     of the shadow, a row an older writer left in set 0 included; a reader of both is
     served it through those ranges (the positive control)."""
     from server.core import ch
-    from server.core.retention_stamps import STAMP_COLUMNS
-    from server.knowledge.domain.vector_copy import COPY_COLUMNS
     from tests.integration.test_derived_shadow_methods import (
         build_shadow_clusters,
         cluster_scale,
         clustered_pages,
+        copy_to_set_0,
         mark_filled,
         routes_read,
     )
@@ -29493,13 +29590,7 @@ async def test_shadow_label_ranges_through_clusters(
     [label] = [int(r["set_id"]) for r in labels]
     assert label != 0
     # A second copy row of the marked chunk in set 0, as an older writer leaves one.
-    columns = (*COPY_COLUMNS, *STAMP_COLUMNS)
-    set_0 = ", ".join("0" if c == "set_id" else c for c in columns)
-    await ch.get_client().execute(
-        f"INSERT INTO loom.chunk_ivf ({', '.join(columns)}) SELECT {set_0} FROM loom.chunk_ivf"
-        " WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}",
-        params={**scope, "uri": marked},
-    )
+    await copy_to_set_0(s.org, shadow, marked)
     await mark_filled(s)
     admin = s.token(s.c, role="admin")
     r = await s.set(admin, "documents", "ivf")

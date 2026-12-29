@@ -4515,6 +4515,67 @@ settings:
   # its web processes. [restart]
   # content_writer_ports: 64
 
+  # Code rows a namespace's slice of a shard holds under a model before it is trained
+  # into IVF lists, read at each batch; a search scans every code row of a slice at or
+  # below it and probes the lists of a larger one, read at each search
+  # (docs/architecture/content-shards.md#training). Its rule: the largest count whose
+  # exhaustive scan answers within the vector leg's scoped p99 with recall@10 of at
+  # least 0.995. The default is an estimate of it. [live]
+  # content_exhaustive_rows: 1100000
+
+  # JSON: the IVF lists a search probes in a slice
+  # (docs/architecture/content-shards.md#the-vector-leg). `lists`: [lists, probes] for a
+  # lone slice read whole, interpolated in log space and grown at `slope` past its ends;
+  # `shares` and `slices`: [x, factor] on them by the caller's readable share and by the
+  # slices in scope, held at their ends; `coarse`: the coarse lists probed. Measured at
+  # shares down to 0.1; the factors below it are estimates. [live]
+  # content_probe_table: '{"lists": [[64, 21], [128, 31], [256, 53], [512, 85], [1023, 123]], "slope": 0.75, "shares": [[1, 1.0], [0.3, 1.08], [0.1, 1.26], [0.01, 1.7], [0.001, 4.0]], "slices": [[1, 1.0], [3, 0.89], [6, 0.85], [12, 0.81]], "coarse": 64}'
+
+  # Vector candidates a search rescores by their int8 vectors at a time, after the union
+  # of the shards' candidates. [live]
+  # content_rescore_round: 200
+
+  # Most vector candidates a search rescores; a shard returns at most this many. [live]
+  # content_rescore_limit: 2000
+
+  # Residual standard deviations of the code score's fit to the int8 score that the best
+  # unrescored candidate is given: rescoring stops once that estimate is less than the
+  # 10th rescored score. A calibration of the codes' error against int8. [live]
+  # content_rescore_margin: 4.0
+
+  # Share of a `vector_codes` partition's rows outside its largest part past which the
+  # forced merge merges the partition into one part. [live]
+  # content_codes_merge_share: 0.0025
+
+  # Code rows a slice's IVF list holds at its training: a training gives the slice its
+  # rows over this many lists, fewer when its sample cannot hold them. [live]
+  # content_list_rows: 355
+
+  # Fewest sample vectors a trained list keeps: a training merges a smaller list into
+  # its nearest, so no centre is one chunk's vector. [live]
+  # content_list_min_rows: 32
+
+  # How many times its rows at training a trained slice holds before it is trained
+  # again, which bounds the rows a search scans to that many times the trained size.
+  # [live]
+  # content_retrain_growth: 2.0
+
+  # Seconds between a slice's training checks, each started by a batch of its
+  # namespace's lowest writer bucket on the shard, or at the end of this window for a
+  # batch inside it: a check counts the slice's code rows. [live]
+  # content_training_check_seconds: 600.0
+
+  # Most vectors a training's sample holds, as int8 values in memory: 1 GiB at 1,024
+  # dimensions. A training gives a slice at most one list per 76 of them. A server's
+  # processes run one sample and k-means at a time, which hold the sample and about half
+  # as much again: keep that within the memory a pod spares beside its web processes.
+  # [live]
+  # content_training_sample_rows: 1048576
+
+  # Code rows a training's re-list, a centre recompute and a coverage check read at a
+  # time, with their int8 vectors. [live]
+  # content_relist_page_rows: 10000
+
   # --- outbound screen (answers bound for an audience wider than the asker) ---
 
   # Screen assistant answers bound for an audience wider than the asker, with the email,
@@ -4934,8 +4995,9 @@ settings:
 
   # The knowledge_source_sync worker: pulls each registered document source's changed
   # files into its namespace's documents. Off by default: it needs each source's
-  # credential, spends embedding calls on every changed document and model calls mining
-  # it for decisions. [restart]
+  # credential and spends embedding calls on every changed document. It also switches on
+  # the decision_mining worker, which spends model calls mining those documents for
+  # decisions. [restart]
   # knowledge_source_sync_enabled: false
 
   # Off refuses knowledge.source.add and rotate (SELF_SERVICE_OFF). Connected-account
@@ -5069,7 +5131,10 @@ settings:
 
   # Seconds between sync passes while there are sources. Also the hold: a turn a sync
   # request started that wrote and retired nothing keeps a change notification from
-  # starting the source's next turn for this long. [restart]
+  # starting the source's next turn for this long. A github source lists each selected
+  # board at every turn of a pass, and at a turn a hint or a sync request starts once
+  # the board's last listing is this old; board listings share the installation's
+  # GraphQL budget with its comment and pull request reads. [restart]
   # knowledge_source_sync_interval_seconds: 900
 
   # A source is behind once its last sync is older than its sync interval times this

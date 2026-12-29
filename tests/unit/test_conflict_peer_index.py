@@ -34,6 +34,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.app.retrieval import memory_vector_leg as leg
 from server.memory.domain.vector_copy import MEMORY_COPY_MIGRATION
 from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.store.vector_copy import FactKey
 from server.settings import settings
 
 ORG, NS, MODEL = "acme", "team", "m"
@@ -165,7 +166,7 @@ async def _keys(
     )
 
 
-def _first(limit: int, user: str = "-") -> tuple[leg.FactKey, ...]:
+def _first(limit: int, user: str = "-") -> tuple[FactKey, ...]:
     return tuple(("bot", user, "-", f"k{i:02d}") for i in range(limit))
 
 

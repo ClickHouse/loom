@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import subprocess
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -49,32 +50,43 @@ def test_the_next_tree_carries_one_migration_more(tmp_path) -> None:
     assert (migrations / "031_mixed_version_gate.sql").read_text().endswith("SELECT 1;\n")
 
 
+DOCKER_SAYS = (
+    "Error response from daemon: Bind for 127.0.0.1:18123 failed: port is already allocated"
+)
+
+
+def _docker(
+    calls: list[list[str]], failing: str = "", stderr: str | None = DOCKER_SAYS + "\n"
+) -> Callable[..., subprocess.CompletedProcess[str]]:
+    """A `subprocess.run` that keeps every command and fails `docker <failing>` as docker does."""
+
+    def run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        if cmd[:2] == ["docker", failing]:
+            raise subprocess.CalledProcessError(125, cmd, stderr=stderr)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    return run
+
+
 @pytest.mark.parametrize("failing", ["", "create", "start"])
 def test_an_isolated_container_name_is_removed_only_once_this_run_created_it(
     monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
-    import subprocess
-    from types import SimpleNamespace
-
-    calls = []
+    calls: list[list[str]] = []
     monkeypatch.setenv("LOOM_CH_CONTAINER", "test-mixed-isolated")
     monkeypatch.setattr(mixed_version, "_free_port", lambda: 18123)
     monkeypatch.setattr(
         mixed_version.httpx, "get", lambda *a, **k: SimpleNamespace(status_code=200)
     )
-
-    def run(cmd, **kwargs):
-        calls.append(cmd)
-        if cmd[:2] == ["docker", failing]:
-            raise subprocess.CalledProcessError(125, cmd)
-        return subprocess.CompletedProcess(cmd, 0)
-
-    monkeypatch.setattr(mixed_version.subprocess, "run", run)
+    monkeypatch.setattr(mixed_version.subprocess, "run", _docker(calls, failing))
     remove = ["docker", "rm", "-f", "-v", "test-mixed-isolated"]
     if failing:
-        with pytest.raises(subprocess.CalledProcessError):
+        with pytest.raises(subprocess.CalledProcessError) as raised:
             with mixed_version.clickhouse(False):
                 pytest.fail("a failed container start must not yield a store")
+        # `CalledProcessError` names the command and its status alone; the note carries why.
+        assert raised.value.__notes__ == [DOCKER_SAYS]
     else:
         with mixed_version.clickhouse(False) as port:
             assert port == 18123
@@ -82,11 +94,46 @@ def test_an_isolated_container_name_is_removed_only_once_this_run_created_it(
     assert calls[0][calls[0].index("--name") + 1] == "test-mixed-isolated"
     if failing == "create":
         # The name is another container's: it is left alone.
-        assert calls == [calls[0]]
+        assert len(calls) == 1
     else:
-        # A start that fails, such as on a port taken since `_free_port`, leaves this run's
-        # container, removed with it. `-v`: the image keeps its data in an anonymous volume.
+        # A start that fails, such as on a port taken since `_free_port`, removes this run's
+        # container at once. `-v`: the image keeps its data in an anonymous volume.
         assert calls[1:] == [["docker", "start", "test-mixed-isolated"], remove]
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_a_container_goes_by_its_name_however_its_body_ends(
+    monkeypatch: pytest.MonkeyPatch, keep: bool
+) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(mixed_version.subprocess, "run", _docker(calls))
+    with mixed_version.container("c", ["--name", "c", "img"], keep):
+        pass
+    failed = ValueError("the body's own error")
+    with pytest.raises(ValueError) as raised, mixed_version.container("c", ["--name", "c"], keep):
+        raise failed
+    assert raised.value is failed and not hasattr(failed, "__notes__")
+    removed = [] if keep else [["docker", "rm", "-f", "-v", "c"]]
+    assert calls == [
+        ["docker", "create", "--name", "c", "img"],
+        ["docker", "start", "c"],
+        *removed,
+        ["docker", "create", "--name", "c"],
+        ["docker", "start", "c"],
+        *removed,
+    ]
+
+
+@pytest.mark.parametrize("stderr", [None, ""])
+def test_a_docker_failure_that_says_nothing_adds_no_note(
+    monkeypatch: pytest.MonkeyPatch, stderr: str | None
+) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(mixed_version.subprocess, "run", _docker(calls, "start", stderr))
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        mixed_version.run_docker("start", "c")
+    assert not hasattr(raised.value, "__notes__")
+    assert calls == [["docker", "start", "c"]]
 
 
 class _Build:

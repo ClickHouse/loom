@@ -23,7 +23,7 @@ from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import ch, pg
 from server.core.errors import LegalHoldError, OverloadedError
 from server.erasure.store import org_deletions
 from server.knowledge.app import (
@@ -1084,6 +1084,73 @@ def test_a_failing_namespace_is_noted_and_the_others_are_released(
     assert hold_release.parse_cursor(r.cursor).since == 0
 
 
+def test_a_page_reads_its_registry_rows_at_sequential_consistency_as_decision_statements_and_writes_outside_both_scopes(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read of the namespace a mirror serves or of a group's source row
+    enters one of `ch.sequential_reads()` and `ch.decision_reads()` alone or neither, when
+    the group's evaluator runs outside `ch.decision_reads()` or inside the leg's
+    `ch.sequential_reads()`, or when a record is written inside either."""
+    scopes: dict[str, tuple[bool, bool]] = {}
+
+    def noting(what: str, fn: Any) -> Any:
+        async def call(*args: Any, **kw: Any) -> Any:
+            scopes[what] = (ch.sequential_reads_active(), ch.decision_reads_var.get())
+            return await fn(*args, **kw)
+
+        return call
+
+    async def cancels(src: Any, recs: Sequence[Removal]) -> dict[str, Any]:
+        return {r.removal_id: "cancel" for r in recs}
+
+    monkeypatch.setattr(
+        hold_release.mirrors_store, "owners_of", noting("mirror namespace", leg.owners_of)
+    )
+    monkeypatch.setattr(
+        hold_release.sources_store, "latest_source", noting("source row", leg.latest_source)
+    )
+    monkeypatch.setattr(document_removals, "set_state", noting("write", leg.set_state))
+    monkeypatch.setattr(
+        hold_release, "evaluator_for", lambda src, cause: noting("evaluator", cancels)
+    )
+    leg.owners[MIRROR] = NS
+    leg.add(record("u1#s-1", "credential_revoked"), ns=MIRROR)
+    _, result = run_ns(leg, ns=MIRROR)
+    assert scopes == {
+        "mirror namespace": (True, True),
+        "source row": (True, True),
+        "evaluator": (False, True),
+        "write": (False, False),
+    }
+    assert leg.state("u1#s-1", ns=MIRROR) == "cancelled" and result.cancelled == 1
+
+
+def test_a_page_whose_source_row_cannot_be_read_closes_no_record_and_is_noted(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source row that cannot be read closes no record of its page: the error leaves the
+    page before any write, the pass notes it, and the next namespace is released. Fails
+    when the failed read is answered as no row."""
+    noted = _noting(monkeypatch)
+    a, b = sorted(["ns-a", "ns-b"], key=lambda ns: hold_release.digest((ORG, ns)))
+    leg.add(record(f"{a}-u"), record(f"{a}-r", "retention", source="plans"), ns=a)
+    leg.add(record(f"{b}-u"), ns=b)
+    for ns in (a, b):
+        leg.head(f"{ns}-u")
+
+    async def unread_plans(org: str, ns: str, name: str) -> Any:
+        if name == "plans":
+            raise ConnectionError("down")
+        return await leg.latest_source(org, ns, name)
+
+    monkeypatch.setattr(hold_release.sources_store, "latest_source", unread_plans)
+    r = _run_pass(leg)
+    assert leg.state(f"{a}-u", ns=a) == "deferred" and leg.state(f"{a}-r", ns=a) == "deferred"
+    assert leg.state(f"{b}-u", ns=b) == "removed"
+    assert noted == ["release leg namespace"] and (r.released, r.cancelled) == (1, 0)
+    assert leg.deletes == [[f"{b}-u"]] and leg.privacy == []
+
+
 # ---- the erasures waiting on released holds ----
 
 
@@ -1575,6 +1642,7 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         "rolling_versions_purged": 0,
         "rolling_deferred": 0,
         "rolling_decisions_marked": 0,
+        "rolling_decisions_restated": 0,
         "rolling_decisions_held": 0,
         "rolling_overdue": 0,
         "released": 1000,

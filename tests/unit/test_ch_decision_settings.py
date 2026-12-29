@@ -17,7 +17,9 @@ The legal hold store's reads that a deleting path asks have one funnel, which ca
 functions this file imported before the unit suite's stand-ins replace them, and the check
 under a tombstone write has its own. The statements a purge or a hold release picks its
 rows by, which read the legal holds in their own text, have one funnel each, and so has
-the head read of a document purge's hold check.
+the head read of a document purge's hold check. The statements a hold update or release
+counts what it lets run by have one funnel each. The reads a hold release judges a group
+of free records by have three funnels.
 """
 
 from __future__ import annotations
@@ -172,6 +174,7 @@ from server.knowledge.app import (
     assigned_sources,
     copy_freshness,
     findings,
+    hold_release,
     item_check,
     item_links_read,
     item_links_write,
@@ -241,12 +244,13 @@ from server.knowledge.store import sources as source_store
 from server.knowledge.store.ingestions import Lane
 
 # Imported before the unit suite's stand-in replaces the module's function for every read
-# of a namespace's active holds and of the erasures waiting at an address
-# (`_no_legal_holds`).
+# of a namespace's active holds, of the erasures waiting at an address and of the erasures
+# a hold change lets finish (`_no_legal_holds`).
 from server.knowledge.store.legal_holds import active_count as _active_count
 from server.knowledge.store.legal_holds import active_namespaces as _active_namespaces
 from server.knowledge.store.legal_holds import active_rows as _active_rows
 from server.knowledge.store.legal_holds import waiting_erasure_of as _waiting_erasure_of
+from server.knowledge.store.legal_holds import would_run_erasures as _would_run_erasures
 
 # Imported before the unit suite's stand-ins replace the module's functions for every
 # source removal and profile apply (`audit_retirements`).
@@ -1569,6 +1573,128 @@ async def _purge_hold_check(client: _SettingsRecorder) -> None:
     assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
 
 
+def _sent_with(client: _SettingsRecorder) -> list[tuple[str, Any, Any]]:
+    """What `client` recorded, in the order sent: the first 40 characters of each
+    statement, the consistency and the condition cache setting it was sent with."""
+    return [
+        (
+            sql[:40],
+            sent.get("select_sequential_consistency"),
+            sent.get("use_query_condition_cache"),
+        )
+        for sql, sent in client.sent
+    ]
+
+
+async def _hold_change_deferred_records(client: _SettingsRecorder) -> None:
+    """The deferred records a hold update or release lets run, by group: one statement at
+    sequential consistency, and no group where no record waits."""
+    gone = ["a" * 64]
+    assert await legal_holds.would_run_counts("org-a", "a", 1, gone, ch=client) == []  # type: ignore[arg-type]
+    assert _sent_with(client) == [("SELECT source_name, cause, kind, count()", 1, 0)]
+
+
+async def _hold_change_waiting_erasures(client: _SettingsRecorder) -> None:
+    """The erasures a hold update or release lets finish: one statement at sequential
+    consistency, and no erasure where no row waits."""
+    gone = ["a" * 64]
+    assert await _would_run_erasures("org-a", "a", 1, gone, ch=client) == []  # type: ignore[arg-type]
+    assert _sent_with(client) == [("SELECT toString(erasure_id) AS eid, any(", 1, 0)]
+
+
+async def _hold_change_source_rows(client: _SettingsRecorder) -> None:
+    """The row of the source a group of deferred records names, read from ClickHouse as
+    under the ClickHouse authority: one statement for two groups of one source, sent with
+    no consistency setting, `latest_source` and `_runnable` adding none. With no row the
+    group stays, its cause having an evaluator for every kind."""
+    group = ("plans", "retention", "restorable", 1, 0)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(source_store.pg, "enabled", lambda: False)
+        assert await legal_holds_app._runnable("org-a", "a", [group, group]) == [group, group]
+    assert _sent_with(client) == [("SELECT org, namespace, name, source_id, ", None, 0)]
+
+
+def _free_record(cause: str) -> Removal:
+    """One free deferred record of the source `plans`, of `cause`."""
+    return Removal(
+        removal_id="r1",
+        kind="privacy",
+        cause=cause,
+        state="deferred",
+        source_name="plans",
+        item_type="",
+        item_time=None,
+        hold_ids=(),
+        pass_id="",
+        source_uri="doc://made-up/one",
+    )
+
+
+async def _released_page(namespace: str, record: Removal) -> hold_release.LegResult:
+    """One page of the release leg in `namespace` whose free records are `record` alone,
+    the registry rows read from ClickHouse as under the ClickHouse authority."""
+
+    async def page(org: str, ns: str, start: str) -> list[Removal]:
+        return [record]
+
+    result = hold_release.LegResult()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(source_store.pg, "enabled", lambda: False)
+        patch.setattr(hold_release, "_free_page", page)
+        await hold_release.run_namespace(
+            "org-a", namespace, HeldSet({}, {}), start="0" * 64, pass_id="p", result=result
+        )
+    return result
+
+
+async def _hold_release_source_row(client: _SettingsRecorder) -> None:
+    """The row of the source a group of free records names, as the release leg reads it:
+    one statement at sequential consistency. With no row a cause whose evaluators are
+    each registered for one kind keeps its record, and nothing is written."""
+    result = await _released_page("a", _free_record("store_deleted"))
+    assert (result.kept, result.released, result.cancelled) == (1, 0, 0)
+    assert _sent_with(client) == [("SELECT org, namespace, name, source_id, ", 1, 0)]
+
+
+async def _hold_release_mirror_namespace(client: _SettingsRecorder) -> None:
+    """The namespace a mirror serves, sent and then answered as `a`, and the source row
+    read there for a record of `credential_revoked` in the mirror: two statements at
+    sequential consistency. No evaluator answers here, so the record is kept and nothing
+    is written."""
+    mirror = "acl-0123456789abcdef01234567"
+    owners_of = knowledge_mirrors.owners_of
+
+    async def serves_a(keys: Any, **kw: Any) -> dict[tuple[str, str], str]:
+        await owners_of(keys, **kw)
+        return {("org-a", mirror): "a"}
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(knowledge_mirrors, "owners_of", serves_a)
+        patch.setattr(hold_release, "evaluator_for", lambda src, cause: None)
+        result = await _released_page(mirror, _free_record("credential_revoked"))
+    assert (result.kept, result.released, result.cancelled) == (1, 0, 0)
+    assert _sent_with(client) == [
+        ("SELECT org, mirror, namespace FROM loom.", 1, 0),
+        ("SELECT org, namespace, name, source_id, ", 1, 0),
+    ]
+
+
+async def _hold_release_evaluator_reads(client: _SettingsRecorder) -> None:
+    """A read a group's evaluator makes, sent through `_judge`: the sync state the `slack`
+    evaluator of `credential_revoked` reads for an active source of that kind, one
+    statement at the sequential consistency the evaluator asks for. With no state row the
+    record is cancelled, and `_judge` writes nothing."""
+    src = KnowledgeSource("org-a", "a", "plans", "slack", "s1")
+    record = _free_record("credential_revoked")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(source_store.pg, "enabled", lambda: False)
+        judged = await hold_release._judge(
+            src, "credential_revoked", [record], hold_release.LegResult()
+        )
+    assert judged == {"cancel": [record]}
+    assert _sent_with(client) == [("SELECT state_key, state_value, detail FR", 1, 0)]
+
+
 async def _hold_reads_of_a_deleting_path(client: _SettingsRecorder) -> None:
     """The reads of a namespace's legal holds a deleting path asks before it deletes or
     keeps (`server.knowledge.store.legal_holds`), whoever calls them: the ten statements
@@ -2885,6 +3011,15 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["f" * 32],
         ch=c,  # type: ignore[arg-type]
     ),
+    # Which presenter sets of a page of observed copies name the reader: a copy is read,
+    # and a person's own copy is left to it, on this.
+    "presenter sets naming": lambda c: presenter_store.sets_naming(
+        "acme",
+        ["team.mirror"],
+        ["set-1"],
+        ["ada"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The shared proven-query records a user erasure purges by their writer.
     "proven query rows": lambda c: steps_proven.proven_query_rows(
         "acme",
@@ -3078,6 +3213,17 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "erasure release free waits": _sequential(
         lambda c: hold_waits.free_waiting_rows("org-a", "a", 10, ch=c)  # type: ignore[arg-type]
     ),
+    # The statements a hold update or release counts what it lets run by, the two store
+    # statements each a decision statement in the function that sends it, and the source
+    # row of a group.
+    "hold change deferred records": _hold_change_deferred_records,
+    "hold change waiting erasures": _hold_change_waiting_erasures,
+    "hold change source rows": _hold_change_source_rows,
+    # The reads a hold release judges a group of free records by: the two registry reads
+    # at sequential consistency, and a read of the group's evaluator.
+    "hold release source row": _hold_release_source_row,
+    "hold release mirror namespace": _hold_release_mirror_namespace,
+    "hold release evaluator reads": _hold_release_evaluator_reads,
     # The count after a release's rebuild: an address with no vector left finishes its row.
     "erasure release vectors left": _sequential(
         lambda c: hold_waits.released_vectors_left(
@@ -3219,7 +3365,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme", ["ada", "ada@example.com"], c
     ),
     # The whole entry list, as the ledger step of a user erasure asks for it.
-    "erased user's entry list": _entry_list,
+    "erased user's entry list": _sequential(_entry_list),
     # The list each user step that selects by a spelling, the census and the export's
     # receipts select by.
     "erased user's spellings": _users_spellings,
@@ -4641,6 +4787,8 @@ async def test_the_mirror_candidate_stream_keeps_the_condition_cache(
         discovery_reader=None,
         check=admits_none,
         discovery_keys=lambda: ["anyone"],
+        discovery_tags=lambda: [],
+        unpresented=lambda: [],
         failed=False,
         unread=False,
     )

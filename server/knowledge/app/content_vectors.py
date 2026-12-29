@@ -9,7 +9,8 @@ does each stored vector of a version the batch codes again (a narrowing, a widen
 restore), under the index the batch's bucket gives its version's group (`to_code`). Each
 code row joins its nearest list of its model's newest complete generation on the shard,
 read just before the batch sends its code rows (`code_rows`), so a batch that codes into
-one generation alone was sent before the next one's centres were visible
+one generation alone was sent before the next one's centres were visible, and while a
+training builds the next generation each row is coded into both
 (docs/architecture/content-shards.md#code-rows). A restore's replay of a batch log, which
 carries no code rows, codes its batches with the same two calls, and so does a writer's
 close of a batch that did not land, for the versions it left coded under a group their
@@ -18,6 +19,7 @@ heads do not name.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
@@ -141,29 +143,39 @@ async def to_code(
 
 @dataclass
 class SliceLists:
-    """A writer bucket's slice centres: under each model, the newest complete generation it
-    loaded and its centres, loaded again once that generation or its newest `ins_time`
+    """A writer bucket's slice centres: under each model, the generations its batches code
+    into and their centres, each loaded again once that generation or its newest `ins_time`
     changes, so a centre the compaction pass recomputed replaces the one held."""
 
-    loaded: dict[str, tuple[Generation, Centres]] = field(default_factory=dict)
+    loaded: dict[tuple[str, int], tuple[Generation, Centres]] = field(default_factory=dict)
 
     async def current(
         self, client: ch.ContentShardClient, org_id: int, ns_id: int, models: Sequence[str]
-    ) -> dict[str, Centres | None]:
-        """Each of `models`' centres as the shard holds them now, None for a space with no
-        complete generation: one read of the generations, and a read of a generation's
-        centres only when they changed."""
+    ) -> dict[str, list[Centres | None]]:
+        """Each of `models`' generations a batch codes into as the shard holds them now: the
+        newest complete one's centres, None for a space with none (its one list), then those
+        of the generation a training builds, when one does (`vector_lists.training`). One
+        read of the generations, and a read of a generation's centres only when they
+        changed."""
         found = await code_store.generations(client, org_id, ns_id)
-        out: dict[str, Centres | None] = {}
+        kept: dict[tuple[str, int], tuple[Generation, Centres]] = {}
+
+        async def load(g: Generation) -> Centres:
+            held = self.loaded.get((g.model, g.generation))
+            if held is None or held[0] != g:
+                held = (g, await code_store.centres(client, org_id, ns_id, g.model, g.generation))
+            kept[(g.model, g.generation)] = held
+            return held[1]
+
+        out: dict[str, list[Centres | None]] = {}
         for model in models:
-            newest = vector_lists.newest_complete(found, model)
-            held = self.loaded.get(model)
-            if newest is None:
-                self.loaded.pop(model, None)
-            elif held is None or held[0] != newest:
-                read = await code_store.centres(client, org_id, ns_id, model, newest.generation)
-                self.loaded[model] = held = (newest, read)
-            out[model] = None if newest is None or held is None else held[1]
+            done = vector_lists.newest_complete(found, model)
+            into: list[Centres | None] = [None if done is None else await load(done)]
+            building = vector_lists.training(found, model)
+            if building is not None:
+                into.append(await load(building))
+            out[model] = into
+        self.loaded = kept
         return out
 
 
@@ -176,7 +188,9 @@ async def code_rows(
 ) -> list[dict[str, Any]]:
     """The code rows of `chunks`: each one's sign code, in its nearest list of its model's
     newest complete generation on the shard as `lists` reads it now, or the one list of a
-    space with no complete generation."""
+    space with no complete generation, and while a training builds the next generation in
+    its nearest list of that one too. The assignment runs off the event loop: a batch of a
+    few thousand chunks against a trained slice's lists takes seconds of CPU."""
     if not chunks:
         return []
     models = sorted({c.vector.model for c in chunks})
@@ -184,11 +198,13 @@ async def code_rows(
     out = []
     for model in models:
         mine = [c for c in chunks if c.vector.model == model]
-        listed = vector_lists.assign(centres[model], np.stack([c.vector.values for c in mine]))
-        out += [
-            code_store.code_row(org_id, ns_id, c.vector, list_=list_, group_index=c.group_index)
-            for c, list_ in zip(mine, listed, strict=True)
-        ]
+        values = np.stack([c.vector.values for c in mine])
+        for into in centres[model]:
+            listed = await asyncio.to_thread(vector_lists.assign, into, values)
+            out += [
+                code_store.code_row(org_id, ns_id, c.vector, list_=list_, group_index=c.group_index)
+                for c, list_ in zip(mine, listed, strict=True)
+            ]
     return out
 
 

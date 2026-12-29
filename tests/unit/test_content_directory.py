@@ -821,6 +821,9 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_writer.py", "_shard"): "writer",
     ("server/knowledge/app/model_switch.py", "_covered"): "writer",
     ("server/knowledge/app/model_switch.py", "_retire"): "writer",
+    ("server/knowledge/app/vector_codes_merge.py", "forced_merge"): "writer",
+    ("server/knowledge/app/vector_leg.py", "_rescore_shard"): "search",
+    ("server/knowledge/app/vector_leg.py", "candidates"): "search",
     ("server/knowledge/store/shard_segments.py", "_rows"): "search",
 }
 _RESOLVERS = {

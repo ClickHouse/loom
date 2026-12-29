@@ -413,8 +413,8 @@ policy, a row is retired only behind a row whose source stands at least as high
 
 `memory.set` with `pinned: true`, or `memory.pin`, writes a fact and marks it pinned. The
 two are the same write but for one thing: a `memory.pin` of the value its key already
-serves keeps the row's source trace, class and resource id where the request names none,
-and a `memory.set` stores what its request says
+serves keeps each of the row's source trace, class and resource id its request does not
+change, and a `memory.set` stores what its request says
 ([actor and source class](history-and-provenance.md#who-wrote-it-actor-and-source-class)).
 A pin is a write-time rule, not a ranking hint:
 
@@ -597,6 +597,10 @@ The op takes the change's `fingerprint` and the memory's `current.version_text`:
 - When the memory changed after the person read it, the answer is 409 `MEMORY_MOVED` with
   the memory as it is now, and nothing is written. A pin on another memory of the key or a
   lock refuses an accept as it refuses that person's own edit, and the request stays open.
+- A change that does not wait answers `decided: false` with its `state`, whichever version
+  the call names, and nothing is written. The op keeps no stored answer, so a decision
+  sent again with its `Idempotency-Key` is decided again and answers the state the first
+  call left: `accepted` or `rejected`, or `closed` for a change the memory settled.
 
 Each decision leaves an audit row `memory.change_request` that names the asking agent and
 holds no text. [Erasure](./retention-and-erasure.md) deletes a request with the memory's

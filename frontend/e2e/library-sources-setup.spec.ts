@@ -72,3 +72,12 @@ test("a namespace admin sets up sources from Library → Sources without leaving
     "acme-handbook",
   ]);
 });
+
+// The wiki's check also offers Observed, through the people who present their own accounts:
+// picking it takes no acknowledgement, and the add sends its access, still from a dialog
+// over Library → Sources.
+test("a namespace admin registers the wiki with observed access from Library → Sources", async ({ page }) => {
+  const setup = await installSourceSetup(page, { wikiPaths: ["collection_wide", "observed"] });
+  await addNotionWorkspace(page, setup, "observed");
+  await expectOnSources(page, setup);
+});

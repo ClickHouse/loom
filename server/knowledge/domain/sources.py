@@ -25,6 +25,7 @@ import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
+from types import MappingProxyType
 from typing import Any, Final, Literal, NamedTuple
 
 from pydantic import BaseModel
@@ -41,7 +42,7 @@ from server.knowledge.domain import (
     source_probe_state,
 )
 from server.knowledge.domain.access_list import AccessList
-from server.knowledge.domain.native_proof import NATIVE_PROVEN
+from server.knowledge.domain.native_proof import NATIVE_PERSON_LISTING, NATIVE_PROVEN
 from server.knowledge.domain.refusal_text import shown, unknown_keys
 from server.live.domain.cards import CARD_ROOT as LIVE_CARD_ROOT
 from server.settings import settings
@@ -253,6 +254,13 @@ ISSUE_EVENTS_MIGRATION = 479
 # source's entry `not_rolling` and skips a removal's, and it shows a running clock as a
 # chat source's deletion date.
 TERMS_ATTESTATION_MIGRATION = 510
+# The migration whose build first mines a rolling source and keeps none of its decisions
+# under the provider's terms: the decision cascade keeps no confirmed, pinned or restored
+# decision for `rolling_expired`, and the governance pass stamps each decision mined from
+# a rolling copy before the copy's window ends. Mining is turned on for a rolling source
+# only once every live process runs it, since an older build's cascade keeps a confirmed
+# decision past the window.
+ROLLING_MINING_MIGRATION = 515
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -394,6 +402,8 @@ DOCUMENT_MAPS = frozenset(
         "worker_copies",
         "rolling_purge_below",
         "rolling_expired",
+        "rolling_mined",
+        "rolling_terms_spent",
         "summaries_judged",  # a recording source's (`recording_summaries.JUDGED_KEY`)
         "slack_bot_threads_left_out",  # a chat source's (`source_sync_slack.BOT_THREADS_SEEN`)
     }
@@ -509,6 +519,10 @@ class KnowledgeSource:
     # when off, so a row without the key reads on. An assigned source's switch is its
     # controls' `mining_json`, never this field.
     mine_decisions: bool = True
+    # When an admin turned mining on for the source while it was rolling (ISO UTC), the
+    # one act that mines a rolling source; '' none, and once mining is turned off. Stored
+    # under MINING_ENABLED_AT in a native row's options only when set.
+    mining_enabled_at: str = ""
     # The repository id its documents are tagged `repo:<id>` with, so their names written
     # as code anchor there; '' none. Stored only when set.
     repo: str = ""
@@ -1764,6 +1778,26 @@ REASON_WORKER_PAUSED = "worker_paused"  # a paused worker registration
 LIMIT_GROUPS_NOT_EXPANDED = "groups_not_expanded"
 LIMIT_SELECTED_GROUPS_ONLY = "selected_groups_only"
 LIMIT_LINK_SHARES_NOT_READ = "link_shares_not_read"
+# Of an observed source: its kind's listing under one person's account may not name every
+# item they open, so an item leaves a presenter's list only once a lookup refuses it.
+LIMIT_ENUMERATION_INCOMPLETE = "enumeration_incomplete"
+# Of an observed source: an item only one presenter lists, or one the kind reports private
+# to one person, is stored only once that presenter opts in.
+LIMIT_SINGLE_PRESENTER_ITEMS_HELD = "single_presenter_items_held"
+
+# The short label of each `reader_policy` a person reads on a source's card, in
+# `loom knowledge source inspect` and in the dashboard's "Who reads" (`knowledgeSources.ts`
+# POLICY_SHORT, which a unit test holds equal to this).
+WHO_READS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        POLICY_COLLECTION_WIDE: "Collection-wide",
+        POLICY_SOURCE_PERMISSION_CHECKED: "Per item",
+        POLICY_OWNER_ONLY: "Own account",
+        POLICY_CURRENT_TEAM_ACCESS: "Own account",
+        POLICY_PRESENTERS_LISTED: "Observed",
+        POLICY_UNAVAILABLE: "Nobody for now",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -1866,13 +1900,13 @@ def access_rule(
         # A presenter reads a copy under their own authority: none while the switch is off.
         if not mirrors_on:
             return AccessRule(POLICY_UNAVAILABLE, REASON_MIRRORED_SOURCES_OFF, stores_copy=True)
-        return AccessRule(POLICY_PRESENTERS_LISTED, stores_copy=True)
+        return AccessRule(POLICY_PRESENTERS_LISTED, stores_copy=True, limits=observed_limits(src))
     if owner_only(src):
         return AccessRule(POLICY_OWNER_ONLY, stores_copy=True)
     if src.kind == "recording":
         # Each meeting's attendees read its copy in the mirror. The meeting store reports no
-        # group membership and none is read for the source: a group on a copy's list admits
-        # nobody.
+        # group membership: a group on a copy's list admits its members only through the
+        # org identity source, once the source declares `group_evidence: org`.
         limits = (LIMIT_GROUPS_NOT_EXPANDED,) if src.config.get("audience_groups") else ()
         return AccessRule(POLICY_SOURCE_PERMISSION_CHECKED, stores_copy=True, limits=limits)
     if src.kind in ("linear", "slack"):
@@ -1888,6 +1922,19 @@ def access_rule(
         )
     # A kind the sync gains states no rule until a row above names it.
     return AccessRule(POLICY_NOT_STATED)
+
+
+def observed_limits(src: KnowledgeSource) -> tuple[str, ...]:
+    """The limits of an observed source's `presenters_listed` rule: an item one presenter
+    alone lists is held until they opt in, always, and, unless its kind's committed live
+    verdict proves a person's listing names every item they open, an item leaves a list
+    only once a lookup refuses it."""
+    verdict = NATIVE_PERSON_LISTING.get(src.kind)
+    complete = verdict is not None and verdict.enumeration_complete is True
+    return (
+        *(() if complete else (LIMIT_ENUMERATION_INCOMPLETE,)),
+        LIMIT_SINGLE_PRESENTER_ITEMS_HELD,
+    )
 
 
 def id_list_config(src: KnowledgeSource) -> dict[str, Any] | None:
@@ -2183,6 +2230,18 @@ def paused_option(options: Mapping[str, Any]) -> bool:
     """Whether a native row's stored options pause its sync: true alone does, so options
     that do not read pause nothing."""
     return options.get(PAUSED) is True
+
+
+# The key of a native source's stored options that records when an admin turned mining on
+# for it while it was rolling (`KnowledgeSource.mining_enabled_at`); written only when set,
+# and only once every live process runs ROLLING_MINING_MIGRATION.
+MINING_ENABLED_AT = "mining_enabled_at"
+
+
+def mining_enabled_option(options: Mapping[str, Any]) -> str:
+    """A native row's stored `MINING_ENABLED_AT`: an ISO time, else ''."""
+    value = options.get(MINING_ENABLED_AT)
+    return value if isinstance(value, str) else ""
 
 
 def takes_recheck(src: KnowledgeSource) -> bool:
@@ -2846,9 +2905,11 @@ __all__ = [
     "KIND_OPTIONS_MIGRATION",
     "LAST_OK_AT",
     "LISTING_TITLE_RE",
+    "LIMIT_ENUMERATION_INCOMPLETE",
     "LIMIT_GROUPS_NOT_EXPANDED",
     "LIMIT_LINK_SHARES_NOT_READ",
     "LIMIT_SELECTED_GROUPS_ONLY",
+    "LIMIT_SINGLE_PRESENTER_ITEMS_HELD",
     "LINEAR_APP_CREDENTIAL_MIGRATION",
     "LINEAR_DATA_SETS",
     "LINEAR_DEFAULT_INCLUDE",
@@ -2870,6 +2931,7 @@ __all__ = [
     "MAX_TEAMS",
     "MAX_WALK_FOLDERS",
     "MAX_WORKSPACES",
+    "MINING_ENABLED_AT",
     "MIRRORED_ACCESS",
     "MIRROR_ACCESS",
     "NAMESPACE_ACCESS",
@@ -2903,6 +2965,7 @@ __all__ = [
     "REPOSITORY_STATUSES",
     "REVOKED_CLOCK_KEYS",
     "REVOKED_PURGE_MIGRATION",
+    "ROLLING_MINING_MIGRATION",
     "ROW_KINDS",
     "SAMPLE_ITEMS",
     "SLACK_BACKFILL_MIGRATION",
@@ -2926,6 +2989,7 @@ __all__ = [
     "UPSTREAM_DISABLED",
     "UPSTREAM_DISABLED_MIGRATION",
     "UPSTREAM_RIGHTS",
+    "WHO_READS",
     "WORKER_KIND",
     "AccessRefused",
     "AccessRule",
@@ -2982,6 +3046,7 @@ __all__ = [
     "media_kind_of",
     "meeting_id_of",
     "max_items",
+    "mining_enabled_option",
     "mirror_capable",
     "mirror_synced",
     "mirror_uri",
@@ -2991,6 +3056,7 @@ __all__ = [
     "normalize_name",
     "notion_item_rules",
     "object_option",
+    "observed_limits",
     "options_in",
     "org_identity_option",
     "owner_only",

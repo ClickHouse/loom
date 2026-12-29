@@ -26,8 +26,10 @@ import { useStore } from "../lib/state";
 import {
   ATTENDEES_ONLY_TEXT,
   MIRRORED_NOT_MINED,
+  NOT_SHOWN_TO_ALL_NOT_MINED,
   notRemovedForGoodMessage,
   PRIVACY_WORDS,
+  RECORDING_PER_ITEM_LINE,
   REMOVAL_WORDS,
   sourceAddBody,
   type AccessRule,
@@ -763,13 +765,25 @@ describe("AddSourceDialog", () => {
   it("sends no mining switch by default, true or false once chosen, and none for a source never mined", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
     renderAdd();
-    // A Drive source is rolling, which is never mined: the reason, and no control.
+    // A Drive source is rolling, mined only once turned on: its switch starts off, and
+    // says what turning it on purges and the shortest window it needs.
     await fill();
-    expect(screen.queryByLabelText(MINING)).toBeNull();
-    expect(screen.getByText(`${MINING}: Off: rolling sources are not mined`)).toBeInTheDocument();
+    const drive = screen.getByRole("switch", { name: MINING });
+    expect(drive).not.toBeChecked();
+    expect(drive).toBeEnabled();
+    expect(
+      screen.getByText(
+        /^On: decisions and what is derived from them are purged with the window, even when confirmed\. Needs a window of at least 4 days\.$/,
+      ),
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     await screen.findByText(/lists 12 documents/);
     expect(sentBody(0)).not.toHaveProperty("mine_decisions");
+    await userEvent.click(drive);
+    expect(drive).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(1)).toMatchObject({ mine_decisions: true, dry_run: true });
     cleanup();
     vi.mocked(addKnowledgeSource).mockClear();
 
@@ -1041,9 +1055,77 @@ describe("AddSourceDialog's kinds", () => {
     await userEvent.click(within(options).getByText(option));
   }
 
-  // Fails when an account is checked before its audience is chosen, when only attendees
-  // keeps the recording links or the retention fields on or shows another sentence, or
-  // when Add goes on before the notice is ticked or without the statement in config.
+  /** The recording add's one Who reads control, which is its audience. */
+  const whoReads = () => screen.getByRole("radiogroup", { name: "Who reads" });
+  const GROUPS = /^Groups on every copy's list/;
+
+  // Fails when a recording add shows an audience select beside Who reads, names its paths
+  // otherwise than the Library column, gives Per item another line than a meeting's, starts
+  // a scope that reads people on a choice, or says anything of a sharing list.
+  it("offers one Who reads for a recording add, which sets its audience", async () => {
+    renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
+    const radios = within(whoReads()).getAllByRole("radio");
+    expect(radios.map((r) => r.getAttribute("aria-label"))).toEqual(["Collection-wide", "Per item"]);
+    expect(radios.map((r) => (r as HTMLInputElement).value)).toEqual(["namespace", "participants"]);
+    // Listed meetings start read by the namespace, with Per item offered.
+    expect(screen.getByRole("radio", { name: "Collection-wide" })).toBeChecked();
+    const perItem = screen.getByRole("radio", { name: "Per item" });
+    expect(document.getElementById(perItem.getAttribute("aria-describedby") ?? "")).toHaveTextContent(
+      RECORDING_PER_ITEM_LINE,
+    );
+    expect(screen.queryByRole("combobox", { name: "Who reads the copies" })).toBeNull();
+    expect(screen.queryByText("Press Check to see who can read this source.")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: GROUPS })).toBeNull();
+    await choose("Reads", "Whole account");
+    for (const radio of within(whoReads()).getAllByRole("radio")) expect(radio).not.toBeChecked();
+    expect(document.body.textContent).not.toMatch(/sharing list/i);
+    expect(unlabeledControls(document.body)).toEqual([]);
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when a collection-wide recording add sends `access`, another audience, or asks
+  // for an acknowledgement, or when an older server's offers show a second Who reads.
+  it("adds a recording source read collection-wide with no access and no acknowledgement", async () => {
+    const offers = [
+      { access: "mirrored", needs_ack: false, word: "" },
+      { access: "namespace", needs_ack: true, word: "" },
+    ];
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addResult(dryRun),
+      kind: "recording",
+      notice: "Meetings recorded in the meeting store are copied.",
+      ...(dryRun ? { paths: offers } : {}),
+    }));
+    const onAdded = renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "calls" } });
+    fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
+    await choose("Reads", "Whole account");
+    fireEvent.click(screen.getByRole("radio", { name: "Collection-wide" }));
+    expect(screen.queryByText(ATTENDEES_ONLY_TEXT)).toBeNull();
+    expect(screen.queryByRole("textbox", { name: GROUPS })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    expect(screen.getAllByRole("radiogroup", { name: "Who reads" })).toHaveLength(1);
+    expect(screen.queryByRole("checkbox", { name: /I acknowledge/ })).toBeNull();
+    // The account's people are given the notice whoever reads the copies.
+    fireEvent.click(screen.getByRole("checkbox", { name: "I gave this notice to the people whose meetings it reads" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(sentBody(1)).toMatchObject({
+      config: { scope: "account", audience: "namespace", participants_notified: true },
+      dry_run: false,
+    });
+    expect(sentBody(0)).not.toHaveProperty("access");
+    expect(sentBody(1)).not.toHaveProperty("access");
+    expect(vi.mocked(addKnowledgeSource).mock.calls[1]?.[3]).toBeUndefined();
+  });
+
+  // Fails when an account is checked before its audience is chosen, when Per item keeps
+  // the recording links or the retention fields on, shows another sentence or no groups,
+  // or sends `access`, or when Add goes on before the notice is ticked or without the
+  // statement in config.
   it("adds a whole account for its attendees once the notice was given", async () => {
     renderAdd();
     fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
@@ -1053,8 +1135,9 @@ describe("AddSourceDialog's kinds", () => {
     expect(screen.queryByRole("textbox", { name: /^Meetings/ })).toBeNull();
     expect(screen.getByText("Choose who reads the copies.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Check" })).toBeDisabled();
-    await choose("Who reads the copies", "Only attendees");
+    fireEvent.click(screen.getByRole("radio", { name: "Per item" }));
     expect(screen.getByText(ATTENDEES_ONLY_TEXT)).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: GROUPS })).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "Recording links" })).toBeDisabled();
     expect(screen.getByRole("switch", { name: PRIVACY_WORDS.deleteAutomatically })).toBeDisabled();
     const notice = "Meetings recorded or transcribed in the meeting store by everyone in the account are copied.";
@@ -1078,14 +1161,40 @@ describe("AddSourceDialog's kinds", () => {
       dry_run: false,
     });
     expect(sentBody(1)).not.toHaveProperty("recording_links");
+    expect(sentBody(1)).not.toHaveProperty("access");
     expect(sentBody(0)).not.toHaveProperty(["config", "participants_notified"]);
     expect(unlabeledControls(document.body)).toEqual([]);
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
-  // Fails when choosing everyone in the namespace turns recording links back on or drops
-  // a retention the person set, or when only attendees leaves either on.
-  it("keeps the links and retention a person set until only attendees is chosen", async () => {
+  // Fails when changing who reads leaves the notice ticked for the check it was given for.
+  it("clears the notice's tick when who reads changes", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addResult(dryRun),
+      kind: "recording",
+      notice: "Meetings recorded in the meeting store are copied.",
+    }));
+    renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "calls" } });
+    fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
+    await choose("Reads", "Whole account");
+    fireEvent.click(screen.getByRole("radio", { name: "Per item" }));
+    const notified = () =>
+      screen.getByRole("checkbox", { name: "I gave this notice to the people whose meetings it reads" });
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: /I gave this notice/ }));
+    expect(notified()).toBeChecked();
+    fireEvent.click(screen.getByRole("radio", { name: "Collection-wide" }));
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole("checkbox", { name: /I gave this notice/ })).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
+  });
+
+  // Fails when choosing the namespace's readers turns recording links back on or drops
+  // a retention the person set, or when Per item leaves either on.
+  it("keeps the links and retention a person set until Per item is chosen", async () => {
     renderAdd();
     fireEvent.click(screen.getByRole("radio", { name: "Zoom transcripts" }));
     await choose("Reads", "Whole account");
@@ -1093,13 +1202,13 @@ describe("AddSourceDialog's kinds", () => {
     const retention = () => screen.getByRole("switch", { name: PRIVACY_WORDS.deleteAutomatically });
     fireEvent.click(links());
     fireEvent.click(retention());
-    await choose("Who reads the copies", "Everyone in the namespace");
+    fireEvent.click(screen.getByRole("radio", { name: "Collection-wide" }));
     expect(links()).not.toBeChecked();
     expect(retention()).toBeChecked();
-    await choose("Who reads the copies", "Only attendees");
+    fireEvent.click(screen.getByRole("radio", { name: "Per item" }));
     expect(links()).toBeDisabled();
     expect(retention()).toBeDisabled();
-    await choose("Who reads the copies", "Everyone in the namespace");
+    fireEvent.click(screen.getByRole("radio", { name: "Collection-wide" }));
     expect(links()).toBeEnabled();
     expect(links()).not.toBeChecked();
     expect(retention()).toBeEnabled();
@@ -1114,9 +1223,9 @@ describe("AddSourceDialog's kinds", () => {
     fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: "calls" } });
     fireEvent.change(screen.getByLabelText(/^Read-only credential/), { target: { value: ZOOM_KEY } });
     await choose("Reads", "Whole account");
-    await choose("Who reads the copies", "Everyone in the namespace");
+    fireEvent.click(screen.getByRole("radio", { name: "Collection-wide" }));
     await choose(MINING, "On");
-    await choose("Who reads the copies", "Only attendees");
+    fireEvent.click(screen.getByRole("radio", { name: "Per item" }));
     expect(screen.queryByLabelText(MINING)).toBeNull();
     expect(screen.getByText(`${MINING}: ${MIRRORED_NOT_MINED}`)).toBeInTheDocument();
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
@@ -2048,6 +2157,31 @@ describe("AddSourceDialog's Who reads", () => {
     expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
   });
 
+  it("offers Observed only where the check's paths hold the observed offer, and adds it as observed", async () => {
+    const observed = [
+      { access: "namespace", needs_ack: true, word: "" },
+      { access: "observed", needs_ack: false, word: "person_listing" },
+    ];
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      dryRun
+        ? answer(true, { paths: observed })
+        : answer(false, { access_rule: { ...SHARED_RULE, reader_policy: "presenters_listed" } }),
+    );
+    const onAdded = renderAdd();
+    await fill();
+    await check();
+    const group = screen.getByRole("radiogroup", { name: "Who reads" });
+    expect(within(group).getAllByRole("radio").map((r) => r.getAttribute("aria-label"))).toEqual([
+      "Collection-wide",
+      "Observed",
+    ]);
+    fireEvent.click(screen.getByRole("radio", { name: "Observed" }));
+    expect(screen.queryByRole("checkbox", { name: ACK })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(sentBody(1)).toMatchObject({ access: "observed", dry_run: false });
+  });
+
   it("adds a per-item pick with no second check and no acknowledgement", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
       dryRun ? answer(true, { paths: BOTH }) : answer(false, { access_rule: PER_ITEM_RULE }),
@@ -2083,6 +2217,25 @@ describe("AddSourceDialog's Who reads", () => {
     expect(addKnowledgeSource).toHaveBeenCalledTimes(2);
     expect(sentBody(1)).not.toHaveProperty("access");
     expect(vi.mocked(addKnowledgeSource).mock.calls[1]?.[3]).toBe(HASH);
+  });
+
+  // Fails when a per-item pick of a rolling source keeps its mining switch, or sends the
+  // switch turned on before the pick: the server mines only a collection-wide source.
+  it("shows why a per-item rolling source is not mined and sends no switch", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) =>
+      dryRun ? answer(true, { paths: BOTH }) : answer(false, { access_rule: PER_ITEM_RULE }),
+    );
+    const onAdded = renderAdd();
+    await fill();
+    await userEvent.click(screen.getByRole("switch", { name: MINING }));
+    await check();
+    fireEvent.click(screen.getByRole("radio", { name: "Per item" }));
+    expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
+    expect(screen.getByText(`${MINING}: ${NOT_SHOWN_TO_ALL_NOT_MINED}`)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(sentBody(1)).toMatchObject({ access: "mirrored", dry_run: false });
+    expect(sentBody(1)).not.toHaveProperty("mine_decisions");
   });
 
   it("drops the check and its offers when another field changes after a pick", async () => {

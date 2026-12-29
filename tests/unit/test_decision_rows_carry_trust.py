@@ -204,3 +204,56 @@ def test_a_decision_row_leaves_out_a_folded_count_of_0_and_empty_people_fields()
     served = row.model_dump()
     assert (served["lineage_folded"], served["owner"]) == (3, "Ana Ruiz")
     assert "owner_basis" not in served
+
+
+def _served_with_people(model: type[BaseModel], named: str, record_class: str) -> dict[str, Any]:
+    """A dump of a row of `model` that names `named` and carries the people of an active
+    record that stores `record_class`."""
+    from server.memory.app.decision_trust import TrustFields, apply_trust
+    from server.memory.domain.decision_people import read_people
+
+    row = model.model_construct(source_class=named)
+    people = read_people({"owner": "Ana Ruiz", "owner_basis": "reviewed"}, writer_agent="a")
+    trust = TrustFields(origin="recorded", people=people, people_only=True)
+    trust.people_class = record_class
+    apply_trust(row, trust)
+    return row.model_dump(mode="json", warnings=False)
+
+
+def test_a_row_model_that_carries_a_records_people_names_the_records_copied_class():
+    """Every model that serves a memory row of any type with a decision's people names a
+    class, and names the copied class of the record the people come from. The models that
+    name none are the two whose people the prompt fence reads by no class of the row: a
+    pack's guidance entry on any class, a conflict row beside its basis. Fails for a model
+    that serves the people under its row's class, and for a listed model that names no
+    class and is not one of the two."""
+    from server.memory.api.models_trust import DecisionPeopleFields
+    from server.memory.domain.prompt_fence import (
+        UNCLASSED_PEOPLE_UNDER,
+        UNTRUSTED_ANY_CLASS_FIELDS_UNDER,
+    )
+
+    found = reachable(ALL_OPERATIONS)
+    unclassed, listings = [], []
+    for name in DECISION_ROW_MODELS:
+        model = found[name][0]
+        if issubclass(model, DecisionPeopleFields) or "owner" not in model.model_fields:
+            continue  # a decision read names its record's class itself
+        if "source_class" not in model.model_fields:
+            unclassed.append(name.rsplit(".", 1)[1])
+            continue
+        # A listing's row names the class it stores: one that stores none is read as
+        # `imported` (`fenced_class`), under any record that stores a class.
+        listing = model.names_stored_class
+        if listing:
+            listings.append(name.rsplit(".", 1)[1])
+        for record_class in ("external", "imported"):
+            served = _served_with_people(model, "", record_class)
+            named = "imported" if listing else record_class
+            assert (served["source_class"], served["owner"]) == (named, "Ana Ruiz"), name
+        # A list entry leaves out a class it does not name.
+        written_in_loom = _served_with_people(model, "", "asserted").get("source_class", "")
+        assert written_in_loom == ("imported" if listing else ""), name
+    assert sorted(unclassed) == ["ContextUseGuidance", "_ConflictRow"]
+    assert sorted(listings) == ["InspectRow", "WorklistItem"]
+    assert "use_guidance" in UNTRUSTED_ANY_CLASS_FIELDS_UNDER and "rows" in UNCLASSED_PEOPLE_UNDER

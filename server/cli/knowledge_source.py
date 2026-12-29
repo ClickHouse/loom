@@ -491,10 +491,12 @@ def _register_add(ssub: Any) -> None:
         default=None,
         help="Who reads the copies, chosen here and kept by every update: namespace, every "
         "reader of the namespace; mirrored, only the readers each copy's upstream permission "
-        "list admits, for a kind whose release proves it keeps them (gdrive); observed, only "
-        "the readers who presented their own account and whose last listing held the item, "
-        "for a kind whose release proves it lists per person. Left out: namespace, or what "
-        "the kind's private options set",
+        "list admits, for a kind whose release proves it keeps them (gdrive, and recording "
+        "with config.audience participants); observed, only the readers who presented their "
+        "own account and whose last listing held the item, for a kind whose release proves "
+        "it lists per person. Left out: namespace, or what the kind's private options set. "
+        "A recording source's access follows its config.audience: leave it out or send the "
+        "matching one (another is refused access_audience_mismatch)",
     )
     _items(p_add)
     _include(p_add, "default docs, slides, pdf, pptx")
@@ -2762,8 +2764,9 @@ def _rolling_lines(out: dict[str, Any]) -> list[str]:
     """For each listed source whose rolling window applies (`sync.rolling_since`): its
     window, how many copies were derived again and how many media copies were handed to
     transcription again, or that none is in strict mode, and once the governance pass read
-    them the age of its oldest copy and the copies removed with none derived again. An
-    answer without the fields, an older server's, names none."""
+    them the age of its oldest copy and the copies removed with none derived again; and
+    for one that mines, which an admin turned on for it, that its decisions are purged
+    with the window. An answer without the fields, an older server's, names none."""
     from server.knowledge.domain.rolling import DEFAULT_DAYS
 
     def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
@@ -2772,17 +2775,23 @@ def _rolling_lines(out: dict[str, Any]) -> list[str]:
         options = source.get("kind_options")
         options = options if isinstance(options, dict) else {}
         name = _one_line(str(source.get("name") or ""))
-        window = f"{name}: {options.get('rolling_days') or DEFAULT_DAYS}-day window"
+        days = options.get("rolling_days") or DEFAULT_DAYS
+        window = f"{name}: {days}-day window"
         age, purged = sync.get("max_derived_age_s"), sync.get("purged_unrederived")
         tail = f"; oldest copy {age_words(age)}" if isinstance(age, int) and age > 0 else ""
         tail += f"; {purged} removed unrederived" if isinstance(purged, int) and purged > 0 else ""
+        mining = (
+            [f"{name}: mining on: decisions purged with the {days}-day window"]
+            if source.get("mine_decisions") is True
+            else []
+        )
         if options.get("rolling_rederive") is False:
-            return [f"{window}: copies not re-derived{tail}"]
+            return [f"{window}: copies not re-derived{tail}", *mining]
         total, queued = sync.get("rederived_total"), sync.get("rederive_queued")
         count = f"{total if isinstance(total, int) else 0} copies re-derived"
         if isinstance(queued, int) and queued > 0:
             count += f"; {queued} handed to transcription again"
-        return [f"{window}: {count}{tail}"]
+        return [f"{window}: {count}{tail}", *mining]
 
     return _source_lines(out, lines_of)
 
@@ -3540,14 +3549,20 @@ def _added(args: argparse.Namespace, body: dict[str, Any]) -> int:
 
 # Printed after an add refused for a tier other than the deployment's.
 _TIER_OVERRIDE_HINT = 'Add --tier-override-reason "<why>" (a namespace admin) to add it anyway.'
+# Printed after the server's text of an add that named no permission path.
+_PATH_HINT = (
+    "--dry-run prints the paths and the hash: add it again with --collection-wide-ack "
+    "<hash>, or with --access observed where the dry run offers it."
+)
 
 
 def _add_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
     """A refused add: a config that reads named people sent without the statement prints
     the notice and the add command with `--participants-notified`; a tier other than the
-    deployment's, sent without a reason, is followed by `_TIER_OVERRIDE_HINT`; a recording
-    add refused for a config key an older build does not read is followed by
-    `_OLDER_BUILD`. Any other refusal as `_profile_unserved` reads it."""
+    deployment's, sent without a reason, is followed by `_TIER_OVERRIDE_HINT`; an add that
+    named no permission path prints the server's text whole, which names each path, and
+    `_PATH_HINT`; a recording add refused for a config key an older build does not read is
+    followed by `_OLDER_BUILD`. Any other refusal as `_profile_unserved` reads it."""
     from server.knowledge.domain.recording_scope import KEYS
 
     if detail.get("reason") == "notice_required":
@@ -3556,6 +3571,8 @@ def _add_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) ->
         return _notice_lines(notice, _TELL_PARTICIPANTS, command)
     if detail.get("reason") == "tier_mismatch":
         return [line, _TIER_OVERRIDE_HINT]
+    if detail.get("reason") == "permission_path_missing" and (said := detail.get("message")):
+        return [str(said), _PATH_HINT]
     newer = KEYS - {"provider", "ids"}
     if args.kind.strip().lower() == "recording" and any(f"'{k}'" in line for k in newer):
         return [line, _OLDER_BUILD]
@@ -3608,6 +3625,11 @@ def _cmd_rotate(args: argparse.Namespace) -> int:
 _TELL_MEMBERS = (
     "Tell each channel's members that Loom reads it (notice below), then run again with "
     "--members-notified."
+)
+# What an update that turned mining on prints for a rolling source.
+_ROLLING_MINED = (
+    "Mining is on for a rolling source: its decisions, confirmed or not, and what is "
+    "derived from them are purged with its window."
 )
 # What an update that turned mining on prints before the notice, with channels waiting.
 _TELL_MINING = (
@@ -4096,24 +4118,38 @@ def _rule_line(out: Mapping[str, Any]) -> str:
 def _switch_lines(out: Mapping[str, Any], namespace: str) -> list[str]:
     """What a previewed switch of a held source's access does, as of the preview: which
     way, the copies the source holds now, of a mirrored source's those whose list is past
-    its bound, and for a widening the live grants whose holders then read them. None for
-    an answer with no switch."""
+    its bound; for a widening the people who then read them through grants on the
+    namespace and the collections above it, and for a narrowing the grant subjects who
+    lose reach and the decisions it keeps, each where the answer carries it (an older
+    server's answers neither). None for an answer with no switch."""
     switch = out.get("switch")
     copies, stale = out.get("copies", 0), out.get("access_stale", 0)
     held = f"Copies now: {copies}" + (f", {stale} with a list past its bound." if stale else ".")
     if switch == "widen":
+        readers = out.get("readers", 0)
         return [
             f"This widens who reads the copies: every reader of {namespace} reads them once "
             "you confirm.",
             held,
-            f"Live grants on the namespace: {out.get('readers', 0)}.",
+            f"Readers then: {readers} {'person' if readers == 1 else 'people'}, through grants "
+            "on the namespace and the collections above it.",
         ]
     if switch == "narrow":
-        return [
+        lines = [
             f"This narrows who reads the copies: they stop being shown to every reader of "
             f"{namespace} at once, and each document is sent again with its list.",
             held,
         ]
+        if "losing_reach" in out:
+            losing = ", ".join(out["losing_reach"] or []) or "no grant subject you can see"
+            more = " and others you cannot see" if out.get("losing_reach_truncated") else ""
+            lines.append(
+                f"Loses reach: {losing}{more}. Each then reads only the items whose list "
+                "names them."
+            )
+        if (decisions := out.get("decisions")) is not None:
+            lines.append(f"Decisions kept: {decisions.get('move', 0)}.")
+        return lines
     return []
 
 
@@ -4922,17 +4958,22 @@ def _channel_label(channel: Mapping[str, Any]) -> str:
 
 
 def _mining_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
-    """After an update that turned a Slack source's mining on while read channels wait for
-    a notice that names it (the answer's `hint`): the hint, the first CONFIRM_CHANNELS of
-    those channels and how many more, the notice and the command that confirms them,
-    pinned to that notice; `inspect` prints the command for the rest. Nothing otherwise."""
+    """After an update that turned mining on: for a source under a rolling window (the
+    answer's `kind_options.rolling_days`), that its decisions are purged with its window;
+    for a Slack source while read channels wait for a notice that names it (the answer's
+    `hint`), the hint, the first CONFIRM_CHANNELS of those channels and how many more, the
+    notice and the command that confirms them, pinned to that notice; `inspect` prints the
+    command for the rest. Nothing otherwise."""
+    options = out.get("kind_options")
+    window = isinstance(options, dict) and type(options.get("rolling_days")) is int
+    rolling = [_ROLLING_MINED] if args.mining is True and window else []
     hint = str(out.get("hint") or "")
     channels = [c for c in out.get("channels") or () if isinstance(c, dict)]
     waiting = [c for c in channels if c.get("status") == MINING_PENDING_NOTICE]
     if not hint or not waiting:
-        return []
+        return rolling
     shown = waiting[:CONFIRM_CHANNELS]
-    lines = [hint, *(_channel_label(c) for c in shown)]
+    lines = [*rolling, hint, *(_channel_label(c) for c in shown)]
     if len(waiting) > CONFIRM_CHANNELS:
         lines.append(f"and {len(waiting) - CONFIRM_CHANNELS} more: inspect prints their command")
     notice = str(out.get("notice") or "")

@@ -77,8 +77,11 @@ one, after its kind and class, which hold none.
   of the shadow's rows in the documents copy, its `build` and `generation` rows the
   scope's own (`SHADOW_BUILD_SLOT`, `SHADOW_GENERATION_SLOT`), and it serves as the
   documents' does: by the generation its row names, or as one cluster, the reader's
-  label sets read whole, before one serves. Memory's scope `derived` takes no set: the
-  fact statement ranks a shadow's memories by its own scan;
+  label sets read whole, before one serves. Memory's is clusters trained within each
+  label set of the shadow's rows in `loom.memory_ivf`, which serve, as a memory scope's
+  do, only once its `build` row is the `ivf` build's own and `ready` under the target's
+  current reset (`state.SlotValues.clustered`), the scan until then
+  (`server/memory/app/shadow_clusters.py`);
 - the memory scope `chunks` has no `method` row: it is configured with
   `classes.chunks_method` of the two memory scopes, from the source of the one that
   names it (`private` on a tie), a scope whose `hnsw` or `ivf` builds nothing ranking
@@ -333,6 +336,12 @@ SHADOW_GENERATION_SLOT: Final = slot("generation", "documents", DERIVED_SCOPE)
 # The clusters of the shadow's copy whose rows a delete outside its clusters lease took,
 # as `RECENTRE_SLOT` records a namespace's (`vector_recentre`).
 SHADOW_RECENTRE_SLOT: Final = slot("recentre", "documents", DERIVED_SCOPE)
+# The target's rows of its derived shadow's memory `ivf`: the scope's method, its build,
+# and the centroid generation the fact leg routes the shadow's label sets by
+# (`server/memory/app/shadow_clusters.py`).
+MEMORY_SHADOW_METHOD_SLOT: Final = slot("method", "memory", DERIVED_SCOPE)
+MEMORY_SHADOW_BUILD_SLOT: Final = slot("build", "memory", DERIVED_SCOPE)
+MEMORY_SHADOW_GENERATION_SLOT: Final = slot("generation", "memory", DERIVED_SCOPE)
 # The upkeep of its clusters (counts and a split's plan), and the clusters whose rows a
 # delete outside the clusters lease took (`vector_ivf_maintenance`, `vector_recentre`).
 MAINTENANCE_SLOT: Final = slot("maintenance", "documents")
