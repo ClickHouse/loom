@@ -654,7 +654,7 @@ async def test_the_leakage_file_runs_in_the_seeds_order_with_no_case_left_out_un
     runner = Runner(_Deployment(), cast(Workload, None), 31)
     await runner.leakage()
     ((argv, timeout),) = ran
-    assert timeout == 60 * schedule.LEAKAGE_KILL_MIN
+    assert timeout == 60 * schedule.LEAKAGE_KILL_MIN[profile.profile]
     assert "--randomly-seed=31" in argv and argv[argv.index("randomly") - 1] == "-p"
     left_out = [a.split("::")[1] for a in argv if a.startswith("--deselect=")]
     alone = profile is PostgresDeployment

@@ -671,7 +671,7 @@ class Runner:
                         cwd=ROOT,
                         stdout=out,
                         stderr=subprocess.STDOUT,
-                        timeout=60 * schedule.LEAKAGE_KILL_MIN,
+                        timeout=60 * schedule.LEAKAGE_KILL_MIN[self.d.profile],
                     ).returncode
                 )
             )
