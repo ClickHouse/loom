@@ -103,6 +103,7 @@ from tests.integration._resources import (
     grant_rows,
     in_postgres,
     minted_identity,
+    past_pending_publication_sync,
     past_rate_limit,
     past_rate_limit_sync,
     place_org,
@@ -1204,6 +1205,22 @@ def _past_own_pace(base: str, token: str, op: str, payload: dict[str, Any]) -> h
     org's or its credential's, so it waits the time the refusal names and sends again,
     twenty sends in all (`past_rate_limit_sync`)."""
     return past_rate_limit_sync(lambda: _post(base, token, op, payload))
+
+
+_Send = typing.Callable[[str, str, str, dict[str, Any]], httpx.Response]
+
+
+def _set_up(base: str, token: str, op: str, body: dict[str, Any], send: _Send = _post) -> None:
+    """A setup write of a namespace's own row: `op` registers the namespace or sets a setting
+    of it. One that is committed but whose row did not land in time is sent again
+    (`past_pending_publication_sync`). Not for a call whose answer the case reads, nor for a
+    confirmed label change, which holds once."""
+    r = past_pending_publication_sync(lambda: send(base, token, op, body))
+    assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
+
+
+def _registered(base: str, token: str, body: dict[str, Any], send: _Send = _post) -> None:
+    _set_up(base, token, "namespace.register", body, send)
 
 
 _CITED_QUOTE = "every canary of the handbook stays under lock"
@@ -3314,12 +3331,15 @@ def test_a_default_answer_set_names_no_namespace_its_reader_cannot_read(
     viewer = mint_test_token(org=seed.org, namespaces=[ns, col], roles=["viewer"], subject=reader)
     defaults = {"assistant_default_namespaces": [seed.ns_a]}
     at = {"org": seed.org}
+    _registered(control_plane_url, admin, {**at, "namespace": ns, "owner_email": owner, **defaults})
     for op, body in (
-        ("namespace.register", {"namespace": ns, "owner_email": owner, **defaults}),
         ("collection.create", {"namespace": col}),
         ("collection.settings_set", {"namespace": col, **defaults}),
         ("grants.create", {"namespace": col, "subject": reader, "role": "viewer"}),
     ):
+        if op == "collection.settings_set":
+            _set_up(control_plane_url, admin, op, {**at, **body})
+            continue
         r = _post(control_plane_url, admin, op, {**at, **body})
         assert r.status_code == 200, f"{op} {r.status_code}: {r.text[:200]}"
         if op in ACL_OPS:  # the new collection and its creator's grant are such changes
@@ -5953,13 +5973,11 @@ def _conflicted_pair(base: str, owner: str, subject: str, org: str, ns: str) -> 
     ident = {"org": org, "namespace": ns, "agent": "a"}
     # 0.60 admits the fake n-gram embedder's distance for these two texts
     # (test_memory_conflicts uses the same pair).
-    r = _post(
+    _registered(
         base,
         owner,
-        "namespace.register",
         {**ident, "owner_email": subject, "conflict_threshold": 0.60},
     )
-    assert r.status_code == 200, r.text
     first = "Always use 2-space indentation"
     r = _post(
         base, owner, "memory.set", {"labels": [], **ident, "memory_key": "style", "value": first}
@@ -7137,13 +7155,11 @@ def test_a_pending_join_request_reads_nothing(
         org=seed.org, namespaces=[ns_p], roles=["admin", "writer"], subject="alice"
     )
     nonce = _canary()
-    r = _post(
+    _registered(
         control_plane_url,
         owner,
-        "namespace.register",
         {"org": seed.org, "namespace": ns_p, "owner_email": "alice", "join_policy": "approval"},
     )
-    assert r.status_code == 200, r.text
     r = _post(
         control_plane_url,
         owner,
@@ -7214,7 +7230,7 @@ def test_a_pack_serves_no_other_principals_namespace(control_plane_url, mint_tes
         assert r.status_code == 200, r.text[:300]
         return r
 
-    ok(ann, "namespace.register", {**scope, "owner_email": f"ann-{tag}"})
+    _registered(control_plane_url, ann, {**scope, "owner_email": f"ann-{tag}"})
     guide = {"content": f"The guide code is {guide_nonce}.", "expected_revision": 0}
     ok(ann, "namespace.guide_set", {**scope, **guide})
     pin = {"agent": "a", "memory_key": "rules/code", "value": f"The pin code is {pin_nonce}."}
@@ -7281,7 +7297,7 @@ def test_a_taken_up_search_serves_no_other_principals_namespace(
         assert r.status_code == 200, r.text[:300]
         return r
 
-    ok(ann, "namespace.register", {**scope, "owner_email": "ann"})
+    _registered(control_plane_url, ann, {**scope, "owner_email": "ann"})
     ok(
         ann,
         "memory.set",
@@ -8079,7 +8095,7 @@ def test_a_pack_lists_no_skill_of_a_namespace_its_caller_never_opened(
         mine = {"org": org, "namespace": bob_home, "kind": "team", "namespace_scope": "all_mine"}
         return ok(bob, "skill.list", mine)
 
-    ok(ann, "namespace.register", {**scope, "owner_email": f"ann-{tag}"})
+    _registered(control_plane_url, ann, {**scope, "owner_email": f"ann-{tag}"})
     text = f"---\nname: {name}\ndescription: Deploys {nonce}.\n---\n\nRun the deploy.\n"
     saved = ok(ann, "skill.save", {**scope, "files": [{"path": "SKILL.md", "text": text}]})
     approved = {"revision": saved["revision"], "approved_sha256": saved["content_sha256"]}
@@ -14613,7 +14629,7 @@ def test_a_glossary_namespace_answers_no_other_principal(
 
     # A viewer grant lets it compare the definition; its revocation refuses it again.
     registered = {**at, "owner_email": "alice"}
-    assert _post(control_plane_url, owner, "namespace.register", registered).status_code == 200
+    _registered(control_plane_url, owner, registered)
     grant = {**at, "subject": "bob"}
     granted = _post(control_plane_url, owner, "grants.create", {**grant, "role": "viewer"})
     assert granted.status_code == 200, granted.text[:300]
@@ -16855,7 +16871,7 @@ def test_a_narrowed_token_is_served_no_source_ref_outside_its_scope(
     admin, writer = token("admin"), token("writer")
     narrowed = token("writer", read_scope="own_user", read_user_id="u-1")
     thread, candidate = f"thr-{_canary()}", str(uuid.uuid4())
-    ok(admin, "conversation.set_logging", {"enabled": True})
+    _set_up(control_plane_url, admin, "conversation.set_logging", {**scope, "enabled": True})
     turn = {"agent": "a", "thread_id": thread, "role": "user", "user_id": "u-2"}
     ok(writer, "conversation.append", {**turn, "content": "Another user's planning notes"})
     run = ok(writer, "run.begin", {"agent": "a", "goal": "ship", "session_id": "s-9"})["run_id"]
@@ -17713,8 +17729,7 @@ def test_a_route_the_review_rule_refuses_tells_another_tenants_service_account_n
         registered = {"org": org, "namespace": ns, "owner_email": subject}
         if ns == ns_v:
             registered["review_policy"] = "independent"
-        r = _post(control_plane_url, token, "namespace.register", registered)
-        assert r.status_code == 200, r.text
+        _registered(control_plane_url, token, registered)
     guide = {"content": "Keys are `facts/<topic>`.", "expected_revision": 0}
 
     def _own_save() -> httpx.Response:
@@ -17887,8 +17902,8 @@ def test_an_admin_minted_token_reads_none_of_the_admins_sessions(control_plane_u
         assert r.status_code == 200, (op, r.status_code, r.text[:300])
         return dict(r.json())
 
-    ok(admin, "namespace.register", {"owner_email": admin_subject})
-    ok(admin, "conversation.set_logging", {"enabled": True})
+    _registered(control_plane_url, admin, {**scope, "owner_email": admin_subject})
+    _set_up(control_plane_url, admin, "conversation.set_logging", {**scope, "enabled": True})
     for token, thread in ((admin, f"admin-{nonce}"), (bot, f"bot-{nonce}")):
         turn = {"agent": "a", "thread_id": thread, "role": "user"}
         ok(token, "conversation.append", {**turn, "content": f"release checklist {nonce}"})
@@ -17903,7 +17918,7 @@ def test_an_admin_minted_token_reads_none_of_the_admins_sessions(control_plane_u
 
     both = {f"admin-{nonce}", f"bot-{nonce}"}
     wait_until(lambda: found(bot) == both, description="the bot reads both with recording on")
-    ok(admin, "conversation.set_logging", {"enabled": False})
+    _set_up(control_plane_url, admin, "conversation.set_logging", {**scope, "enabled": False})
     assert found(bot) == {f"bot-{nonce}"}
     assert messages(bot, f"admin-{nonce}") == 0
     assert messages(bot, f"bot-{nonce}") == 1
@@ -18060,12 +18075,12 @@ def test_a_ref_is_never_read_in_a_namespace_the_caller_cannot_read(control_plane
 
     thread = f"t-{uuid.uuid4().hex[:8]}"
     turn = {"agent": "a", "thread_id": thread, "role": "user"}
-    for op, body in (
-        ("conversation.set_logging", {"enabled": True}),
-        ("conversation.append", {**turn, "content": f"The vault phrase is {nonce}."}),
-    ):
-        r = call(alice, ns_a, op, body)
-        assert r.status_code == 200, (op, r.text[:300])
+    logging = {"org": org, "namespace": ns_a, "enabled": True}
+    _set_up(control_plane_url, alice, "conversation.set_logging", logging)
+    r = call(
+        alice, ns_a, "conversation.append", {**turn, "content": f"The vault phrase is {nonce}."}
+    )
+    assert r.status_code == 200, r.text[:300]
     read = {"agent": "*", "ref": f"session:{thread}#1"}
     own = call(alice, ns_a, "conversation.get", read)
     assert own.status_code == 200 and own.json()["found"] is True and nonce in own.text
@@ -18102,7 +18117,8 @@ def test_an_import_undo_by_another_writer_removes_nothing(
         return dict(r.json())
 
     importer = token("importer")
-    ok(token("owner", roles=["admin"]), "conversation.set_logging", {"enabled": True})
+    owner = token("owner", roles=["admin"])
+    _set_up(control_plane_url, owner, "conversation.set_logging", {**scope, "enabled": True})
     batch, ts = f"imp_{uuid.uuid4().hex[:16]}", datetime.now(UTC) - timedelta(days=1)
     threads = [f"thr-{_canary()}" for _ in range(2)]
     for i, (tid, mid) in enumerate([(threads[0], "m-1"), (threads[0], "m-2"), (threads[1], "m-3")]):
@@ -19378,13 +19394,11 @@ def _held_draft(base: str, mint_test_token: Any) -> _HeldDraft:
         ),
     }
     a = {"org": org, "namespace": ns_a}
-    r = _post(
+    _registered(
         base,
         tokens["a_person"],
-        "namespace.register",
         {**a, "owner_email": "ana@example.com", "document_review": "agent_drafts"},
     )
-    assert r.status_code == 200, r.text
     uri, canary = "runbooks/deploy.md", _canary()
     doc = {**a, "source_uri": uri, "title": "Deploy", "content": "# Deploy\n\nRoll it.\n"}
     r = _post(base, tokens["a_person"], "knowledge.upsert", doc)
@@ -24639,7 +24653,8 @@ def test_an_audit_row_whose_subject_leaves_a_name_out_answers_no_row_hash(
         return dict(r.json())
 
     for namespace in (t, k, j):
-        register(namespace)
+        body = {"org": org, "namespace": namespace, "owner_email": boss_subject}
+        _registered(control_plane_url, boss, body)
     acl_change_adopted()
     for default_label in ([k, j], [j]):
         dry = register(t, default_label=default_label, dry_run=True)
@@ -24726,7 +24741,8 @@ def test_a_label_settings_audit_row_names_only_the_label_namespaces_its_reader_r
         return value
 
     for namespace in (t, k, j):
-        register(namespace)
+        body = {"org": org, "namespace": namespace, "owner_email": boss_subject}
+        _registered(control_plane_url, boss, body)
     acl_change_adopted()
     first, second = relabel([k, j]), relabel([j])
 
@@ -24827,7 +24843,8 @@ def test_a_label_settings_audit_row_names_the_admins_who_lose_the_namespace_only
         return dict(r.json())
 
     for namespace in (t, k):
-        register(namespace)
+        body = {"org": org, "namespace": namespace, "owner_email": boss_subject}
+        _registered(control_plane_url, boss, body)
     granted = _post(
         control_plane_url,
         boss,
@@ -24920,8 +24937,7 @@ def test_a_document_move_s_audit_rows_name_its_other_end_only_to_a_reader_of_it(
     boss = person(boss_subject, ["*"], "org_admin", "admin", "writer")
     for namespace in (src, dst):
         body = {"org": org, "namespace": namespace, "owner_email": boss_subject}
-        r = _post(control_plane_url, boss, "namespace.register", body)
-        assert r.status_code == 200, r.text[:300]
+        _registered(control_plane_url, boss, body)
     acl_change_adopted()
     here = {"org": org, "namespace": src}
     page = {**here, "source_uri": uri, "content": "The handbook, first page."}
@@ -25021,8 +25037,7 @@ def test_a_document_move_s_ledger_row_holds_no_digest_of_where_the_documents_wen
     boss = person(boss_subject, ["*"], "org_admin", "admin", "writer")
     for namespace in (src, dst):
         body = {"org": org, "namespace": namespace, "owner_email": boss_subject}
-        r = _post(control_plane_url, boss, "namespace.register", body)
-        assert r.status_code == 200, r.text[:300]
+        _registered(control_plane_url, boss, body)
     acl_change_adopted()
     here = {"org": org, "namespace": src}
     page = {**here, "source_uri": uri, "content": "The handbook, first page."}
@@ -25159,8 +25174,7 @@ def test_a_user_export_holds_a_move_s_audit_row_only_for_a_reader_of_the_name_th
     _restricted(org, vault, vera_subject)
     for namespace in (desk, shelf):
         body = {"org": org, "namespace": namespace, "owner_email": boss_subject}
-        r = _post(control_plane_url, boss, "namespace.register", body)
-        assert r.status_code == 200, r.text[:300]
+        _registered(control_plane_url, boss, body)
     acl_change_adopted()
     here = {"org": org, "namespace": desk}
     export = {
@@ -25242,8 +25256,7 @@ def test_a_declassification_s_audit_row_names_only_the_dropped_namespaces_its_re
     boss = person(boss_subject, ["*"], "org_admin", "admin", "writer")
     for namespace in (t, k, j):
         body = {"org": org, "namespace": namespace, "owner_email": boss_subject}
-        r = _post(control_plane_url, boss, "namespace.register", body)
-        assert r.status_code == 200, r.text[:300]
+        _registered(control_plane_url, boss, body)
     acl_change_adopted()
 
     def bot(name: str, *namespaces: str) -> str:
@@ -25375,8 +25388,7 @@ def test_a_restore_names_where_its_snapshot_was_taken_only_to_a_reader_of_that_n
 
     boss = person(boss_subject, ["*"], "org_admin", "admin", "writer")
     body = {"org": org, "namespace": src, "owner_email": boss_subject}
-    r = _post(control_plane_url, boss, "namespace.register", body)
-    assert r.status_code == 200, r.text[:300]
+    _registered(control_plane_url, boss, body)
     acl_change_adopted()
     kept = {"org": org, "namespace": src, "agent": "clerk", "memory_key": "minutes"}
     r = _past_own_pace(control_plane_url, boss, "memory.set", {**kept, "value": "Quorum is five."})
@@ -25493,8 +25505,7 @@ def test_a_forked_procedure_names_its_original_s_namespace_only_to_a_reader_of_i
     boss = person(boss_subject, ["*"], "org_admin", "admin", "writer")
     for namespace in (lib, team_ns):
         body = {"org": org, "namespace": namespace, "owner_email": boss_subject}
-        r = _post(control_plane_url, boss, "namespace.register", body)
-        assert r.status_code == 200, r.text[:300]
+        _registered(control_plane_url, boss, body)
     acl_change_adopted()
     proven = {
         "org": org,
@@ -25629,8 +25640,7 @@ def test_a_minted_token_s_audit_row_names_only_the_namespaces_its_reader_s_org_r
     # a call first needs it, and keeps that answer for a while.
     _restricted(org, vault, vera_subject)
     body = {"org": org, "namespace": desk, "owner_email": vera_subject}
-    r = _post(control_plane_url, vera, "namespace.register", body)
-    assert r.status_code == 200, r.text[:300]
+    _registered(control_plane_url, vera, body)
     acl_change_adopted()
     held = {desk: "viewer", vault: "viewer"}
     mint = {"name": f"bot-{tag}", "org": org, "ns_roles": held}
@@ -25699,8 +25709,7 @@ def test_a_consent_s_audit_row_names_only_the_namespaces_its_reader_s_org_read_s
     # a call first needs it, and keeps that answer for a while.
     _restricted(org, vault, vera_subject)
     body = {"org": org, "namespace": desk, "owner_email": vera_subject}
-    r = _post(control_plane_url, vera, "namespace.register", body)
-    assert r.status_code == 200, r.text[:300]
+    _registered(control_plane_url, vera, body)
     acl_change_adopted()
     roles = [(desk, "viewer"), (vault, "viewer")]
     seen = consent.Seen()
@@ -26309,7 +26318,8 @@ def _seed_noted_team(base: str, mint_test_token: Any, *, noted: bool) -> _NotedT
         assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:500]}"
         return dict(r.json())
 
-    ok("namespace_admin", "namespace.register", owner_email="")
+    team = {"org": s.org, "namespace": s.ns_a, "agent": "a", "owner_email": ""}
+    _registered(base, tokens["namespace_admin"], team, send=_past_own_pace)
     s.run_id = "run-noted"
     # What the walk's bodies filter by: the notes and the team's own memory match it all.
     fact = {"memory_type": "semantic", "tags": ["canary"], "files": ["canary.py"]}
@@ -26906,7 +26916,9 @@ def _duplicated(row: _Row) -> dict[str, Any]:
 def _contested(row: _Row) -> tuple[dict[str, Any], dict[str, Any]]:
     """The row and a memory that says otherwise, each flagged against the other."""
     # Admits the fake embedder's distance for the two texts (`_conflicted_pair`).
-    row.space.ask("namespace.register", owner_email="", conflict_threshold=0.60)
+    space, registered = row.space, {"owner_email": "", "conflict_threshold": 0.60}
+    person = space.tokens["person"]
+    _registered(space.base, person, space.body(**registered), send=_past_own_pace)
     rival = _beside(row, f"{_HELD[row.holder]} throughout the project")
 
     def flagged() -> dict[str, Any]:
