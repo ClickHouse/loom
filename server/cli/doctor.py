@@ -2218,18 +2218,21 @@ def _content_backups_checks() -> list[tuple[str, str, str]]:
     """Under the Postgres authority, the `content_backups` line: what keeps a content
     warehouse from a window of restorable backups (`content_backups.findings`): what the
     boot refuses, a Cloud configuration that falls short and a shard with no recent
-    complete backup; nothing under ClickHouse-only."""
+    complete backup; and the services of a deleted org's dedicated warehouses, past their
+    backups' expiry, to delete (`org_delete_content.findings`). Nothing under
+    ClickHouse-only."""
     import asyncio
 
     from server.core import pg
 
     if not pg.enabled():
         return []
+    from server.erasure.app import org_delete_content
     from server.knowledge.app import content_backups
 
     async def go() -> list[tuple[str, str]]:
         try:
-            return await content_backups.findings()
+            return await content_backups.findings() + await org_delete_content.findings()
         finally:
             # No pool keyed by this loop stays behind once it closes.
             await pg.close_pool()

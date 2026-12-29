@@ -2835,16 +2835,22 @@ the org active again, and its name is never given to another org.
   stores](mcp-source-worker-boundary.md#worker-account-stores)): an account's row goes once
   its worker confirmed, and one no worker can be asked about goes with the Postgres tables.
   While an account is unconfirmed the org stays at this step, and a pass that confirmed none
-  counts as a round. Then the Postgres tables, in bounded transactions of
+  counts as a round. Then the content key step: the org's content namespaces stop and leave
+  every read, and one transaction deletes their source and hold keys, after which no sealed
+  byte of the org opens ([deleting an org](content-shards.md#deleting-an-org)). Then the
+  Postgres tables, in bounded transactions of
   `LOOM_ORG_DELETE_BATCH_ROWS` rows walked in primary-key order, each saving its place in
   the record. A removed delivery's publisher is waited out, and the audit rows it still owed
   move to the outbox, which the worker publishes for the org, since every other pass refuses
-  it; a row parked after its attempts is left for the count to find. Then the steps no `org`
-  column reaches (instance transfers, the link target check worker's cursors, the document
+  it; a row parked after its attempts is left for the count to find. Then the content shard
+  step: the org's rows leave its pooled shards and its dedicated shards' databases are
+  dropped, with their backups and caches, before its content directory rows go. Then the
+  steps no `org` column reaches (instance transfers, the link target check worker's cursors, the document
   bucket, the external backends), the org's usage meter totals, kept in the record, and one
   delete a ClickHouse table naming every org due, up to 1,000, never while the table's last
   one runs; the content writers' [batch logs](content-writers.md#the-batch-log), with no
-  `org` column, take theirs by the orgs' ids in the content directory. While a
+  `org` column, take theirs by the content ids the deletions recorded at the content key
+  step. While a
   `loom authority migrate` pre-copy exists, each org is then deleted from its Postgres too,
   refusals included ([authority migration](authority-migration.md)), in transactions of at
   most `LOOM_ORG_DELETE_BATCH_ROWS` rows walked in primary-key order, each org in its share

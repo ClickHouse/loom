@@ -31,7 +31,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.paths import MIGRATIONS_DIR
-from server.erasure.app import org_delete
+from server.erasure.app import org_delete, org_delete_content
 from server.erasure.store import org_deletions, org_scope
 from server.erasure.store.mutations import MutationFailed, MutationStillRunning
 from server.erasure.store.org_deletions import Deletion
@@ -109,10 +109,16 @@ def _pg_tables() -> dict[str, list[str]]:
 def test_every_org_keyed_postgres_table_has_an_org_scope_class() -> None:
     keyed = {t: pk for t, pk in _pg_tables().items() if pk}
     batches = {b.table: b for b in org_scope.PG_ORG_BATCHES}
-    classes = [set(batches), set(org_scope.PG_ORG_KEPT), {org_scope.PG_ORG_PUBLISHED}]
+    classes = [
+        set(batches),
+        set(org_scope.PG_ORG_KEPT),
+        {org_scope.PG_ORG_PUBLISHED},
+        set(org_scope.CONTENT_KEY_TABLES),
+        set(org_scope.PG_ORG_CONTENT),
+    ]
     assert set().union(*classes) == set(keyed)
     assert sum(len(c) for c in classes) == len(keyed), "a table has two classes"
-    for reason in org_scope.PG_ORG_KEPT.values():
+    for reason in (*org_scope.PG_ORG_KEPT.values(), *org_scope.PG_ORG_CONTENT.values()):
         assert len(reason) >= 20, reason
     # A batch walks its table's primary key in order: org, then the batch's keys.
     for name, batch in batches.items():
@@ -245,7 +251,11 @@ async def test_the_key_batches_mark_the_org_and_count_the_key_tables_deletes() -
 
     batches = {b.table: b for b in org_scope.PG_ORG_BATCHES}
     order = list(batches)
-    under_wraps = ["loom.content_keys", *(t.table for t in content_keys.RETIRED_KEY_TABLES)]
+    # The content shards' keys go at the content key step, before every batch.
+    shards = set(org_scope.CONTENT_KEY_TABLES)
+    retired = [t.table for t in content_keys.RETIRED_KEY_TABLES]
+    assert shards >= {*retired, *content_keys.HOLD_WRAPPED_TABLES} - {"loom.content_speaker_keys"}
+    under_wraps = ["loom.content_keys", *(t for t in retired if t not in shards)]
     for name in under_wraps:
         assert order.index(name) < order.index("loom.content_key_retirements"), name
     assert order.index("loom.content_key_retirements") < order.index(key_tables.WRAPS)
@@ -1182,16 +1192,31 @@ async def test_on_a_cell_the_erase_waits_for_a_pending_audit_row_but_not_a_parke
     assert await org_delete._erase_one(record) and record.step == "delete"
 
 
+def _no_content(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The org's content steps with no content namespace: the key step moves it to its
+    batches, and the shard step finds nothing to drop."""
+
+    async def _keys(record: Deletion) -> None:
+        record.step = "pg"
+
+    async def _shards(record: Deletion) -> bool:
+        return True
+
+    monkeypatch.setattr(org_delete_content, "key_step", _keys)
+    monkeypatch.setattr(org_delete_content, "shard_step", _shards)
+
+
 def _on_a_cell(monkeypatch: pytest.MonkeyPatch, pg_left: dict[str, dict[str, int]]) -> None:
     """A cell's passes: the admins not local, the Postgres batches holding nothing of any
     org and their publish done, no audit row pending, and `pg_left` the Postgres counts of
     each org it names."""
     monkeypatch.setattr(org_delete.org_admins, "local", lambda: False)
     monkeypatch.setattr(org_delete, "serves", lambda: True)
+    _no_content(monkeypatch)
 
     async def _batches(work: Any) -> None:
         for record in work.due("pg"):
-            record.step = "erase"  # the batch tables hold nothing of any org
+            record.step = "content_shards"  # the batch tables hold nothing of any org
 
     async def _publish(work: Any) -> None:
         return None
@@ -1306,6 +1331,7 @@ class _Accounts:
         monkeypatch.setattr(org_delete, "revoke_for_org", self.revoke)
         monkeypatch.setattr(org_scope, "delete_pg_batch", self.batch)
         monkeypatch.setattr(org_delete.election_fence, "transaction", self.transaction)
+        _no_content(monkeypatch)
 
     async def revoke(self, org: str, *, wait_s: float) -> int:
         assert wait_s > 0
@@ -1342,7 +1368,7 @@ async def test_on_a_cell_the_batches_start_once_every_workers_token_is_deleted(
     await _pg_pass(record)
     assert (record.step, record.rounds, record.cursor, accounts.walked) == ("pg", 1, None, [])
     await _pg_pass(record)
-    assert (record.step, record.rounds) == ("erase", 1)
+    assert (record.step, record.rounds) == ("content_shards", 1)
     # The accounts no worker could be asked about go with their batch.
     assert accounts.walked == [b.table for b in org_scope.PG_ORG_BATCHES]
 
@@ -1404,7 +1430,7 @@ async def test_on_a_cell_a_worker_that_never_answers_counts_no_round_for_another
         await org_delete._pg_batches(org_delete._Pass([acme, beta], 45, NOW))
     assert (acme.step, acme.rounds, beta.step, beta.rounds) == ("stuck", 3, "pg", 0)
     await org_delete._pg_batches(org_delete._Pass([acme, beta], 45, NOW))
-    assert (beta.step, beta.rounds) == ("erase", 0)
+    assert (beta.step, beta.rounds) == ("content_shards", 0)
     # Alone in the last pass, beta asks for all of it.
     assert asked == [("acme", org_delete.REVOKE_WAIT_S)] * 3 + [("beta", 45)]
 
@@ -1440,7 +1466,7 @@ async def test_on_a_cell_the_orgs_share_the_pass_for_their_workers(
         ("gamma", pytest.approx(290 / 3)),
     ]
     assert [(r.step, r.rounds) for r in (acme, beta, gamma)] == [
-        ("erase", 0),
+        ("content_shards", 0),
         ("pg", 0),
         ("pg", 0),
     ]
@@ -1571,26 +1597,41 @@ class _BatchLogs:
         self.running = []
 
 
+# The content ids the orgs' deletions kept at their content key step.
+_KEPT_IDS = {"acme": 7, "beta": 8}
+
+
+def _kept_ids(monkeypatch: pytest.MonkeyPatch, kept: dict[str, int]) -> None:
+    """The deletions of `kept`'s orgs kept their content ids: the job reads them off its
+    records, as its content key step left them."""
+
+    def _ids(records: list[Deletion]) -> dict[int, str]:
+        return {kept[r.org]: r.org for r in records if r.org in kept}
+
+    monkeypatch.setattr(org_delete, "_content_ids", _ids)
+
+
 def _content_ids(monkeypatch: pytest.MonkeyPatch, logs: _BatchLogs) -> None:
     async def _ids(sql: str, orgs: list[str]) -> list[dict[str, Any]]:
-        assert "FROM loom.content_orgs WHERE org = ANY($1::text[])" in sql
-        ids = {"acme": 7, "beta": 8}
-        return [{"org": o, "org_id": ids[o]} for o in orgs if o in ids]
+        assert "FROM loom.org_deletions WHERE org = ANY($1::text[]) AND content ? 'org_id'" in sql
+        return [{"org": o, "org_id": _KEPT_IDS[o]} for o in orgs if o in _KEPT_IDS]
 
     monkeypatch.setattr(pg, "fetch", _ids)
     monkeypatch.setattr(org_scope, "_default_client", lambda: logs)
     monkeypatch.setattr(org_scope, "run_lightweight_delete", logs.delete)
+    _kept_ids(monkeypatch, _KEPT_IDS)
 
 
 @pytest.mark.parametrize("engine", ["SharedMergeTree", "ReplicatedMergeTree"])
-async def test_batch_logs_are_counted_by_directory_id_once_every_acknowledged_row_shows(
+async def test_batch_logs_are_counted_by_the_kept_content_id_once_every_acknowledged_row_shows(
     monkeypatch: pytest.MonkeyPatch, engine: str
 ) -> None:
     """Fails when a count reads another org's rows, or a replica that has not fetched an
     acknowledged row."""
     logs = _BatchLogs(engine)
     _content_ids(monkeypatch, logs)
-    ids = await org_scope.content_org_ids(["acme", "unplaced"])
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    ids = await org_deletions.content_ids(["acme", "unplaced"])
     assert await org_scope.count_batch_logs(ids) == {"acme": 3}
     if engine == "ReplicatedMergeTree":
         sync = "SYSTEM SYNC REPLICA loom.content_batch_logs LIGHTWEIGHT"
@@ -1641,8 +1682,8 @@ async def test_a_batch_log_delete_that_outlasts_its_pass_is_waited_for_and_sent_
 
 
 class _Unread:
-    """Batch logs at the job's delete and count steps: acme holds an id in the content
-    directory and beta holds none; what `fault` names fails."""
+    """Batch logs at the job's delete and count steps: acme's deletion kept a content id
+    and beta's none; what `fault` names fails."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, chs: _Tables) -> None:
         self.fault = ""
@@ -1653,13 +1694,8 @@ class _Unread:
             return {**await chs.org_tables(), org_scope.BATCH_LOGS: "MergeTree"}
 
         monkeypatch.setattr(org_scope, "org_tables", _with_logs)
-        monkeypatch.setattr(org_scope, "content_org_ids", self.ids)
         monkeypatch.setattr(org_scope, "count_batch_logs", self.count)
-
-    async def ids(self, orgs: list[str]) -> dict[int, str]:
-        if self.fault == "directory":
-            raise RuntimeError("the directory is away")
-        return {7: "acme"} if "acme" in orgs else {}
+        _kept_ids(monkeypatch, {"acme": 7})
 
     async def count(self, ids: dict[int, str]) -> dict[str, int]:
         self.counts += 1
@@ -1695,21 +1731,10 @@ async def test_batch_logs_that_cannot_be_counted_hold_only_the_orgs_that_may_hav
     assert store.records["acme"].step == store.records["beta"].step == "done"
 
 
-@pytest.mark.parametrize("step", ["delete", "count"])
-async def test_an_unread_content_directory_costs_every_org_of_the_step_a_round(
-    job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch, step: str
-) -> None:
-    store, chs = job
-    _Unread(monkeypatch, chs).fault = "directory"
-    _at(store, step, "acme", "beta")
-    await org_delete.run(600)
-    assert [(r.step, r.rounds) for r in store.records.values()] == [(step, 1), (step, 1)]
-
-
-async def test_a_directory_read_that_fails_at_the_delete_holds_only_the_orgs_with_batch_logs(
+async def test_a_batch_log_delete_that_fails_holds_only_the_orgs_with_batch_logs(
     job: tuple[_Store, _Tables], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the delete's own read of the directory ends the pass."""
+    """Fails when a failed batch-log delete ends the pass, or holds an org with none."""
     store, chs = job
     _Unread(monkeypatch, chs)
 
@@ -1717,10 +1742,10 @@ async def test_a_directory_read_that_fails_at_the_delete_holds_only_the_orgs_wit
         return {"acme": 2}
 
     async def away(*_a: Any, **_kw: Any) -> None:
-        raise RuntimeError("the directory is away")
+        raise RuntimeError("the service is away")
 
     monkeypatch.setattr(org_scope, "count_batch_logs", held)
-    monkeypatch.setattr(org_scope, "delete_orgs", away)
+    monkeypatch.setattr(org_scope, "delete_batch_logs", away)
     _at(store, "delete", "acme", "beta")
     await org_delete.run(600)
     acme, beta = store.records["acme"], store.records["beta"]
@@ -2040,7 +2065,7 @@ async def test_loom_org_erase_refuses_an_org_that_is_not_deleted(
     with pytest.raises(ValueError, match="suspended"):
         await org_delete.reopen("acme")
     assert "runs again" in await org_delete.reopen("gone")
-    assert reopened == [("gone", "pg")]
+    assert reopened == [("gone", "content_keys")]
 
 
 async def test_a_carried_deletion_goes_only_to_a_router_that_answers_deleting_at(
