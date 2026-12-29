@@ -23,7 +23,7 @@ import { deleteAdds, restingNow } from "../../lib/upstream";
 import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { useRestingOn } from "../../lib/useRestingOn";
 import { useAbortableEffect } from "../../lib/hooks";
-import { useMemoryById } from "../../lib/useMemoryById";
+import { matchesMemoryId, useMemoryById } from "../../lib/useMemoryById";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast, toastError } from "../../components/Toast";
 import { ListState } from "../../components/ui/ListState";
@@ -474,7 +474,13 @@ function MemoryText({
         )}
       </div>
       <div className="mb-1">
-        <MemoryKey memoryId={memoryId} memKey={memKey} includeId={displayKey !== memKey} beginLookup={beginLookup} />
+        <MemoryKey
+          memoryId={memoryId}
+          memKey={memKey}
+          agent={agent}
+          includeId={displayKey !== memKey}
+          beginLookup={beginLookup}
+        />
       </div>
       {error ? (
         <p className="m-0 flex flex-wrap items-center gap-2 text-sm">
@@ -493,10 +499,7 @@ function MemoryText({
         </p>
       ) : row === undefined ? (
         <Loading label={`Reading ${displayKey}`} layout="inline" />
-      ) : row === null ||
-        row.namespace !== scope.namespace ||
-        row.memory_id !== memoryId ||
-        row.memory_key !== memKey ? (
+      ) : row === null || !matchesMemoryId(row, scope.namespace, memoryId, memKey, agent) ? (
         <p className="m-0 text-sm text-text-muted">Its text cannot be read here.</p>
       ) : row.sensitivity === "high" ? (
         <p className="m-0 text-sm text-text-muted">{SENSITIVE_READ_BY_KEY}</p>

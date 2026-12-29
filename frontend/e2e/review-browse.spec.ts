@@ -449,7 +449,7 @@ for (const scenario of [
   });
 }
 
-for (const scenario of ["two writers", "key reused", "unnamed writer", "empty key", "Graph"]) {
+for (const scenario of ["two writers", "key reused", "unnamed writer", "empty key", "Graph", "restored writer"]) {
   test(`the original of a duplicate stays bound to its ID (${scenario})`, async ({ page }) => {
     const replaced = scenario === "key reused";
     const graph = scenario === "Graph";
@@ -501,8 +501,11 @@ for (const scenario of ["two writers", "key reused", "unnamed writer", "empty ke
       }),
     );
     await page.route("**/v1/knowledge.dedup_list", (r) => r.fulfill({ json: { doc_clusters: [] } }));
+    let copiesRead = 0;
     await page.route("**/v1/memory.get_by_id", (r) => {
       const target = posted(r).memory_id === original.memory_id ? original : copy;
+      if (target === copy && ++copiesRead > 1 && scenario === "restored writer")
+        return r.fulfill({ json: memoryDetail(copy.memory_key, { ...copy, agent: "rebound", value: other }) });
       return r.fulfill({ json: memoryDetail(target.memory_key, target) });
     });
     await page.route("**/v1/memory.get", (r) => {
@@ -538,7 +541,15 @@ for (const scenario of ["two writers", "key reused", "unnamed writer", "empty ke
       await page.goto(`/admin/review_queue?namespace=${NAMESPACE}&tab=duplicates`);
       if (!key) await expect(page.getByText(/Compare only/)).toBeVisible();
       await page.getByRole("button", { name: copy.memory_key, exact: true }).click();
+      if (scenario === "restored writer") await expect(page.getByText(copy.value, { exact: true })).toBeVisible();
       await page.getByRole("button", { name: `Open memory ${copy.memory_key}`, exact: true }).click();
+      if (scenario === "restored writer") {
+        await expect(page.getByText(/writer.*changed/i).first()).toBeVisible({ timeout: 3500 });
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        await expect(page.getByText(other, { exact: true })).toHaveCount(0);
+        expect(copiesRead).toBe(2);
+        return;
+      }
     }
     const drawer = page.getByRole("dialog");
     await expect(drawer.getByText(copy.value, { exact: true })).toBeVisible();
@@ -606,7 +617,12 @@ for (const width of [320, 390]) {
     await page.route("**/v1/memory.get_by_id", (r) => {
       const id = String(posted(r).memory_id);
       return r.fulfill({
-        json: memoryDetail(prefix + id, { namespace: NAMESPACE, memory_id: id, value: "Text for " + id }),
+        json: memoryDetail(prefix + id, {
+          namespace: NAMESPACE,
+          memory_id: id,
+          agent: id === "original" ? "dispatcher" : copies.find((c) => c.memory_id === id)?.agent,
+          value: "Text for " + id,
+        }),
       });
     });
     await page.goto(`/admin/review_queue?namespace=${NAMESPACE}&tab=duplicates`);

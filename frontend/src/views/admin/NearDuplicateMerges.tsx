@@ -386,6 +386,7 @@ export function NearDuplicateMerges({
                   // A preview with no hashes has only the list's order to tell clusters apart.
                   key={hash || i}
                   cluster={c}
+                  agent={agent}
                   beginLookup={beginLookup}
                   result={result}
                   selectable={!hashless && (!result || notReached(result))}
@@ -411,6 +412,7 @@ function mergeErrorWords(e: unknown): string {
 }
 
 function ClusterCard({
+  agent,
   cluster,
   beginLookup,
   result,
@@ -420,6 +422,7 @@ function ClusterCard({
   onTick,
   onPreviewAgain,
 }: {
+  agent: string;
   cluster: ConsolidationCluster;
   beginLookup: () => AbortSignal;
   result: ConsolidationApplyResult | undefined;
@@ -466,6 +469,7 @@ function ClusterCard({
                 <MemoryKey
                   beginLookup={beginLookup}
                   memoryId={m.memory_id}
+                  agent={agent}
                   memKey={m.memory_key}
                   includeId={(copies.get(m.memory_key) ?? 0) > 1}
                 />

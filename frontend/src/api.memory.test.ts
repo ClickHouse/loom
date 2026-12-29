@@ -251,6 +251,19 @@ describe("verifyMemory", () => {
 });
 
 describe("getMemoryById", () => {
+  it("sends both times for a linked memory to the ID endpoint", async () => {
+    vi.stubGlobal("localStorage", { getItem: vi.fn(() => null) });
+    const fetchMock = vi.fn(
+      async (..._args: Parameters<typeof fetch>) => new Response(JSON.stringify({ found: false }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const times = { known_as_of: "2026-09-01T00:00:00Z", as_of: "2026-08-31", omit_high_value: true };
+    await getMemoryById("dev", "saved", times);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("/v1/memory.get_by_id");
+    expect(JSON.parse(String(init?.body))).toEqual({ org: "dev", consumer: "loom-ui", memory_id: "saved", ...times });
+  });
+
   it("asks for a high row without its value when the caller only names it", async () => {
     vi.stubGlobal("localStorage", {
       getItem: vi.fn(() => null),

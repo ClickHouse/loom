@@ -515,6 +515,58 @@ describe("DuplicatesPanel", () => {
     expect(screen.queryByText("Lives in Berlin")).toBeNull();
   });
 
+  const restored = (original: boolean, agent: string) => ({
+    found: true,
+    namespace: "team",
+    memory_id: original ? "c1" : "d1",
+    memory_key: original ? "home_city" : "user_city",
+    agent,
+    user_id: "one",
+    session_id: "previous",
+    value: "A different writer's text",
+    version: 1,
+    pinned: false,
+    created_at: null,
+  });
+
+  it.each(["claude-code", ""])(
+    "withholds both texts after a restore changes the listed writers, original writer %j",
+    async (agent) => {
+      vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({
+        clusters: [
+          {
+            canonical_id: "c1",
+            canonical_key: "home_city",
+            canonical_agent: agent,
+            dup_count: 1,
+            duplicates: [{ memory_id: "d1", memory_key: "user_city", agent: "cursor" }],
+          },
+        ],
+      });
+      vi.mocked(api.getMemoryById)
+        .mockResolvedValueOnce(restored(true, "other"))
+        .mockResolvedValueOnce(restored(false, ""));
+      render(<DuplicatesPanel />);
+      await userEvent.click(await screen.findByRole("button", { name: "user_city" }));
+      await waitFor(() => expect(screen.getAllByText(UNREADABLE)).toHaveLength(2));
+      expect(screen.queryByText("A different writer's text")).toBeNull();
+    },
+  );
+
+  it.each([true, false])("checks the listed writer again on Open after a restore, original %s", async (original) => {
+    render(<DuplicatesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "user_city" }));
+    await screen.findByText("Lives in Berlin");
+    await screen.findByText("The user lives in Berlin, Germany");
+    vi.mocked(api.getMemoryById).mockResolvedValueOnce(restored(original, "other"));
+    await userEvent.click(
+      screen.getByRole("button", { name: original ? "Open memory home_city" : "Open memory user_city" }),
+    );
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringMatching(/writer.*changed/i), "error"));
+    expect(useStore.getState().inspectedMemoryKey).toBeNull();
+    expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
+  });
+
   // Fails if a sensitive row's text is shown, if an id that reads nothing is said to be
   // deleted (the read also answers nothing for an id two namespaces hold), or if a row of
   // another namespace is shown as this pair's.
@@ -525,6 +577,7 @@ describe("DuplicatesPanel", () => {
         memory_id: "c1",
         namespace: "team",
         memory_key: "home_city",
+        agent: "claude-code",
         value: null,
         version: 1,
         pinned: false,
@@ -1031,6 +1084,28 @@ describe("Near-duplicates to merge", () => {
     await previewed(previewOf(1));
     expect(await screen.findByText("Lives in city 1.")).toBeInTheDocument();
     expect(screen.queryByText(NO_PREVIEW)).toBeNull();
+  });
+
+  it("leaves a merge source closed after a restore changes the selected writer", async () => {
+    await previewed(previewOf(1));
+    const source = await screen.findByRole("button", { name: "Open memory city/1/b" });
+    vi.mocked(api.getMemoryById).mockResolvedValueOnce({
+      found: true,
+      namespace: "team",
+      memory_id: "id-1-b",
+      memory_key: "city/1/b",
+      agent: "other",
+      session_id: "s",
+      user_id: "-",
+      value: "Another city",
+      version: 1,
+      pinned: false,
+      created_at: null,
+    });
+    await userEvent.click(source);
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringMatching(/writer.*changed/i), "error"));
+    expect(useStore.getState().inspectedMemoryKey).toBeNull();
+    expect(api.consolidateApply).not.toHaveBeenCalled();
   });
 
   it("opens the exact source of a shortened preview before selecting any merge", async () => {

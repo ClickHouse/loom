@@ -885,7 +885,7 @@ export function MemoryInspector({
   const [pastTime, setPastTime] = usePastTime();
   // Reads by key can serve and audit another memory if the key was reused.
   const sectionsReady = !expectedId || (!!detail?.found && detail.memory_id === expectedId);
-  const pastRead = usePastRead(identity, memoryKey, pastTime, sectionsReady && sections.history);
+  const pastRead = usePastRead(identity, memoryKey, pastTime, sectionsReady && sections.history, expectedId);
   useEffect(() => {
     if (!sectionsReady) return;
     const k = memoryKey;

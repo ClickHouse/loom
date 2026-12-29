@@ -24,6 +24,7 @@ export function MemoryKey({
   focusKey,
   memoryId,
   memKey,
+  agent,
   beginLookup,
   kind,
   primary,
@@ -35,6 +36,8 @@ export function MemoryKey({
   kind?: "retired" | "replacement";
   memoryId: string;
   memKey?: string;
+  /** The writer from the list, including an unnamed writer. */
+  agent?: string;
   beginLookup: () => AbortSignal;
 }) {
   const { org, namespace } = useIdentity();
@@ -69,6 +72,10 @@ export function MemoryKey({
             : `Couldn't match this ID to one memory. In Memories, check for ${memoryId} in this namespace.`,
           "error",
         );
+        return;
+      }
+      if (agent !== undefined && row.agent !== agent) {
+        toast("The writer changed. Refresh the list and compare the memories again.", "error");
         return;
       }
       inspect(row.memory_key, {

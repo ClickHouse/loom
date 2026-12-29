@@ -9,6 +9,7 @@ export function matchesMemoryId(
   namespace: string,
   memoryId: string,
   key?: string,
+  agent?: string,
 ): row is MemoryById & { agent: string } {
   return (
     row.found &&
@@ -16,15 +17,15 @@ export function matchesMemoryId(
     row.memory_id === memoryId &&
     typeof row.memory_key === "string" &&
     (key === undefined || row.memory_key === key) &&
-    typeof row.agent === "string"
+    typeof row.agent === "string" &&
+    (agent === undefined || row.agent === agent)
   );
 }
 
 /** Restoring a namespace can leave the same ID under a different namespace. */
 export function matchesUpstream(row: MemoryById, namespace: string, ref: RowRef): boolean {
   return (
-    matchesMemoryId(row, namespace, ref.memory_id, ref.key) &&
-    row.agent === ref.agent &&
+    matchesMemoryId(row, namespace, ref.memory_id, ref.key, ref.agent) &&
     row.user_id === ref.user_id &&
     row.session_id === ref.session_id
   );

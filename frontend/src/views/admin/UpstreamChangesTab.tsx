@@ -334,7 +334,9 @@ export function UpstreamChangesPanel() {
       {one !== null ? (
         <div className="flex flex-wrap items-center gap-2">
           <p className="m-0 text-sm [overflow-wrap:anywhere]">
-            <span className="font-mono">{one}</span>
+            <span className="font-mono">
+              {U.memoryLabel(one, oneGroup?.head.upstream.memory_id ?? "Unnamed upstream")}
+            </span>
             {oneGroup && U.oneUpstreamLine(oneGroup.entries.length, restingOn(oneGroup), capped)}
           </p>
           <Link component="button" type="button" size="sm" onClick={() => showOne(null)}>

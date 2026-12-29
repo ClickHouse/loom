@@ -66,6 +66,7 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     getMemory: vi.fn(async () => LIVE),
+    getMemoryById: vi.fn(),
     setMemory: vi.fn(),
     pinMemory: vi.fn(),
     memoryHistory: vi.fn(async () => ({ rows: HISTORY })),
@@ -82,7 +83,7 @@ vi.mock("../api/upstream", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/upstream")>()),
   countDependents: vi.fn(async () => 12),
 }));
-import { getMemory, memoryHistory, pinMemory, setMemory } from "../api";
+import { getMemory, getMemoryById, memoryHistory, pinMemory, setMemory } from "../api";
 import { toast, toastWithId } from "./Toast";
 
 const identity = { org: "dev", namespace: "team", agent: "*" };
@@ -876,6 +877,85 @@ describe("MemoryInspector history at another time", () => {
   };
 
   afterEach(() => window.history.replaceState({}, "", "/"));
+
+  it.each([
+    "earlier namesake",
+    "valid",
+    "blank key",
+    "restored elsewhere",
+    "changed writer",
+    "another user",
+    "another session",
+    "reused key",
+    "different key",
+    "no coverage",
+    "high",
+  ])("binds the answer for a past date to the linked memory (%s)", async (scenario) => {
+    const key = scenario === "blank key" ? "" : "k";
+    const filedUnder = { ...identity, agent: "a", user_id: "u", session_id: "s" };
+    window.history.replaceState({}, "", "/memories?known_as_of=2026-09-01T00%3A00%3A00Z&as_of=2026-08-31");
+    vi.mocked(getMemory).mockImplementation(async (_id, _key, opts) =>
+      opts?.known_as_of
+        ? { ...THEN, agent: "other", memory_id: "wrong", value: "Different writer at that time" }
+        : { ...LIVE, ...filedUnder, memory_id: "linked" },
+    );
+    const mismatch = {
+      "restored elsewhere": { namespace: "other" },
+      "changed writer": { agent: "other" },
+      "another user": { user_id: "other" },
+      "another session": { session_id: "other" },
+      "reused key": { memory_id: "other" },
+      "different key": { memory_key: "other" },
+      "no coverage": { coverage: undefined },
+      high: { sensitivity: "high" },
+    } as Record<string, object>;
+    const historical = {
+      ...THEN,
+      ...filedUnder,
+      memory_id: "linked",
+      memory_key: key,
+      ...mismatch[scenario],
+      ...(scenario === "earlier namesake" ? { found: false, value: null, verdict: "no_recorded_assertion" } : {}),
+    };
+    vi.mocked(getMemoryById).mockResolvedValueOnce(historical);
+    useStore.setState({ identity: filedUnder, inspectedMemoryKey: key });
+    render(
+      <MemoryInspector
+        identity={filedUnder}
+        memoryKey={key}
+        expectedId="linked"
+        verifyWriter
+        onClose={() => {}}
+        onChanged={() => {}}
+      />,
+    );
+    await screen.findAllByText("shared text");
+    await userEvent.click(screen.getByRole("button", { name: /History/ }));
+    await waitFor(
+      () =>
+        expect(getMemoryById).toHaveBeenCalledWith(
+          "dev",
+          "linked",
+          expect.objectContaining({
+            known_as_of: "2026-09-01T00:00:00Z",
+            as_of: "2026-08-31",
+            omit_high_value: true,
+          }),
+        ),
+      { timeout: 550 },
+    );
+    expect(getMemory).toHaveBeenCalledTimes(1);
+    if (scenario === "valid" || scenario === "blank key") expect(await screen.findByText("text of then")).toBeVisible();
+    else {
+      if (scenario === "earlier namesake")
+        expect(await screen.findByText("Nothing was recorded under this key at that time.")).toBeVisible();
+      else if (scenario === "no coverage") await screen.findByText(/did not answer for the time asked/);
+      else if (scenario === "high") await screen.findByText(/sensitive version/i);
+      else await screen.findByText(/couldn.t match the historical record/i);
+      expect(screen.queryByText("text of then")).toBeNull();
+    }
+    expect(screen.queryByText("Different writer at that time")).toBeNull();
+  });
 
   it("shows the value as recorded then, its since badge and what the answer covers", async () => {
     await openHistory("known_as_of=2026-09-01T00%3A00%3A00Z", THEN);
