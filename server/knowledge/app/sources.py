@@ -8351,9 +8351,15 @@ async def _named_source(src: KnowledgeSource) -> KnowledgeSource | None:
     return latest if latest is not None and latest.source_id == src.source_id else None
 
 
-async def request_full_turn(src: KnowledgeSource, *, state: dict[str, str] | None = None) -> None:
+async def request_full_turn(
+    src: KnowledgeSource,
+    *,
+    state: dict[str, str] | None = None,
+    changes: Mapping[str, Any] | None = None,
+) -> None:
     """Record a full sync request for `src`, read under the sources lease the caller
-    holds, on its sync state `state` when the caller read it under that lease.
+    holds, on its sync state `state` when the caller read it under that lease, with
+    `changes` merged into the same write (a narrowing's owed split).
     An assigned source's is a new request, stamped now: a turn already running
     listed under the state it claimed with, so only a turn claimed after this stamp
     answers it. A waiting request the running turn started with keeps its stamp, by
@@ -8366,8 +8372,8 @@ async def request_full_turn(src: KnowledgeSource, *, state: dict[str, str] | Non
         state = await _read_state(src)
     if not domain.is_assigned(src):
         change = request_over(domain.json_object(state.get("detail", "")), full=True)
-        if change is not None:
-            await _update_state(src, state, change)
+        if change is not None or changes:
+            await _update_state(src, state, {**(change or {}), **(changes or {})})
         return
     detail = domain.json_object(state.get("detail", ""))
     # A lease row that cannot be read fails the call before anything is written.
@@ -8386,6 +8392,7 @@ async def request_full_turn(src: KnowledgeSource, *, state: dict[str, str] | Non
         detail.update(requested_at=_request_stamp(), full=True)
         if accepted:
             detail["accept_absent"] = detail["requested_at"]
+    detail.update(changes or {})
     await _write_detail(src, state, detail)
 
 

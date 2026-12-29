@@ -2638,8 +2638,13 @@ both call. Each count is what one pass saw: one page of the scan, 1,000 sources 
 seconds, so on a deployment with more assigned sources than a page a single pass is not
 a total.
 
+Two more count what the pass's runs of a narrowed source's split left
+([narrowing a source](decision-lineage.md#narrowing-a-source)): `narrowed_for_a_person`,
+kept decisions left for a person, which stay readable to the whole collection, and
+`narrowed_unasked`, other sources' documents left unasked to be mined again.
+
 The worker's pass is private, so its `loom.worker_status` row holds a code and no
-duration, outcome or error text. The three counts are the exception: the pass declares
+duration, outcome or error text. The counts are the exception: the pass declares
 them (`pass_context.public_counts`), and the supervisor writes the keys
 `PUBLIC_COUNTS` names for the worker into the row's `detail`, on every pass, a failed
 one and a pass that counted nothing included. A count of 0 therefore says that a pass

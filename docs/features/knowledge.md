@@ -1838,9 +1838,11 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   `decisions_left` note names it, by reason (`edited: <key>; refused: <key>`). Once
   nothing a rerun may split is left, or after a day, the copies go. A split still owed
   then is run again by the worker that retires copies until it leaves nothing a rerun may
-  split, and a decision still left stays readable to the whole collection, named with why
-  in the server's log. The Review queue lists a decision whose kept version was stated
-  again as `returned` until a person confirms it, naming who had confirmed that version
+  split, and a decision still left stays readable to the whole collection: that worker's
+  status counts those its passes leave for a person (`narrowed_for_a_person` in the
+  `counts` of `GET /v1/admin/workers.status`). The Review queue lists a decision whose
+  kept version was stated again as `returned` until a person confirms it, naming who had
+  confirmed that version
   ([narrowing a source](../architecture/decision-lineage.md#narrowing-a-source)).
   `loom knowledge source assign --access mirrored` previews first: when the switch would
   move or state again versions of kept decisions it lists them, changes nothing and exits

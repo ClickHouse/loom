@@ -410,12 +410,15 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
 # of a person it names, so the text is fenced as a decision version's statement is and a
 # person in it as one served with no basis. Its quotes' words and speaker (`QuoteOut`) and its
 # source's title (`RevisionSource.title`) are that later document's, as a decision's own
-# `quote` and a version's `lineage` are (no other answer holds them there:
+# `quote` and a version's `lineage` are. And the scenario of a kept decision a narrowing's
+# preview lists (`AffectedDecision.scenario` under `decisions`), which names no class while
+# the decision's row or record may be a copy's (no other answer holds them there:
 # `ANY_CLASS_HELD_AT_BY` in `tests/unit/test_untrusted_fence.py`).
 UNTRUSTED_ANY_CLASS_FIELDS_HELD_UNDER: Final[Mapping[tuple[str, str], frozenset[str]]] = {
     ("proposed_revision", "changes"): frozenset({"current", "proposed"}),
     ("proposed_revision", "quotes"): frozenset({"text", "speaker"}),
     ("proposed_revision", "source"): frozenset({"title"}),
+    ("decisions", "affected"): frozenset({"scenario"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` whose mappings' keys their writer chose too, so
 # the keys are fenced as well: a document's metadata (any key on a pushed row) and

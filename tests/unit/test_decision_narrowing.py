@@ -532,12 +532,9 @@ async def test_a_whole_purge_reads_the_decision_again_under_its_lease(
     assert leased["wrote"] == [f"purge {[KEY]}"]
 
 
-def _skipped(addresses: list[tuple[str, str]]) -> str:
-    """The log line naming the documents a purge not confirmed left unasked."""
-    return (
-        f"decision {COLLECTION}/{KEY}: purge not confirmed, documents not asked to mine "
-        f"again: {addresses}"
-    )
+def _fresh_change() -> dn._Change:
+    """A change of its own, whose count of documents left unasked starts empty."""
+    return dn._Change("acme", COLLECTION, MIRROR, "drive", SOURCE_ID, "narrowed:s:2")
 
 
 @pytest.mark.parametrize("confirmed", [True, False], ids=["confirmed", "unconfirmed"])
@@ -549,8 +546,8 @@ async def test_a_whole_purge_asks_the_other_sources_documents_to_mine_again_once
 ) -> None:
     """The purge takes another source's edge with the decision: that document, never one
     of the source's, is asked to be mined again once the purge is confirmed, and not
-    beside a purge still running, which names it in the log instead, since no later run
-    holds its edge to ask it."""
+    beside a purge still running, which counts it on the run instead, since no later run
+    holds its edge to ask it; no log line names it, the run being private work."""
     asked: list[Any] = []
 
     async def purge_moved(_org: str, _ns: str, heads: dict[str, Any]) -> set[str]:
@@ -566,11 +563,12 @@ async def test_a_whole_purge_asks_the_other_sources_documents_to_mine_again_once
     head = SimpleNamespace(memory_id="m-1", version=3, tags=())
     read = dn._Read(KEY, head, [], [own, wide], frozenset({own.address}), MOVING)  # type: ignore[arg-type]
     leased["fresh"] = read
-    with caplog.at_level(logging.WARNING, logger=dn.__name__):
-        assert await dn._purge_whole(CHANGE, read, (3, 1)) == ("" if confirmed else "purging")
+    change = _fresh_change()
+    with caplog.at_level(logging.DEBUG, logger=dn.__name__):
+        assert await dn._purge_whole(change, read, (3, 1)) == ("" if confirmed else "purging")
     assert asked == ([(COLLECTION, KEY, [wide])] if confirmed else [])
-    skipped = [r.getMessage() for r in caplog.records if "not asked" in r.getMessage()]
-    assert skipped == ([] if confirmed else [_skipped([WIDE])])
+    assert change.unasked == (set() if confirmed else {WIDE})
+    assert "wiki/w" not in caplog.text
 
 
 async def test_a_whole_purge_asks_before_the_rows_of_the_change_end(
@@ -731,8 +729,9 @@ async def test_the_keeper_moves_with_only_its_own_edges_and_proposals(
     another part's, another source's in any state, and one of the source's documents that
     supports no version, whose proposal, stated since the split was read, would otherwise
     show its text to the keeper's readers. The other source's documents are then asked to
-    be mined again, whatever the copy did, but not beside a purge still running: the log
-    names each document with a live edge left unasked, since no later run holds it."""
+    be mined again, whatever the copy did, but not beside a purge still running: the run
+    counts each document with a live edge left unasked, since no later run holds it, and
+    no log line names it."""
     own = SimpleNamespace(address=(COLLECTION, "drive/a"), state="live")
     other = SimpleNamespace(address=(COLLECTION, "drive/b"), state="live")
     proposing = SimpleNamespace(address=(COLLECTION, "drive/c"), state="live")
@@ -766,10 +765,11 @@ async def test_the_keeper_moves_with_only_its_own_edges_and_proposals(
     steps = _moves(monkeypatch, outcome)
     leased["fresh"] = read(versions, [own, other, proposing, wide, refused, gone])
     stale = read(versions[:2], [own, other, wide, refused, gone])
-    with caplog.at_level(logging.WARNING, logger=dn.__name__):
-        assert await dn._move_keeper(CHANGE, stale, "a", (3, 1)) == outcome
-    skipped = [r.getMessage() for r in caplog.records if "not asked" in r.getMessage()]
-    assert skipped == ([] if asked else [_skipped([WIDE])])
+    change = _fresh_change()
+    with caplog.at_level(logging.DEBUG, logger=dn.__name__):
+        assert await dn._move_keeper(change, stale, "a", (3, 1)) == outcome
+    assert change.unasked == (set() if asked else {WIDE})
+    assert "wiki/w" not in caplog.text
     assert steps == [
         (
             "move",
@@ -902,7 +902,8 @@ def narrowing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     (`unread`), the mirrors made, the unreviewed ones
     retired whole (`unreviewed`, with whether the run's time was spent then) and those
     another source supports (`shared`, likewise), the splits started, and each decision's
-    outcome by key. A person stood behind `decision:since` after the run's read."""
+    outcome and the documents its split leaves unasked (`unasked`) by key. A person stood
+    behind `decision:since` after the run's read."""
     held: dict[str, Any] = {
         "reads": {},
         "frozen": {},
@@ -912,6 +913,7 @@ def narrowing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "shared": [],
         "started": [],
         "outcomes": {},
+        "unasked": {},
     }
 
     async def ready() -> bool:
@@ -945,8 +947,9 @@ def narrowing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def schema(*_a: Any) -> None:
         return None
 
-    async def narrow_one(_change: Any, read: Any) -> Any:
+    async def narrow_one(change: Any, read: Any) -> Any:
         held["started"].append(read.memory_key)
+        change.unasked.update(held["unasked"].get(read.memory_key, ()))
         outcome = held["outcomes"][read.memory_key]
         if isinstance(outcome, BaseException):
             raise outcome
@@ -1012,6 +1015,21 @@ async def test_each_decision_is_reported_by_what_its_split_did(
     }
     unreviewed = {"decision:gone": "m-gone", "decision:held": "m-held", "decision:since": "m-s"}
     assert narrowing["unreviewed"] == [(unreviewed, False)]
+
+
+async def test_a_run_counts_each_document_its_splits_left_unasked_once(
+    narrowing: dict[str, Any],
+) -> None:
+    """Fails when the run's count of other sources' documents left unasked beside a purge
+    not confirmed misses one, or counts twice a document two decisions' purges left."""
+    moving = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), keeper="a")
+    keys = ["decision:a", "decision:b"]
+    narrowing["reads"] = {k: dataclasses.replace(_read(moving), memory_key=k) for k in keys}
+    narrowing["outcomes"] = dict.fromkeys(keys, ("none", "purging"))
+    narrowing["unasked"] = {"decision:a": [WIDE, (COLLECTION, "wiki/x")], "decision:b": [WIDE]}
+    out = await _narrow(narrowing)
+    assert out.unasked == 2
+    assert {k: out.left[k] for k in keys} == dict.fromkeys(keys, "purging")
 
 
 async def test_no_mirror_is_made_when_no_kept_decision_is_split(

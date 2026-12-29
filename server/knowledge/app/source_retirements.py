@@ -6,10 +6,11 @@ The entry a switch of an assigned source to per-item reads queued for the copies
 in the namespace first runs the split of the namespace's kept decisions again
 (`source_narrowing`), and retires the copies only once the split leaves no decision a
 rerun may split: one left keeps the source's edges, so the next pass finds it again. Past
-SPLIT_WAIT_SECONDS the copies retire with such a decision left. Each run that leaves one,
-the switch's included, marks the split owed in the source's sync state
-(`source_narrowing.SPLIT_OWED`) before the copies retire, whichever build retires them:
-the copy age scan runs it again each pass until it leaves none.
+SPLIT_WAIT_SECONDS the copies retire with such a decision left. The switch marks the split
+owed in the source's sync state (`source_narrowing.SPLIT_OWED`), and so does a pass whose
+run leaves one for an entry with no mark, so whichever build retires the copies, the copy
+age scan runs the split again each pass once the entry is gone, until it leaves none. What
+the runs leave is counted on the pass (`narrowed_for_a_person`, `narrowed_unasked`).
 
 An imported copy is a cache of an upstream the namespace reads through one connection.
 `knowledge_source_worker_copy_max_age_seconds` after that connection was last verified
@@ -110,7 +111,7 @@ from server.knowledge.store import sources as store
 from server.knowledge.store.document_removals import WHERE_MAX
 from server.knowledge.store.sources import PAGE_START as _STAMP_START
 from server.llm import customer
-from server.memory.app.decision_narrowing import Narrowed
+from server.memory.app.decision_narrowing import FINAL_REASONS, Narrowed
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import pipeline_actor
 from server.observability import audit, metrics
@@ -161,6 +162,16 @@ class Expired:
     # alert window of their deadline, and those past it, which serve nothing.
     ack_due_soon: int = 0
     ack_withheld: int = 0
+    # What the pass's runs of a narrowed source's split left (`decision_narrowing.Narrowed`):
+    # decisions left for a person, which stay readable to every reader of the collection,
+    # and other sources' documents left unasked to be mined again.
+    narrowed_for_a_person: int = 0
+    narrowed_unasked: int = 0
+
+    def add_split(self, out: Narrowed) -> None:
+        """Count what one run of a narrowed source's split left."""
+        self.narrowed_for_a_person += sum(why in FINAL_REASONS for why in out.left.values())
+        self.narrowed_unasked += out.unasked
 
 
 _Place = tuple[str, str, str]
@@ -220,26 +231,24 @@ async def run_once() -> None:
     finally:
         # Outside the private scope, whose pass row holds a code and these counts only:
         # they count assigned sources, whose registrations every reader of their namespace
-        # lists, never their copies. Declared on every pass, a failed one's and zeros
+        # lists, never their copies, and the decisions and documents a narrowing's split
+        # left, never naming one. Declared on every pass, a failed one's and zeros
         # included, so a count of 0 says a pass ran and saw none.
-        pass_context.public_counts(
-            expired_silent=found.silent,
-            expired_waiting=found.waiting,
-            silent_over_day=found.silent_over_day,
-        )
+        counts = {
+            "expired_silent": found.silent,
+            "expired_waiting": found.waiting,
+            "silent_over_day": found.silent_over_day,
+            "narrowed_for_a_person": found.narrowed_for_a_person,
+            "narrowed_unasked": found.narrowed_unasked,
+        }
+        pass_context.public_counts(**counts)
         metrics.record_access_stale_sources(found.stale_lists)
         metrics.record_org_identity_stale(found.org_identity_stale)
         metrics.record_collection_wide_ack_due(
             due_soon=found.ack_due_soon, withheld=found.ack_withheld
         )
-        if found.silent or found.waiting or found.silent_over_day:
-            log.info(
-                "%s: expired_silent=%d expired_waiting=%d silent_over_day=%d",
-                WORKER,
-                found.silent,
-                found.waiting,
-                found.silent_over_day,
-            )
+        if any(counts.values()):
+            log.info("%s: %s", WORKER, " ".join(f"{k}={n}" for k, n in counts.items()))
 
 
 async def _retire_orphaned(started: float, found: Expired) -> bool:
@@ -334,7 +343,7 @@ async def _run_once(found: Expired) -> None:
                     pipeline_actor(SYNC_WORKER_ACTOR),
                 ):
                     set_worker_identity(WORKER, org=item.org, namespace=item.home)
-                    await _retire(item, run)
+                    await _retire(item, run, found)
         except leases.LeaseBusy:
             continue
         except Exception:  # noqa: BLE001 — one queued source must not stop the others
@@ -354,12 +363,12 @@ async def _expire_unverified(
     One statement lists the page; each namespace in it costs one read of its sources'
     states, and each source past the bound one read of its copies and one of its turn
     lease before its namespace's sources lease is taken. Each source whose narrowing still
-    owes its split costs one read of its registration and a run of that split, which
-    starts no decision past the scan's time (`_split_owed`). A namespace with a mirrored
-    source costs one read of its mirror and one count of the stale lists there
-    (`_stale_lists`). A page, state, copy or lease read that fails ends the scan where it
-    stands and queues nothing more: a state that cannot be read is never taken for one
-    that is missing."""
+    owes its split costs one read of its registration and of its retirement entries, and,
+    once those are gone, a run of that split, which starts no decision past the scan's
+    time (`_split_owed`). A namespace with a mirrored source costs one read of its mirror
+    and one count of the stale lists there (`_stale_lists`). A page, state, copy or lease
+    read that fails ends the scan where it stands and queues nothing more: a state that
+    cannot be read is never taken for one that is missing."""
     at = after
     try:
         page = await store.assigned_sources_page(after)
@@ -372,7 +381,7 @@ async def _expire_unverified(
             for row in rows:
                 detail = json_object((states.get(row.name) or {}).get("detail", ""))
                 await _judge(row, detail, found)
-                await _split_owed(row, detail, budget)
+                await _split_owed(row, detail, budget, found)
             found.stale_lists += await _stale_lists(org, namespace, rows)
             at = (rows[-1].org_cursor, namespace, rows[-1].name)
             if budget.exhausted():
@@ -488,7 +497,7 @@ def _blocks_retirement(item: queue.Retirement, current: KnowledgeSource | None) 
     )
 
 
-async def _retire(item: queue.Retirement, run: source_sync.Pass) -> None:
+async def _retire(item: queue.Retirement, run: source_sync.Pass, found: Expired) -> None:
     async with source_ops.sources_lease(item.org, item.namespace):
         with sequential_reads():
             await source_ops._require_no_erasure(item.org, item.namespace)
@@ -503,7 +512,7 @@ async def _retire(item: queue.Retirement, run: source_sync.Pass) -> None:
     # source's id, a removed one included.
     registered = current if current is not None and current.source_id == item.source_id else None
     narrowed = _narrowed_by(item, current) if change is None else None
-    if narrowed is not None and not await _decisions_split(narrowed, item, run):
+    if narrowed is not None and not await _decisions_split(narrowed, item, run, found):
         return
     async with _retirement(item):
         if change is not None:
@@ -550,78 +559,66 @@ def _narrowed_by(item: queue.Retirement, current: KnowledgeSource | None) -> Kno
 
 
 async def _decisions_split(
-    src: KnowledgeSource, item: queue.Retirement, run: source_sync.Pass
+    src: KnowledgeSource, item: queue.Retirement, run: source_sync.Pass, found: Expired
 ) -> bool:
     """Whether the copies the narrowing of `src` left may retire: the kept decisions it
     splits are all split, the split run again (`source_narrowing.split_decisions`) within
     the pass's time, which finds only what an earlier run left and leaves the decisions it
     had no time to start for the next pass; or each decision it left was left for a reason
     no rerun changes (`Narrowed.final`: a writer's own edit the split would lose, a copy's
-    key the mirror holds otherwise), which stays in the namespace with its versions, named
-    in the log; or the entry waited SPLIT_WAIT_SECONDS. A run that leaves a decision a
-    rerun may split, or raises, first marks the split owed (`source_narrowing.owe_split`),
-    so the copy age scan runs it again however the copies retire: by this entry past its
-    wait, or at once by a build whose retirement runs no split. Until then the entry
-    waits, so a decision left while the namespace's mutations were behind, or every one
-    while not every live server reads a scoped decision key (`waiting`), is split before
-    the copies go; it waits for a split another run holds whatever its age."""
+    key the mirror holds otherwise), which stays in the namespace with its versions; or
+    the entry waited SPLIT_WAIT_SECONDS. What the run leaves is counted into `found`
+    (`Expired.add_split`), and a run that raises is noted on the pass. A run that leaves a
+    decision a rerun may split, or raises, marks the split owed when the switch did not
+    (`source_narrowing.owe_split`), before the copies may retire, so the copy age scan
+    runs it again however the copies retire: by this entry past its wait, or at once by a
+    build whose retirement runs no split. Until then the entry waits, so a decision left
+    while the namespace's mutations were behind, or every one while not every live server
+    reads a scoped decision key (`waiting`), is split before the copies go; it waits for a
+    split another run holds whatever its age."""
     try:
         out = await source_narrowing.split_decisions(src, item.queued_at, run.budget.exhausted)
-    except Exception as e:  # noqa: BLE001 — the entry waits for the next pass's split
-        log.warning("source %s: decisions not split: %s", item.source_id, e)
-        left = "unknown, the split raised"
+    except Exception:  # noqa: BLE001 — the entry waits for the next pass's split
+        _failure()
     else:
+        found.add_split(out)
         if out.running:
             return False
         if not out.rerun_may_split:
-            if out.left:
-                log.warning(
-                    "source %s: copies retire with decisions left for a person: %s",
-                    item.source_id,
-                    _left_of(out),
-                )
             return True
-        left = _left_of(out)
     await source_narrowing.owe_split(src, item.queued_at)
-    if not _split_waited(item):
-        log.info("source %s: decisions left in the namespace: %s", item.source_id, left)
-        return False
-    log.warning(
-        "source %s: copies retire with decisions left in the namespace, split again by each"
-        " pass: %s",
-        item.source_id,
-        left,
-    )
-    return True
+    return _split_waited(item)
 
 
-def _left_of(out: Narrowed) -> str:
-    """The decisions a split left, as the log names them: each key with why."""
-    if out.waiting:
-        return "all, before every server reads scoped keys"
-    return ", ".join(f"{key}: {why}" for key, why in sorted(out.left.items()))
-
-
-async def _split_owed(row: store.AssignedRow, detail: dict[str, Any], budget: PassBudget) -> None:
+async def _split_owed(
+    row: store.AssignedRow, detail: dict[str, Any], budget: PassBudget, found: Expired
+) -> None:
     """Run again, within the scan's time, the split of the kept decisions a narrowing of
     `row`'s source still owes (`source_narrowing.SPLIT_OWED` in its sync state detail
-    `detail`), and clear the mark once the split leaves none a rerun may split, or once
-    the source is read by the whole namespace again, whose widening moves the mirror's
-    decisions back. One source's failure is noted and the scan goes on."""
+    `detail`) once no retirement entry of the source waits, since a waiting entry runs the
+    split itself (`_decisions_split`); count what it leaves into `found`; and clear the
+    mark once the split leaves none a rerun may split, or once the source is read by the
+    whole namespace again, whose widening moves the mirror's decisions back. One source's
+    failure is noted and the scan goes on."""
     queued_at = str(detail.get(source_narrowing.SPLIT_OWED) or "")
     if not queued_at or budget.exhausted():
         return
     try:
-        src = await store.get_source(row.org, row.namespace, row.name)
-        if src is None or src.source_id != row.source_id:
-            return
-        if src.access == MIRRORED_ACCESS:
+        with sequential_reads():
+            src = await store.get_source(row.org, row.namespace, row.name)
+            if src is None or src.source_id != row.source_id:
+                return
+            mirrored = src.access == MIRRORED_ACCESS
+            if mirrored and await source_ops._retirement_pending(src):
+                return
+        if mirrored:
             with (
                 customer.for_org(row.org, namespace=row.namespace),
                 pipeline_actor(SYNC_WORKER_ACTOR),
             ):
                 set_worker_identity(WORKER, org=row.org, namespace=row.namespace)
                 out = await source_narrowing.split_decisions(src, queued_at, budget.exhausted)
+            found.add_split(out)
             if out.running or out.rerun_may_split:
                 return
         async with source_ops.sources_lease(src.org, src.namespace):

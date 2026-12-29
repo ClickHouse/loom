@@ -920,7 +920,7 @@ async def handle_knowledge_source_worker_assign(
             )
         queued_at = ""
         if plan.switch is not None:
-            queued_at = await _switch_from(plan.switch.held, plan.row)
+            queued_at = await _switch_from(plan.switch, plan.row)
         elif plan.held is not None:
             # A declaration or an acknowledgement that ends the withhold asks for the full
             # turn that sends what the turns kept out meanwhile; a switch asked for one.
@@ -1313,18 +1313,23 @@ async def _require_bound_over_mcp(request: _Request) -> KnowledgeSource:
     )
 
 
-async def _switch_from(held: KnowledgeSource, row: KnowledgeSource) -> str:
-    """Before the row that switches `held` to `row`'s access is written, under the sources
-    lease: queue the retirement of the copies at the previous home, filed with the held
-    row so it names that home, and ask for a full turn, which starts once the entry is
-    cleared and sends every document to the new home. Written first, so a row write
-    that fails leaves copies retired and sent again to the home they had, never copies a
-    narrowing left in the namespace with no entry that withholds them. A narrowing also
-    cancels the pending retention change of a source that takes retention no more. The
-    time the entry was queued, which names the switch's change (`source_narrowing`)."""
+async def _switch_from(switch: _Switch, row: KnowledgeSource) -> str:
+    """Before the row that switches the held source to `row`'s access is written, under
+    the sources lease: queue the retirement of the copies at the previous home, filed with
+    the held row so it names that home, and ask for a full turn, which starts once the
+    entry is cleared and sends every document to the new home. Written first, so a row
+    write that fails leaves copies retired and sent again to the home they had, never
+    copies a narrowing left in the namespace with no entry that withholds them. A
+    narrowing's request marks, in the same state write, the split of its kept decisions
+    owed (`source_narrowing.SPLIT_OWED`), so the copy age scan splits what the runs leave
+    whichever build retires the copies; a narrowing also cancels the pending retention
+    change of a source that takes retention no more. The time the entry was queued, which
+    names the switch's change (`source_narrowing`)."""
+    held = switch.held
     queued_at = source_ops._now_iso()
     await source_ops._queue_retirement(held, reason=ACCESS_CHANGED, queued_at=queued_at)
-    await source_ops.request_full_turn(row)
+    owed = {source_narrowing.SPLIT_OWED: queued_at} if switch.way == "narrow" else None
+    await source_ops.request_full_turn(row, changes=owed)
     if domain.retention_governed(held) and not domain.retention_governed(row):
         await source_controls.cancel_pending_retention(held)
     return queued_at
@@ -1386,48 +1391,28 @@ async def _narrow_decisions(row: KnowledgeSource, queued_at: str) -> None:
     versions only its documents support moving to decisions of the namespace's mirror
     (`source_narrowing.split_decisions`), starting none after
     `decision_moves.SWITCH_BUDGET_S`, as a widening does. One that could not, or had no
-    time to, is logged and named `decisions_left` in `degraded`, and so is every one while
-    not every live server reads a scoped decision key (`waiting`): the switch stands, and the
+    time to, is named `decisions_left` in `degraded`, and so is every one while not every
+    live server reads a scoped decision key (`waiting`): the switch stands, and the
     retirement of the copies the switch left runs the split again before it retires them,
-    until none is left. Such a run, or one that raised, also marks the split owed
-    (`_owe_split`). The note names each decision left that waits for a person rather
-    than a rerun (`_for_a_person`), which stays readable to the whole namespace once the
-    copies retire. A split another run holds is left to it (`running`)."""
+    and the copy age scan after, while the switch's mark says it is owed (`_switch_from`).
+    The note names each decision left that waits for a person rather than a rerun
+    (`_for_a_person`), which stays readable to the whole namespace once the copies retire.
+    A split another run holds is left to it (`running`). The note is the run's one report:
+    the split marks the request as one that reads a mirror, whose log lines are dropped."""
     deadline = time.monotonic() + decision_moves.SWITCH_BUDGET_S
     try:
         out = await source_narrowing.split_decisions(
             row, queued_at, lambda: time.monotonic() >= deadline
         )
     except Exception as e:  # noqa: BLE001 — the switch is stored; the retirement splits them
-        log.warning("source %s: decisions not split: %s", row.name, e)
         degradations.partial("knowledge.source.worker_assign", "decisions_left", e)
-        await _owe_split(row, queued_at)
         return
-    if out.rerun_may_split:
-        await _owe_split(row, queued_at)
-    if out.running:
-        log.info("source %s: another run is splitting its decisions", row.name)
-    elif out.waiting:
-        log.warning("source %s: decisions wait for every server to read scoped keys", row.name)
+    if out.waiting:
         degradations.partial("knowledge.source.worker_assign", "decisions_left")
     elif out.left:
-        log.warning(
-            "source %s: decisions left in the namespace: %s", row.name, sorted(out.left.items())
-        )
         degradations.partial(
             "knowledge.source.worker_assign", "decisions_left", _for_a_person(out.left)
         )
-
-
-async def _owe_split(row: KnowledgeSource, queued_at: str) -> None:
-    """Mark the split of the narrowing to `row` owed (`source_narrowing.owe_split`), so the
-    copy age scan runs it again whichever build retires the copies: one whose retirement
-    runs no split retires them at once. A mark not written is logged: this build's
-    retirement still splits before it retires them, and marks it then."""
-    try:
-        await source_narrowing.owe_split(row, queued_at)
-    except Exception as e:  # noqa: BLE001 — the switch is stored; the retirement marks it
-        log.warning("source %s: split not marked owed: %s", row.name, e)
 
 
 def _for_a_person(left: Mapping[str, str]) -> str:
