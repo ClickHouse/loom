@@ -2560,7 +2560,8 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     read = await per_item.lines_as_read(input.org, rows, per_item.RUN_TEXT, shown=shown)
     runs = [_row_to_model(r) for r in read]
     await hide_store_writes(runs, input.org, input.namespace)
-    await _hide_item_keys(runs, input.org, input.namespace)
+    if shown is None or "metadata" in shown:
+        await _hide_item_keys(runs, input.org, input.namespace)
     project_rows(runs, RunRow, input.fields, always=_RUN_LIST_ALWAYS)
     out = RunListOutput(runs=runs, total=total, coverage=coverage)
     await _list_private_signals(input, out)

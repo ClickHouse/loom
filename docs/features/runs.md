@@ -1174,7 +1174,8 @@ namespace does not hold, whoever begins or closes the run: its key is taken out 
 `metadata.recalled_keys` and of `reflection.evidence`. Such a decision is served only to the
 people its item's list admits, and a run is read by every viewer of the namespace. `run.get`
 and `run.list` serve no such key that a stored row holds unless the namespace holds a row at
-it that you read. The plugins stash no key served with `access: "per_item"`.
+it that you read. The plugins send no key served with `access: "per_item"` in
+`recalled_keys` or `memories_likely_used`.
 
 **Your private notes.** A run's row names the memories of its namespace alone. A key of your
 own [private notes](namespaces-and-sharing.md#private-notes) is taken out of every list

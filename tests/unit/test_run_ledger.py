@@ -374,6 +374,67 @@ def test_run_reads_serve_no_per_item_decision_the_caller_does_not_read(env, monk
     assert asked == [sorted([MIRRORED, MOVED])] * 2
 
 
+def test_run_reads_of_no_per_item_decision_read_no_holder(env, monkeypatch) -> None:
+    """Fails when run.get or run.list reads who holds a key while no run it serves holds a
+    per-item decision's key, or while a list's `fields` leave `metadata`, where those keys
+    are kept, out of its answer."""
+    fake, _, h = env
+    asked = _held(monkeypatch, "server.memory.app.key_holders.keys_held")
+    plain = json.dumps({"recalled_keys": ["ci:flaky", "ci:retry"]})
+    fake.one.append(_run_row(metadata=plain))
+    out = asyncio.run(h.handle_run_get(RunGetInput(org="o", namespace="n", run_id="r1")))
+    assert out.run is not None and out.run.metadata["recalled_keys"] == ["ci:flaky", "ci:retry"]
+
+    fake.all.append([_run_row(run_id="r2"), _run_row(metadata=plain)])
+    fake.one.append({"n": 2})
+    listed = asyncio.run(h.handle_run_list(RunListInput(org="o", namespace="n")))
+    assert [r.metadata.get("recalled_keys") for r in listed.runs] == [
+        None,
+        ["ci:flaky", "ci:retry"],
+    ]
+    assert asked == []
+
+    held = json.dumps({"recalled_keys": ["ci:flaky", MIRRORED]})
+    fake.all.append([_run_row(run_id="r2", metadata=held), _run_row(metadata=held)])
+    fake.one.append({"n": 2})
+    projected = RunListInput(org="o", namespace="n", fields=["run_id", "status"])
+    listed = asyncio.run(h.handle_run_list(projected))
+    assert [r.model_dump() for r in listed.runs] == [
+        {"run_id": "r2", "status": "active"},
+        {"run_id": "r1", "status": "active"},
+    ]
+    assert asked == []
+
+
+def test_a_begin_or_close_whose_holder_read_fails_stores_nothing(env, monkeypatch) -> None:
+    """Fails when a begin or a close naming a per-item decision's key writes anything once
+    the read of whether the namespace holds that key fails: that read decides what the
+    row every viewer of the namespace reads may name, so the call fails before it."""
+    fake, events, h = env
+
+    async def keys_held(org: str, namespace: str, keys: list[str]) -> set[str]:
+        raise RuntimeError("the holder read failed")
+
+    monkeypatch.setattr("server.memory.app.private_notes.store.keys_held", keys_held)
+    begin = RunBeginInput(
+        org="o",
+        namespace="n",
+        agent="claude",
+        goal="fix CI",
+        metadata={"recalled_keys": [MIRRORED]},
+    )
+    with pytest.raises(RuntimeError, match="holder read"):
+        asyncio.run(h.handle_run_begin(begin))
+    fake.one.append(_run_row())
+    close = RunCompleteInput(
+        org="o", namespace="n", run_id="r1", status="completed", memories_used=[MIRRORED]
+    )
+    with pytest.raises(RuntimeError, match="holder read"):
+        asyncio.run(h.handle_run_complete(close))
+    assert fake.inserted == [] and events == []
+    assert [sql for kind, sql, _ in fake.calls if kind == "execute"] == []
+
+
 def _closed_with(env, row: dict[str, Any], **fields: Any) -> dict[str, Any]:
     """The metadata a `run.complete` of `row` with `fields` stores."""
     fake, _, h = env
