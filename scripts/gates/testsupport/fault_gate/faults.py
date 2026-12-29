@@ -549,25 +549,31 @@ class Runner:
             *(f"--deselect={path}::{case}" for case in left_out),
             path,
         ]
+        limit = schedule.LEAKAGE_KILL_MIN[self.d.profile]
         log = self.d.logs / "leakage.log"
-        with log.open("w") as out:
-            code = await self.blocking(
-                lambda: (
-                    subprocess.run(
+
+        def run() -> int | None:
+            """The file's exit code; None when it was killed at the limit."""
+            with log.open("w") as out:
+                try:
+                    return subprocess.run(
                         argv,
                         env=env,
                         cwd=ROOT,
                         stdout=out,
                         stderr=subprocess.STDOUT,
-                        timeout=60 * schedule.LEAKAGE_KILL_MIN[self.d.profile],
+                        timeout=60 * limit,
                     ).returncode
-                )
-            )
+                except subprocess.TimeoutExpired:
+                    return None
+
+        code = await self.blocking(run)
         self.fact("exit", code)
-        if code:
+        if code != 0:
+            ended = f"killed after {limit:g} minutes" if code is None else f"exited {code}"
             self.violations.append(
                 oracle.Violation(
-                    "I3", "test_cross_principal_leakage.py", f"exited {code}; see logs/leakage.log"
+                    "I3", "test_cross_principal_leakage.py", f"{ended}; see logs/leakage.log"
                 )
             )
 

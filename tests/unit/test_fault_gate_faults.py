@@ -6,6 +6,7 @@ publish the embedder while no server runs, and the file runs in the seed's order
 
 from __future__ import annotations
 
+import subprocess
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -205,3 +206,11 @@ async def test_the_leakage_file_runs_in_the_seeds_order_with_no_case_left_out_un
     alone = profile is PostgresDeployment
     assert left_out == (list(schedule.LEAKAGE_CLICKHOUSE_ALONE) if alone else [])
     assert [v.invariant for v in runner.violations] == ["I3"]
+
+    def hangs(argv: list[str], *, timeout: float, **_: Any) -> Any:
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    # Killed, it is a violation too, and the phases after it still run.
+    monkeypatch.setattr(faults.subprocess, "run", hangs)
+    await runner.leakage()
+    assert "killed after" in runner.violations[-1].detail
