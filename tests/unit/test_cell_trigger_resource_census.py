@@ -75,6 +75,7 @@ def census(monkeypatch, tmp_path):
                 "boot_id": "boot",
                 "uid": fixture.os.geteuid(),
                 "disk_path": str(tmp_path),
+                "memory_limit_bytes": 5 * fixture.GIB,
             }
         },
     }
@@ -208,6 +209,21 @@ def test_new_forest_still_checks_the_next_child_rss(rss_census):
     assert owner.sampled == 7.0
     assert owned.round == 2
     assert 400 in owned.sampled_pids
+
+
+@pytest.mark.parametrize("pid", [200, 201])
+def test_a_store_process_is_held_to_its_containers_memory_limit(census, pid):
+    owner, owned, _ = census
+    owned.enumerate = lambda parent: {100: [300], 200: [201]}.get(parent, [])
+    limit = 5 * fixture.GIB // 1024
+    assert limit > fixture.POLICY["stop_process_rss_bytes"] // 1024
+    owned.measure = lambda p: limit if p == pid else 1
+    owner.sample()
+    assert owner.first is None and owner.sampled == 10.0
+
+    owned.measure = lambda p: limit + 1 if p == pid else 1
+    owner.sample()
+    assert isinstance(owner.first, fixture.Refused) and str(owner.first) == "store process RSS"
 
 
 def test_rss_disappearance_does_not_reset_the_census_deadline(rss_census):
