@@ -37,6 +37,7 @@ from server.core.errors import (
 )
 from server.core.principals import personal_name
 from server.core.secrets_at_rest import unseal
+from server.core.write_deadline import DEADLINE_S
 from server.identity.app import collection_readers
 from server.identity.app.collection_readers import Readers
 from server.knowledge.api.models_sources import (
@@ -1053,8 +1054,10 @@ def test_a_declaration_names_who_made_it_from_its_calls_audit_row(
 ) -> None:
     """Fails when a rule stating a declaration does not name the actor the read of its
     calls' audit rows answers for its source, when that read is not asked for each such
-    source's value from a moment before its declaration's time (`store.declarers`), when
-    rules that state none read the audit log, or when a failed read fails the answer."""
+    source's value from a moment before its declaration's time to the call's write
+    deadline after it (`store.declarers`), so a later call that sent the value again
+    stands in for a row the audit log dropped, when rules that state none read the audit
+    log, or when a failed read fails the answer."""
     from server.knowledge.api.models_sources import KnowledgeSourceAccessRule
 
     at = datetime(2026, 5, 1, 12, tzinfo=UTC)
@@ -1077,11 +1080,12 @@ def test_a_declaration_names_who_made_it_from_its_calls_audit_row(
     asyncio.run(app._fill_declared_by(ORG, NS, named))
     assert notes.upstream_rights_by == "ana@example.com"
     assert unread.upstream_rights_by is None and plain.upstream_rights_by is None
-    # Each from a moment before its stored time, so a clock step never misses its row.
-    since = at - timedelta(seconds=1)
+    # Each from a moment before its stored time, so a clock step never misses its row, to
+    # the deadline of the call that stored it.
+    span = (at - timedelta(seconds=1), at + timedelta(seconds=DEADLINE_S + 1))
     wanted = [
-        store.Declaration("notes", "per_item", since),
-        store.Declaration("unread", "none", since),
+        store.Declaration("notes", "per_item", *span),
+        store.Declaration("unread", "none", *span),
     ]
     assert asked == [(ORG, NS, wanted, sorted(app._DECLARING_OPS))]
     asyncio.run(app._fill_declared_by(ORG, NS, [("plain", plain)]))
@@ -6719,18 +6723,22 @@ def test_a_public_grant_is_named_on_the_list_and_the_card(
     assert reads == [NS, NS]
 
 
-async def test_the_declarer_read_takes_a_row_per_source_from_its_own_declaration() -> None:
+async def test_the_declarer_read_takes_a_row_per_source_within_its_own_declaration() -> None:
     """Fails when the read of who declared each source's upstream rights takes the
     namespace's audit rows from the earliest declaration on under one row bound, where a
-    source whose declaration is sent again on every call crowds out the others: the
-    statement groups by source and reads each from its own declaration's time, for the
-    value it holds."""
+    source whose declaration is sent again on every call crowds out the others, or with no
+    end, where such a call stands in for a row the audit log dropped: the statement groups
+    by source and reads each within its own declaration's span, for the value it holds."""
     early, late = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 3, 1, tzinfo=UTC)
+    within = timedelta(minutes=10)
     ch = RecordingCH().on("FROM loom.audit_log", [{"source_name": "wiki", "declarer": "ana"}])
     found = await store.declarers(
         "acme",
         "docs",
-        [store.Declaration("wiki", "none", late), store.Declaration("drive", "per_item", early)],
+        [
+            store.Declaration("wiki", "none", late, late + within),
+            store.Declaration("drive", "per_item", early, early + within),
+        ],
         events=["knowledge.source.update"],
         ch=ch,
     )
@@ -6738,7 +6746,9 @@ async def test_the_declarer_read_takes_a_row_per_source_from_its_own_declaration
     [read] = ch.calls
     assert "GROUP BY source_name" in read.sql and "LIMIT" not in read.sql
     millis = [int(at.timestamp() * 1000) for at in (early, late)]
+    ends = [int((at + within).timestamp() * 1000) for at in (early, late)]
     assert read.params["names"] == ["drive", "wiki"] and read.params["froms"] == millis
+    assert read.params["untils"] == ends
     assert read.params["wanted"] == [("drive", "per_item"), ("wiki", "none")]
-    assert read.params["since"] == millis[0]
+    assert (read.params["since"], read.params["until"]) == (millis[0], ends[1])
     assert await store.declarers("acme", "docs", [], events=["e"], ch=RecordingCH()) == {}

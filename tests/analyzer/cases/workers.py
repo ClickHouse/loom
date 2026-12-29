@@ -5,7 +5,7 @@ the instance export's shadow probe."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from tests.analyzer.cases._common import NS, ORG, rows_by_substring
@@ -1195,13 +1195,15 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     await sources.ack_due_in(ORG, [NS, "team-ops"], limit=10_001, ch=ch)
     await sources.collection_wide_page(stamped=False, after=("", "", ""), limit=500, ch=ch)
     await sources.collection_wide_page(stamped=True, after=(ORG, NS, "decks"), limit=500, ch=ch)
-    # Who declared the upstream rights of a namespace's sources, a row per source.
+    # Who declared the upstream rights of a namespace's sources, a row per source within
+    # its declaration's span.
+    jan, feb = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 2, 1, tzinfo=UTC)
     await sources.declarers(
         ORG,
         NS,
         [
-            sources.Declaration("decks", "per_item", datetime(2026, 1, 1, tzinfo=UTC)),
-            sources.Declaration("wiki", "none", datetime(2026, 2, 1, tzinfo=UTC)),
+            sources.Declaration("decks", "per_item", jan, jan + timedelta(minutes=10)),
+            sources.Declaration("wiki", "none", feb, feb + timedelta(minutes=10)),
         ],
         events=["knowledge.source.update", "knowledge.source.worker_assign"],
         ch=ch,

@@ -1113,7 +1113,7 @@ def test_due_sources_are_the_earliest_deadline_first_by_what_they_lack(
             "none",
             "acknowledgement_due",
             "ack_due",
-            "due; its deadline is set once every server keeps acknowledgements",
+            "due; a later retirement pass sets its deadline",
         ),
     ]
     assert {e.waiting_since for e in acks} == {datetime.fromisoformat(WAITED).replace(tzinfo=None)}

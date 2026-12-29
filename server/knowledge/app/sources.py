@@ -75,7 +75,9 @@ from server.core import (
     pg,
     request_work,
     rmt_carry,
+    write_deadline,
 )
+from server.core.background import gather_or_cancel
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import decision_reads, sequential_reads
 from server.core.ch_errors import retry_may_pass
@@ -1516,9 +1518,12 @@ async def _fill_public_grant(
 # The calls that store a declaration of a source's upstream rights, whose audit rows name
 # who made it (`source_update_audit_subject`, `worker_assign_audit_subject`).
 _DECLARING_OPS = ("knowledge.source.update", "knowledge.source.worker_assign")
-# A declaration's audit row is written once its call answers: read from a moment before
-# the stored time, so a clock step never misses it.
+# A declaration's audit row is written once its call answers, before the call's write
+# deadline: read from a moment before the stored time, so a clock step never misses it, to
+# that deadline after it, so a later call that sent the value again never stands in for a
+# row the audit log's retention dropped.
 _DECLARED_SLACK = timedelta(seconds=1)
+_DECLARED_WITHIN = timedelta(seconds=write_deadline.DEADLINE_S) + _DECLARED_SLACK
 
 
 async def _fill_declared_by(
@@ -1526,18 +1531,19 @@ async def _fill_declared_by(
 ) -> None:
     """Set `upstream_rights_by` on each rule of `named`, (source name, rule) of sources of
     `namespace`, that states a declaration: who made it, the actor of the first audit row
-    of a call that declared that value for the source from the declaration's stored time
-    on (`_DECLARING_OPS`), so a call that sent the value again names no one new. One read
-    of the namespace's audit rows, a row per source (`store.declarers`), none when no rule
-    states one. A row the audit log never got, or a read that fails, leaves it None: who
-    declared is shown when it can be read, and list and inspect answer without it."""
+    of a call that declared that value for the source within the call's write deadline of
+    the declaration's stored time (`_DECLARING_OPS`), so a call that sent the value again
+    names no one new. One read of the namespace's audit rows, a row per source
+    (`store.declarers`), none when no rule states one. A row the audit log never got or
+    dropped, or a read that fails, leaves it None: who declared is shown when it can be
+    read, and list and inspect answer without it."""
     declared: dict[str, KnowledgeSourceAccessRule] = {}
     wanted: list[store.Declaration] = []
     for name, rule in named:
-        if rule is not None and rule.upstream_rights and rule.upstream_rights_at is not None:
+        if rule is not None and rule.upstream_rights and (at := rule.upstream_rights_at):
             declared[name] = rule
-            since = rule.upstream_rights_at - _DECLARED_SLACK
-            wanted.append(store.Declaration(name, rule.upstream_rights, since))
+            span = (at - _DECLARED_SLACK, at + _DECLARED_WITHIN)
+            wanted.append(store.Declaration(name, rule.upstream_rights, *span))
     if not declared:
         return
     try:
@@ -1555,9 +1561,12 @@ async def _fill_rules(
     """Fill the access rules of `named`, (source name, rule) of sources of `namespace`,
     with what the registry row they were computed from does not hold: the `public` grant
     that opens an acknowledged source (`_fill_public_grant`) and who made each declaration
-    of upstream rights (`_fill_declared_by`)."""
-    await _fill_public_grant(org, namespace, (rule for _, rule in named))
-    await _fill_declared_by(org, namespace, named)
+    of upstream rights (`_fill_declared_by`). Their reads run at once, since each sets
+    fields the other leaves."""
+    await gather_or_cancel(
+        _fill_public_grant(org, namespace, (rule for _, rule in named)),
+        _fill_declared_by(org, namespace, named),
+    )
 
 
 def _assignment(

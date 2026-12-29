@@ -805,11 +805,18 @@ async def ack_due_in(
 
 class Declaration(NamedTuple):
     """A declaration of a source's upstream rights whose maker is looked up: the source's
-    name, the value it states and the earliest time the audit row that stored it holds."""
+    name, the value it states and the span the time of the audit row that stored it falls
+    in."""
 
     name: str
     value: str
     since: datetime
+    until: datetime
+
+
+def _millis(at: datetime) -> int:
+    """`at` in milliseconds since the epoch, as `fromUnixTimestamp64Milli` takes it."""
+    return int(as_aware_utc(at).timestamp() * 1000)
 
 
 async def declarers(
@@ -822,25 +829,29 @@ async def declarers(
 ) -> dict[str, str]:
     """For each of `wanted`, one a source, by source name: the actor of the first audit
     row of `namespace` of a call `events` names that declared its value for its source
-    from its `since` on; a source with no such row is left out. One statement over the
-    audit log's `(org, namespace, event_type, ts)` key, its months from the earliest
-    `since` on, grouped by source, so a source whose declaration is sent again on every
-    call crowds out no other."""
+    between its `since` and its `until`; a source with no such row is left out. One
+    statement over the audit log's `(org, namespace, event_type, ts)` key, its months
+    from the earliest `since` to the latest `until`, grouped by source, so a source whose
+    declaration is sent again on every call crowds out no other."""
     if not wanted:
         return {}
     ordered = sorted(wanted)
-    froms = [int(as_aware_utc(d.since).timestamp() * 1000) for d in ordered]
+    froms = [_millis(d.since) for d in ordered]
+    untils = [_millis(d.until) for d in ordered]
     rows = await (ch or _default_client()).query_all(
         "SELECT JSONExtractString(subject, 'name') AS source_name, "
         "argMin(actor, ts) AS declarer "
         "FROM loom.audit_log "
         "WHERE org = {org:String} AND namespace = {ns:String} "
         "AND event_type IN {events:Array(String)} "
-        "AND ts >= fromUnixTimestamp64Milli({since:Int64}) "
+        "AND ts BETWEEN fromUnixTimestamp64Milli({since:Int64}) "
+        "AND fromUnixTimestamp64Milli({until:Int64}) "
         "AND (source_name, JSONExtractString(subject, 'upstream_rights')) "
         "IN {wanted:Array(Tuple(String, String))} "
-        # Each source from its own declaration's time on.
-        "AND ts >= fromUnixTimestamp64Milli(arrayElement({froms:Array(Int64)}, "
+        # Each source within its own declaration's span.
+        "AND ts BETWEEN fromUnixTimestamp64Milli(arrayElement({froms:Array(Int64)}, "
+        "indexOf({names:Array(String)}, source_name))) "
+        "AND fromUnixTimestamp64Milli(arrayElement({untils:Array(Int64)}, "
         "indexOf({names:Array(String)}, source_name))) "
         "GROUP BY source_name",
         params={
@@ -848,9 +859,11 @@ async def declarers(
             "ns": namespace,
             "events": sorted(events),
             "since": min(froms),
+            "until": max(untils),
             "wanted": [(d.name, d.value) for d in ordered],
             "names": [d.name for d in ordered],
             "froms": froms,
+            "untils": untils,
         },
     )
     return {str(r["source_name"]): str(r["declarer"]) for r in rows}

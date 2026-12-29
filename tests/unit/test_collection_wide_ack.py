@@ -876,6 +876,42 @@ async def test_a_source_removed_since_its_read_is_neither_stamped_nor_renewed(
     assert written and written[0].ack_due_at
 
 
+async def test_a_grant_stamp_drops_this_process_reads_of_the_namespace(
+    monkeypatch: pytest.MonkeyPatch, held: list[KnowledgeSource]
+) -> None:
+    """Fails when a grant's stamp that withholds a source leaves this process serving it
+    from the reads of its namespace it kept (`copy_freshness.forget_due`), or drops them
+    for a source that holds a deadline already, which the stamp leaves as it was."""
+    import contextlib
+
+    from server.knowledge.app import sources as source_ops
+
+    @contextlib.asynccontextmanager
+    async def lease(*_: Any, **__: Any) -> Any:
+        yield
+
+    now = [held[0]]
+
+    async def get_source(*_: Any, **__: Any) -> KnowledgeSource:
+        return now[0]
+
+    async def write(row: KnowledgeSource) -> None:
+        return None
+
+    forgotten: list[tuple[str, ...]] = []
+    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    monkeypatch.setattr(cwa.store, "get_source", get_source)
+    monkeypatch.setattr(cwa, "_write", write)
+    monkeypatch.setattr(cwa.copy_freshness, "forget_due", lambda *key: forgotten.append(key))
+    _gate(monkeypatch, person=True, keeping=True)
+    stale = [cwa.Stale(held[0], 3, 4)]
+    await cwa._stamp(stale)
+    assert forgotten == [("acme", "docs")]
+    now[0] = replace(held[0], ack_due_at=_LATER)
+    await cwa._stamp(stale)
+    assert forgotten == [("acme", "docs")]
+
+
 async def test_a_source_changed_since_the_grants_check_is_not_renewed(
     monkeypatch: pytest.MonkeyPatch, held: list[KnowledgeSource]
 ) -> None:

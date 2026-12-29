@@ -75,7 +75,13 @@ from server.knowledge.api.models_exposure import (
     KnowledgeSourceExposureRoot,
     KnowledgeSourcePathOffer,
 )
-from server.knowledge.app import document_rules, mirror_readiness, source_gates, source_probes
+from server.knowledge.app import (
+    copy_freshness,
+    document_rules,
+    mirror_readiness,
+    source_gates,
+    source_probes,
+)
 from server.knowledge.domain import exposure, kinds
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.exposure import COLLECTION_WIDE_ACK_MIGRATION
@@ -953,7 +959,8 @@ async def _stamp(stale: Sequence[Stale]) -> list[AckDue]:
     answer them: a source removed or replaced since holds nothing to stamp, and one that
     holds a deadline keeps it. The write that widened the source has landed and can no
     longer be refused, so builds that cannot be read stamp as after the mark: withheld,
-    the narrower answer."""
+    the narrower answer. This process reads each stamp it writes at once
+    (`copy_freshness.forget_due`), every other within `copy_freshness.WITHHOLD_FRESH_S`."""
     from server.knowledge.app import sources as source_ops  # it imports this module
 
     if not stale:
@@ -972,6 +979,7 @@ async def _stamp(stale: Sequence[Stale]) -> list[AckDue]:
                 row = fresh if fresh.ack_due_at else stored_due(fresh, kept=kept)
                 if ack_fields(row) != ack_fields(fresh):
                     await _write(row)
+                    copy_freshness.forget_due(org, ns)
                 due.append(AckDue(ns, s.src.name, s.reader_count, s.reader_count_after))
     if due:
         log.info("collection-wide sources stamped due: %d", len(due))

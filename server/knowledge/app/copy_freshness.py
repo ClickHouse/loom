@@ -52,7 +52,9 @@ from the withhold read, `_read_withholding`, whose failure rule it shares), a so
 assigned to a worker by its copy addresses (`Withheld.held_copies`, from its stamp row,
 whose failure rule it shares). Neither is counted: a reader learns which sources are
 withheld (`Withheld.ack_sources`), and which are due with a deadline still ahead
-(`Withheld.due`), and nothing of what they hold.
+(`Withheld.due`), and nothing of what they hold. A write that withholds a source at once
+drops this process's reads of its namespace (`forget_due`); every other process reads it
+within `WITHHOLD_FRESH_S`.
 
 An answer that reports coverage counts the copies its ranked statements withheld
 (`counted_rows`): the statement selects the withheld term's positive form as a column in
@@ -77,13 +79,13 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import Awaitable, Callable, Collection, Coroutine, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
 from server.core import ch_params
-from server.core.background import gather_or_cancel
+from server.core.background import gather_pair_or_cancel
 from server.core.ch import (
     decision_reads,
     decision_reads_var,
@@ -265,6 +267,12 @@ _withholding_reads = NamespaceReads(
 _last_good: TtlCache[tuple[str, str], _Withholding] = TtlCache(
     WITHHOLD_CARDS_STALE_S, name="knowledge.withholding_sources_last_good", maxsize=10_000
 )
+# The namespaces whose acknowledgement deadlines this process wrote since their last
+# withhold read (`forget_due`), read next with sequential consistency, as `_changed` keeps
+# the stamps'.
+_due_written: TtlCache[tuple[str, str], bool] = TtlCache(
+    WITHHOLD_FRESH_S, name="knowledge.withholding_sources_changed", maxsize=10_000
+)
 
 
 def forget(org: str, namespace: str) -> None:
@@ -275,12 +283,26 @@ def forget(org: str, namespace: str) -> None:
     _reads.forget(org, namespace)
 
 
+def forget_due(org: str, namespace: str) -> None:
+    """After this process stored the acknowledgement deadline of a source of `namespace`:
+    drop its stamps (`forget`), which carry a worker source's deadline, and its withhold
+    answer, which carries a native source's, each read next with sequential consistency,
+    so this process withholds at once a source the write left past its deadline. The last
+    good answer goes too: it predates the write, so a read that fails withholds the
+    namespace's native sources rather than serve it."""
+    forget(org, namespace)
+    _due_written.put((org, namespace), True)
+    _withholding_reads.forget(org, namespace)
+    _last_good.pop((org, namespace))
+
+
 def reset() -> None:
     """Tests only."""
     _reads.clear()
     _changed.clear()
     _withholding_reads.clear()
     _last_good.clear()
+    _due_written.clear()
 
 
 async def _read(org: str, namespaces: list[str], ch: Any) -> _Stamps:
@@ -700,22 +722,28 @@ async def _read_withholding(org: str, namespaces: list[str], ch: Any) -> dict[st
     an acknowledgement with a deadline at once, then the cards' registrations and clocks
     rows only for a namespace with one (`_with_clocks`). A read of the cards or of the due
     sources that fails, or finds more than STAMP_READ_ROWS rows, raises. A whole answer is
-    kept as the namespace's last good one. Decision statements under their own query tag;
+    kept as the namespace's last good one. Decision statements under their own query tag,
+    with sequential consistency when this process wrote a deadline of one of `namespaces`
+    since its last read (`forget_due`), and so again by the next read when this one fails;
     a failure is logged here, once for every request that waits for the read."""
+    changed = [key for namespace in namespaces if _due_written.pop(key := (org, namespace))]
     began = time.monotonic()
-    with query_tag("copy_withheld_sources"), decision_reads():
+    with (
+        query_tag("copy_withheld_sources"),
+        decision_reads(),
+        sequential_reads() if changed else contextlib.nullcontext(),
+    ):
         try:
             # A read that fails cancels the other: either failure fails the answer.
-            reads: tuple[Coroutine[Any, Any, Any], ...] = (
+            cards, due = await gather_pair_or_cancel(
                 catalog_store.withholding_cards(org, namespaces, limit=STAMP_READ_ROWS + 1, ch=ch),
                 store.ack_due_in(org, namespaces, limit=STAMP_READ_ROWS + 1, ch=ch),
             )
-            cards: list[tuple[str, str, str]]
-            due: list[KnowledgeSource]
-            cards, due = await gather_or_cancel(*reads)
             if len(cards) > STAMP_READ_ROWS or len(due) > STAMP_READ_ROWS:
                 raise StampsUnread("withhold cards over the read's bound")
         except Exception as e:
+            for key in changed:
+                _due_written.put(key, True)
             _log_unread(org, e, what="cards")
             raise
         found = await _with_clocks(org, cards, ch) if cards else {}

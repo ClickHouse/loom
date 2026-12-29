@@ -71,6 +71,8 @@ class World:
         self.due: list[KnowledgeSource] = []
         self.asked: dict[str, list[Any]] = {"sources": [], "clocks": []}
         self.decision: list[bool] = []
+        # Whether each read of the sources due an acknowledgement was sequential.
+        self.sequential: list[bool] = []
         self.ch = RecordingCH().on(CARDS, self._card_rows)
         self.clock = ManualClock(t=1000.0)
         monkeypatch.setattr(copy_freshness.time, "monotonic", self.clock.monotonic)
@@ -105,6 +107,7 @@ class World:
 
     async def _due_in(self, org: str, namespaces: list[str], **kw: Any) -> Any:
         self.decision.append(ch.decision_reads_var.get())
+        self.sequential.append(ch.sequential_reads_active())
         if "due" in self.fail:
             raise ConnectionError("store down")
         return [s for s in self.due if s.namespace in namespaces][: kw["limit"]]
@@ -189,6 +192,26 @@ async def test_a_failed_due_read_withholds_like_a_failed_card_read(world: World)
     assert held.tagged == {(NS, "source:drive")} and not held.unread_native
     world.clock.advance(copy_freshness.WITHHOLD_CARDS_STALE_S)
     assert (await world.withheld()).unread_native == {NS}
+
+
+async def test_a_deadline_stored_here_withholds_at_the_next_read(world: World) -> None:
+    """Fails when this process serves a native source it just stored past its deadline
+    (`forget_due`, after a grant's stamp) from the answer it kept, or from its last good
+    answer when the next read fails; when the read after it is not sequential, so a
+    replica behind the write answers from before it; when a read that fails spends that;
+    or when a later read keeps paying for it."""
+    world.due = [_due("drive", 24)]
+    assert not await world.withheld()
+    world.due = [_due("drive", -1)]
+    assert not await world.withheld()
+    copy_freshness.forget_due(ORG, NS)
+    world.fail.add("due")
+    assert (await world.withheld()).unread_native == {NS}
+    world.fail.clear()
+    assert (await world.withheld()).ack_sources == {(NS, "drive")}
+    world.clock.advance(copy_freshness.WITHHOLD_FRESH_S)
+    await world.withheld()
+    assert world.sequential == [False, True, True, False]
 
 
 async def test_a_withhold_card_past_its_bound_withholds_its_sources_documents(

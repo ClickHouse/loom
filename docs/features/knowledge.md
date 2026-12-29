@@ -4253,11 +4253,12 @@ address an account verified counts as that account's person, so a grant to the a
 someone who reads already renews nothing. A join that would widen such a source becomes a
 request for an admin to approve. Writes that grant outside these calls (adopting a
 namespace, a snapshot restore, a repository's maintainers, an instance import, an accepted
-invitation) withhold each widened source until it is renewed. A grant to an agent
-(`grants.share_agent`) adds no reader and stamps nothing. A dry run's audit row records
-`dry_run`, and an invitation's dry run names no invitation. An acknowledgement and a
-declaration store no person: the governance journal's record of the write names who made
-it.
+invitation) withhold each widened source until it is renewed: at once on the server
+that made the grant, and within 30 seconds on every other, as each keeps what it read of
+a namespace's sources that long. A grant to an agent (`grants.share_agent`) adds no reader
+and stamps nothing. A dry run's audit row records `dry_run`, and an invitation's dry run
+names no invitation. An acknowledgement and a declaration store no person: the governance
+journal's record of the write names who made it.
 
 In the CLI, `loom knowledge source add --dry-run` and `assign --dry-run` print the offers
 and the hash, and `--collection-wide-ack <hash>` sends it. `assign --upstream-rights`
