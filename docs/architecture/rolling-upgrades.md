@@ -26428,11 +26428,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `traffic_class` N holds the client's tag and the class word as the server reads
       them of the call. Under `rerank`, and under `out_rerank_endpoint` on the result
       side, N holds a reranker's name only where it is at most 200 characters of
-      letters, digits and `._:/-`. Both builds store the same digest of the arguments
-      (`_sha256`). `cost.summary` by `source`, a source's spend and a history rule's
-      `args_equal` read each row as written. A rollback needs no step and leaves N's
-      rows. `tests/unit/test_ledger_scrub_args.py` and `tests/unit/test_event_args.py`
-      check N; the mixed-version gate does not check this rule.
+      letters, digits and `._:/-`, and a history rule's reference to the call's own
+      `rerank` in another form is unresolved on N. Both builds store the same digest of
+      the arguments (`_sha256`). `cost.summary` by `source`, a source's spend and a
+      history rule's `args_equal` read each row as written. A rollback needs no step and
+      leaves N's rows. `tests/unit/test_ledger_scrub_args.py` and
+      `tests/unit/test_event_args.py` check N; the mixed-version gate does not check
+      this rule.
 
 1055. **A cell a move touched, and a router that recorded a move or a retired cell, never
       runs a build before the moves' readers** (`org_move.READER_MIGRATION`, migration

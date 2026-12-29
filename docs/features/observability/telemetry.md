@@ -254,7 +254,9 @@ call, and under `source_id` the source the request proved, or on a worker row th
 pass ran for, never an argument. Under `rerank`, and under `out_rerank_endpoint` on the
 result side, it holds a reranker's name only where the name is at most 200 characters, each
 a letter, a digit or one of `.`, `_`, `:`, `/` and `-`: a search that names another is
-served the same, and its row holds neither entry.
+served the same, and its row holds no entry for that name. Under `rerank` the name is the
+argument as sent, and under `out_rerank_endpoint` the one the knowledge leg states: the
+argument without the white space around it, else the deployment's default.
 
 The row of a request that wrote, removed or was served a labelled row, one stored in a
 derived shadow or carrying a removal, keeps no payload: an empty `memory_key`, and of
@@ -421,10 +423,10 @@ A failed answer's row carries them for the searches it made before it failed. A
 mirrored answer's row is marked and holds none of them.
 
 A `search.query` or `knowledge.search` row whose knowledge leg names a reranker carries
-`out_rerank_endpoint` (the endpoint's configured name or the builtin with its model or
-alias, in the form the ledger holds a reranker's name, never a URL), `out_rerank_state`
-(`applied` or `skipped`) and, for a skip, `out_rerank_reason` (`timeout`, `error`,
-`unavailable`, `too_few`, `not_configured`, `order_recent`).
+`out_rerank_state` (`applied` or `skipped`), for a skip `out_rerank_reason` (`timeout`,
+`error`, `unavailable`, `too_few`, `not_configured`, `order_recent`) and, where the
+name is of the form the ledger holds a reranker's name, `out_rerank_endpoint` (the
+endpoint's configured name or the builtin with its model or alias, never a URL).
 
 A request's `items`, the entries a call of any op sends as one list (the documents a
 `knowledge.get` reads, the rows of a bulk write or a push), is stored as its count,

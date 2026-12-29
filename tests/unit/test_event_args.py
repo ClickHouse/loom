@@ -240,12 +240,12 @@ def test_the_knowledge_leg_s_reranker_reaches_the_ledger():
 
 
 # Reranker names a search's field takes. A row holds the first five: at most 200
-# characters, each a letter, a digit or one of `._:/-`. The others have a space, a comma or
-# 201 characters.
+# characters, each a letter of either case, a digit or one of `._:/-`. The others have a
+# space, a comma, 201 characters, a line break at the end or a letter outside ASCII.
 _ROW_RERANKERS = (
     "none",
     "builtin:openai",
-    "builtin:openai:model-one",
+    "builtin:openai:Model-One",
     "builtin:cohere:model_two/v2.1:beta",
     "builtin:openai:" + "m" * 185,
 )
@@ -253,6 +253,8 @@ _OTHER_RERANKERS = (
     "builtin:openai:doc://made-up/one doc://made-up/two",
     "builtin:cohere:plans,two",
     "builtin:openai:" + "m" * 186,
+    "builtin:openai:model-one\n",
+    "builtin:openai:mod\u00e8le-un",
 )
 
 
@@ -1288,8 +1290,8 @@ def test_a_row_copies_a_reranker_s_name_only_in_the_form_a_row_keeps(op: str) ->
     """Fails when the row of a search holds another entry under `rerank` than the name
     the call sent, whole, for a name of at most 200 characters of letters, digits and
     `._:/-`; when it holds an entry for a name its field takes that has a space, a comma,
-    201 characters or white space around it; or when the digest of the call's arguments
-    leaves such a name out."""
+    201 characters, a letter outside ASCII or white space before or after it; or when the
+    digest of the call's arguments leaves such a name out."""
     model = _input(op)
     sent = {"question" if op == "code.ask" else "query": "q"}
     plain = project_args(sent, model)
@@ -1316,8 +1318,8 @@ def test_every_reranker_name_the_code_defines_is_one_a_row_keeps() -> None:
     """Fails when a row would hold no entry for a reranker's name the code or a setting
     defines: the empty name, `none`, a builtin alone, `builtin:local` with a pinned alias,
     the default of a search's reranker setting, or a configured endpoint's name of 64
-    characters with a `_` and a `-`."""
-    endpoint = "e" * 31 + "_-" + "e" * 31
+    characters with an upper-case letter, a digit, a `_` and a `-`."""
+    endpoint = "E" + "e" * 30 + "_-" + "e" * 30 + "9"
     assert len(endpoint) == 64 and RERANK_NAME_RE.fullmatch(endpoint)
     names = [
         "",
