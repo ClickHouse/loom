@@ -1565,11 +1565,11 @@ The same alias read and head reads also look for the item each namespace asserti
 stores at the address the link's rows are read from, by that address's key and stored
 forms. It decides no end: the link's edge is masked under it
 ([field classes](sharing.md#field-classes)) when the reader may read it and an item of
-its namespace that asserts the link. The address of a row the item read itself asserts
-is looked up only where a row of the same relation, direction and other end key carries
-an attribute: an edge with none holds no text to mask. Nothing is looked for at the
-address of an entity, a board, a finding's record or a decision. A page whose ends are
-no items makes the two reads for it.
+its namespace that asserts the link. A row the item read itself asserts names its address
+for this lookup only where a row of the same relation, direction and other end key
+carries an attribute: an edge with none holds no text to mask. Nothing is looked for at
+the address of an entity, a board, a finding's record or a decision. A page whose ends
+are no items makes the two reads for it.
 
 Each end key is bound as one parameter of its arm, 128 arms to a statement. The alias
 keys and a namespace's head addresses are cut to what one form field carries

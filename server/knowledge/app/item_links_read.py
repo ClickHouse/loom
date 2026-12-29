@@ -1192,7 +1192,7 @@ def _ends(rows: Sequence[EndRow], seed: SeedRef) -> dict[LinkKey, EndRef]:
     from (`EndRef.listed`), where it may name a document: as the rows of each asserting
     item other than the seed name it, and as the seed's own rows name it where a row of
     the link carries an attribute. The seed's rows of a link with none list nothing, as
-    its edge holds no text to mask (`masked_under`)."""
+    its rows hold no text to mask (`masked_under`)."""
     own = frozenset(seed.keys)
     # the links that hold text to mask: a row of each carries an attribute
     noted = {r.link for r in rows if r.attributes}
