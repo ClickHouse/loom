@@ -314,10 +314,26 @@ def _ambiguous_recipient(
 
 @dataclass(frozen=True, slots=True)
 class Evidence:
-    """Postings for the observation and both actions, reused only at a disputed call."""
+    """Terms for the observation and actions, with postings to check a disputed call."""
 
     docs: tuple[Document, ...]
     words: Set[bytes]
+    observation: Set[bytes] = frozenset()
+
+    def supports_both(self, lead: _File, distinct: tuple[Set[bytes], Set[bytes]]) -> bool:
+        # A large caller can mention each action in a different, unrelated routine.
+        first = (lead.left.code_terms & distinct[0]) - self.observation
+        second = (lead.right.code_terms & distinct[1]) - self.observation
+        if not first or not second:
+            return False
+        # The report can match a definition while both actions occur together
+        # further down. Keep that passage if it shares an action with the report.
+        joint = lead.whole.code_terms
+        if not joint & (first | second):
+            return False
+        return bool(
+            (joint & first and joint & second) or lead.left.supported & lead.right.supported
+        )
 
     def covered(self, caller: str, sites: set[int], target: _File) -> bool:
         doc = next((d for d in self.docs if d.path == caller), None)
@@ -432,6 +448,8 @@ def _choose(
         if lead.left.local == lead.right.local == 1 and any(
             p.file.context > 0 and p.competing_call for p in ranked
         ):
+            return ()
+        if evidence is not None and not evidence.supports_both(lead, distinct):
             return ()
         return (lead.whole.path,)
     return ()

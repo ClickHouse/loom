@@ -27420,6 +27420,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_ask_premise_check.py` check N's side, and the mixed-version gate
       does not check this rule.
 
+1081. **A per-item decision is reviewed only by people its item's list admits** (no
+      migration; `decision_review_rights`). N reviews a per-item decision by id, offers it to
+      an admitted writer of the collection or a person who took part in the item it governs
+      from, refuses every action `no_reviewer` when no one the list admits may review it, and
+      serves an owner the list no longer admits as a name alone. N-1 answers a review of a
+      per-item id as missing and lists no per-item decision in `decision.review_queue`, so a
+      review that lands on N-1 refuses rather than acts. N-1 does not know the queue kind
+      `owner_unadmitted`, which it refuses 422, nor the worklist kind
+      `decision_owner_unadmitted`, which it names in `unknown_kinds`: the dashboard counts it
+      as unknown and shows its line, whose button sends the kind, only from N's answer. N-1
+      sends no `review_rule`, `access`, `no_reviewer_count` or `no_reviewer_capped`, and each
+      reads as its default.
+      N-1 lists `decision_owner_inactive` to writers alone, so a reader below writer whose
+      call lands there finds it in `not_listed` with `cause: role`. An N-1 write of a per-item
+      decision stores its owner's person keys whatever the list says. N does not trust a
+      stored owner: it checks the list at every read and serves such an owner as a name alone,
+      so nothing an N-1 write stored reaches a person the list refuses through N. A rollback
+      leaves nothing behind, since N writes no new column or row.
+      `tests/unit/test_decision_review_rights.py` checks the rules and the owner on write and
+      read; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

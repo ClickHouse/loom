@@ -50615,6 +50615,17 @@ impl DecisionRecordInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DecisionReviewOutputReviewRule {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "writer")]
+    Writer,
+    #[serde(rename = "participant")]
+    Participant,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DecisionReviewOutput {
@@ -50643,6 +50654,8 @@ pub struct DecisionReviewOutput {
     pub reopened: bool,
     #[serde(default = "default_decision_review_output_as_admin")]
     pub as_admin: bool,
+    #[serde(default = "default_decision_review_output_review_rule")]
+    pub review_rule: DecisionReviewOutputReviewRule,
     #[serde(default = "default_decision_review_output_stored_people")]
     pub stored_people: Option<DecisionPeopleOut>,
 }
@@ -51128,6 +51141,15 @@ pub struct ReturnedOut {
     pub by_you: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum QueueRowAccess {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "per_item")]
+    PerItem,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct QueueRow {
@@ -51192,6 +51214,8 @@ pub struct QueueRow {
     pub proposed_revision: Option<ProposedRevisionOut>,
     #[serde(default = "default_queue_row_returned")]
     pub returned: Option<ReturnedOut>,
+    #[serde(default = "default_queue_row_access")]
+    pub access: QueueRowAccess,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -51204,6 +51228,10 @@ pub struct DecisionReviewQueueOutput {
     pub participant_items: Integer,
     #[serde(default = "default_decision_review_queue_output_older_total")]
     pub older_total: Integer,
+    #[serde(default = "default_decision_review_queue_output_no_reviewer_count")]
+    pub no_reviewer_count: Integer,
+    #[serde(default = "default_decision_review_queue_output_no_reviewer_capped")]
+    pub no_reviewer_capped: bool,
     #[serde(default = "default_decision_review_queue_output_next_cursor")]
     pub next_cursor: String,
     #[serde(default = "default_decision_review_queue_output_degraded")]
@@ -51238,6 +51266,8 @@ pub enum DecisionReviewQueueInputKind {
     PeopleLead,
     #[serde(rename = "owner_inactive")]
     OwnerInactive,
+    #[serde(rename = "owner_unadmitted")]
+    OwnerUnadmitted,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
