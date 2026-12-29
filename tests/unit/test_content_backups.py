@@ -1101,7 +1101,7 @@ async def test_a_warehouse_whose_shards_a_restore_replaced_is_not_checked(
 
 
 async def test_a_replaced_shards_database_left_on_its_service_is_reported(
-    checked: list[str], monkeypatch: pytest.MonkeyPatch
+    checked: list[str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     found = _registry(
         {6: "ours", 7: "ours", 8: "ours", 9: "cloud-a", 10: "gone"},
@@ -1138,7 +1138,9 @@ async def test_a_replaced_shards_database_left_on_its_service_is_reported(
     started = time.monotonic()
     # A service that does not answer has nothing to report, and the doctor's other findings
     # do not wait on it.
-    assert await app.findings() == [
+    with caplog.at_level(logging.INFO, logger=app.__name__):
+        reported = await app.findings()
+    assert reported == [
         (
             app.FAIL,
             "content warehouse cloud-a: its ClickHouse Cloud service backs up every 48 h, "
@@ -1152,6 +1154,9 @@ async def test_a_replaced_shards_database_left_on_its_service_is_reported(
     ]
     assert time.monotonic() - started < 5
     assert asked == [6, 7, 10]
+    # The log tells a timeout from a refusal.
+    assert "replaced shard 7 not read: OSError('connection refused')" in caplog.text
+    assert "replaced shard 10 not read: TimeoutError()" in caplog.text
 
 
 async def test_a_warehouse_loom_backs_up_with_no_destination_refuses_the_boot(

@@ -115,7 +115,13 @@ def _cmd_restore(args: argparse.Namespace) -> int:
 
         try:
             if args.dry_run:
-                found = await content_restore.plan(args.shard, args.org, args.backup)
+                found = await content_restore.plan(
+                    args.shard,
+                    args.org,
+                    warehouse=args.warehouse,
+                    database=args.database,
+                    backup=args.backup,
+                )
                 print(json.dumps(found, indent=2))
                 return 0
             if args.writer:

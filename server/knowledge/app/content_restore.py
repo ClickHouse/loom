@@ -160,14 +160,16 @@ def _source(shard: Shard, name: str) -> str:
     return dest.target(f"{content_backups.shard_path(settings.cell_number, shard.shard)}/{name}")
 
 
-async def plan(shard_id: int, org: str = "", backup: str = "") -> dict[str, Any]:
+async def plan(
+    shard_id: int, org: str = "", *, warehouse: str = "", database: str = "", backup: str = ""
+) -> dict[str, Any]:
     """What a run of shard `shard_id` (one org's namespaces when `org` is named) would
     restore, from which backup, and the step an unfinished run resumes after; on a shard a
     whole shard's restore replaced, what its database still holds (`_drop_lost`): a dry
-    run's answer, which writes nothing."""
+    run's answer, which writes nothing and refuses what `--apply` refuses."""
     shard = await content_directory.get_shard(shard_id)
     run = await store.open_run(shard_id, org)
-    if not org and _end_only(shard, run, backup):
+    if not org and _end_only(shard, run, warehouse=warehouse, database=database, backup=backup):
         return {
             "shard": shard_id,
             "target": (await store.restores()).replaced.get(shard_id, 0),
@@ -187,13 +189,13 @@ async def plan(shard_id: int, org: str = "", backup: str = "") -> dict[str, Any]
     }
 
 
-def _end_only(shard: Shard, run: Run | None, *given: str) -> bool:
+def _end_only(shard: Shard, run: Run | None, *, warehouse: str, database: str, backup: str) -> bool:
     """Whether a whole shard's run on `shard` does only the last step of the finished
     restore that replaced it, again: a replaced shard is not restored again, so a
-    `--warehouse`, `--database` or `--backup` (`given`) is refused."""
+    `--warehouse`, `--database` or `--backup` is refused."""
     if run is not None or shard.state != content_directory.REPLACED:
         return False
-    if any(given):
+    if warehouse or database or backup:
         raise ShardRefused(
             f"shard {shard.shard} was replaced by a restore already: a run without "
             "--warehouse, --database or --backup removes what its database still holds"
@@ -606,7 +608,7 @@ async def restore_shard(
     ch.set_query_tag("content_restore")
     lost = await content_directory.get_shard(shard_id)
     run = await store.open_run(shard_id, "")
-    if _end_only(lost, run, warehouse, database, backup):
+    if _end_only(lost, run, warehouse=warehouse, database=database, backup=backup):
         target = (await store.restores()).replaced.get(shard_id, 0)
         return Report("", shard_id, target, left_over=await _drop_lost(lost))
     warehouse, database = await _target_of(run, lost, warehouse, database)
@@ -650,13 +652,20 @@ async def restore_shard(
 async def _drop_lost(lost: Shard, *, remove: bool = True) -> str:
     """Remove what the replaced shard `lost`'s database holds where its service still
     answers, as a move drops its source copy: no erasure, org deletion or pass reaches a
-    replaced shard, so its rows would outlive them (`leftover`). What is left, with what
-    removes it, '' for nothing: all of it where `remove` is False (a dry run), and where its
-    `placement` table was not read, since whether another cell's namespaces serve from it is
-    then not known."""
+    replaced shard, so its rows would outlive them (`leftover`). Returns what is left with
+    what removes it, which a run (`remove` set) also logs:
+
+    - '' when the database holds nothing of this cell, or the run removed it;
+    - all of it on a dry run;
+    - all of it where its `placement` table was not read: whether another cell's
+      namespaces serve from it is then not known, so the run keeps it;
+    - the error, where its service did not answer.
+    """
     try:
         left = await leftover(lost)
-        if left is not None and remove and not left.unread:
+        if left is None:
+            return ""
+        if remove and not left.unread:
             await left.remove()
             if left.shared:
                 log.warning(
@@ -667,16 +676,15 @@ async def _drop_lost(lost: Shard, *, remove: bool = True) -> str:
                     lost.shard,
                     lost.warehouse,
                 )
-            left = None
+            return ""
+        text = left.describe()
     except Exception as e:  # noqa: BLE001 — a lost service need not answer; the run ends
         text = (
             f"database {lost.database} of replaced content shard {lost.shard} on warehouse "
             f"{lost.warehouse} not read or removed ({e}): `loom doctor` names what is left "
             "once its service answers"
         )
-    else:
-        text = "" if left is None else left.describe()
-    if remove and text:
+    if remove:
         log.warning("content restore: %s", text)
     return text
 

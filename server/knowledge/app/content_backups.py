@@ -334,7 +334,7 @@ async def _still_held(shard: Shard) -> str:
         async with asyncio.timeout(_PROBE_S):
             left = await content_restore.leftover(shard)
     except Exception as e:  # noqa: BLE001 — a replaced shard's service need not answer
-        log.info("content backups: replaced shard %d not read: %s", shard.shard, e)
+        log.info("content backups: replaced shard %d not read: %r", shard.shard, e)
         return ""
     return "" if left is None else left.describe()
 

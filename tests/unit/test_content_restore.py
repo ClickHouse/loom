@@ -11,6 +11,8 @@ tests/integration/test_content_restore_pg.py restores on ClickHouse and Postgres
 
 from __future__ import annotations
 
+import argparse
+import asyncio
 import contextlib
 import dataclasses
 import logging
@@ -21,6 +23,7 @@ from typing import Any
 
 import pytest
 
+from server.cli import content as content_cli
 from server.clients import clickhouse_cloud
 from server.core import ch, content_backups, content_directory, content_placement, pg
 from server.core.content_backups import Backup
@@ -467,9 +470,8 @@ async def test_a_cloud_restore_drops_only_the_other_shards_it_brought(
     assert [[e.state for e in f] for f in fenced] == [["restoring"]]
 
 
-async def test_a_replaced_shard_is_not_restored_again(
-    warehouses: dict[str, Any], lost_database: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _replace_lost(warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shard 5 replaced by shard 9 in a finished whole shard's restore."""
     replaced = dataclasses.replace(LOST, state=content_directory.REPLACED)
     target = Shard(9, "pooled", "", "old", "shard_5_r5", "active", 1 << 40)
     warehouses["registry"] = _registry([replaced, target], old="svc-old", new="svc-new")
@@ -482,12 +484,18 @@ async def test_a_replaced_shard_is_not_restored_again(
 
     monkeypatch.setattr(store, "open_run", open_run)
     monkeypatch.setattr(store, "restores", restores)
+
+
+async def test_a_replaced_shard_is_not_restored_again(
+    warehouses: dict[str, Any], lost_database: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _replace_lost(warehouses, monkeypatch)
     for given in ({"warehouse": "new"}, {"database": "copy"}, {"backup": "b1"}):
         with pytest.raises(ShardRefused, match="shard 5 was replaced by a restore already"):
             await restore.restore_shard(5, **given)
-    # Its dry run answers as `--apply` would.
-    with pytest.raises(ShardRefused, match="shard 5 was replaced by a restore already"):
-        await restore.plan(5, backup="b1")
+        # Its dry run answers as `--apply` would.
+        with pytest.raises(ShardRefused, match="shard 5 was replaced by a restore already"):
+            await restore.plan(5, **given)
     # A run with none of them does the finished run's last step again: its dry run names
     # what its database still holds, and the run drops it.
     found = await restore.plan(5)
@@ -497,6 +505,22 @@ async def test_a_replaced_shard_is_not_restored_again(
     report = await restore.restore_shard(5)
     assert (report.target, report.namespaces, report.left_over) == (9, 0, "")
     assert warehouses["dropped"] == [("old", "shard_5")]
+
+
+def test_the_command_refuses_a_replaced_shards_flags_in_a_dry_run_too(
+    warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _replace_lost(warehouses, monkeypatch)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(content_cli, "run_connected", lambda work, **_: asyncio.run(work(None)))
+    parser = argparse.ArgumentParser()
+    content_cli._add_content_parser(parser.add_subparsers(dest="cmd"))
+    for given in (["--warehouse", "new"], ["--database", "copy"], ["--backup", "b1"]):
+        for mode in ("--dry-run", "--apply"):
+            args = parser.parse_args(["content", "restore", "--shard", "5", *given, mode])
+            assert args.func(args) == 1
+            assert "shard 5 was replaced by a restore already" in capsys.readouterr().err
+    assert warehouses["dropped"] == []
 
 
 @pytest.fixture
