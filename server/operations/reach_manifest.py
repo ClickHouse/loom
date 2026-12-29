@@ -1023,6 +1023,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.source.consolidate": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.source.exclude": (
         "sdk_method",
         "dashboard",

@@ -326,6 +326,7 @@ OpName = Literal[
     "knowledge.search",
     "knowledge.source.add",
     "knowledge.source.check",
+    "knowledge.source.consolidate",
     "knowledge.source.exclude",
     "knowledge.source.held",
     "knowledge.source.import_archive",
@@ -969,6 +970,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.search",
     "knowledge.source.add",
     "knowledge.source.check",
+    "knowledge.source.consolidate",
     "knowledge.source.exclude",
     "knowledge.source.held",
     "knowledge.source.import_archive",
@@ -4577,6 +4579,20 @@ OPS: dict[str, OpSpec] = {
         30000,
         False,
         False,
+    ),
+    "knowledge.source.consolidate": OpSpec(
+        "knowledge.source.consolidate",
+        "KnowledgeSourceConsolidateInput",
+        "KnowledgeSourceConsolidateBody",
+        "KnowledgeSourceConsolidateOutput",
+        False,
+        "org_admin",
+        "experimental",
+        10000,
+        True,
+        False,
+        client_timeout_s=300,
+        replays=False,
     ),
     "knowledge.source.exclude": OpSpec(
         "knowledge.source.exclude",
@@ -30431,6 +30447,81 @@ class KnowledgeSourceCheckOutput(TypedDict, total=False):
     transcription_unread: NotRequired[bool]
 
 
+class KnowledgeSourceConsolidateInput(TypedDict, total=False):
+    "Consolidate registrations of one upstream tenant into one: `survivor` stays and each"
+
+    org: Required[str]
+    survivor: Required["KnowledgeSourceRegistration"]
+    retiring: Required[list["KnowledgeSourceRegistration"]]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[str]
+    extend: NotRequired[bool]
+    keep_reason: NotRequired[str]
+
+
+class KnowledgeSourceConsolidateBody(TypedDict, total=False):
+    "Consolidate registrations of one upstream tenant into one: `survivor` stays and each"
+
+    org: NotRequired[str]
+    survivor: Required["KnowledgeSourceRegistration"]
+    retiring: Required[list["KnowledgeSourceRegistration"]]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[str]
+    extend: NotRequired[bool]
+    keep_reason: NotRequired[str]
+
+
+class KnowledgeSourceConsolidateOutput(TypedDict, total=False):
+    org: Required[str]
+    survivor: Required["KnowledgeSourceRegistration"]
+    dry_run: Required[bool]
+    retiring: NotRequired[list["ConsolidateRetiring"]]
+    losing_reach: NotRequired[list[str]]
+    losing_reach_truncated: NotRequired[bool]
+    losing_reach_count: NotRequired[int]
+    offers: NotRequired[list["ConsolidateGrantOffer"]]
+    preview_sha256: NotRequired[str]
+
+
+class ConsolidateRetiring(TypedDict, total=False):
+    "One retiring registration: what it holds against the survivor and what the confirm"
+
+    namespace: Required[str]
+    name: Required[str]
+    items: NotRequired[int]
+    shared: NotRequired[int]
+    only_here: NotRequired[int]
+    only_here_named: NotRequired[list[str]]
+    only_here_named_truncated: NotRequired[bool]
+    labelled_rows: NotRequired[int]
+    labelled_rows_truncated: NotRequired[bool]
+    decisions: NotRequired[int]
+    decisions_kept: NotRequired[int]
+    extendable: NotRequired[bool]
+    outcome: NotRequired[Literal["retire", "extend", "keep"]]
+    done: NotRequired[bool]
+
+
+class ConsolidateGrantOffer(TypedDict, total=False):
+    "A grant that keeps readers of a retiring copy reading: confirm it with grants.create"
+
+    namespace: Required[str]
+    subject: Required[str]
+    role: NotRequired[Literal["viewer"]]
+    keeps: NotRequired[int]
+    opens: NotRequired[list["ConsolidateOpened"]]
+    opens_truncated: NotRequired[bool]
+    renewal: NotRequired["GrantRenewalPreview"]
+
+
+class ConsolidateOpened(TypedDict, total=False):
+    "Another source an offered grant opens, and its items."
+
+    namespace: Required[str]
+    name: Required[str]
+    items: NotRequired[int]
+
+
 class KnowledgeSourceExcludeInput(TypedDict, total=False):
     "Keep documents of one source out of it, or let them back in. `add` and `remove`"
 
@@ -31674,7 +31765,7 @@ class KnowledgeSourceListOrgInput(TypedDict, total=False):
     "Every source of the org, a page at a time, for an org admin."
 
     org: Required[str]
-    rows: NotRequired[Literal["synced", "live"]]
+    rows: NotRequired[Literal["synced", "live", "duplicates"]]
     page_size: NotRequired[int]
     cursor: NotRequired[Optional[str]]
     states: NotRequired[
@@ -31687,7 +31778,7 @@ class KnowledgeSourceListOrgBody(TypedDict, total=False):
     "Every source of the org, a page at a time, for an org admin."
 
     org: NotRequired[str]
-    rows: NotRequired[Literal["synced", "live"]]
+    rows: NotRequired[Literal["synced", "live", "duplicates"]]
     page_size: NotRequired[int]
     cursor: NotRequired[Optional[str]]
     states: NotRequired[
@@ -31706,6 +31797,7 @@ class KnowledgeSourceListOrgOutput(TypedDict, total=False):
     set_changed: NotRequired[Optional[bool]]
     sources: NotRequired[list["OrgSourceRow"]]
     live: NotRequired[list["OrgLiveRow"]]
+    duplicates: NotRequired[list["OrgDuplicateRow"]]
     next: NotRequired[Optional["NextCall"]]
     totals: NotRequired[Optional["OrgSourceTotals"]]
     sync_concurrency: NotRequired[Optional[int]]
@@ -31742,6 +31834,27 @@ class OrgLiveRow(TypedDict, total=False):
     opened_at: NotRequired[Optional[str]]
     outcomes_24h: NotRequired[dict[str, int]]
     org_cap: NotRequired[int]
+
+
+class OrgDuplicateRow(TypedDict, total=False):
+    "A registration of an upstream tenant that another active registration of the org"
+
+    namespace: Required[str]
+    name: Required[str]
+    kind: Required[str]
+    tenant: Required[str]
+    access: Required[Literal["namespace", "mirrored", "observed"]]
+    duplicate_reason: NotRequired[str]
+    others: NotRequired[list["OrgDuplicateOther"]]
+    hidden: NotRequired[int]
+
+
+class OrgDuplicateOther(TypedDict, total=False):
+    "Another registration of a duplicate's tenant, in a namespace you read."
+
+    namespace: Required[str]
+    name: Required[str]
+    duplicate_reason: NotRequired[str]
 
 
 class OrgSourceTotals(TypedDict, total=False):
@@ -33587,6 +33700,9 @@ class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
     copies: NotRequired[int]
     access_stale: NotRequired[int]
     readers: NotRequired[int]
+    losing_reach: NotRequired[list[str]]
+    losing_reach_truncated: NotRequired[bool]
+    decisions: NotRequired[Optional["DecisionSwitchPreview"]]
     mailboxes: NotRequired[Optional[list["KnowledgeSourceMailbox"]]]
     preview_sha256: NotRequired[str]
     paths: NotRequired[list["KnowledgeSourcePathOffer"]]
@@ -33594,6 +33710,12 @@ class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
     reader_count: NotRequired[Optional[int]]
     ack_hash: NotRequired[str]
     spec: NotRequired[Optional["WorkerSpecSummary"]]
+
+
+class DecisionSwitchPreview(TypedDict, total=False):
+    "The decisions mined from a source's copies that a switch of its access concerns."
+
+    move: NotRequired[int]
 
 
 class WorkerSpecSummary(TypedDict, total=False):

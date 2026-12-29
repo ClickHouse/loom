@@ -60,8 +60,9 @@ class _Orgs:
         self.seq = 0
         self.required = False
         self.acks: list[tuple[str, int]] = []
-        # the window_s of each enrollment and acknowledgement
+        # the window_s and quiet_s of each enrollment and acknowledgement
         self.windows: list[float] = []
+        self.quiets: list[float] = []
         # loom.cell_readers: participant -> (read_at on `clock`, orgs_seq)
         self.readers: dict[str, tuple[float, int]] = {}
         self.statements: list[str] = []  # every execute, in order
@@ -151,10 +152,12 @@ class _Orgs:
         if sql == org_registry._ENROLL:
             self.readers[args[0]] = (self.clock.t, 0)
             self.windows.append(args[1])
+            self.quiets.append(args[2])
             return "INSERT 0 1"
         assert sql == org_registry._ACK
         self.acks.append((args[0], args[1]))
         self.windows.append(args[2])
+        self.quiets.append(args[3])
         self.readers[args[0]] = (self.clock.t, args[1])
         return "INSERT 0 1"
 
@@ -1813,16 +1816,78 @@ async def test_a_mutation_in_flight_holds_the_acknowledgement_below_the_fence(
 
 
 @pytest.mark.asyncio
-async def test_enroll_and_acknowledge_write_the_processs_own_window(
+async def test_enroll_and_acknowledge_write_the_processs_own_window_and_quiet_bound(
     orgs: _Orgs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "ch_timeout_write_s", 60.0)
     orgs.write("x", "active")
     assert await cell.refresh()
     assert orgs.windows and set(orgs.windows) == {org_registry.fence_window() + 60.0}
+    quiet = org_registry.quiet_s()
+    assert set(orgs.quiets) == {quiet}
     monkeypatch.setattr(settings, "ch_timeout_write_s", 600.0)
+    monkeypatch.setattr(settings, "tenancy_mode_cache_s", 15)
     assert await cell.refresh()
     assert orgs.windows[-1] == org_registry.fence_window() + 600.0
+    assert orgs.quiets[-1] == org_registry.quiet_s()
+    assert orgs.quiets[-1] > quiet
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enrols", [False, True])
+async def test_a_failed_refresh_leaves_the_reader_row_younger_than_its_quiet_bound(
+    orgs: _Orgs, monkeypatch: pytest.MonkeyPatch, enrols: bool
+) -> None:
+    """A move takes a reader row older than the bound it records for a process that
+    stopped reading. Here every step of a refresh takes the pool's command timeout: each
+    half of a connection wait, BEGIN, every statement, COMMIT, and a failed block's
+    rollback and release. One refresh's acknowledgement fails, so it writes nothing, and
+    the next refresh enrolls a cache period later. The failed refresh comes a cache period
+    after the last acknowledgement and skips its enrolment, or later and enrolls
+    (`enrols`): the longer gap, from that enrolment, fails when a refresh takes one step
+    more than `quiet_s` counts."""
+    monkeypatch.setattr(settings, "tenancy_mode_cache_s", 1.0)
+    cache, step = settings.tenancy_mode_cache_s, pg.command_timeout_s()
+    orgs.write("acme", "active")
+    assert await cell.refresh()
+    transaction, failing = pg.transaction, True
+    enrolled: list[float] = []  # each enrolment's read_at
+
+    @contextlib.asynccontextmanager
+    async def _slow_transaction() -> AsyncIterator[_Orgs]:
+        orgs.clock.advance(3 * step)  # a place, the pool's connection, BEGIN
+        try:
+            async with transaction() as conn:
+                yield conn
+        except BaseException:
+            orgs.clock.advance(2 * step)  # the rollback, the release
+            raise
+        orgs.clock.advance(step)  # COMMIT
+
+    def _slow(call: Any) -> Any:
+        async def _statement(sql: str, *args: Any) -> Any:
+            if sql == org_registry._ACK and failing:
+                orgs.clock.advance(step)
+                raise TimeoutError("canceling statement due to statement timeout")
+            if sql == org_registry._ENROLL:
+                enrolled.append(orgs.clock.t)
+            found = await call(sql, *args)
+            orgs.clock.advance(step)
+            return found
+
+        return _statement
+
+    monkeypatch.setattr(pg, "transaction", _slow_transaction)
+    for name in ("execute", "fetch", "fetchval", "fetchrow"):
+        monkeypatch.setattr(orgs, name, _slow(getattr(orgs, name)))
+    orgs.clock.advance(org_registry.skip_window() if enrols else cache)
+    assert not await cell.refresh()
+    assert len(enrolled) == int(enrols)
+    [(last, _)] = orgs.readers.values()  # the acknowledgement's, or the enrolment's
+    failing = False
+    orgs.clock.advance(cache)
+    assert await cell.refresh()
+    assert org_registry.skip_window() < enrolled[-1] - last <= org_registry.quiet_s()
 
 
 @pytest.mark.asyncio

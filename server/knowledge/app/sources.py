@@ -2745,14 +2745,19 @@ def _fill_governance(
             entry.sync.reason = controls_domain.RULES_UNREADABLE
 
 
+# Why `disclosure_unread` is noted for a controls row that was read.
+_UNWRITTEN_DISCLOSURE: Final = "a stored value this build does not write"
+
+
 async def _fill_disclosure(
     org: str, namespace: str, found: list[KnowledgeSource], entries: list[Any]
 ) -> None:
     """The `disclosure` option of each mirrored source, from its stored controls
-    (`controls_domain.disclosure_of`): a mirrored source has no governance view to fill
-    the field from, and it is the one access that stores the option. One statement,
+    (`controls_domain.stored_disclosure`): a mirrored source has no governance view to
+    fill the field from, and it is the one access that stores the option. One statement,
     whatever the count, and none with no mirrored source. A failed read answers `off` for
-    each, never the default, which allows disclosure, and is noted in `degraded`."""
+    each, never the default, which allows disclosure, and is noted in `degraded`; so is a
+    stored value this build does not write, whose `off` is not the source's choice."""
     mirrored = [
         (src, entry)
         for src, entry in zip(found, entries, strict=True)
@@ -2768,7 +2773,10 @@ async def _fill_disclosure(
             entry.disclosure = "off"
         return
     for src, entry in mirrored:
-        entry.disclosure = controls_domain.disclosure_of(rows.get(src.name), src.source_id)
+        stored = controls_domain.stored_disclosure(rows.get(src.name), src.source_id)
+        if stored is None:
+            degradations.partial("knowledge.source", "disclosure_unread", _UNWRITTEN_DISCLOSURE)
+        entry.disclosure = stored or "off"
 
 
 async def _fill_controls(

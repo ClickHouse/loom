@@ -1150,6 +1150,13 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # `rebuild_bitmaps` builds for its holders, on `access_principal_groups`, a table
         # of the shard's database, which carries no projection.
         ("server/knowledge/store/vector_codes.py", "rebuild_bitmaps"): 1,
+        # Module constants of a content slice's training, on tables of the shard's
+        # database, none of which carries a projection: a training's deletes of every
+        # generation but the one it keeps (`delete_centres_but`, `delete_codes_but`, on
+        # `vector_centres` and `vector_codes`), and the centre rows a recompute replaced
+        # (`replace_centres`, on `vector_centres`). Outside the masking pass's hourly
+        # mutations: one pair a training, one a recompute.
+        ("server/knowledge/store/vector_codes.py", ""): 3,
         # The deployment move and instance absorb commands' own records, in the database
         # the store is configured with: rows of `deployment_moves` and `move_partitions`,
         # neither of which carries a projection.

@@ -1346,9 +1346,12 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   retry's replica count) included. A load other requests join (a fill of a process-wide
   cache or snapshot, a namespace's map of user corrections, the mentor's profile read)
   starts without the account, through `shared_context()`, `shared_work()`, `detached_task`
-  or, for the mentor's read, a context with `scan_slots.ACCOUNT` cleared, and counts on
-  none, so one request's refusal is never every caller's answer. Two such loads count on the
-  claim of the search that starts them: a single-flight load started with no context of its
+  or `background.shared_load_context`, and counts on none, so one request's refusal is never
+  every caller's answer. Through `shared_load_context` (the mentor's read, a centroid load)
+  a load also waits for Postgres as background work does, outside the request's cut. A
+  memory filter count is sent once at a time for each account: it counts on the search that
+  sends it, and no other search waits for it. Two other kinds of load count on the claim of
+  the search that starts them: any other single-flight load started with no context of its
   own (`SingleFlight.run`, `start`), which copies its starter's, and the recall-credit
   closer read below, which puts the account back. A streamed read is not counted: a mirror
   leg's candidates and the access-list groups of a search's facet counts stay open while the

@@ -826,9 +826,9 @@ async def test_a_write_over_several_namespaces_reads_their_sources_once(
         reads.append(names)
         return [src] if src.namespace in names else []
 
-    async def counting(org: str, namespaces: Any, adding: Any) -> Any:
+    async def counting(org: str, namespaces: Any, adding: Any, **kw: Any) -> Any:
         counted.append(list(namespaces))
-        return await widened(org, namespaces, adding)
+        return await widened(org, namespaces, adding, **kw)
 
     async def stamp(stale: list[cwa.Stale]) -> list[cwa.AckDue]:
         stamped.extend(s.src.namespace for s in stale)
