@@ -33,7 +33,12 @@ from server.core.document_formats import (
     names_of,
     read_format,
 )
-from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    NotFoundError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.knowledge.api.models_knowledge import (
     KnowledgeFormat,
     KnowledgeFormatsInput,
@@ -392,7 +397,8 @@ async def _mail_options(input: KnowledgeIngestInput) -> mail_rules.MailOptions:
     """What a mail upload's job is written for: the mailbox and the mail source it names,
     checked now, or with `own_mail` the caller's person, whose own threads it writes. 422
     when `mailbox` and `mail_source` are not sent together, and when a file is sent with
-    both or neither of a mailbox and `own_mail`; for a mailbox, 403 for a caller who is no
+    both or neither of a mailbox and `own_mail`; 403 `person_required` for `own_mail` from a
+    token that acts for no person; for a mailbox, 403 for a caller who is no
     admin of the namespace, before any source is read, as the source list shows a source's
     mailboxes to an admin alone; then 422 when the namespace has no mail source of that
     name, and when that source does not name the mailbox, whatever another mail source
@@ -414,7 +420,15 @@ async def _mail_options(input: KnowledgeIngestInput) -> mail_rules.MailOptions:
             field="own_mail",
         )
     if input.own_mail:
-        return mail_rules.MailOptions(person=person_behind(current_auth(), input.org).lower())
+        person = person_behind(current_auth(), input.org).lower()
+        if not person:
+            # No verified address to keep a thread by, so the job could only fail.
+            raise AuthInsufficientError(
+                "own_mail: this token acts for no person, so no thread is its own; sign in "
+                "or call with a personal token",
+                reason="person_required",
+            )
+        return mail_rules.MailOptions(person=person)
     # The threads become the source's copies, which every member of the mailbox reads.
     await source_ops.require_source_admin(
         input.org, input.namespace, "a namespace administrator uploads mail for a mailbox"

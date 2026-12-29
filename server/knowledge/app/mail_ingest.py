@@ -176,7 +176,11 @@ async def run_mail_job(job: Mapping[str, Any], data: bytes, cancelled: Cancel) -
     (`rules.Cancelled`, with the counts so far) once `cancelled` answers true before a
     thread, `no_threads` only when no thread is left past the bound either;
     `media_sources.SourceBusy` and `Deferred` leave it waiting, nothing of it written past
-    the threads it wrote, which its next run answers `unchanged`."""
+    the threads it wrote, which its next run answers `unchanged`. That run composes them
+    again, reading their HTML bodies through the extractor again: a thread is composed
+    before its write answers `unchanged`, and its stored revision, the file's hash, does
+    not say which sender rules composed it, so a skip by revision would keep a rule change
+    from reaching it when the file is uploaded again."""
     plan = rules.MailOptions.of(json_object(str(job["options"] or "")))
     if plan is None:
         raise JobFailed("unsupported_format", rules.UNQUEUED_TEXT)
@@ -374,29 +378,30 @@ async def _write_mailbox(
     access = await _list_of(turn, mailbox)
     senders = await gate.senders()
     wanted = await catalog_tags.wanted_for(src)
-    threads = await _not_excluded(turn, str(job["source_uri"]), threads, counts)
-    readings = await asyncio.to_thread(_readings, threads, senders)
+    kept = await _not_excluded(turn, str(job["source_uri"]), threads, counts)
+    readings = await asyncio.to_thread(_readings, [thread for thread, _id in kept], senders)
     now = utc_now()
     audit_part = functools.partial(_audit_uploaded, job, turn, mailbox)
     reads = asyncio.Semaphore(HTML_READS)
 
-    async def kept_in(item: tuple[rules.UploadThread, rules.Reading | None]) -> _Composed | None:
-        """The thread composed, once the source's retention keeps it in; None for one it
-        keeps out, or that has no part to compose."""
-        thread, reading = item
+    async def kept_in(
+        item: tuple[rules.UploadThread, str, rules.Reading | None],
+    ) -> _Composed | None:
+        """The thread composed as `document_id`, once the source's retention keeps it in;
+        None for one it keeps out, or that has no part to compose."""
+        thread, document_id, reading = item
         if reading is None or reading.last_at is None:
             return None
-        document_id = rules.mailbox_document_id(str(job["source_uri"]), thread.key)
         if await _kept_out(turn, copy_uri(src, document_id), reading.last_at):
             return None
         return await _composed(thread, reading, document_id, mailbox, senders, reads)
 
-    items = zip(threads, readings, strict=True)
+    items = ((t, document_id, r) for (t, document_id), r in zip(kept, readings, strict=True))
     async with (
         turns.mirror_scope(src, turn.home),
         contextlib.aclosing(_read_ahead(items, kept_in)) as ready,
     ):
-        async for (thread, reading), composed in ready:
+        async for (thread, _id, reading), composed in ready:
             if await cancelled():
                 raise rules.Cancelled(counts)
             # The source as read when the job started, against the clock again: an
@@ -457,10 +462,11 @@ async def _not_excluded(
     source_uri: str,
     threads: list[rules.UploadThread],
     counts: rules.Counts,
-) -> list[rules.UploadThread]:
+) -> list[tuple[rules.UploadThread, str]]:
     """`threads` less those whose copy the source's exclusion list keeps out, each refused
-    (`excluded`), as a put of it is admitted to nothing (`worker_originals.admit`); read
-    before any of them is composed or its HTML read."""
+    (`excluded`), as a put of it is admitted to nothing (`worker_originals.admit`), each
+    with the document id it is written as; read before any of them is composed or its
+    HTML read."""
     excluded = await turns.excluded_addresses(turn)
     kept = []
     for thread in threads:
@@ -468,7 +474,7 @@ async def _not_excluded(
         if assigned_uri(turn.src.source_id, document_id) in excluded:
             counts.refused.append(rules.refusal(thread, "excluded"))
         else:
-            kept.append(thread)
+            kept.append((thread, document_id))
     return kept
 
 

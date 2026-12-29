@@ -404,6 +404,18 @@ def test_a_mail_file_names_a_mailbox_or_the_uploaders_own_and_not_both(
     assert world.jobs == [] and submit.read == []
 
 
+def test_own_mail_from_a_token_that_acts_for_no_person_is_refused_at_submit(
+    world: World, submit: _Submit
+) -> None:
+    """Fails when a service account's or a bot's own upload is queued: with no verified
+    address to keep a thread by, its job could only fail `mail_not_own`."""
+    submit.person = ""
+    with pytest.raises(AuthInsufficientError, match="acts for no person") as refused:
+        _own(world, _mail_upload(world), source_uri=URI)
+    assert refused.value.extra["reason"] == "person_required"
+    assert world.jobs == []
+
+
 def test_only_a_namespace_admin_uploads_for_a_mailbox(
     world: World, submit: _Submit, monkeypatch: pytest.MonkeyPatch
 ) -> None:

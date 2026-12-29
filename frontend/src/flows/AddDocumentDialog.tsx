@@ -320,7 +320,7 @@ export function AddDocumentDialog({
   );
   const [stopping, setStopping] = useState(false);
   const { formats, settled: formatsRead } = useKnowledgeFormatsRead(identity, open);
-  // Replace writes the file as the document's next revision, and a mail file is one a thread.
+  // Replace writes the file as the document's next revision, and a mail file becomes one document a thread.
   const readAs = file ? fileVerdict(file, formats) : null;
   const verdict = readAs && replaceMode ? refuseMail(readAs, MAIL_UPLOAD_WORDS.notReplaced) : readAs;
   // The options go with a file the server transcribes and nothing else: on any other it

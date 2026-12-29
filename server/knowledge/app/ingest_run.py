@@ -884,11 +884,11 @@ async def _run_mail(job: dict[str, Any]) -> str:
     """A mail upload's run (`mail_ingest.run_mail_job`): its file threaded and each thread
     written, the job then `ready`, or `partial` when a thread was refused or left past the
     bound, its coverage counting threads. A mail source that cannot take the threads now
-    leaves the job waiting (`_busy_for`), the attempt refunded, and its next run writes
-    again only what changed; a store that asks it to slow down waits as long as asked; a
-    cancel (`_cancelled`, read before each thread) ends it `cancelled` with the threads
-    written before it counted, and any other failure ends as a job's does
-    (`_after_failure`)."""
+    leaves the job waiting (`_busy_for`), the attempt refunded, and its next run composes
+    every thread again, HTML reads included, but writes again only what changed; a store
+    that asks it to slow down waits as long as asked; a cancel (`_cancelled`, read before
+    each thread) ends it `cancelled` with the threads written before it counted, and any
+    other failure ends as a job's does (`_after_failure`)."""
     from server.knowledge.app import mail_ingest  # it builds on the source worker turns
 
     busy_for = _busy_for(job)  # from the wait the job was taken after

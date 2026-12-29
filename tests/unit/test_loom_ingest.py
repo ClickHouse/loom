@@ -214,13 +214,20 @@ def test_a_file_is_titled_by_its_name_less_its_extension(name: str, title: str) 
 def test_a_mail_file_is_ingested_as_the_uploaders_own_threads(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Fails when a mail file goes without `own_mail`, which the server requires of one
-    sent for no mailbox, or a document that is not mail goes with it."""
+    """Fails when a file the server reads as mail goes without `own_mail`, which the server
+    requires of one sent for no mailbox, or a file it stores as text goes with it, which
+    the server names in `ignored_args` and the SDK raises on after the job is queued."""
     server = _Server(monkeypatch)
-    for name in ("mine.EML", "spec.md"):
+    sent = [
+        ("mine.EML", []),
+        ("spec.md", []),
+        ("archive.mbox", ["--format", "text"]),
+        ("notes.txt", ["--format", "mail"]),
+    ]
+    for name, flags in sent:
         (tmp_path / name).write_bytes(b"From: ana@example.com\n\nHello.\n")
-        assert loom_ingest.main([str(tmp_path / name), *_ID]) == 0
-    assert [body.get("own_mail") for body in server.ingests] == [True, None]
+        assert loom_ingest.main([str(tmp_path / name), *_ID, *flags]) == 0
+    assert [body.get("own_mail") for body in server.ingests] == [True, None, None, True]
 
 
 def test_the_document_flags_reach_the_ingest(

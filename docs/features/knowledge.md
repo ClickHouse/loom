@@ -13163,9 +13163,10 @@ cancels the job (`knowledge.ingest_cancel`), as the dashboard does.
 - **The uploader's own.** With `own_mail`, each thread keeps the messages one of the
   uploader's verified addresses sent or received in `To` or `Cc`, and the others are
   left out. A thread left with none is counted `not_own`; a file with no thread of theirs
-  fails `mail_not_own`. Each thread is written as the uploader's document, class
-  `imported`, labelled `user:<handle>` with their login handle so only they read it,
-  whichever address they sign in with, and erased with them.
+  fails `mail_not_own`. The submit refuses `own_mail` from a token that acts for no
+  person, such as a service account's (403 `person_required`). Each thread is written as
+  the uploader's document, class `imported`, labelled `user:<handle>` with their login
+  handle so only they read it, whichever address they sign in with, and erased with them.
 
 The steps, the dashboard's mailbox picker and a person's live mail are in [mail
 sources](../guides/mail-sources.md#uploading-mail).

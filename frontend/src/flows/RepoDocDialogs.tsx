@@ -85,7 +85,7 @@ export function RepoDocAddDialog({
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const formats = useKnowledgeFormats({ org, namespace }, open);
-  // A repository document is one document at one address, and a mail file one a thread.
+  // A repository document is one document at one address, and a mail file becomes one document a thread.
   const verdict = file ? refuseMail(fileVerdict(file, formats), MAIL_UPLOAD_WORDS.notRepoDoc) : null;
   const readable = readableFormats(formats, [MAIL_FORMAT]);
   // Closing (the card unmounts the dialog) stops the upload and the following.

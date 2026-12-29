@@ -7,9 +7,10 @@ server converts a `.vtt` or `.transcript.json` transcript itself) and
 publish the document's next revision. This CLI parses nothing: what a
 format becomes (sections, tables, page locators) is the extractor's,
 and a format no configured extractor serves fails the job with
-`format_unavailable`. A `.eml` or `.mbox` file is threaded as the
-uploader's own mail, which only they read. By default it waits for each
-job and prints how it ended.
+`format_unavailable`. A `.eml` or `.mbox` file, or one sent with
+`--format mail`, is threaded as the uploader's own mail, which only they
+read; `--format text` stores a mail file as one text document. By
+default it waits for each job and prints how it ended.
 
 Supported sources:
   - Local filesystem path
@@ -288,9 +289,15 @@ def _default_title(name: str) -> str:
     return "" if name.casefold().endswith(_SERVER_TITLED) else Path(name).stem
 
 
+def _reads_as_mail(args: argparse.Namespace, file: _File) -> bool:
+    """Whether the server reads the file as mail: by the declared --format, else by its
+    name, as the server reads a declared format first."""
+    return args.format == "mail" if args.format else file.filename.casefold().endswith(_MAIL)
+
+
 def _ingest_args(args: argparse.Namespace, file: _File) -> dict[str, Any]:
-    """`knowledge.ingest`'s fields for one file, past its upload_id. A mail file's threads
-    are the uploader's own (`own_mail`), which only they read."""
+    """`knowledge.ingest`'s fields for one file, past its upload_id. A file read as mail
+    has threads that are the uploader's own (`own_mail`), which only they read."""
     return {
         "source_uri": args.source_uri or file.source_uri,
         "title": args.title or _default_title(file.filename),
@@ -298,7 +305,7 @@ def _ingest_args(args: argparse.Namespace, file: _File) -> dict[str, Any]:
         "metadata": {"ingested_from": file.source_uri},
         "allow_partial": args.allow_partial,
         "options": {"format": args.format} if args.format else {},
-        **({"own_mail": True} if file.filename.casefold().endswith(_MAIL) else {}),
+        **({"own_mail": True} if _reads_as_mail(args, file) else {}),
     }
 
 

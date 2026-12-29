@@ -408,7 +408,9 @@ loom call knowledge.ingest --namespace support upload_id=<upload_id> \
 
 - `source_uri` names the upload: each thread's address is under it, so uploading the file
   again under the same `source_uri` rewrites the same threads, and a thread that did not
-  change answers `unchanged`.
+  change answers `unchanged`. A thread is composed before its write says so: a job that
+  waits for its source or is tried again composes the threads it already wrote again when
+  it resumes, and reads their bodies sent only as HTML through the extractor again.
 - An upload for a mailbox writes the threads as the source's own copies, under the
   mailbox's rules ([The rules](#the-rules), [Senders](#senders), [Terms](#terms)), so
   only a namespace admin sends one: anyone else is refused 403. On a mirrored source each
@@ -434,8 +436,9 @@ loom call knowledge.ingest --namespace support upload_id=<upload_id> \
   uploaded it, one row for each part, written as soon as the part is stored.
 - With `own_mail=true` in place of them, the file is the uploader's own: each thread
   keeps the messages one of their verified addresses sent or received, and it is read
-  only by its uploader. A file with no thread of theirs fails `mail_not_own`. A mail file
-  sent with neither, or with both, is refused 422 `mail_owner_needed`.
+  only by its uploader. A file with no thread of theirs fails `mail_not_own`, and a token
+  that acts for no person, such as a service account's, is refused 403 `person_required`.
+  A mail file sent with neither, or with both, is refused 422 `mail_owner_needed`.
 - A server a release behind does not thread mail: it stores the file as one text document
   every reader of the namespace reads and names `mailbox`, `mail_source` or `own_mail` in
   the answer's `ignored_args`. The SDKs raise their not-applied error for it; cancel that
