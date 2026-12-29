@@ -209,8 +209,10 @@ async def reads_named_namespace(
     writes the row of any other. With `notes` false it leaves none, for a check that only
     decides which rows an answer serves: the answer's own check of the rows it serves
     leaves the row. Either way the check keeps a platform grant's admission for its
-    `namespace.platform_access` row (`authz.check_authorized`), which such a caller keeps
-    off around it (`request_work.platform_access_unnoted`)."""
+    `namespace.platform_access` row (`authz.check_authorized`): a caller whose checks only
+    decide which rows a page reads it serves keeps it off around them, as an export's
+    naming of a person's rows runs inside `audit_pages.decided`, and one that checks the
+    rows it serves keeps it (`audit._caller_rows`)."""
     from server.auth import authz
 
     if not await authz.row_in_scope(org, namespace, authz.Role.VIEWER):

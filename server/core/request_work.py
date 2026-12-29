@@ -763,6 +763,31 @@ def drop_row_namespace() -> None:
         owner.mirror_marked = owner_marked
 
 
+@contextmanager
+def mirror_marks_held() -> Iterator[None]:
+    """Inside the block, a mark of a read of a mirror (`mark_mirrored`) holds only until it
+    ends: the call's mark returns to what it was, and its HTTP request's too unless another
+    call of the request marked it meanwhile, as `drop_row_namespace` returns them. For a
+    step that decides which of the rows it reads an answer serves, whose checks may read a
+    mirror for a row the answer leaves out: the answer marks what the rows it serves need
+    (`audit_label.answered`). Nothing changes outside a request."""
+    bag = _current.get()
+    if bag is None:
+        yield
+        return
+    owner = _http_owner.get()
+    marked, marks = bag.mirror_marked, bag.mirror_marks
+    owner_marked = owner is not None and owner.mirror_marked
+    owner_marks = owner.mirror_marks if owner is not None else 0
+    try:
+        yield
+    finally:
+        own = bag.mirror_marks - marks
+        bag.mirror_marked = marked
+        if owner is not None and owner.mirror_marks - owner_marks == own:
+            owner.mirror_marked = owner_marked
+
+
 def row_namespace() -> tuple[str, str] | None:
     """The pair `note_row_namespace` kept for this request; None when no handler check
     noted one, when `drop_row_namespace` dropped it, or outside a request."""
@@ -770,31 +795,48 @@ def row_namespace() -> tuple[str, str] | None:
     return bag.row_namespace if bag is not None else None
 
 
-# Set inside `platform_access_unnoted`, for the task and those it starts.
-_platform_unnoted: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "platform_access_unnoted", default=False
+# Inside `platform_access_held`: the set the platform grants' admissions made there go to,
+# for the task and those it starts, in place of the call's.
+_platform_held: contextvars.ContextVar[set[tuple[str, str]] | None] = contextvars.ContextVar(
+    "platform_access_held", default=None
 )
 
 
 @contextmanager
-def platform_access_unnoted() -> Iterator[None]:
-    """Keep no platform grant's admission made inside (`note_platform_access`), in this task
-    and the tasks it starts: for checks that only decide which of the rows a page reads it
-    serves, whose answer checks the rows it serves again."""
-    token = _platform_unnoted.set(True)
+def platform_access_held() -> Iterator[set[tuple[str, str]]]:
+    """Keep the platform grants' admissions made inside (`note_platform_access`) in the set
+    it yields rather than for the call, in this task and the tasks it starts: for a check
+    whose admissions are noted where its answer is used, as a label scope notes those of
+    its build each time a read takes it (`namespace_labels._note_taken`)."""
+    held: set[tuple[str, str]] = set()
+    token = _platform_held.set(held)
     try:
-        yield
+        yield held
     finally:
-        _platform_unnoted.reset(token)
+        _platform_held.reset(token)
+
+
+@contextmanager
+def platform_access_unnoted() -> Iterator[None]:
+    """Keep no platform grant's admission made inside (`platform_access_held`): for the
+    checks that only decide which of the rows a page reads it serves, whose answer checks
+    the rows it serves again (`audit_pages.decided`)."""
+    with platform_access_held():
+        yield
 
 
 def note_platform_access(org: str, namespace: str) -> None:
     """Keep that a platform grant admitted the caller on (org, namespace)
     (`authz._platform_grant_admits`): the call leaves one `namespace.platform_access` audit
     row per pair, however many checks admitted it. Kept also while diagnostics hide the
-    bag; nothing outside a request or inside `platform_access_unnoted`."""
+    bag; inside `platform_access_held`, kept in that block's set instead; nothing outside a
+    request."""
+    held = _platform_held.get()
+    if held is not None:
+        held.add((org, namespace))
+        return
     bag = _current.get()
-    if bag is not None and not _platform_unnoted.get():
+    if bag is not None:
         bag.platform_access.add((org, namespace))
 
 

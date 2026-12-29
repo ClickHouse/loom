@@ -979,10 +979,14 @@ class ItemsChecked(NamedTuple):
     """What a check of items answers a request: the items whose current list admits it,
     and of the rest, those whose list admits it but whose collection sets a limit the
     request's clamp refuses (`per_item_scope.refusing`), each with that limit's name,
-    which only the reader's own rows are read with."""
+    which only the reader's own rows are read with. `platform` maps each item asked whose
+    collection a platform grant admitted the caller on to that collection, so a request
+    that keeps the answer notes that access wherever it uses it
+    (`request_work.note_platform_access`)."""
 
     admitted: frozenset[ItemRef]
     clamped: Mapping[ItemRef, str] = MappingProxyType({})
+    platform: Mapping[ItemRef, str] = MappingProxyType({})
 
 
 # The check of a request's reader against each item's current list (`ItemsChecked`), or
@@ -1134,9 +1138,14 @@ class LabelScope:
     a request that serves no item and counts what it leaves out, the items of every set that
     carries items the check admits, whose other writers' rows, or every row, it leaves out.
     `clamped` names the limits that refuse the first. Each read that takes the scope counts
-    them all (`namespace_labels._note_taken`). The condition reads none of `shadows_unread`,
-    `items_unchecked`, `items_past_bound`, `withhold`, `uncounted`, `loaded`, `kept`,
-    `left_out` and `clamped`, so `cache_key` leaves them out. `kept_person_entries` maps a
+    them all (`namespace_labels._note_taken`). `platform_access` holds the (org, namespace)
+    pairs a platform grant admitted the caller on while the scope was built, its gate's and
+    its items' checks, which each read that takes the scope notes for the call
+    (`request_work.note_platform_access`), so a request whose first read of the scope kept
+    them off notes them where a later one takes it. The condition reads none of
+    `shadows_unread`, `items_unchecked`, `items_past_bound`, `withhold`, `uncounted`,
+    `loaded`, `kept`, `left_out`, `clamped` and `platform_access`, so `cache_key` leaves
+    them out. `kept_person_entries` maps a
     shadow to the kept person entries its readable sets carry, those read on the reader's
     own rows alone included, which those sets' ids fix: a read takes the caller's own kept
     rows only from a shadow whose sets hold its entry, or a capped one
@@ -1165,6 +1174,7 @@ class LabelScope:
     requested: Mapping[str, tuple[RequestedRow, ...]] = field(default_factory=dict)
     withhold: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
     shadows_only: bool = False
+    platform_access: frozenset[tuple[str, str]] = frozenset()
 
     @property
     def narrows(self) -> bool:

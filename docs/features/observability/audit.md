@@ -644,9 +644,16 @@ left out or not, and `system.query_log` attributes them to the op alone (`audit.
 with no request id in their `log_comment` or `query_id`. Their spans are not recorded, so
 `system.query_log` is where those reads are found. A failure the label filter meets is
 logged once the filter has run, and a check it could not verify marks the answer the
-server's. The label scopes it takes are noted for the run's record, and for the per-item
-entry of a snapshot's reply, only for the rows the page answers. What remains is the
-page's time: `app` and `handler` grow with the rows a page reads past.
+server's. What the filter's label scopes and item checks leave on the request is that of
+the rows the page answers: the scopes are noted for the run's record and for the per-item
+entry of a snapshot's reply, the answer is marked as one that read a mirror (which keeps
+the store parts out of its `Server-Timing`) only when a row it answers needs that mark,
+and a platform grant that admitted a check leaves its `namespace.platform_access` row only
+for the scope or item of a row the page answers. A `degraded` entry the filter's checks
+note is dropped: a check that failed serves no row. One note still comes from the rows
+left out, and fails closed: a count of left-out rows that failed while the filter took
+their scopes marks the snapshot's per-item entry as uncounted. What remains is the page's
+time: `app` and `handler` grow with the rows a page reads past.
 
 A `namespace.restore` row that names where its snapshot was taken (`source_org`,
 `source_namespace`) and a `procedure.fork` row, which names the namespace of the original

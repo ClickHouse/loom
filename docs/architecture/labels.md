@@ -2189,9 +2189,9 @@ check admits when every person its bindings name is on the list, is served no su
 No role reaches past the item's list: an admin of the collection the list leaves out is
 served neither the decision nor the row. The check marks nothing and runs as private
 work, so a refusal adds nothing to the answer's `Server-Timing`, and the answer is marked
-as one that read a mirror only when a row it answers names an item
-(`audit_label.answered`): a row the check admits that the page reads past and does not
-answer marks nothing. A check that cannot verify its answer, or fails, admits none. A
+as one that read a mirror only when a row it answers names an item or carries a label set
+its scope reads through items (`audit_label.answered`): a row the check admits that the
+page reads past and does not answer marks nothing. A check that cannot verify its answer, or fails, admits none. A
 build that does not read `items` judges the entry by its columns, which no label scope
 admits, and so serves the row to nobody. An entry that cannot be read serves the row to
 nobody, and a scope that cannot be loaded fails the call. A request with no caller reads
@@ -2201,9 +2201,19 @@ section and a snapshot's audit tail read on past the rows they leave out until t
 their size, so neither their count nor their end counts those rows, the cursor of the
 next page is sealed, so it holds no time or request id of a row left out, and the reads
 run as private work, so no `Server-Timing` part counts them; only the page's time grows
-with the rows it reads past. The label scopes the filter takes note on the request, for
-the run's record of its reads and a snapshot's per-item entry, only for the rows the page
-answers (`audit_pages.decided`)
+with the rows it reads past. What the filter leaves on the request is that of the rows
+the page answers (`audit_pages.decided`, `audit_label.answered`): the label scopes it
+takes are noted for the run's record of its reads and a snapshot's per-item entry; a mark
+of a read of a mirror its checks make holds only while it runs, and the answer marks what
+the rows it answers need (`LabelScope.per_item`, `LabelScope.own_only`); and a `degraded`
+entry its checks note is dropped. A platform grant that admits a scope's gate or item checks is kept on the scope
+(`LabelScope.platform_access`), and by item for an item check
+(`ItemsChecked.platform`), and leaves its `namespace.platform_access` row each time a read
+takes the scope (`namespace_labels._note_taken`), so the filter, which runs under
+`request_work.platform_access_unnoted`, leaves none, and the answer leaves those of the
+scopes and items of the rows it answers. A count of left-out rows that failed while the
+filter took a scope still marks a snapshot's per-item entry as uncounted, whichever row
+the scope was taken for (`per_item_scope.deciding`): the count fails closed
 ([reading the trail](../features/observability/audit.md#reading-the-trail)).
 
 ### The request ledger of labelled rows

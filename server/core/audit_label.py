@@ -38,8 +38,9 @@ for a request that serves the per-item rows its check admits and that is its cal
 read under no audience, the one read a per-item decision is served to
 (`install_copies_check`); a check that cannot answer, or no check, serves the row to
 nobody. The answer that serves such a row is marked as one that read a mirror
-(`answered`), once its rows are known: a row the check admits that the answer reads past
-and leaves out marks nothing. The item rides a label entry so that a build that does
+(`answered`), once its rows are known, as is one that serves a row whose label set its
+label scope reads through items: a row the check admits that the answer reads past and
+leaves out marks nothing. The item rides a label entry so that a build that does
 not read `ITEMS` judges it by its columns, which no label scope admits, serves the row to
 nobody, and serves no reader the entry (`without_labels`).
 """
@@ -58,7 +59,7 @@ from typing import Any, Final, NamedTuple
 from server.core import label_scope, naming, per_item_scope, request_work
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
-from server.core.label_scope import ItemRef
+from server.core.label_scope import ItemRef, LabelScope
 from server.core.logging_config import log_value
 from server.core.per_item_scope import Items, Rows
 
@@ -382,18 +383,39 @@ async def answered(org: str, subjects: Iterable[str]) -> None:
     """Note on the current request what the audit rows of `org` its answer serves need, by
     their subjects as stored, once those rows are known: the label scope of each target
     their labels name, taken again (the request's memo answers it), so what those scopes
-    let in and leave out is noted for the answer (`namespace_labels._note_taken`), and not
-    what the scopes of rows the answer read past and left out would note; and, when one
-    names an item (`ITEMS`), the mark of an answer that read a mirror: such a row is served
-    only once the item's current list admits the request (`served`), and a marked answer
-    carries no store part in its `Server-Timing`."""
+    let in and leave out, and the platform grants that admitted their checks, are noted for
+    the answer (`namespace_labels._note_taken`), and not what the scopes of rows the answer
+    read past and left out would note; the check of the items the rows name (`ITEMS`),
+    asked again so the platform grants that admitted it are noted (`_items_admitted`); and
+    the mark of an answer that read a mirror when a row names an item or carries a label
+    set its scope reads through items (`LabelScope.per_item`, `LabelScope.own_only`): such
+    a row is served only once the item's current list admits the request (`served`), and a
+    marked answer carries no store part in its `Server-Timing`."""
     parsed = [e for e in map(_entries, subjects) if e is not None]
-    for target in sorted(
+    targets = sorted(
         {naming.target_of(str(label["namespace"])) for e in parsed for label in e.labels}
+    )
+    scopes = {target: await label_scope.scope(org, [target]) for target in targets}
+    items = sorted({item for e in parsed for item in e.items})
+    if items:
+        collections = sorted({c for e in parsed for c in e.collections})
+        await _items_admitted(org, collections, items)
+    if items or any(
+        _reads_items(label, scopes[naming.target_of(str(label["namespace"]))])
+        for e in parsed
+        for label in e.labels
     ):
-        await label_scope.scope(org, [target])
-    if any(e.items for e in parsed):
         request_work.mark_mirrored()
+
+
+def _reads_items(label: Mapping[str, Any], scope: LabelScope) -> bool:
+    """Whether `scope` reads the label set of `label` through its items: one of its sets
+    that carry items (`LabelScope.per_item`) or read on the reader's own rows alone
+    (`LabelScope.own_only`). The set is read as `label_scope.admits` reads it."""
+    shadow, label_set = str(label["namespace"]), int(label.get("label_set_id", 0) or 0)
+    return label_set in scope.per_item.get(shadow, ()) or label_set in scope.own_only.get(
+        shadow, ()
+    )
 
 
 # What starts a `derived_from` reference to a document, which may name a per-item item.

@@ -232,19 +232,15 @@ async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditL
     branches, only to one `code.repos` lists them to.
 
     A page of `org_wide_pages` holds the rows of `limit` rows read, so which served rows
-    share one depends on the rows left out: the label filter and the answer run as a
-    page's label filter does (`audit_pages.decided`), and the answer's checks leave no
-    restricted-access row (`notes=False`), which `org_wide_pages` leaves once for each
-    namespace its pages name (`_note_named`). A check that could not be made still marks
-    the request."""
-
-    async def decide() -> tuple[list[audit_repo.AuditRow], list[AuditListRow]]:
-        served = await audit_pages.served(org, page)
-        return served, await _answered(org, served, notes=False)
-
-    served, rows = await audit_pages.decided(decide())
+    share one depends on the rows left out: the label filter runs as a page's does
+    (`audit_pages.decided`), and the answer as private work (`audit_pages.unseen`), whose
+    checks leave no restricted-access row (`notes=False`), which `org_wide_pages` leaves
+    once for each namespace its pages name (`_note_named`). The answer's checks, of served
+    rows alone, keep their platform-access rows and handler checks. A check that could not
+    be made still marks the request."""
+    served = await audit_pages.decided(audit_pages.served(org, page))
     await audit_label.answered(org, (r.subject for r in served))
-    return rows
+    return await audit_pages.unseen(_answered(org, served, notes=False))
 
 
 async def _note_named(org: str, rows: list[AuditListRow], noted: set[str]) -> None:

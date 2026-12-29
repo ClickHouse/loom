@@ -912,11 +912,10 @@ async def _naming(
     """The rows of `rows` whose subject, as the caller is answered it (`_as_answered`),
     names the user id `value` and none of the `earlier` ids in the part its stored row
     holds at the same place (`kept_as_stored`). The answers decide and are not served, so
-    their checks leave no restricted-access row (`notes=False`), no platform-access row
-    and no check a repeat of the call must pass: the page's answer checks the rows it
-    serves again."""
-    with request_work.platform_access_unnoted(), request_work.handler_checks_unnoted():
-        _, answered = await _as_answered(org, [], rows, notes=False)
+    their checks leave no restricted-access row (`notes=False`), and, run inside
+    `audit_pages.decided`, no platform-access row and no check a repeat of the call must
+    pass: the page's answer checks the rows it serves again."""
+    _, answered = await _as_answered(org, [], rows, notes=False)
     served: list[dict[str, object]] = []
     for row, shown in zip(rows, answered, strict=True):
         kept = kept_as_stored(str(row.get("subject")), str(shown.get("subject")))

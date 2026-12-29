@@ -11,7 +11,8 @@ cursor of the next page is sealed (`seal`), since at a bound it stands at the la
 which may be one left out. The page's reads, and the label filter, run as private work, so
 the statements and bytes its `Server-Timing` counts do not depend on the rows left out; its
 time does, as it reads past them. What the filter leaves on the request is what the rows it
-serves need (`decided`): the label scopes they name, a mark of a read of a mirror
+serves need (`decided`): the label scopes they name, with the platform-access rows of the
+grants that admitted those scopes' checks, a mark of a read of a mirror
 (`audit_label.answered`), and a check that could not be verified.
 
 A page of `loom.audit_log` read newest first (`filled`) reads whole writes (the rows of one
@@ -23,7 +24,7 @@ stored before the hash has none).
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from datetime import datetime
 from functools import partial
 from typing import Any
@@ -37,14 +38,16 @@ from server.core.diagnostics import private_work
 from server.core.errors import CursorInvalidError, ValidationError
 from server.core.hashing import sha256_text
 from server.insights.store.audit import AuditRow
+from server.observability import degradations
 
 # Where a page starts: strictly after the write of this (ts, request_id).
 Position = tuple[datetime, str]
 # Reads up to `limit` rows older than `before` (or only the rows of `write`), newest first:
 # `audit_repo.list_page` with the read's scope and filters bound.
 Read = Callable[..., Awaitable[list[AuditRow]]]
-# The rows of a read the caller is served, in order.
-Keep = Callable[[list[AuditRow]], Awaitable[list[AuditRow]]]
+# The rows of a read the caller is served, in order: a coroutine function, as `decided`
+# runs it.
+Keep = Callable[[list[AuditRow]], Coroutine[Any, Any, list[AuditRow]]]
 # The served rows so far -> (the page, whether a served row follows the page).
 Cut = Callable[[list[AuditRow]], tuple[list[AuditRow], bool]]
 
@@ -91,28 +94,48 @@ async def served(org: str, rows: list[AuditRow]) -> list[AuditRow]:
     return [r for r, kept in zip(rows, shown, strict=True) if kept]
 
 
-async def decided[T](work: Awaitable[T]) -> T:
-    """`work`'s answer: a step that decides which of the rows a page reads it serves (the
-    label filter, a person's export's naming), run so that what it leaves on the request
-    does not depend on the rows the page reads past. It runs as private work with the op
-    alone in its `log_comment` (`ch.op_named`), so its statements count in no
-    `Server-Timing` and its spans are not recorded; the label scopes it takes note nothing
-    on the request's per-item entry or served sets (`per_item_scope.deciding`,
-    `request_work.uncollected`), which the caller notes for the rows it answers
-    (`audit_label.answered`). What still reaches the request once it ends: a check it could
-    not verify marks the answer the server's (`note_answered_unverified`), since the row
-    left out for it may be one the caller is served, a count that failed marks the per-item
-    entry, and the records it logged are logged (`private_work`'s `logs_after`)."""
-    with (
-        per_item_scope.deciding(),
-        request_work.uncollected(),
-        private_work(logs_after=True),
-        op_named(),
-    ):
+async def unseen[T](work: Coroutine[Any, Any, T]) -> T:
+    """`work`'s answer, run as private work with the op alone in its `log_comment`
+    (`ch.op_named`): its statements count in no `Server-Timing` and its spans are not
+    recorded, and the records it logged are logged once it ends (`private_work`'s
+    `logs_after`). A check it could not verify still marks the answer the server's
+    (`note_answered_unverified`). For a step whose count of statements depends on the rows
+    a page reads past, as the answer of a page of rows read whole does (`audit._caller_rows`).
+    `work` is an unstarted coroutine, awaited inside the block: an awaitable already
+    running, such as a task, would run outside it."""
+    with private_work(logs_after=True), op_named():
         answer, unverified = await noting_unverified(work)
     if unverified:
         note_answered_unverified()
     return answer
+
+
+async def decided[T](work: Coroutine[Any, Any, T]) -> T:
+    """`work`'s answer: a step that decides which of the rows a page reads it serves (the
+    label filter, a person's export's naming), run so that what it leaves on the request
+    does not depend on the rows the page reads past. It runs unseen (`unseen`). The label
+    scopes it takes note nothing on the request's per-item entry or served sets
+    (`per_item_scope.deciding`, `request_work.uncollected`); a mark of a read of a mirror
+    its checks make holds only until it ends (`request_work.mirror_marks_held`), and a
+    `degraded` entry they note is dropped with it (`degradations.scoped`); the platform
+    grants that admit its checks leave no platform-access row
+    (`request_work.platform_access_unnoted`), and its checks no check a repeat of the call
+    must pass (`request_work.handler_checks_unnoted`). The caller notes those for the rows
+    it answers (`audit_label.answered`), whose label scopes replay their own
+    (`namespace_labels._note_taken`). What still reaches the request once it ends: a check
+    it could not verify marks the answer the server's (`note_answered_unverified`), since
+    the row left out for it may be one the caller is served, a count that failed marks the
+    per-item entry, and the records it logged are logged. `work` is an unstarted
+    coroutine, as for `unseen`."""
+    with (
+        per_item_scope.deciding(),
+        request_work.uncollected(),
+        request_work.mirror_marks_held(),
+        request_work.platform_access_unnoted(),
+        request_work.handler_checks_unnoted(),
+        degradations.scoped(),
+    ):
+        return await unseen(work)
 
 
 async def whole_writes(
