@@ -3382,6 +3382,7 @@ describe("ReviewQueue", () => {
   });
 
   it("finishes checking earlier decisions while browsing the same namespace", async () => {
+    toast.mockClear();
     const work = counted({ conflict: 1 });
     work.counts.names_replaced.capped = true;
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
@@ -3404,9 +3405,11 @@ describe("ReviewQueue", () => {
     await userEvent.click(screen.getByRole("button", { name: "To decide" }));
     expect(tabNames()).toEqual(["Conflicts1", "Upstream changes2"]);
     expect(screen.queryByRole("button", { name: "Recheck count" })).toBeNull();
+    expect(toast).not.toHaveBeenCalledWith("Review memories about 2 earlier decisions.", "ok");
   });
 
   it("rechecks earlier decisions alone and preserves the other worklist counts", async () => {
+    toast.mockClear();
     const work = counted({ conflict: 2, upstream_changed: 1 });
     work.counts.names_replaced.capped = true;
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
@@ -3424,6 +3427,7 @@ describe("ReviewQueue", () => {
       "names_replaced",
     ]);
     await waitFor(() => expect(tabNames()).toEqual(["Conflicts2", "Upstream changes3"]), WAIT);
+    expect(toast).toHaveBeenCalledWith("Review memories about 2 earlier decisions.", "ok");
     expect(screen.queryByText(/Counts unavailable for/)).toBeNull();
     expect(again).not.toBeInTheDocument();
     expect(useStore.getState().reviewWork[`${ORG}/ns-a`]).toMatchObject({
@@ -3623,7 +3627,74 @@ describe("ReviewQueue", () => {
     },
   );
 
+  it.each([
+    ["first", "omitted"],
+    ["last", "omitted"],
+    ["first", "offline"],
+    ["last", "offline"],
+    ["first", "capped"],
+    ["last", "capped"],
+    ["first", "role"],
+    ["last", "role"],
+    ["first", "refused"],
+    ["last", "refused"],
+  ] as const)("keeps a retry for earlier decisions when the newer poll finishes %s (%s)", async (order, cause) => {
+    const work = counted({ conflict: 1 });
+    work.counts.names_replaced.capped = true;
+    vi.mocked(readReviewWork).mockResolvedValue(work);
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    const again = await screen.findByRole("button", { name: "Recheck count" }, WAIT);
+    let finishClick = () => {},
+      finishPoll = () => {};
+    const next = counted({ conflict: 4 });
+    if (cause === "omitted" || cause === "role") {
+      delete next.counts.names_replaced;
+      if (cause === "role") next.hidden.push("names_replaced");
+      else next.unknown.push("names_replaced");
+    } else next.counts.names_replaced.capped = true;
+    vi.mocked(readReviewWork)
+      .mockReturnValueOnce(
+        new Promise((_, reject) => {
+          finishClick = () => reject(new ApiError({ status: 502 }));
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise((resolve, reject) => {
+          finishPoll = () =>
+            cause === "offline" || cause === "refused"
+              ? reject(new ApiError({ status: cause === "refused" ? 403 : 502 }))
+              : resolve(next);
+        }),
+      );
+    await userEvent.click(again);
+    invalidateShared("review_work:");
+    const poll = readReviewCounts({ org: ORG, namespace: "ns-a" }).catch(() => null);
+    const release = async () => {
+      finishPoll();
+      await poll;
+    };
+    if (order === "first") await act(release);
+    await act(async () => finishClick());
+    if (order === "last") await act(release);
+    if (cause === "role" || cause === "refused") {
+      expect(again).not.toBeInTheDocument();
+      if (cause === "role") expect(tabNames()).toEqual(["Conflicts4"]);
+      else expect(useStore.getState().reviewWork[`${ORG}/ns-a`]).toBe("failed");
+      return;
+    }
+    expect(again).toBeVisible();
+    expect(again).not.toHaveAttribute("aria-busy", "true");
+    expect(tabNames()).toContain(cause === "offline" ? "Conflicts" : "Conflicts4");
+    vi.mocked(readReviewWork).mockResolvedValueOnce(counted({ names_replaced: 3 }));
+    await userEvent.click(again);
+    expect(again).not.toBeInTheDocument();
+    expect(tabNames()).toContain(cause === "offline" ? "Upstream changes3+" : "Upstream changes3");
+  });
+
   it("keeps the earlier decisions count unknown on a failed or incomplete retry until a complete zero", async () => {
+    toast.mockClear();
     const work = counted({ conflict: 1 });
     work.counts.names_replaced.capped = true;
     vi.mocked(readReviewWork).mockResolvedValue(work);
@@ -3638,8 +3709,10 @@ describe("ReviewQueue", () => {
     expect(tabNames()).toEqual(["Conflicts1", "Upstream changes"]);
     expect(screen.getByText(/Counts unavailable for/)).toHaveTextContent("Upstream changes");
     vi.mocked(readReviewWork).mockResolvedValueOnce(counted({}));
+    expect(toast).not.toHaveBeenCalledWith("No memories need review for earlier decisions.", "ok");
     await userEvent.click(again);
     await waitFor(() => expect(tabNames()).toEqual(["Conflicts1"]), WAIT);
+    expect(toast).toHaveBeenCalledWith("No memories need review for earlier decisions.", "ok");
     expect(screen.queryByText(/Counts unavailable for/)).toBeNull();
     expect(again).not.toBeInTheDocument();
   });

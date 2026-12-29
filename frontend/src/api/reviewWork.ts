@@ -5,6 +5,7 @@
 import { post } from "../api";
 import type { Identity } from "../api";
 import { allows, isMinRole } from "../lib/canCall";
+import { ApiError } from "../lib/errors";
 import type { HeldRole } from "../lib/namespaceRole";
 
 /** Every kind the Review queue counts, in the worklist's order: the badge sums the kinds the
@@ -84,6 +85,10 @@ interface Answer {
   unknown_kinds?: string[];
 }
 
+export function accessRefused(error: unknown) {
+  return error instanceof ApiError && (error.status === 401 || error.status === 403);
+}
+
 /** The counts of `kinds`, every Review queue kind unless given, read in parallel calls of
  *  at most `KINDS_PER_READ` kinds; one failed call fails the read. `fresh` reads them with
  *  sequential consistency, so a count asked right after a decision holds it whichever
@@ -104,7 +109,15 @@ export async function readReviewWork(
         fresh: opts.fresh || undefined,
       }),
     );
-  const answers = await Promise.all(reads);
+  const answers = await Promise.all(reads).catch(async (error: unknown) => {
+    // A network failure in one part of the worklist must not mask a refusal in another.
+    if (!accessRefused(error)) {
+      for (const part of await Promise.allSettled(reads)) {
+        if (part.status === "rejected" && accessRefused(part.reason)) throw part.reason;
+      }
+    }
+    throw error;
+  });
   const counts: Record<string, KindCount> = {};
   const hidden: string[] = [];
   const unknown: string[] = [];

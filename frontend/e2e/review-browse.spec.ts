@@ -153,47 +153,62 @@ test("the resolver history distinguishes pairs from individual memories", async 
   expect(await page.locator("main").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
 });
 
-test("an admin can recheck the count for earlier decisions without reloading the queue", async ({ page }) => {
-  await page.setViewportSize({ width: 375, height: 850 });
-  await installApi(page);
-  await page.route("**/v1/conflicts.list", (route) =>
-    route.fulfill({ json: { rows: [], total: 0, open_conflicts: 0, next_before_version: null } }),
-  );
-  const attempts: Record<string, unknown>[] = [];
-  await page.route("**/v1/namespace.worklist", (route) => {
-    const body = posted(route);
-    const kinds = body.kinds as string[] | undefined;
-    if (!body.count_only || !kinds) return route.fallback();
-    const target = kinds.length === 1 && kinds[0] === "names_replaced";
-    if (target) attempts.push(body);
-    return route.fulfill({
-      json: {
-        kinds: kinds.map((kind) => {
-          if (kind === "names_replaced")
-            return target
-              ? { kind, total: 6, groups_total: 2, settle_role: "writer" }
-              : { kind, total: 0, groups_total: 0, capped: true, settle_role: "writer" };
-          return { kind, total: kind === "proposal" ? 4 : kind === "conflict" ? 1 : 0, settle_role: "admin" };
-        }),
-      },
+for (const [groups, capped, notice] of [
+  [0, false, "No memories need review for earlier decisions."],
+  [1, false, "Review memories about 1 earlier decision."],
+  [2, false, "Review memories about 2 earlier decisions."],
+  [3, true, "Review memories about at least 3 earlier decisions."],
+] as const) {
+  test(`an admin can recheck the count for earlier decisions without reloading the queue (${groups})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 375, height: 850 });
+    await installApi(page);
+    await page.route("**/v1/conflicts.list", (route) =>
+      route.fulfill({ json: { rows: [], total: 0, open_conflicts: 0, next_before_version: null } }),
+    );
+    const attempts: Record<string, unknown>[] = [];
+    await page.route("**/v1/namespace.worklist", (route) => {
+      const body = posted(route);
+      const kinds = body.kinds as string[] | undefined;
+      if (!body.count_only || !kinds) return route.fallback();
+      const target = kinds.length === 1 && kinds[0] === "names_replaced";
+      if (target) attempts.push(body);
+      return route.fulfill({
+        json: {
+          kinds: kinds.map((kind) => {
+            if (kind === "names_replaced")
+              return target
+                ? { kind, total: groups * 3, groups_total: groups, capped, settle_role: "writer" }
+                : { kind, total: 0, groups_total: 0, capped: true, settle_role: "writer" };
+            return { kind, total: kind === "proposal" ? 4 : kind === "conflict" ? 1 : 0, settle_role: "admin" };
+          }),
+        },
+      });
     });
+    await page.goto(`/admin/review_queue?namespace=${NAMESPACE}&tab=conflicts`);
+    const retry = page.getByRole("button", { name: "Recheck count", exact: true });
+    await expect(retry).toBeVisible();
+    await expect(page.getByText(/Counts unavailable for/)).toContainText("Upstream changes");
+    expect(attempts).toHaveLength(0);
+    expect(await page.locator("main").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    expect(await violations(page)).toEqual([]);
+    await retry.press("Enter");
+    const upstream = page.getByRole("tab", { name: /Upstream changes/ });
+    if (groups) await expect(upstream).toHaveText(new RegExp(`Upstream changes\\s*${groups}${capped ? "\\+" : ""}$`));
+    else await expect(upstream).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Review queue", level: 1 })).toBeFocused();
+    await expect(
+      page.locator('[data-toast-viewport][aria-live="polite"]').getByText(notice, { exact: true }),
+    ).toBeVisible();
+    await expect(page.getByRole("tab", { name: /Proposals/ })).toHaveText(/Proposals\s*4/);
+    await expect(page.getByRole("tab", { name: /Conflicts/ })).toHaveAttribute("aria-selected", "true");
+    await expect(retry).toHaveCount(0);
+    expect(attempts).toEqual([
+      expect.objectContaining({ namespace: NAMESPACE, kinds: ["names_replaced"], count_only: true, fresh: true }),
+    ]);
   });
-  await page.goto(`/admin/review_queue?namespace=${NAMESPACE}&tab=conflicts`);
-  const retry = page.getByRole("button", { name: "Recheck count", exact: true });
-  await expect(retry).toBeVisible();
-  await expect(page.getByText(/Counts unavailable for/)).toContainText("Upstream changes");
-  expect(attempts).toHaveLength(0);
-  expect(await page.locator("main").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
-  expect(await violations(page)).toEqual([]);
-  await retry.press("Enter");
-  await expect(page.getByRole("tab", { name: /Upstream changes/ })).toHaveText(/Upstream changes\s*2/);
-  await expect(page.getByRole("tab", { name: /Proposals/ })).toHaveText(/Proposals\s*4/);
-  await expect(page.getByRole("tab", { name: /Conflicts/ })).toHaveAttribute("aria-selected", "true");
-  await expect(retry).toHaveCount(0);
-  expect(attempts).toEqual([
-    expect.objectContaining({ namespace: NAMESPACE, kinds: ["names_replaced"], count_only: true, fresh: true }),
-  ]);
-});
+}
 
 for (const scenario of [
   "cache expired",
@@ -203,10 +218,13 @@ for (const scenario of [
   "retry denied first",
   "retry denied last",
   "retry remount last",
+  "poll denied first",
+  "poll denied last",
 ]) {
   test(`the queue keeps earlier decisions current during an older poll (${scenario})`, async ({ page }) => {
     const expired = scenario === "cache expired";
-    const fails = scenario.startsWith("retry");
+    const split = scenario.startsWith("poll denied");
+    const fails = split || scenario.startsWith("retry");
     const denied = scenario.includes("denied");
     const remount = scenario.includes("remount");
     let attempts = 0;
@@ -224,6 +242,11 @@ for (const scenario of [
     const resume = new Promise<void>((r) => {
       release = r;
     });
+    let primary = 0,
+      releaseSecond = () => {};
+    const later = new Promise<void>((r) => {
+      releaseSecond = r;
+    });
     await page.route("**/v1/namespace.worklist", async (r) => {
       const body = posted(r);
       const kinds = body.kinds as string[] | undefined;
@@ -231,11 +254,17 @@ for (const scenario of [
       const target = kinds.includes("names_replaced");
       const single = kinds.length === 1;
       const poll = target && !single ? ++polls : 0;
+      // Hold both parts of the poll and deliver the refusal on either side of a transient failure.
+      if (split && (poll === 2 || (!single && kinds.includes("conflict") && ++primary === 2))) {
+        await resume;
+        if (target === scenario.endsWith("first")) await later;
+        return r.fulfill({ status: target ? 502 : 403, json: { detail: { message: "Count failed" } } });
+      }
       if (poll === 2) await resume;
       if (target && single && fails) {
         attempts++;
-        if (scenario.endsWith("last")) await manual;
-        if (denied)
+        if (split || scenario.endsWith("last")) await manual;
+        if (denied && !split)
           return r.fulfill({ status: 403, json: { detail: { code: "AUTH_INSUFFICIENT", message: "No access." } } });
         return r.fulfill({ status: 502, json: { detail: { message: "Count failed" } } });
       }
@@ -267,6 +296,34 @@ for (const scenario of [
     await expect(badge).toHaveText("1");
     for (let i = 0; i < 5; i++) await page.clock.fastForward(60010);
     await expect.poll(() => polls).toBe(2);
+    if (split) {
+      const response = (status: number) =>
+        page.waitForResponse(
+          (r) =>
+            r.url().endsWith("/v1/namespace.worklist") &&
+            r.request().postDataJSON().kinds?.length > 1 &&
+            r.status() === status,
+        );
+      const refusal = response(403),
+        failed = response(502);
+      try {
+        await retry.click();
+        await expect.poll(() => attempts).toBe(1);
+        release();
+        await (scenario.endsWith("first") ? refusal : failed);
+        releaseSecond();
+        await Promise.all([refusal, failed]);
+      } finally {
+        release();
+        releaseSecond();
+        finishRetry();
+      }
+      await expect(page.getByText(/Queue counts are unavailable/)).toBeVisible();
+      await expect(retry).toHaveCount(0);
+      await expect(badge).toHaveCount(0);
+      await expect(page.getByRole("tab", { name: /Conflicts/ })).toHaveText("Conflicts");
+      return;
+    }
     const older = page.waitForResponse(
       (res) =>
         res.url().endsWith("/v1/namespace.worklist") &&

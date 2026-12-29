@@ -42,6 +42,21 @@ async function serverKindsBound(): Promise<number> {
 }
 
 describe("readReviewWork", () => {
+  it.each([
+    [502, 403],
+    [401, 502],
+    [502, 401],
+    [403, 502],
+    [502, 503],
+  ])("preserves an access refusal when the parallel worklist calls return %i and %i", async (first, second) => {
+    const fail = (status: number) => new Response(JSON.stringify({ detail: { message: "Read failed" } }), { status });
+    const calls = vi.fn().mockResolvedValueOnce(fail(first)).mockResolvedValueOnce(fail(second));
+    vi.stubGlobal("fetch", calls);
+    const expected = second === 401 || second === 403 ? second : first;
+    await expect(readReviewWork({ org: "acme", namespace: "team" })).rejects.toMatchObject({ status: expected });
+    expect(calls).toHaveBeenCalledTimes(Math.ceil(REVIEW_KINDS.length / KINDS_PER_READ));
+  });
+
   // Fails if the read lists rows, leaves a queue's kind out, counts conflicted rows where
   // the server counts conflicts or changed rows where it counts changed upstreams, or takes
   // a kind the role is not shown, or one a server a release behind does not know, as

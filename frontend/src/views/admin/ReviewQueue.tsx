@@ -56,7 +56,14 @@ import {
   type ReviewCounts,
 } from "../../api";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
-import { LABELLED_KIND, readReviewWork, settles, type KindCount, type ReviewWork } from "../../api/reviewWork";
+import {
+  accessRefused,
+  LABELLED_KIND,
+  readReviewWork,
+  settles,
+  type KindCount,
+  type ReviewWork,
+} from "../../api/reviewWork";
 import {
   countSuggestions,
   SUGGESTION_KIND,
@@ -82,7 +89,6 @@ import { restateNoteOf, restateOf, useRestates } from "./restates";
 import {
   readReviewCounts,
   type EarlierCheck,
-  accessRefused,
   nextReviewRead,
   saveWorklist,
   usableEarlierCount,
@@ -636,15 +642,18 @@ function countNotice(
   return `Counts unavailable for ${unknown.join(", ")}. Open ${unknown.length === 1 ? "the list" : "each list"} to check for work.`;
 }
 
-/** A decision or a later full read owns the new answer, even if this click finishes last. */
-async function recheckEarlierCount(id: Pick<Identity, "org" | "namespace">): Promise<KindCount | null> {
+/** A decision or a later conclusive poll supersedes the manual check. */
+async function recheckEarlierCount(
+  id: Pick<Identity, "org" | "namespace">,
+  onCount: (count: KindCount) => void,
+): Promise<void> {
   const scope = `${id.org}/${id.namespace}`;
   const { reviewWork, reviewDecisions } = useStore.getState();
   const initial = reviewWork[scope];
   if (!initial || initial === "failed" || !initial.counts.names_replaced || initial.hidden.includes("names_replaced"))
-    return null;
+    return;
   // The same request can still be in flight when the reviewer returns from another page.
-  if (initial.earlierCheck?.phase === "checking" && initial.earlierCheck.decisions === reviewDecisions) return null;
+  if (initial.earlierCheck?.phase === "checking" && initial.earlierCheck.decisions === reviewDecisions) return;
   const order = nextReviewRead();
   useStore.setState({
     reviewWork: {
@@ -656,15 +665,16 @@ async function recheckEarlierCount(id: Pick<Identity, "org" | "namespace">): Pro
     accessRefused(error) ? ("denied" as const) : null,
   );
   const state = useStore.getState();
-  if (state.reviewDecisions !== reviewDecisions || (state.reviewPolls[scope] ?? 0) >= order) return null;
+  if (state.reviewDecisions !== reviewDecisions) return;
+  const poll = state.reviewPolls[scope] ?? 0;
   const work = state.reviewWork[scope];
-  if (!work || work === "failed" || (work.earlierCheck && work.earlierCheck.order > order)) return null;
+  if (!work || work === "failed" || (work.earlierCheck && work.earlierCheck.order > order)) return;
   if (result === "denied") {
-    saveWorklist(scope, order, "failed");
-    return null;
+    if (poll < order || work.earlierCheck?.order === order) saveWorklist(scope, Math.max(poll, order), "failed");
+    return;
   }
   const check = work.earlierCheck;
-  if (check?.order !== order || check.phase !== "checking") return null;
+  if (check?.order !== order || check.phase !== "checking") return;
   const hidden = result?.hidden.includes("names_replaced");
   const count = hidden ? undefined : result?.counts.names_replaced;
   const answered = hidden || usableEarlierCount(count);
@@ -673,8 +683,9 @@ async function recheckEarlierCount(id: Pick<Identity, "org" | "namespace">): Pro
     { order, decisions: reviewDecisions, phase: answered ? "answered" : "incomplete" },
     answered ? count : (check.fallback ?? work.counts.names_replaced),
   );
+  // Announce the result before replacing the focused button.
+  if (usableEarlierCount(count)) onCount(count);
   useStore.setState({ reviewWork: { ...state.reviewWork, [scope]: next } });
-  return answered ? (count ?? null) : null;
 }
 
 /** The search for memories about earlier decisions can run out of time before its first
@@ -688,14 +699,16 @@ function RecheckEarlierDecisions({ phase }: { phase?: EarlierCheck["phase"] }) {
     if (!node && button.current === document.activeElement) focusViewHeading();
     button.current = node;
   }, []);
-  const retry = async () => {
-    const count = await recheckEarlierCount({ org, namespace });
-    if (!count || !mounted.current || !button.current) return;
-    toast(
-      count.n ? "Updated the count for earlier decisions." : "No memories need review for earlier decisions.",
-      "ok",
-    );
-  };
+  const retry = () =>
+    recheckEarlierCount({ org, namespace }, ({ n, capped }) => {
+      if (!mounted.current || !button.current) return;
+      toast(
+        n
+          ? `Review memories about ${capped ? "at least " : ""}${fmtInt(n)} earlier ${n === 1 ? "decision" : "decisions"}.`
+          : "No memories need review for earlier decisions.",
+        "ok",
+      );
+    });
   return (
     <div className="mb-3 flex flex-wrap items-center gap-2">
       <span role="status" className="text-sm text-text-muted">
