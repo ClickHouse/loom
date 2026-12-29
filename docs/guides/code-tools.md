@@ -335,6 +335,13 @@ option while iterating over entries for that key. This compares source
 lines. Check the registration and the reader before inferring which
 handlers run.
 
+For two related questions about a field in Go or JavaScript, a preview
+may show the function that reads the field. If the catalog has one
+matching caller, the comparison can show the assignment and the call
+beside the read and the guarded action. A second caller or a conflicting
+assignment can rule out the comparison. Inspect both excerpts before
+deciding whether the field has that value at runtime.
+
 A quoted message can score higher than the code that produces it. When
 that happens, the comparison can reserve a slot for the strongest match
 in code. For two related questions, it can also show alternatives if
