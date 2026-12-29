@@ -5585,6 +5585,9 @@ fn default_code_repo_settings_scip_producer() -> String {
 fn default_code_repo_settings_scip_extra_producers() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_code_repo_settings_scip_excluded_producers() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_code_repo_settings_scip_ts_projects() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }

@@ -24,6 +24,7 @@ const SETTINGS: CodeRepoSettings = {
   trunk: false,
   scip_producer: "",
   scip_extra_producers: [],
+  scip_excluded_producers: [],
   scip_ts_projects: [],
   path_prefixes: [""],
   exclude: ["vendor/"],
@@ -81,6 +82,14 @@ describe("a branch's settings", () => {
     expect(row("This branch settings", "Pull requests read from")).toHaveTextContent(
       /Forgejo.*At the next indexing pass/,
     );
+  });
+
+  it("names a compiler indexer the entry leaves out", async () => {
+    answer({ ...SETTINGS, scip_producer: "go", scip_excluded_producers: ["python"] });
+    show();
+    await screen.findByRole("table", { name: "This branch settings" });
+    expect(row("This branch settings", "Compiler indexers left out")).toHaveTextContent(/python/);
+    expect(row("This branch settings", "Further compiler indexers")).toHaveTextContent(/None/);
   });
 
   it("shows the entry's fetch preference without claiming a fetch took place", async () => {

@@ -291,6 +291,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.code.api.models_status:CodeRepoSettings.indexer": "enum",
     "server.code.api.models_status:CodeRepoSettings.path_prefixes": "config",
     "server.code.api.models_status:CodeRepoSettings.remote": "address",
+    "server.code.api.models_status:CodeRepoSettings.scip_excluded_producers": "enum",
     "server.code.api.models_status:CodeRepoSettings.scip_extra_producers": "enum",
     "server.code.api.models_status:CodeRepoSettings.scip_producer": "enum",
     "server.code.api.models_status:CodeRepoSettings.scip_ts_projects": "config",

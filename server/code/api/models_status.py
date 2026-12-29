@@ -179,6 +179,8 @@ class CodeRepoSettings(BaseModel):
     # '' = inferred from the tree's build files.
     scip_producer: str = ""
     scip_extra_producers: list[str] = Field(default_factory=list)
+    # Tiers a build file alone does not start; one named above runs all the same.
+    scip_excluded_producers: list[str] = Field(default_factory=list)
     scip_ts_projects: list[str] = Field(default_factory=list)
     # `[""]` = the whole tree.
     path_prefixes: list[str] = Field(default_factory=list)

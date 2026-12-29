@@ -30,6 +30,7 @@ _HELD = (
     "trunk",
     "scip_producer",
     "scip_extra_producers",
+    "scip_excluded_producers",
     "scip_ts_projects",
     "path_prefixes",
     "exclude",

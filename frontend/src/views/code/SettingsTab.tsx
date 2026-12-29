@@ -151,6 +151,12 @@ const BRANCH: Row[] = [
     value: (s) => list(s.scip_extra_producers),
   },
   {
+    field: "scip_excluded_producers",
+    name: "Compiler indexers left out",
+    about: "A build file alone does not start these. One named above runs all the same.",
+    value: (s) => list(s.scip_excluded_producers),
+  },
+  {
     field: "scip_ts_projects",
     name: "TypeScript projects",
     about: "Folders indexed when the root is not a TypeScript project.",

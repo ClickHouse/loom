@@ -65,16 +65,18 @@ def status(monkeypatch: pytest.MonkeyPatch):
 
 @pytest.mark.asyncio
 async def test_a_configured_entry_answers_its_settings(status: Any) -> None:
-    out = await status(_entry(exclude=("vendor/",), scip_producer="go", trunk=True))
+    left_out = {"scip_producer": "go", "scip_excluded_producers": ("python",)}
+    out = await status(_entry(exclude=("vendor/",), trunk=True, **left_out))
     got = out.settings
     assert got.source == "config"
     assert got.remote == "https://git.example/acme/app.git"
     assert got.branch == "release"
     assert got.exclude == ["vendor/"] and got.scip_producer == "go" and got.trunk
+    assert got.scip_excluded_producers == ["python"]
     assert got.access_token_stored is False
     assert set(got.applies.values()) == {"configuration"}
     assert "exclude_generated" in got.at_default and "path_prefixes" in got.at_default
-    assert "exclude" not in got.at_default and "trunk" not in got.at_default
+    assert not {"exclude", "trunk", "scip_excluded_producers"} & set(got.at_default)
 
 
 @pytest.mark.asyncio

@@ -29494,6 +29494,8 @@ pub struct CodeRepoSettings {
     pub scip_producer: String,
     #[serde(default = "default_code_repo_settings_scip_extra_producers")]
     pub scip_extra_producers: Vec<String>,
+    #[serde(default = "default_code_repo_settings_scip_excluded_producers")]
+    pub scip_excluded_producers: Vec<String>,
     #[serde(default = "default_code_repo_settings_scip_ts_projects")]
     pub scip_ts_projects: Vec<String>,
     #[serde(default = "default_code_repo_settings_path_prefixes")]

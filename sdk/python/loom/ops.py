@@ -14727,6 +14727,7 @@ class CodeRepoSettings(TypedDict, total=False):
     trunk: NotRequired[bool]
     scip_producer: NotRequired[str]
     scip_extra_producers: NotRequired[list[str]]
+    scip_excluded_producers: NotRequired[list[str]]
     scip_ts_projects: NotRequired[list[str]]
     path_prefixes: NotRequired[list[str]]
     exclude: NotRequired[list[str]]
