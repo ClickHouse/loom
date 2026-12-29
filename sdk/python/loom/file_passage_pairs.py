@@ -169,17 +169,27 @@ def _action_gain(
     return (usable - current.score) * challenger / candidate.score
 
 
-def _both_at_call(caller: _File, edge: Link) -> bool:
-    """One passage at this call must contain both sets of winning code terms."""
+def _both_at_call(caller: _File, edge: Link, distinct: tuple[Set[bytes], Set[bytes]]) -> bool:
+    """One call window must support both winning passages and distinguish the questions."""
+    if caller.left.code_terms.isdisjoint(distinct[0]) or caller.right.code_terms.isdisjoint(
+        distinct[1]
+    ):
+        return False
     sites = edge.left if edge.from_left else edge.right
-    return min(caller.left.local, caller.right.local) > 0 and any(
+    return any(
         i in caller.left.supported and i in caller.right.supported
         for lo, hi in sites
         for i in range(lo, hi)
     )
 
 
-def _partner(lead: _File, other: _File, words: Set[bytes], edges: tuple[Link, ...]) -> _Partner:
+def _partner(
+    lead: _File,
+    other: _File,
+    words: Set[bytes],
+    distinct: tuple[Set[bytes], Set[bytes]],
+    edges: tuple[Link, ...],
+) -> _Partner:
     a, b = (lead, other) if lead.whole.path < other.whole.path else (other, lead)
     strength = 0.0
     winner = None
@@ -204,7 +214,9 @@ def _partner(lead: _File, other: _File, words: Set[bytes], edges: tuple[Link, ..
         if edge.kind == "typed" and (edge.b if edge.from_left else edge.a) == lead.whole.path:
             # When a single target passage covers both actions, the caller
             # needs the same support in a passage containing this call.
-            if lead.left.supported.isdisjoint(lead.right.supported) or _both_at_call(other, edge):
+            if lead.left.supported.isdisjoint(lead.right.supported) or _both_at_call(
+                other, edge, distinct
+            ):
                 competing_call = True
         if weight > strength:
             strength, winner = weight, edge
@@ -385,7 +397,7 @@ def select(
         for path, row in files.items():
             if row is not lead:
                 lo, hi = sorted((lead.whole.path, path))
-                partners.append(_partner(lead, row, words, links.get((lo, hi), ())))
+                partners.append(_partner(lead, row, words, distinct, links.get((lo, hi), ())))
         chosen = _choose(
             lead,
             partners,
