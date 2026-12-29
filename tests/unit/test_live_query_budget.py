@@ -1129,8 +1129,9 @@ async def test_a_refusal_s_least_counts_the_coverage_legs_a_reply_with_a_row_kee
     names covers the reply in either form: sent again with it, the call answers its first
     row, with every leg's time. Fails beside five empty calls when the reply with no rows
     is measured with its own block alone: the first row is then taken off the reply sent
-    again. The cases with fewer legs run the other side, where the two forms differ, from
-    outside, by the size of the least alone."""
+    again. The planner's two measures of the reply with no rows are read as it takes
+    them: with fewer legs the reply's own block measures more, beside five the block of a
+    reply that holds a row does."""
     took = _timed(monkeypatch)
     took["ms"] = query.WIDEST_MS
     none = tuple(f"none_{i}" for i in range(empty))
@@ -1148,7 +1149,20 @@ async def test_a_refusal_s_least_counts_the_coverage_legs_a_reply_with_a_row_kee
     monkeypatch.setattr(
         read_envelope, "SUMMARY_VIEW_MAX_CHARS", read_envelope._size(whole.coverage)
     )
+    measures: list[int] = []
+    measure = query._measure
+
+    def recording(*args: Any, **kwargs: Any) -> int:
+        measures.append(measure(*args, **kwargs))
+        return measures[-1]
+
+    monkeypatch.setattr(query, "_measure", recording)
     out = await ask(1500)
+    monkeypatch.setattr(query, "_measure", measure)
+    # The refused run measures the reply with no rows first: with its own block, then
+    # with the block a reply that holds a row writes.
+    own, with_a_row = measures[:2]
+    assert (with_a_row > own) is (empty == 5)
     refused = out.calls[0]
     assert (refused.status, refused.reason) == ("refused", "reply_budget_too_small")
     assert refused.rewrite is not None

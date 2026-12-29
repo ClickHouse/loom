@@ -1315,23 +1315,24 @@ async def _plan(
     A call's need is what its rows add to the reply, from the sizes measured as they were
     read and, for a reply sent fenced, what the fence adds to each and to the constants of
     a table that it wraps only beside a row (`_add_fences`). The reply with no rows at all
-    (the skeleton) is measured first, with each call that can store its rows answered as a
-    cut whose handle and `next` are as long as any it is given, so the cuts never take the
-    reply past the budget, with every time it names at its widest, as each measure here is
-    (`_measure`), so it is the same for the call sent again, with each of two coverage
-    blocks, the one it writes and the one a reply that holds a row writes (`_with_a_row`),
-    the larger measure kept, and with the line that says what the fences mean when a row a
-    reply can hold is fenced, has a constant fenced or holds a marker (`_needs_note`). A
-    refusal's least budget is the skeleton and the call's first row as it is sent, the
-    markers around the constants fenced beside that row alone among them, and counts that
-    line too when a row a reply of that least can hold needs it, so the least serves the
-    call's first row; a call that answers whole leaves that room unused. What the skeleton
-    leaves is shared by `fairshare.allocate`. A call within its share answers whole;
-    another answers the whole rows that fit its share, found by bisection, and `store`
-    keeps all its rows for its `next`. A call whose first row needs more than all that is
-    left answers `reply_budget_too_small`, and its share goes to the others. The filled
-    reply is measured again, and what it is over taken from the largest previews; a routed
-    call arrives fitted to its own share and is never cut."""
+    (the skeleton) is measured first. Each call that can store its rows is answered there
+    as a cut whose handle and `next` are as long as any it is given, so the cuts never
+    take the reply past the budget. Every time it names is at its widest, as in each
+    measure here (`_measure`), so the measure is the same for the call sent again. It is
+    measured with each of two coverage blocks, the one it writes and the one a reply that
+    holds a row writes (`_with_a_row`), and the larger measure is kept. The line that says
+    what the fences mean is counted when a row a reply can hold is fenced, has a constant
+    fenced or holds a marker (`_needs_note`). A refusal's least budget is the skeleton and
+    the call's first row as it is sent, the markers around the constants fenced beside
+    that row alone among them, and counts that line too when a row a reply of that least
+    can hold needs it, so the least serves the call's first row; a call that answers whole
+    leaves that room unused. What the skeleton leaves is shared by `fairshare.allocate`. A
+    call within its share answers whole; another answers the whole rows that fit its
+    share, found by bisection, and `store` keeps all its rows for its `next`. A call whose
+    first row needs more than all that is left answers `reply_budget_too_small`, and its
+    share goes to the others. The filled reply is measured again, and what it is over
+    taken from the largest previews; a routed call arrives fitted to its own share and is
+    never cut."""
     reason = budget.cut_reason
     for d in done:
         if d.fmt == "table":
