@@ -291,6 +291,7 @@ from server.memory.app import (
     decision_lineage_write,
     decision_mirror,
     decision_moves,
+    decision_narrowing,
     decision_orphans,
     decision_people_read,
     decision_purge,
@@ -308,6 +309,7 @@ from server.memory.app import (
     speaker_decisions,
 )
 from server.memory.domain.decision_scope import scope_of
+from server.memory.domain.decision_split import Part, SplitPlan
 from server.memory.domain.lineage import EXTRACTOR_WRITER, LineageEdge
 from server.memory.store import (
     Identity,
@@ -2523,7 +2525,7 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     # A decision a person stands behind, its item's copy read in the mirror and where the
     # switch sends it.
     edge: Any = SimpleNamespace(source_uri=f"page-1#{source_id}")
-    pinned = {"k": m._Judged(head, [edge], "pinned")}
+    pinned = {"k": m._Judged(head, [edge], "pinned", [edge])}
     assert await m._carried("acme", docs, pinned, sent_to="team") == ({}, set())
     assert await m._strays("acme", {"k": str(head.memory_id)}, **stores) == set()
     assert await m._copy_versions("acme", head, **stores) == (0, {str(head.memory_id)})
@@ -2574,6 +2576,39 @@ async def _orphaned_decisions(client: _SettingsRecorder) -> None:
         await decision_orphans.ids("acme", "team")
         await decision_orphans.mark("acme", "acl-m", ["decision:a"])
     assert len(client.sent) == 6, client.sent
+
+
+async def _decision_narrowing_reads(client: _SettingsRecorder) -> None:
+    """What decides whether a narrowing waits for a source's decisions and what a split
+    copies or leaves: whether a decision holds an edge from the source's documents, a
+    writer's own edit, read from the key's memory versions and its records in any state,
+    and the mirror's decision a part is copied into, by its served head and its edges."""
+    n = decision_narrowing
+    assert not await n._supported("acme", "team", "notes")
+    change = n._Change("acme", "team", "team-items", "notes", "s1", "narrowed:s1:t")
+    plan = SplitPlan((), (Part("page-1", ("r1",), ()),), keeper=None)
+    read = n._Read("k", _HEAD, [], [], frozenset(), plan)
+    # No record states the head's text: it reads as an edit.
+    assert await n._edits(change, read) == (True, False)
+    assert await n._served_head("acme", ("team-items", *EXTRACTOR_WRITER, "k")) is None
+
+    async def recorded(org: str, key: str, scope: Any) -> tuple[str, None]:
+        return key, None
+
+    async def served(org: str, key: Any) -> MemoryRow:
+        return _HEAD
+
+    async def no_records(*_a: Any) -> dict[str, Any]:
+        return {}
+
+    with pytest.MonkeyPatch.context() as patch:
+        # The mirror's head served, so its edges are read; its key and its records are
+        # read by the write path's own reads.
+        patch.setattr(n, "recorded_key", recorded)
+        patch.setattr(n, "_served_head", served)
+        patch.setattr(n, "_records", no_records)
+        target = await n._target(change, read, plan.parts[0], [])
+    assert (target.head, target.edges) == (_HEAD, {})
 
 
 async def _decision_sample_rows(client: _SettingsRecorder) -> None:
@@ -3237,6 +3272,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "duplicate preview": _duplicate_preview,
     "decision purge reads": _decision_purge_reads,
     "decision move reads": _decision_move_reads,
+    "decision narrowing reads": _decision_narrowing_reads,
     "orphaned decisions": _orphaned_decisions,
     "decision sample rows": _decision_sample_rows,
     "decision sample admitted documents": _decision_sample_admitted_documents,

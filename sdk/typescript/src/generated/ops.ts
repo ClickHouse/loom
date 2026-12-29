@@ -7261,7 +7261,7 @@ export interface DecisionReviewQueueInput {
   org: string;
   namespace: string;
   origin?: "meeting" | "chat" | "email" | "issue" | "document" | null;
-  kind?: "proposed_revision" | "unconfirmed" | "people_lead" | "owner_inactive" | null;
+  kind?: "proposed_revision" | "returned" | "unconfirmed" | "people_lead" | "owner_inactive" | null;
   source?: string;
   has_check_flags?: boolean | null;
   needs_evidence?: boolean | null;
@@ -7311,6 +7311,7 @@ export interface QueueRow {
   kind?: string;
   kinds?: string[];
   proposed_revision?: ProposedRevisionOut | null;
+  returned?: ReturnedOut | null;
 }
 
 export interface QueueItem {
@@ -7363,6 +7364,11 @@ export interface RevisionChange {
   field: "outcome" | "reasoning" | "alternatives" | "decision_maker" | "owner" | "due";
   current?: string;
   proposed?: string;
+}
+
+export interface ReturnedOut {
+  confirmed_by?: string;
+  by_you?: boolean;
 }
 
 export interface DecisionReviewQueueOutput {
@@ -18561,6 +18567,22 @@ export interface DecisionSwitchPreview {
   move?: number;
   /** Decisions mined from the source's copies that nobody reviewed. */
   retire?: number;
+  /** With a narrowing: the kept decisions with a version that moves or is stated again, by key, at most 100. */
+  affected?: AffectedDecision[];
+  /** With a narrowing: how many kept decisions have a version that moves or is stated again, `affected` listing at most 100. */
+  affected_total?: number;
+}
+
+export interface AffectedDecision {
+  memory_key: string;
+  /** '' for a sensitive decision, and for one whose row the caller does not read. */
+  scenario?: string;
+  /** Versions only the source's documents support: they move to decisions only each document's readers see. */
+  moving?: string[];
+  /** Versions another of the collection's sources supports, or no document of this one: they stay readable to every reader. */
+  staying?: string[];
+  /** Of `staying`, those whose text a document of this source gave: their text is stated again from the collection's other sources, and moves when it cannot be. */
+  rederive?: string[];
 }
 
 export interface WorkerSpecSummary {
@@ -18609,7 +18631,7 @@ export interface KnowledgeSourceWorkerAssignPreviewOutput {
   losing_reach?: string[];
   /** More readers than listed: over 200, or a parent you cannot see grants someone not listed. */
   losing_reach_truncated?: boolean;
-  /** With a switch: the decisions mined from the source's copies that move and those that retire, as of this preview and outside `preview_sha256`; null otherwise. */
+  /** With a switch: the decisions mined from the source's copies that move and those that retire and, with a narrowing, the kept decisions with a version that moves… */
   decisions?: DecisionSwitchPreview | null;
   /** Of a call that sends a mail field: each mailbox with the verdict decided now, as the assignment would answer it; left out otherwise. */
   mailboxes?: KnowledgeSourceMailbox[] | null;

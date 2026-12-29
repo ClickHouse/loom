@@ -1249,7 +1249,7 @@ review: 2 waiting, settled by writer (stewardship.review)
   An admin scheduled a check of this memory or document. The review owner follows up. Any signed-in writer or admin with access can record a review. A service account cannot. Open Owners & review dates to see why a review is due. The item may be new, changed, overdue or unavailable. A previous reviewer may have requested a correction or evidence. An admin can stop the schedule if the item is gone.
   read one with `loom stewardship show --kind KIND REF --namespace support` (REF: a row's first cell, listed with `--kind review`; KIND: its target's kind, memory or document; a memory also takes `--agent AGENT`, the agent in its brackets)
 discussion_decision: 2 waiting, settled by writer (decision.review)
-  A decision of the last 30 days waits for a person: a later statement proposed a revision of it, it was mined from a source and no person confirmed it (readers are served it as unconfirmed), or no person confirmed its owner or decision maker. A writer of the namespace confirms it, corrects it, marks it wrong or accepts or declines its revision, and a person who took part in the item it was mined from confirms it with read access. The count can hold a decision a review settled moments ago.
+  A decision of the last 30 days waits for a person: a later statement proposed a revision of it, it was mined from a source and no person confirmed it (readers are served it as unconfirmed), or no person confirmed its owner or decision maker. So does one of any date whose confirmed version was stated again from the collection's other sources when its source stopped being read by the whole collection. A writer of the namespace confirms it, corrects it, marks it wrong or accepts or declines its revision, and a person who took part in the item it was mined from confirms it with read access. The count can hold a decision a review settled moments ago.
   read one with `loom review show REF --namespace support` (REF: a row's first cell, listed with `--kind discussion_decision`)
 proposal: 3 waiting, settled by admin (memory.proposal_decide)
   The row was written as a proposal and waits for a person to accept or reject it. A signed-in admin of the namespace who did not propose it accepts it, and an admin rejects it; in a namespace that is its writer's own, the writer keeps or drops a session memory it wrote. Outside the caller's own namespace a session memory another writer captured waits unseen for its writer and is not counted, as memory.proposals leaves it out. Its served count holds the reads of every live copy of its key; 0 means no read returned the key, and a read returns a proposal only when it asks for proposals.
@@ -1328,8 +1328,9 @@ said first, from `decision.review_queue`. Each decision takes a block. The first
 holds seven fields separated by two spaces: the `memory_id`, the confirmation state, the
 origin, the item's title and date, who said the quote and where in the recording, the
 open check flags, and what the decision waits for; an empty field prints `-`. What it
-waits for is one or more of `proposed revision`, `unconfirmed`, `people lead` and
-`owner left`. The second line is the outcome, indented four spaces. A decision whose owner
+waits for is one or more of `proposed revision`, `returned`, `unconfirmed`, `people lead`
+and `owner left`. The second line is the outcome, indented four spaces. A returned
+decision adds a line saying whose kept version was re-derived. A decision whose owner
 or decision maker waits adds a line with its people and how each is known; a proposed
 revision adds its id, the title of the item that stated it and its date, then one line
 per field it changes, and for a revision proposed before the decision changed again, what
@@ -1356,9 +1357,9 @@ Next page: loom review list --namespace eng --cursor eyJ0Ijo
 ```
 
 The list prints no hash: a review names the hash `loom review show --save` writes, or the
-`content_sha256` of `--json`. `--kind` keeps one of `proposed_revision`, `unconfirmed`
-and `people_lead`, or lists the open decisions whose owner left (`owner_inactive`, at
-every date). `--mine` keeps the decisions from items you took part in, those whose owner
+`content_sha256` of `--json`. `--kind` keeps one of `proposed_revision`, `returned` (at
+every date), `unconfirmed` and `people_lead`, or lists the open decisions whose owner left
+(`owner_inactive`, at every date). `--mine` keeps the decisions from items you took part in, those whose owner
 or decision maker is linked to you, and those you confirmed; `--origin` (`meeting`, `chat`, `email`, `issue` or `document`), `--source`,
 `--with-check-flags` and `--needs-evidence` narrow the list, and `--quotes` adds each
 decision's other quotes to `--json`. Without `--origin`, `--source` or `--source-uri`

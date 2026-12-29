@@ -51121,6 +51121,15 @@ pub enum QueueRowCallerReview {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct ReturnedOut {
+    #[serde(default = "default_returned_out_confirmed_by")]
+    pub confirmed_by: String,
+    #[serde(default = "default_returned_out_by_you")]
+    pub by_you: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct QueueRow {
     #[serde(default = "default_queue_row_decision_maker")]
     pub decision_maker: String,
@@ -51181,6 +51190,8 @@ pub struct QueueRow {
     pub kinds: Vec<String>,
     #[serde(default = "default_queue_row_proposed_revision")]
     pub proposed_revision: Option<ProposedRevisionOut>,
+    #[serde(default = "default_queue_row_returned")]
+    pub returned: Option<ReturnedOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -51219,6 +51230,8 @@ pub enum DecisionReviewQueueInputOrigin {
 pub enum DecisionReviewQueueInputKind {
     #[serde(rename = "proposed_revision")]
     ProposedRevision,
+    #[serde(rename = "returned")]
+    Returned,
     #[serde(rename = "unconfirmed")]
     Unconfirmed,
     #[serde(rename = "people_lead")]
@@ -92912,11 +92925,29 @@ pub enum KnowledgeSourceWorkerAssignPreviewOutputSwitch {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct AffectedDecision {
+    pub memory_key: String,
+    #[serde(default = "default_affected_decision_scenario")]
+    pub scenario: String,
+    #[serde(default = "default_affected_decision_moving")]
+    pub moving: Vec<String>,
+    #[serde(default = "default_affected_decision_staying")]
+    pub staying: Vec<String>,
+    #[serde(default = "default_affected_decision_rederive")]
+    pub rederive: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DecisionSwitchPreview {
     #[serde(rename = "move", default = "default_decision_switch_preview_move")]
     pub r#move: Integer,
     #[serde(default = "default_decision_switch_preview_retire")]
     pub retire: Integer,
+    #[serde(default = "default_decision_switch_preview_affected")]
+    pub affected: Vec<AffectedDecision>,
+    #[serde(default = "default_decision_switch_preview_affected_total")]
+    pub affected_total: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

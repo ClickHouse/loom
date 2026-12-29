@@ -20832,7 +20832,9 @@ class DecisionReviewQueueInput(TypedDict, total=False):
     namespace: Required[str]
     origin: NotRequired[Optional[Literal["meeting", "chat", "email", "issue", "document"]]]
     kind: NotRequired[
-        Optional[Literal["proposed_revision", "unconfirmed", "people_lead", "owner_inactive"]]
+        Optional[
+            Literal["proposed_revision", "returned", "unconfirmed", "people_lead", "owner_inactive"]
+        ]
     ]
     source: NotRequired[str]
     has_check_flags: NotRequired[Optional[bool]]
@@ -20858,7 +20860,9 @@ class DecisionReviewQueueBody(TypedDict, total=False):
     namespace: NotRequired[str]
     origin: NotRequired[Optional[Literal["meeting", "chat", "email", "issue", "document"]]]
     kind: NotRequired[
-        Optional[Literal["proposed_revision", "unconfirmed", "people_lead", "owner_inactive"]]
+        Optional[
+            Literal["proposed_revision", "returned", "unconfirmed", "people_lead", "owner_inactive"]
+        ]
     ]
     source: NotRequired[str]
     has_check_flags: NotRequired[Optional[bool]]
@@ -20921,6 +20925,7 @@ class QueueRow(TypedDict, total=False):
     kind: NotRequired[str]
     kinds: NotRequired[list[str]]
     proposed_revision: NotRequired[Optional["ProposedRevisionOut"]]
+    returned: NotRequired[Optional["ReturnedOut"]]
 
 
 class QueueItem(TypedDict, total=False):
@@ -20981,6 +20986,13 @@ class RevisionChange(TypedDict, total=False):
     ]
     current: NotRequired[str]
     proposed: NotRequired[str]
+
+
+class ReturnedOut(TypedDict, total=False):
+    "A version a narrowing stated again from the collection's other sources: its kept"
+
+    confirmed_by: NotRequired[str]
+    by_you: NotRequired[bool]
 
 
 class DelegationAdminConsentListInput(TypedDict, total=False):
@@ -34047,6 +34059,18 @@ class DecisionSwitchPreview(TypedDict, total=False):
 
     move: NotRequired[int]
     retire: NotRequired[int]
+    affected: NotRequired[list["AffectedDecision"]]
+    affected_total: NotRequired[int]
+
+
+class AffectedDecision(TypedDict, total=False):
+    "A kept decision with a version a narrowing moves or states again, with its versions."
+
+    memory_key: Required[str]
+    scenario: NotRequired[str]
+    moving: NotRequired[list[str]]
+    staying: NotRequired[list[str]]
+    rederive: NotRequired[list[str]]
 
 
 class WorkerSpecSummary(TypedDict, total=False):

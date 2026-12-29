@@ -14,7 +14,13 @@ from server.knowledge.app import source_retirements as cleanup
 from server.workers import pass_context, status, status_store, supervisor
 
 WORKER = cleanup.WORKER
-COUNTS = {"expired_silent": 2, "expired_waiting": 1, "silent_over_day": 4}
+COUNTS = {
+    "expired_silent": 2,
+    "expired_waiting": 1,
+    "silent_over_day": 4,
+    "narrowed_for_a_person": 3,
+    "narrowed_unasked": 5,
+}
 
 
 def _row(monkeypatch: pytest.MonkeyPatch, ctx: pass_context.PassContext) -> dict[str, Any]:

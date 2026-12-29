@@ -1872,13 +1872,15 @@ The `discussion_decision` kind lists the decisions of the last 30 days that wait
 reviewer, as
 [`decision.review_queue`](tasks-and-decisions.md#decisions-that-wait-for-review) lists
 them by default, newest first: a decision with a pending proposed revision, a decision
-mined from a meeting, a chat conversation, an email thread, an issue or a document that
-no person confirmed yet, and a decision whose owner or decision maker no person confirmed,
-recorded ones included. Readers are served a mined decision no person confirmed as
-unconfirmed. Each one is an entry: `target_kind` is `memory`, `target_key` and `label`
-the decision's key, `ref` its memory id, which `decision.review` takes, `agent` its
-writer (`loom-decisions` for a mined one), `state` the first kind it waits for
-(`proposed_revision`, `unconfirmed` or `people_lead`) and `revision` null.
+whose kept version a narrowing stated again from the collection's other sources (at
+every date), a decision mined from a meeting, a chat conversation, an email thread, an
+issue or a document that no person confirmed yet, and a decision whose owner or decision
+maker no person confirmed, recorded ones included. Readers are served a mined decision no
+person confirmed as unconfirmed. Each one is an entry: `target_kind` is `memory`,
+`target_key` and `label` the decision's key, `ref` its memory id, which `decision.review`
+takes, `agent` its writer (`loom-decisions` for a mined one), `state` the first kind it
+waits for (`proposed_revision`, `returned`, `unconfirmed` or `people_lead`) and
+`revision` null.
 `waiting_since` is when it was said: the item's time, the revision's statement or the
 version's. An entry carries no quote and no outcome.
 

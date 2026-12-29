@@ -50,7 +50,10 @@ previews the assignment in words and writes nothing. A switch of its `--access` 
 `namespace` widens who reads the copies, and so does a new mail source sent `--access
 namespace` (one sent no `--access` is read per thread) or an assigned namespace source
 first given `--shape`, so each needs `--preview-sha256`: sent without it, the command
-prints the preview and the command that confirms it, and exits 2.
+prints the preview and the command that confirms it, and exits 2. A switch to
+`mirrored` is previewed first: when versions of kept decisions would move to decisions
+only each document's readers see, or be stated again from the collection's other
+sources, it lists them, changes nothing and exits 2 unless `--move-decisions` is given.
 `--identity-stream` turns on the identity turns that read the source's users and groups,
 and `--identity-kind` names the entity kind its users are recorded as. `exclude`
 keeps documents out of a source by their addresses, and with `--remove` lets them back
@@ -361,6 +364,13 @@ def _register_assign(ssub: Any) -> None:
         "namespace, or an assigned namespace source first given --shape: the "
         "preview_sha256 its --dry-run printed. Without it the call is "
         "refused, and its preview is printed with the command that confirms it",
+    )
+    p_assign.add_argument(
+        "--move-decisions",
+        action="store_true",
+        help="With --access mirrored: apply a switch that moves versions of kept decisions to "
+        "decisions only each document's readers see, or states them again from the "
+        "collection's other sources. Without it such a switch lists them and changes nothing",
     )
     _acknowledging(p_assign, "assignment", rights=True)
     p_assign.add_argument(
@@ -4307,9 +4317,10 @@ def _switch_lines(out: Mapping[str, Any], namespace: str) -> list[str]:
     and the collections above it; for a switch of a held source, which way, the copies
     the source holds now, of a mirrored source's those whose list is past its bound, for
     a widening those people and the decisions mined from the copies that move or are
-    mined again (`_decision_lines`), and for a narrowing the grant subjects who lose reach
-    and the decisions it keeps, each where the answer carries it (an older server's
-    answers neither). No line for an answer with neither."""
+    mined again (`_decision_lines`), and for a narrowing the kept decisions whose
+    versions move or are stated again (`_affected_lines`), the grant subjects who lose
+    reach and how many decisions a person stood behind, each where the answer carries it
+    (an older server's answers none). No line for an answer with neither."""
     switch = out.get("switch")
     copies, stale = out.get("copies", 0), out.get("access_stale", 0)
     held = f"Copies now: {copies}" + (f", {stale} with a list past its bound." if stale else ".")
@@ -4337,6 +4348,7 @@ def _switch_lines(out: Mapping[str, Any], namespace: str) -> list[str]:
             f"This narrows who reads the copies: they stop being shown to every reader of "
             f"{namespace} at once, and each document is sent again with its list.",
             held,
+            *_affected_lines(out),
         ]
         if "losing_reach" in out:
             losing = ", ".join(out["losing_reach"] or []) or "no grant subject you can see"
@@ -4349,6 +4361,53 @@ def _switch_lines(out: Mapping[str, Any], namespace: str) -> list[str]:
             lines.append(f"Decisions kept: {decisions.get('move', 0)}.")
         return lines
     return []
+
+
+# What a narrowing that changes kept decisions prints when it was not asked to.
+_NARROWING_MOVE = (
+    "These versions move to decisions only each document's readers see, or are stated again "
+    "from the collection's other sources. Run it again with --move-decisions to apply it."
+)
+_NOTHING_CHANGED = "Nothing was changed."
+
+
+def _narrowing_lines(out: Mapping[str, Any]) -> list[str]:
+    """What a previewed narrowing does with kept decisions, when it changes any
+    (`_affected_lines`), then that nothing was changed. Empty for a preview with no switch
+    to `mirrored` or no kept decision it changes."""
+    if not (lines := _affected_lines(out)):
+        return []
+    return [*lines, _NARROWING_MOVE, _NOTHING_CHANGED]
+
+
+def _affected_lines(out: Mapping[str, Any]) -> list[str]:
+    """The kept decisions a previewed narrowing changes, one line each, `<memory_key>
+    <scenario>: moving <ids>; staying <ids>; re-derived <ids>` (with no scenario for a
+    sensitive one), and a line for those past the list. Empty for a preview with no
+    switch to `mirrored` or no such decision."""
+    decisions = out.get("decisions") or {}
+    total = int(decisions.get("affected_total") or 0)
+    if out.get("switch") != "narrow" or total <= 0:
+        return []
+    listed = [d for d in decisions.get("affected") or [] if isinstance(d, Mapping)]
+    lines = [
+        " ".join(
+            filter(None, (str(d.get("memory_key") or ""), _one_line(str(d.get("scenario") or ""))))
+        )
+        + f": moving {_record_ids(d.get('moving'))}; staying {_record_ids(d.get('staying'))};"
+        f" re-derived {_record_ids(d.get('rederive'))}"
+        for d in listed
+    ]
+    if (more := total - len(listed)) > 0:
+        lines.append(
+            f"…and {more} more kept {'decision' if more == 1 else 'decisions'} whose versions "
+            "move or are stated again."
+        )
+    return lines
+
+
+def _record_ids(ids: Any) -> str:
+    return ", ".join(str(i) for i in ids) if isinstance(ids, list) and ids else "none"
 
 
 def _decision_lines(decisions: Mapping[str, Any] | None, namespace: str) -> list[str]:
@@ -4528,6 +4587,15 @@ def _cmd_assign(args: argparse.Namespace) -> int:
         # The preview writes nothing, so any admin sends it the person's fields.
         if (refused := _person_refusal(args, "loom knowledge source assign", body)) is not None:
             return refused
+        # Only the preview tells a narrowing that changes kept decisions from a resend;
+        # --move-decisions skips it.
+        if args.access == "mirrored" and not args.move_decisions:
+            previewed = _ask(args, "knowledge.source.worker_assign_preview", body)
+            if isinstance(previewed, int):
+                return previewed
+            if lines := _narrowing_lines(previewed):
+                print("\n".join(lines), file=sys.stderr)
+                return 2
         reasons: list[str] = []
         code = _call(
             args,
