@@ -270,7 +270,8 @@ class CodeIndexStatusOutput(AudienceEcho):
     # in the brief answer.
     counts: dict[str, int] = Field(default_factory=dict)
     # Every code_index_state row: {key: {value, detail, updated_at}}; in Postgres mode
-    # without the document sources' sync rows, which `knowledge.source.*` serve.
+    # without the document sources' sync rows, which `knowledge.source.*` serve, and without
+    # the risk fit of a namespace whose tracker reads Loom's store.
     state: dict[str, dict[str, str]] = Field(default_factory=dict)
     # Per `code_*` worker, its enabled flag, interval and last pass; empty in the brief answer.
     workers: dict[str, CodeWorkerStatus] = Field(default_factory=dict)
