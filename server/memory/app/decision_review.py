@@ -62,6 +62,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import served_content_sha256
+from server.core.listed_names import quoted_name
 from server.core.pg_lease import PublicationPending
 from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 from server.erasure.app import ledger_reads
@@ -440,20 +441,18 @@ async def _erasure_reaching(
     return "user" if erased & {s.casefold() for s in spellings} else None
 
 
-def _refused(on_unread: Literal["skip", "refuse"], hit: str | None) -> None:
-    """Refuse the store on a request path (`refuse`): 409 for an actor past the spellings
-    read (`past_bound`), which no retry clears, else a retryable 503."""
-    if on_unread != "refuse":
-        return
-    if hit == "past_bound":
-        raise PreconditionFailedError(
+def _refusal(forbidden: str | None) -> Exception:
+    """The refusal of a store on a request path: 409 for an actor past the spellings read
+    (`past_bound`), which no retry clears, else a retryable 503."""
+    if forbidden == "past_bound":
+        return PreconditionFailedError(
             f"more than {aliases.WHOLE_TIE_ROWS:,} pairs of handle and address name the "
             "person whose confirmation this decision holds, more than the check for their "
             "erasure reads: nothing is stored; release the accounts that store the address "
             "without holding it (`loom claim-release`), then review again",
             reason="too_many_spellings",
         )
-    raise OverloadedError(
+    return OverloadedError(
         "a namespace erasure is running, or the erasure ledger could not be read; retry",
         retry_after_s=2,
     )
@@ -480,28 +479,37 @@ async def persist_adopted(
     an erasure that began meanwhile deletes or scrubs what was stored: the ledger holds
     an erasure before its first step runs, and one that begins after the second read
     finds the record stored."""
+    stored, forbidden = await _stored_or_forbidden(org, namespace, row, record)
+    if stored is None and on_unread == "refuse":
+        raise _refusal(forbidden)
+    return stored
+
+
+async def _stored_or_forbidden(
+    org: str, namespace: str, row: MemoryRow, record: ReviewRecord
+) -> tuple[ReviewRecord | None, str | None]:
+    """`persist_adopted`'s store: the record as stored, or None and what forbids storing it
+    (`_erasure_reaching`'s "namespace", "unreadable" or "past_bound")."""
     started = int(time.time())
     hit = await _erasure_reaching(
         org, namespace, record.actor, users_since=0, namespaces_since=started
     )
     if hit in ("namespace", "unreadable", "past_bound"):
-        _refused(on_unread, hit)
-        return None
+        return None, hit
     stored = replace(record, actor=ERASED) if hit == "user" else record
     await store.insert_records([_stored_row(row, stored)])
     again = await _erasure_reaching(
         org, namespace, record.actor, users_since=started, namespaces_since=started
     )
     if again is None or (again == "user" and stored.actor == ERASED):
-        return stored
+        return stored, None
     with governance_journal.not_journalled("erasure.fence"):
         await store.delete_by_review_ids(org, namespace, record.memory_id, [record.review_id])
     if again != "user":
-        _refused(on_unread, again)
-        return None
+        return None, again
     stored = replace(record, actor=ERASED)
     await store.insert_records([_stored_row(row, stored)])
-    return stored
+    return stored, None
 
 
 def _unstored(
@@ -1959,8 +1967,9 @@ def _usable(state: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _once_a_day(what: str, memory_id: str) -> bool:
-    return _logged.first((what, memory_id, utc_now().date()))
+def _once_a_day(what: str, key: str) -> bool:
+    """Whether to log `what` of `key`, a decision's id or an org: once a day a process."""
+    return _logged.first((what, key, utc_now().date()))
 
 
 async def review_records_leg(org: str, refused: Collection[str], *, stop_at: float) -> LegCounts:
@@ -2169,37 +2178,66 @@ async def _repair(org: str, namespace: str, memory_id: str) -> int:
 
 async def _backfill(org: str, state: dict[str, Any], stop_at: float) -> int:
     """An upgrade record for each attested decision of the org that has none; the records
-    stored. A run that finds no candidate stores its completion time."""
-    stored = found = 0
+    stored. A run that finds no candidate stores its completion time. A decision whose
+    confirmer is past the spellings read while the ledger holds a user erasure
+    (`persist_adopted`) stays a candidate, so the run is due at every pass until the
+    accounts are released: its count is logged (`_warn_past_bound`)."""
+    stored = found = past_bound = 0
     for ns in await store.namespaces_with_attested_decisions(org):
         pass_context.check_stop()
         if time.monotonic() >= stop_at:
+            _warn_past_bound(org, past_bound)
             return stored
         candidates = await store.attested_without_records(org, ns, limit=BACKFILL_ROWS)
         found += len(candidates)
         for c in candidates:
-            stored += await _backfill_one(org, ns, str(c["mid"]))
+            outcome = await _backfill_one(org, ns, str(c["mid"]))
+            stored += outcome == "stored"
+            past_bound += outcome == "past_bound"
+    _warn_past_bound(org, past_bound)
     if not found:
         state["backfill_completed_at"] = _iso(_now())
         await store.save_leg_state(org, state)
     return stored
 
 
-async def _backfill_one(org: str, namespace: str, memory_id: str) -> int:
-    """The upgrade record of one decision that still has none and still attests: 1 when
-    stored. Its id is the attestation's, so running it twice stores one record."""
+def _warn_past_bound(org: str, skipped: int) -> None:
+    """One warning a day for an org whose backfill left `skipped` upgrade records
+    unstored for a confirmer past the spellings read: the org and the count, never a
+    decision or a person."""
+    if skipped and _once_a_day("past_bound", org):
+        log.warning(
+            "decision review leg: %d upgrade records of org %s are not stored: more than "
+            "%d pairs of handle and address name each one's confirmer while the ledger "
+            "holds a user erasure; release the accounts that store the address without "
+            "holding it (`loom claim-release`)",
+            skipped,
+            quoted_name(org),
+            aliases.WHOLE_TIE_ROWS,
+        )
+
+
+async def _backfill_one(
+    org: str, namespace: str, memory_id: str
+) -> Literal["stored", "past_bound"] | None:
+    """The upgrade record of one decision that still has none and still attests: "stored"
+    when it is, "past_bound" when its confirmer is past the spellings read while the
+    ledger holds a user erasure. Its id is the attestation's, so running it twice stores
+    one record."""
     try:
         async with review_lease(org, memory_id, wait_s=0):
             head, records = await _reread(org, namespace, memory_id, for_write=True)
             if head is None or records:
-                return 0
+                return None
             folded = adopted([], row_facts(head))
             if not folded:
-                return 0
-            stored = await persist_adopted(org, namespace, head, folded[0], on_unread="skip")
-            return int(stored is not None)
+                return None
+            stored, forbidden = await _stored_or_forbidden(org, namespace, head, folded[0])
+            if stored is not None:
+                return "stored"
+            return "past_bound" if forbidden == "past_bound" else None
     except OverloadedError:
-        return 0  # another review holds the decision: the next run tries again
+        return None  # another review holds the decision: the next run tries again
 
 
 __all__ = [
