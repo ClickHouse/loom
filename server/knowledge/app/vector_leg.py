@@ -37,10 +37,12 @@ from server.settings.catalog import parse_probe_table
 class Plan:
     """How the leg reads a shard's slices: each one's probes, and the coarse lists a slice
     that probes chooses its fine lists under, both from one read of
-    `content_probe_table`."""
+    `content_probe_table`; or, for a whole-org search the org's lists serve, those of the
+    org's lists it reads (`org_lists`), which every slice shares."""
 
     slices: list[Slice]
     coarse: int
+    org_lists: tuple[int, ...] | None = None
 
 
 def plan(stats: Mapping[int, SliceStats], *, slice_count: int, filter_share: float = 1.0) -> Plan:

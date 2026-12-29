@@ -16694,7 +16694,7 @@ fn default_decision_sample_output_below_gate() -> Vec<String> {
 fn default_decision_sample_output_reported_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_decision_sample_output_per_item_counted() -> Integer {
+fn default_decision_sample_output_caller_counted() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_decision_sample_output_public_default_origins() -> Vec<String> {

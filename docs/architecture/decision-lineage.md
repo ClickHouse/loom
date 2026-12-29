@@ -951,7 +951,9 @@ that fits one form field:
    its own clock stamp and sent no document row for (a version numbered one past the row
    the run read is left as it is stored); the per-item labels' references to the address
    go too, each item set that held one retired in the same statement (step 6).
-2. The chunks, then their postings.
+2. The chunks, then the coded copies of their vectors and their postings, of each version
+   below its floor that `loom.chunks`, `loom.chunk_ivf` or `loom.chunk_supersessions`
+   holds a row of, so a pass names a version while any of the three does.
 3. The chunk supersessions: removed before the chunks, they would make those chunks live.
 4. A request that the document index drop its copies at its next rebuild (below).
 5. Parses (section paths hold transcript words), discussion turns, held values, anchors,
@@ -1811,13 +1813,18 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   ([reviewing per-item decisions](#reviewing-per-item-decisions)).
 - **Sensitive reads.** The `memory.sensitive_read` row of a read of a `high` per-item
   decision by key, by id or through its history is filed under the collection, and its
-  `row_labels` names the item it governs from (`audit_label.item_entry`). `audit.list`,
+  `row_labels` names the item it governs from by a keyed hash of its address, never the
+  address (`audit_label.item_entry`, `decision_mirror.item_hmac`). `audit.list`,
   `erasure.export`, a namespace snapshot's audit tail and the audit chain of
-  `memory.lineage` serve the row only to a caller that item's current list admits, on
-  its own read under no audience, as the decision is read, so a viewer of the collection
-  the list leaves out is served neither the row nor the decision's key or id. A page of
-  `audit.list` is still paged by the rows it read, such a row among them, as the paging
-  rule of [audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows) says.
+  `memory.lineage` serve the row only to a caller the decision's own check admits now, on
+  its own read under no audience, as the decision is read through the collection's live
+  mirror, and only while the decision governs from that item
+  (`decision_mirror.admitted_item_hmacs`, which reads the records of a page's decisions
+  in a mirror together), so a viewer of the collection the item's list leaves out is
+  served neither the row nor the decision's key or id, and a decision purged or moved out
+  of the mirror serves it to nobody. A page of `audit.list` is still paged by
+  the rows it read, such a row among them, as the paging rule of
+  [audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows) says.
 - **Lists.** A list reads the collection's page, then at most twice its `limit` (1,000 at
   most) of the mirror's decisions that match the same filters, from the position its
   `mirror_cursor` carries, admits them in one batch and merges them newest first, the
@@ -1904,14 +1911,16 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   `breadth_within` leaf, `policy.check`'s included, count none. A call that serves one is
   marked as one that read a mirror, and a breadth rule reads it as it reads every marked
   call, as history it cannot count: an enforcing rule refuses while one is in its window.
-  A decision stratum report stores figures that count no per-item decision and no
-  per-item item, the items drawn from a mirror's documents, so `get`, the gauge and the
-  alert read the same figures for every admin. Its answer adds, for its caller alone, the
+  A decision stratum report stores figures that count no per-item decision or per-item
+  item (one drawn from a mirror's document), and no item or decision whose row carries a
+  label (`audit_label.label_of`), so `get`, the gauge and the alert read the same figures
+  for every admin, whoever reports. Its answer adds, for its caller alone, the items and
+  decisions that carry a label the caller's label admits, the
   per-item items whose copy the caller's list admits now (`decision_mirror.counted_copies`)
   and the per-item decisions of the namespace's one live mirror that quote them and that
   their item's list admits the caller to (`decision_sample.per_item_on_items`, through
   `decision_mirror.counted_records`), both checked under one read plan prepared once
-  (`decision_mirror.counting_plan`), and says in `per_item_counted` how many of them enter
+  (`decision_mirror.counting_plan`), and says in `caller_counted` how many of them enter
   a figure. Those checks serve and mark nothing, and every read of the mirror they make
   is private work: the edges in a statement of their own, then, once, the records the
   check and the people fields read. A check whose read failed refuses the report (503)

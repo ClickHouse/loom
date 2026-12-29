@@ -195,6 +195,21 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _org_lists(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """A ClickHouse restore under the Postgres authority drops every org's IVF lists; no
+    ClickHouse here. Its own cases are in test_org_lists.py."""
+    from server.knowledge.app import org_lists
+
+    dropped: list[bool] = []
+
+    async def after_restore() -> None:
+        dropped.append(True)
+
+    monkeypatch.setattr(org_lists, "after_restore", after_restore)
+    return dropped
+
+
+@pytest.fixture(autouse=True)
 def _no_journal_store(monkeypatch: pytest.MonkeyPatch) -> None:
     """No governance journal to verify before the steps, unless a case says so: a case
     that turns Postgres on would otherwise read a Postgres journal it has no server for.
@@ -3447,6 +3462,7 @@ def test_json_prints_the_step_times_before_a_step_that_raises(
         "erasures",
         "open_erasures",
         "index_reset",
+        "org_lists_reset",
     ]
 
 

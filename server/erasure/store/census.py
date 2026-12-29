@@ -1567,7 +1567,10 @@ def _moved_row(cell: Substrate) -> Substrate:
 
 CONTENT_SHARD_SUBSTRATES: tuple[Substrate, ...] = (
     _content_row("heads", f"({UID} OR {DOCUMENT_PERSON})", speaker_step="speaker.rewrite"),
-    *(_content_row(t, _OF_USER_HEADS) for t in ("segments", "vectors", "vector_codes")),
+    *(
+        _content_row(t, _OF_USER_HEADS)
+        for t in ("segments", "vectors", "vector_codes", "vector_codes_org")
+    ),
     _content_row("postings", _OF_USER_HEADS_KEY8),
     # Each chunk version's term ids and counts, derived from its text, as its vectors are.
     _content_row("chunk_terms", _OF_USER_HEADS),
@@ -1619,16 +1622,24 @@ CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
 # the versions its run staged (docs/architecture/content-shards.md#the-masking-pass): `head`
 # names the head rows below an erased, scrubbed or withdrawn version's newest. A superseded
 # version keeps its heads and segments for history reads, and a deleted one its vectors and
-# per-document rows for `knowledge.restore`. A table with no entry loses a namespace's rows
-# only with the namespace's drop; `sync_entries` is one until a head names its entry.
+# per-document rows for `knowledge.restore`. A deleted version keeps its org list rows too:
+# the org lists' sums lose a version's members before the delete that takes them, and a
+# restore landing between the two would leave them short. A table with no entry loses a
+# namespace's rows only with the namespace's drop; `sync_entries` is one until a head names
+# its entry.
 _GONE = ("erased", "withdrawn")
 _ENDED = ("superseded", "deleted", *_GONE)
 CONTENT_MASKS: dict[str, tuple[str, ...]] = {
     "content.heads": ("head",),
     "content.segments": _GONE,
-    "content.vectors": ("superseded", *_GONE),
+    **dict.fromkeys(("content.vectors", "content.vector_codes_org"), ("superseded", *_GONE)),
     **dict.fromkeys(
-        ("content.vector_codes", "content.chunk_terms", "content.postings", "content.embed_queue"),
+        (
+            "content.vector_codes",
+            "content.chunk_terms",
+            "content.postings",
+            "content.embed_queue",
+        ),
         _ENDED,
     ),
     "content.held_keys": _GONE,
@@ -1690,8 +1701,11 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # rows back); every other scope's batch log rows leave with the table's 9-day TTL
     # (docs/architecture/content-writers.md#the-batch-log). An org's deletion takes the batch
     # logs by `org_id` (`org_scope.BATCH_LOGS`) and the term statistics by `org`
-    # (docs/architecture/content-shards.md#term-statistics).
-    CONTENT_DROP: ("loom.content_batch_logs", CONTENT_TERM_STATS_TABLE),
+    # (docs/architecture/content-shards.md#term-statistics). The org lists' sums hold no
+    # row of a namespace once the masking pass subtracted its members before its deletes,
+    # and the pass then deletes its records on the shard; an org's deletion takes the sets
+    # by `org` (docs/architecture/content-shards.md#org-lists).
+    CONTENT_DROP: ("loom.content_batch_logs", CONTENT_TERM_STATS_TABLE, "loom.content_org_lists"),
     # A `loom authority migrate` pre-copy's Postgres rows: counted, while the copy
     # exists, by `authority_copy.residue` with the Postgres substrates, not by this
     # registry of ClickHouse tables.
@@ -2160,10 +2174,14 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "the audit trail, including of the deletion itself; `subject` names keys, ids, "
         "principals, document addresses and vocabulary values, and a row built from an op's "
         "input holds other text as its length alone (`audit.input_subject`). The read of a "
-        "per-item decision names the mirror and address of the item it was read through "
-        "(`audit_label.item_entry`), kept with the row as its other identifiers are: "
-        "`row_hash` covers the stored subject, and the row is listed only to a reader that "
-        "item's current list admits."
+        "per-item decision names the item it was read through by its mirror and a hash of "
+        "its address keyed by the root secret, never the address, which can hold an "
+        "upstream title's words (`audit_label.item_entry`), kept with the row as its other "
+        "identifiers are: `row_hash` covers the stored subject, and the row is listed only "
+        "to a reader the decision is served to. A row keeps no `source_resource_id` that "
+        "cites a document (`audit_label.stored_subject`), and a write's row whose label "
+        "carries per-item items no document reference of its `derived_from` "
+        "(`labels.audited_refs`): a citation can name a per-item item by its address."
     ),
     # -- counters and aggregates: ids or counts, no text -----------------------
     "loom.memory_usage_totals": "SummingMergeTree of the usage ledger; counts by memory_id.",
