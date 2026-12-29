@@ -31,7 +31,7 @@ CASES = (
 JOB_TIMEOUT_MIN = {"postgres": 360, "clickhouse": 360, "lite": 80, "content": 360}
 # The leakage file, serial, and the servers stopped and started before and after it. The five
 # ClickHouse servers of `content` share the runner's CPUs.
-LEAKAGE_MIN = {"postgres": 115, "clickhouse": 130, "content": 200}
+LEAKAGE_MIN = {"postgres": 115, "clickhouse": 130, "content": 190}
 LEAKAGE_RESTARTS_MIN = 4
 # When the file is killed: with the restarts, a tenth past the phase's budget, and within the
 # job's timeout.
