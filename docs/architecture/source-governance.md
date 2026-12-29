@@ -370,8 +370,8 @@ earlier time, so a revision comes due early, never late. A copy the turn does no
 before it ends is recorded too: a later turn mines it at the same revision, and a range no
 turn mines costs one read of the source's edges when it comes due. The extractor then
 mines a copy only at the revision recorded: one derived again since waits, and its next
-mining records the new revision. A decision the run writes, or finds still stated,
-carries in a `window-expires:<UTC time>` tag the earliest end of the windows of the
+mining records the new revision. A decision the run writes, finds still stated or places
+a candidate onto carries in a `window-expires:<UTC time>` tag the earliest end of the windows of the
 copies it rests on: this copy's, and each other copy's at the revision its edge cites,
 from the recorded range the edge is judged by (`document_reads.copy_window_ends`). The tag is reserved:
 only the extractor writes it, and a caller's write keeps the one stored. The purge goes by

@@ -339,9 +339,10 @@ async def test_a_drop_after_another_hands_delete_leaves_a_pr_edge(fake: _Store) 
 
 
 def test_another_hands_delete_of_a_decision_on_a_rolling_copy_keeps_its_edges() -> None:
-    """R4w reads the row's window tag: once its document is gone, a person's delete of a
-    decision resting on a rolling copy retires its edges with no memory write, for the
-    rolling leg to stamp, where any other row's are dropped (R4)."""
+    """R4w reads the row's window tag: a person's delete of a decision resting on a
+    rolling copy retires its own live edges with no memory write, whether or not its
+    document is gone, for the rolling leg to stamp, where any other row's are dropped
+    (R4)."""
     edges = [_edge("a.md")]
     causes = {"a.md": ("deleted", T0)}
 
@@ -352,6 +353,28 @@ def test_another_hands_delete_of_a_decision_on_a_rolling_copy_keeps_its_edges() 
 
     assert verdict() == Verdict("drop")
     assert verdict(tags=[window_tag(T0)]) == Verdict("retire", "deleted", memory_write=False)
+
+
+@pytest.mark.parametrize(
+    ("trace", "reason"),
+    [("", acts.WINDOW_DELETE), ("decision_cascade:deleted", "source_removed:deleted")],
+    ids=["R4w", "R5"],
+)
+@pytest.mark.asyncio
+async def test_a_retire_after_another_hands_delete_is_audited_as_that_delete(
+    fake: _Store, trace: str, reason: str
+) -> None:
+    """Fails when R4w's retire, which follows a person's delete of a row resting on a
+    rolling copy whether or not a source of it is gone, is audited as a source removal:
+    with every document live its cause is empty. R5's, which finishes the cascade's own
+    retire, still names the removal."""
+    head = _head(tombstoned_at=T0, source_trace=trace, tags=[window_tag(T0)])
+    gone = {"a.md"} if trace else set()
+    batch = _batch(head, [_edge("a.md")], gone=gone, causes={"a.md": ("deleted", T0)})
+    cause = "deleted" if trace else ""
+    assert await acts.act(batch, KEY, Verdict("retire", cause, memory_write=False))
+    assert fake.named("tombstone") == []
+    assert [s["reason"] for s in batch.subjects] == [reason]
 
 
 @pytest.mark.asyncio

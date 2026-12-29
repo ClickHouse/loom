@@ -177,6 +177,13 @@ def test_the_window_cause_is_a_providers_terms() -> None:
             Verdict("retire", "deleted", memory_write=False),
         ),
         (
+            "R4w with every document live",
+            head(served=False, tombstoned=True, trace="memory.delete", windowed=True),
+            [edge()],
+            "",
+            Verdict("retire", "", memory_write=False),
+        ),
+        (
             "R4w stamped",
             head(served=False, tombstoned=True, trace="memory.delete", windowed=True),
             [edge(state="retired", cause=TERMS, **GONE)],

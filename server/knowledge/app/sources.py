@@ -7783,27 +7783,13 @@ async def save_sync_detail(src: KnowledgeSource, changes: dict[str, Any]) -> boo
 
 
 async def edit_sync_detail(src: KnowledgeSource, edit: Callable[[dict[str, Any]], bool]) -> bool:
-    """Apply `edit` to the source's sync state detail, re-read under the sources lease as
-    every write of it, keeping its stamp and every other key, and write it when `edit`
-    returns True. False when nothing was written: the source is gone, replaced or a
-    worker source, or `edit` declined. A failed write raises. An edit that moved the
+    """Apply `edit` to the source's sync state detail (`_edit_state`) and write it when
+    `edit` returns True. False when nothing was written: the source is gone, replaced or
+    a worker source, or `edit` declined. A failed write raises. An edit that moved the
     source into or out of a failing state sends its notice once it is written, whatever
     ends the call after it (`source_state_notices`)."""
-    async with (
-        source_state_notices.sent_on_exit() as due,
-        sources_lease(src.org, src.namespace),
-    ):
-        with sequential_reads():
-            fresh = await current_native_source(src)
-        if fresh is None:
-            return False
-        state = await _read_state(fresh)
-        detail = domain.json_object(state.get("detail", ""))
-        if not edit(detail):
-            return False
-        with due.recorded(fresh, detail):
-            await _write_detail(fresh, state, detail)
-    return True
+    async with source_state_notices.sent_on_exit() as due:
+        return await _edit_state(src, edit, due=due)
 
 
 async def update_sync_state(
@@ -7814,37 +7800,52 @@ async def update_sync_state(
     removed: bool = False,
 ) -> None:
     """Apply `edit`, which sets or removes keys of the detail rather than changing their
-    values in place, to the source's sync state read again under its namespace's sources
-    lease, as every write of it is, and write it back, keeping its stamp, when that changed
-    anything: a worker's own keys, which move no state a notice tells
+    values in place, to the source's sync state (`_edit_state`), and write it back when
+    that changed anything: a worker's own keys, which move no state a notice tells
     (`edit_sync_detail`). `at` is where the state is, (namespace, key), a mirrored source's
-    under its mirror and id (`source_sync.mirror_state`); its namespace and name by
-    default. Nothing once the source is gone, replaced or a worker source; with `removed`
-    a removed source's state is written too, and nothing once its name holds another
-    source."""
-    ns, key = at or (src.namespace, src.name)
-    async with sources_lease(src.org, src.namespace):
-        with sequential_reads():
-            if removed:
-                latest = await store.latest_source(src.org, src.namespace, src.name)
-                if latest is None or latest.source_id != src.source_id:
-                    return
-            elif await current_native_source(src) is None:
-                return
-            states = await store.read_states(src.org, ns, {key: src.source_id}, maps=True)
-        state = states.get(key) or {}
-        detail = domain.json_object(state.get("detail", ""))
+    under its mirror and id (`source_sync.mirror_state`). With `removed` a removed source's
+    state is written too, and nothing once its name holds another source."""
+
+    def changed(detail: dict[str, Any]) -> bool:
         before = dict(detail)
         edit(detail)
-        if detail != before:
-            await store.write_state(
-                src.org,
-                ns,
-                key,
-                source_id=src.source_id,
-                state_value=state.get("state_value", ""),
-                detail=detail,
-            )
+        return detail != before
+
+    await _edit_state(src, changed, at=at, removed=removed)
+
+
+async def _edit_state(
+    src: KnowledgeSource,
+    edit: Callable[[dict[str, Any]], bool],
+    *,
+    at: tuple[str, str] | None = None,
+    removed: bool = False,
+    due: source_state_notices.DueNotice | None = None,
+) -> bool:
+    """Apply `edit` to the source's sync state detail at `at` (`_read_state`), re-read
+    under its namespace's sources lease as every write of it, keeping its stamp and every
+    other key, and write it when `edit` returns True, the notice of the write recorded on
+    `due` (`edit_sync_detail`). False when nothing was written: the source is gone,
+    replaced or a worker source, or with `removed`, its name holds another source; or
+    `edit` declined."""
+    async with sources_lease(src.org, src.namespace):
+        with sequential_reads():
+            fresh = await (_named_source(src) if removed else current_native_source(src))
+        if fresh is None:
+            return False
+        state = await _read_state(fresh, at=at)
+        detail = domain.json_object(state.get("detail", ""))
+        if not edit(detail):
+            return False
+        with due.recorded(fresh, detail) if due is not None else contextlib.nullcontext():
+            await _write_detail(fresh, state, detail, at=at)
+    return True
+
+
+async def _named_source(src: KnowledgeSource) -> KnowledgeSource | None:
+    """The latest row of the name of `src`, removed or not, while it is that source."""
+    latest = await store.latest_source(src.org, src.namespace, src.name)
+    return latest if latest is not None and latest.source_id == src.source_id else None
 
 
 async def request_full_turn(src: KnowledgeSource, *, state: dict[str, str] | None = None) -> None:
@@ -7885,14 +7886,14 @@ async def request_full_turn(src: KnowledgeSource, *, state: dict[str, str] | Non
     await _write_detail(src, state, detail)
 
 
-async def _read_state(src: KnowledgeSource) -> dict[str, str]:
+async def _read_state(src: KnowledgeSource, *, at: tuple[str, str] | None = None) -> dict[str, str]:
     """The source's stored sync state, {} when it has none, with its maps: every caller
-    writes it back."""
+    writes it back. `at` is where it is, (namespace, key) (`update_sync_state`); its
+    namespace and name by default."""
+    ns, key = at or (src.namespace, src.name)
     with sequential_reads():
-        states = await store.read_states(
-            src.org, src.namespace, {src.name: src.source_id}, maps=True
-        )
-    return states.get(src.name) or {}
+        states = await store.read_states(src.org, ns, {key: src.source_id}, maps=True)
+    return states.get(key) or {}
 
 
 async def _update_state(
@@ -7914,14 +7915,19 @@ async def _update_state(
 
 
 async def _write_detail(
-    src: KnowledgeSource, state: dict[str, str], detail: dict[str, Any]
+    src: KnowledgeSource,
+    state: dict[str, str],
+    detail: dict[str, Any],
+    *,
+    at: tuple[str, str] | None = None,
 ) -> None:
-    """Write `detail`, decoded from the sync state `state` read under the lease and
-    changed, back over that state, keeping its stamp."""
+    """Write `detail`, decoded from the sync state `state` read under the lease at `at`
+    (`_read_state`) and changed, back over that state, keeping its stamp."""
+    ns, key = at or (src.namespace, src.name)
     await store.write_state(
         src.org,
-        src.namespace,
-        src.name,
+        ns,
+        key,
         source_id=src.source_id,
         state_value=state.get("state_value", ""),
         detail=detail,

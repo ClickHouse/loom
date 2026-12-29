@@ -1363,6 +1363,49 @@ async def test_a_decision_carries_the_earliest_window_of_the_copies_it_rests_on(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["restated", "version", "history", "proposal", "deferred"])
+async def test_a_decision_a_rolling_copy_is_placed_onto_carries_the_copys_window(
+    monkeypatch, kind: str
+) -> None:
+    """Fails when a candidate of a recorded rolling copy placed onto a decision another
+    document holds, as a restatement or as a change, leaves the decision without the
+    window tag of the copies it then rests on: the placement writes its version or edge as
+    any caller, which keeps the stored tag, so a person's delete of it would drop the edges
+    the governance pass purges it by (R4) and `memory.move` would take it from them. The
+    tag carries the earliest end, the other copy's here, and is written under the
+    decision's review lease as the one writer of the reserved tag; a deferred placement,
+    which lands no edge, writes none."""
+    world = _World(monkeypatch, [_candidate()])
+    world.lineage_ready = True
+    world.metadata = _ROLLING_META
+    world.record(
+        "decision:x",
+        {"outcome": "spill at half the limit"},
+        source_resource_id="knowledge:ns/other.md#Intro",
+    )
+    row = world.rows[-1]
+    cited = _edge(row, "other.md", doc_revision=2, source_name="plans", record_ids=("v1",))
+    world.edges = [cited]
+    sooner = _ENDS - timedelta(days=1)
+    world.copy_ends[("ns", "plans", "other.md", 2, cited.first_written_at)] = sooner
+
+    async def place_candidate(ctx, inp, quotes, people, hits, reads, **kw):
+        return placing.Placed(kind, "decision:x")  # type: ignore[arg-type]
+
+    monkeypatch.setattr(placing, "place_candidate", place_candidate)
+    report = await _run(rolling_copy=_COPY)
+    (rec,) = report.records
+    assert (rec.action, rec.memory_key) == (kind, "decision:x")
+    if kind == "deferred":
+        assert world.updates == [] and world.leases == []
+        return
+    (upd,) = world.updates
+    assert upd.tags == ["decision", window_tag(sooner)]
+    assert world.owned == [{WINDOW_TAG}] and world.leases == [str(row.memory_id)]
+    assert rec.note.endswith(f"tagged {window_tag(sooner)}")
+
+
+@pytest.mark.asyncio
 async def test_a_document_of_an_access_mirror_is_not_mined(monkeypatch) -> None:
     world = _World(monkeypatch, [_candidate()])
     report = await de.extract_document("o", "acl-0123456789abcdef01234567", "doc.md", dry_run=False)
@@ -8635,8 +8678,10 @@ async def test_a_deleted_decision_resting_on_a_rolling_copy_keeps_its_edges_stam
     edge with no privacy cause is written `retired` with the window's cause, which the
     cascade purges the key by (R2p), and one another removal marked keeps its mark; with
     neither, the edges are dropped as before. Fails too when a stamp purges what a legal
-    hold keeps: a held document's edge, or every edge while the holds cannot be read, is
-    left live for the governance pass to stamp once the hold is released."""
+    hold keeps, or the tombstone lands over a held edge left `live`, which reads as a
+    person's delete: a held document's edge, and every edge while the holds cannot be
+    read, is written `retired` with no cause, for the governance pass to stamp once the
+    hold is released."""
     world = _World(monkeypatch, [])
     if on == "held":
         world.holds = HeldSet({}, {"doc.md": (7,)})
@@ -8658,8 +8703,8 @@ async def test_a_deleted_decision_resting_on_a_rolling_copy_keeps_its_edges_stam
         assert world.edge_stamps == []
         assert [e.source_uri for e in world.edge_drops] == ["doc.md", "other.md"]
         return
-    stamped = [] if on in ("held", "unread") else [("doc.md", "retired", lineage.WINDOW_CAUSE)]
-    assert world.edge_stamps == stamped and world.edge_drops == []
+    cause = "" if on in ("held", "unread") else lineage.WINDOW_CAUSE
+    assert world.edge_stamps == [("doc.md", "retired", cause)] and world.edge_drops == []
 
 
 @pytest.mark.asyncio
@@ -8692,6 +8737,61 @@ async def test_a_rolling_copy_retires_no_version_of_a_decision_another_source_st
         return
     assert retired == [["v2"]] and world.edge_stamps == []
     assert [e.source_uri for e in world.edge_drops] == ["doc.md"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared", [False, True], ids=["its-own", "shared"])
+async def test_a_rolling_copy_that_now_states_a_decision_otherwise_retires_no_version(
+    monkeypatch, shared: bool
+) -> None:
+    """Fails when a recorded rolling copy, one of two sources of a decision, that places
+    what it now states as a change retires the version its edge named before: a retired
+    version's record keeps the copy's earlier text where the version-by-version purge
+    never reads, past that revision's window. Its edge, which now names the change, is
+    stamped with the window instead, so the cascade purges the earlier version and the
+    change at its next pass, early rather than late. Fails too when a copy whose earlier
+    version the other source still supports loses its change: it retires and stamps
+    nothing. Either way the decision takes the copy's window tag."""
+    held = [("v1", "superseded", 1), ("v2", "superseded", 2), ("v3", "active", 3)]
+    world, key, retired = _restated_author(monkeypatch, held)
+    world.metadata = _ROLLING_META
+    if shared:
+        assert world.edges is not None
+        world.edges = [
+            replace(e, record_ids=("v1", "v2")) if e.source_uri == "other.md" else e
+            for e in world.edges
+        ]
+    calls = _placed_change(monkeypatch, world, "version", "v3")
+    report = await _run(rolling_copy=_COPY)
+    (rec,) = report.records
+    assert rec.action == "version" and calls == [(key, "spill into hashed partitions")]
+    assert world.edge_drops == [] and world.deletes == []
+    assert [u.tags for u in world.updates] == [["decision", window_tag(_ENDS)]]
+    if shared:
+        assert retired == [[]] and world.edge_stamps == [] and report.retired_sources == []
+        return
+    assert retired == [] and report.retired_sources == [key]
+    assert world.edge_stamps == [("doc.md", "retired", lineage.WINDOW_CAUSE)]
+
+
+@pytest.mark.asyncio
+async def test_a_stamp_that_misses_an_edge_leaves_the_row_for_the_next_run(monkeypatch) -> None:
+    """Fails when the retire step deletes a row resting on a rolling copy though its write
+    of the row's edges `retired` missed one rewritten since its read: its tombstone would
+    land over a `live` edge naming it, which reads as a person's delete."""
+    world = _World(monkeypatch, [])
+    world.record("decision:old", {"reasoning": "gone"}, tags=["decision", window_tag(_ENDS)])
+    world.edges = [_edge(world.rows[-1])]
+    world.gone_keys = {"decision:old"}
+    _versions(monkeypatch, "decision:old", [])
+
+    async def missed(edges, **kw):
+        return len(edges) - 1
+
+    monkeypatch.setattr(decision_sources, "set_edge_state", missed)
+    report = await _run()
+    assert world.deletes == [] and report.retired == []
+    assert [r.split(":", 2)[:2] for r in report.refused] == [["decision", "old"]]
 
 
 def _statements(monkeypatch: pytest.MonkeyPatch, key: str, outcomes: dict[str, str]) -> None:

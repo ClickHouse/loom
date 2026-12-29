@@ -587,7 +587,8 @@ decisions retire like any deleted document's.
 Every edge write passes the edges as read, versions included, and lands only over that
 version; a short answer leaves the key for the next pass. Each action writes one audit
 subject (`decision.cascade`) with the memory id, the action, `reason:
-source_removed:<cause>` or `source_restored`, and the address's hash, never the address.
+source_removed:<cause>` or `source_restored` (`deleted_in_window` for R4w, which follows a
+person's delete, not a source's removal), and the address's hash, never the address.
 A terms delete also writes one subject per derived row it purged, with
 `reason: derived_from:<cause>` and the memory id only when one was read
 ([terms causes](#terms-causes)). A worker pass writes the subjects under the actor
@@ -1604,16 +1605,23 @@ The rolling leg finds the decisions resting on a rolling copy by their edges alo
 an edge: dropped, it would leave the versions holding the copy's text with nothing that
 purges them when the copy's range comes due. When the run mines a copy the decision mining
 worker recorded, or the row carries a window tag, each `live` edge the step would drop is
-written `retired` with `rolling_expired` instead (`decision_extract._let_go`), unless it
-carries a privacy cause already or a legal hold covers its document (a namespace whose
-holds cannot be read holds every document); the rolling leg stamps those once the hold
-is released. The cascade then purges at its next pass what rested on the copy, early
-rather than when its range comes due: a deleted decision whole (R2p), a standing one
-version by version. A run on such a copy retires no version itself when another document
-supports one: a retired version's record is no longer one the version-by-version purge
-reads. `retired` rather than `live`, so the tombstone does not read as a person's delete.
+written `retired` with `rolling_expired` instead (`decision_extract._stamp_window`), unless
+it carries a privacy cause already, which the cascade purges by, or a legal hold covers
+its document (a namespace whose holds cannot be read holds every document). A held edge
+of a row the step deletes is written `retired` with no cause (`decision_extract._let_go`),
+and one of a row that stays is left `live`; the rolling leg stamps both once the hold is
+released. An edge rewritten since its read is missed, and the step leaves the row to the
+next run. The cascade then purges at its next pass what rested on the copy, early rather
+than when its range comes due: a deleted decision whole (R2p), a standing one version by
+version. A run on such a copy retires no version itself when another document supports
+one: a retired version's record is no longer one the version-by-version purge reads. So
+when the run placed a change onto such a decision and a version its edge named before is
+left with no source, it stamps its edge, which now names the change: an address holds one
+edge, so the change goes with the earlier version, and the copy's next mining places it
+again. `retired` rather than `live`, so the tombstone does not read as a person's delete.
 A person's delete of such a row keeps its edges for the same reason: where R4 would drop
-them, R4w turns them `retired`, for the rolling leg to stamp when the range comes due.
+them, R4w turns them `retired`, whether or not a document is gone, for the rolling leg to
+stamp when the range comes due.
 
 A document that is one of several sources (its edge names the versions it supports) never
 revises the decision in place. One that still states it keeps its edge, refreshed with the
