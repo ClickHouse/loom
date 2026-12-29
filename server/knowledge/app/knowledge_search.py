@@ -2475,7 +2475,7 @@ def _namespaces_search(
     Its vector leg and its legs ranked by words or by date count apart, into the answer
     alone, the chunks of an assistant answer's cut and the shadow chunks labelled with it
     (`HybridSearchQuery.answer_cut`), against the page served, in its first fetch alone,
-    in label scopes judged once between them (`namespace_labels.judged_once`).
+    in label scopes built once between them (`namespace_labels.counts_share_scopes`).
     `docset`: the request's document-set filter, its facet conditions among them
     (`SearchRequest.docset`); None takes its literal filter alone (`docset_of`)."""
     from server.knowledge.app import pg_serving, source_search
@@ -2524,8 +2524,8 @@ def _namespaces_search(
             counts_labels=coverage_tally.counting() and reach.narrowed(),
             answer_cut=answer_cut,
         )
-        # The counts of the answer beside the legs share the label scopes they judge.
-        with namespace_labels.judged_once():
+        # The counts of the answer beside the legs share the label scopes they build.
+        with namespace_labels.counts_share_scopes():
             return await collect(
                 base,
                 input.search_mode,

@@ -292,17 +292,17 @@ def _scorable(q: search.HybridSearchQuery) -> search.HybridSearchQuery | None:
 async def ranked_in(
     ch: search._CHClient, q: search.HybridSearchQuery, where: list[str], common: dict[str, Any]
 ) -> list[search.Ranked]:
-    """The chunks under `where`, bound in `common`, ranked from their text by the score
-    the leg ranks by over two pages (`lexical.ranked`), each its address and its score, no
+    """The `q.top_k` chunks under `where`, bound in `common`, ranked from their text by
+    the score the leg ranks by (`lexical.ranked`), each its address and its score, no
     text: for a count of what an assistant answer's audience withheld beside the leg's
-    page (`search.answer_counted`). Empty, with no statement, without a token the leg
-    scores."""
+    page (`search.answer_counted`), which ranks a page, as the vector and date counts do,
+    and not the two pages the leg ranks to order a tie group at its cut. Empty, with no
+    statement, without a token the leg scores."""
     # not served: only the rows' addresses are counted; no text leaves here
     scorable = _scorable(q)
     if scorable is None:
         return []
-    window = _PAGES_RANKED * int(q.top_k)
-    rows = await lexical.ranked(ch, where, _scored(scorable, common), window=window)
+    rows = await lexical.ranked(ch, where, _scored(scorable, common), window=int(q.top_k))
     return [((row["namespace"], row["source_uri"]), float(row["lexical"])) for row in rows]
 
 

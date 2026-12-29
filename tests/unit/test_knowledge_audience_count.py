@@ -18,9 +18,10 @@ literal search's included; beside it, the rows the token's label check leaves ou
 label set naming a namespace of that cut are judged for the asker and counted into the
 answer alone under `label`, none for a cut that names no label set; a count of it that
 is not sent, fails or runs past the wait counts and marks nothing. Each leg of a fused
-search ranks those against the page the search serves, not its wider pool; a deeper
-fetch counts none of them again, and the legs of one search judge their label scope for
-the asker once. That count runs apart from the request: a cut whose label set carries items leaves the op's reply, its
+search ranks those against the page the search serves, not its wider pool, and the word
+leg ranks one page for them, not the two it ranks for its own page; a deeper fetch
+counts none of them again, and the counts beside the legs of one search build the
+token's scope of the cut and the scope judged for the asker once each. That count runs apart from the request: a cut whose label set carries items leaves the op's reply, its
 coverage block and per-item entry, and what the request noted as they were without it,
 and one whose check could not verify counts nothing and leaves the answer verified.
 
@@ -38,13 +39,16 @@ by each search of one answer, a native withheld document counted, the rewrite le
 ranking the cut, a search by words or by date that counts none of the answer's cut, a
 row labelled with the answer's cut served, uncounted or counted for an asker who does
 not read its label or whose token's gate check of it could not verify, a fused leg's
-count of the answer ranked against its pool, a deeper fetch that counts the answer again,
+count of the answer ranked against its pool, a word leg's count of more rows than its
+page holds, a leg's count that builds a label scope another leg's count built, a deeper
+fetch that counts the answer again,
 or cut namespaces past the cap or in a named set or mirrored copies
 lost to the audience dropped without a mark."""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import struct
 from typing import Any
@@ -1765,6 +1769,38 @@ async def test_a_search_by_words_or_by_date_counts_the_rows_labelled_with_the_an
     assert tally.counts() == {}
 
 
+@pytest.mark.parametrize("fused", [False, True], ids=["alone", "fused"])
+async def test_the_word_legs_counts_of_the_answer_rank_no_more_than_the_page(
+    monkeypatch: pytest.MonkeyPatch, answer_cut: coverage_tally.AnswerCut, fused: bool
+) -> None:
+    """The word leg ranks two pages to order a tie group at its cut, but its counts of the
+    answer rank one page, as the vector and date counts do: of four documents of the cut
+    and four rows labelled with it, each scoring above the page's last hit, the two of
+    each that would have filled a page of two are counted, by a word search alone and by
+    a fused one's word leg (`page_k`). Fails when the word leg counts more than its page
+    could have served."""
+    at = "2024-03-09 09:00:00"
+    cut_rows = (
+        *(_worded("s", f"doc/{n}", at, 9.9 - n / 10) for n in range(1, 5)),
+        *(_worded("k~derived", f"doc/w{n}", at, 9.85 - n / 10) for n in range(1, 5)),
+    )
+    _nothing_withheld(monkeypatch)
+    _labelled_for_asker(monkeypatch)
+    monkeypatch.setattr(lexical_leg.knowledge_bm25, "postings_namespaces", _no_postings)
+    store = _Worded(*WORDED, *cut_rows)
+    q = _keyword(answer_cut=answer_cut.names)
+    if fused:
+        q = dataclasses.replace(q, top_k=20, page_k=2, rows_after_fusion=True)
+    with coverage_tally.carrying(answer_cut), coverage_tally.collect() as tally:
+        hits = await search.lexical_search(q, ch=store)
+    assert [h.source_uri for h in hits][:2] == ["a", "b"]
+    assert answer_cut.found == {("s", "doc/1"), ("s", "doc/2")}
+    assert answer_cut.labelled == {("k~derived", "doc/w1"), ("k~derived", "doc/w2")}
+    assert tally.counts() == {}
+    windows = [p["window"] for _sql, p in store.sent if "window" in p and not _binds(p, "k")]
+    assert windows == [2, 2], "each count ranks a page"
+
+
 async def _no_postings(ch: Any, **_: Any) -> frozenset[str]:
     return frozenset()
 
@@ -1940,6 +1976,74 @@ async def test_a_fused_legs_counts_of_the_answer_rank_against_the_page_and_not_i
     assert counted[2] == ({("s", "doc/1")}, {("k~derived", "doc/w1")})
     pool = ({("s", "doc/1"), ("s", "doc/2")}, {("k~derived", "doc/w1"), ("k~derived", "doc/w2")})
     assert counted[0] == pool, "against the leg's pool alone, every one counts"
+
+
+class _BothScans(_NearestScans):
+    """`_NearestScans`, and a ranking from the text (`window`) as `_Worded` answers it."""
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+        if "window" in params:
+            return await _Worded(*self.rows).query_all(sql, params, **kw)
+        return await super().query_all(sql, params, **kw)
+
+
+async def test_the_counts_beside_a_fused_searchs_legs_build_each_label_scope_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The vector and word legs of a fused search each count, apart from the request and
+    at once, the answer's cut and the rows labelled with it. Under `counts_share_scopes`,
+    which `knowledge.search` binds around its legs, the token's own scope over the cut is
+    built once between the two cut counts and the scope judged for the asker once between
+    the two label counts; without it each count builds its own. Either way each leg counts
+    the same rows. Fails when a leg's count builds a scope the other leg's count built."""
+    built: list[tuple[frozenset[str] | None, tuple[str, ...]]] = []
+
+    async def with_shadows(org: str, scope: LabelScope, **_: Any) -> LabelScope:
+        judged = namespace_labels._asker_cut.get()
+        built.append((judged, tuple(scope.targets or ())))
+        await asyncio.sleep(0.01)  # the other leg's count asks while this one builds
+        labelled = scope.targets == ("k",) and "s" in (judged or ())
+        return dataclasses.replace(scope, withhold={"k~derived": (7,)} if labelled else {})
+
+    async def plain(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
+        return LabelScope(targets=targets, org=org)
+
+    async def no_removals(org: str) -> tuple[()]:
+        return ()
+
+    _nothing_withheld(monkeypatch)
+    monkeypatch.setattr(lexical_leg.knowledge_bm25, "postings_namespaces", _no_postings)
+    monkeypatch.setattr(namespace_labels, "_with_shadows", with_shadows)
+    monkeypatch.setattr(namespace_labels, "_scope", plain)
+    monkeypatch.setattr(namespace_labels, "_removals", no_removals)
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: ANSWER_TOKEN)
+    rows = [
+        {**row, "distance": distance}
+        for row, distance in zip(WORDED, (0.1, 0.3, 0.5, 0.6, 0.7, 0.8, 0.2, 0.9), strict=True)
+    ]
+    store = _BothScans(
+        *rows,
+        {**_worded("k~derived", "doc/w1", "2024-03-09 12:00:00", 8.7), "distance": 0.2},
+        {**_worded("k~derived", "doc/w2", "2024-01-01 09:00:00", 0.5), "distance": 0.9},
+    )
+    cut_names = frozenset({"s", "j"})
+    for shared in (True, False):
+        built.clear()
+        cut = coverage_tally.AnswerCut("acme", "ans-1", ("s", "j"))
+        q = dataclasses.replace(
+            _keyword(answer_cut=cut.names), top_k=20, page_k=2, rows_after_fusion=True
+        )
+        block = namespace_labels.counts_share_scopes() if shared else contextlib.nullcontext()
+        with coverage_tally.carrying(cut), coverage_tally.collect() as tally, block:
+            await asyncio.gather(
+                search.hybrid_search(q, ch=store), search.lexical_search(q, ch=store)
+            )
+        assert cut.found == {("s", "doc/1")} and cut.labelled == {("k~derived", "doc/w1")}
+        assert tally.counts() == {}
+        counts = 1 if shared else 2
+        assert built.count((None, ("j", "s"))) == counts, "the token's scope of the cut"
+        assert built.count((cut_names, ("k",))) == counts, "the scope judged for the asker"
 
 
 @pytest.mark.parametrize("mode", ["semantic", "hybrid"])

@@ -437,11 +437,12 @@ async def hybrid_search(
     and the other counts standing, is noted `knowledge: audience_uncounted` and marks the
     tally (`coverage_tally.count_beside`). The namespaces of an assistant answer's cut
     (`q.answer_cut`) are ranked beside the same way, in a count of their own kept apart
-    from the request's reply, whose chunks at or nearer than the page's last hit go to
-    the answer's cut alone (`_count_cut` with `carried`), and beside them the shadow
-    chunks of the page's namespaces whose label sets name a namespace of that cut, which go
-    to the answer alone under `label` (`_count_asker_labels`); those counts, not sent,
-    failed or stopped, note and mark nothing.
+    from the request's reply, whose chunks at or nearer than the page's hit at the size of
+    the page its search serves (`_paged`) go to the answer's cut alone (`_count_cut` with
+    `carried`), and beside them, against the same hit, the shadow chunks of the page's
+    namespaces whose label sets name a namespace of that cut, which go to the answer alone
+    under `label` (`_count_asker_labels`); those counts, not sent, failed or stopped, note
+    and mark nothing.
     """
     # Imported here: the index read's module reads this one's query, hit and filters.
     from server.knowledge.app import vector_index_read
@@ -519,11 +520,14 @@ async def _count_cut(
     carried: bool = False,
 ) -> None:
     """Count under `audience`, beside `page`, the chunks of the namespaces the request's
-    audience cut at or nearer than its last hit (`_cut_nearest`). `carried`: those of the
-    answer's cut, read apart from the request (`coverage_tally.apart`) and counted into the
-    answer's cut alone; that read loads their label scope once, for its statements and for
-    its read, and asks the pool itself (`_cut_nearest_sent`), so `slots` is 0. Such a
-    count not sent, failed or past the wait marks nothing."""
+    audience cut at or nearer than its hit at `q.top_k`, or every one when it holds fewer
+    (`_cut_nearest`). `carried`: those of the answer's cut, with `q` at the size of the
+    page its search serves (`_paged`), read apart from the request
+    (`coverage_tally.apart`) and counted into the answer's cut alone; that read loads their
+    label scope once, for its statements and for its read, in the memo the counts beside
+    the search's other legs share (`namespace_labels.shared_scope`), and asks the pool
+    itself (`_cut_nearest_sent`), so `slots` is 0. Such a count not sent, failed or past
+    the wait marks nothing."""
 
     async def count() -> list[ChunkHit] | None:
         if carried:
@@ -554,8 +558,11 @@ async def _count_labels(
 
 
 async def _cut_nearest_sent(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit] | None:
-    """`_cut_nearest`, sent only when the ClickHouse pool has a free slot for each of the
-    statements it sends at once (`_cut_slots`); None when it has not."""
+    """`_cut_nearest` of the answer's cut, in a count apart from the request, sent only
+    when the ClickHouse pool has a free slot for each of the statements it sends at once
+    (`_cut_slots`); None when it has not. The label scope of the cut is the one the
+    counts beside the search's other legs share (`namespace_labels.shared_scope`)."""
+    await namespace_labels.shared_scope(q.org, q.audience_withheld)
     if not pool_has_room(await _cut_slots(q)):
         return None
     return await _cut_nearest(q, ch)
@@ -660,11 +667,14 @@ async def _cut_ranked(
     """The candidates of the answer's cut (`q.answer_cut`) as `rank_in` ranks them, under
     the request's scope and filters over those namespaces alone, whatever the state of
     their copies (`cut_where`), keys and rank keys alone, under the request's query tag with
-    a step of its own. Its statements stop when its task is cancelled (`stops_when_cut`)."""
+    a step of its own. The label scope of the cut is the one the counts beside the
+    search's other legs share (`namespace_labels.shared_scope`). Its statements stop when
+    its task is cancelled (`stops_when_cut`)."""
     cut = dataclasses.replace(
         q, namespaces=q.answer_cut, audience_withheld=(), counts_labels=False, answer_cut=()
     )
     with query_step_tag("audience_count"), stops_when_cut(), leg_work.search_leg(run):
+        await namespace_labels.shared_scope(cut.org, cut.namespaces)
         where, params = await cut_where(cut)
         return await rank_in(cut, where, params)
 
@@ -680,7 +690,8 @@ async def _count_asker_labels[P](
     """Count into the answer alone under `label`, beside `page`, the shadow rows of
     `q.namespaces` that the answer's asker reads and the answer's token does not, for a
     label set naming a namespace of the answer's cut (`_asker_labelled`), ranked at or
-    ahead of the page's `top_k`-th key: a count of its own (`_count_carried`)."""
+    ahead of the page's key at the size of the page its search serves (`_paged`): a count
+    of its own (`_count_carried`)."""
     labelled = functools.partial(_asker_labelled, run, rank_in)
     await _count_carried(q, page, leg, "label", labelled, keys)
 
@@ -694,7 +705,7 @@ async def _asker_labelled(
     the answer's cut (`q.answer_cut`), which the asker reads, beside entries the request
     holds. The sets are judged in label scopes of their own, which no read of the request
     takes (`namespace_labels.judged_for_asker`), and which the counts beside the other legs
-    of the search share (`namespace_labels.judged_scope`). No statement when no shadow
+    of the search share (`namespace_labels.shared_scope`). No statement when no shadow
     holds one; under the request's query tag with a step of its own, its statements stopped
     when its task is cancelled."""
     plain = dataclasses.replace(q, audience_withheld=(), counts_labels=False, answer_cut=())
@@ -704,7 +715,7 @@ async def _asker_labelled(
         stops_when_cut(),
         leg_work.search_leg(run),
     ):
-        if not (await namespace_labels.judged_scope(q.org, plain.namespaces)).withhold:
+        if not (await namespace_labels.shared_scope(q.org, plain.namespaces)).withhold:
             return []
         where, params = await _common_where(plain, withheld=True)
         return await rank_in(plain, where, params)

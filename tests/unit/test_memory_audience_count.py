@@ -16,7 +16,8 @@ is read the same way and counted into the answer alone, never into the search's 
 count of it that is not sent, fails or runs past the wait counts and marks nothing, and
 a search under `entity_type` reads none of it. Beside it, a memory of the search's
 shadows whose label set names a namespace of that cut, judged for the asker, is counted
-into the answer alone under `label`. That count runs apart from the request: a
+into the answer alone under `label`, and none is when a gate check of that judgment
+cannot verify or the label state cannot be read. That count runs apart from the request: a
 cut whose label set carries items leaves the op's reply, its coverage block and per-item
 entry, and what the request noted as they were without it, and one whose check could not
 verify counts nothing and leaves the answer verified.
@@ -1275,6 +1276,78 @@ async def test_a_memory_labelled_with_the_answers_cut_is_counted_into_the_answer
     assert held.labelled == ({("k~derived", "w1")} if "s" in cut else set())
     assert tally.withheld == {} and not tally.audience_uncounted
     assert degradations.current() == []
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [None, "unverified", "unreadable"],
+    ids=["verified", "a gate check unverified", "label state unreadable"],
+)
+async def test_a_memory_label_count_that_cannot_judge_its_sets_counts_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    answer_cut: coverage_tally.AnswerCut,
+    broken: str | None,
+) -> None:
+    """Through the request's label scope loader (`namespace_labels.request_scope`) over
+    stores faked here: `k`'s shadow holds set 7, labelled with `k` and `s`, and the
+    answer's token reads `k` alone, so the set is judged for the asker, whose cut holds
+    `s`, and its memory ranked above the pool's `top_k`-th hit is counted. Where the
+    count's gate check of `s` cannot be verified, or the label state cannot be read, while
+    judging for the asker, the count leaves nothing withheld: no labelled memory is
+    counted, and neither the tally, the request's notes nor its verified answer say
+    anything of it, while the cut's own count stands. Fails when a memory is counted on a
+    set no verified read judged, or when the failure reaches the search's reply."""
+    from server.auth import authz
+    from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets
+
+    def judging() -> bool:
+        return namespace_labels._asker_cut.get() is not None
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        if broken == "unreadable" and judging():
+            raise namespace_labels.LabelStateUnavailable()
+        held = {"k~derived": ShadowSets((ShadowSet(7, ("k#0", "s#0")),))}
+        return {s: held.get(s, ShadowSets()) for s in shadows}
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool | None:
+        if name == "s" and broken == "unverified" and judging():
+            return None
+        return name == "k"
+
+    async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        return {n: NamespaceLabelFacts() for n in names}
+
+    async def plain(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
+        return LabelScope(targets=targets, org=org)
+
+    async def no_removals(org: str) -> tuple[()]:
+        return ()
+
+    async def vector_search(q: SearchQuery) -> list[SearchHit]:
+        if q.label is not None and q.label.shadows_only:
+            assert q.label.shadows == {"k~derived": (7,)}
+            return [_hit("w1", 0.8), _hit("w2", 0.1)]
+        return list(HITS[q.namespace])
+
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(namespace_labels, "facts", facts)
+    monkeypatch.setattr(namespace_labels, "_scope", plain)
+    monkeypatch.setattr(namespace_labels, "_removals", no_removals)
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: ANSWER_TOKEN)
+    monkeypatch.setattr(retrieval, "vector_search", vector_search)
+    request_work.begin()
+    degradations.begin()
+    held = replace(answer_cut, names=("s",))
+    ctx = _ctx(top_k=2)
+    tally = await _carried(ctx, held)
+    assert [h.memory_key for h in ctx.all_hits] == ["k1", "k2", "k3"]
+    # The pool's second hit scores 0.7: w1 ranks above it, w2 below.
+    assert held.labelled == ({("k~derived", "w1")} if broken is None else set())
+    assert held.found == {("s", "s1"), ("s", "s2")}, "the cut's own count stands"
+    assert tally.withheld == {} and not tally.audience_uncounted
+    assert degradations.current() == [] and not fail_closed.answered_unverified()
 
 
 @pytest.mark.parametrize("broken", ["no_room", "fails", "slow"])

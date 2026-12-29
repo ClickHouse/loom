@@ -1451,7 +1451,7 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
     capped shadow, costs rows no read counts (`uncounted`, `_audience_withheld`). Inside a
     count of an assistant answer (`judged_for_asker`), `withhold` holds instead the sets its
     asker holds and the request's caller does not: the asker holds the request's entries and
-    those of the answer's cut, which the request's gate refused (`_asker_entries`). Label
+    those of the answer's cut, which the request's gate refused (`_admission`). Label
     state that cannot be read serves no shadow row, and a namespace a set names whose grant
     the gate could not verify holds no set naming it; either way the scope says so
     (`shadows_unread`), and the removal part of `scope` is kept. Where the scope checks
@@ -1491,13 +1491,15 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
         needs_persons = any(held.capped for held in sets.values()) or any(
             label_scope.is_person_entry(e) for e in entries
         )
-        # Sets of items alone name nothing the gate decides: their items are checked below.
-        admit, unverified, cut = (
-            await _admission(org, named, needs_persons=needs_persons)
-            if named or needs_persons
-            else (AdmitContext(), False, frozenset())
-        )
-        asker = await _asker_entries(org, named, admit, cut)
+        if named or needs_persons:
+            admit, unverified, cut, asker = await _admission(
+                org, named, needs_persons=needs_persons
+            )
+        else:
+            # Sets of items alone name nothing the gate decides: their items are checked
+            # below, and an asker holds no entry of them beyond the request.
+            admit, unverified, cut = AdmitContext(), False, frozenset()
+            asker = None if _asker_cut.get() is None else frozenset()
     except Exception as e:  # noqa: BLE001 — unreadable label state serves no shadow row
         log.warning("label sets of org %s unread: %s", log_value(org), error_summary(e))
         if (checks or counts) and not reach.withheld_namespaces().issuperset(targets):
@@ -2004,8 +2006,11 @@ def scopes_apart() -> Iterator[None]:
     items they load (`_items_memo_apart`). For a count that serves no row: it neither
     spends nor waits on what the request's reads load, and the request's reads never take
     a scope or a check it made, whose notes stayed with it. The tasks the block starts
-    share its memos. A request with no principal keeps no scope."""
-    with _scopes_in({}, GateChecks()):
+    share its memos. Under `counts_share_scopes` the scopes and checks are those every
+    other such block of it shares. A request with no principal keeps no scope."""
+    shared = _shared_scopes.get()
+    memo = _Shared() if shared is None else shared.setdefault(None, _Shared())
+    with _scopes_in(memo.scopes, memo.gates):
         yield
 
 
@@ -2027,69 +2032,76 @@ def _scopes_in(scopes: dict[_ScopeKey, LabelScope], gates: GateChecks) -> Iterat
         scope_memo.reset(memo)
 
 
-# The label scopes judged for an answer's asker under `judged_once`, by the answer's cut;
-# None elsewhere, where each `judged_for_asker` block builds its own.
-_judged_scopes: ContextVar[dict[frozenset[str], _Judged] | None] = ContextVar(
-    "loom_label_judged", default=None
+# The label scopes the counts of an assistant answer build apart from the request under
+# `counts_share_scopes`: under the answer's cut those judged for its asker
+# (`judged_for_asker`), under None the token's own (`scopes_apart`). None elsewhere, where
+# each count builds its own.
+_shared_scopes: ContextVar[dict[frozenset[str] | None, _Shared] | None] = ContextVar(
+    "loom_label_shared", default=None
 )
 
 
 @contextmanager
-def judged_once() -> Iterator[None]:
-    """Inside the block, the label scopes judged for an assistant answer's asker
-    (`judged_for_asker`) are built once for each cut and shared by every count the block's
-    tasks run: the counts beside the legs of one search, which run at once, ask the gate
-    and read the incarnations of a scope's label namespaces once between them
-    (`judged_scope`). No read of the request takes them."""
-    token = _judged_scopes.set({})
+def counts_share_scopes() -> Iterator[None]:
+    """Inside the block, the label scopes the counts of an assistant answer build apart
+    from the request are built once and shared by every count the block's tasks run: the
+    token's own (`scopes_apart`), and those judged for the answer's asker, once for each
+    cut (`judged_for_asker`). The counts beside the legs of one search, which run at once,
+    ask the gate and read the incarnations of a scope's label namespaces once between them
+    (`shared_scope`). No read of the request takes them."""
+    token = _shared_scopes.set({})
     try:
         yield
     finally:
-        _judged_scopes.reset(token)
+        _shared_scopes.reset(token)
 
 
 @contextmanager
 def judged_for_asker(cut: Iterable[str]) -> Iterator[None]:
     """Inside the block, the request's label scopes, built in memos of their own
-    (`scopes_apart`), or under `judged_once` in those the block's other counts of the same
-    cut share, judge each label set also by an assistant answer's asker: `cut`, the
-    namespaces the answer's audience cut that the whole gate admitted for its asker when
-    the answer opened, count as entries the asker holds beside the request's, where the
-    request's gate refused them. A set the asker holds that way and the request does not
-    is one the audience withheld (`LabelScope.withhold`), in place of those the request's
-    own caller holds, which its own reads count. For a count of the answer that serves no
-    row: no scope built inside reaches the request's reads."""
+    (`scopes_apart`), or under `counts_share_scopes` in those the block's other counts of
+    the same cut share, judge each label set also by an assistant answer's asker: `cut`,
+    the namespaces the answer's audience cut that the whole gate admitted for its asker
+    when the answer opened, count as entries the asker holds beside the request's, where
+    the request's gate refused them. A set the asker holds that way and the request does
+    not is one the audience withheld (`LabelScope.withhold`), in place of those the
+    request's own caller holds, which its own reads count. For a count of the answer that
+    serves no row: no scope built inside reaches the request's reads."""
     names = frozenset(cut)
-    shared = _judged_scopes.get()
+    shared = _shared_scopes.get()
     token = _asker_cut.set(names)
     try:
         if shared is None:
             with scopes_apart():
                 yield
         else:
-            judged = shared.setdefault(names, _Judged())
+            judged = shared.setdefault(names, _Shared())
             with _scopes_in(judged.scopes, judged.gates):
                 yield
     finally:
         _asker_cut.reset(token)
 
 
-async def judged_scope(org: str, targets: Iterable[str]) -> LabelScope:
-    """Inside `judged_for_asker`, the request's scope over `targets` judged for the asker
-    (`label_scope.scope`). Under `judged_once` the counts of one cut take it in turn, so
-    the first builds it and each later one takes it from their shared memo; a count
-    cancelled while it builds leaves the next to build it. A scope whose label state went
-    unread or one of whose gate checks could not verify (`LabelScope.shadows_unread`) is
-    noted unverified for each count that takes it, the one that took it from the memo
-    too, so none of them counts (`coverage_tally.apart`)."""
-    shared = _judged_scopes.get()
-    judged = None if shared is None else shared.get(_asker_cut.get() or frozenset())
-    if judged is None:
+async def shared_scope(org: str, targets: Iterable[str]) -> LabelScope:
+    """Inside a count of an assistant answer (`scopes_apart`, `judged_for_asker`), the
+    request's scope over `targets` (`label_scope.scope`). Under `counts_share_scopes` the
+    counts that share its memo take it in turn, so the first builds it and each later one
+    takes it from that memo; a count cancelled while it builds leaves the next to build it.
+    A scope whose label state went unread or one of whose gate checks could not verify
+    (`LabelScope.shadows_unread`), or whose build heard any other check it could not
+    verify, is noted unverified for each count that takes it, those that took it from the
+    memo too, so none of them counts (`coverage_tally.apart`)."""
+    shared = _shared_scopes.get()
+    memo = None if shared is None else shared.get(_asker_cut.get())
+    unverified = False
+    if memo is None:
         scope = await label_scope.scope(org, targets)
     else:
-        async with judged.lock:
-            scope = await label_scope.scope(org, targets)
-    if scope.shadows_unread:
+        async with memo.lock:
+            scope, heard = await fail_closed.noting_unverified(label_scope.scope(org, targets))
+            memo.unverified = memo.unverified or heard
+        unverified = memo.unverified
+    if unverified or scope.shadows_unread:
         fail_closed.note_answered_unverified()
     return scope
 
@@ -2436,24 +2448,6 @@ def _caller_admit(admit: AdmitContext, cut: frozenset[str]) -> AdmitContext:
     return admit
 
 
-async def _asker_entries(
-    org: str, named: Collection[str], admit: AdmitContext, cut: frozenset[str]
-) -> frozenset[str] | None:
-    """Inside a count of an assistant answer (`judged_for_asker`): the entries, each at its
-    namespace's current incarnation, of the namespaces of `named` the answer's asker reads
-    and the request holds neither in `admit` nor in `cut`, its audience's cut: those of the
-    answer's cut, which the request's gate refused. None outside such a count."""
-    judged = _asker_cut.get()
-    if judged is None:
-        return None
-    held = {label_scope.entry_namespace(e) for e in admit.allowed | cut}
-    names = sorted(n for n in named if n in judged and n not in held)
-    if not names:
-        return frozenset()
-    found = await facts(org, names)
-    return frozenset(f"{n}#{f.incarnation}" for n, f in found.items())
-
-
 def _audience_withheld(
     sets: Mapping[str, ShadowSets], admit: AdmitContext, caller: AdmitContext
 ) -> tuple[dict[str, tuple[int, ...]], bool]:
@@ -2489,7 +2483,7 @@ _GATE_CHECKS_AT_ONCE: Final = 16
 
 async def _admission(
     org: str, names: set[str], *, needs_persons: bool = False
-) -> tuple[AdmitContext, bool, frozenset[str]]:
+) -> tuple[AdmitContext, bool, frozenset[str], frozenset[str] | None]:
     """What the request holds of `names` (the namespaces label sets name), each at its
     current incarnation: those the gate admits the request to now (`authz.row_reach`, its
     caller's own reach, its audience and the label settings, as for a namespace it names).
@@ -2506,9 +2500,12 @@ async def _admission(
     asks again. With `needs_persons` (a set may name a person), the context also says whom
     the request reads as, its bot, its audience (`_person_context`) and its writer identity
     (`reader_identity.writer_identity`). Beside it, whether the gate could not verify one
-    of `names`, in this call or earlier in the request, and the entries of those of `names`
-    the audience cut (`_caller_admit`), each at its current incarnation, read in the same
-    statement as the held ones."""
+    of `names`, in this call or earlier in the request; the entries of those of `names`
+    the audience cut (`_caller_admit`); and inside a count of an assistant answer
+    (`judged_for_asker`), the entries of those of `names` in the answer's cut, which its
+    asker reads, that the request neither holds nor noted as its audience's cut: the
+    request's gate refused them (None outside such a count). Each entry is at its
+    namespace's current incarnation, all of them read in one statement."""
     from server.auth import reader_identity
     from server.auth.context import current_auth
     from server.auth.fail_closed import note_answered_unverified
@@ -2536,7 +2533,9 @@ async def _admission(
         note_answered_unverified()
     held = [name for name, verdict in verdicts.items() if verdict]
     cut = sorted(reach.withheld_namespaces().intersection(names))
-    found = await facts(org, [*held, *cut])
+    judged = _asker_cut.get()
+    asker = [] if judged is None else sorted(judged.intersection(names).difference(held, cut))
+    found = await facts(org, [*held, *cut, *asker])
     entries = {n: f"{n}#{f.incarnation}" for n, f in found.items()}
     auth = current_auth()
     reader, bot, audience = (
@@ -2551,7 +2550,8 @@ async def _admission(
         audience=audience,
         writer=reader_identity.writer_identity(auth, bot_family=bot) if needs_persons else "",
     )
-    return admit, unverified, frozenset(entries[n] for n in cut)
+    asker_entries = None if judged is None else frozenset(entries[n] for n in asker)
+    return admit, unverified, frozenset(entries[n] for n in cut), asker_entries
 
 
 @dataclass
@@ -2575,14 +2575,16 @@ class GateChecks:
 
 
 @dataclass
-class _Judged:
-    """What the label scopes judged for one answer's cut share under `judged_once`: the
-    scopes, keyed as a request's are, the gate checks of their label namespaces, and the
-    lock a count holds while it takes a scope (`judged_scope`)."""
+class _Shared:
+    """What the label scopes of one kind the counts of an answer build apart share under
+    `counts_share_scopes`: the scopes, keyed as a request's are, the gate checks of their
+    label namespaces, the lock a count holds while it takes a scope (`shared_scope`), and
+    whether a scope's build heard a check it could not verify."""
 
     scopes: dict[_ScopeKey, LabelScope] = field(default_factory=dict)
     gates: GateChecks = field(default_factory=GateChecks)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    unverified: bool = False
 
 
 async def _awaited(checks: list[_GateCheck]) -> list[bool | None]:
@@ -3253,5 +3255,5 @@ async def entries_admitted(org: str, entries: Iterable[str]) -> bool:
     wanted = list(entries)
     names = {label_scope.entry_namespace(e) for e in wanted if not label_scope.is_person_entry(e)}
     persons = any(label_scope.is_person_entry(e) for e in wanted)
-    admit, unverified, _cut = await _admission(org, names, needs_persons=persons)
+    admit, unverified, _cut, _asker = await _admission(org, names, needs_persons=persons)
     return not unverified and label_scope.set_admitted(wanted, admit)
