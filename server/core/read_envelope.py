@@ -384,7 +384,7 @@ class LegCoverage(_NullsLeftOut):
     # Seconds until a rate-limited or broken upstream takes the leg's next call.
     retry_after_s: float | None = Field(default=None, ge=0)
     # Namespaces the reason concerns, readable ones only (a fan-out or scope limit, a tier
-    # stop).
+    # stop, a lexical read cut at a namespace's boundary).
     namespaces: list[str] | None = None
     # How many more names the summary view left out of `namespaces`.
     namespaces_more: int | None = Field(default=None, ge=1)

@@ -3585,7 +3585,7 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 | `source_uris` | `list[str]` | *(computed)* | The documents to read in full (up to 50; this, `datasets` or both); unknown URIs contribute nothing. |
 | `datasets` | `list[QueryDataset]` | *(computed)* | Up to four ingested datasets. |
 | `task` | `str` | required | What to do with the documents and datasets: a question to answer or a summary to write. |
-| `window_chars` | `int` | `24000` | Characters of document text per map call; the reduce folds notes into batches of the same size, and a calculation's note is at most half of it. |
+| `window_chars` | `int` | `24000` | Characters of document text per map call, each chunk counted with the markers it is read between; the reduce folds notes into batches of the same size, counted the same way, and a calculation's note is at most half of it. |
 | `max_answer_chars` | `int` | `8000` | Cap on the answer's length in characters; a longer answer is cut and ends with `…`. |
 | `max_windows` | `int` | `64` | Cap on map calls; a corpus needing more is answered from the first `max_windows` windows and `truncated` is set. |
 | `include_turns` | `bool` | `False` | List every turn each cited chunk of a meeting or chat covers, up to 20, in `cited_chunks[i].discussion`, instead of the first and last; default false. |
@@ -3595,14 +3595,14 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `answer` | `str` | The task's answer, citing chunks as `[source#idx]` and the calculation as `[knowledge.query#1]`; empty when it abstained. |
+| `answer` | `str` | The task's answer, citing a chunk as `[source#idx]` by its document's address as stored, the index after the last `#`, and the calculation as `[knowledge.query#1]`; empty when it abstained. |
 | `windows` | `int` | How many windows were read (one LLM map call each). |
 | `chunks_read` | `int` | How many chunks the read windows covered. |
 | `documents` | `int` | How many of the named documents had chunks to read. |
 | `reduce_rounds` | `int` | How many fold rounds merged the notes into the answer; 1 when they fit one call. |
-| `citations` | `list[str]` | Distinct `source#idx` (or `source#a-b`, or a list of them for a window spanning documents) citations in the answer, and `knowledge.query#1`, in the order found; each names chunks the passes read or the calculation run. |
-| `cited_chunks` | `list[_CitedChunk]` | Each chunk the kept `citations` name, once, in the order first cited: its revision and its locator, so a caller can open the passage the answer came from. |
-| `unsupported_citations` | `list[str]` | Citations the model wrote naming a chunk the passes did not read, or a calculation not run; removed from `answer`. |
+| `citations` | `list[str]` | Distinct citations in `answer`, in the order found, as `source#idx`, `source#a-b` or a list of them, each source an address as stored with the index or range after its last `#`, and `knowledge.query#1`. |
+| `cited_chunks` | `list[_CitedChunk]` | Each chunk the kept `citations` name, once, in the order first cited: its address as stored, its revision and its locator, so a caller can open the passage the answer came from. |
+| `unsupported_citations` | `list[str]` | Citations removed from `answer`: of a chunk the passes did not read, an address two of the documents named print alike, an address that holds a blank, `,`, `;`, `[`, `]` or a character a reader does not see, or a calculation not run. |
 | `truncated` | `bool` | True when the documents needed more than `max_windows` windows and only the first were read. |
 | `abstain` | `bool` | True when there is no answer to give; `abstain_reason` says why. |
 | `abstain_reason` | `str` | Why it abstained: `budget_capped` (over the cost cap), `llm_disabled` (LOOM_LLM_PROVIDER=none), `no_chunks` (nothing to read), `needs_clarification`, `ambiguous`, `invalid_plan` (see `clarification`) or `empty_answer`. |

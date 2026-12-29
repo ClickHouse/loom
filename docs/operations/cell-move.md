@@ -162,9 +162,11 @@ aborted, in either direction; and ClickHouse was not restored, or its backup sta
 or more after that change ([restoring a cell a move
 names](../architecture/cells.md#restoring-a-cell-a-move-names)). So give the points of the
 stores you restored. Each org whose rows it deletes again lengthens the run, so give
-`--wait` room for them. It refuses a backup that may lack the copy of an org moved to it
-less than an hour before the restored points; restore from a later backup, or name each org
-whose writes since its move you accept to lose with `--accept-loss acme`.
+`--wait` room for them. Its answer lists each org whose row it settled `moved` in
+`orgs_moved_away`, and those whose rows it deleted again in `orgs_emptied_again`. It refuses
+a backup that may lack the copy of an org moved to it less than an hour before the restored
+points; restore from a later backup, or name each org whose writes since its move you accept
+to lose with `--accept-loss acme`.
 
 ## What `loom doctor` reports
 
