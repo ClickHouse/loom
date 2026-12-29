@@ -43,7 +43,7 @@ from server.core.hashing import valid_unicode
 from server.core.key_range import key_json
 from server.core.listed_names import quoted_name
 from server.core.naming import RESERVED_REFUSED, sent_name_refusal
-from server.core.principals import COLLECTION_PREFIX, personal_name
+from server.core.principals import COLLECTION_PREFIX, personal_name, subject_in
 from server.core.read_envelope import NextCall
 from server.erasure.api.erasure import (
     AddedOutcome,
@@ -1120,7 +1120,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         users = (input.scope_value,) if input.scope_type == "user_id" else ()
         shown = await _export_shown(input, auth, users=users)
     scope = export_pages.cursor_scope(
-        auth.subject if auth is not None else "",
+        subject_in(auth, input.org) if auth is not None else "",
         input.org,
         input.scope_type,
         input.scope_value,
@@ -1303,12 +1303,12 @@ async def _authorize_status_read(
         view = await _status_view(auth, row, _detail_reached(detail))
         return False if view is None else view
     if scope_type == "user_id":
-        return auth.org in ("*", row_org) and authz.org_wide_admin(auth, row_org)
+        return auth.claims_org(row_org) and authz.org_wide_admin(auth, row_org)
     # A namespace list spans namespaces, and a scoped token's authority is its
     # namespaces — org membership is a flat token's gate, never a scoped one's. One that
     # names a namespace an org-wide read hides from the caller is not its to read, as the
     # list leaves it out: its scope would name the namespace.
-    if auth.org not in ("*", row_org) or auth.has_ns_roles():
+    if not auth.claims_org(row_org) or auth.has_ns_roles():
         return False
     try:
         named = parse_namespace_list(str(row["scope_value"]))

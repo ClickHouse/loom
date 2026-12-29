@@ -660,7 +660,7 @@ def test_a_procedure_is_the_callers_by_principal_not_by_token_kind() -> None:
     teammates = _proc("human:mallory@example.com")
     plugin = principal("writer", namespaces=("ns",), subject="alice@example.com")
     with acting_as(plugin):  # a service-account token: process:alice@example.com
-        got = own_procedures([other_kind, mined, teammates])
+        got = own_procedures([other_kind, mined, teammates], "o")
     assert got == [other_kind]
 
 
@@ -671,7 +671,27 @@ def test_a_delegated_token_owns_its_creators_procedures() -> None:
     teammates = _proc("human:mallory@example.com")
     child = principal("writer", namespaces=("ns",), subject="sa:agent", creator="alice@example.com")
     with acting_as(child):
-        assert own_procedures([creators, teammates]) == [creators]
+        assert own_procedures([creators, teammates], "o") == [creators]
+
+
+def test_an_operator_owns_its_own_procedures_in_another_org_not_a_namesake_members() -> None:
+    """An operator from another org writes as `platform:<subject>` there: the procedure of
+    the member who shares its handle is not its own and the one it wrote is. At home it
+    is that member."""
+    from server.memory.app.procedure import own_procedures
+
+    members = _proc("human:kim@example.com")
+    operators = _proc("platform:kim@example.com")
+    operator = principal(
+        "platform_admin",
+        org="ops",
+        namespaces=("*",),
+        subject="kim@example.com",
+        service_account=False,
+    )
+    with acting_as(operator):
+        assert own_procedures([members, operators], "acme") == [operators]
+        assert own_procedures([members, operators], "ops") == [members]
 
 
 def test_a_mined_procedure_under_the_callers_user_id_is_not_theirs(
@@ -712,7 +732,7 @@ def test_a_mined_procedure_under_the_callers_user_id_is_not_theirs(
     )
     assert [m.memory_key for m in out.matches] == ["p:ship"]
     with acting_as(ME):
-        assert own_procedures(out.matches) == []
+        assert own_procedures(out.matches, "o") == []
 
 
 def test_a_backtick_run_in_the_profile_cannot_close_the_primers_fence(

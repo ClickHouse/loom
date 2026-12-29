@@ -54,6 +54,7 @@ ConfigCode = Literal[
     "delegation_needs_key",
     "delegation_return_url_required",
     "delegation_state_key_required",
+    "delegation_needs_sources_command",
     "audience_names_person",
     "audience_map_not_group",
     "audience_map_duplicate",
@@ -664,6 +665,14 @@ class ChatAppConfig(_Strict):
                 "delegation_state_key_required",
                 "name the file holding the key that signs a consent link's state",
                 {"config_key": "delegation.state_key_file"},
+            )
+        # The sources command is the one way to a fresh consent link within the consent
+        # line's interval, and the line and the expired callback page name it.
+        if not self.ui.commands.sources:
+            raise PydanticCustomError(
+                "delegation_needs_sources_command",
+                "consented delegation needs the sources command: name its word",
+                {"config_key": "ui.commands.sources"},
             )
         # Loom sends the person back to the return URL, and the callback and the chart's
         # Ingress answer on the callback path alone.

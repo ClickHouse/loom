@@ -1,21 +1,34 @@
 """A user erasure blanks the user as the admin who added people to a namespace's
 attribution opt-out list (`namespaces.forget_optout_adder`): under each such namespace's
 directory claim, under each of the user's spellings, the whole row carried
-and every entry kept, a person's opt-out outliving the admin who recorded it."""
+and every entry kept, a person's opt-out outliving the admin who recorded it. A list
+that does not read fails the step once the rest is blanked, with a reason that counts
+such lists and names no namespace, which the ledger keeps whole; the server log names
+the namespaces in one line."""
 
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
-from server.erasure.app import saga_steps
+from server.core.errors import BackendUnavailableError
+from server.erasure.app import saga, saga_steps
+from server.erasure.domain.failure_reason import (
+    ABANDONED_REASON_PREFIX,
+    LAST_REASON_SEP,
+    shown_reason,
+)
 from server.erasure.store import mutations
 from server.knowledge.domain.attribution_optout import decode, encode, entry_of
 
 ORG = "acme"
+STEP = "namespaces.forget_optout_adder"
+# A list a newer build wrote: this build reads no entry of it.
+NEWER = '[{"v": 2}]'
 AT = datetime(2026, 11, 3, tzinfo=UTC)
 UPDATED = datetime(2026, 11, 4, 9, 0, 0)
 
@@ -139,15 +152,77 @@ async def test_a_second_run_finds_nothing(world: dict[str, Any]) -> None:
 
 
 async def test_a_list_this_build_does_not_read_stops_no_other(world: dict[str, Any]) -> None:
-    world["lists"] = {"aaa": '[{"v": 2}]', **world["lists"]}
+    world["lists"] = {"aaa": NEWER, **world["lists"]}
 
-    with pytest.raises(ValueError, match="1 attribution opt-out lists did not read"):
+    with pytest.raises(BackendUnavailableError) as failed:
         await saga_steps._step_forget_optout_adder_by_user(ORG, "bob")
 
+    assert failed.value.message == (
+        "1 attribution opt-out list did not read and may name the user; the server log names it"
+    )
     [([row], _)] = world["writes"]
     assert row["namespace"] == "eng", "the list it reads is blanked before the step fails"
 
 
+async def test_the_failed_step_s_reason_counts_the_unread_lists_and_reaches_its_reader_whole(
+    world: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the reason of a step that failed on unread lists names a namespace:
+    every reader of a user erasure reads the reason, an admin of the org from whom an
+    org-wide read hides a namespace among them. Fails too when the ledger keeps the
+    error's kind alone, or cuts the reason, alone or as an abandoned saga's last, or when
+    no line of the server log names the namespaces the reason leaves out."""
+    world["lists"] = {"aaa": NEWER, **world["lists"], "zzz": "not a list"}
+
+    with (
+        caplog.at_level(logging.WARNING, logger=saga_steps.log.name),
+        mutations.saga_scope("e1"),
+        pytest.raises(BackendUnavailableError) as raised,
+    ):
+        await saga_steps._step_forget_optout_adder_by_user(ORG, "bob")
+
+    failed = raised.value
+    assert failed.message == (
+        "2 attribution opt-out lists did not read and may name the user; "
+        "the server log names as many of them as one line holds"
+    )
+    assert "'" not in failed.message  # no quoted name
+    assert not [word for word in ("aaa", "zzz", ORG) if word in failed.message]
+    step_failed = saga_steps.ErasureStepError(STEP, failed)
+    reason = str(step_failed)
+    assert reason == f"{STEP}: BACKEND_UNAVAILABLE: {failed.message}"
+    abandoned = f"{ABANDONED_REASON_PREFIX}5) exceeded{LAST_REASON_SEP}{reason}"
+    assert shown_reason(reason) == reason and shown_reason(abandoned) == abandoned
+    assert len(abandoned) <= 512  # what a checkpoint keeps of a reason
+    # A failure of the moment: one warning and no traceback, and the attempt counts.
+    assert isinstance(failed, saga._TRANSIENT_FAILURES)
+    assert not saga._gives_back_attempt(step_failed)
+    assert [r.getMessage() for r in caplog.records if r.name == saga_steps.log.name] == [
+        "erasure e1: in org 'acme' 2 attribution opt-out lists did not read: 'aaa', 'zzz'"
+    ]
+
+
+async def test_a_list_written_unread_before_its_claim_fails_the_step_too(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a list the step read, and a newer build rewrote before the step held the
+    namespace's claim, is left as it is with the step reporting done."""
+
+    @asynccontextmanager
+    async def claim(org: str, namespace: str) -> Any:
+        world["claims"].append(namespace)
+        world["lists"][namespace] = NEWER
+        yield
+
+    monkeypatch.setattr(saga_steps, "account_change", claim)
+
+    with pytest.raises(BackendUnavailableError) as failed:
+        await saga_steps._step_forget_optout_adder_by_user(ORG, "bob")
+
+    assert failed.value.message.startswith("1 attribution opt-out list did not read ")
+    assert world["claims"] == ["eng"] and world["writes"] == []
+
+
 def test_the_step_runs_after_the_collection_owner_step() -> None:
     names = [name for name, _ in saga_steps.USER_STEPS]
-    assert names.index("namespaces.forget_optout_adder") > names.index("collections.forget_owner")
+    assert names.index(STEP) > names.index("collections.forget_owner")

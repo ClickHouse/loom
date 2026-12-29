@@ -1095,9 +1095,9 @@ export function MemoryInspector({
   // A steward answers for a memory the namespace shares, never one user's or session's row
   // and never a sensitive one: the server would answer those as not found or refuse them.
   const stewardReason = ![detail?.user_id, detail?.session_id].every((v) => !v || v === "-")
-    ? "Only a memory the whole namespace shares takes a steward. This one belongs to one user or session."
+    ? "Reviews require a shared memory. This one belongs to one user or session."
     : detail?.sensitivity === "high"
-      ? "A sensitive memory takes no steward."
+      ? "Sensitive memories cannot be scheduled for review."
       : (why("stewardship.get") ?? memoryReviewIssue(memoryKey, detail?.agent));
   const tagsWhyId = useId();
   const menuId = useId();

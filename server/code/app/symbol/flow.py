@@ -20,7 +20,7 @@ from server.code.app.index.denylist import under_prefixes
 from server.code.app.index.gitrepo import SOURCE_BYTES_PER_REQUEST
 from server.code.app.read import fill_verified_ranges
 from server.code.app.spans import code_span, set_code_span_attributes
-from server.code.app.symbol.coverage import repair_state
+from server.code.app.symbol.coverage import repair_state, shipment_publication
 from server.code.app.symbol.edit_budget import _price, _too_small
 from server.code.app.symbol.edit_calls import CALLEE_MIN_CONFIDENCE
 from server.code.app.symbol.edit_reads import _revision
@@ -625,34 +625,63 @@ def _pack(answer: CodeSymbolOutput, read: _Read, budget: int, related: bool) -> 
     _price(answer)
 
 
-async def _snapshot(read: _Read, operation: Callable[[], Awaitable[Row]]) -> Row:
+async def _snapshot(read: _Read, operation: Callable[[], Awaitable[Row | None]]) -> Row:
     repo, org, ns = read.repo, read.org, read.ns
     async with shipments.fan_out_round(repo, org, [ns]) as shipment:
         if shipment is None:
             with sequential_reads():
-                return await _stable_read(read, operation)
+                return await _stable_read(read, operation, None)
         before = shipment.watch(ns)
         if before.unread or before.unfinished:
             return dict(status="drift", stop="shipment_unfinished")
         with sequential_reads():
-            flow = await _stable_read(read, operation)
-        await shipment.settle([ns])
+            flow = await _stable_read(read, operation, shipment)
+        if not flow:
+            return {}
+        # An early stop can precede the final generation check.
+        if ns not in shipment.after:
+            await shipment.settle([ns])
         after = shipments.watch_of(shipment.latest(ns))
         if after.unread or before.moved(after) or ("head" in flow and flow["head"] != after.head):
             return dict(status="drift", stop="shipment_changed")
         return flow
 
 
-async def _stable_read(read: _Read, operation: Callable[[], Awaitable[Row]]) -> Row:
+async def _publication(
+    read: _Read, shipment: shipments.Round | None, *, final: bool
+) -> tuple[int, str, str]:
     repo, org, ns = read.repo, read.org, read.ns
-    generation, (head, gap) = await asyncio.gather(
-        repo.state_generation(org, ns), repair_state(repo, org, ns, with_head=True)
-    )
+    if shipment is None:
+        generation, (head, gap) = await asyncio.gather(
+            repo.state_generation(org, ns), repair_state(repo, org, ns, with_head=True)
+        )
+        return generation, head, gap
+    # The shipment watch spans both generation reads. Its state includes the repair
+    # queues but omits per-file stale marks, so it cannot supply the generation.
+    generation = await repo.state_generation(org, ns)
+    if final:
+        await shipment.settle([ns])
+    state = shipment.latest(ns)
+    if state is None:
+        return 0, "", "shipment_changed"
+    head, gap = shipment_publication(state)
+    return generation, head, gap
+
+
+async def _stable_read(
+    read: _Read, operation: Callable[[], Awaitable[Row | None]], shipment: shipments.Round | None
+) -> Row:
+    repo, org, ns = read.repo, read.org, read.ns
+    generation, head, gap = await _publication(read, shipment, final=False)
     if gap:
         return dict(status="drift", stop=gap)
     if not generation or not head:
         return dict(status="drift", stop="unpublished")
     flow = await operation()
+    # An optional scan can explicitly discard its result. Every published
+    # answer, including a missing path, still needs a stable snapshot.
+    if flow is None:
+        return {}
     stop = await read.evidence.check(
         flow, read.aliases, read.checked, read.stale, read.remaining_edges
     )
@@ -662,9 +691,7 @@ async def _stable_read(read: _Read, operation: Callable[[], Awaitable[Row]]) -> 
     if files != read.files:
         return dict(status="drift", stop="index_changed")
     # Two replicas can hold different head or queue values at the same version sum.
-    settled, (latest, gap) = await asyncio.gather(
-        repo.state_generation(org, ns), repair_state(repo, org, ns, with_head=True)
-    )
+    settled, latest, gap = await _publication(read, shipment, final=True)
     if gap:
         return dict(status="drift", stop=gap)
     if settled != generation or latest != head:

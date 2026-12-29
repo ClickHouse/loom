@@ -13,9 +13,9 @@ import functools
 import heapq
 import logging
 import time
-from collections.abc import Collection
+from collections.abc import Collection, Mapping, Sequence
 from contextlib import contextmanager, nullcontext, suppress
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from server.auth import fanout, reach, sharing
 from server.auth.context import current_auth
@@ -65,6 +65,7 @@ from server.knowledge.api.models_live_search import (
 from server.knowledge.app import (
     citation_prior,
     connections,
+    copy_freshness,
     coverage_tally,
     discussion_hits,
     document_rules,
@@ -229,6 +230,10 @@ class _SearchRenderer:
     fusion: Fusion = dataclasses.field(kw_only=True)
     # The sources every render names for the caller to connect to (`connect_notes`).
     connect: CoverageNotes = dataclasses.field(default_factory=CoverageNotes, kw_only=True)
+    # The sources every render names as withheld for an acknowledgement (`withheld_notes`),
+    # and those due one with a deadline ahead (`due_applied`).
+    withheld: CoverageNotes = dataclasses.field(default_factory=CoverageNotes, kw_only=True)
+    due: Sequence[Applied] = dataclasses.field(default=(), kw_only=True)
 
     async def render(
         self,
@@ -342,6 +347,7 @@ class _SearchRenderer:
                 *self.vector.applied(),
                 *hit_priors.unapplied(self.input, self.preferred, documents=self.document_fields),
                 *rewrite_leg.applied(self.rewrite, dropped=self.lexical.rewrite_dropped),
+                *self.due,
             ],
             dedupe_collapsed=hit_copies.folds(top),
         )
@@ -361,6 +367,7 @@ class _SearchRenderer:
         output._query_vec, output._missed = self.query_vec, missed
         output._seen_copies = seen
         output._coverage_notes.add(self.connect)
+        output._coverage_notes.add(self.withheld)
         if self.input.recheck_permissions:
             output._coverage_notes.add(
                 permission_recheck.page_notes(self.input.recheck_permissions, top, current_auth())
@@ -1470,6 +1477,49 @@ def connect_notes(plan: ReadPlan, selection: SourceSelection | None = None) -> C
     )
 
 
+def withheld_notes(
+    held: copy_freshness.Withheld, selection: SourceSelection | None = None
+) -> CoverageNotes:
+    """A `source_withheld` note for each source in the search's scope withheld past the
+    deadline of an acknowledgement or a declaration it lacks (`Withheld.ack_sources`), and
+    that the request's source filter `selection` keeps (every one with None): its name and
+    its collection, never an item of it or a count of its items."""
+    kept = None if selection is None else selection.named()
+    return CoverageNotes(
+        sources=[
+            ("source_withheld", SourceNote(name=name, namespace=namespace))
+            for namespace, name in sorted(held.ack_sources)
+            if kept is None or (namespace, name) in kept
+        ]
+    )
+
+
+# The `applied` field and reason of a source due an acknowledgement or a declaration.
+_DUE: Final[Mapping[str, tuple[str, str]]] = {
+    "ack_due": ("collection_wide_ack", "acknowledgement_due"),
+    "declaration_due": ("upstream_rights", "declaration_due"),
+}
+
+
+def due_applied(
+    held: copy_freshness.Withheld, selection: SourceSelection | None = None
+) -> list[Applied]:
+    """An `applied` entry for each source in the search's scope due an acknowledgement or
+    a declaration it lacks whose deadline has not come (`Withheld.due`), and that the
+    request's source filter `selection` keeps (every one with None): `collection_wide_ack`
+    with reason `acknowledgement_due`, or `upstream_rights` with `declaration_due`,
+    `requested` naming the source as `<collection>/<name>` and `served` the deadline from
+    which it serves nothing. Nothing of what it holds is named."""
+    kept = None if selection is None else selection.named()
+    applied = []
+    for d in sorted(held.due):
+        if kept is None or (d.namespace, d.name) in kept:
+            field, reason = _DUE[d.state]
+            source = f"{d.namespace}/{d.name}"
+            applied.append(Applied(field=field, requested=source, served=d.due, reason=reason))
+    return applied
+
+
 async def checked_knowledge_search(
     input: KnowledgeSearchInput, *, gaps: bool = True
 ) -> CheckedSearch:
@@ -1683,6 +1733,7 @@ async def _ranked_search(
         # The fused list is cut at the leg's width, like each pass behind it.
         cut = sum(len(hits) for _, hits in results_per_ns) >= input.top_k * 3
         dropped.served = dropped.ordinary.with_mirrored(checked.mirrored_through(), cut=cut)
+    held = None if nothing else await copy_freshness.withheld(input.org, namespaces)
     renderer = _SearchRenderer(
         input,
         embedder,
@@ -1703,6 +1754,8 @@ async def _ranked_search(
         preferred=preferred,
         fusion=fusion,
         connect=CoverageNotes() if nothing else connect_notes(plan, request.sources),
+        withheld=CoverageNotes() if held is None else withheld_notes(held, request.sources),
+        due=() if held is None else due_applied(held, request.sources),
     )
     lost = False
     try:

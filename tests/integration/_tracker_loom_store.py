@@ -187,8 +187,8 @@ def link_repository(monkeypatch: pytest.MonkeyPatch, corpus: Corpus, code: str) 
     addressed to `code` for whoever reads `code`."""
     from server.tracker.app import binding
 
-    async def unchanged(*, force: bool = False) -> None:
-        return None
+    async def unchanged(*, force: bool = False) -> bool:
+        return True
 
     monkeypatch.setattr(binding, "refresh_overrides", unchanged)
     monkeypatch.setattr(binding, "_OVERRIDES", {(corpus.org, code): corpus.tracker})

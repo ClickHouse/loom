@@ -113,6 +113,8 @@ async def test_an_asker_without_consent_reads_acting_for_and_gets_the_link_once_
     [line] = [p for p in platform.posts if p.payload.entry == "consent_line"]
     assert line.metadata["part"] == "consent"
     assert f"{CONSENT_PAGE}1" in line.text
+    # It names the sources command, the way to a fresh link within the interval.
+    assert 'send "sources" here for a new one' in line.text
     [body] = fake_loom.consent_asked
     assert body["platform_user_hint"] == PERSON and body["client_state"]
 
@@ -195,14 +197,15 @@ async def test_a_line_the_platform_refused_for_now_goes_at_the_next_offer(
     await put(store, platform)
     leased = await store.pick_stored(runner.holder, TTL)
     assert leased is not None
-    link = {"link": f"{CONSENT_PAGE}1"}
+    link = {"link": f"{CONSENT_PAGE}1", "sources_word": "sources"}
 
-    async def offered() -> bool:
+    async def offered() -> private_lines.Offered:
         return await private_lines.offer(runner, leased, "consent", "consent", "consent_line", link)
 
     platform.fail["post"] = [refusal]
-    assert not await offered()
-    assert await offered() is again
+    assert await offered() == "refused"
+    # A refusal for good keeps the claim, so the next offer within the interval is held.
+    assert await offered() == ("posted" if again else "held")
     assert len(lines(platform, "consent_line")) == int(again)
 
 
@@ -218,12 +221,12 @@ async def test_a_line_whose_lease_was_lost_before_its_post_goes_at_the_next_offe
     assert leased is not None
     await backend.lapse_leases()
     assert await store.fence(tid, b.holder, TTL)  # replica-b took the turn over
-    link = {"link": f"{CONSENT_PAGE}1"}
+    link = {"link": f"{CONSENT_PAGE}1", "sources_word": "sources"}
     with pytest.raises(LeaseLost):
         await private_lines.offer(a, leased, "consent", "consent", "consent_line", link)
     assert lines(platform, "consent_line") == []
-    assert await private_lines.offer(b, leased, "consent", "consent", "consent_line", link)
-    assert len(lines(platform, "consent_line")) == 1
+    offered = await private_lines.offer(b, leased, "consent", "consent", "consent_line", link)
+    assert offered == "posted" and len(lines(platform, "consent_line")) == 1
 
 
 async def test_a_bot_not_registered_for_delegation_reads_acting_for_and_sends_no_link(

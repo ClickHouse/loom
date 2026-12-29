@@ -127,7 +127,7 @@ from server.core.naming import (
     reserved_for_sso,
     sent_name_refusal,
 )
-from server.core.principals import EVERYONE, GROUP
+from server.core.principals import EVERYONE, GROUP, subject_in
 from server.memory.app.provenance import writer_actor
 from server.observability import audit, degradations
 from server.operations.base import Role
@@ -651,8 +651,12 @@ async def _register(
     from server.code.app.index.registry import sync_maintainers
     from server.code.store.index import CodeRepo
     from server.core.ch import get_client
+    from server.identity.app.registration import refuse_platform_creator
 
-    subject = current_caller()[0] or auth_off_subject()
+    auth = current_auth()
+    subject = subject_in(auth, org) if auth is not None and auth.subject else auth_off_subject()
+    # Its creator administers the entry (`_store_entry`).
+    refuse_platform_creator(subject)
     async with _branch_claimed(org, repo, git_remote, branch, by_path, trunk=trunk):
         # A branch added from an entry holds that entry's account claim too, as each change
         # of the entry's access and its removal do. The two are taken by name
@@ -1288,9 +1292,15 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
 
 @pg_registry.landing_keeps(_skipped_branches)
 async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
+    from server.auth.single_user import acting_subject
+    from server.identity.app.registration import refuse_platform_creator
+
     require_code_intel()
     _require_self_service()
     _require_platform_admin()
+    # Before any remote job or lookup, on both paths: an operator in another org creates
+    # nothing there (`_register` refuses a branch add the same way).
+    refuse_platform_creator(acting_subject(input.org))
     if input.indexer == "external":
         return await _add_external(input)
     if present(input.index_namespace):
@@ -3404,7 +3414,7 @@ async def _inheritance_widening_refusal(
         refused = AuthInsufficientError(str(gate))
         refused.__cause__ = gate
         return refused
-    if not await maintainers.holds_own_admin(get_client(), org, namespace, auth.subject):
+    if not await maintainers.holds_own_admin(get_client(), org, namespace, subject_in(auth, org)):
         return AuthInsufficientError(
             f"turning on the trunk's readers of {quoted_name(namespace)} needs an admin grant "
             "of your own there (a copy that does not come from one of the repository's "

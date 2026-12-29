@@ -1642,7 +1642,9 @@ def _resolve_fixtures(
     mod = ""
     if pf.symbols:
         mod = pf.symbols[0].qualified_name.split("::", 1)[0]
-    mod_dir = mod.rsplit(".", 1)[0] if "." in mod else ""
+    from server.code.domain.extract.name_scope import root_python_path
+
+    mod_dir = mod.rsplit(".", 1)[0] if "." in mod and not root_python_path(mod) else ""
 
     local_fixtures: dict[str, list[Symbol]] = {}
     for s in pf.symbols:
@@ -1694,6 +1696,8 @@ def _nearest_fixture(
         c_mod = c[1].split("::", 1)[0]
         if c_mod == mod:
             return (0, 0)
+        if c_mod == "/conftest.py":
+            return (2, 0) if mod_dir else (1, 0)
         if c_mod == f"{mod_dir}.conftest" and mod_dir:
             return (1, 0)
         if c_mod.endswith(".conftest") or c_mod == "conftest":
@@ -2710,16 +2714,36 @@ class _CallResolver:
             k for k, v in self.bindings.items() if _repo_shaped(v)
         ))
 
+    def _visible_modules(
+        self, rows: list[tuple[str, str, str]],
+    ) -> list[tuple[str, str, str]]:
+        """A sibling package hides the root script even when it exports no such name."""
+        if not self.python or not self.py_resolved or not rows:
+            return rows
+        from server.code.domain.extract.name_scope import root_python_path
+
+        def visible(qualified: str) -> bool:
+            if not qualified.startswith("/"):
+                return True
+            path = root_python_path(qualified.partition("::")[0])
+            return (
+                not path or self.path == path or f"{path[:-3]}/__init__.py" not in self.py_resolved
+            )
+
+        return [row for row in rows if visible(row[1])]
+
     def base_rows(self, bare: str) -> list[tuple[str, str, str]]:
         """`_base_rows`, once per name: the rungs index a list once and keep it."""
-        return self._once(("bases", bare), lambda: _base_rows(self.name_table, bare))
+        return self._once(
+            ("bases", bare), lambda: self._visible_modules(_base_rows(self.name_table, bare))
+        )
 
     def candidates(self, name: str, bare: str) -> list[tuple[str, str, str]]:
         """`candidates_for_call`, once per bare name, or per call text for one written with
         a scope (the only text it reads); callers never change the list."""
         return self._once(
             ("table", _scoped_text(name), bare),
-            lambda: candidates_for_call(self.name_table, name, bare),
+            lambda: self._visible_modules(candidates_for_call(self.name_table, name, bare)),
         )
 
     def _of[T](self, rows: list[Any], key: tuple[Any, ...], build: Callable[[], T]) -> T:

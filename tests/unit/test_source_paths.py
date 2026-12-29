@@ -143,7 +143,7 @@ def test_an_add_with_the_acknowledgement_names_its_path(
     pin_person_listing(monkeypatch, None)
     asyncio.run(app.handle_knowledge_source_add(_wiki(collection_wide_ack=HASH)))
     src = fake.rows[KEY]
-    assert src.access == domain.NAMESPACE_ACCESS and src.ack_due_at
+    assert src.access == domain.NAMESPACE_ACCESS and collection_wide_ack.state(src) == "ack_due"
 
 
 def test_an_add_sent_observed_is_stored_observed_once_the_kind_proves_listing(
@@ -226,7 +226,8 @@ def test_an_update_never_checks_a_path(
     person's acknowledgement with the hash its dry run answers is stored, and so is a
     change of anything else."""
     asyncio.run(app.handle_knowledge_source_add(_wiki(collection_wide_ack=HASH)))
-    assert fake.rows[KEY].ack_due_at  # no person's acknowledgement: stored due
+    # No person's acknowledgement: stored due.
+    assert collection_wide_ack.state(fake.rows[KEY]) == "ack_due"
     _never_checked(monkeypatch, "an update")
     rules = collection_wide_ack.document_rules
     monkeypatch.setattr(rules, "person_over_http", lambda **_: True)

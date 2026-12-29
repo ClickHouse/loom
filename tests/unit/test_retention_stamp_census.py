@@ -45,6 +45,9 @@ STAMPED_SITES = {
 # Statements whose target table is computed, by (file, function): what they reach.
 COMPUTED_TARGETS = {
     ("server/cli/authority_mover.py", "_scope_insert"): "the Postgres knowledge heads and datasets",
+    ("server/cli/cell_move_remove.py", "_insert_row"): (
+        "the audit log of a cell an org moved out of, outside namespace retention"
+    ),
     ("server/cli/cell_prepare.py", "write_nonces"): "the lease table",
     ("server/core/control_state.py", "<module>"): "a KeeperMap key: a value and its revision",
     ("server/cli/consolidate_pg.py", "_copy_over"): (
@@ -80,6 +83,10 @@ COMPUTED_TARGETS = {
         "the reset rows of a vector index's state table, outside namespace retention"
     ),
     ("server/core/vectors/index/state.py", "write_layered_sql"): "a vector index's state table",
+    ("server/memory/store/decision_moves.py", "insert"): (
+        "a decision's keyed rows and edges, copied into another namespace, in ten tables "
+        "outside namespace retention: its versions and search documents go through ch.insert"
+    ),
     ("server/erasure/store/removal_markers.py", "_insert_sql"): (
         "the audit removal markers, outside namespace retention: each dropped at its own "
         "`drop_after`"

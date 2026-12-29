@@ -131,7 +131,7 @@ from server.core.ch_params import chunks, none_of
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.grant_sql import LIVE_GRANT
 from server.core.label_scope import WRITER_IDENTITY_PATTERN
-from server.core.principals import UNMAPPED, USER, personal_name
+from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX, UNMAPPED, USER, personal_name
 from server.core.set_ids import pg_int64
 from server.erasure.domain.held_scope import HELD_PARAMS, DocFilter
 from server.erasure.domain.person_hash import hash_prefix
@@ -188,7 +188,6 @@ from server.memory.domain.pg_followers import (
     lock_markers_sql,
 )
 from server.memory.domain.sealed_memory import key_sql
-from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
 from server.settings import settings
 from server.tasks.domain import outbox
 from server.tasks.domain.questions import KEPT_FOR, QUESTION_KIND
@@ -5539,7 +5538,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.content_namespaces": (
         "the content directory: a namespace's name, its numeric id, the content shards that "
-        "hold it, its placement state and generation; no content."
+        "hold it, its placement state and generation, and whether an erasure is in its key "
+        "step; no content."
     ),
     "loom.content_orgs": "an org's name and the numeric id its content shard rows lead with.",
     "loom.content_source_keys": (

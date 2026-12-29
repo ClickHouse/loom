@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any, Never
 
 import pytest
 
@@ -114,7 +115,7 @@ def graph(monkeypatch):
     return graph
 
 
-async def run(name="start", flow_to="sink", **kwargs):
+async def run(name: str = "start", flow_to: str = "sink", **kwargs: Any) -> dict[str, Any]:
     query = CodeEditContextInput(name=name, flow_to=flow_to, **kwargs)
     answer = await handle_code_edit_context(query)
     assert answer.tokens_returned == estimate_json_tokens(answer.model_dump(mode="json"))
@@ -1032,3 +1033,115 @@ async def test_unavailable_second_base_still_protects_its_implementation(graph, 
     assert out[0].body and out[-1].body
     assert all(bool(u.body) == (members == 3) for u in out[1:-1])
     assert not graph.bodies
+
+
+@pytest.mark.parametrize(
+    "change,reason",
+    [
+        ("pending", "repair_pending"),
+        ("late", "repair_pending"),
+        ("head", "shipment_changed"),
+        ("failed", "shipment_changed"),
+        ("missing", "unpublished"),
+        ("clear", ""),
+    ],
+)
+async def test_external_flow_checks_both_sets_of_repair_queues(
+    graph: Any, monkeypatch: pytest.MonkeyPatch, change: str, reason: str
+) -> None:
+    from server.code.app import shipments
+    from server.code.domain.index.state import SHIPMENT_KEY
+    from server.core.ch import sequential_reads_active
+
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    monkeypatch.setattr(shipments, "external", lambda *_: True)
+    reads: list[bool] = []
+
+    async def states(org: str, namespaces: list[str]) -> tuple[dict[str, Any], int]:
+        assert sequential_reads_active()
+        assert org == "o" and namespaces == ["n"]
+        reads.append(bool(graph.reads))
+        late = len(reads) == 2
+        if late and change == "failed":
+            raise OSError("unavailable")
+        head = OTHER if late and change == "head" else SHA
+        active = change == "pending" or (late and change == "late")
+        rows = {
+            SHIPMENT_KEY: {"value": "one"},
+            "dependents_rederive": {"value": "1" if active else "0"},
+        }
+        if change != "missing":
+            rows["git_head"] = {"value": head}
+        return {"n": rows}, 1
+
+    async def extra(*args: Any, **kwargs: Any) -> Never:
+        pytest.fail("the shipment read already includes publication state")
+
+    monkeypatch.setattr(graph, "state_with_clock", states, raising=False)
+    graph.get_states = extra
+    result = await run()
+    if reason:
+        assert result == {"status": "drift", "stop": reason}
+    else:
+        assert result["status"] == "found" and result["head"] == SHA
+    assert reads == [False, change not in ("pending", "missing")]
+    assert graph.generation == (1 if change in ("pending", "missing") else 2)
+
+
+@pytest.mark.parametrize(
+    ("body", "line"),
+    [
+        ('    actions = {"archive": store, "run": process}\n    return actions["run"](job)', 11),
+        (
+            "    actions = {\n        'archive': store,\n        'run': process,\n    }\n    actions['run'](job)",
+            13,
+        ),
+        ('    return {"run": process, "archive": store}["run"](job)', 11),
+    ],
+)
+def test_static_dispatch_names_the_selected_expression_without_making_a_call_edge(body, line):
+    source = "def start(job):\n" + body + "\n"
+    row = edit_row("id", "start", "src/jobs.py", end_line=9 + source.count("\n"))
+    facts = inspect_body(row, source)
+    assert facts.parsed and not facts.calls and not facts.sites
+    (site,) = facts.boundaries
+    assert site["key"] == "run" and site["selection"] == {"name": "process", "line": line}
+
+
+@pytest.mark.parametrize(
+    ("setup", "call"),
+    [
+        ('actions = {"run": process}', "actions[job]"),
+        ('actions = {"run": process}', 'actions["run",]'),
+        ('actions = {"run": process}', 'actions["run", job]'),
+        ('actions = {"run": process}', 'other["run"]'),
+        ('actions = {"run": process}', 'actions["unknown"]'),
+        ('actions = {"run": process, "run": drop}', 'actions["run"]'),
+        ('actions = {"run": process, **others}', 'actions["run"]'),
+        ('actions = {"run": process, job: drop}', 'actions["run"]'),
+        ('actions = {"run": process, "extra": fn()}', 'actions["run"]'),
+        ('actions = {"run": process, "r\\x75n": drop}', 'actions["run"]'),
+        ('actions = {"run": worker.process}', 'actions["run"]'),
+        ('actions = {"run": process}\n    actions.update(more)', 'actions["run"]'),
+        ('actions = {"run": process}\n    actions = other', 'actions["run"]'),
+        ('actions = {"run": process} if job else {}', 'actions["run"]'),
+        ('if job: actions = {"run": process}', 'actions["run"]'),
+        ('process=alt\n    actions = {"run": process}', 'actions["run"]'),
+        ('actions = {"run": job}', 'actions["run"]'),
+        ('actions = {"run": process}', 'actions[f"run"]'),
+        ('actions = {"run": process}', 'actions["""run"""]'),
+        ('actions = {"run": process}', 'actions["run"] if job else actions["run"]'),
+        ('actions = {"run": process}', 'mutate(actions) or actions["run"]'),
+        (
+            'actions = {"run": process, ' + "".join(f'"k{i}": other, ' for i in range(32)) + "}",
+            'actions["run"]',
+        ),
+    ],
+)
+def test_keyed_dispatch_leaves_uncertain_bindings_open(setup, call):
+    source = f"def start(job):\n    {setup}\n    return {call}(job)\n"
+    row = edit_row("id", "start", "src/jobs.py", end_line=9 + source.count("\n"))
+    facts = inspect_body(row, source)
+    assert facts.parsed and facts.boundaries
+    assert all("selection" not in site for site in facts.boundaries)

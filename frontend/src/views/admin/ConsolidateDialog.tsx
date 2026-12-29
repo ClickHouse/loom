@@ -19,6 +19,11 @@ import { fmtInt } from "../../lib/format";
 import { isOpAbsent } from "../../lib/opAbsent";
 
 const NOT_SERVED = "This server does not consolidate registrations yet. Try again once the upgrade completes.";
+// What a dry run notes when it could not check a namespace for the caller: its offers list
+// none of that namespace's sources.
+const OPENS_UNVERIFIED_NOTE = "identity: source_opens_unverified";
+const OPENS_UNVERIFIED =
+  "Loom couldn't check which namespaces you can read, so a grant may open more sources than listed. Reopen this dialog to retry.";
 // The people the dialog names before it counts the rest.
 const NAMED = 20;
 
@@ -89,7 +94,8 @@ function grantMessage(o: ConsolidateOffer): string {
  * others the admin ticks retire into it, at first those kept with no recorded reason. The
  * dry run runs as the dialog opens and again after each change, never once the confirm is
  * sent: who would lose reach, the grants that keep it (each confirmed on its own after a
- * prompt that says what it opens, then the dry run runs again), what each retiring
+ * prompt that says what it opens, then the dry run runs again; a line under them says when
+ * a dry run could not check a namespace, whose sources no offer lists), what each retiring
  * registration holds and what the confirm does with it. Items only a retiring registration
  * holds are extended into the survivor's, kept with a reason, or left to go with it. The
  * confirm sends the dry run's hash after a prompt. Only the newest call's answer is shown.
@@ -260,6 +266,11 @@ export function ConsolidateDialog({
                     </Button>
                   </div>
                 ))}
+                {answer.degraded?.some((note) => note.startsWith(OPENS_UNVERIFIED_NOTE)) && (
+                  <p className="m-0 text-warn" role="status">
+                    {OPENS_UNVERIFIED}
+                  </p>
+                )}
               </section>
             )}
             <section aria-label="Retiring registrations" className="space-y-2">

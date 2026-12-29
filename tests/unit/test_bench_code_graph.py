@@ -24,11 +24,260 @@ from server.code.domain.units import estimate_json_tokens
 from tests.unit.clock_fake import ManualClock
 
 FIXTURE = Path(__file__).parents[2] / "bench/fixtures/code_graph.jsonl"
+ROUTES = FIXTURE.with_name("code_graph_routes.jsonl")
 
 
 @pytest.fixture
 def capture() -> Capture:
     return Capture.model_validate_json(FIXTURE.read_text())
+
+
+@pytest.fixture
+def routes() -> dict[str, Capture]:
+    cases = [Capture.model_validate_json(line) for line in ROUTES.read_text().splitlines()]
+    return {c.id: c for c in cases}
+
+
+@pytest.mark.parametrize("arm", ["connections", "weighted", "ppr", "connections_delivery"])
+def test_complete_four_calls_in_search_order(routes: dict[str, Capture], arm: str) -> None:
+    case = routes["four-calls"]
+    case.ranked.reverse()
+    case.route = None
+    baseline = evaluate(case, "baseline", 400)
+    assert baseline["ids"] == case.ranked and baseline["line_recall"] == 2 / 5
+    result = evaluate(case, arm, 400)
+    assert result["ids"] == [
+        "writer",
+        "handler",
+        "convert",
+        "validate",
+        "serialize",
+        "write_record",
+    ]
+    assert result["graph_used"] and result["candidates"] == 3
+    assert result["line_recall"] == result["recall_at_5"] == 1
+    assert result["page_file_recall"] == 1
+    assert result["estimated_tokens"] <= 400
+
+
+@pytest.mark.parametrize("arm", ["connections", "weighted", "ppr", "connections_delivery"])
+def test_replay_keeps_unscored_steps_already_in_the_pool(
+    routes: dict[str, Capture], arm: str
+) -> None:
+    case = routes["four-calls"]
+    case.ranked.extend(["serialize", "convert", "validate"])
+    result = evaluate(case, arm, 400)
+    assert result["ids"] == [
+        "handler",
+        "writer",
+        "convert",
+        "validate",
+        "serialize",
+        "write_record",
+    ]
+    assert result["candidates"] == 3 and result["recall_at_5"] == 1
+    assert result["estimated_tokens"] <= 400
+
+
+@pytest.mark.parametrize(
+    "query", ["", "handler writer", "Trace writer to handler", "Trace Handler to writer"]
+)
+def test_flow_endpoints_cannot_give_search_a_direction(
+    routes: dict[str, Capture], query: str
+) -> None:
+    case = routes["four-calls"]
+    case.query = query
+    assert bundle(case, 900)["flow"]["state"] == "found"
+    assert evaluate(case, "connections", 400)["ids"] == [
+        "handler",
+        "writer",
+        "convert",
+        "write_record",
+    ]
+
+
+@pytest.mark.parametrize("gap", ["partial", "inbound", "not exact", "not function", "no lookup"])
+def test_incomplete_route_keeps_the_blend(routes: dict[str, Capture], gap: str) -> None:
+    case = routes["four-calls"]
+    if gap == "partial":
+        case.graph_partial = True
+    elif gap == "inbound":
+        case.edges[2].tier = "treesitter"
+    elif gap == "not exact":
+        case.visible()["handler"].exact = False
+    elif gap == "not function":
+        case.visible()["serialize"].kind = "class_skeleton"
+    else:
+        case.ranked.append("convert")
+    row = evaluate(case, "connections", 400)
+    assert row["graph_used"] and row["candidates"] == 1
+    assert "convert" in row["ids"]
+    assert not {"validate", "serialize"}.intersection(row["ids"])
+
+
+@pytest.mark.parametrize(
+    ("compiler", "watermarks", "complete"),
+    [
+        (True, {}, False),
+        (False, {"scip_commit_py": "head"}, False),
+        (False, {"scip_commit_go": "head"}, True),
+        (False, {}, True),
+        (False, None, False),
+    ],
+)
+def test_inbound_parser_call_needs_compiler_state(
+    routes: dict[str, Capture], compiler: bool, watermarks: dict[str, str] | None, complete: bool
+) -> None:
+    case = routes["four-calls"]
+    case.compiler_watermarks = watermarks
+    for i, site in enumerate(case.edges):
+        if not compiler or i == 2:
+            site.tier, site.confidence = "treesitter", 0.9
+    row = evaluate(case, "connections", 400)
+    assert row["ids"] == [
+        "handler",
+        "writer",
+        "convert",
+        *(["validate", "serialize"] if complete else []),
+        "write_record",
+    ]
+
+
+def test_weak_calls_neither_hide_a_route_nor_open_a_lookup(routes: dict[str, Capture]) -> None:
+    case = routes["four-calls"]
+    edge = case.edges[0].model_copy(
+        update=dict(
+            to_symbol="write_record", to_symbol_id="write_record", tier="treesitter", confidence=0.6
+        )
+    )
+    case.edges.append(edge)
+    case.route = ("handler", "write_record")
+    assert bundle(case, 900)["flow"]["state"] == "found"
+    assert evaluate(case, "connections", 400)["candidates"] == 3
+    case.edges.pop()
+    case.ranked.append("convert")
+    for caller, target in [("write_record", "handler"), ("writer", "write_record")]:
+        case.edges.append(
+            edge.model_copy(
+                update=dict(
+                    from_symbol=caller,
+                    from_symbol_id=caller,
+                    path=caller + ".py",
+                    to_symbol=target,
+                    to_symbol_id=target,
+                )
+            )
+        )
+    row = evaluate(case, "connections", 400)
+    assert row["edges"] == 4 and row["candidates"] == 1
+    assert row["ids"] == ["handler", "writer", "convert", "write_record"]
+
+
+@pytest.mark.parametrize("hop", [0, 1, 2, 3])
+def test_call_site_limits_apply_before_collapsing_repeated_pairs(
+    routes: dict[str, Capture], hop: int
+) -> None:
+    case = routes["four-calls"]
+    site = case.edges.pop(hop)
+    other_sites = list(case.edges)
+    owner = case.visible()[site.from_symbol_id]
+    for count in (32, 33):
+        owner.end_line = owner.start_line + count
+        owner.body = owner.signature + "\n" + f"    {site.to_symbol}()\n" * count
+        case.edges = other_sites + [
+            site.model_copy(update={"line": site.line + i}) for i in range(count)
+        ]
+        row = evaluate(case, "connections", 3600)
+        if count == 32:
+            assert not row["partial"] and row["candidates"] == 3
+        elif hop in (0, 3):
+            assert row["partial"] and not row["graph_used"] and row["ids"] == case.ranked
+        else:
+            assert row["partial"] and row["graph_used"] and row["candidates"] == 1
+
+
+@pytest.mark.parametrize("before", [32, 33])
+def test_second_hop_ranks_only_sites_in_the_ordered_sample(
+    routes: dict[str, Capture], before: int
+) -> None:
+    case = routes["four-calls"]
+    site = case.edges[1]
+    owner = case.visible()[site.from_symbol_id]
+    owner.end_line = site.line + before
+    owner.body = owner.signature + "\n" + "    write_record()\n" * before + "    convert()\n"
+    # The real connector arrives first in the capture but last in the store.
+    case.edges[1] = site.model_copy(update={"line": site.line + before})
+    case.edges.extend(
+        site.model_copy(
+            update={
+                "line": site.line + i,
+                "to_symbol_id": "write_record",
+                "to_symbol": "write_record",
+            }
+        )
+        for i in range(before)
+    )
+    row = evaluate(case, "connections", 3600)
+    assert row["partial"]
+    assert row["graph_used"] == (before == 32)
+    assert row["page_file_recall"] == (0.6 if before == 32 else 0.4)
+
+
+def test_last_hop_preserves_a_bridge_over_lower_degree_neighbors(
+    routes: dict[str, Capture],
+) -> None:
+    case = routes["four-calls"]
+    site = case.edges[1]
+    owner = case.visible()[site.from_symbol_id]
+    owner.end_line = site.line + 31
+    owner.body = (
+        owner.signature + "\n" + "".join(f"    leaf{i}()\n" for i in range(31)) + "    convert()\n"
+    )
+    case.edges[1] = site.model_copy(update={"line": owner.end_line})
+    for i in range(31):
+        key = f"leaf{i}"
+        case.definitions.append(
+            owner.model_copy(update={"unit_id": key, "symbol": key, "path": key + ".py"})
+        )
+        case.edges.append(
+            site.model_copy(update={"line": site.line + i, "to_symbol_id": key, "to_symbol": key})
+        )
+    row = evaluate(case, "connections", 3600)
+    assert row["partial"] and row["graph_used"]
+    assert row["page_file_recall"] == 0.6
+
+
+def test_frozen_controls_do_not_fill_a_tie_or_invent_evidence(routes: dict[str, Capture]) -> None:
+    rows = {key: evaluate(case, "connections", 400) for key, case in routes.items()}
+    assert rows["competing-routes"]["ids"] == ["handler", "writer", "convert", "write_record"]
+    assert rows["shared-hub"]["ids"][2] == "prepare"
+    assert not rows["shared-term"]["graph_attempted"]
+    for key in ("disconnected", "missing-tier", "seed-cap"):
+        assert rows[key]["graph_attempted"] and not rows[key]["graph_used"]
+        assert rows[key]["partial"] == (key != "disconnected")
+        assert rows[key]["ids"] == evaluate(routes[key], "baseline", 400)["ids"]
+
+
+def test_discarding_an_alternative_cannot_prove_a_unique_route(routes: dict[str, Capture]) -> None:
+    case = routes["competing-routes"]
+    case.edges[-1].verified = False
+    row = evaluate(case, "connections", 400)
+    assert row["ids"] == ["handler", "writer", "convert", "write_record"]
+
+
+def test_conflicting_targets_require_evidence_from_the_same_view(
+    routes: dict[str, Capture],
+) -> None:
+    case = routes["four-calls"]
+    other = case.visible()["write_record"]
+    other.symbol = "Other::validate"
+    site = case.edges[0].model_copy(
+        update={"to_symbol": other.symbol, "to_symbol_id": other.unit_id, "tier": "treesitter"}
+    )
+    case.edges.append(site)
+    assert evaluate(case, "connections", 400)["candidates"] == 1
+    site.stamp = case.stamp.model_copy(update={"scope": "other"})
+    assert evaluate(case, "connections", 400)["candidates"] == 3
 
 
 def test_hidden_helper_and_shared_sink(capture: Capture) -> None:
@@ -153,6 +402,7 @@ def test_missing_source_cannot_score_required_lines(capture: Capture) -> None:
     assert not bundle(capture, 400)["definitions"][1]["body"]
     result = evaluate(capture, "connections", 400)
     assert result["hit@5"] and result["line_recall"] == 0
+    assert result["page_file_recall"] == 1
     helper.source_blob = helper.blob
     helper.body += "a line outside the span\n"
     assert not helper.numbered()
@@ -361,13 +611,18 @@ def test_seed_cap_marks_only_clipped_capture_partial(capture: Capture) -> None:
     assert evaluate(capture, "connections", 400)["partial"]
 
 
-@pytest.mark.parametrize("topology", ["one_concept", "disconnected", "exact_only"])
+@pytest.mark.parametrize("topology", ["one_concept", "disconnected", "exact_only", "overflow"])
 def test_no_usable_graph_scores_preserve_each_baseline(capture: Capture, topology: str) -> None:
     capture.ranked = ["write_request", "handler", "writer", "check", "log"]
     if topology == "one_concept":
         capture.definitions[1].concept = "handler"
     elif topology == "disconnected":
         capture.edges = []
+    elif topology == "overflow":
+        site = capture.edges[0]
+        capture.edges = [site.model_copy(update={"line": site.line + i}) for i in range(32)] + [
+            capture.edges[1]
+        ]
     else:
         capture.edges = [
             capture.edges[1].model_copy(update={"to_symbol_id": "writer", "to_symbol": "writer"})

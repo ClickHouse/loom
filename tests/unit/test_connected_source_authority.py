@@ -154,6 +154,8 @@ class _World:
             return []
         assert params["org"] == "team"
         self.directory_reads += 1
+        if params["sub"].startswith("platform:"):
+            return []  # an operator in another org is no account there
         return [
             {
                 "namespace": "personal-person",
@@ -168,7 +170,8 @@ class _World:
     async def query_one(self, query: str, params: dict[str, Any], **_kw: Any):
         assert params["org"] == "team"
         if "AS grants" in query:
-            assert params["sub"] in ("person", "person@example.com")
+            # A platform admin in another org reads its grants as `platform:<subject>`.
+            assert params["sub"] in ("person", "person@example.com", "platform:person@example.com")
             rank = grant_rank(self.grant.name.lower()) if self.grant else 0
             return {
                 "grants": [("shared-space", rank, [])],

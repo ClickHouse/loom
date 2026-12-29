@@ -9,7 +9,8 @@ on:
     - cron: "23 6 * * 1"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # The weekly run waits in a group of its own: the next push to main would cancel it.
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.event_name == 'schedule' && '-schedule' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -98,6 +99,11 @@ jobs:
     if: github.repository == 'ClickHouse/loom' && github.event.repository.private == false && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule')
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # One publisher at a time across push and scheduled runs: two at once could each create
+    # the issue of a new finding.
+    concurrency:
+      group: ${{ github.workflow }}-maintenance-issues
+      cancel-in-progress: false
     permissions:
       contents: read
       issues: write # Create maintenance tasks and append deduplicated status updates.

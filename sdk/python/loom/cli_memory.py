@@ -939,9 +939,16 @@ def _preview_totals(answer: Mapping[str, Any]) -> str:
     examined = _line(answer.get("examined", 0))
     clusters = _clusters(answer)
     if not clusters and not answer.get("clusters_found"):
-        return f"No near-duplicates among {examined} memories."
+        if examined == "0":
+            outcome = "No eligible memories in this preview. Check the selected agent and user."
+        elif examined == "1":
+            outcome = "Only one eligible memory. A merge needs at least two."
+        else:
+            outcome = f"No near-duplicates among {examined} eligible memories."
+        return f"{outcome} The preview skips open conflicts and memories kept with Allow both."
+    noun = "cluster" if len(clusters) == 1 else "clusters"
     line = (
-        f"{len(clusters)} clusters previewed from {examined} memories; "
+        f"{len(clusters)} {noun} previewed from {examined} memories; "
         f"{_line(answer.get('clusters_failed', 0))} could not be merged"
     )
     if answer.get("clusters_refused_lossy"):

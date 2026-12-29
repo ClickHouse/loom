@@ -148,7 +148,10 @@ class _World:
         if "{pairs:Array(Tuple(String, String))}" in sql:
             wanted = {tuple(p) for p in params["pairs"]}
             return [r for r in live if (r["memory_key_a"], r["memory_key_b"]) in wanted]
-        return [r for r in live if params["k"] in (r["memory_key_a"], r["memory_key_b"])]
+        wanted_keys = set(params["keys"])
+        return [
+            r for r in live if r["memory_key_a"] in wanted_keys or r["memory_key_b"] in wanted_keys
+        ]
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
         self.statements.append(sql)

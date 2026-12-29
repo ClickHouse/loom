@@ -1,0 +1,1990 @@
+"""A content search (server/knowledge/{domain,store,app}/content_search.py). On
+clickhouse-local: one candidate statement a shard returns the vector leg's best code scores,
+the lexical leg's readable postings within each term's read scored by BM25, each namespace's
+`placement` row and the bitmaps' counts; a read cut at a level scans its own range; past the
+setting's ranges a term's cut reads share ranges, split where they read the fewest levels
+past their own, with the same hits and scores and more rows read; a statement of both legs
+over hundreds of namespaces, every list cut or limited and a copy source withheld in each,
+runs under the server's default parse limits at the setting's default and its cap;
+completion reads `chunk_terms` by the big-endian posting key and scores every query term;
+the page reads each candidate's newest head, refuses what is not live, not readable, outside
+the label scope, withheld, hidden (but for a passage its head shows) or not shared, reads
+the passing page candidates' segments, and reads each table once. On fakes: C and the budget
+by the resolved scope's class, fusion over a fixed depth with ties by key, the page's margin
+and refills, hedging on a process's own p95 under the request's query ids, a losing
+statement's kill on the `ch_cluster` cluster, the answer times' window read at each call,
+each stage timed whole by its class and each cut-off setting aside the later stages' p99
+with its floor, every stage bounded by its cut-off or the deadline, a shard whose plan fails
+or runs late sent no statement, an embed past its cut-off leaving the lexical leg alone, a
+shard that fails at any later stage losing its part alone, completion's losses apart from
+the recall sample, an early page's coverage and its wait for a shard not timed, one
+statement a shard, a moved namespace's retry, a follow-up's moved or restoring namespace
+left out, a restricted reader at the planner's widening, and each namespace widened by the
+caller's share of it in a plan made off the event loop.
+tests/integration/test_content_search_pg.py runs a search on ClickHouse and Postgres."""
+
+from __future__ import annotations
+
+import asyncio
+import collections
+import contextlib
+import threading
+import time
+from collections.abc import Iterator, Mapping, Sequence
+from pathlib import Path
+from typing import Any, cast
+from uuid import uuid4
+
+import numpy as np
+import pytest
+from annotated_types import Le
+
+from server.core import bm25, ch, ch_request_cost, content_directory, pg, scan_slots, ttl_cache
+from server.core.content_directory import Entry, Resolution, ShardRange
+from server.core.content_placement import Placed
+from server.core.errors import AuthInsufficientError, BackendUnavailableError
+from server.core.label_scope import LabelScope
+from server.core.single_flight import SingleFlight
+from server.insights.domain.analysis import LOG_TEXT_CUT
+from server.knowledge.app import access_scope, content_bm25, recall_check, vector_leg
+from server.knowledge.app import content_search as app
+from server.knowledge.domain import content_postings as postings
+from server.knowledge.domain import content_search as domain
+from server.knowledge.domain.access_groups import (
+    NIL_SOURCE,
+    AccessScope,
+    BitmapRow,
+    HeadTerms,
+)
+from server.knowledge.domain.content_postings import Hit, ScopeStats, TermRead, TermStats
+from server.knowledge.domain.content_search import Fused, Ranked
+from server.knowledge.domain.content_vectors import code_scores, int8_of, sign_code
+from server.knowledge.domain.vector_lists import Candidate, Rescored, Slice, SliceStats
+from server.knowledge.store import content_search as store
+from server.knowledge.store import content_term_stats, vector_codes
+from server.knowledge.store.content_search import HeadCheck, PageKey, ShardAnswer
+from server.observability.budget_shape import budget_shape_var
+from server.settings import Settings, settings
+from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
+from tests.unit import clickhouse_local
+from tests.unit.clock_fake import ManualClock
+from tests.unit.test_vector_leg import (
+    _QUERY_LOG,
+    ANA,
+    BOB,
+    DIM,
+    NS,
+    ORG,
+    Shard,
+    _bitmaps,
+    _codes,
+    _doc,
+    _wide,
+)
+
+needs_ch = pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs clickhouse")
+
+G_ANA, G_BOB = b"A" * 16, b"B" * 16
+
+
+class SearchShard(Shard):
+    """A content shard's search tables on clickhouse-local, recording each statement's
+    settings; a query id, which clickhouse-local takes as no setting, is recorded only."""
+
+    TABLES: tuple[str, ...] = (
+        *Shard.TABLES,
+        "postings",
+        "chunk_terms",
+        "heads",
+        "segments",
+        "access_groups",
+        "access_members",
+    )
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, settings: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        self.sent.append((sql, settings))
+        local = {k: v for k, v in (settings or {}).items() if k != "query_id"}
+        return clickhouse_local.run(["USE loom"], sql, params, path=self.path, settings=local)
+
+
+@pytest.fixture
+def shard(tmp_path: Path) -> SearchShard:
+    return SearchShard(tmp_path)
+
+
+def _scope(*principals: bytes, terms: HeadTerms | None = None) -> AccessScope:
+    return AccessScope(frozenset(principals), {NS: terms or HeadTerms()}, frozenset({NS}))
+
+
+def _posting(term: int, doc: int, *, level: int = 0, count: int = 1, group: int = 1) -> Any:
+    return postings.Posting(ORG, NS, term, level, doc, 100 + doc, 0, count, 10, group, 0, 0)
+
+
+def _insert(shard: SearchShard, table: str, rows: Sequence[Any]) -> None:
+    shard.insert(table, [r._asdict() if hasattr(r, "_asdict") else r for r in rows])
+
+
+ALPHA, BETA = postings.term_id("alpha"), postings.term_id("beta")
+
+
+# -- the candidate statement ----------------------------------------------------------------
+
+
+@needs_ch
+async def test_one_statement_returns_both_legs_each_namespaces_placement_and_its_counts(
+    shard: SearchShard,
+) -> None:
+    rng = np.random.default_rng(3)
+    vectors = rng.normal(size=(30, DIM)).astype(np.float32)
+    _codes(shard, vectors)
+    _wide(shard, [1], 30)
+    _bitmaps(shard, [BitmapRow(BOB, NIL_SOURCE, (3,), 1)])
+    # Docs 1 to 3 hold alpha under the namespace-wide group, doc 4 under bob's alone.
+    _insert(
+        shard,
+        "postings",
+        [
+            _posting(ALPHA, 1, count=3),
+            _posting(BETA, 1),
+            _posting(ALPHA, 2, count=2),
+            _posting(ALPHA, 3),
+            _posting(ALPHA, 4, count=5, group=3),
+        ],
+    )
+    placed = {"org_id": ORG, "ns_id": NS, "generation": 1, "state": "active", "cell": 3}
+    shard.insert("placement", [{**placed, "org": "acme", "namespace": "docs"}])
+    queries = {"m": vector_codes.leg_query(rng.normal(size=DIM).astype(np.float32))}
+    idfs = {ALPHA: 1.5, BETA: 0.5}
+    reads = [TermRead(NS, ALPHA), TermRead(NS, BETA)]
+    slices = [Slice(NS, "m", 0)]
+    sql, params, run_with = store.candidate_sql(
+        ORG, [NS], slices, queries, _scope(ANA), reads, idfs, 10.0, keep=10, lexical=5, coarse=64
+    )
+    assert run_with == {}
+    client: Any = shard
+    found = await store.candidates(
+        client,
+        1,
+        ORG,
+        sql,
+        params,
+        store.candidate_settings(threads=32, min_rows=1000, query_id="q1"),
+    )
+    # One statement, and its settings.
+    [(_, sent)] = shard.sent
+    assert sent == {
+        **ch.SHARD_KEYED_READ,
+        **LOG_TEXT_CUT,
+        "max_threads": 32,
+        "merge_tree_min_rows_for_concurrent_read": 1000,
+        "query_id": "q1",
+    }
+    # The vector leg's best 10 by code score, equal scores by key.
+    codes = np.array([sign_code(int8_of(v).values) for v in vectors], dtype=np.uint64)
+    scores = code_scores(codes, queries["m"].words)
+    best = sorted(range(30), key=lambda i: (-int(scores[i]), i))[:10]
+    assert [(c.shard, c.doc_key, c.code) for c in found.vector] == [
+        (1, _doc(i), int(scores[i])) for i in best
+    ]
+    # Ana reads docs 1 to 3 and not bob's doc 4; doc 1 scores both terms.
+    assert [h.doc_key8 for h in found.lexical] == [1, 2, 3]
+
+    def score(tf: int, idf: float) -> float:
+        return bm25.term(float(tf), idf, dl=10, avgdl=10.0)
+
+    assert found.lexical[0].score == pytest.approx(score(3, 1.5) + score(1, 0.5), rel=1e-6)
+    assert found.lexical[2].score == pytest.approx(score(1, 1.5), rel=1e-6)
+    assert found.placed == {NS: Placed(ORG, NS, 1, "active", 3, "acme", "docs")}
+    assert found.counted == {NS: (30, 30)}
+
+
+def test_the_statement_reads_no_table_by_key_but_postings_and_scans_codes_at_the_defaults() -> None:
+    queries = {"m": vector_codes.leg_query(np.ones(DIM, dtype=np.float32))}
+    sql, params, _ = store.candidate_sql(
+        ORG,
+        [NS, NS + 1],
+        [Slice(NS, "m", 0), Slice(NS + 1, "m", 12)],
+        queries,
+        _scope(ANA),
+        [TermRead(NS, ALPHA, 3, 1 << 60), TermRead(NS + 1, ALPHA, limit=10)],
+        {ALPHA: 1.0},
+        10.0,
+        keep=10,
+        lexical=800,
+        coarse=8,
+    )
+    assert sql.startswith(store.CANDIDATES)
+    assert sql.count("FROM vector_codes") == 1 and sql.count("FROM postings") == 2
+    for table in ("heads", "segments", "vectors ", "chunk_terms"):
+        assert f"FROM {table}" not in sql
+    scan = ", ".join(f"{k} = {v}" for k, v in ch.SHARD_SCAN_READ.items())
+    assert f"SETTINGS {scan})" in sql
+    # Each slice's lists beside its namespace's partition key, and the lexical keep.
+    assert "(ns_id, model) IN {slices:" in sql and params["x_keep"] == 800
+    # A follow-up below a bound reads the vector leg alone.
+    after = Candidate(1, NS, "m", _doc(1), 101, 0, 3)
+    sql, _, _ = store.candidate_sql(
+        ORG,
+        [NS],
+        [Slice(NS, "m", 0)],
+        queries,
+        _scope(ANA),
+        [TermRead(NS, ALPHA)],
+        {ALPHA: 1.0},
+        10.0,
+        keep=10,
+        lexical=800,
+        coarse=8,
+        after=after,
+    )
+    assert "FROM postings" not in sql and "a_score" in sql
+
+
+@needs_ch
+async def test_each_namespaces_read_of_a_term_takes_its_own_levels_and_keys_below_its_cut(
+    shard: SearchShard,
+) -> None:
+    other = NS + 1
+    for ns in (NS, other):
+        _wide(shard, [1], 1, ns=ns)
+    # Each a posting of alpha or beta at (level, posting key), in two namespaces.
+    _insert(
+        shard,
+        "postings",
+        [
+            _posting(ALPHA, 5, level=1),
+            _posting(ALPHA, 3, level=2),
+            _posting(ALPHA, 4, level=2),
+            _posting(ALPHA, 1, level=3),
+            _posting(BETA, 7, level=9),
+            _posting(BETA, 8, level=2),
+            _posting(ALPHA, 15, level=1)._replace(ns_id=other),
+            _posting(ALPHA, 13, level=5)._replace(ns_id=other),
+            _posting(ALPHA, 11, level=7)._replace(ns_id=other),
+            _posting(BETA, 17, level=4)._replace(ns_id=other),
+            _posting(BETA, 18, level=1)._replace(ns_id=other),
+        ],
+    )
+    scope = AccessScope(
+        frozenset({ANA}), {NS: HeadTerms(), other: HeadTerms()}, frozenset({NS, other})
+    )
+
+    async def read(reads: list[TermRead], ns_ids: Sequence[int] = (NS, other)) -> set[int]:
+        sql, params, _ = store.candidate_sql(
+            ORG, list(ns_ids), [], {}, scope, reads, {ALPHA: 1.0, BETA: 1.0}, 10.0,
+            keep=20, lexical=20, coarse=8,
+        )  # fmt: skip
+        client: Any = shard
+        found = await store.candidates(client, 1, ORG, sql, params, {})
+        return {h.doc_key8 for h in found.lexical}
+
+    assert await read([TermRead(NS, ALPHA, 2, 4)]) == {5, 3}
+    assert await read([TermRead(NS, ALPHA, 3)]) == {5, 3, 4}
+    assert await read([TermRead(NS, ALPHA)]) == {5, 3, 4, 1}
+    # Each namespace its own cut of the same term, in the one statement.
+    cuts = [TermRead(NS, ALPHA, 2), TermRead(other, ALPHA, 6)]
+    assert await read(cuts) == {5, 15, 13}
+    # A cut beside another namespace's whole read of the term stops at its own level.
+    assert await read([TermRead(NS, ALPHA, 2), TermRead(other, ALPHA)]) == {5, 15, 13, 11}
+    # Reads with a limit take their best in (level, key) order in each of their namespaces,
+    # as many as the largest limit.
+    limited = [TermRead(NS, BETA, limit=1), TermRead(other, BETA, limit=1)]
+    assert await read(limited) == {8, 18}
+    mixed = [TermRead(NS, BETA, limit=1), TermRead(other, BETA, limit=2)]
+    assert await read(mixed) == {8, 7, 18, 17}
+    # A shard reads only the namespaces it holds.
+    assert await read([*cuts, *limited], ns_ids=[other]) == {15, 13, 18}
+
+
+@needs_ch
+async def test_a_cut_read_scans_its_own_range_beside_a_whole_read_that_runs_further(
+    shard: SearchShard,
+) -> None:
+    other = NS + 1
+    for ns in (NS, other):
+        _wide(shard, [1], 1, ns=ns)
+    # 100,000 postings of alpha in one namespace, a hundred a level, and two in the other at
+    # level 900.
+    shard.run(
+        "INSERT INTO postings (org_id, ns_id, term, level, doc_key8, content_version, chunk, "
+        "term_count, chunk_length, group_index) "
+        f"SELECT {ORG}, {NS}, {ALPHA}, intDiv(number, 100), sipHash64(number), 1, 0, 1, 10, 1 "
+        "FROM numbers(100000)"
+    )
+    _insert(
+        shard,
+        "postings",
+        [_posting(ALPHA, doc, level=900)._replace(ns_id=other) for doc in (1, 2)],
+    )
+    scope = AccessScope(
+        frozenset({ANA}), {NS: HeadTerms(), other: HeadTerms()}, frozenset({NS, other})
+    )
+    # The first namespace's target ends where level 12 ends: it reads the levels before 13.
+    reads = [TermRead(NS, ALPHA, 13), TermRead(other, ALPHA)]
+    sql, params, run_with = store.candidate_sql(
+        ORG, [NS, other], [], {}, scope, reads, {ALPHA: 1.0}, 10.0,
+        keep=10, lexical=5000, coarse=8,
+    )  # fmt: skip
+    rows, read = clickhouse_local.rows_read(
+        sql, params, path=shard.path, settings=run_with, setup=["USE loom"]
+    )
+    assert len([r for r in rows if int(r["kind"]) == 1]) == 1300 + 2
+    # Its range and the other's, each with at most a granule either side: none of the levels
+    # to 900 the other namespace's read runs to.
+    assert read <= 1300 + 2 + 4 * 2048
+
+
+@needs_ch
+async def test_past_the_settings_ranges_a_terms_cut_reads_share_ranges_with_the_same_hits(
+    shard: SearchShard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ns_ids = [NS + i for i in range(4)]
+    for ns in ns_ids:
+        _wide(shard, [1], 1, ns=ns)
+    # 10,000 postings of alpha and of beta in each namespace, a hundred a level, the
+    # namespace's place in each posting key: each chunk holds both terms.
+    shard.run(
+        "INSERT INTO postings (org_id, ns_id, term, level, doc_key8, content_version, chunk, "
+        "term_count, chunk_length, group_index) "
+        f"SELECT {ORG}, ns, term, intDiv(number, 100), number * 16 + ns - {NS}, 1, 0, 1, 10, 1 "
+        f"FROM numbers(10000) ARRAY JOIN {ns_ids} AS ns ARRAY JOIN [{ALPHA}, {BETA}] AS term"
+    )
+    scope = AccessScope(frozenset({ANA}), dict.fromkeys(ns_ids, HeadTerms()), frozenset(ns_ids))
+    # Each term's own cut in each namespace, alpha's last one half way into its level.
+    cuts = {
+        ALPHA: [(3, 0), (30, 0), (60, 0), (61, 6150 * 16)],
+        BETA: [(40, 0), (5, 0), (45, 0), (90, 0)],
+    }
+    reads = [
+        TermRead(ns, term, lv, key)
+        for term, levels in cuts.items()
+        for ns, (lv, key) in zip(ns_ids, levels, strict=True)
+    ]
+
+    def read(ranges: int) -> tuple[str, dict[int, list[list[int]]], dict[int, float], int]:
+        monkeypatch.setattr(settings, "knowledge_content_lexical_cut_ranges", ranges)
+        sql, params, run_with = store.candidate_sql(
+            ORG, ns_ids, [], {}, scope, reads, {ALPHA: 1.0, BETA: 2.0}, 10.0,
+            keep=10, lexical=30_000, coarse=8,
+        )  # fmt: skip
+        rows, read = clickhouse_local.rows_read(
+            sql, params, path=shard.path, settings=run_with, setup=["USE loom"]
+        )
+        runs: dict[int, list[list[int]]] = {}
+        for term, run in zip(params["x_run_term"], params["x_run_ns"], strict=True):
+            runs.setdefault(term, []).append(run)
+        # A chunk scores its terms' IDFs: 1 from alpha's read alone, 2 from beta's, 3 both.
+        hits = {int(r["doc_key8"]): float(r["bm25"]) for r in rows if int(r["kind"]) == 1}
+        return sql, runs, hits, read
+
+    sql, _, exact, ranged = read(8)
+    assert "transform(ns_id" not in sql
+    assert collections.Counter(exact.values()) == {3.0: 11450, 1.0: 4000, 2.0: 6550}
+    # Four ranges: beta's cuts, which would read more levels past their own, split first,
+    # then alpha's, each where its parts read the fewest.
+    sql, runs, shared, wider = read(4)
+    assert runs == {
+        ALPHA: [ns_ids[:2], ns_ids[2:]],
+        BETA: [[ns_ids[1], ns_ids[0], ns_ids[2]], [ns_ids[3]]],
+    }
+    assert sql.count("transform(ns_id, _un[") == 2 * 3
+    # The same hits and scores, each term's own cut in each namespace. The rows read run to
+    # each range's deepest cut-off: past the exact reads' 15,450 of alpha and 18,000 of
+    # beta, alpha's levels 3 to 29 in the first namespace and its level 60 and half its
+    # level 61 in the third, and beta's levels 5 to 44 in the second and 40 to 44 in the
+    # first, and at most a granule either side of each range.
+    assert shared == exact
+    assert ranged < wider <= 15450 + 18000 + 2700 + 150 + 4000 + 500 + 8 * 2 * 2048
+    # However few the ranges, one a term, to its deepest cut-off.
+    _, runs, fewest, _ = read(1)
+    assert fewest == exact
+    assert runs == {ALPHA: [ns_ids], BETA: [[ns_ids[1], ns_ids[0], ns_ids[2], ns_ids[3]]]}
+
+
+def test_a_terms_cut_reads_split_where_they_read_the_fewest_levels_past_their_own() -> None:
+    # Term 7's reads, (level, key, namespace), out of order, and term 9's one read.
+    seven = [(40, 0, 3), (2, 5, 1), (41, 0, 4), (3, 0, 2), (90, 0, 5), (2, 1, 6)]
+    cut = {7: seven, 9: [(5, 0, 1)]}
+    # Within the ranges: a read a range, in (level, key) order.
+    assert [run for _, run in store._runs(cut, 7)] == [[r] for r in sorted(seven)] + [[(5, 0, 1)]]
+    # Past them: a run a term, then term 7's, the one run of more than one read, splits
+    # where its parts read the fewest levels past their own: 2 more in the first run, 1 in
+    # the second.
+    assert store._runs(cut, 4) == [
+        (7, [(2, 1, 6), (2, 5, 1), (3, 0, 2)]),
+        (7, [(40, 0, 3), (41, 0, 4)]),
+        (7, [(90, 0, 5)]),
+        (9, [(5, 0, 1)]),
+    ]
+    # However few the ranges, a range a term.
+    assert [len(run) for _, run in store._runs(cut, 1)] == [6, 1]
+    # Evenly spread cut-offs split into even runs.
+    even = {7: [(level, 0, level) for level in range(12)]}
+    assert [len(run) for _, run in store._runs(even, 4)] == [3, 3, 3, 3]
+    # Past them, exactly the ranges: a long term beside terms of one read each, or many
+    # terms of as many reads.
+    long = {1: [(lv, 0, lv) for lv in range(1000)], 2: [(1, 0, 1)], 3: [(2, 0, 2)]}
+    assert [term for term, _ in store._runs(long, 64)] == [1] * 62 + [2, 3]
+    many = {t: [(lv, 0, lv) for lv in range(100)] for t in range(14)}
+    assert len(store._runs(many, 64)) == 64
+    # The run that would read the most levels past its own splits first, whatever its term.
+    far = {1: [(0, 0, 1), (1, 0, 2)], 2: [(0, 0, 1), (50, 0, 2)]}
+    assert store._runs(far, 3) == [
+        (1, [(0, 0, 1), (1, 0, 2)]),
+        (2, [(0, 0, 1)]),
+        (2, [(50, 0, 2)]),
+    ]
+    # Reads cut in one level end apart by their keys: term 1's, at level 500 in 64
+    # namespaces with keys spread over the level, would read 31.5 levels past their own in
+    # one run, more than term 2's, at levels 0 to 63, once those are split in eight.
+    one = [(500, k << 58, k) for k in range(64)]
+    two = [(level, 0, 100 + level) for level in range(64)]
+    runs = store._runs({1: one, 2: two}, 64)
+    assert [len(run) for term, run in runs if term == 1] == [8] * 8
+    assert sum(store._past(run) for _, run in runs) == pytest.approx(3.5 + 8)
+
+
+def cut_ranges_bounds() -> list[int]:
+    """The cut-ranges setting's default and its cap, as the catalog declares them."""
+    field = Settings.model_fields["knowledge_content_lexical_cut_ranges"]
+    (cap,) = [cast(int, m.le) for m in field.metadata if isinstance(m, Le)]
+    return [cast(int, field.default), cap]
+
+
+# The namespaces a statement of `widest_scope` and `widest_reads` holds under the server's
+# default parse limits at any value of the cut-ranges setting.
+WIDEST = 240
+
+
+def widest_scope(caller: frozenset[bytes], ns_ids: Sequence[int]) -> AccessScope:
+    """A scope of `ns_ids` that withholds a copy source in each, which gives each namespace
+    the longest bitmap expression it has in the statement: its rows less that source's."""
+    terms = HeadTerms(copy_sources=frozenset({str(uuid4())}))
+    return AccessScope(caller, dict.fromkeys(ns_ids, terms), frozenset(ns_ids))
+
+
+def widest_reads(
+    ns_ids: Sequence[int], query: np.ndarray
+) -> tuple[list[Slice], dict[str, vector_codes.LegQuery], list[TermRead], dict[int, float]]:
+    """Both legs of a search over `ns_ids`, as wide as a statement of five query terms gets:
+    each namespace a slice probing 8 lists, four of the terms cut at a key in each, and the
+    fifth, another in each namespace, held by none of its statistics, read to a limit."""
+    terms = [postings.term_id(w) for w in ("alpha", "beta", "gamma", "delta", "epsilon")]
+    reads = [
+        TermRead(ns, t, limit=1600) if i == ns % 5 else TermRead(ns, t, ns % 700, 1 << 62)
+        for ns in ns_ids
+        for i, t in enumerate(terms)
+    ]
+    slices = [Slice(ns, "m", 8) for ns in ns_ids]
+    return slices, {"m": vector_codes.leg_query(query)}, reads, dict.fromkeys(terms, 1.0)
+
+
+@needs_ch
+@pytest.mark.parametrize("ranges", cut_ranges_bounds())
+async def test_a_statement_of_both_legs_over_hundreds_of_namespaces_runs_under_the_defaults(
+    shard: SearchShard, monkeypatch: pytest.MonkeyPatch, ranges: int
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_content_lexical_cut_ranges", ranges)
+    ns_ids = list(range(NS, NS + WIDEST))
+    scope = widest_scope(frozenset({ANA}), ns_ids)
+    slices, queries, reads, idfs = widest_reads(ns_ids, np.ones(DIM, dtype=np.float32))
+    sql, params, run_with = store.candidate_sql(
+        ORG, ns_ids, slices, queries, scope, reads, idfs, 10.0,
+        keep=10, lexical=1600, coarse=8,
+    )  # fmt: skip
+    # 960 cut reads in the setting's ranges, at the default and at its cap, 240 limited
+    # ones in a branch, the vector leg, a withheld source in every bitmap, and the server's
+    # default parse limits: 256 KiB of text and 50,000 elements of syntax tree.
+    assert len(params["x_run_term"]) == ranges and len(params["x_limited"]) == WIDEST
+    assert all(f"rw{i}" in params for i in range(WIDEST))
+    assert run_with == {}
+    client: Any = shard
+    found = await store.candidates(client, 1, ORG, sql, params, {})
+    assert not found.vector and not found.lexical and set(found.counted) <= set(ns_ids)
+
+
+# -- completion -----------------------------------------------------------------------------
+
+
+@needs_ch
+async def test_completion_reads_chunk_terms_by_the_big_endian_posting_key(
+    shard: SearchShard,
+) -> None:
+    first = bytes([0, 0, 0, 0, 0, 0, 1, 2]) + b"\xff" * 8
+    other = bytes([2, 1, 0, 0, 0, 0, 0, 0]) + b"\x00" * 8
+    rows = [
+        {"org_id": ORG, "ns_id": NS, "doc_key": first, "content_version": 7, "chunk": 0,
+         "terms": [ALPHA & 0xFFFFFFFF, BETA & 0xFFFFFFFF], "tfs": [2, 1], "chunk_length": 12},
+        {"org_id": ORG, "ns_id": NS, "doc_key": other, "content_version": 8, "chunk": 1,
+         "terms": [BETA & 0xFFFFFFFF], "tfs": [4], "chunk_length": 8},
+    ]  # fmt: skip
+    shard.insert("chunk_terms", rows)
+    hits = [
+        Hit(NS, postings.doc_key8(first), 7, 0, 1, 0, 0, 1.0),
+        Hit(NS, postings.doc_key8(other), 8, 1, 1, 1, 9, 1.0),
+        Hit(NS, postings.doc_key8(other), 8, 2, 1, 0, 0, 1.0),  # no row: erased
+    ]
+    client: Any = shard
+    found = await store.completion(client, ORG, hits, "q2")
+    assert sorted(bytes.fromhex(r["doc_key_hex"]) for r in found) == sorted([first, other])
+    assert shard.sent[-1][1] == {**ch.SHARD_KEYED_READ, "query_id": "q2"}
+    idfs = {ALPHA: 2.0, BETA: 1.0}
+    by_key = {bytes.fromhex(r["doc_key_hex"]): r for r in found}
+    done = domain.complete(
+        hits[0], 3, first, by_key[first]["terms"], by_key[first]["tfs"], 12, idfs=idfs, avgdl=10.0
+    )
+    want = bm25.term(2.0, 2.0, dl=12, avgdl=10.0) + bm25.term(1.0, 1.0, dl=12, avgdl=10.0)
+    assert done.score == pytest.approx(want) and done.key == (NS, first, 7, 0)
+    hidden = domain.complete(hits[1], 3, other, [BETA & 0xFFFFFFFF], [4], 8, idfs=idfs, avgdl=10.0)
+    assert (hidden.hidden, hidden.hidden_passage) == (True, 9)
+    assert await store.completion(client, ORG, []) == []
+
+
+# -- the page -------------------------------------------------------------------------------
+
+
+def _head(doc: int, *, group: bytes = G_ANA, version: int = 1, **columns: Any) -> dict[str, Any]:
+    return {
+        "org_id": ORG,
+        "ns_id": NS,
+        "doc_key": _doc(doc),
+        "content_version": 100 + doc,
+        "head_version": version,
+        "state": "live",
+        "org": "acme",
+        "namespace": "docs",
+        "writer_bucket": 0,
+        "source_uri": f"doc://{doc}",
+        "access_group": group,
+        "title": f"doc {doc}",
+        "wrapped_key": b"k" * 40,
+        # Every row names each column: an insert takes the first row's.
+        "user_id": "-",
+        "tags": [],
+        "hidden_visible": [],
+        **columns,
+    }
+
+
+def _segment(doc: int, chunk: int, start: int, end: int, *, count: int = 2) -> dict[str, Any]:
+    return {
+        "org_id": ORG,
+        "ns_id": NS,
+        "doc_key": _doc(doc),
+        "content_version": 100 + doc,
+        "chunk": chunk,
+        "org": "acme",
+        "namespace": "docs",
+        "enc": f"sealed {doc}.{chunk}".encode(),
+        "window_start": start,
+        "window_end": end,
+        "text_end": end,
+        "chunk_count": count,
+    }
+
+
+def _page_key(doc: int, *, chunk: int = 0, wanted: bool = True, **kw: Any) -> PageKey:
+    return PageKey(
+        (NS, _doc(doc), 100 + doc, chunk), kw.get("hidden", False), kw.get("passage", 0), wanted
+    )
+
+
+@needs_ch
+async def test_the_page_passes_only_live_readable_shown_and_kept_heads_and_reads_their_segments(
+    shard: SearchShard,
+) -> None:
+    member = {
+        "org_id": ORG,
+        "ns_id": NS,
+        "source_id": NIL_SOURCE,
+        "org": "acme",
+        "namespace": "docs",
+    }
+    shard.insert(
+        "access_members",
+        [{**member, "access_group": G_ANA, "principal": ANA}, {**member, "access_group": G_BOB, "principal": BOB}],
+    )  # fmt: skip
+    shard.insert(
+        "heads",
+        [
+            _head(1),
+            _head(2),
+            _head(2, version=2, state="erased"),
+            _head(3, group=G_BOB),
+            _head(4, hidden_visible=[5]),
+            _head(5, user_id="u1"),
+            _head(6, tags=["secret"]),
+            _head(7),
+            _head(8, hidden_visible=[5]),
+        ],
+    )
+    # Doc 1's chunk 0 window reaches into chunk 1; doc 7 is the margin's.
+    shard.insert(
+        "segments",
+        [
+            _segment(1, 0, 0, 15),
+            _segment(1, 1, 10, 20),
+            _segment(7, 0, 0, 5, count=1),
+            _segment(8, 0, 0, 5, count=1),
+        ],
+    )
+    keys = [
+        _page_key(1),
+        _page_key(2),
+        _page_key(3),
+        _page_key(4, hidden=True, passage=6),
+        _page_key(5),
+        _page_key(6),
+        _page_key(7, wanted=False),
+        _page_key(8, hidden=True, passage=5),
+    ]
+    client: Any = shard
+
+    async def passed(check: HeadCheck, terms: HeadTerms | None = None) -> dict[int, Any]:
+        sql, params = store.page_sql(ORG, keys, _scope(ANA, terms=terms), check)
+        rows = await store.page(client, sql, params, "q3")
+        return {int.from_bytes(bytes.fromhex(r["doc_key_hex"]), "big"): r for r in rows}
+
+    found = await passed(HeadCheck())
+    # A hidden chunk passes where its head shows its passage: doc 8's, not doc 4's.
+    assert sorted(found) == [1, 5, 6, 7, 8]
+    assert shard.sent[-1][1] == {**ch.SHARD_KEYED_READ, "query_id": "q3"}
+    assert [s[0] for s in found[1]["segments"]] == [0, 1] and not found[7]["segments"]
+    assert [s[0] for s in found[8]["segments"]] == [0]
+    assert found[1]["title"] == "doc 1" and found[1]["wrapped_key"] == (b"k" * 40).hex().upper()
+    # A hidden chunk passes with `include_hidden`, a shared-only read keeps shared heads,
+    # and a withheld tag leaves its head out.
+    assert 4 in await passed(HeadCheck(include_hidden=True))
+    assert sorted(await passed(HeadCheck(shared_only=True))) == [1, 6, 7, 8]
+    assert sorted(await passed(HeadCheck(), HeadTerms(tags=frozenset({"secret"})))) == [1, 5, 7, 8]
+    # Main's label scope: a scope of the head's namespace keeps it, one of another refuses.
+    assert sorted(await passed(HeadCheck(labels=LabelScope(targets=("docs",))))) == [1, 5, 6, 7, 8]
+    assert await passed(HeadCheck(labels=LabelScope(targets=("other",)))) == {}
+    # The margin's replacement reads its segments in a statement of their own.
+    sql, params = store.segments_sql(ORG, [_page_key(7)])
+    assert sql.startswith(store.SEGMENTS)
+    [row] = await store.page(client, sql, params)
+    assert [s[0] for s in row["segments"]] == [0]
+
+
+@needs_ch
+async def test_the_page_reads_each_table_once(shard: SearchShard, tmp_path: Path) -> None:
+    """The heads, the segments and the access members, one part each, are each read once:
+    the heads in one scalar subquery, which runs once, though the check names them at each
+    of its terms."""
+    member = {"org_id": ORG, "ns_id": NS, "source_id": NIL_SOURCE, "org": "acme"}
+    shard.insert(
+        "access_members",
+        [{**member, "namespace": "docs", "access_group": G_ANA, "principal": ANA}],
+    )
+    shard.insert("heads", [_head(1), _head(2), _head(7)])
+    shard.insert(
+        "segments",
+        [_segment(1, 0, 0, 15), _segment(1, 1, 10, 20), _segment(7, 0, 0, 5, count=1)],
+    )
+    keys = [_page_key(1), _page_key(2), _page_key(7, wanted=False)]
+    sql, params = store.page_sql(ORG, keys, _scope(ANA), HeadCheck())
+    config = tmp_path / "query_log.xml"
+    config.write_text(_QUERY_LOG)
+    [row] = clickhouse_local.run(
+        ["USE loom", f"{sql} FORMAT Null", "SYSTEM FLUSH LOGS"],
+        "SELECT ProfileEvents['SelectedParts'] AS parts, "
+        "ProfileEvents['ScalarSubqueriesCacheMiss'] AS scalars FROM system.query_log "
+        "WHERE type = 'QueryFinish' AND query_kind = 'Select'",
+        params,
+        path=shard.path,
+        settings={"log_queries": 1},
+        config=config,
+    )
+    assert (int(row["parts"]), int(row["scalars"])) == (3, 1)
+
+
+# -- C, fusion and the page's walk ----------------------------------------------------------
+
+
+def test_c_is_the_completion_count_of_the_scopes_class() -> None:
+    one = settings.knowledge_content_lexical_completion_one_namespace
+    more = settings.knowledge_content_lexical_completion_more_namespaces
+    assert (one, more) == (800, 1600)
+    assert domain.completion_count(1, one=one, more=more) == 800
+    assert domain.completion_count(5, one=one, more=more) == 1600
+
+
+def test_the_shards_lexical_candidates_merge_once_a_chunk_best_first_ties_by_key() -> None:
+    def hit(doc: int, score: float, group: int = 1) -> Hit:
+        return Hit(NS, doc, 100 + doc, 0, group, 0, 0, score)
+
+    merged = domain.by_read_score(
+        [(2, hit(5, 1.0)), (1, hit(3, 2.0)), (1, hit(3, 2.0, group=4)), (2, hit(1, 1.0))]
+    )
+    assert [(shard, h.doc_key8) for shard, h in merged] == [(1, 3), (2, 1), (2, 5)]
+
+
+def _ranked(n: int, score: float) -> Ranked:
+    return Ranked(1, (NS, _doc(n), 100 + n, 0), score, False, 0)
+
+
+def test_fusion_reads_a_fixed_depth_of_each_leg_and_breaks_ties_by_key() -> None:
+    vector = [_ranked(n, 1.0 - n / 1000) for n in range(150)]
+    lexical = [_ranked(n, 5.0) for n in range(200, 260)] + [_ranked(0, 9.0)]
+    weights = {"semantic": 1.0, "lexical": 0.5}
+    fused = domain.fuse(vector[:120], lexical, depth=100, k=60.0, weights=weights)
+    # Another rescoring round rescored more: the list keeps its length.
+    again = domain.fuse(vector, lexical, depth=100, k=60.0, weights=weights)
+    assert len(fused) == len(again) == 100 + 60
+    top = fused[0]
+    assert top.key == (NS, _doc(0), 100, 0) and (top.vector_rank, top.lexical_rank) == (1, 1)
+    assert top.score == pytest.approx(1.0 / 61 + 0.5 / 61)
+    # The tied lexical rows rank, and fuse, in key order.
+    tied = [f.key[1] for f in fused if f.vector_rank is None]
+    assert tied == sorted(tied) and len(tied) == 60
+    # A lexical row scoring 0 holds no rank.
+    zero = domain.fuse([], [_ranked(1, 0.0)], depth=100, k=60.0, weights=weights)
+    assert zero == []
+
+
+def _fused(n: int) -> Fused:
+    return Fused(1, (NS, _doc(n), 100 + n, 0), 1.0 / (n + 1), n + 1, None, False, 0)
+
+
+def test_the_walk_keeps_the_fused_order_and_says_when_a_refill_is_due() -> None:
+    fused = [_fused(n) for n in range(10)]
+    keys = [f.key for f in fused]
+    walk = domain.walk(fused, [keys[0], keys[3], keys[4]], checked=5, size=3)
+    assert [f.key for f in walk.page] == [keys[0], keys[3], keys[4]] and not walk.short
+    walk = domain.walk(fused, [keys[1]], checked=5, size=3)
+    assert walk.short and walk.checked == 5
+    assert not domain.walk(fused, [keys[1]], checked=10, size=3).short
+
+
+async def test_the_margin_replaces_refused_candidates_and_refills_run_only_past_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "content_page_margin", 2)
+    monkeypatch.setattr(settings, "content_refill_heads", 3)
+    monkeypatch.setattr(settings, "content_refill_rounds", 2)
+    fused = [_fused(n) for n in range(20)]
+    rounds: list[tuple[list[int], int]] = []
+    refused = {0, 1, 4, 5, 6, 7, 8, 9, 10, 11}
+
+    async def check(org_id: int, batch: Sequence[Fused], wanted: int, *a: Any) -> dict[Any, Any]:
+        rounds.append(([int.from_bytes(f.key[1], "big") for f in batch], wanted))
+        segs = ["s"]
+        return {
+            f.key: app._Checked(1, {}, segs if i < wanted else [])
+            for i, f in enumerate(batch)
+            if int.from_bytes(f.key[1], "big") not in refused
+        }
+
+    read: list[list[int]] = []
+
+    async def read_segments(org_id: int, page: Sequence[Fused], checked: Any, *a: Any) -> None:
+        read.append([int.from_bytes(f.key[1], "big") for f in page if not checked[f.key].segments])
+
+    monkeypatch.setattr(app, "_check", check)
+    monkeypatch.setattr(app, "_read_segments", read_segments)
+    far = asyncio.get_running_loop().time() + 60
+
+    async def page(size: int, at: float = far) -> tuple[Any, Any]:
+        rounds.clear()
+        read.clear()
+        by_ns = {NS: _entry("docs", NS, 1)}
+        lost = app._Lost()
+        found = await app._page(
+            ORG, fused, size, _scope(ANA), HeadCheck(), frozenset(), by_ns, {}, lost, at
+        )
+        return found, lost
+
+    found, lost = await page(2)
+    # 0 and 1 refused: the margin's 2 and 3 replace them, and no refill runs.
+    assert [int.from_bytes(f.key[1], "big") for f in found.page] == [2, 3]
+    assert rounds == [([0, 1, 2, 3], 2)] and read == [[2, 3]] and not found.short
+    found, lost = await page(3)
+    # 4 refused too: one refill round of 3 heads (5 to 7, refused), then one more.
+    assert [r[0] for r in rounds] == [[0, 1, 2, 3, 4], [5, 6, 7], [8, 9, 10]]
+    assert found.short and not lost.cut
+    assert [int.from_bytes(f.key[1], "big") for f in found.page] == [2, 3]
+    # The deadline stops the refills, and says so.
+    found, lost = await page(3, at=0.0)
+    assert lost.cut and len(rounds) == 1
+
+
+# -- hedging --------------------------------------------------------------------------------
+
+
+class _Client:
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.disconnected = False
+
+    async def disconnect(self) -> None:
+        self.disconnected = True
+
+
+@pytest.fixture
+def hedging(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
+    app.reset()
+    monkeypatch.setattr(settings, "content_hedge_min_samples", 3)
+    state: dict[str, Any] = {"killed": [], "fresh": []}
+
+    async def search_client(shard: int) -> Any:
+        return _Client(f"pooled-{shard}")
+
+    async def fresh_client(shard: int) -> Any:
+        client = _Client(f"fresh-{shard}")
+        state["fresh"].append(client)
+        return client
+
+    async def cancel(client: Any, query_id: str) -> None:
+        state["killed"].append((client.name, query_id))
+
+    monkeypatch.setattr(content_directory, "search_client", search_client)
+    monkeypatch.setattr(app, "_fresh_client", fresh_client)
+    monkeypatch.setattr(store, "cancel", cancel)
+    yield state
+    app.reset()
+
+
+async def _drain() -> None:
+    for task in list(app._cancels):
+        with contextlib.suppress(BaseException):
+            await task
+
+
+def _timed(shard: int, kind: str, *seconds: float) -> None:
+    for t in seconds:
+        app.answer_times(shard, kind).add(t, settings.content_hedge_window)
+
+
+def _p(shard: int, kind: str, q: float = domain.HEDGE_AT, least: int = 1) -> float | None:
+    window = settings.content_hedge_window
+    return app.answer_times(shard, kind).percentile(q, window=window, least=least)
+
+
+def _staged(shape: str, stage: app.Stage, *seconds: float) -> None:
+    for t in seconds:
+        app.stage_times(shape, stage).add(t, settings.content_hedge_window)
+
+
+def _stage_p(shape: str, stage: app.Stage) -> float | None:
+    window = settings.content_hedge_window
+    return app.stage_times(shape, stage).percentile(1.0, window=window, least=1)
+
+
+async def test_a_process_with_too_few_answers_of_a_shard_does_not_hedge_there(
+    hedging: dict[str, Any],
+) -> None:
+    sent: list[str] = []
+
+    async def run(client: Any, query_id: str) -> str:
+        sent.append(client.name)
+        await asyncio.sleep(0.02)
+        return str(client.name)
+
+    for _ in range(3):
+        assert await app.hedged(1, app.CANDIDATES, run) == "pooled-1"
+    assert sent == ["pooled-1"] * 3 and not hedging["fresh"]
+    # Another kind, and another shard, keep their own times.
+    assert _p(1, app.PAGE) is None and _p(2, app.CANDIDATES) is None
+    assert _p(1, app.CANDIDATES, least=3) is not None
+
+
+async def test_a_statement_past_the_shards_p95_is_sent_again_and_the_loser_is_killed(
+    hedging: dict[str, Any],
+) -> None:
+    _timed(1, app.CANDIDATES, 0.01, 0.01, 0.01)
+    ids: dict[str, str] = {}
+
+    async def run(client: Any, query_id: str) -> str:
+        ids[client.name] = query_id
+        await asyncio.sleep(5 if client.name.startswith("pooled") else 0.01)
+        return str(client.name)
+
+    assert await app.hedged(1, app.CANDIDATES, run) == "fresh-1"
+    await _drain()
+    assert hedging["killed"] == [("pooled-1", ids["pooled-1"])]
+    assert hedging["fresh"][0].disconnected
+    # The first answer wins when the hedge is slower; the hedge is killed.
+    hedging["killed"].clear()
+    ids.clear()
+
+    async def slow_hedge(client: Any, query_id: str) -> str:
+        ids[client.name] = query_id
+        await asyncio.sleep(0.05 if client.name.startswith("pooled") else 5)
+        return str(client.name)
+
+    assert await app.hedged(1, app.CANDIDATES, slow_hedge) == "pooled-1"
+    await _drain()
+    assert hedging["killed"] == [("fresh-1", ids["fresh-1"])]
+
+
+async def test_a_failed_statement_waits_for_its_hedge(hedging: dict[str, Any]) -> None:
+    _timed(1, app.PAGE, 0.01, 0.01, 0.01)
+
+    async def run(client: Any, query_id: str) -> str:
+        if client.name.startswith("pooled"):
+            await asyncio.sleep(0.05)
+            raise BackendUnavailableError("a replica went away")
+        await asyncio.sleep(0.1)
+        return str(client.name)
+
+    assert await app.hedged(1, app.PAGE, run) == "fresh-1"
+    await _drain()
+
+
+async def test_a_hedges_statements_take_the_requests_query_ids(
+    hedging: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _timed(1, app.RESCORE, 0.01, 0.01, 0.01)
+    made = iter(["req-1:1:a", "req-1:2:b"])
+    monkeypatch.setattr(ch_request_cost, "request_query_id", lambda tag: next(made))
+    ids: list[str] = []
+
+    async def run(client: Any, query_id: str) -> str:
+        ids.append(query_id)
+        await asyncio.sleep(5 if client.name.startswith("pooled") else 0.01)
+        return str(client.name)
+
+    assert await app.hedged(1, app.RESCORE, run) == "fresh-1"
+    await _drain()
+    assert ids == ["req-1:1:a", "req-1:2:b"]
+    assert hedging["killed"] == [("pooled-1", "req-1:1:a")]
+    # Outside a request a statement takes an id of its own.
+    monkeypatch.setattr(ch_request_cost, "request_query_id", lambda tag: None)
+    ids.clear()
+
+    async def quick(client: Any, query_id: str) -> str:
+        ids.append(query_id)
+        return query_id
+
+    assert len(await app.hedged(2, app.RESCORE, quick)) == 32
+
+
+async def test_the_segments_statement_is_timed_as_its_own_kind(
+    hedging: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    f = _fused(1)
+    row = {"ns_id": NS, "doc_key_hex": _doc(1).hex(), "content_version": 101, "chunk": 0}
+
+    async def page(client: Any, sql: str, params: Any, query_id: str = "") -> list[Any]:
+        assert sql.startswith(store.SEGMENTS)
+        return [{**row, "segments": [["s"]]}]
+
+    monkeypatch.setattr(store, "page", page)
+    checked = {f.key: app._Checked(1, {}, [])}
+    far = asyncio.get_running_loop().time() + 60
+    await app._read_segments(ORG, [f], checked, app._Lost(), far)
+    assert checked[f.key].segments == [["s"]]
+    assert _p(1, app.SEGMENTS) is not None and _p(1, app.PAGE) is None
+
+
+def test_the_answer_times_window_is_read_at_each_call() -> None:
+    times = domain.AnswerTimes()
+    for t in (5.0, 1.0, 2.0, 3.0):
+        times.add(t, 10)
+    assert times.percentile(1.0, window=10, least=1) == 5.0
+    # A narrower window takes effect at once, on the newest times.
+    assert times.percentile(1.0, window=3, least=1) == 3.0
+    assert times.percentile(1.0, window=3, least=4) is None
+    times.add(1.5, 2)
+    assert times.percentile(1.0, window=10, least=1) == 3.0
+    assert times.percentile(0.5, window=10, least=1) == 1.5
+
+
+async def test_a_losing_statement_is_killed_across_the_service_or_on_one_server() -> None:
+    class Kill:
+        def __init__(self, error: Exception | None, local: Exception | None = None) -> None:
+            self.error = error
+            self.local = local
+            self.sent: list[str] = []
+
+        async def execute(self, sql: str, params: Any = None) -> int:
+            self.sent.append(sql)
+            raised = self.error if "ON CLUSTER" in sql else self.local
+            if raised is not None:
+                raise raised
+            return 0
+
+    client: Any = Kill(None)
+    await store.cancel(client, "q")
+    assert client.sent == ["KILL QUERY ON CLUSTER 'default' WHERE query_id = {qid:String} ASYNC"]
+    # The cluster is the one `ch_cluster` names; '' kills on the server alone.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(settings, "ch_cluster", "warehouse")
+        client = Kill(None)
+        await store.cancel(client, "q")
+        assert client.sent == [
+            "KILL QUERY ON CLUSTER 'warehouse' WHERE query_id = {qid:String} ASYNC"
+        ]
+        mp.setattr(settings, "ch_cluster", "")
+        client = Kill(None)
+        await store.cancel(client, "q")
+        assert client.sent == ["KILL QUERY WHERE query_id = {qid:String} ASYNC"]
+    # A server with no `default` cluster, or with no Keeper, is one server: it kills it.
+    for code in (701, 139):
+        client = Kill(RuntimeError(f"Code: {code}. DB::Exception: no cluster"))
+        await store.cancel(client, "q")
+        assert client.sent[-1] == "KILL QUERY WHERE query_id = {qid:String} ASYNC"
+    # Any other failure is not taken for one server.
+    client = Kill(RuntimeError("Code: 241. DB::Exception: memory limit"))
+    with pytest.raises(RuntimeError):
+        await store.cancel(client, "q")
+    assert len(client.sent) == 1
+    # On one server, a kill that finds the statement already ended is done.
+    ended = RuntimeError("Code: 785. DB::Exception: no query to kill")
+    client = Kill(RuntimeError("Code: 701. DB::Exception: no cluster"), local=ended)
+    await store.cancel(client, "q")
+    assert client.sent[-1] == "KILL QUERY WHERE query_id = {qid:String} ASYNC"
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(settings, "ch_cluster", "")
+        await store.cancel(Kill(None, local=ended), "q")
+        # Any other failure of the kill there raises.
+        client = Kill(None, local=RuntimeError("Code: 241. DB::Exception: memory limit"))
+        with pytest.raises(RuntimeError):
+            await store.cancel(client, "q")
+
+
+# -- each stage's cut-off -------------------------------------------------------------------
+
+
+def test_a_stages_cut_off_sets_aside_the_later_stages_but_keeps_its_floor() -> None:
+    # 10 s left: the later stages' 3 s set aside.
+    assert domain.cut_off(100.0, 110.0, [1.0, 2.0], floor=0.5) == 107.0
+    # Later stages slower than the time left: the stage keeps half of it.
+    assert domain.cut_off(100.0, 110.0, [20.0], floor=0.5) == 105.0
+    # Past the deadline it ends at once.
+    assert domain.cut_off(120.0, 110.0, [1.0], floor=0.5) == 120.0
+    # A later stage not timed yet may need any of the time left: the stage keeps its floor.
+    assert domain.cut_off(100.0, 110.0, [1.0, None], floor=0.5) == 105.0
+    assert domain.cut_off(100.0, 110.0, [None], floor=0.2) == 102.0
+
+
+def test_a_stages_cut_off_sets_aside_each_later_stages_p99_over_its_class(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app.reset()
+    monkeypatch.setattr(settings, "content_hedge_min_samples", 2)
+    monkeypatch.setattr(settings, "content_stage_floor_share", 0.1)
+    _staged(app.SOME, app.Stage.RESCORING, 1.0, 2.0)
+    _staged(app.SOME, app.Stage.PAGE, 3.0, 1.0)
+    # Another class's times do not count.
+    _staged(app.ORG, app.Stage.PAGE, 50.0, 50.0)
+    deadline = time.monotonic() + 100.0
+    later = (app.Stage.RESCORING, app.Stage.PAGE)
+    assert app._cut_off(app.SOME, deadline, later) == pytest.approx(deadline - 5.0)
+    # A later stage timed too few times may need any of the time left: the floor alone.
+    _staged(app.SOME, app.Stage.CANDIDATES, 5.0)
+    every = (app.Stage.CANDIDATES, *later)
+    assert app._cut_off(app.SOME, deadline, every) == pytest.approx(deadline - 90.0, abs=0.1)
+    _staged(app.SOME, app.Stage.CANDIDATES, 5.0)
+    assert app._cut_off(app.SOME, deadline, every) == pytest.approx(deadline - 10.0)
+    # So does a class with no times.
+    assert app._cut_off(app.ONE, deadline, later) == pytest.approx(deadline - 90.0, abs=0.1)
+    # With no later stage, the deadline.
+    assert app._cut_off(app.ONE, deadline, ()) == deadline
+    app.reset()
+
+
+async def test_a_search_times_each_stage_whole_under_its_class(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two rescoring rounds in turn are one rescoring stage, and the page's check and its
+    refill round one page stage: a stage's time is its statements' together."""
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 1)])
+    monkeypatch.setattr(settings, "content_rescore_round", 1)
+    monkeypatch.setattr(settings, "content_page_margin", 0)
+    monkeypatch.setattr(settings, "content_refill_heads", 1)
+    fakes.delays.update(rescore=0.05, page=0.05)
+    await app.search("acme", ["docs", "more"], "alpha beta", frozenset({ANA}), limit=1)
+    assert fakes.done.count(("rescore", 1)) == 2 and fakes.done.count(("page", 1)) == 2
+    assert (_stage_p(app.SOME, app.Stage.RESCORING) or 0) >= 0.1
+    assert (_stage_p(app.SOME, app.Stage.PAGE) or 0) >= 0.1
+    assert _stage_p(app.SOME, app.Stage.CANDIDATES) is not None
+    assert _stage_p(app.ONE, app.Stage.PAGE) is None
+
+
+async def test_rescoring_ends_by_the_cut_off_that_leaves_the_page_stage_its_p99(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The page stage took 0.6 s at its p99: rescoring stops 0.6 s before the deadline
+    however fast one page statement is, and the page's check is sent then."""
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 1)])
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.SOME, 1500)
+    monkeypatch.setattr(settings, "content_hedge_min_samples", 3)
+    monkeypatch.setattr(settings, "content_stage_floor_share", 0.01)
+    monkeypatch.setattr(settings, "content_rescore_round", 1)
+    monkeypatch.setattr(app, "_fresh_client", _no_hedge)
+    _staged(app.SOME, app.Stage.CANDIDATES, 0.01, 0.01, 0.01)
+    _staged(app.SOME, app.Stage.RESCORING, 0.01, 0.01, 0.01)
+    _staged(app.SOME, app.Stage.PAGE, 0.6, 0.6, 0.6)
+    _timed(1, app.PAGE, 0.01, 0.01, 0.01)
+    rounds: list[float] = []
+    checked_at: list[float] = []
+
+    async def rescore(client: Any, org_id: int, part: Any, q: Any, **kw: Any) -> list[Rescored]:
+        # The first round answers, the second runs past every cut-off.
+        rounds.append(time.monotonic())
+        if len(rounds) > 1:
+            await asyncio.sleep(5)
+        return [Rescored(c, 0.5, False, 0) for c in part]
+
+    async def page(client: Any, sql: str, params: Any, query_id: str = "") -> list[Any]:
+        checked_at.append(time.monotonic())
+        return []
+
+    monkeypatch.setattr(vector_codes, "rescore", rescore)
+    monkeypatch.setattr(store, "page", page)
+    started = time.monotonic()
+    answer = await fakes.search()
+    assert len(rounds) == 2 and _reasons(answer) == [("deadline", "partial")]
+    assert checked_at and checked_at[0] - started < 1.2
+
+
+# -- the search on fakes --------------------------------------------------------------------
+
+
+def _entry(name: str, ns_id: int, shard: int, *, generation: int = 1) -> Entry:
+    return Entry(
+        "acme", name, ORG, ns_id, (ShardRange(0, 0, shard),), "active", generation, 1, (), ("m",)
+    )
+
+
+def _placed(e: Entry, *, generation: int | None = None, state: str = "active") -> Placed:
+    return Placed(ORG, e.ns_id, generation or e.generation, state, 0, "acme", e.namespace)
+
+
+def _terms(terms: Sequence[int], lists: Mapping[int, int]) -> ScopeStats:
+    """A scope's statistics: each term in a tenth of each namespace's 1,000 chunks, at
+    `lists[ns]` postings in namespace `ns`."""
+    held = {t: {ns: TermStats(100, ((0, 0, n),)) for ns, n in lists.items()} for t in terms}
+    return ScopeStats(1000 * len(lists), 10_000 * len(lists), held, tuple(sorted(lists)))
+
+
+def _shard_of(client: Any) -> int:
+    return int(client.name.split("-")[1])
+
+
+def _cut_reads(params: Mapping[str, Any]) -> list[tuple[int, int, int, int]]:
+    """The reads cut at a level a candidate statement binds: (namespace, term, level, key)."""
+    runs = zip(
+        params["x_run_term"],
+        params["x_run_ns"],
+        params["x_run_level"],
+        params["x_run_key"],
+        strict=True,
+    )
+    return [
+        (ns, term, level, key)
+        for term, nss, levels, keys in runs
+        for ns, level, key in zip(nss, levels, keys, strict=True)
+    ]
+
+
+class _Search:
+    """A search's stores as fakes: the directory, the access scope, the embedder, the
+    scope's term statistics and the shards' statements, each shard's candidate statement
+    answering after `delays[shard]` seconds and each other kind (`plan`, `embed`, `stats`,
+    ...) after `delays[(kind, shard)]` or `delays[kind]`, each kind or (kind, shard) of
+    `held` only once `release` is set, and each of `fail` failing; recording each candidate
+    statement's shard and parameters, each other statement as (kind, shard) when sent
+    (`asked`) and when answered (`done`), each recall sample offered, and each read of the
+    term statistics. A candidate statement returns the bitmaps' counts `counted` holds for
+    its namespaces, and a follow-up answers with `follow_placed` for the `placement` rows it
+    names. Each term's list in a namespace holds `lists[ns]` postings, 10,000 when not set,
+    within the default budget; the caller reads every namespace but `unreadable`."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, entries: Sequence[Entry]) -> None:
+        self.entries = list(entries)
+        self.delays: dict[int | str | tuple[str, int], float] = {}
+        self.fail: set[str | tuple[str, int]] = set()
+        self.held: set[str | tuple[str, int]] = set()
+        self.release = asyncio.Event()
+        self.placed: dict[int, Placed] = {}
+        self.follow_placed: dict[int, Placed] = {}
+        self.counted: dict[int, tuple[int, int]] = {}
+        self.sent: list[tuple[int, dict[str, Any]]] = []
+        self.asked: list[tuple[str, int]] = []
+        self.done: list[tuple[str, int]] = []
+        self.offered = 0
+        self.shares: dict[int, float] = {}
+        self.lists: dict[int, int] = {}
+        self.unreadable: set[int] = set()
+        self.stats_reads = 0
+        self.lexical = False
+        self.resolved = 0
+        app.reset()
+
+        async def resolve(org: str, namespaces: Sequence[str]) -> Resolution:
+            self.resolved += 1
+            return Resolution({e.namespace: e for e in self.entries if e.namespace in namespaces})
+
+        async def shard_scope(org: str, asked: Any, principals: Any, **kw: Any) -> AccessScope:
+            read = {ns for ns in asked.values() if ns not in self.unreadable}
+            return AccessScope(principals, {ns: HeadTerms() for ns in read}, frozenset(read))
+
+        async def act(kind: str, shard: int = 0) -> None:
+            self.asked.append((kind, shard))
+            if kind in self.held or (kind, shard) in self.held:
+                await self.release.wait()
+            await asyncio.sleep(self.delays.get((kind, shard), self.delays.get(kind, 0.0)))
+            if kind in self.fail or (kind, shard) in self.fail:
+                raise BackendUnavailableError(f"the {kind} statement failed")
+            self.done.append((kind, shard))
+
+        async def documents_vector(text: str, model: str) -> list[float]:
+            await act("embed")
+            return [1.0] * DIM
+
+        async def search_client(shard: int) -> Any:
+            return _Client(f"pooled-{shard}")
+
+        async def slice_stats(client: Any, org_id: int, models: Any, scope: Any, **kw: Any) -> Any:
+            await act("plan", _shard_of(client))
+            return {
+                ns: SliceStats(ns, m, 0, 1000, int(1000 * self.shares.get(ns, 1.0)))
+                for ns, m in models.items()
+            }
+
+        async def scope_stats(
+            org_id: int, scope: Any, terms: Sequence[int], **kw: Any
+        ) -> ScopeStats:
+            self.stats_reads += 1
+            await act("stats")
+            return _terms(terms, {ns: self.lists.get(ns, 10_000) for ns, _ in scope})
+
+        async def candidates(
+            client: Any, shard: int, org_id: int, sql: str, params: Any, s: Any
+        ) -> ShardAnswer:
+            self.sent.append((shard, dict(params)))
+            if "a_score" in params:
+                await act("follow_up", shard)
+                return ShardAnswer(shard, [], [], self._placement(self.follow_placed), {})
+            await asyncio.sleep(self.delays.get(shard, 0.0))
+            on = [e for e in self.entries if e.shard_ids() == (shard,)]
+            vector = [Candidate(shard, e.ns_id, "m", _doc(shard), 1, 0, 5) for e in on]
+            lexical = [Hit(e.ns_id, shard, 1, 0, 1, 0, 0, 2.0) for e in on if self.lexical]
+            counted = {e.ns_id: self.counted[e.ns_id] for e in on if e.ns_id in self.counted}
+            return ShardAnswer(shard, vector, lexical, self._placement(), counted)
+
+        async def rescore(client: Any, org_id: int, part: Any, q: Any, **kw: Any) -> list[Rescored]:
+            await act("rescore", _shard_of(client))
+            return [Rescored(c, 0.5, False, 0) for c in part]
+
+        async def completion(client: Any, org_id: int, hits: Any, query_id: str) -> list[Any]:
+            await act("completion", _shard_of(client))
+            return []
+
+        async def page(client: Any, sql: str, params: Any, query_id: str = "") -> list[Any]:
+            await act("segments" if sql.startswith(store.SEGMENTS) else "page", _shard_of(client))
+            return []
+
+        def offer(*args: Any, **kw: Any) -> int:
+            self.offered += 1
+            return 0
+
+        from server.embedding import content as content_embedding
+
+        monkeypatch.setattr(content_directory, "resolve", resolve)
+        monkeypatch.setattr(content_directory, "forget", lambda org: None)
+        monkeypatch.setattr(access_scope, "shard_scope", shard_scope)
+        monkeypatch.setattr(content_embedding, "documents_vector", documents_vector)
+        monkeypatch.setattr(content_directory, "search_client", search_client)
+        monkeypatch.setattr(vector_codes, "slice_stats", slice_stats)
+        monkeypatch.setattr(content_bm25, "scope_stats", scope_stats)
+        monkeypatch.setattr(store, "candidates", candidates)
+        monkeypatch.setattr(vector_codes, "rescore", rescore)
+        monkeypatch.setattr(store, "completion", completion)
+        monkeypatch.setattr(store, "page", page)
+        monkeypatch.setattr(recall_check, "offer", offer)
+
+    def _placement(self, changed: dict[int, Placed] | None = None) -> dict[int, Placed]:
+        rows = {e.ns_id: self.placed.get(e.ns_id, _placed(e)) for e in self.entries}
+        return rows | (changed or {})
+
+    async def search(self, names: Sequence[str] | None = None, **kw: Any) -> app.ContentAnswer:
+        names = names if names is not None else [e.namespace for e in self.entries]
+        return await app.search("acme", names, "alpha beta", frozenset({ANA}), limit=20, **kw)
+
+
+def _reasons(answer: app.ContentAnswer) -> list[tuple[str | None, str]]:
+    return [(c.reason, c.state) for c in answer.coverage]
+
+
+async def test_a_search_sends_one_statement_a_shard_and_its_class_of_c(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    one = _Search(monkeypatch, [_entry("docs", NS, 1)])
+    answer = await one.search()
+    assert (answer.shards, answer.answered, answer.coverage) == (1, 1, [])
+    assert [(s, p["x_keep"]) for s, p in one.sent] == [(1, 800)]
+    five = _Search(monkeypatch, [_entry(f"docs{i}", NS + i, 1 + i % 3) for i in range(5)])
+    answer = await five.search()
+    assert sorted(s for s, _ in five.sent) == [1, 2, 3] and answer.answered == 3
+    assert {p["x_keep"] for _, p in five.sent} == {1600}
+
+
+@pytest.mark.parametrize("namespaces", [1, 5, 40])
+@pytest.mark.parametrize("shards", [1, 3])
+async def test_each_namespaces_reads_ride_its_shards_one_statement_after_one_statistics_read(
+    monkeypatch: pytest.MonkeyPatch, namespaces: int, shards: int
+) -> None:
+    entries = [_entry(f"docs{i}", NS + i, 1 + i % shards) for i in range(namespaces)]
+    fakes = _Search(monkeypatch, entries)
+    # Half the namespaces hold a list past the target, cut at its boundary.
+    for e in entries[::2]:
+        fakes.lists[e.ns_id] = 50_000
+    await fakes.search()
+    held = sorted({e.shard_ids()[0] for e in entries})
+    assert sorted(s for s, _ in fakes.sent) == held and fakes.stats_reads == 1
+    # Each statement reads both terms in each namespace its shard holds, and no other.
+    for shard, params in fakes.sent:
+        on = {e.ns_id for e in entries if e.shard_ids() == (shard,)}
+        # A term's reads through a level name its namespaces; those cut at a key, theirs.
+        through = [
+            (ns, params[f"xt{k[2:]}"]) for k, v in params.items() if k[:2] == "xn" for ns in v
+        ]
+        cut = [(ns, t) for ns, t, _, _ in _cut_reads(params)]
+        assert sorted(through + cut) == sorted((ns, t) for ns in on for t in (ALPHA, BETA))
+        assert {ns for ns, _ in cut} == {e.ns_id for e in entries[::2]} & on
+
+
+async def test_a_search_names_the_namespaces_whose_read_stopped_at_their_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entries = [
+        _entry("a", NS, 1),
+        _entry("b", NS + 1, 2),
+        _entry("c", NS + 2, 1),
+        _entry("hidden", NS + 3, 2),
+    ]
+    fakes = _Search(monkeypatch, entries)
+    # Lists past the target in a, b and the namespace the caller cannot read; c's is within.
+    for ns in (NS, NS + 1, NS + 3):
+        fakes.lists[ns] = 50_000
+    fakes.unreadable = {NS + 3}
+    answer = await fakes.search()
+    [entry] = answer.coverage
+    assert (entry.leg, entry.state, entry.reason, entry.lexical, entry.namespaces) == (
+        "knowledge",
+        "partial",
+        "lexical_capped",
+        "capped",
+        ["a", "b"],
+    )
+    # Within the target everywhere: nothing cut, the leg searched.
+    fakes.lists.clear()
+    assert (await fakes.search()).coverage == []
+    # A term above the cap draws no read, so no cut.
+    fakes.lists[NS] = 50_000
+    monkeypatch.setattr(settings, "knowledge_content_lexical_df_share_cap", 0.05)
+    assert (await fakes.search()).coverage == []
+
+
+async def test_a_reason_before_the_cut_keeps_its_entry_and_marks_the_leg_capped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
+    fakes.lists[NS] = 50_000
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.SOME, 200)
+    fakes.delays[2] = 5.0
+    [entry] = (await fakes.search()).coverage
+    assert (entry.reason, entry.lexical, entry.namespaces) == ("deadline", "capped", None)
+
+
+def test_c_is_read_when_a_search_counts_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    one, two = [_entry("docs", NS, 1)], [_entry("docs", NS, 1), _entry("more", NS + 1, 1)]
+    assert (app.completion_count(one), app.completion_count(two)) == (800, 1600)
+    monkeypatch.setattr(settings, "knowledge_content_lexical_completion_one_namespace", 300)
+    monkeypatch.setattr(settings, "knowledge_content_lexical_completion_more_namespaces", 900)
+    assert (app.completion_count(one), app.completion_count(two)) == (300, 900)
+
+
+async def test_the_class_and_c_count_the_namespaces_the_scope_resolved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two namespaces asked, one of them not the caller's: the search is of one namespace,
+    its budget and its C both."""
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1)])
+    budget_shape_var.set("")
+    answer = await fakes.search(["docs", "gone"])
+    assert answer.answered == 1 and [p["x_keep"] for _, p in fakes.sent] == [800]
+    assert budget_shape_var.get() == app.ONE
+    assert app.completion_count([_entry("docs", NS, 1)]) == 800
+
+
+async def test_a_search_answers_at_its_deadline_marked_incomplete_naming_no_shard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.SOME, 200)
+    fakes.delays[2] = 5.0
+    started = asyncio.get_running_loop().time()
+    answer = await fakes.search()
+    assert asyncio.get_running_loop().time() - started < 2.0
+    assert (answer.shards, answer.answered) == (2, 1)
+    [entry] = answer.coverage
+    assert (entry.leg, entry.state, entry.reason, entry.namespaces) == (
+        "knowledge",
+        "partial",
+        "deadline",
+        None,
+    )
+    assert "shard" not in entry.model_dump_json()
+
+
+@pytest.mark.parametrize("kind", ["rescore", "completion", "page"])
+async def test_a_later_stage_past_its_cut_off_is_cut_and_the_search_answers_by_its_deadline(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1)])
+    fakes.lexical = True
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.ONE, 300)
+    fakes.delays[kind] = 5.0
+    started = asyncio.get_running_loop().time()
+    answer = await fakes.search(["docs"])
+    assert asyncio.get_running_loop().time() - started < 2.0
+    assert answer.answered == 1 and _reasons(answer) == [("deadline", "partial")]
+
+
+async def test_the_source_key_read_answers_by_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    @contextlib.asynccontextmanager
+    async def connection() -> Any:
+        await asyncio.sleep(5)
+        yield None
+
+    monkeypatch.setattr(pg, "connection", connection)
+    head = {"wrapped_key": "AB", "source_id": "s", "key_no": 1}
+    f = _fused(1)
+    checked = {f.key: app._Checked(1, head, ["s"])}
+    lost = app._Lost()
+    by_ns = {NS: _entry("docs", NS, 1)}
+    at = asyncio.get_running_loop().time() + 0.05
+    assert await app._hits("acme", [f], checked, by_ns, lost, at) == ({}, set())
+    assert lost.cut and not lost.failed
+
+
+@pytest.mark.parametrize("kind", ["rescore", "completion", "page", "follow_up"])
+async def test_a_shard_that_fails_after_its_candidates_loses_its_part_alone(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
+    fakes.lexical = True
+    # Each shard returns one candidate, so a drained shard is asked below its bound.
+    monkeypatch.setattr(vector_leg, "keep", lambda shards: 1)
+    fakes.fail.add((kind, 2))
+    answer = await fakes.search()
+    assert answer.answered == 2 and _reasons(answer) == [("input_unavailable", "partial")]
+    assert answer.coverage[0].namespaces is None
+    # Shard 1's statement of that stage answered, and its candidate reached the page.
+    assert (kind, 1) in fakes.done and ("page", 1) in fakes.done
+    # The follow-up is timed under its own kind: two searches time two candidate
+    # statements.
+    fakes.fail.clear()
+    await fakes.search()
+    assert _p(1, app.FOLLOW_UP) is not None
+    assert _p(1, app.CANDIDATES, least=2) is not None and _p(1, app.CANDIDATES, least=3) is None
+
+
+@pytest.mark.parametrize("failed", [True, False])
+async def test_a_shard_whose_plan_fails_or_is_late_is_sent_no_statement_and_loses_its_part(
+    monkeypatch: pytest.MonkeyPatch, failed: bool
+) -> None:
+    """The later stages each took 0.1 s at their p99: shard 2's plan, failed or still read
+    0.7 s in, leaves shard 1's statement sent and answered by the deadline."""
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.SOME, 1000)
+    monkeypatch.setattr(settings, "content_hedge_min_samples", 3)
+    for stage in app.Stage:
+        _staged(app.SOME, stage, 0.1, 0.1, 0.1)
+    if failed:
+        fakes.fail.add(("plan", 2))
+    else:
+        fakes.delays[("plan", 2)] = 5.0
+    started = time.monotonic()
+    answer = await fakes.search()
+    assert time.monotonic() - started < 2.0
+    assert [s for s, _ in fakes.sent] == [1] and (answer.shards, answer.answered) == (2, 1)
+    assert _reasons(answer) == [("input_unavailable" if failed else "deadline", "partial")]
+    assert fakes.offered == 0
+
+
+# Shard 2's plan, or its candidate statement, runs past the budget.
+@pytest.mark.parametrize("slow", [("plan", 2), 2])
+async def test_a_process_with_no_stage_times_answers_from_the_shard_that_answered(
+    monkeypatch: pytest.MonkeyPatch, slow: tuple[str, int] | int
+) -> None:
+    """Each stage keeps its floor alone while a stage after it is timed fewer than
+    `content_hedge_min_samples` times: shard 1's statement is sent and answered, and its
+    candidates rescored and checked for the page, search after search, each answering by the
+    deadline. A plan that answered is read once and kept."""
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.SOME, 200)
+    monkeypatch.setattr(settings, "content_hedge_min_samples", 10)
+    fakes.delays[slow] = 5.0
+    for _ in range(6):
+        fakes.sent.clear()
+        fakes.done.clear()
+        started = time.monotonic()
+        answer = await fakes.search()
+        assert time.monotonic() - started < 0.4
+        assert sorted(s for s, _ in fakes.sent) == ([1, 2] if slow == 2 else [1])
+        assert (answer.shards, answer.answered) == (2, 1)
+        assert ("rescore", 1) in fakes.done and ("page", 1) in fakes.done
+        assert _reasons(answer) == [("deadline", "partial")]
+    assert fakes.asked.count(("plan", 1)) == 1
+    if slow == 2:
+        assert fakes.asked.count(("plan", 2)) == 1
+
+
+async def test_a_stage_that_sent_no_statement_is_not_timed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stage that ran nothing says nothing of what it takes: kept as a time near 0, it
+    would leave the stages before it the whole deadline."""
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.SOME, 200)
+    # Every plan runs past its cut-off: no stage sends a statement.
+    fakes.held.add("plan")
+    answer = await fakes.search()
+    assert answer.answered == 0 and not fakes.sent
+    assert [_stage_p(app.SOME, stage) for stage in app.Stage] == [None, None, None]
+    # Every candidate statement runs past its cut-off: no rescoring or page is sent. The
+    # plans, released, are kept, and the next search plans from them.
+    fakes.release.set()
+    fakes.delays[1] = fakes.delays[2] = 5.0
+    answer = await fakes.search()
+    assert answer.answered == 0 and len(fakes.sent) == 2
+    assert _stage_p(app.SOME, app.Stage.CANDIDATES) is not None
+    assert _stage_p(app.SOME, app.Stage.RESCORING) is None
+    assert _stage_p(app.SOME, app.Stage.PAGE) is None
+
+
+@pytest.mark.parametrize("failed", [True, False])
+async def test_term_statistics_failed_or_late_send_each_shard_its_vector_leg_alone(
+    monkeypatch: pytest.MonkeyPatch, failed: bool
+) -> None:
+    """The scope's term statistics fail, or are still read at their cut-off: each shard is
+    sent its vector leg alone, it answers and reaches the page, and the coverage says what
+    was lost."""
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1)])
+    fakes.lexical = True
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.ONE, 1000)
+    if failed:
+        fakes.fail.add("stats")
+    else:
+        fakes.delays["stats"] = 5.0
+    started = time.monotonic()
+    answer = await fakes.search()
+    assert time.monotonic() - started < 2.0
+    [(_, params)] = fakes.sent
+    assert "x_terms" not in params and "slices" in params
+    assert answer.answered == 1 and ("page", 1) in fakes.done
+    assert _reasons(answer) == [("input_unavailable" if failed else "deadline", "partial")]
+    # The vector leg lost nothing: its rescoring is still a recall sample.
+    assert fakes.offered == 1
+
+
+async def test_late_term_statistics_run_on_and_the_next_search_plans_from_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The rollup read runs past its cut-off: that search sends the vector leg alone, but
+    the read runs on and fills the scope's entry, and the next searches plan their lexical
+    leg from it. The rollup is read once."""
+    scope_stats = content_bm25.scope_stats
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1)])
+    monkeypatch.setattr(content_bm25, "scope_stats", scope_stats)
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.ONE, 300)
+    reads: list[Sequence[int]] = []
+
+    async def scope_rows(org_id: int, slices: Any, terms: Sequence[int]) -> list[Any]:
+        reads.append(terms)
+        await fakes.release.wait()
+        corpus = {"refreshed_ms": 1, "chunks": 1000, "postings": 10_000}
+        # Each term's list within the target: read whole, so no namespace is cut.
+        held = {"chunks": 100, "crossings": [(0, 0, 10_000)]}
+        rows = [{"term": t, "ns_id": NS, "shard": 1, **held} for t in terms]
+        return [{**rows[0], **corpus}, *rows[1:]]
+
+    monkeypatch.setattr(content_term_stats, "scope_rows", scope_rows)
+    answer = await fakes.search()
+    [(_, params)] = fakes.sent
+    assert "x_terms" not in params and _reasons(answer) == [("deadline", "partial")]
+    fakes.release.set()
+    for _ in range(2):
+        fakes.sent.clear()
+        answer = await fakes.search()
+        [(_, params)] = fakes.sent
+        assert params["x_terms"] == content_bm25.query_terms("alpha beta")
+        assert answer.coverage == [] and len(reads) == 1
+
+
+async def test_a_late_plan_runs_on_and_the_next_search_sends_its_shard_a_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shard 2's plan runs past its cut-off: that search sends it no statement, but the read
+    runs on and keeps the plan, and the next searches plan shard 2 from it and send both
+    shards their statements. Each plan is read once."""
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.SOME, 300)
+    fakes.held.add(("plan", 2))
+    answer = await fakes.search()
+    assert [s for s, _ in fakes.sent] == [1] and _reasons(answer) == [("deadline", "partial")]
+    fakes.release.set()
+    for _ in range(2):
+        fakes.sent.clear()
+        answer = await fakes.search()
+        assert sorted(s for s, _ in fakes.sent) == [1, 2] and answer.coverage == []
+        assert sorted(k for k in fakes.asked if k[0] == "plan") == [("plan", 1), ("plan", 2)]
+
+
+async def test_searches_that_miss_the_same_plan_or_term_statistics_share_one_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Searches at once over a cold scope: each shard's plan and the rollup are read once
+    for them all, and every search answers in full."""
+    scope_stats = content_bm25.scope_stats
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
+    monkeypatch.setattr(content_bm25, "scope_stats", scope_stats)
+    fakes.delays["plan"] = 0.05
+    reads: list[Sequence[int]] = []
+
+    async def scope_rows(org_id: int, slices: Any, terms: Sequence[int]) -> list[Any]:
+        reads.append(terms)
+        await asyncio.sleep(0.05)
+        return []
+
+    monkeypatch.setattr(content_term_stats, "scope_rows", scope_rows)
+    answers = await asyncio.gather(*(fakes.search() for _ in range(5)))
+    assert [(a.answered, a.coverage) for a in answers] == [(2, [])] * 5
+    assert sorted(k for k in fakes.asked if k[0] == "plan") == [("plan", 1), ("plan", 2)]
+    assert len(reads) == 1 and len(fakes.sent) == 10
+
+
+async def test_a_shared_plan_or_term_statistics_read_counts_on_no_search_scan_slots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two searches on different scan slot accounts share each plan read and the rollup
+    read, which run on no account: one search's refused claim fails no other search."""
+    scope_stats = content_bm25.scope_stats
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
+    monkeypatch.setattr(content_bm25, "scope_stats", scope_stats)
+    fakes.delays["plan"] = 0.05
+    slice_stats = vector_codes.slice_stats
+    accounts: list[scan_slots.Account | None] = []
+
+    async def plans(*args: Any, **kw: Any) -> Any:
+        accounts.append(scan_slots.ACCOUNT.get())
+        return await slice_stats(*args, **kw)
+
+    async def scope_rows(org_id: int, slices: Any, terms: Sequence[int]) -> list[Any]:
+        accounts.append(scan_slots.ACCOUNT.get())
+        await asyncio.sleep(0.05)
+        return []
+
+    async def search(org: str) -> app.ContentAnswer:
+        scan_slots.ACCOUNT.set(scan_slots.Account(org, admitted=False, permits=1))
+        return await fakes.search()
+
+    monkeypatch.setattr(vector_codes, "slice_stats", plans)
+    monkeypatch.setattr(content_term_stats, "scope_rows", scope_rows)
+    answers = await asyncio.gather(search("acme"), search("globex"))
+    assert [(a.answered, a.coverage) for a in answers] == [(2, [])] * 2
+    assert sorted(k for k in fakes.asked if k[0] == "plan") == [("plan", 1), ("plan", 2)]
+    assert accounts == [None, None, None]
+
+
+@pytest.mark.parametrize("stuck", ["plan", "stats"])
+async def test_a_search_sends_its_own_read_once_the_shared_one_is_older_than_a_few_budgets(
+    monkeypatch: pytest.MonkeyPatch, stuck: str
+) -> None:
+    """Shard 2's plan read, or the rollup read, stalls. A later search joins it while it is
+    younger than `content_shared_read_budgets` of the class's budgets and loses that part
+    too; once it is that old, a search sends a read of its own, which answers, and the
+    search after that reads what it kept."""
+    scope_stats = content_bm25.scope_stats
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
+    monkeypatch.setattr(content_bm25, "scope_stats", scope_stats)
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.SOME, 300)
+    # The shared reads' ages, which the test moves.
+    now = [0.0]
+    monkeypatch.setattr(app, "_plan_reads", SingleFlight(clock=lambda: now[0]))
+    monkeypatch.setattr(content_bm25, "_READS", SingleFlight(clock=lambda: now[0]))
+    reads: list[Sequence[int]] = []
+
+    async def scope_rows(org_id: int, slices: Any, terms: Sequence[int]) -> list[Any]:
+        reads.append(terms)
+        if stuck == "stats" and len(reads) == 1:
+            await fakes.release.wait()
+        return []
+
+    def sent() -> int:
+        return fakes.asked.count(("plan", 2)) if stuck == "plan" else len(reads)
+
+    monkeypatch.setattr(content_term_stats, "scope_rows", scope_rows)
+    if stuck == "plan":
+        fakes.held.add(("plan", 2))
+    # Off its default, so the search must read the setting when it runs.
+    monkeypatch.setattr(settings, "content_shared_read_budgets", 2.5)
+    shared_age = 0.3 * settings.content_shared_read_budgets
+    for age in (0.0, 0.3, shared_age - 0.01):
+        now[0] = age
+        answer = await fakes.search()
+        assert _reasons(answer) == [("deadline", "partial")] and sent() == 1
+    now[0] = shared_age
+    fakes.held.clear()
+    for _ in range(2):
+        answer = await fakes.search()
+        assert (answer.answered, answer.coverage) == (2, []) and sent() == 2
+
+
+async def test_the_counts_a_search_keeps_in_a_slices_plan_leave_its_expiry_as_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each candidate statement's counts refresh the slice's kept plan, but the plan still
+    expires a TTL after its read: a caller that searches more often than the TTL reads it
+    again then, so a raised probe count or a new generation reaches it."""
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1)])
+    clock = ManualClock(t=100.0)
+    for module in (app, vector_leg, ttl_cache):
+        monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(app.settings, "knowledge_bm25_corpus_ttl_s", 60.0)
+    fakes.counted[NS] = (400, 1000)
+
+    def readable() -> list[int]:
+        keys = app._slice_stats.keys_where(lambda key: True)
+        return [kept[1].readable for k in keys if (kept := app._slice_stats.get(k))]
+
+    for at, reads in ((100, 1), (125, 1), (150, 1), (175, 2)):
+        clock.t = at
+        answer = await fakes.search()
+        assert answer.coverage == [] and fakes.asked.count(("plan", 1)) == reads
+        assert readable() == [400]
+
+
+@pytest.mark.parametrize("failed", [True, False])
+async def test_a_query_of_no_terms_reads_no_term_statistics(
+    monkeypatch: pytest.MonkeyPatch, failed: bool
+) -> None:
+    """A query with no term long enough to index has no lexical read to plan: its term
+    statistics are not read, so a failed or slow read cannot mark the answer partial."""
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1)])
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.ONE, 300)
+    if failed:
+        fakes.fail.add("stats")
+    else:
+        fakes.delays["stats"] = 5.0
+    assert content_bm25.query_terms("go") == []
+    answer = await app.search("acme", ["docs"], "go", frozenset({ANA}), limit=20)
+    [(_, params)] = fakes.sent
+    assert "x_terms" not in params
+    assert answer.answered == 1 and answer.coverage == []
+
+
+async def test_an_embed_past_its_cut_off_sends_the_lexical_leg_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1)])
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.ONE, 1000)
+    monkeypatch.setattr(settings, "content_hedge_min_samples", 3)
+    for stage in app.Stage:
+        _staged(app.ONE, stage, 0.1, 0.1, 0.1)
+    fakes.delays["embed"] = 5.0
+    started = time.monotonic()
+    answer = await fakes.search()
+    assert time.monotonic() - started < 2.0
+    [(shard, params)] = fakes.sent
+    assert "x_terms" in params and "slices" not in params
+    assert answer.answered == 1 and _reasons(answer) == [("deadline", "partial")]
+
+
+async def test_a_lost_completion_keeps_the_rescorings_recall_sample(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1)])
+    fakes.lexical = True
+    fakes.fail.add("completion")
+    answer = await fakes.search()
+    assert _reasons(answer) == [("input_unavailable", "partial")] and fakes.offered == 1
+    # A lost rescoring statement is no sample.
+    fakes.fail = {"rescore"}
+    await fakes.search()
+    assert fakes.offered == 1
+
+
+# A restoring namespace, and one moved to a newer generation.
+@pytest.mark.parametrize("changed", [{"state": "restoring"}, {"generation": 2}])
+async def test_a_namespace_a_follow_up_no_longer_serves_is_left_out_and_named(
+    monkeypatch: pytest.MonkeyPatch, changed: dict[str, Any]
+) -> None:
+    entry = _entry("docs", NS, 1)
+    fakes = _Search(monkeypatch, [entry])
+    monkeypatch.setattr(vector_leg, "keep", lambda shards: 1)
+    fakes.follow_placed[NS] = _placed(entry, **changed)
+    answer = await fakes.search()
+    assert ("follow_up", 1) in fakes.done and fakes.resolved == 1
+    assert [(c.reason, c.namespaces) for c in answer.coverage] == [
+        ("namespace_unavailable", ["docs"])
+    ]
+
+
+async def test_a_later_stage_keeps_its_floor_when_the_stages_after_it_seem_slower(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The process timed its rescoring and pages far past the budget: the candidates still
+    get half the time left, and answer."""
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1)])
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.ONE, 400)
+    monkeypatch.setattr(settings, "content_hedge_min_samples", 3)
+    monkeypatch.setattr(app, "_fresh_client", _no_hedge)
+    for stage in (app.Stage.RESCORING, app.Stage.PAGE):
+        _staged(app.ONE, stage, 10.0, 10.0, 10.0)
+    fakes.delays[1] = 0.05
+    answer = await fakes.search()
+    assert answer.answered == 1
+    # With a floor of 1%, the cut-off passes before the statement answers.
+    monkeypatch.setattr(settings, "content_stage_floor_share", 0.01)
+    for stage in (app.Stage.RESCORING, app.Stage.PAGE):
+        _staged(app.ONE, stage, 10.0, 10.0, 10.0)
+    answer = await fakes.search()
+    assert answer.answered == 0 and _reasons(answer) == [("deadline", "partial")]
+
+
+async def test_an_early_page_answers_once_each_shard_passed_its_p95_marked_partial(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
+    monkeypatch.setattr(settings, "content_hedge_min_samples", 3)
+    for shard in (1, 2):
+        _timed(shard, app.CANDIDATES, 0.01, 0.01, 0.01)
+    # No hedge connection: the slow shard's statement runs on alone.
+    monkeypatch.setattr(app, "_fresh_client", _no_hedge)
+    fakes.delays[2] = 5.0
+    answer = await fakes.search(early=True)
+    assert answer.answered == 1
+    assert _reasons(answer) == [("not_ready", "partial")]
+    # Asked again once the shard answers, the page is complete.
+    fakes.delays[2] = 0.0
+    answer = await fakes.search(early=True)
+    assert (answer.answered, answer.coverage) == (2, [])
+
+
+async def test_an_early_page_waits_for_a_shard_this_process_has_not_timed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shard 2, never timed, answers in 50 ms, past shard 1's p95: early pages wait for it
+    until it is timed enough, then go by its own p95."""
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
+    monkeypatch.setattr(settings, "content_hedge_min_samples", 3)
+    monkeypatch.setattr(app, "_fresh_client", _no_hedge)
+    _timed(1, app.CANDIDATES, 0.01, 0.01, 0.01)
+    fakes.delays[2] = 0.05
+    for _ in range(3):
+        answer = await fakes.search(early=True)
+        assert (answer.answered, answer.coverage) == (2, [])
+    assert _p(2, app.CANDIDATES, least=3) is not None
+    fakes.delays[2] = 5.0
+    answer = await fakes.search(early=True)
+    assert answer.answered == 1 and _reasons(answer) == [("not_ready", "partial")]
+
+
+async def _no_hedge(shard: int) -> Any:
+    raise BackendUnavailableError("no hedge")
+
+
+async def test_a_moved_namespace_is_resolved_again_once_and_twice_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entry = _entry("docs", NS, 1)
+    fakes = _Search(monkeypatch, [entry])
+    fakes.placed[NS] = _placed(entry, generation=2)
+    with pytest.raises(BackendUnavailableError):
+        await fakes.search()
+    assert fakes.resolved == 2
+    # A restoring namespace is left out and named.
+    fakes.placed[NS] = _placed(entry, state="restoring")
+    answer = await fakes.search()
+    assert [(c.reason, c.namespaces) for c in answer.coverage] == [
+        ("namespace_unavailable", ["docs"])
+    ]
+
+
+async def test_a_namespace_its_shard_does_not_serve_sends_no_candidate_and_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entries = [_entry("docs", NS, 1), _entry("more", NS + 1, 1)]
+    fakes = _Search(monkeypatch, entries)
+    fakes.placed[NS + 1] = _placed(entries[1], state="restoring")
+    rescored: list[int] = []
+
+    async def rescore(client: Any, org_id: int, part: Any, q: Any, **kw: Any) -> list[Rescored]:
+        rescored.extend(c.ns_id for c in part)
+        return [Rescored(c, 0.5, False, 0) for c in part]
+
+    monkeypatch.setattr(vector_codes, "rescore", rescore)
+    answer = await fakes.search()
+    assert rescored == [NS]
+    assert [(c.reason, c.namespaces) for c in answer.coverage] == [
+        ("namespace_unavailable", ["more"])
+    ]
+
+
+async def test_a_restricted_reader_reads_the_planners_widened_ranges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1)])
+    # A term's read at either share is part of its 50,000 postings.
+    monkeypatch.setattr(settings, "knowledge_content_lexical_postings_per_term", 1000)
+    fakes.lists[NS] = 50_000
+
+    async def cut_of(share: float) -> int:
+        fakes.sent.clear()
+        fakes.shares[NS] = share
+        app.reset()
+        await fakes.search()
+        [(_, params)] = fakes.sent
+        [(_, _, _, key), *_] = _cut_reads(params)
+        return key
+
+    terms = content_bm25.query_terms("alpha beta")
+    for share in (1.0, 0.05):
+        plan = content_bm25.lexical_plan(_terms(terms, fakes.lists), terms, {NS: share})
+        [first, *_] = plan.reads
+        assert await cut_of(share) == first.key
+    assert await cut_of(0.05) > await cut_of(1.0)
+
+
+async def test_each_namespace_widens_by_the_callers_share_of_it_in_a_plan_made_off_the_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 1)])
+    monkeypatch.setattr(settings, "knowledge_content_lexical_postings_per_term", 1000)
+    fakes.lists.update({NS: 50_000, NS + 1: 50_000})
+    # The caller reads all of docs and a fiftieth of more: more alone widens, to the most.
+    fakes.shares[NS + 1] = 0.02
+    on_loop: list[bool] = []
+    lexical_plan = content_bm25.lexical_plan
+
+    def planned(*args: Any) -> Any:
+        on_loop.append(threading.current_thread() is threading.main_thread())
+        return lexical_plan(*args)
+
+    monkeypatch.setattr(content_bm25, "lexical_plan", planned)
+    await fakes.search()
+    assert on_loop == [False]
+    [(_, params)] = fakes.sent
+    keys = {ns: key for ns, _, _, key in _cut_reads(params)}
+    assert keys[NS + 1] / keys[NS] == pytest.approx(8.0, rel=1e-6)
+
+
+async def test_an_include_hidden_search_by_an_agent_is_refused_before_any_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1)])
+    with pytest.raises(AuthInsufficientError) as refused:
+        await fakes.search(include_hidden=True)
+    assert refused.value.extra["reason"] == "include_hidden_person_only"
+    assert fakes.resolved == 0 and not fakes.sent

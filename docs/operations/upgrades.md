@@ -2177,23 +2177,37 @@ Migration 514 marks the first release that keeps a person's acknowledgement of a
 read by every reader of its collection ([acknowledging a collection-wide
 source](../features/knowledge.md#acknowledging-a-collection-wide-source)). Until every
 live replica runs it, an add or assignment that needs one and carries no valid hash is
-stored with the acknowledgement due and `applied` naming it, except a shared `notion` add
-that names no path, which is refused 422 `permission_path_missing` ([a shared page
-store's paths](../features/knowledge.md#a-shared-page-stores-paths)); no grant is checked
-or stamped, and no join turns into a request; from then on a person's add needs the hash
-its dry run answered, and a grant that adds readers past a source's count is renewed in
-its own confirm. An older replica names `collection_wide_ack` and `upstream_rights` in
+stored due with no deadline and `applied` naming it, except a shared `notion` add that
+names no path, which is refused 422 `permission_path_missing` ([a shared page store's
+paths](../features/knowledge.md#a-shared-page-stores-paths)); no grant is checked or
+stamped, and no join turns into a request; from then on a person's add needs the hash its
+dry run answered, and a grant that adds readers past a source's count is renewed in its
+own confirm. An older replica names `collection_wide_ack` and `upstream_rights` in
 `ignored_args`, and would run a grant's `dry_run` for real, so the dashboard sends that
 only after this release refused the grant ([rolling
-upgrades](../architecture/rolling-upgrades.md), rule 1044). No step is needed. Sources
-added before the upgrade keep no acknowledgement and are not refused: an admin
-acknowledges one with **Renew** on its card, or
-`loom knowledge source update --namespace <ns> --name <source> --dry-run`, then
-`--collection-wide-ack` with the printed hash. A rollback leaves the acknowledgements in
-each source's options until an older build rewrites the source, which drops them from a
-source holding its own credential, and from a worker source on an assignment that changes
-it. Such a source reads as never acknowledged, a worker source as `declaration_due`, until
-its admin declares and renews it after the next upgrade.
+upgrades](../architecture/rolling-upgrades.md), rule 1044).
+
+Sources added before the upgrade that need an acknowledgement or a declaration serve for
+a grace period and are then withheld until fixed ([the grace period of a due
+source](../features/knowledge.md#the-grace-period-of-a-due-source)). The first
+`knowledge_source_retire` pass after every live replica runs migration 514 stores each
+one's deadline, now plus `knowledge_collection_wide_ack_grace_days` (14 by default; 0
+withholds them at that pass), and the deadline stays put across restarts and replicas.
+Once the upgrade is done, `loom worklist --namespace <ns> --kind acknowledgement_due` and
+`--kind declaration_due` list them, each with its deadline. Within the period an admin
+acknowledges one with **Renew** on its card,
+or `loom knowledge source update --namespace <ns> --name <source> --dry-run`, then
+`--collection-wide-ack` with the printed hash, and declares a worker source's upstream in
+its Edit assignment. The `LoomCollectionWideAckDue` alert fires while a source is due
+within `knowledge_collection_wide_ack_alert_days`, and `loom doctor` names those sources
+and the ones withheld.
+
+A rollback leaves the acknowledgements and deadlines in each source's options until an
+older build rewrites the source, which drops them from a source holding its own
+credential, and from a worker source on an assignment that changes it; an older build
+withholds nothing for them, so a withheld source serves again while it runs. Such a
+source reads as never acknowledged, a worker source as `declaration_due`, until its admin
+declares and renews it after the next upgrade.
 
 ## Bots bound to team audiences
 
