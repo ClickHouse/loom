@@ -10,7 +10,8 @@ same counts at its top level and the same refusals as its own; a reader's counts
 refusals hold nothing of a namespace or an org it cannot read; an `insights.query`
 document set with facets holds exactly the items a search with the same filters lists
 and counts; a hit carries its live facet values when `fields` names `facets`, a mirrored
-copy's read where the copy is stored; and an empty query lists every item a facet filter
+copy's read where the copy is stored; an observed copy counts only for a presenter its
+set names whose listing is fresh; and an empty query lists every item a facet filter
 keeps, with the counts of that filter set.
 
 A defect these fail on: a facet term ClickHouse refuses, a range compared on the wrong
@@ -725,3 +726,52 @@ async def test_a_mirrored_copy_counts_for_a_reader_its_list_admits(
         {"value": "B", "count": 2},
     ]
     assert not [leg for leg in owner["coverage"]["legs"] if leg["leg"] == "facet_counts"]
+
+
+async def test_an_observed_copy_counts_for_a_presenter_its_set_names_while_they_are_fresh(
+    ch_client: Any, gate_open: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an observed copy's value is counted for a reader of the collection its
+    presenter set does not name, or for the presenter it names once their last complete
+    listing aged past the bound, or is not counted for that presenter while it is fresh."""
+    from datetime import timedelta
+
+    from server.core.ch import get_client
+    from server.knowledge.domain.sources import mirror_uri
+    from tests.integration import _observed_copy
+    from tests.integration._resources import mirrored_sources_on
+
+    # An observed copy is served where the server requires auth.
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    mirrored_sources_on(monkeypatch)
+    org, presenter = unique_org("facet-observed"), "ada@example.com"
+    bound = int(settings.knowledge_source_acl_stale_seconds)
+    async with stores():
+        await _world(ch_client, org)
+        copy = await _observed_copy.install(org, NS, "Checkout ticket observed.", [presenter])
+        await _observed_copy.present(copy, presenter)
+        await get_client().insert(
+            "loom.document_facets",
+            [
+                {
+                    "org": org,
+                    "namespace": copy.mirror,
+                    "field": "component",
+                    "value": "C",
+                    "source_uri": mirror_uri(copy.public_uri, copy.source_id),
+                    "value_type": "keyword",
+                    "version": 1,
+                }
+            ],
+        )
+        fresh = await _reader_search(org, presenter, facet_counts=["component"])
+        other = await _reader_search(org, "bob@example.com", facet_counts=["component"])
+        stale = datetime.now(UTC) - timedelta(seconds=2 * bound)
+        await _observed_copy.present(copy, presenter, last_complete_listing_at=stale)
+        lapsed = await _reader_search(org, presenter, facet_counts=["component"])
+
+    def counted(answer: dict[str, Any]) -> dict[str, int]:
+        return {v["value"]: v["count"] for v in answer["facet_counts"]["component"]["values"]}
+
+    assert counted(fresh) == {"A": 2, "B": 2, "C": 1}
+    assert counted(other) == counted(lapsed) == {"A": 2, "B": 2}

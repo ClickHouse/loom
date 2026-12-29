@@ -23,7 +23,7 @@ from fastapi import HTTPException
 
 import server.memory.app.handlers as mem_handlers
 import server.memory.app.move as mv
-from server.core.errors import LoomServerError
+from server.core.errors import LoomServerError, ValidationError
 from server.core.hashing import served_content_sha256, sha256_value, sha256_value_json
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory import store as memory_repo
@@ -33,6 +33,7 @@ from server.memory.app import conflicts as cf
 from server.memory.app import set_commit
 from server.memory.app import write as write_mod
 from server.memory.app.write_notes import Noted
+from server.memory.domain.decision_schema import window_tag
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.store import (
     EMBEDDING_PERSISTED_COLS,
@@ -618,6 +619,24 @@ def test_an_already_redirected_source_is_409_naming_its_canonical(
     assert e.status_code == 409 and e.detail["code"] == "ALREADY_REDIRECTED"
     assert e.detail["duplicate_of"] == _DEST_ID
     assert h.set_inputs == [] and h.ch.inserts == []
+
+
+@pytest.mark.parametrize("keep_redirect", [True, False], ids=["redirect", "tombstone"])
+@pytest.mark.parametrize("dry_run", [False, True], ids=["write", "dry"])
+def test_a_decision_mined_from_a_rolling_copy_is_not_moved(
+    monkeypatch: pytest.MonkeyPatch, keep_redirect: bool, dry_run: bool
+) -> None:
+    """Fails when a decision carrying a rolling copy's window tag moves to a new key: the
+    copy's window purges it by the lineage edges at its key, which the new key would not
+    carry, so its text would outlive the window."""
+    window = window_tag(datetime(2026, 9, 20, 12))
+    h = _Harness(
+        monkeypatch,
+        source=_source(memory_type="decision", agent="loom-decisions", tags=["decision", window]),
+    )
+    with pytest.raises(ValidationError, match="rolling source's copy"):
+        _move(_inp(agent="loom-decisions", keep_redirect=keep_redirect, dry_run=dry_run))
+    assert h.set_inputs == [] and h.delete_inputs == [] and h.ch.inserts == []
 
 
 def test_hash_precondition_is_409_on_mismatch_and_passes_on_the_current_hash(

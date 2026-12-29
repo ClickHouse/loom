@@ -431,6 +431,104 @@
   visibility: thread
   template:
     - text: "This chat is long; start a new chat to ask more."
+- id: consent_line
+  trigger: After a direct-message answer that read acting for the asker because they have not let the app read as them, with the consent link Loom made; at most once per delegation.prompt_interval_days
+  visibility: dm
+  template:
+    - text: 'To include documents only you can open, let the app read as you here: {link}. The link works for a short time; send "{sources_word}" here for a new one. The app reads as you only in this conversation, and you can revoke this in Loom under Settings → Connected accounts → Bots that read as you.'
+  example: { link: "https://loom.example.com/consent?request=0123456789abcdef", sources_word: "sources" }
+- id: renewal_line
+  trigger: After a direct-message answer that read as the asker while their consent ends soon, with the renewal link Loom made; at most once per delegation.prompt_interval_days
+  visibility: dm
+  template:
+    - text: "Your permission for the app to read as you ends soon. Renew it: {link}"
+  example: { link: "https://loom.example.com/consent?renew=0123456789abcdef" }
+- id: connect_line
+  trigger: After a direct-message answer that read as the asker, for an observed source on a collection the answer read that they could present their own account to and do not, with the dashboard's Connected accounts page; at most once per source per delegation.prompt_interval_days, and at most two after one answer
+  visibility: dm
+  template:
+    - text: "You can let Loom read {source} as you, so answers here include what you can open there: {link}"
+  example: { source: "Team spaces", link: "https://loom.example.com/settings/connected-accounts?kind=wiki" }
+- id: connect_line_nolink
+  trigger: As connect_line, without ui.dashboard_url
+  visibility: dm
+  template:
+    - text: "You can let Loom read {source} as you, so answers here include what you can open there. Open Settings → Connected accounts in Loom."
+  example: { source: "Team spaces" }
+- id: sources_observed_heading
+  trigger: "The sources command's second message for a person, under its catalogue reply: the observed sources they could present to, one line each, then whether the app may read as them"
+  visibility: thread
+  template:
+    - text: "Sources you can connect"
+    - lines: "{sources}"
+    - text: "{consent}"
+  example:
+    sources: "Design docs (drive): not connected — https://loom.example.com/settings/connected-accounts?kind=drive\nTeam spaces (wiki): connected"
+    consent: "The app can read as you here until 2026-12-31."
+- id: sources_observed_connected
+  trigger: "Part of the sources command's observed sources, read under the asker's token: one they present to, or wait for the source to list them in"
+  visibility: thread
+  template:
+    - text: "{name} ({kind}): connected"
+  example: { name: "Team spaces", kind: "wiki" }
+- id: sources_observed_unconnected
+  trigger: "Part of the sources command's observed sources, read under the asker's token: one they have not presented to, with the dashboard's Connected accounts page"
+  visibility: thread
+  template:
+    - text: "{name} ({kind}): not connected — {link}"
+  example:
+    { name: "Design docs", kind: "drive", link: "https://loom.example.com/settings/connected-accounts?kind=drive" }
+- id: sources_observed_unconnected_nolink
+  trigger: "As sources_observed_unconnected, without ui.dashboard_url"
+  visibility: thread
+  template:
+    - text: "{name} ({kind}): not connected. Open Settings → Connected accounts in Loom."
+  example: { name: "Design docs", kind: "drive" }
+- id: sources_observed_unknown
+  trigger: "Part of the sources command's observed sources, read acting for the asker, which tells no presenter state: one source, with the dashboard's Connected accounts page"
+  visibility: thread
+  template:
+    - text: "{name} ({kind}) — {link}"
+  example:
+    { name: "Design docs", kind: "drive", link: "https://loom.example.com/settings/connected-accounts?kind=drive" }
+- id: sources_observed_unknown_nolink
+  trigger: "As sources_observed_unknown, without ui.dashboard_url"
+  visibility: thread
+  template:
+    - text: "{name} ({kind}). Open Settings → Connected accounts in Loom."
+  example: { name: "Design docs", kind: "drive" }
+- id: sources_observed_none
+  trigger: "Part of the sources command's observed sources: Loom lists none the asker could present to"
+  visibility: thread
+  template:
+    - text: "No sources to connect."
+- id: sources_consent_live
+  trigger: "Part of the sources command's observed sources: the asker's consent lets the app read as them, until the day it ends"
+  visibility: thread
+  template:
+    - text: "The app can read as you here until {date}."
+  example: { date: "2026-12-31" }
+- id: sources_consent_none
+  trigger: "Part of the sources command's observed sources: the asker has not let the app read as them, with a fresh consent link"
+  visibility: thread
+  template:
+    - text: "The app cannot read as you yet: {link}"
+  example: { link: "https://loom.example.com/consent?request=0123456789abcdef" }
+- id: sources_consent_unavailable
+  trigger: "Part of the sources command's observed sources: consented delegation is off in the config or in Loom, or the bot is not registered for it"
+  visibility: thread
+  template:
+    - text: "The app cannot read as you in this deployment."
+- id: sources_consent_unreachable
+  trigger: "Part of the sources command's observed sources: the asker's consent could not be read, as the exchange, the store or Loom's registration read failed"
+  visibility: thread
+  template:
+    - text: "Your permission could not be checked right now; try again in a minute."
+- id: sources_unavailable_line
+  trigger: The sources command's second message for a person, in place of the observed sources when Loom did not answer their listing
+  visibility: thread
+  template:
+    - text: "Sources you can connect could not be listed right now; try again in a minute."
 - id: dm_header
   trigger: An answer delivered to the asker's direct conversation starts with the question it answers, quoted
   visibility: dm

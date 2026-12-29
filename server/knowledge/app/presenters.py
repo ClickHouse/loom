@@ -27,6 +27,7 @@ from typing import Any, Final, cast
 
 from server.auth import authz, reach, scim, sharing
 from server.auth.context import current_auth
+from server.auth.reader_identity import reader_subject, resolve_reader
 from server.auth.sessions import is_primary_session
 from server.core import request_work
 from server.core.ch import sequential_reads, set_query_tag
@@ -114,12 +115,17 @@ async def _person_reads(org: str, person: str, namespace: str) -> bool:
 async def still_presents(src: KnowledgeSource, row: store.PresenterRow) -> bool | None:
     """Whether the presenter of `row` may still be listed for the observed `src`, read
     with no request auth from the person's own state: provisioning does not refuse them
-    (`scim.refuses_subject`, the check a sign-in makes) and their own grants give them at
-    least viewer on the source's collection (`sharing.person_role`). False: the pass sets
-    them `stopped` and their account makes no request. None when a read failed: the pass
-    skips them and leaves their row, so their last listing ages past the bound."""
+    (`scim.refuses_subject`, the check a sign-in makes, asked of their verified addresses
+    too: a deactivation names an address, and a person's name can hold none) and their own
+    grants give them at least viewer on the source's collection (`sharing.person_role`).
+    False: the pass sets them `stopped` and their account makes no request. None when a
+    read failed: the pass skips them and leaves their row, so their last listing ages past
+    the bound. A person whose addresses do not resolve is asked by name alone; opening
+    their account then refuses them, which the pass records as a failed listing."""
     try:
-        if await scim.refuses_subject(row.person, org=src.org):
+        identity = await resolve_reader(src.org, row.person)
+        emails = tuple(sorted(identity.emails)) if identity is not None else ()
+        if await scim.refuses_subject(row.person, org=src.org, also=emails):
             return False
         role = await sharing.person_role(src.org, row.person, src.namespace)
     except Exception as e:  # noqa: BLE001 — an unread standing skips the presenter, closed
@@ -304,8 +310,11 @@ def presenter_set_audit_namespace(_input: Any, response: Any) -> str:
 async def list_presentable(input: KnowledgeSourceListInput) -> KnowledgeSourceListOutput:
     """`knowledge.source.list` with `presentable`: the org's active observed sources on
     the collections the caller reads, each with the caller's presenter state, by namespace
-    and name. Only a person's own session holds presenter rows: any other caller reads
-    every state as ''. A sent `unresolved` is named in `applied`."""
+    and name. The state is that of the person the call reads observed copies as
+    (`reader_subject`): their own session, a token that reads as its creator, or a bot's
+    token under their consent, whose reads their presenter rows decide. Any other caller,
+    an acting-for call among them, reads every state as ''. A sent `unresolved` is named
+    in `applied`."""
     org = input.org
     found = await source_store.active_with_access(org, OBSERVED_ACCESS)
     sources = [s for s in found if is_observed(s)]
@@ -319,8 +328,9 @@ async def list_presentable(input: KnowledgeSourceListInput) -> KnowledgeSourceLi
     )
     rows: dict[str, store.PresenterRow] = {}
     auth = current_auth()
-    if shown and auth is not None and is_primary_session(auth) and auth.org == org:
-        person = await reach.login_handle(org, auth.subject)
+    reader = reader_subject(auth) if auth is not None and auth.org == org else ""
+    if shown and reader:
+        person = await reach.login_handle(org, reader)
         rows = await store.own_rows(org, [s.source_id for s in shown], [person])
     # No source entry is listed, so none carries an unresolved report.
     applied = (

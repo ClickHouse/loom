@@ -1047,11 +1047,11 @@ def test_listing_budget_chars_over_four():
     # `per_item_outcome` on run.complete (57 tokens): a final response or summary drawn
     # from restricted items is kept in the writer's own scope or stored for the items'
     # readers.
-    # `on_overflow`, `compact_summary` and `ttl_seconds` on working_memory.append (56
-    # tokens): an append that would overflow its block archives the block's oldest prefix
-    # in place of failing, with a summary line for the archive and how long it stays
-    # fetchable.
-    assert _tok({"tools": _listing("atomic", False)}) <= 6_476
+    # `on_overflow` on working_memory.append (72 tokens): an agent has an append that would
+    # overflow its block archive the block's oldest prefix in place of failing. The summary
+    # line for the archive and how long it stays fetchable take their defaults, so
+    # `compact_summary` and `ttl_seconds` are left out.
+    assert _tok({"tools": _listing("atomic", False)}) <= 6_493
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.
@@ -1631,6 +1631,30 @@ def test_marked_fields_are_unlisted_but_still_accepted():
     for op_name, names in keep.items():
         props = set(listed[OPS[op_name].mcp_tool_name]["inputSchema"]["properties"])
         assert names <= props, (op_name, names - props)
+
+
+def test_the_atomic_listing_offers_an_append_its_overflow_option_alone():
+    """Fails when the atomic listing's `loom_working_memory_append` does not list
+    `on_overflow`, lists it with no description, or lists the summary and lifetime of the
+    archive it makes, which take their defaults there; or when the `all` listing, which
+    lists the three, leaves one undescribed. A call that sends them is served on both."""
+    atomic = {t["name"]: t for t in _listing("atomic", False)}["loom_working_memory_append"]
+    listed = atomic["inputSchema"]["properties"]
+    assert not {"compact_summary", "ttl_seconds"} & set(listed)
+    assert listed["on_overflow"]["enum"] == ["error", "compact"]
+    assert listed["on_overflow"]["default"] == "error"
+    assert "`compact` archives the block's oldest text" in listed["on_overflow"]["description"]
+    every = {t["name"]: t for t in _listing("all", False)}["loom_working_memory_append"]
+    described = every["inputSchema"]["properties"]
+    for name in ("on_overflow", "compact_summary", "ttl_seconds"):
+        assert described[name]["description"].endswith("."), name
+    # Not the note's lifetime: the archive's.
+    assert "archives" in described["ttl_seconds"]["description"]
+    sent = {"org": "o", "namespace": "n", "agent": "a", "addition": "x"}
+    m = OPS["working_memory.append"].input_model.model_validate(
+        {**sent, "on_overflow": "compact", "compact_summary": "older notes", "ttl_seconds": 60}
+    )
+    assert (m.on_overflow, m.compact_summary, m.ttl_seconds) == ("compact", "older notes", 60)
 
 
 def test_a_nested_models_marked_fields_are_unlisted_too():

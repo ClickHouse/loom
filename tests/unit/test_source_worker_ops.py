@@ -326,6 +326,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(service_accounts, "inheriting_creator", no_creator)
     # Under `fleet_at` and its cached form alike.
     monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state_cached", lambda m: fleet_state(None, m))
     monkeypatch.setattr(ratelimit, "get_limiter", lambda: fake.limiter)
     monkeypatch.setattr(turns, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)
@@ -1511,12 +1512,9 @@ def test_the_claim_lists_upstream_disabled_once_every_process_takes_it(world: _W
     """Fails when a claim lets a worker commit `upstream_disabled` while a live process
     of an older build, which refuses the code, may serve the commit, or never lets it
     once every process takes the code."""
-    from server.core import ttl_cache
-
     world.assign()
     assert "upstream_disabled" not in _claim().server_features
     world.fleet.add(domain.UPSTREAM_DISABLED_MIGRATION)
-    ttl_cache.clear_all()  # the fleet answer a process keeps
     assert _claim().server_features[-1] == "upstream_disabled"
 
 
@@ -4117,11 +4115,8 @@ def test_a_report_outside_its_bounds_is_refused_without_its_values(world: _World
 def test_the_claim_lists_person_listing_once_every_process_reads_it(world: _World) -> None:
     """Fails when a claim lists `person_listing` while a process that refuses a report
     naming the word may run, or not once none does; a worker sends the word only then."""
-    from server.core import ttl_cache
-
     assert _claim().server_features == list(turns.WORKER_FEATURES)
     world.fleet.add(conformance.PERSON_LISTING_MIGRATION)
-    ttl_cache.clear_all()  # the fleet answer a process keeps
     assert _claim().server_features == [*turns.WORKER_FEATURES, "person_listing"]
 
 

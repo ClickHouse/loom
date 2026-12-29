@@ -126,7 +126,7 @@ from server.memory.domain.provenance import (
     is_declarable,
     strictest_of,
 )
-from server.memory.domain.record_kinds import KINDS, state_writer
+from server.memory.domain.record_kinds import KINDS, owned, state_writer
 from server.memory.domain.sensitivity import (
     ATTRIBUTE_TAG_PREFIX,
     SENSITIVITY_TAG_PREFIX,
@@ -623,7 +623,8 @@ async def set_decision_row(
     its statement, its sensitivity and attribute labels, and the people tags of `payload`
     in place of any `tags` holds under their prefixes, written as their one writer.
     `carried_pin`, `entities` and `label` are `_write_decision`'s. `before` runs once the
-    text is checked, right before the write."""
+    text is checked, right before the write. A reserved prefix the caller's own
+    `state_writer` owns is written as `tags` holds it too."""
     people = people_tags(read_people(dict(payload), writer_agent=agent))
     tags = [*(t for t in tags if not t.lower().startswith(PEOPLE_FAMILY)), *people]
     # The stage rides the row's tag, not the record.
@@ -664,7 +665,8 @@ async def set_decision_row(
     )
     row._carried_pin = carried_pin
     row._label = label
-    with state_writer(PEOPLE_FAMILY):
+    # Beside the prefixes the caller's own state writer owns: the extractor's window tag.
+    with state_writer({*PEOPLE_FAMILY, *owned()}):
         stored = await set_kind_row(row)
     count_attribute_tags(added)
     return stored

@@ -44,6 +44,7 @@ from tests.integration.test_memory_webhooks import (  # noqa: F401 — fixture r
     _verify,
     receiver,
 )
+from tests.unit._fleet import lowest_live
 
 DOCS_NS = "team-probes"
 DOCS = "design-decks"
@@ -247,11 +248,8 @@ async def test_disabled_source_cleared_by_probe(
         org=org, namespaces=["*"], roles=["org_admin", "admin"], subject="oa@example.com"
     )
 
-    async def every_replica_current(ch: Any, migration: int) -> bool | None:
-        return True  # this process sends no heartbeat
-
     # The namespace's webhook for source notices, which this process's writes announce to.
-    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
     ref = webhook_secret_org_prefix(org) + "PROBES"
     hook = {"url": receiver.url, "secret_ref": ref, "events": ["source.state_changed"]}
     await _listed(served, org_admin, "webhook.register", {"org": org, "namespace": DOCS_NS, **hook})

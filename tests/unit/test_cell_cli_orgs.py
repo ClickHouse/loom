@@ -568,6 +568,9 @@ def test_no_cli_command_connects_outside_the_one_module() -> None:
     native_owners = {
         ("server/cli/cell_control.py", "Owner._open", "self.connect"),
         ("server/cli/cell_place.py", "place.opening", "owner.connect"),
+        # Another cell's ClickHouse, the source of a move, which `cell_move._stores` checks
+        # against the router's record of that cell.
+        ("server/cli/cell_move.py", "_open_cells", "source_ch.connect"),
     }
     for path in sorted((ROOT / "server" / "cli").glob("*.py")):
         if path.name == "_ch.py":

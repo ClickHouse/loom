@@ -751,8 +751,8 @@ jobs:
           on=(--set analyticsExport.enabled=true --set analyticsExport.bucket=ci --set analyticsExport.nameKeySecret.name=ci)
           extractor=(--set extractor.enabled=true --set secrets.extractorToken="$(openssl rand -hex 24)")
           transcriber=(--set transcriber.enabled=true)
-          # The content embedder and its previous model's server need postgres.host, so they
-          # render with the overlays that set it.
+          # The content embedder and its previous model's server need the Postgres authority,
+          # so they render with the overlays that set postgres.host.
           embedder=(--set contentEmbedder.enabled=true --set contentEmbedder.model=ci/embed --set contentEmbedder.revision=0123456789abcdef0123456789abcdef01234567 --set contentEmbedder.previous.model=ci/embed-old --set contentEmbedder.previous.revision=89abcdef0123456789abcdef0123456789abcdef --set contentEmbedder.maxInputTokens=512 --set secrets.contentEmbedderKey="$(openssl rand -hex 24)" --set-json 'contentEmbedder.download.to=[{"ipBlock":{"cidr":"192.0.2.10/32"}}]')
           # The transcriber's other backend, with a models volume and every file it mounts.
           remote=(--set transcriber.enabled=true --set transcriber.backend=openai_compatible --set transcriber.remote.url=https://stt.example.com/v1 --set transcriber.remote.model=ci --set transcriber.remote.tokenSecret.name=ci --set transcriber.remote.tokenSecret.key=token --set transcriber.remote.caSecret.name=ci --set transcriber.remote.caSecret.key=ca.pem --set-json 'transcriber.remote.to=[{"ipBlock":{"cidr":"192.0.2.10/32"}}]' --set-json 'transcriber.models.volume={"persistentVolumeClaim":{"claimName":"ci","readOnly":true}}' --set transcriber.qualification.configMap.name=ci --set transcriber.qualification.configMap.key=record.json)
@@ -2278,6 +2278,7 @@ jobs:
           tests/integration/test_audit_verifier.py
           tests/integration/test_bench_drain_rate.py
           tests/integration/test_bench_documents_ladder_pg.py
+          tests/integration/test_bench_documents_scale_observed_pg.py
           tests/integration/test_pg_lanes.py
           tests/integration/test_usage_cost_live.py
           tests/integration/test_worker_refused_picks.py
@@ -2508,12 +2509,21 @@ jobs:
           tests/integration/test_directory_control_cleanup.py
           tests/integration/test_cell_org_triggers_pg.py
           tests/integration/test_tenancy_fence_pg.py
+          tests/integration/test_cell_move_copy_pg.py
+          tests/integration/test_cell_move_copy_ch.py
+          tests/integration/test_cell_move_fence_ch.py
+          tests/integration/test_cell_move_apply_pg.py
+          tests/integration/test_cell_move_apply_cells.py
+          tests/integration/test_cell_retire_census.py
+          tests/integration/test_router_moves_pg.py
+          tests/integration/test_cell_move_abort.py
           tests/integration/test_org_registry_pg.py
           tests/integration/test_org_directory_pg.py
           tests/integration/test_identity_index_pg.py
           tests/integration/test_org_usage_counts_pg.py
           tests/integration/test_org_scan_slots_pg.py
           tests/integration/test_search_side_legs_scan_slots.py
+          tests/integration/test_shared_loads_scan_slots.py
           tests/integration/test_budget_warning_claims_pg.py
           tests/integration/test_lease_rows_pg.py
           tests/integration/test_pg_upgrade_floor.py
@@ -2528,6 +2538,9 @@ jobs:
           tests/integration/test_content_postings_pg.py
           tests/integration/test_shard_segments_pg.py
           tests/integration/test_content_writers_pg.py
+          tests/integration/test_vector_training_pg.py
+          tests/integration/test_vector_leg_pg.py
+          tests/integration/test_recall_check_pg.py
           tests/integration/test_content_vectors_shard.py
           tests/integration/test_content_embedder.py
           tests/integration/test_content_term_stats_pg.py
@@ -2589,6 +2602,7 @@ jobs:
           tests/integration/test_conversation_unsave_message_live_ch.py
           tests/integration/test_conversation_embed_repair_live_ch.py
           tests/integration/test_knowledge_source_lists_pg.py
+          tests/integration/test_conversation_lists_pg.py
           tests/integration/test_source_sync_pods.py
           tests/integration/test_conversation_saves_pg.py
           tests/integration/test_context_offloads_pg.py

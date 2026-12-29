@@ -1148,6 +1148,17 @@ _WORKERS: tuple[_Worker, ...] = (
         behind_interval="knowledge_content_term_stats_behind_interval_seconds",
         max_pass_setting="knowledge_content_term_stats_pass_seconds",
     ),
+    # Raises the probes of each content slice whose sampled recall@10 fell below the floor
+    # (Postgres authority: content shards), once a day and at start; it writes only those
+    # marks, which its next pass computes again from the recall counts.
+    _Worker(
+        "content_recall",
+        "server.knowledge.workers.content_recall",
+        None,
+        86400,
+        runs_under="postgres",
+        first_pass_due="first_pass_due",
+    ),
     # Applies due source changes and removes documents past their source's retention,
     # taking only the sources the deployment-wide reads give work, then runs what a
     # released legal hold let go: per namespace a page of the deferred deletions no hold
@@ -1749,6 +1760,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.knowledge.app.content_term_stats.refresh",
         "server.knowledge.app.content_term_stats._page",
     ),
+    "content_recall": _picks(
+        "server.knowledge.app.recall_check.adjust",
+        "server.knowledge.app.recall_check._adjust_shard",
+    ),
     "projection_repair": _picks(
         (
             "server.memory.app.projection_failures.scan_active_projection_failures",
@@ -1986,14 +2001,16 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.knowledge.app.scheduled_probes.run_once",
         "server.knowledge.app.scheduled_probes._candidates",
     ),
-    # The `ivf` pass and the copy count check the orgs of the state the `hnsw` pass read;
-    # they read none.
+    # The `ivf` pass and the copy count check the orgs of the state the `hnsw` pass read,
+    # and read none; the shadows' clusters pass reads its targets' rows and checks each
+    # org with org_registry.takes_work.
     "knowledge_vector_index": _picks(
         "server.core.vectors.index.build.run_once",
         (
             "server.core.vectors.index.build.run_once",
             "server.knowledge.app.vector_ivf_build.run_once",
             "server.knowledge.app.vector_copy_state._write",
+            "server.knowledge.app.shadow_clusters.run_once",
             "server.knowledge.app.vector_ivf_maintenance.run_once",
         ),
     ),

@@ -22,6 +22,31 @@
       "stores_copy": true,
       "later_matches": true,
       "limits": []
-    }
+    },
+    "paths": [
+      {
+        "access": "namespace",
+        "needs_ack": true,
+        "word": ""
+      }
+    ],
+    "exposure": {
+      "roots": [
+        {
+          "id": "0123456789abcdef0123456789abcdee",
+          "title": "Handbook",
+          "kind": "page",
+          "items": 3
+        }
+      ],
+      "more_roots": 0,
+      "other": 0,
+      "counted": 3,
+      "complete": true,
+      "narrower": "not_reported",
+      "flagged": []
+    },
+    "reader_count": 12,
+    "ack_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   }
 }

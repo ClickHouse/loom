@@ -130,6 +130,7 @@ from tests.integration.test_private_reads import READS as PRIVATE_NOTE_READS
 from tests.integration.test_private_reads import _noted as _private_note_landed
 from tests.integration.test_private_reads import unhurried as unhurried  # the fixture
 from tests.integration.test_search_fanout_limit import lowered as lowered  # the fixture
+from tests.unit._fleet import lowest_live
 from tests.unit.delegation_tokens import delegation_token
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -156,8 +157,9 @@ _SKIP_OPS = {
     # namespace's daily model cost cap (and, with the assistant disabled, answers its
     # configuration refusal). Its isolation is the caller's `viewer` check before
     # anything runs, the answer set its gate and its delegation admit, under an audience
-    # too, and the answer token's reads after: test_answer_set_hides_unreadable_names
-    # and test_answer_set_audience_reads_no_mirror_or_private_collection probe it here.
+    # too, and the answer token's reads after: test_answer_set_hides_unreadable_names,
+    # test_answer_set_audience_reads_no_private_collection_and_marks_a_mirror and
+    # test_answer_audience_admission probe it here.
     "assistant.ask",
     # Writes: an ask posts a question in the caller's run namespace, an answer records a
     # decision. test_questions_of_another_tenant_answer_as_missing probes both as B.
@@ -2242,6 +2244,161 @@ async def test_two_lists_in_one_access_set_admit_each_copy_to_its_own_list_alone
         assert served == ["gdrive:ana-minutes"] and "bo-minutes" not in answer, answer
         served, answer = await _mirror_search(client, m, tokens["bo"], text)
         assert "gdrive:ana-minutes" not in served and "ana-minutes" not in answer, answer
+
+
+@pytest.mark.usefixtures("ch_target_required")
+async def test_an_observed_copy_reaches_no_reader_its_presenter_set_leaves_out(
+    mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An observed source's copy, whose presenter set names one person, counted into the
+    catalogue, in this process with mirrored sources on: a reader of the collection the
+    set leaves out, the named presenter once their last complete listing is past the
+    permission bound, and a service token of the collection find nothing of it through
+    `knowledge.search` in either mode, `search.query`, `knowledge.list`, `knowledge.get`,
+    `assistant.ask` or the catalogue, which counts none of it for them, and no answer
+    names its text, title, address or mirror. The control: the named presenter with a
+    fresh listing finds it on every search and list and reads it."""
+    from server.settings import settings
+    from tests.integration import _observed_copy
+    from tests.integration._delegation import add_grant, add_namespace
+    from tests.integration._resources import mirrored_sources_on
+
+    mirrored_sources_on(monkeypatch)
+    tag = uuid.uuid4().hex[:6]
+    org, ns, nonce = unique_org("leak-observed"), f"team-{tag}", _canary()
+    named, outsider = f"ada@{tag}.example.com", f"oscar@{tag}.example.com"
+    # Asked without the canary, so an answer that repeats its question names none of it.
+    question = "What do the minutes of the harbour board say?"
+
+    def person(subject: str) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=[ns],
+                roles=["viewer"],
+                subject=subject,
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+                first_party=True,
+            )
+        )
+
+    async with _in_process.served(monkeypatch) as client:
+        from server.core.ch import get_client
+
+        await add_namespace(get_client(), org, ns, classification="standard")
+        for subject in (named, outsider):
+            await add_grant(get_client(), org, ns, subject, "viewer")
+        copy = await _observed_copy.install(org, ns, f"{nonce} minutes of the board", [named])
+        await _observed_copy.present(copy, named)
+        await _observed_copy.count_into_catalogue(copy)
+        hidden = (nonce, copy.public_uri, copy.mirror, _observed_copy.TITLE)
+        at = {"org": org, "namespace": ns}
+
+        async def found_by(token: str) -> list[httpx.Response]:
+            """Every search, list and read of the copy."""
+            out = []
+            for mode in ("lexical", "hybrid"):
+                body = {**at, "query": nonce, "search_mode": mode, "namespace_scope": "this"}
+                out.append(await _post_in_process(client, token, "knowledge.search", body))
+            sections = {**at, "query": nonce, "sections": ["knowledge"], "namespace_scope": "this"}
+            out.append(await _post_in_process(client, token, "search.query", sections))
+            out.append(await _post_in_process(client, token, "knowledge.list", at))
+            got = {**at, "source_uri": copy.public_uri}
+            out.append(await _post_in_process(client, token, "knowledge.get", got))
+            return out
+
+        async def told_to(token: str) -> list[httpx.Response]:
+            """The answers and the catalogue: none quotes the copy to a caller it admits
+            either, so they are probed for a leak alone."""
+            ask = {**at, "question": question}
+            asked = await _post_in_process(client, token, "assistant.ask", ask)
+            listed = await _post_in_process(client, token, "knowledge.catalog", at)
+            return [listed] if _assistant_off(asked) else [asked, listed]
+
+        def documents(catalog: httpx.Response) -> Any:
+            """The documents the catalogue counts of the source for its caller; None when
+            it shows no card of it."""
+            assert catalog.status_code == 200, catalog.text[:300]
+            cards = catalog.json().get("sources") or []
+            return next(
+                (c.get("documents") for c in cards if c["name"] == _observed_copy.NAME), None
+            )
+
+        found = await found_by(person(named))
+        assert all(r.status_code == 200 for r in found), [r.text[:300] for r in found]
+        assert all(nonce in r.text or copy.public_uri in r.text for r in found), found
+
+        async def finds_nothing(who: str, token: str) -> None:
+            searched, told = await found_by(token), await told_to(token)
+            for r in searched:
+                assert r.status_code in (200, 404), (who, r.status_code, r.text[:300])
+            for r in told:
+                assert r.status_code < 500, (who, r.status_code, r.text[:300])
+            for r in (*searched, *told):
+                leaked = [s for s in hidden if s in r.text]
+                assert not leaked, (who, leaked)
+            assert not documents(told[-1]), (who, told[-1].text[:300])
+
+        await finds_nothing("outsider", person(outsider))
+        service = str(mint_test_token(org=org, namespaces=[ns], roles=["viewer"]))
+        await finds_nothing("service", service)
+        bound = int(settings.knowledge_source_acl_stale_seconds)
+        stale = datetime.now(UTC) - timedelta(seconds=2 * bound)
+        await _observed_copy.present(copy, named, last_complete_listing_at=stale)
+        await finds_nothing("stale presenter", person(named))
+
+
+@pytest.mark.usefixtures("ch_target_required")
+async def test_a_copy_an_audience_binding_admits_reaches_the_bound_bot_under_its_group_alone(
+    mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A mirrored source's copies under a bot's binding to a group of twelve, in this
+    process: the copy whose list admits every member and the accountable person reaches
+    the bound bot under that group by search, list, grep and fetch, and no other copy does.
+    Nothing of any copy reaches the bot on its own token, under the whole org or under
+    another group of the org; a bot the source does not bind under the group; or a member
+    reading under the group with their own token. No answer names a copy's text, title or
+    address, and none ends in a 500."""
+    from tests.integration.fixtures.access import bot_exchange_token, sso_group
+    from tests.integration.test_audience_admission import PROBES, _world
+
+    async with _in_process.served(monkeypatch) as client:
+        w = await _world(client)
+        other_group = f"group:ops{uuid.uuid4().hex[:6]}"
+        await sso_group(w.org, other_group, w.members[:3])
+        probes = (
+            *PROBES,
+            *(("knowledge.get", {"source_uri": uri}) for uri in w.uris.values()),
+        )
+
+        async def answered(token: str, audience: str) -> str:
+            headers = {"Authorization": f"Bearer {token}"}
+            if audience:
+                headers["X-Loom-Audience"] = audience
+            texts = []
+            for op, body in probes:
+                sent = {"org": w.org, "namespace": w.docs, **body}
+                r = await client.post(f"/v1/{op}", json=sent, headers=headers)
+                assert r.status_code < 500, (op, r.text[:300])
+                texts.append(r.text)
+            return "\n".join(texts)
+
+        bot, other = (bot_exchange_token(w.org, b, [w.docs]) for b in (w.bot, w.other))
+        member = person_token(mint_test_token, w.org, w.members[0])
+        bound = await answered(bot, w.group)
+        assert {kind for kind, word in w.words.items() if word in bound} == {"all"}
+        others = {
+            "own token": (bot, ""),
+            "whole org": (bot, "everyone"),
+            "another group": (bot, other_group),
+            "unbound bot": (other, w.group),
+            "member": (member, w.group),
+        }
+        for who, (token, audience) in others.items():
+            text = await answered(token, audience)
+            leaked = [kind for kind, word in w.words.items() if word in text]
+            assert not leaked, (who, leaked)
 
 
 def _seed_tracker_teams(
@@ -16082,10 +16239,7 @@ async def test_private_channel_listing_and_catalogue_per_viewer(
     fetched = _fetched_card(t, "n")
     assert not _names_the_channel(fetched), fetched
 
-    async def every_replica_current(ch: Any, migration: int) -> bool | None:
-        return True  # this process sends no heartbeat
-
-    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
     async with process_stores(t.base):
         assert await catalog_section.refresh_index(t.org, t.ns)
     # A private channel has no index line, so no viewer's search finds it by its name,
@@ -22769,10 +22923,7 @@ def test_a_catalogue_search_names_no_card_of_a_namespace_the_caller_cannot_read(
     from server.knowledge.domain.sources import KnowledgeSource
     from server.knowledge.store import sources
 
-    async def every_replica_current(ch: Any, migration: int) -> bool | None:
-        return True  # this process sends no heartbeat
-
-    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
     org, tag = unique_org("leak-catalog"), uuid.uuid4().hex[:6]
     ns_a, ns_b = f"a-{tag}", f"b-{tag}"
     names = [f"zq-{_canary()}" for _ in range(4)]
@@ -28390,15 +28541,16 @@ def test_answer_set_hides_unreadable_names(control_plane_url, mint_test_token) -
                 assert not leaked, f"{surface} names {leaked}: {r.text[:400]}"
 
 
-def test_answer_set_audience_reads_no_mirror_or_private_collection(
+def test_answer_set_audience_reads_no_private_collection_and_marks_a_mirror(
     control_plane_url, mint_test_token, ch_client, worker_source_org
 ) -> None:
     """An answer for an audience reads only what the audience reads too. A collection only
     the asker reads, as a personal collection is, is left out and counted, and nothing of
-    it reaches the answer, its stream or its steps. A namespace with an active mirrored
-    source, asked for another person of it, is read on its plain plan: the answer is not
-    marked mirrored and holds no word of the copy only the asker's list names. Without the
-    audience the same asker reads both, the control."""
+    it reaches the answer, its stream or its steps. Without the audience the same asker
+    reads both, the control. A namespace with an active mirrored source, asked for another
+    person of it, is marked mirrored as an answer to the asker alone is, and echoes that
+    person; the offline provider reads nothing, so which copies such an answer reads is
+    `test_answer_audience_admission`'s case."""
     from tests.integration._audience_world import audience_world
     from tests.integration.fixtures.access import READER, Principal, leak_probe
 
@@ -28425,16 +28577,110 @@ def test_answer_set_audience_reads_no_mirror_or_private_collection(
     if _assistant_off(marked):
         pytest.skip("the assistant is off on this server")
     assert marked.status_code == 200 and marked.json()["mirrored"] is True, marked.text[:400]
-    plain = probe.read(READER, "assistant.ask", {**question, "audience": audience})
-    assert plain.status_code == 200, plain.text[:400]
-    out = plain.json()
+    for_other = probe.read(READER, "assistant.ask", {**question, "audience": audience})
+    assert for_other.status_code == 200, for_other.text[:400]
+    out = for_other.json()
     assert (out["mirrored"], out["audience"], out["namespaces_read"]) == (
-        False,
+        True,
         audience,
         [probe.namespace],
     ), out
-    leaked = [h for h in (probe.word, probe.title, probe.copy_uri) if h in plain.text]
+    leaked = [h for h in (probe.word, probe.title, probe.copy_uri) if h in for_other.text]
     assert not leaked, f"the answer for {audience} names {leaked}"
+
+
+@pytest.mark.slow
+async def test_answer_audience_admission(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A bot an administrator enrolled on a mirrored source and bound to group G, of twelve
+    members, answers under G on the chat route, its model scripted: each tool call reads
+    at the answer's own gate under the answer's token. Declaring session protection, the
+    answer the bot asks as itself, and the one it asks acting for member M, each fetch the
+    copy whose list admits every member, the accountable person and M, and cite it
+    verified, and are sent nothing of the copies whose lists leave out a member or that
+    person. Acting for M, the same request declaring nothing, the bot under another group,
+    and a bot the source does not bind are each sent no copy's text and no count of one,
+    and cite nothing. Every one of these answers is marked mirrored: the mirror admission
+    runs under an audience as for the asker alone, and the read plan decides what the
+    audience reads."""
+    from server.settings import settings
+    from tests.integration import _scripted_answer_asgi as scripted
+    from tests.integration._document_search import post_op
+    from tests.integration._per_item_entry import withheld_count
+    from tests.integration._session_protection import HEADER, UNDECLARED
+    from tests.integration.fixtures.access import bot_exchange_token, sso_group
+    from tests.integration.test_audience_admission import ASKED, World, _world
+
+    def copies_named(answer: scripted.ScriptedAnswer, w: World) -> set[str]:
+        # A copy's title and text hold "<word> plan"; its address, which a fetch names,
+        # does not.
+        return {kind for kind, word in w.words.items() if f"{word} plan" in answer.wire}
+
+    async with scripted.served(monkeypatch) as client:
+        instances._fleet.clear()  # this process's fleet stand-in, not a cached read
+        try:
+            w = await _world(client)
+            # Both bots answer people through `X-Loom-On-Behalf-Of`.
+            monkeypatch.setattr(settings, "trusted_callers", f"sa:{w.bot},sa:{w.other}")
+            asker = w.members[0]
+            # A second group of two members, which reads the collection but which no
+            # binding names.
+            other = f"group:ops{uuid.uuid4().hex[:6]}"
+            await sso_group(w.org, other, w.members[:2])
+            grant = {"org": w.org, "namespace": w.docs, "subject": other, "role": "viewer"}
+            await post_op(client, "grants.create", grant, w.admin)
+            # The binding holds, its group within the member bounds and its evidence
+            # fresh (the explanation names `audience_too_small`, `audience_too_large` or
+            # `audience_stale` otherwise), and admits the copy `all` alone: its list names
+            # every member, the asker among them, and the accountable person. It is
+            # host-enforced: a bound conversation's members are the read plan's check, the
+            # same under an answer's token (tests/unit/test_audience_admission_read.py).
+            assert await w.explain(w.bot, "all") == {"reads": True, "codes": ["namespace_grant"]}
+            for kind in ("member_left_out", "lead_left_out"):
+                assert (await w.explain(w.bot, kind))["reads"] is False
+
+            uri = w.uris["all"]
+            reads = scripted.Turn(
+                calls=[("loom_search", {"query": ASKED}), ("loom_fetch", {"source_uri": uri})]
+            )
+
+            async def ask(
+                bot: str, audience: str, text: str, headers: dict[str, str] | None = None
+            ) -> scripted.ScriptedAnswer:
+                return await scripted.run_case(
+                    client,
+                    monkeypatch,
+                    bot_exchange_token(w.org, bot, [w.docs]),
+                    w.docs,
+                    [reads, text],
+                    question=f"When are {ASKED}?",
+                    namespaces=[],
+                    headers={"X-Loom-Audience": audience, **(headers or {HEADER: "v1"})},
+                )
+
+            acting = {"X-Loom-On-Behalf-Of": asker}
+            for headers in (None, {**acting, HEADER: "v1"}):
+                admitted = await ask(w.bot, w.group, f"They are in the plan [doc:{uri}].", headers)
+                assert admitted.events[0] == {"mirrored": True}, (headers, admitted.events[:2])
+                (fetched,) = admitted.results("loom_fetch")
+                assert fetched["found"] is True, (headers, fetched)
+                assert f"{w.words['all']} plan" in json.dumps(fetched), (headers, fetched)
+                (cited,) = admitted.checked["citations"]
+                assert (cited["kind"], cited["verified"]) == ("doc", True), (headers, cited)
+                assert copies_named(admitted, w) == {"all"}, headers
+
+            for bot, audience, headers in (
+                # Without the declaration the answer's token reads no mirror at all.
+                (w.bot, w.group, {**acting, **UNDECLARED}),
+                (w.bot, other, {**acting, HEADER: "v1"}),
+                (w.other, w.group, {**acting, HEADER: "v1"}),
+            ):
+                unread = await ask(bot, audience, "Nothing I read says.", headers)
+                assert unread.events[0] == {"mirrored": True}, (bot, audience)
+                assert copies_named(unread, w) == set(), (bot, audience)
+                assert withheld_count(unread.results("loom_search")) == 0, (bot, audience)
+                assert unread.checked["citations"] == [], (bot, audience)
+        finally:
+            instances._fleet.clear()
 
 
 # -- the content directory -----------------------------------------------------------------
@@ -29411,9 +29657,9 @@ async def test_shadow_label_ranges(
     read: list[list[tuple[str, int]]] = []
     real = copy_repo.shadow_ranges_sql
 
-    def recorded(pairs: Any, whole: Any, params: dict[str, Any]) -> str:
+    def recorded(pairs: Any, whole: Any, params: dict[str, Any], *, clusters: Any = ()) -> str:
         read.append(list(pairs))
-        return real(pairs, whole, params)
+        return real(pairs, whole, params, clusters=clusters)
 
     monkeypatch.setattr(copy_repo, "shadow_ranges_sql", recorded)
     index_state.forget(DOCUMENT_INDEX, s.org)
@@ -29433,5 +29679,66 @@ async def test_shadow_label_ranges(
     both, alone = s.token(s.c, s.r1, role="viewer"), s.token(s.c, role="viewer")
     await eventually(control, max_wait=30.0, description="the control")
     assert read and read[-1] == [(shadow, 0), (shadow, label)], read
+    for token in (alone, s.token(s.c, role="writer")):
+        assert nonce not in await answered(token)
+
+
+async def test_shadow_label_ranges_through_clusters(
+    shadow_served: _ShadowServed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A filled derived shadow whose method is `ivf` is read through clusters trained
+    within its label sets: set 0 whole and each clustered set the reader holds there
+    within the clusters the query routes to, under the label condition its copy rows
+    carry. A reader of the target alone, who lacks the input namespace, is served no row
+    of the shadow, a row an older writer left in set 0 included; a reader of both is
+    served it through those ranges (the positive control)."""
+    from server.core import ch
+    from tests.integration.test_derived_shadow_methods import (
+        build_shadow_clusters,
+        cluster_scale,
+        clustered_pages,
+        copy_to_set_0,
+        mark_filled,
+        routes_read,
+    )
+
+    s = shadow_served
+    cluster_scale(monkeypatch)
+    nonce = f"egret-{uuid.uuid4().hex[:10]}"
+    bot = s.bot(s.r1, s.c)
+    [marked, *_others] = await clustered_pages(s, bot, s.r1, mark=nonce)
+    shadow = f"{s.c}~derived"
+    scope = {"org": s.org, "ns": shadow}
+    labels = await ch.get_client().query_all(
+        "SELECT DISTINCT set_id FROM loom.chunk_ivf WHERE org = {org:String} "
+        "AND namespace = {ns:String}",
+        params=scope,
+    )
+    [label] = [int(r["set_id"]) for r in labels]
+    assert label != 0
+    # A second copy row of the marked chunk in set 0, as an older writer leaves one.
+    await copy_to_set_0(s.org, shadow, marked)
+    await mark_filled(s)
+    admin = s.token(s.c, role="admin")
+    r = await s.set(admin, "documents", "ivf")
+    assert r.status_code == 200, r.text[:400]
+    assert (await build_shadow_clusters(s.org, s.c))[-1] == "ready"
+    routes = routes_read(monkeypatch)
+    asked = {"namespace": s.c, "query": f"{nonce} review", "top_k": 10}
+
+    async def answered(token: str) -> str:
+        r = await s.post(token, "knowledge.search", asked)
+        assert r.status_code == 200, r.text[:400]
+        return r.text
+
+    both, alone = s.token(s.c, s.r1, role="viewer"), s.token(s.c, role="viewer")
+
+    async def control() -> bool:
+        return nonce in await answered(both)
+
+    await eventually(control, max_wait=30.0, description="the control")
+    pairs, probed = routes[-1]
+    assert pairs == [(shadow, 0)], routes
+    assert probed and {(ns, k) for ns, k, _c in probed} == {(shadow, label)}, routes
     for token in (alone, s.token(s.c, role="writer")):
         assert nonce not in await answered(token)

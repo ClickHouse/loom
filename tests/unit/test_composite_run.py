@@ -8,7 +8,8 @@ direct call leaves; a live part the request's audience alone cut is skipped for 
 entry fits the call's share of the reply budget, or is refused when it cannot; only a
 part whose result the entry keeps records its read receipts; live parts run through
 `live.query`'s own handler, storing no handle; and through `live.query` a composite the
-caller cannot run answers as a missing operation."""
+caller cannot run answers as a missing operation, and the reply's leg of a composite call
+reads `audience` only when the audience's cut alone kept it from `ok`."""
 
 from __future__ import annotations
 
@@ -27,13 +28,14 @@ from loom.audience import asker_note
 from pydantic import BaseModel, ConfigDict
 
 from server.auth import authz
+from server.auth import reach as auth_reach
 from server.clients import upstream_draw
 from server.code.domain import units
 from server.core import ch, read_envelope, request_work
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import LimitExceededError, NotFoundError, ValidationError
 from server.core.logging_config import request_id_var
-from server.core.read_envelope import ABSENCE_SENTENCE, ReplyBudget
+from server.core.read_envelope import ABSENCE_SENTENCE, LegCoverage, ReplyBudget, SourceCoverage
 from server.identity.app import namespace_classification, policy_gate
 from server.identity.app.policy_gate import PolicyForbiddenError
 from server.identity.domain import read_scope
@@ -57,6 +59,7 @@ from server.memory.app import read_receipts, receipt_commit
 from server.operations import registry
 from server.settings import settings
 from tests.fixtures.composite_decl import LIVE_OP, WAVES, composite_decl
+from tests.fixtures.live.audience import GROUP
 from tests.fixtures.live.audit import audit_rows, drained
 from tests.fixtures.live.clickhouse import ch_operation, clickhouse_registration
 from tests.fixtures.live.registrations import ScriptedReach, reach
@@ -1159,6 +1162,177 @@ async def test_a_composite_call_whose_parts_answered_items_is_no_empty_result(
     assert out.coverage is not None and [leg.hits for leg in out.coverage.legs] == [found]
     assert found > 0 and out.coverage.complete is True
     assert ABSENCE_SENTENCE not in out.coverage.summary
+
+
+# A fetch of the items a part answered, bound to its `column:<name>`.
+def _notes(source: str, column: str) -> dict[str, Any]:
+    return {
+        "id": "notes",
+        "kind": "fetch",
+        "request": {"links": {"relations": ["fixed_by"], "direction": "out", "depth": 1}},
+        "bindings": [{"path": "items[].source_uri", "part": source, "select": f"column:{column}"}],
+    }
+
+
+def _timed_out(model: Any) -> Any:
+    raise TimeoutError  # a timer of the handler's own
+
+
+def _search_timed_out(model: Any) -> Out:
+    legs = [{"leg": "memory", "state": "unavailable", "reason": "timeout"}]
+    coverage = {"complete": False, "legs": legs}
+    return Out.model_validate({**_search(model).model_dump(), "coverage": coverage})
+
+
+def _search_audience_then_timed_out(model: Any) -> Out:
+    """A search whose memory leg the audience cut, ahead of a leg that timed out on its own,
+    so the part's one reason reads `audience` while its coverage names the timeout."""
+    legs = [
+        LegCoverage(leg="memory", state="partial", reason="audience"),
+        LegCoverage(leg="knowledge", state="unavailable", reason="timeout"),
+    ]
+    coverage = read_envelope.present_coverage(legs, empty=False, view="summary")
+    return Out.model_validate({**_search(model).model_dump(), "coverage": coverage})
+
+
+def _search_for_audience(*sources: SourceCoverage) -> Callable[[Any], Out]:
+    """A search whose memory leg the audience cut and whose knowledge leg it searched
+    whole, drawing on `sources`, so the part's one reason reads `audience` either way."""
+
+    def answer(model: Any) -> Out:
+        legs = [
+            LegCoverage(leg="memory", state="partial", reason="audience"),
+            LegCoverage(leg="knowledge", state="searched"),
+        ]
+        coverage = read_envelope.present_coverage(
+            legs, sources=sources, empty=False, view="summary"
+        )
+        return Out.model_validate({**_search(model).model_dump(), "coverage": coverage})
+
+    return answer
+
+
+def _search_withheld_for_audience(model: Any) -> Out:
+    """A search that searched every leg and withheld one copy for the audience, so the
+    part reads `partial` with no reason while the audience alone kept it from complete."""
+    legs = [
+        LegCoverage(leg="memory", state="searched"),
+        LegCoverage(leg="knowledge", state="searched"),
+    ]
+    coverage = read_envelope.present_coverage(
+        legs, withheld={"audience": 1}, empty=False, view="summary"
+    )
+    return Out.model_validate({**_search(model).model_dump(), "coverage": coverage})
+
+
+PARTLY = "Partly searched: live source eng/composite/blocker_fixes."
+
+
+@pytest.mark.parametrize(
+    ("parts", "answers", "leg", "summary"),
+    [
+        pytest.param(lambda ps: ps[-1:], {}, ("skipped", "audience"), "", id="cut_part_alone"),
+        pytest.param(lambda ps: ps, {}, ("partial", "audience"), "", id="others_answered"),
+        pytest.param(
+            lambda ps: [*ps, _notes("status", "title")],
+            {},
+            ("partial", "audience"),
+            "",
+            id="reads_the_cut_part",
+        ),
+        pytest.param(
+            lambda ps: [*ps, _notes("branches", "url")],
+            {},
+            ("partial", None),
+            PARTLY,
+            id="column_not_answered",
+        ),
+        pytest.param(
+            lambda ps: ps,
+            {"knowledge.query": _timed_out},
+            ("partial", None),
+            PARTLY,
+            id="unavailable",
+        ),
+        pytest.param(
+            lambda ps: ps,
+            {"search.query": _search_timed_out},
+            ("partial", None),
+            PARTLY,
+            id="search_partial",
+        ),
+        pytest.param(
+            lambda ps: ps,
+            {"search.query": _search_audience_then_timed_out},
+            ("partial", None),
+            PARTLY,
+            id="search_partial_for_audience_and_timeout",
+        ),
+        pytest.param(
+            lambda ps: ps,
+            {"search.query": _search_for_audience()},
+            ("partial", "audience"),
+            "",
+            id="search_partial_for_audience_alone",
+        ),
+        pytest.param(
+            lambda ps: ps,
+            {"search.query": _search_withheld_for_audience},
+            ("partial", "audience"),
+            "",
+            id="search_withheld_for_audience_alone",
+        ),
+        pytest.param(
+            lambda ps: ps,
+            {
+                "search.query": _search_for_audience(
+                    SourceCoverage(name="wiki", kind="web", state="behind")
+                )
+            },
+            ("partial", None),
+            PARTLY,
+            id="search_partial_for_audience_and_a_source_behind",
+        ),
+    ],
+)
+async def test_under_an_audience_a_composite_reply_leg_reads_audience_when_the_cut_alone_kept_it(
+    world: World,
+    live: ScriptedReach,
+    monkeypatch: pytest.MonkeyPatch,
+    parts: Callable[[list[Any]], list[Any]],
+    answers: dict[str, Callable[[Any], Any]],
+    leg: tuple[str, str | None],
+    summary: str,
+) -> None:
+    """Under an audience that narrows the read, the audience cut a composite's live part.
+    Fails when the call's leg in the reply's coverage reads `audience` beside a part that
+    failed on its own (a part skipped for a column that a part that answered does not
+    have, or a search part read partly for its own timeout or a source that is not
+    current, a leg the audience cut ahead of it included), which keeps that failure out
+    of the summary; when it does not read `audience` where the cut alone kept the call
+    from `ok`, a part that reads from the cut part or a search part the audience alone
+    read partly or withheld a copy from included; when the cut is not counted under
+    `withheld["audience"]`, so `asker_note` says nothing beside a failed part; or when the
+    summary names the cut or its count."""
+    decl = composite_decl(live=True)
+    decl["parts"][-1]["request"]["op"] = "ops/docs/recent"
+    decl["parts"] = parts(decl["parts"])
+    world.rows = [_row(decl)]
+    world.answers |= answers
+
+    async def row_reach(org: str, namespace: str, role: Any = None) -> bool:
+        return True
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    live.verdicts["ops"], live.narrowed = False, True
+    with auth_reach.bound(GROUP):
+        out = await query.handle_live_query(_request(_call()))
+    assert out.coverage is not None
+    legs = [(c.leg, c.state, c.reason) for c in out.coverage.legs]
+    assert legs == [(f"live:{NS}/composite/{NAME}", *leg)]
+    assert out.coverage.withheld == {"audience": 1}
+    assert out.coverage.summary == f"{summary} {ABSENCE_SENTENCE}".lstrip()
+    assert asker_note(out.model_dump(mode="json")) == WITHHELD_FOR_AUDIENCE
 
 
 async def test_a_receipt_a_kept_part_cannot_commit_refuses_the_request(

@@ -25,10 +25,14 @@ from loom import (
     file_class_choices,
     file_class_handlers,
     file_class_operands,
+    file_converters,
     file_encoders,
+    file_factory_defaults,
     file_field_writes,
     file_generators,
     file_java_conditions,
+    file_local_calls,
+    file_optional_components,
     file_paired_columns,
     file_paired_inputs,
     file_path_builders,
@@ -806,10 +810,20 @@ def _slice_query(query: str) -> tuple[bytes, set[bytes], set[bytes], bytes | Non
 
 
 def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if file_converters.request(catalog, query, _terms):
+        return all(p.endswith(".py") for p in paths) and bool(_locations(query, paths[:1]))
+    if (factory := file_factory_defaults.paths(catalog, query)) is not None:
+        return bool(
+            factory and all(p.endswith(".py") for p in paths) and _locations(query, factory)
+        )
     if (forward := file_generators.request(query, _terms)) and all(
         p.endswith(".py") for p in paths
     ):
-        if any(forward.candidate(link) for link in catalog._links):
+        if any(
+            forward.candidate(link)
+            for link in catalog._links
+            or file_local_calls.probes(catalog, scope="method", target_name=forward.helper)
+        ):
             return True
     if file_cached_filters.request(query, _terms):
         return all(p.endswith(".py") for p in paths) and bool(_locations(query, paths[:1]))
@@ -860,6 +874,8 @@ def _rust_report(catalog: FileCatalog, query: str) -> file_rust_reports.Report |
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     if (checked := file_checked_arguments.paths(catalog, query)) is not None:
         return bool(checked)
+    if (component := file_optional_components.paths(catalog, query)) is not None:
+        return bool(component)
     if file_java_conditions.needs_condition(catalog, query):
         return bool(file_java_conditions.request(query, cold=True) and _locations(query, paths[:1]))
     if (order := file_sequence_order.paths(catalog, query, _terms)) is not None:
@@ -1198,6 +1214,7 @@ def source_catalog(
     owners = MappingProxyType({k: frozenset(paths) for k, paths in declarations.items()})
     python_files = verified if python_only else {}
     validators, trees = validator_checks(catalog, python_files)
+    local_calls = file_local_calls.candidates(catalog, python_files, trees)
     hooks = hook_sites(catalog, python_files, trees)
     go = go_loader(catalog, scripts)
     library = file_rust_reports.library_root(catalog, verified)
@@ -1227,19 +1244,26 @@ def source_catalog(
         _encoders=file_encoders.sites(catalog, python_files, trees),
         _cached_filters=file_cached_filters.sites(catalog, python_files, trees),
         _class_choices=file_class_choices.sites(catalog, python_files, trees),
-        _generators=file_generators.sites(catalog, python_files, trees, _terms),
+        _converters=file_converters.entries(catalog, python_files, trees, _terms),
+        _factory_defaults=file_factory_defaults.defaults(catalog, python_files, trees),
+        _generators=file_generators.sites(catalog, python_files, trees, _terms, local_calls),
         _hooks=MappingProxyType(hooks),
         _class_operands=file_class_operands.sites(catalog, python_files, trees, hooks),
         _lookups=MappingProxyType(lookup_sites(catalog, python_files, trees)),
         _bindings=MappingProxyType(binding_sites(catalog, python_files, trees)),
-        _checked_arguments=file_checked_arguments.sites(catalog, python_files, trees),
+        _checked_arguments=file_checked_arguments.sites(catalog, python_files, trees, local_calls),
+        _optional_components=file_optional_components.sites(
+            catalog, python_files, trees, local_calls
+        ),
         _path_builders=MappingProxyType(file_path_builders.sites(catalog, python_files, trees)),
         _validators=MappingProxyType(validators),
         _script_errors=script_errors(catalog, verified, _terms),
         _sequence_orders=file_sequence_order.sites(catalog, python_files, trees, _terms),
         _subjects=file_subjects.sites(catalog, python_files, trees, _subject_terms),
         _aggregates=file_aggregate_errors.sites(catalog, python_files, trees),
-        _handoffs=handoffs(catalog, python_files, trees, lambda s: _cached_terms(s, memo)),
+        _handoffs=handoffs(
+            catalog, python_files, trees, lambda s: _cached_terms(s, memo), local_calls
+        ),
         _slices=_slice_terms(catalog, verified, unique),
         _traces=MappingProxyType(java_routes(catalog, java, _digest)),
         _fallbacks=java_fallbacks(catalog, java, _digest),
@@ -1765,12 +1789,15 @@ class SourceCatalog:
     _sequences: Mapping[str, str] = field(repr=False)
     _encoders: tuple[file_encoders.Site, ...] = field(repr=False)
     _cached_filters: tuple[file_cached_filters.Site, ...] = field(repr=False)
+    _converters: tuple[file_converters.Entry, ...] = field(repr=False)
+    _factory_defaults: frozenset[file_factory_defaults.Default] = field(repr=False)
     _generators: tuple[file_generators.Site, ...] = field(repr=False)
     _hooks: Mapping[str, tuple[str, str]] = field(repr=False)
     _class_operands: frozenset[tuple[str, bytes]] = field(repr=False)
     _lookups: Mapping[Lookup, str] = field(repr=False)
     _bindings: Mapping[Link, frozenset[bytes]] = field(repr=False)
     _checked_arguments: tuple[file_checked_arguments.Site, ...] = field(repr=False)
+    _optional_components: frozenset[tuple[Link, str]] = field(repr=False)
     _path_builders: Mapping[Link, bytes] = field(repr=False)
     _validators: Mapping[Link, Validation] = field(repr=False)
     _branches: BranchIndex = field(repr=False)
@@ -2229,6 +2256,12 @@ class SourceCatalog:
 
     def _specific_paths(self, query: str) -> tuple[str, ...] | None:
         """A recognized condition, writer flag or string request requires source evidence."""
+        if converter := file_converters.request(self.catalog, query, _terms):
+            return _locations(query, file_converters.locate(converter, self._converters))
+        if (
+            factory := file_factory_defaults.paths(self.catalog, query, self._factory_defaults)
+        ) is not None:
+            return _locations(query, factory)
         if self._generators and (forward := file_generators.request(query, _terms)):
             if (paths := forward.paths(self._generators)) is not None:
                 return _locations(query, paths)
@@ -2240,6 +2273,12 @@ class SourceCatalog:
             checked := file_checked_arguments.paths(self.catalog, query, self._checked_arguments)
         ) is not None:
             return checked
+        if (
+            component := file_optional_components.paths(
+                self.catalog, query, self._optional_components
+            )
+        ) is not None:
+            return component
         if file_java_conditions.needs_condition(self.catalog, query):
             condition = file_java_conditions.request(query)
             return (

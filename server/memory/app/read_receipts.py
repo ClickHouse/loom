@@ -11,7 +11,9 @@ declared:
 
 - The code that holds a row while the op runs notes its revision (`note_memory`,
   `note_document` and the helpers over them). A note is kept only while a receipted op
-  is running.
+  is running. A mirrored copy a bot's read admitted under a bound group audience is
+  noted with the digest of the group's member set (`note_admitted`), which its receipt
+  records as its `op_digest` beside the audience: never a member.
 - When the handler returns, the wrapper asks the answer which items it carried
   (`items_of`) and writes a row for each, with a row for each live leg the answer served
   from and each hit it served (`_live_legs` on the answer). An item the op trimmed has no
@@ -117,6 +119,9 @@ class _Bag:
 
     notes: Notes = dataclasses.field(default_factory=dict)
     private_notes: Notes = dataclasses.field(default_factory=dict)
+    # Each mirrored copy a read admitted under a bound group audience, by (mirror, source
+    # URI), with the digest of the group's member set (`note_admitted`).
+    admitted: dict[tuple[str, str], str] = dataclasses.field(default_factory=dict)
 
     @property
     def private(self) -> bool:
@@ -128,6 +133,7 @@ class _Bag:
         return _Bag(
             {key: dict(held) for key, held in self.notes.items()},
             {key: dict(held) for key, held in self.private_notes.items()},
+            dict(self.admitted),
         )
 
     def paired(self) -> Notes:
@@ -638,6 +644,31 @@ def note_document(
 
 
 @_never_fails
+def note_admitted(namespace: str, source_uri: str, digest: str) -> None:
+    """Note a mirrored copy, at its mirror and address, that a read admitted under a bound
+    group audience, with the digest of the group's member set: the copy's receipt records
+    it as its `op_digest`, beside the audience it was served for, and names no member."""
+    bag = _notes.get()
+    if bag is not None and namespace and source_uri and digest:
+        bag.admitted[(namespace, source_uri)] = digest
+
+
+def _with_admission(
+    served: list[tuple[Item, Noted]], admitted: Mapping[tuple[str, str], str]
+) -> list[tuple[Item, Noted]]:
+    """`served` with each item a read admitted under a bound group audience carrying its
+    member set's digest (`note_admitted`)."""
+    if not admitted:
+        return served
+    return [
+        (item._replace(op_digest=digest), noted)
+        if not item.op_digest and (digest := admitted.get((item.namespace, item.key)))
+        else (item, noted)
+        for item, noted in served
+    ]
+
+
+@_never_fails
 def note_skill(namespace: str, name: str, *, revision: int, sha256: str) -> None:
     """Note the revision of a namespace's skill the running op serves, with the hash of
     its files."""
@@ -938,6 +969,7 @@ def _served(
     notes = bag.paired()
     items = None if items_of is None else items_of(input, out)
     served = every_noted(notes) if items is None else receipts(items, notes)
+    served = _with_admission(served, bag.admitted)
     served += receipts(live_receipt_items(getattr(out, "_live_legs", ())), notes)
     if keep is not None:
         served = [(item, noted) for item, noted in served if keep(item)]

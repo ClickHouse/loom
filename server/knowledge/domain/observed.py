@@ -116,12 +116,15 @@ class Listed(Protocol):
 
 def fresh(presenter: Listed, bound_s: int, now: datetime) -> bool:
     """Whether `presenter` admits: presenting, with a complete listing that started within
-    `bound_s` of `now` and not on a future clock. A listing that failed since leaves the
-    last complete one standing until it ages past the bound."""
+    `bound_s` of `now`, read as LISTING_BOUND_MAX_S at most, and not on a future clock. A
+    listing that failed since leaves the last complete one standing until it ages past
+    the bound."""
     return (
         presenter.state == PresenterState.PRESENTING
         and bool(presenter.complete_pass)
-        and document_access.fresh(presenter.last_complete_listing_at, now, bound_s)
+        and document_access.fresh(
+            presenter.last_complete_listing_at, now, min(bound_s, LISTING_BOUND_MAX_S)
+        )
     )
 
 
@@ -231,7 +234,7 @@ LISTINGS_AT_ONCE: Final = 4  # not a setting: bounds the requests one source has
 # its listings and standings reads start in: the rest is storing what they listed, whose
 # fetches and retirements stop at the phase's end.
 LISTING_PHASE_SHARE: Final = 0.5  # not a setting: the split of a turn the rate check counts on
-_DAY_S: Final = 86_400
+_DAY_S: Final = 86_400  # not a setting: the seconds in a day
 
 
 def listing_requests(items: int, page_size: int) -> int:

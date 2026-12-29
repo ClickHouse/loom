@@ -5,8 +5,9 @@ ClickHouse statement naming the table; the upgrade's copy carries every KeeperMa
 older build's included, which `read_below` then reports, a failed page leaves it open and a
 second boot copies nothing; the leader's prune keeps the newest row of each schema version;
 attach's recent read judges live and booted rows on Postgres's clock; billing's read answers
-the oldest schema version of a day and 0 for a day with no row; and a workers pod beats
-with every other connection of its pool held."""
+the oldest schema version of a day and 0 for a day with no row; a workers pod beats with
+every other connection of its pool held; and the rollout gates read the heartbeats once a
+window for every migration they ask."""
 
 from __future__ import annotations
 
@@ -132,6 +133,34 @@ async def test_two_processes_read_each_other_and_a_stopped_one_leaves_at_once(
         params={"ids": [mine, other]},
     )
     assert keeper["n"] == 0
+
+
+async def test_the_fleet_gates_read_the_heartbeats_once_a_window(
+    dsn: str, client: CHClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three gates asking three migrations send one read of Postgres's heartbeats between
+    them, and no ClickHouse statement names the table."""
+    version = instances.schema_version()
+    tag = f"it.instances_pg.{uuid.uuid4().hex}"
+    reads: list[bool] = []
+    live = pg_instances.live
+
+    async def counted(**kw: Any) -> list[dict[str, Any]]:
+        reads.append(kw["all_deployments"])
+        return await live(**kw)
+
+    with query_tag(tag):
+        await _beat_as(f"it-{uuid.uuid4().hex}", schema_version=version - 1)
+        await instances.tick(client, term=None)  # reads this deployment's rows alone
+        monkeypatch.setattr(pg_instances, "live", counted)
+        instances._fleet.clear()
+        assert await instances.fleet_state_cached(version - 1) is True
+        assert await instances.fleet_state_cached(version) is False
+        assert await instances.fleet_at_cached(version + 1) is False
+        await client.query_one("SELECT 1 AS one")  # the tag reaches the log
+    assert reads == [True]
+    sent = await _statements(client, tag)
+    assert sent and not [r for r in sent if "loom.instances" in r["tables"]], sent
 
 
 async def test_the_copy_carries_every_keepermap_row_once(dsn: str, client: CHClient) -> None:

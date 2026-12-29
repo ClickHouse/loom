@@ -752,6 +752,11 @@ _CHECKED = {
     "permission_lag_bound_s": None,
     "capped": False,
     "recheck_after_s": 0,
+    # A source read per item takes no acknowledgement.
+    "acknowledged_at": None,
+    "reader_count": None,
+    "acknowledgement": None,
+    "public_grant": False,
 }
 
 

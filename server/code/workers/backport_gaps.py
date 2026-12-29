@@ -28,15 +28,19 @@ import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.code.store.backport_gaps import FixStamp, GapRow, build_gap_row
+from server.code.store.index.sql import HISTORY_UNTIL_KEY
 from server.core import org_registry
 from server.core.datetimes import naive_utc_now_seconds as _now
 from server.observability import degradations
 from server.settings import settings
 from server.workers.pass_context import note_failure
 from server.workers.status import log_pass_errors, record_pass
+
+if TYPE_CHECKING:
+    from server.code.app.backport import LedgerBackports
 
 logger = logging.getLogger("loom.workers.code_backport_gaps")
 
@@ -263,9 +267,11 @@ async def collect_fixes(
     return fixes
 
 
-async def _read_fix(cfg: Any, pr: int, runner: Any) -> tuple[Any, list[str]]:
-    """The fix's composed read, and the notes it made apart from the pass's, except those
-    `BRANCH_NOTES` lists."""
+async def _read_fix(
+    cfg: Any, pr: int, runner: Any, ledger_backports: LedgerBackports | None
+) -> tuple[Any, list[str]]:
+    """The fix's composed read, with the branches' titled backports the pass read, and the
+    notes it made apart from the pass's, except those `BRANCH_NOTES` lists."""
     from server.code.app.backport import BRANCH_NOTES, BackportGapRequest
 
     with degradations.scoped():
@@ -278,6 +284,7 @@ async def _read_fix(cfg: Any, pr: int, runner: Any) -> tuple[Any, list[str]]:
                 history=True,
                 consumer=CONSUMER,
                 trace=False,
+                ledger_backports=ledger_backports,
             )
         )
         noted = degradations.current()
@@ -294,6 +301,7 @@ async def compute_fix(
     stamp: datetime,
     version: int,
     deadline: float | None = None,
+    ledger_backports: LedgerBackports | None = None,
 ) -> list[GapRow]:
     """One fix's composed read → its table rows; [] when the fix could not be
     read, its tracker record did not answer, or a read it fell back on left a
@@ -305,10 +313,11 @@ async def compute_fix(
     (`note_failure`), so a fix that falls back every night builds the worker's
     failure streak."""
     try:
-        out, noted = await _read_fix(cfg, pr, runner)
+        out, noted = await _read_fix(cfg, pr, runner, ledger_backports)
         if noted and (deadline is None or time.monotonic() < deadline):
             logger.info("code_backport_gaps: #%s fell back (%s), read again", pr, "; ".join(noted))
-            out, noted = await _read_fix(cfg, pr, runner)
+            # the held answers predate the first read: the second reads each branch itself
+            out, noted = await _read_fix(cfg, pr, runner, ledger_backports=None)
     except Exception as e:  # noqa: BLE001 — one fix must not end the pass
         result.fixes_unavailable += 1
         note_failure(e, f"code_backport_gaps:#{pr}")
@@ -330,6 +339,78 @@ async def compute_fix(
     )
 
 
+# branch namespace -> the state its ledger read is bounded by (`_head_bound`): its git_head,
+# its history_until and the head that row names
+_Bounds = dict[str, tuple[str, str, str]]
+
+
+@dataclass
+class _BranchLedgers:
+    """The pass's reads of each release branch's titled backports, each held with the head
+    bound it was read under (the bound is read before the ledger, so a move in between reads
+    the branch again). A fix's presence reads see the branch's live index, so a held answer
+    stands only while its branch's bound does: a branch indexed past it is read again before
+    the fix, or a backport indexed since would leave the fix's lines present with no
+    backport to name."""
+
+    index: Any  # the pass's `CodeRepo`
+    org: str
+    result: BackportGapsResult
+    read_under: _Bounds = field(default_factory=dict)
+    held: LedgerBackports = field(default_factory=dict)
+
+    async def read(
+        self,
+        branches: list[str],
+        numbers: list[int],
+        bounds: _Bounds | None = None,
+    ) -> None:
+        """Hold the branches' titled backports of `numbers`, under `bounds` or the bounds
+        read now. A branch whose read fails is not held: each fix reads it alone."""
+        from server.code.app.backport import read_ledger_backports
+
+        if not branches or not numbers:
+            return
+        if bounds is None:
+            bounds = await self._read_bounds(branches)
+            if bounds is None:
+                return
+        answered = await read_ledger_backports(self.index, self.org, branches, numbers)
+        self.result.statements += len(answered)
+        self.held.update(answered)
+        self.read_under.update(bounds)
+
+    async def held_for(self, numbers: list[int]) -> LedgerBackports:
+        """The held answers whose branch is still at its bound, a moved branch read again
+        for `numbers` (the fixes left). With the bounds unread the fix reads each branch
+        alone."""
+        if not self.held:
+            return {}
+        now = await self._read_bounds(list(self.held))
+        if now is None:
+            return {}
+        moved = [b for b in self.held if now.get(b) != self.read_under.get(b)]
+        for b in moved:
+            del self.held[b]
+        await self.read(moved, numbers, now)
+        return dict(self.held)
+
+    async def _read_bounds(self, branches: list[str]) -> _Bounds | None:
+        keys = ["git_head", HISTORY_UNTIL_KEY]
+        try:
+            rows, _ = await self.index.state_rows_for_keys(keys, [(self.org, b) for b in branches])
+        except Exception as e:  # noqa: BLE001 — the fixes read these branches alone instead
+            logger.warning("code_backport_gaps: head bounds of %s unread: %s", branches, e)
+            return None
+        self.result.statements += 1
+        bounds: _Bounds = {}
+        for b in branches:
+            head = rows["git_head"].get((self.org, b), {})
+            until = rows[HISTORY_UNTIL_KEY].get((self.org, b), {})
+            bounds[b] = (head.get("value", ""), until.get("value", ""), until.get("detail", ""))
+        return bounds
+
+
 async def refresh_namespace(
     cfg: Any,
     sibs: list[Any],
@@ -342,9 +423,13 @@ async def refresh_namespace(
     source_factory: Any = None,
     started: float | None = None,
 ) -> None:
-    """One trunk's pass: the labelled fixes of the window (ledger + QA), the
-    table's stamps, then the composed read per fix — paced, capped, budgeted
-    — written in batches with one computed_at / version per pass."""
+    """One trunk's pass: the labelled fixes of the window (ledger + QA), the table's stamps,
+    each release branch's titled backports of the fixes it may compute (one read a branch,
+    held while the branch's head bound holds: `_BranchLedgers`), then the composed read per
+    fix — paced, capped, budgeted — written in batches with one computed_at / version per
+    pass."""
+    from server.code.app.backport import resolve_branches
+
     started = time.monotonic() if started is None else started
     days = int(settings.code_backport_gaps_days)
     cap = int(settings.code_backport_gaps_prs_per_pass)
@@ -363,6 +448,10 @@ async def refresh_namespace(
     result.statements += 1
     todo, settled = order_fixes(fixes, stamps, branch_count=len(sibs))
     result.fixes_settled += settled
+    # a trunk reached past the budget computes no fix, so it reads no branch
+    numbers = todo[:cap] if (time.monotonic() - started) <= budget else []
+    ledgers = _BranchLedgers(code_repo, cfg.org, result)
+    await ledgers.read([b for b, _ in resolve_branches(cfg.org, cfg.namespace, [])], numbers)
     stamp, version = now, int(time.time_ns())
     batch: list[GapRow] = []
     for i, pr in enumerate(todo):
@@ -372,6 +461,7 @@ async def refresh_namespace(
             result.resume = f"{cfg.namespace}:#{pr}"
             break
         t0 = time.monotonic()
+        held = await ledgers.held_for(todo[i:cap])
         batch.extend(
             await compute_fix(
                 cfg,
@@ -382,6 +472,7 @@ async def refresh_namespace(
                 stamp=stamp,
                 version=version,
                 deadline=started + budget,
+                ledger_backports=held,
             )
         )
         if len(batch) >= INSERT_EVERY * max(1, len(sibs)):

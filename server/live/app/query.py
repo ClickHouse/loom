@@ -1705,9 +1705,11 @@ def _coverage(calls: Sequence[LiveCallResult]) -> read_envelope.Coverage:
     """One leg per call, named by the live source it read (`live:<namespace>/<name>`), or
     by the address sent when it read none; a name that repeats is told apart by `#<n>`.
     A leg's hits are its call's rows, or the items a composite call's parts answered
-    (`_hits`). Under an audience that narrows the read, a call skipped for it, or a
-    composite call with a part skipped for it (`_leg_state`), keeps its leg, which keeps the
-    answer incomplete, and the summary names no such leg."""
+    (`_hits`), and its state and reason come from `_leg_state`. Each part of a composite
+    call skipped for the request's audience counts one under `withheld["audience"]`, so
+    `asker_note` tells the asker whatever the call's leg reads. Under an audience that
+    narrows the read, the summary names neither a leg whose reason is `audience` nor the
+    `audience` count; each keeps the answer incomplete."""
     seen: dict[str, int] = {}
     legs: list[LegCoverage] = []
     for c in calls:
@@ -1725,8 +1727,12 @@ def _coverage(calls: Sequence[LiveCallResult]) -> read_envelope.Coverage:
                 retry_after_s=c.retry_after_s,
             )
         )
+    cut = sum(
+        p.status == "skipped" and p.reason == "audience" for c in calls for p in c.parts or ()
+    )
     return read_envelope.present_coverage(
         legs,
+        withheld={"audience": cut},
         empty=not any(leg.hits for leg in legs),
         view="summary",
         narrowed=auth_reach.narrowed(),
@@ -1734,15 +1740,11 @@ def _coverage(calls: Sequence[LiveCallResult]) -> read_envelope.Coverage:
 
 
 def _leg_state(c: LiveCallResult) -> tuple[LegState, str | None]:
-    """The state and reason of call `c`'s leg: its own, but a composite call with a part
-    the request's audience cut, whose every other part answered or was skipped, reads
-    `partial: audience` when another part answered, else `skipped: audience`, as that
-    part's call sent alone does, so the reply's coverage tells the asker. With a part that
-    failed, the leg is the call's own, which the summary names under any audience. The
-    call keeps its own status and reason."""
-    parts = c.parts or ()
-    cut = any(p.status == "skipped" and p.reason == "audience" for p in parts)
-    if cut and all(p.status in ("ok", "partial", "skipped") for p in parts):
+    """The state and reason of call `c`'s leg: the call's own, except for a composite call
+    whose router found that the request's audience alone kept it from `ok`. That leg reads
+    `partial: audience`, or `skipped: audience` when no part answered. The call keeps its
+    own status and reason."""
+    if c._audience_alone:
         return ("partial" if c.status == "partial" else "skipped"), "audience"
     return ("searched" if c.status == "ok" else c.status), c.reason
 

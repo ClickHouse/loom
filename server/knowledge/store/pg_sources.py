@@ -32,6 +32,7 @@ from server.knowledge.domain.source_bindings import (
     WORKER_HISTORY,
 )
 from server.knowledge.domain.sources import (
+    COLLECTION_WIDE_ACK,
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
     NO_ACCESS_KEY,
@@ -163,6 +164,32 @@ async def in_namespaces(
         return []
     live = " AND active" if active else ""
     return await rows(f"org = $1 AND namespace = ANY($2::text[]){live}", org, names, order=order)
+
+
+async def acknowledged_in(org: str, namespaces: Sequence[str]) -> list[dict[str, Any]]:
+    """The active rows of `namespaces` read collection-wide whose options hold a
+    collection-wide acknowledgement, by namespace and name, with the columns
+    `sources.acknowledged_in` reads."""
+    names = _names(namespaces)
+    if not names or not _held(org):
+        return []
+    found = await pg.fetch(
+        f"SELECT {_ACKNOWLEDGED} FROM {TABLE} WHERE org = $1 AND namespace = ANY($2::text[]) "
+        f"AND active AND access = '{NAMESPACE_ACCESS}' AND {_HOLDS_ACK} ORDER BY namespace, name",
+        org,
+        names,
+    )
+    return [_row(r) for r in found]
+
+
+# What a grant's check reads of an acknowledged source (`sources._ACKNOWLEDGED_COLUMNS`):
+# its address, kind, mode, worker and options; no secret, config or item.
+_ACKNOWLEDGED = (
+    "org, namespace, name, source_id::text AS source_id, kind, source_kind, access, "
+    "credential_mode, worker_subject, options_json, active"
+)
+# The rows whose options can hold an acknowledgement; the caller reads each one's.
+_HOLDS_ACK = f"strpos(options_json, '\"{COLLECTION_WIDE_ACK}\"') > 0"
 
 
 # The columns a list of sources reads (`sources._INDEX_COLUMNS`): no secret, config, item
@@ -472,6 +499,23 @@ async def by_ids(org: str, source_ids: Sequence[str]) -> list[dict[str, Any]]:
     if not ids or not _held(org):
         return []
     return await rows("org = $1 AND source_id::text = ANY($2::text[])", org, ids)
+
+
+# A row whose options hold an audience admission. CASE, not AND, guards the cast: Postgres
+# does not promise the order AND evaluates in.
+_HOLDS_ADMISSION = (
+    "COALESCE(CASE WHEN pg_input_is_valid(options_json, 'jsonb') "
+    "THEN jsonb_typeof(options_json::jsonb) = 'object' "
+    "AND options_json::jsonb ? 'audience_admission' END, false)"
+)
+
+
+async def admission_rows(org: str) -> list[dict[str, Any]]:
+    """Every column of the org's rows, active or not, whose options hold an audience
+    admission, by namespace and name."""
+    if not _held(org):
+        return []
+    return await rows(f"org = $1 AND {_HOLDS_ADMISSION}", org)
 
 
 async def reads_through(org: str, namespace: str, connection_ids: Sequence[str]) -> bool:
@@ -885,21 +929,22 @@ _EVIDENCE = (
 
 
 async def mirrored_registrations(
-    org: str, namespaces: Sequence[str], *, mappings: bool = False
+    org: str, namespaces: Sequence[str], *, mappings: bool = False, observed: bool = False
 ) -> list[dict[str, Any]]:
-    """The active mirrored rows of `namespaces`: the native ones and every worker row, with
-    its kinds, config, worker subject, `discover_org_wide`, `recheck_after_s` and
-    `group_evidence`, which the caller filters (`source_access`), and with `mappings` its
-    stored options."""
+    """The active mirrored rows of `namespaces`, and with `observed` the observed ones: the
+    native ones and every worker row, with its access, kinds, config, worker subject,
+    `discover_org_wide`, `recheck_after_s` and `group_evidence`, which the caller filters
+    (`source_access`), and with `mappings` its stored options."""
     names = _names(namespaces)
     if not names or not _held(org):
         return []
+    access = "access IN ('mirrored', 'observed')" if observed else "access = 'mirrored'"
     found = await pg.fetch(
-        "SELECT namespace, name, kind, source_kind, credential_mode, source_id::text AS "
-        "source_id, owner_subject, worker_subject, config_json, "
+        "SELECT namespace, name, kind, source_kind, credential_mode, access, source_id::text "
+        "AS source_id, owner_subject, worker_subject, config_json, "
         f"{'options_json, ' if mappings else ''}{_DISCOVERS}, "
         f"{_RECHECK_AFTER}, {_EVIDENCE} FROM {TABLE} WHERE org = $1 "
-        "AND namespace = ANY($2::text[]) AND active AND access = 'mirrored' "
+        f"AND namespace = ANY($2::text[]) AND active AND {access} "
         f"AND (NOT {WORKER_HISTORY} OR credential_mode = 'worker') ORDER BY namespace, name",
         org,
         sorted(set(names)),
@@ -1210,6 +1255,7 @@ __all__ = [
     "ASSIGNED",
     "COLUMNS",
     "TABLE",
+    "admission_rows",
     "copy",
     "org_cursor",
     "refuse",
