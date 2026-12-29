@@ -2,9 +2,10 @@
 rung refused before anything is created, rung H3 refused on a generator its gates cannot
 rest on, rung L refused without a rig and on a generator its rig did not check, its results
 saved after each row and kept by a resumed run of the same draw, the vector-growth leg on
-small real and generated vectors and the generator's filtered check, rung H1's results and
-points saved as it measures them, kept services dropped with their hours in the spend, the
-growth fit over every file's points with the generator section rung H3 reads, the judge's
+small real and generated vectors and the generator's filtered check on the held-out vectors
+alone, rung H1's results and points saved as it measures them, kept services dropped with
+their hours in the spend, the growth fit over every file's points with the generator section
+rung H3 reads, refused over generator points of another spec than the rig's, the judge's
 exit codes on merged results files and sections read whole, and rung L's share grants,
 truth chunks, result rows from stubbed searches, and its scheduled writer, the rate it
 reached and the process it runs in. No server and no spend."""
@@ -125,12 +126,20 @@ def _generator_section() -> dict[str, Any]:
     }
 
 
+FAILED_DETAIL = "predicted 1861, real 2672 (1988 to 3333)"
+
+
 def _failed(key: str, at: int = 0) -> dict[str, Any]:
     """A growth file whose generator section failed the `at`th check under `key`."""
     section = _generator_section()
     failed = section["slope"] if key == "slope" else section[key][at]
-    failed["verdict"] = "fail"
+    failed.update(verdict="fail", detail=FAILED_DETAIL)
     return {"generator": section}
+
+
+def _without(key: str) -> dict[str, Any]:
+    """A growth file whose generator section has no checks under `key`."""
+    return {"generator": {k: v for k, v in _generator_section().items() if k != key}}
 
 
 ON_THE_RIG = ["--corpus", "generator", "--rig", "RIG"]
@@ -142,13 +151,30 @@ ON_THE_RIG = ["--corpus", "generator", "--rig", "RIG"]
         ([], None, "--corpus generator"),
         (["--corpus", "generator"], None, "the spec the rig calibrated: --rig"),
         (ON_THE_RIG, None, "--growth, H1's growth file"),
-        (ON_THE_RIG, {"vector_growth": {}}, f"did not pass {fits.CALIBRATED}"),
-        (ON_THE_RIG, _failed("generator_check", 1), "did not pass rows for recall 0.95:"),
-        (ON_THE_RIG, _failed("filtered_check", 1), f"did not pass {fits.FILTERED_FIGURES[1]}:"),
+        (ON_THE_RIG, {"vector_growth": {}}, f"did not pass {fits.CALIBRATED} (not measured);"),
+        (
+            ON_THE_RIG,
+            _failed("generator_check", 1),
+            f"did not pass rows for recall 0.95 ({FAILED_DETAIL}):",
+        ),
+        (
+            ON_THE_RIG,
+            _failed("filtered_check", 1),
+            f"did not pass {fits.FILTERED_FIGURES[1]} ({FAILED_DETAIL}):",
+        ),
+        # A rig run without --real-documents measured no filtered check.
+        (
+            ON_THE_RIG,
+            _without("filtered_check"),
+            "did not pass "
+            + "; ".join(f"{name} (not measured)" for name in fits.FILTERED_FIGURES)
+            + ":",
+        ),
         (
             ON_THE_RIG,
             _failed("slope"),
-            "did not pass the generator's slope against the self-hosted vectors'",
+            "did not pass the generator's slope against the self-hosted vectors' "
+            f"({FAILED_DETAIL}):",
         ),
         (
             ON_THE_RIG,
@@ -401,8 +427,11 @@ def test_drop_stops_the_kept_services_and_adds_their_hours_to_the_spend(
     assert dropped == [("o", ["svc-w", "svc-s"]), ("o", ["svc-s"])]
 
 
-def _points(source: str, sizes: tuple[float, ...], slope: float, rung: str) -> list[Any]:
-    """Points whose rows for recall 0.95 grow as n ** slope, each query alike."""
+def _points(
+    source: str, sizes: tuple[float, ...], slope: float, rung: str, spec: Any = None
+) -> list[Any]:
+    """Points whose rows for recall 0.95 grow as n ** slope, each query alike, a
+    generator's at `spec`."""
     out = []
     for n in sizes:
         rows = 10 * n**slope
@@ -410,6 +439,8 @@ def _points(source: str, sizes: tuple[float, ...], slope: float, rung: str) -> l
         meta: dict[str, Any] = {"rung": rung}
         if rung != "rig":
             meta["parts"] = int(n) % 7
+        if spec is not None:
+            meta["spec"] = spec
         out.append((fits.Point(source, n, records), meta))
     return out
 
@@ -423,8 +454,8 @@ def test_growth_fits_every_files_points_and_the_generators_slope_on_the_hosted_r
     generated = tmp_path / "generated.npz"
     rig_points = tmp_path / "rig.npz"
     cli.save_points(real, _points(fits.SELF_HOSTED, checkpoints, 0.5, "H1"))
-    cli.save_points(generated, _points(fits.GENERATOR, checkpoints, 0.52, "H1"))
-    cli.save_points(rig_points, _points(fits.GENERATOR, (1e6, 3e6, 8.6e6), 0.7, "rig"))
+    cli.save_points(generated, _points(fits.GENERATOR, checkpoints, 0.52, "H1", RIG_SPEC))
+    cli.save_points(rig_points, _points(fits.GENERATOR, (1e6, 3e6, 8.6e6), 0.7, "rig", RIG_SPEC))
     rig = tmp_path / "rig.json"
     checked = _generator_section()
     del checked["slope"]
@@ -451,15 +482,35 @@ def test_growth_fits_every_files_points_and_the_generators_slope_on_the_hosted_r
         for n in checkpoints
     ]
 
-    cli.save_points(generated, _points(fits.GENERATOR, checkpoints, 0.7, "H1"))
+    cli.save_points(generated, _points(fits.GENERATOR, checkpoints, 0.7, "H1", RIG_SPEC))
     assert cli.main([*argv[:-4], "--out", str(out)]) == 0
     section = json.loads(out.read_text())["vector_growth"]
     assert section["generator_slope"]["verdict"] == "fail"
     assert {p[0] for p in section["fit"]["points"]} == {fits.SELF_HOSTED}  # no rig check
-    assert json.loads(out.read_text())["generator"] == {"slope": section["generator_slope"]}
+    # With no rig, no spec ties the slope check to a generator: no generator section.
+    assert "generator" not in json.loads(out.read_text())
     assert cli.main(["growth", "--points", str(real), "--out", str(out)]) == 0
     assert "generator_slope" not in json.loads(out.read_text())["vector_growth"]
     assert "generator" not in json.loads(out.read_text())
+
+
+@pytest.mark.parametrize(
+    ("rung", "spec"),
+    [("H1", {**RIG_SPEC, "seed": 1}), ("H1", None), ("rig", {**RIG_SPEC, "topics": 1024})],
+)
+def test_growth_refuses_generator_points_of_another_spec_than_the_rigs(
+    tmp_path, rung, spec
+) -> None:
+    points = tmp_path / "points.npz"
+    cli.save_points(points, _points(fits.GENERATOR, (1e5, 1e6), 0.5, rung, spec))
+    rig = tmp_path / "rig.json"
+    rig.write_text(json.dumps(_generator_section()))
+    out = tmp_path / "growth.json"
+
+    with pytest.raises(SystemExit, match="generator points of another spec than"):
+        cli.main(["growth", "--points", str(points), "--rig", str(rig), "--out", str(out)])
+
+    assert not out.exists()
 
 
 def test_judge_reads_a_section_whole_from_its_own_file(tmp_path, monkeypatch, capsys) -> None:
@@ -576,7 +627,7 @@ def test_the_rig_writes_the_generators_filtered_check_with_the_real_documents(
     monkeypatch.setattr(cli, "GENERATOR_SIZES", (1000, 3000, 10_000))
     monkeypatch.setattr(cli.fits, "RESAMPLES", 50)
     spec = corpus.Spec(seed=9, dims=24, topics=32)
-    real, _, documents = cli._generated(spec, 8200)
+    real, _, documents = cli._generated(spec, 8000)
     paths = {name: tmp_path / f"{name}.npy" for name in ("v", "q", "d")}
     np.save(paths["v"], real.astype(np.float32))
     np.save(paths["q"], np.asarray([q.vector for q in corpus.queries(spec, 8)]))
@@ -593,23 +644,38 @@ def test_the_rig_writes_the_generators_filtered_check_with_the_real_documents(
     found = json.loads(out.read_text())
     assert [c["name"] for c in found["filtered_check"]] == list(fits.FILTERED_FIGURES)
     assert all(c["detail"].startswith("predicted ") for c in found["filtered_check"])
+    # The generator's points carry the spec `growth` ties them to; the real ones none.
+    points = cli.load_points(tmp_path / "rig.npz")
+    assert {p.source for p, _ in points} == {fits.REAL, fits.GENERATOR}
+    for p, m in points:
+        assert m.get("spec") == (found["spec"] if p.source == fits.GENERATOR else None)
 
 
-def test_the_rig_checks_the_real_documents_before_it_measures(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("rows", "documents", "why"),
+    [
+        (8, 9, "8 rows and 9 documents"),
+        # A held-out slice of a longer file would split the documents the check deals.
+        (10, 10, "the held-out vectors whole: 8 rows, not 10"),
+    ],
+)
+def test_the_rig_checks_the_real_documents_before_it_measures(
+    tmp_path, monkeypatch, rows, documents, why
+) -> None:
     def no_records(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("the rig measured before it checked its inputs")
 
     monkeypatch.setattr(cli, "HELD_OUT", 8)
     monkeypatch.setattr(cli, "_records", no_records)
     paths = {name: tmp_path / f"{name}.npy" for name in ("v", "q", "d")}
-    np.save(paths["v"], np.ones((10, 4), dtype=np.float32))
+    np.save(paths["v"], np.ones((rows, 4), dtype=np.float32))
     np.save(paths["q"], np.ones((2, 4), dtype=np.float32))
-    np.save(paths["d"], np.arange(9))
+    np.save(paths["d"], np.arange(documents))
     argv = ["rig", "--out", str(tmp_path / "o")]
     for flag, name in (("--vectors", "v"), ("--real-queries", "q"), ("--real-documents", "d")):
         argv += [flag, str(paths[name])]
 
-    with pytest.raises(SystemExit, match="10 rows and 9 documents"):
+    with pytest.raises(SystemExit, match=why):
         cli.main(argv)
 
 

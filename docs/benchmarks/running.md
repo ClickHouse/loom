@@ -2325,7 +2325,8 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   the real vectors. The fit shares one slope across sources, each with its own level, and
   its interval comes from a bootstrap over the queries. At the generator's largest size it
   holds 8.8 GB of int8 vectors. With `--real-documents` it also runs the generator's
-  filtered check, which rung `H3` rests on ([below](#rung-h3)).
+  filtered check, which rung `H3` rests on ([below](#rung-h3)); `--vectors` must then hold
+  the 363,254 held-out rows alone, since a slice of a longer file splits its documents.
 - `run` draws its corpus from the generator the `--rig` output checked, and refuses one
   that failed the check. It loads the corpus through the content writers onto the
   ClickHouse and Postgres in its environment, which must be the ladder's own and migrated:
@@ -2437,7 +2438,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   depth. The load runs with `content_exhaustive_rows` at 0, so a small slice has lists to
   measure. The records go to the run's `.npz`, which the `growth` command fits with the
   rig's, pools the generator only if the rig's check passed, and compares the generator's
-  slope against the self-hosted vectors' over the checkpoints.
+  slope against the self-hosted vectors' over the checkpoints. Each generator point
+  records the generator's spec, and `growth` refuses a generator point of another spec
+  than `--rig`'s.
 - `filtered`: on the first namespace (groups at a fixed count) and the last (one group a
   10 documents), each trained on its rows once the load is in, readers granted groups at
   each share from 0.3 to 0.001, as many draws as the share needs, rung `L`'s count at
@@ -2539,21 +2542,23 @@ storage at scale, not search latency. It runs on the generator's vectors and Zip
 text, so its gates count only if the generator passes the rig's own check and two more:
 
 - the filtered check: `rig --real-documents documents.npy`, each real vector's document id
-  of any type in the vectors' order, deals the held-out real vectors' documents and the
-  generator's as rung `H1`'s filtered leg deals its last namespace, one group a 10
-  documents, and grants readers groups at f = 0.3 and 0.1, 4 draws each. The generator's
-  filtered rows scanned for recall 0.95 at the held-out size must lie inside the real
-  figure's interval from a bootstrap over the queries (`filtered_check`);
+  of any type in the vectors' order, with `--vectors` holding the held-out rows alone,
+  deals the held-out real vectors' documents and the generator's as rung `H1`'s filtered
+  leg deals its last namespace, one group a 10 documents, and grants readers groups at
+  f = 0.3 and 0.1, 4 draws each. The generator's filtered rows scanned for recall 0.95 at
+  the held-out size must lie inside the real figure's interval from a bootstrap over the
+  queries (`filtered_check`);
 - the slope check: at rung `H1`, the generator's slope over the hosted checkpoints within
   0.05 of the self-hosted vectors' (`generator_slope`).
 
 `growth --rig rig.json` writes the rig's spec, its own check and its filtered check, with
 the slope check, into the `generator` section of its output, `h1-growth.json` in rung
-`H1`'s example. `run --rung H3` refuses unless it names `--corpus generator`, the rig file
-whose spec the generator runs at (`--rig`), and that growth file (`--growth`) with every
-check passed at the same spec. Its legs drive namespace moves and org deletion on content
-shards, so they come with the build that has them; until then the run refuses, and
-`plan --rung H3` names what the build lacks.
+`H1`'s example; it refuses generator points of another spec than the rig's, so the slope
+check is of that spec too. `run --rung H3` refuses unless it names `--corpus generator`,
+the rig file whose spec the generator runs at (`--rig`), and that growth file (`--growth`)
+with every check passed at the same spec. Its legs drive namespace moves and org deletion
+on content shards, so they come with the build that has them; until then the run refuses,
+and `plan --rung H3` names what the build lacks.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H3 \
