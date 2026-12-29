@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 import pytest
@@ -19,6 +19,8 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.code.app import repo_audience
 from server.code.domain.audience import Stored
+from server.code.domain.index import repos
+from server.code.domain.index.repos import EntryIndex
 from server.core import ch, grant_cache, label_scope, public_grants, request_work
 from server.core.errors import AuthInsufficientError, BackendUnavailableError
 from server.core.principals import PUBLIC
@@ -32,6 +34,7 @@ from server.identity.app import grants as app_grants
 from server.identity.store import grants as grants_repo
 from server.identity.store import org_public_grants as repo
 from server.operations.base import Role, grant_rank
+from tests.unit.code_fixtures import repo_config
 from tests.unit.schema_ddl import column_names
 
 ORG = "acme"
@@ -537,6 +540,30 @@ async def test_a_stored_public_grant_serves_nothing_while_off_and_again_once_on(
     assert {w["kind"] for w in switches.watermarks} == {grant_cache.PUBLIC_GRANTS}
 
 
+class _Repositories:
+    """The org's repositories as the directory names them: each keeps its own readers and
+    none is restricted."""
+
+    async def trunk_of(self, org: str, namespace: str) -> str:
+        return ""
+
+    async def is_restricted(self, org: str, namespace: str) -> bool:
+        return False
+
+
+def _indexed(monkeypatch: pytest.MonkeyPatch, namespaces: Iterable[str]) -> None:
+    """`namespaces` as the org's indexed repositories, with no operator entry that sets
+    their audience grants."""
+    index = EntryIndex(
+        entries={(ORG, ns): (repo_config(org=ORG, namespace=ns), None) for ns in namespaces},
+        branches={},
+        kept_own={},
+        trunks=frozenset(),
+    )
+    monkeypatch.setattr(repos, "entry_index", lambda: index)
+    monkeypatch.setattr(repo_audience, "directory", _Repositories)
+
+
 async def test_a_repository_granted_to_public_serves_no_one_while_off(
     switches: _Switches, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -544,32 +571,28 @@ async def test_a_repository_granted_to_public_serves_no_one_while_off(
     while the org's public grants are off, when the other grants asked with it stop
     serving, when the switch's answer does not count it, or when an audience read loads
     the org's stored rows more than once."""
-    asked: list[frozenset[str]] = []
     loads: list[str] = []
-
-    async def granted(org: str, wanted: frozenset[str], rows: Any) -> frozenset[str]:
-        assert rows is stored
-        asked.append(wanted)
-        return frozenset({"repo-" + g.split(":")[-1] for g in wanted})
-
-    stored = {"repo-public": Stored((PUBLIC,), "op", 1, "")}
+    stored = {
+        "repo-public": Stored((PUBLIC,), "op", 1, ""),
+        "repo-eng": Stored(("group:eng",), "op", 1, ""),
+    }
 
     async def stored_rows(org: str) -> dict[str, Stored]:
         loads.append(org)
         return stored
 
-    monkeypatch.setattr(repo_audience, "_granted", granted)
     monkeypatch.setattr(repo_audience, "stored_rows", stored_rows)
+    _indexed(monkeypatch, stored)
     assert await repo_audience.granted_namespaces(ORG, [PUBLIC]) == frozenset()
     assert await repo_audience.granted_namespaces(ORG, ["group:eng", PUBLIC]) == {"repo-eng"}
     assert loads == [ORG, ORG]
     assert (await _read()).repositories == 1
     await _set(True)
+    assert await repo_audience.granted_namespaces(ORG, [PUBLIC]) == {"repo-public"}
     assert await repo_audience.granted_namespaces(ORG, ["group:eng", PUBLIC]) == {
         "repo-eng",
         "repo-public",
     }
-    assert asked == [frozenset({"group:eng"}), frozenset({"group:eng", PUBLIC})]
 
 
 async def test_an_org_whose_repositories_grant_no_public_never_reads_the_switch(
@@ -578,15 +601,13 @@ async def test_an_org_whose_repositories_grant_no_public_never_reads_the_switch(
     """Fails when every audience read, which asks for `public`, waits on the switch though
     no repository of the org names `public`: a failed read would mark requests that
     withheld nothing."""
+    stored = {"repo-eng": Stored(("group:eng",), "op", 1, "")}
 
     async def stored_rows(org: str) -> dict[str, Stored]:
-        return {"repo-eng": Stored(("group:eng",), "op", 1, "")}
-
-    async def granted(org: str, wanted: frozenset[str], rows: Any) -> frozenset[str]:
-        return frozenset({"repo-eng"}) if "group:eng" in wanted else frozenset()
+        return stored
 
     monkeypatch.setattr(repo_audience, "stored_rows", stored_rows)
-    monkeypatch.setattr(repo_audience, "_granted", granted)
+    _indexed(monkeypatch, stored)
     assert await repo_audience.granted_namespaces(ORG, ["group:eng", PUBLIC]) == {"repo-eng"}
     assert switches.reads == []
 

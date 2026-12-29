@@ -311,18 +311,25 @@ async def test_a_cut_made_on_an_unread_public_grant_switch_is_the_server_s(
     request's checks share, keeps the note of an unread public-grant switch to itself: a
     repository cut because its grant to `public` could not be served would be refused as a
     verified refusal, and an outage of the switch's table would leave the SLOs green."""
+    from server.code.domain.index import repos
+    from server.code.domain.index.repos import EntryIndex
 
     async def stored_rows(org: str) -> dict[str, Stored]:
         return {TRUNK: Stored((PUBLIC,), "op", 1, "")}
 
-    async def granted(org: str, wanted: frozenset[str], rows: Any) -> frozenset[str]:
-        return frozenset({TRUNK} if PUBLIC in wanted else ())
-
     async def unread(org: str) -> bool:
         raise RuntimeError("ClickHouse client not connected")
 
+    index = EntryIndex(
+        entries={(ORG, TRUNK): (repo_config(org=ORG, namespace=TRUNK), None)},
+        branches={},
+        kept_own={},
+        trunks=frozenset(),
+    )
     monkeypatch.setattr(repo_audience, "stored_rows", stored_rows)
-    monkeypatch.setattr(repo_audience, "_granted", granted)
+    monkeypatch.setattr(repos, "entry_index", lambda: index)
+    # the fixture's directory: TRUNK keeps its own readers and is not restricted
+    monkeypatch.setattr(repo_audience, "directory", authz.directory)
     monkeypatch.setattr(_Directory, "audience_granted", IdentityDirectory.audience_granted)
     monkeypatch.setattr(public_grants, "_enabled", unread)
     monkeypatch.setattr(public_grants, "_unread_logged", set())
