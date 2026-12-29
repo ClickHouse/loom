@@ -1,4 +1,4 @@
-"""Only a checked count and its own error formatter can explain a parse boundary."""
+"""A parser must return the specific error handled by the diagnostic formatter."""
 
 from __future__ import annotations
 
@@ -127,6 +127,167 @@ def _assert_paths(texts, query, reverse):
         assert local.shortlist(query, expected_commit=_HEAD) == pair
     assert reads == [(_HEAD, tuple(texts))]
     assert all(isinstance(key, bytes) for key in eager._diagnostics)
+
+
+_MARKER = """fn marker(raw: &str) -> Option<(char, &str)> {
+    if let Some(tail) = raw.strip_prefix('!') {
+        Some(('!', tail))
+    } else if let Some(tail) = raw.strip_prefix('~') {
+        Some(('~', tail))
+    } else {
+        None
+    }
+}
+"""
+_SPECIAL = """        let input = input.trim_start_matches(' ');
+        if let Some((ch, tail)) = marker(input) {
+            let rest = tail.trim_start_matches(' ');
+            if rest.is_empty() {
+                return Ok(Parcel::EMPTY);
+            } else if rest.starts_with(';') {
+                return Err(Issue::wrap(Reason::MarkerInList(ch)));
+            } else {
+                return Err(Issue::wrap(Reason::Bad));
+            }
+        }
+"""
+_ARM = """Reason::MarkerInList(symbol) => {
+                write!(sink, "marker {} must stand alone", symbol)
+            },
+            """
+_PREFIX = {
+    _LIB: _TEXT[_LIB] + "impl Parcel { pub const EMPTY: Self = Parcel { lines: Vec::new() }; }",
+    _READ: _TEXT[_READ].replace("        let mut lines", _SPECIAL + "        let mut lines")
+    + _MARKER,
+    _WRITE: _TEXT[_WRITE]
+    .replace("    Bad,", "    MarkerInList(char),\n    Bad,")
+    .replace("Reason::Bad =>", _ARM + "Reason::Bad =>"),
+}
+_OBSERVED = "A parcel with a lone marker fails when I add a semicolon. "
+_REJECTED = "Where is this input rejected, and where is the error message formatted?"
+
+
+@pytest.mark.parametrize(
+    ("report", "question", "reverse"),
+    [
+        (_OBSERVED, _REJECTED, False),
+        (
+            "The parcel with a marker fails to parse when followed by a semicolon. ",
+            "Where does the parser reject that input and where does the error get formatted?",
+            False,
+        ),
+        (
+            "A parcel beginning with a marker fails if a semicolon follows. ",
+            "Where is the error formatted and where is the sequence rejected?",
+            True,
+        ),
+        (
+            "My parcel starting with a standalone marker fails after I append a semicolon and another line. ",
+            "Where is the diagnostic worded for the user and where is that combination rejected?",
+            True,
+        ),
+    ],
+)
+def test_a_token_accepted_alone_has_its_own_delimiter_diagnostic(report, question, reverse):
+    _assert_paths(_PREFIX, report + question, reverse)
+    _assert_paths(_PREFIX, _QUERY, False)
+
+
+def test_a_unit_error_can_render_the_same_rejection_without_a_payload():
+    texts = {
+        path: source.replace("Parcel", "Record")
+        .replace("marker", "sentinel")
+        .replace("MarkerInList(char)", "UnexpectedSentinel")
+        .replace("MarkerInList(ch)", "UnexpectedSentinel")
+        .replace("MarkerInList(symbol)", "UnexpectedSentinel")
+        .replace(
+            'write!(sink, "sentinel {} must stand alone", symbol)', 'sink.write_str("bad sentinel")'
+        )
+        .replace("starts_with(';')", "starts_with('|')")
+        .replace("} else if rest.", "} if rest.")
+        for path, source in _PREFIX.items()
+    }
+    report = "Our record beginning with a sentinel is rejected if we append a pipe. "
+    _assert_paths(texts, report + _REJECTED, False)
+
+
+def test_multiple_parsers_can_reject_the_same_token_and_separator():
+    texts = {path: text.replace("Parcel", "LocalParcel") for path, text in _PREFIX.items()}
+    texts[_LIB] += "\n" + _PREFIX[_LIB].replace("Parcel", "RemoteParcel").replace(
+        "intake", "remote"
+    ).replace("details", "report")
+    texts["src/remote.rs"] = (
+        _PREFIX[_READ].replace("Parcel", "RemoteParcel").replace("details", "report")
+    )
+    texts["src/report.rs"] = _PREFIX[_WRITE].replace("intake", "remote")
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("parcel", "receipt"),
+        ("marker", "header"),
+        ("semicolon", "comma"),
+        ("fails", "succeeds"),
+        ("add", "remove"),
+        ("rejected", "accepted"),
+        ("error message", "log entry"),
+        ("formatted", "formatted in the tests"),
+        ("rejected", "not rejected"),
+    ],
+)
+def test_the_report_must_identify_the_rejection_and_its_own_message(old, new):
+    query = (_OBSERVED + _REJECTED).replace(old, new)
+    local = _catalog(_PREFIX).with_sources(_PREFIX, expected_commit=_HEAD)
+    assert local and not local.shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        (_LIB, "mod details;", "#[cfg(test)] mod details;"),
+        (_READ, "use crate::details", "use crate::other"),
+        (_READ, "use crate::details", "use crate::custom::Err;\nuse crate::details"),
+        (_READ, "marker(input)", "marker(other)"),
+        (_READ, "raw.strip_prefix", "raw.strip_suffix"),
+        (_READ, "Some(('!', tail))", "Some(('!', raw))"),
+        (_READ, "let input =", "return Err(Issue::wrap(Reason::Bad)); let input ="),
+        (_READ, "tail.trim_start_matches(' ')", "input.trim_start_matches(' ')"),
+        (_READ, "tail.trim_start_matches(' ')", "tail.trim_start_matches(';')"),
+        (_READ, "if rest.is_empty()", "if !rest.is_empty()"),
+        (_READ, "return Ok(Parcel::EMPTY)", "return Err(Issue::wrap(Reason::Bad))"),
+        (_READ, "rest.starts_with", "input.starts_with"),
+        (_READ, "rest.starts_with(';')", "rest.starts_with(';') && ok"),
+        (_READ, "MarkerInList(ch)", "MarkerInList(other)"),
+        (_READ, "Self { why }", "Self { why: Reason::Bad }"),
+        (_WRITE, "use crate::intake", "use crate::elsewhere"),
+        (_WRITE, "MarkerInList(char)", "MarkerInList(bool)"),
+        (_WRITE, "match &self.why", "match &self.other"),
+        (_WRITE, "MarkerInList(symbol) =>", "MarkerInList(symbol) if enabled =>"),
+        (_WRITE, "MarkerInList(symbol) =>", "Other(symbol) =>"),
+        (_WRITE, "write!(sink", "write!(elsewhere"),
+        (_WRITE, 'alone", symbol', 'alone", other'),
+        (_WRITE, "marker {} must stand alone", "{}"),
+        (_WRITE, "write!(sink", "log!(sink"),
+        (_WRITE, "impl Display", "impl Debug"),
+        (_WRITE, "impl Display", "macro_rules! write { () => {} } impl Display"),
+        (_LIB, "mod intake;", "#[macro_use] mod macros;\nmod intake;"),
+    ],
+)
+def test_a_broken_token_or_message_path_cannot_explain_the_failure(path, old, new):
+    assert old in _PREFIX[path]
+    texts = {**_PREFIX, path: _PREFIX[path].replace(old, new)}
+    local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("name", ["from_str", "marker", "wrap", "Reason", "fmt"])
+def test_the_token_diagnostic_requires_current_declarations(name):
+    catalog = _catalog(_PREFIX, stale=name)
+    local = catalog.with_sources(_PREFIX, expected_commit=_HEAD)
+    assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
 
 
 @pytest.mark.parametrize(
@@ -613,3 +774,18 @@ def test_a_reader_that_consumes_everything_cannot_reach_the_limit(body):
     texts = {**_TEXT, _READ: source}
     local = _catalog(texts).with_sources(texts, expected_commit=_HEAD)
     assert local and not local.shortlist(_QUERY, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "A parcel with a marker succeeds when followed by a semicolon.",
+        "The parcel with a marker fails to parse when followed by a pipe.",
+        "The parcel with a marker fails to parse when preceded by a semicolon.",
+        "A parcel beginning with a marker fails if a semicolon follows except at the end.",
+        "A parcel beginning with a marker fails if another marker follows.",
+    ],
+)
+def test_a_delimiter_needs_the_right_failure_and_direction(bad: str) -> None:
+    local = _catalog(_PREFIX).with_sources(_PREFIX, expected_commit=_HEAD)
+    assert local and not local.shortlist(bad + " " + _REJECTED, expected_commit=_HEAD)
