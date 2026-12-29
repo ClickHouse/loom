@@ -187,7 +187,7 @@ def purge_audit_subject(
 ) -> dict[str, object]:
     """What a purge's audit row records: the count, whether it was capped, the keys
     queued and whether it was a dry run; no decision's id, key or text, nor the hash of
-    the ids, as no audit row keeps a hash its call names."""
+    the ids."""
     return {
         "count": out["count"],
         "capped": out["capped"],

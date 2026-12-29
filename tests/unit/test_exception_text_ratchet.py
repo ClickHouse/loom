@@ -159,6 +159,9 @@ BASELINE = {
     # token_for's cleanup compares a failed refresh's text with GRANT_REFUSED, a string
     # check: the text goes nowhere.
     "server/knowledge/app/connected_accounts.py": 1,
+    # require_boto3's refusal and the Cloud client's CloudApiError: Loom-written, for the
+    # boot and `loom doctor`. Of the answer they hold its HTTP status or the error's class.
+    "server/knowledge/app/content_backups.py": 2,
     # A contract refusal's message (`contract_choice.ChoiceRefused`): Loom-written, quoting
     # the caller's own choice and what the source's contract allows.
     "server/knowledge/app/contract_admin.py": 1,
@@ -277,7 +280,9 @@ BASELINE = {
     "server/operations/consumer_census.py": 1,
     "server/settings/_env.py": 4,
     "server/settings/_file.py": 1,
-    "server/settings/catalog.py": 1,
+    # validate_namespace_name's ValueError, of the operator's own default namespace, and
+    # the backup destination's, which names the form a URL takes and quotes none of it.
+    "server/settings/catalog.py": 2,
     "server/storage/retention_overrides.py": 1,
     "server/tasks/store/repo.py": 1,
     "server/tracker/app/contract.py": 1,
