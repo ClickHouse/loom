@@ -49,13 +49,16 @@ test("conversation messages are stored, resumed and cleared in a local Loom depl
     assert.deepEqual(await new LoomChatHistory(agent, "trip", "bob", reads).getMessages(), []);
     await resumed.clear();
     assert.deepEqual(await history.getMessages(), []);
-    for (const edge of ["\u0085", "\u001c", "\u001d", "\u001e", "\u001f"]) {
+    // Clearing the conversation also prevents a later case from saving the same values.
+    for (const [index, edge] of ["\u0085", "\u001c", "\u001d", "\u001e", "\u001f"].entries()) {
       memory = await memoryFor(`${edge}alice${edge}`);
-      await memory.saveContext({ input: "x".repeat(5000) }, { output: "saved" });
+      const input = String(index).repeat(5000);
+      const output = `saved ${index}`;
+      await memory.saveContext({ input }, { output });
       const canonical = await memoryFor("alice");
       assert.deepEqual(
         (await canonical.loadMemoryVariables({})).chat_history.map((message) => message.content),
-        ["x".repeat(5000), "saved"],
+        [input, output],
       );
       await memory.clear();
     }
