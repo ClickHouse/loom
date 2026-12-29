@@ -5205,6 +5205,7 @@ OPS: dict[str, OpSpec] = {
         60000,
         True,
         False,
+        client_timeout_s=300,
         replays=False,
     ),
     "knowledge.update_metadata": OpSpec(

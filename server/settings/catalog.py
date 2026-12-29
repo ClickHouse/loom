@@ -9263,7 +9263,7 @@ class RateLimitSettings(BaseModel):
     # ClickHouse and document bucket slots, and the pools listed with them in
     # docs/architecture/failure-and-recovery.md) that only orgs holding at most an eighth
     # of that share may take; a Postgres web process adds 2 such connections beside
-    # pg_pool_max_size. 0 = none.
+    # pg_pool_max_size. A process with serves_traffic false keeps none. 0 = none.
     tenant_pool_reserve: Annotated[float, LIVE] = Field(default=0.0, ge=0.0, le=0.5)
     # The rate of an upstream budget with no declared, header or learned limit, requests
     # a second, shared by every process (docs/architecture/upstream-budgets.md).
@@ -9364,7 +9364,8 @@ class RuntimeSettings(BaseModel):
     # the count while those rows cannot be read.
     replica_count: int = Field(default=1, ge=1)
     # False for a process no load balancer routes to (a workers-only
-    # container): its instance row does not count as a replica.
+    # container): its instance row does not count as a replica, and its pools keep
+    # no tenant reserve (tenant_pool_reserve).
     serves_traffic: bool = True
     # Seconds between this process's loom.instances heartbeats, each of which
     # also compares it with the deployment's published configuration. A row
@@ -11342,8 +11343,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # copies split by whether the survivor holds them, the item check of those only it
     # holds and the label sets carrying them (or, into a collection-wide survivor, the
     # shared ones), and its decision tally; the readers of every namespace named in one
-    # read, the lineage grants, the group members, and per offered grant (at most 50) its
-    # renewal's dry run. Not measured.
+    # read, the lineage grants and the group members; where it offers a grant, the active
+    # sources at and under the survivor's namespace in one read, one reach check per
+    # namespace holding one that every reader of it reads, and one count for each of at
+    # most 20 of those in a namespace the caller reads, eight at a time; and per offered
+    # grant (at most 50) its renewal's dry run. Not measured.
     "knowledge.source.consolidate": 10000,
     # Two reads of the state, the plan of the items past the new cut-off (at most 200,000
     # addresses), the decision counts of at most 5,000 of them and the preview hash in a

@@ -33,7 +33,7 @@ from server.core.datetimes import (
     to_naive_utc,
     utc_now,
 )
-from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
 from server.core.naming import is_mirror_name, present
 from server.core.principals import COLLECTION_PREFIX, subject_in
 from server.core.read_envelope import NextCall
@@ -231,13 +231,19 @@ async def reads_scope(org: str, namespace: str | None) -> receipts.ReadsScope | 
 
 async def receipt_filters(input: AuditReadsInput) -> tuple[str, dict[str, Any]]:
     """The call's filters as bound terms. A person matches under every spelling the
-    directory ties to it; a directory that cannot be read raises, so the read never
-    guesses."""
-    person = (
-        sorted({s.lower() for s in await aliases.spellings(input.org, input.person)})
-        if input.person
-        else None
-    )
+    directory ties to it; a directory that cannot be read raises, and a person more pairs
+    name than `aliases.spellings` reads is refused with 409, so the read never guesses."""
+    person = None
+    if input.person:
+        try:
+            person = sorted({s.lower() for s in await aliases.spellings(input.org, input.person)})
+        except aliases.TooManySpellings as e:
+            raise PreconditionFailedError(
+                f"more than {aliases.WHOLE_TIE_ROWS:,} pairs of handle and address name this "
+                "person, more than the read matches: filter by the exact readers in `actor`; "
+                "no filter matches the other places a read names such a person",
+                reason="too_many_spellings",
+            ) from e
     return receipts.filter_where(
         actor=input.actor,
         bot=input.bot,

@@ -61,7 +61,10 @@ def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     locate's two statements answer (`located`, the heads on key columns, and `names`,
     their names), `names` has no row for a key in `unnamed`, and `allowlist` holds the
     live allowed pairs. `hold` and `hold_names` are events the two wait on. A hit's
-    guidance head is the same head. No names are kept from another test."""
+    guidance head is the same head. No names are kept from another test. A mark given no
+    limit of its own has time to read however loaded the machine is."""
+    monkeypatch.setattr(guidance, "MARK_TIMEOUT_S", 30.0)
+    monkeypatch.setattr(dispute_mark, "MARK_TIMEOUT_S", 30.0)
     state: dict[str, Any] = {"heads": {}, "located": None, "order": [], "limits": []}
     state.update(allowlist=[], asked=[], hold=None, hold_names=None, unnamed=set())
 
@@ -491,7 +494,9 @@ async def test_a_shared_copy_is_its_claim_only_at_the_claims_hash(
 
     stale = _hit(A, version=2)
     stale._row_identity = (SHARED_AGENT, "-", "-")
-    marks = await dispute_mark.read_marks(_INPUT, [stale], {}, timeout_s=0.2)
+    marks = await dispute_mark.read_marks(
+        _INPUT, [stale], {}, timeout_s=dispute_mark.MARK_TIMEOUT_S
+    )
     assert marks == {}, "a copy with no confirmed hash is no claim"
 
 
@@ -509,13 +514,23 @@ async def test_a_served_key_the_locate_did_not_find_reads_unknown_never_none(
 async def test_a_hit_whose_head_moved_on_reads_unknown(namespace: dict[str, Any]) -> None:
     """The claims read holds a later version than the head the hit's body was judged on."""
     _put(namespace, (A, THIRTY), (B, NINETY))
-    marks = await dispute_mark.read_marks(_INPUT, [_hit(A)], {0: 1}, timeout_s=0.2)
+    marks = await dispute_mark.read_marks(
+        _INPUT, [_hit(A)], {0: 1}, timeout_s=dispute_mark.MARK_TIMEOUT_S
+    )
     assert marks[0].dispute == "unresolved"
     _put(namespace, (A, THIRTY), version=2)
-    assert await dispute_mark.read_marks(_INPUT, [_hit(A)], {0: 1}, timeout_s=0.2) == {}
+    assert (
+        await dispute_mark.read_marks(
+            _INPUT, [_hit(A)], {0: 1}, timeout_s=dispute_mark.MARK_TIMEOUT_S
+        )
+        == {}
+    )
     # a hit whose head was not read has no served version, and runs no statement
     namespace["order"].clear()
-    assert await dispute_mark.read_marks(_INPUT, [_hit(A)], {}, timeout_s=0.2) == {}
+    assert (
+        await dispute_mark.read_marks(_INPUT, [_hit(A)], {}, timeout_s=dispute_mark.MARK_TIMEOUT_S)
+        == {}
+    )
     assert namespace["order"] == []
 
 
@@ -717,10 +732,10 @@ async def test_the_mark_statements_carry_the_deadline_as_their_execution_limit(
     namespace: dict[str, Any],
 ) -> None:
     _put(namespace, (A, THIRTY), (B, NINETY))
-    await _attach(_hit(A), timeout_s=0.2)
+    await _attach(_hit(A), timeout_s=30.0)
     assert namespace["order"] == ["located", "names", "heads", "exceptions"]
     located, names, heads, exceptions = namespace["limits"]
-    assert 0 < exceptions <= heads <= names <= located <= 0.2
+    assert 0 < exceptions <= heads <= names <= located <= 30.0
     assert core_ch.statement_timeout_var.get() == 0.0
 
 
@@ -1127,7 +1142,7 @@ async def test_a_names_read_past_the_deadline_keeps_nothing_and_the_mark_reads_u
     mark, or when its mark reads anything but `unknown`."""
     _put(namespace, (A, THIRTY), (B, NINETY))
     namespace["hold_names"] = asyncio.Event()  # never set: the names read does not answer
-    [hit] = await _attach(_hit(A), timeout_s=0.05)
+    [hit] = await _attach(_hit(A), timeout_s=0.5)
     assert hit.use_guidance is not None and hit.use_guidance.dispute == "unknown"
     assert degradations.current() == ["use_guidance: dispute_mark_unread (TimeoutError)"]
     for _ in range(5):
@@ -1149,11 +1164,11 @@ async def test_a_locate_whose_task_starts_late_ends_at_the_deadline_of_its_mark(
     bounded = disputes._bounded_locate
 
     async def late(*args: Any) -> Any:
-        await asyncio.sleep(0.03)  # the locate's first step comes this much after the mark's
+        await asyncio.sleep(0.1)  # the locate's first step comes this much after the mark's
         return await bounded(*args)
 
     monkeypatch.setattr(disputes, "_bounded_locate", late)
-    [hit] = await _attach(_hit(A), timeout_s=0.05)
+    [hit] = await _attach(_hit(A), timeout_s=0.5)
     assert hit.use_guidance is not None and hit.use_guidance.dispute == "unknown"
     for _ in range(5):
         await asyncio.sleep(0)
@@ -1377,8 +1392,9 @@ async def test_a_row_whose_head_moved_on_reads_unknown(namespace: dict[str, Any]
 
 
 async def test_a_slow_row_mark_reads_unknown_within_the_deadline(
-    namespace: dict[str, Any],
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(dispute_mark, "MARK_TIMEOUT_S", 0.2)
     _put(namespace, (A, THIRTY), (B, NINETY))
     namespace["hold"] = asyncio.Event()  # never set: the locate does not answer
     loop = asyncio.get_running_loop()
@@ -1407,9 +1423,9 @@ async def test_a_row_mark_under_a_cut_takes_at_most_half_of_what_is_left(
     monkeypatch.setattr(disputes, "disputes_holding", recorded)
     loop = asyncio.get_running_loop()
     [free] = await _listed(_served(namespace, A))
-    with cut_deadline.cut_at(loop.time() + 0.3):
+    with cut_deadline.cut_at(loop.time() + 20):
         [cut] = await _listed(_served(namespace, A))
-    assert given[0] == dispute_mark.MARK_TIMEOUT_S and 0 < given[1] <= 0.15
+    assert given[0] == dispute_mark.MARK_TIMEOUT_S and 0 < given[1] <= 10
     assert free.dispute == cut.dispute == "unresolved"
     assert degradations.current() == []
     namespace["order"].clear()

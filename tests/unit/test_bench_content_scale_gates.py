@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from bench import content_scale_gates as gates
+from bench import embedder_cost
 from bench.content_scale_fit import PlanningLine
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -134,7 +135,103 @@ def passing_results() -> dict[str, Any]:
                 {"table": "vectors", "by_primary_key": True, "rows_read": 90, "rows_priced": 100}
             ]
         },
+        "filtered_rows": [
+            {"layout": layout, "share": share, "draws": [_draw(share)] * _draws(share)}
+            for layout in gates.GROUP_LAYOUTS
+            for share in gates.FILTERED_SHARES
+        ],
+        "visibility": {
+            "vector_p99_s": 300.0,
+            "write_p99_ms": 400.0,
+            "holder_killed": {"code": "writer_starting", "refused_s": 2.0, "retried": True},
+        },
+        "permissions": {
+            "drained_s": 1200.0,
+            "gap_fails_closed": True,
+            "reset_fails_closed": True,
+            "listing_rate": 50.0,
+        },
+        "erasure_passes": {
+            "hours": [{"table": "vectors", "part_versions": 3}],
+            "masking_cpu_s": 10.0,
+            "patch_parts": {"written": True, "applied": True, "folded": True, "rewritten_parts": 0},
+            "compacted_left": 0,
+            "cache_drop_accepted": True,
+            "stale_cache_keys": 0,
+            "merge_rates": {"vectors": 1.0e6},
+        },
+        "migration": {"hours": 20.0, "trained": True, "codes_written": True},
     }
+
+
+NARROWEST_DRAWS = 50
+
+
+def _draws(share: float) -> int:
+    return NARROWEST_DRAWS if share == gates.NARROWEST else gates.FILTERED_DRAWS[share]
+
+
+def _draw(share: float, rows: float | None = 1000.0) -> dict[str, Any]:
+    return {"groups": 3, "share_read": share, "rows": rows}
+
+
+def _embedder(outcome: str, dollars: float, p99: float = 20.0) -> dict[str, Any]:
+    """The cost run's report (`bench/embedder_cost.py`) on a GPU with `outcome`."""
+    return {
+        "metrics": {"dollars_a_million": dollars, "query_p99_ms": p99},
+        "verdict": {
+            "outcome": outcome,
+            "line_usd": 0.02,
+            "provider_usd": 0.05,
+            "query_p99_line_ms": 30.0,
+        },
+    }
+
+
+def passing_h1() -> dict[str, Any]:
+    """A rung H1 whose every gate with a line on this build passes."""
+    results = passing_results()
+    results["vector_growth"]["fit"]["points"] = [
+        ["self-hosted", 1e5, 900.0],
+        ["self-hosted", 1e8, 9e4],
+    ]
+    results["vector_growth"]["generator_slope"] = {"verdict": "pass", "detail": "0.01 apart"}
+    results["vector_growth"]["parts"] = [
+        {"source": "self-hosted", "n": 1e5, "parts": 11},
+        {"source": "self-hosted", "n": 1e8, "parts": 9},
+    ]
+    results["latency"] = {
+        "threads": {str(t): 640.0 / t for t in gates.HOSTED_THREADS},
+        "head_check_ms": 40.0,
+        "rounds": [
+            {"round": name, "gets": 100, "cold_p99_ms": 500.0, "warm_p99_ms": 30.0}
+            for name in gates.HOSTED_ROUNDS
+        ],
+        "gets_a_second": 3000.0,
+        "burst": {
+            "p99_ms": {c: 500.0 for c in gates.CLASSES},
+            "searches": {c: 1000 for c in gates.CLASSES},
+            "partial": {c: 10 for c in gates.CLASSES},
+            "to_serve_s": 90.0,
+        },
+        "cold_start": {"p99_ms": {c: 1400.0 for c in gates.CLASSES}},
+        "spread_p99_ms": 120.0,
+        "hedges": {"sent": 10, "same_replica": 1},
+        "partial_answers": 0,
+        "failed_statements": 0,
+    }
+    results["answers"] = {
+        gates.ANSWER_DISTRACTOR: {"set-a": {"lower": -1.0, "queries": 300}},
+        "the self-hosted model": {"set-a": {"lower": 0.5, "queries": 300}},
+        "agents": {"verdict": "pass", "detail": "within noise"},
+    }
+    results["embedder"] = _embedder("pass", 0.01)
+    # Both runs' spend: the real corpus's and the generator's, each a results file.
+    results["spend"] = [
+        {"what": "rung H1, real corpus", "hours": 20.0, "dollars": 6000.0},
+        {"what": "rung H1, generator corpus", "hours": 10.0, "dollars": 3000.0},
+    ]
+    return results
 
 
 def passing_model() -> dict[str, Any]:
@@ -153,7 +250,21 @@ def passing_model() -> dict[str, Any]:
         "scanned_bytes_a_chunk": 1000.0,
         "cost_lines": {"storage": 30_000.0, "Postgres cells": 10_000.0},
         "ingest_docs_per_s": 10.0,
+        "filtered_rows": {str(share): 1100.0 for share in gates.FILTERED_SHARES},
+        "narrowest_draws": NARROWEST_DRAWS,
+        "head_check_ms": 50.0,
+        "gets_a_second": 2500.0,
+        "listing_rate": 40.0,
+        "masking_cpu_s": 12.0,
+        "part_versions": 4,
+        "merge_rates": {"vectors": 1.1e6},
+        "spend": {"H1": 10_000.0},
     }
+
+
+def _h1_line(name: str, results: dict[str, Any], model: dict[str, Any] | None = None):
+    line = gates.line_of(name, "H1")
+    return line(results, gates.Model.from_json(passing_model() if model is None else model))
 
 
 def _line(name: str, results: dict[str, Any], model: dict[str, Any] | None = None):
@@ -520,6 +631,289 @@ def test_answers_needs_enough_queries_and_the_margin() -> None:
     assert checks[f"{way}: worse"].verdict == "fail"
 
 
+@pytest.mark.parametrize("name", sorted({gate for gate, _ in gates.RUNG_LINES}))
+def test_every_h1_line_passes_a_passing_rung_and_fails_one_not_measured(name: str) -> None:
+    found = _h1_line(name, passing_h1())
+
+    assert found.verdict == "pass", [c for c in found.checks if c.verdict == "fail"]
+    assert _h1_line(name, {}).verdict == "fail"
+
+
+def test_h1_vector_growth_needs_slices_at_its_reach_and_records_the_generator() -> None:
+    results = passing_h1()
+    checks = {c.name: c for c in _h1_line("vector_growth", results).checks}
+    slope = checks["the generator's slope against the self-hosted vectors'"]
+    assert slope.verdict == "recorded"
+    assert slope.detail == "pass: 0.01 apart; the largest rung's gates may rest on it"
+
+    results["vector_growth"]["fit"]["points"] = [["self-hosted", 1e7, 9e3]]
+    results["vector_growth"]["generator_slope"] = {"verdict": "fail", "detail": "0.2 apart"}
+    found = _h1_line("vector_growth", results)
+
+    checks = {c.name: c for c in found.checks}
+    assert found.verdict == "fail"
+    assert checks["slices reach 1e+08 rows"].detail == "largest 1e+07"
+    assert checks["the generator's slope against the self-hosted vectors'"].detail.endswith(
+        "are unproven"
+    )
+    del results["vector_growth"]["generator_slope"]
+    checks = {c.name: c for c in _h1_line("vector_growth", results).checks}
+    assert checks["the generator's slope against the self-hosted vectors'"].verdict == "fail"
+
+
+def test_h1_vector_growth_records_each_checkpoints_parts_and_judges_none_on_them() -> None:
+    results = passing_h1()
+    name = "parts a partition at each checkpoint"
+
+    checks = {c.name: c for c in _h1_line("vector_growth", results).checks}
+
+    assert (checks[name].verdict, checks[name].detail) == (
+        "recorded",
+        "self-hosted 1e+05: 11, self-hosted 1e+08: 9",
+    )
+    del results["vector_growth"]["parts"]
+    found = _h1_line("vector_growth", results)
+    assert {c.name: c for c in found.checks}[name].detail == "not measured"
+    assert found.verdict == "fail"
+
+
+@pytest.mark.parametrize(
+    ("share", "draws", "check"),
+    [
+        (0.3, [_draw(0.3)] * 3, "draws"),
+        (0.1, [_draw(0.1)] * 3 + [_draw(0.106)], "shares read"),
+        (0.03, [_draw(0.03)] * 11 + [_draw(0.03, None)], "rows"),
+        (0.01, [_draw(0.01, 2000.0)] * 29, "rows"),
+    ],
+)
+def test_filtered_rows_fail_a_cell_off_its_line(share, draws, check) -> None:
+    results = passing_results()
+    [cell] = [
+        r for r in results["filtered_rows"] if r["layout"] == "proportional" and r["share"] == share
+    ]
+    cell["draws"] = draws
+
+    found = _line("filtered_rows", results)
+
+    failed = [c.name for c in found.checks if c.verdict == "fail"]
+    assert failed == [f"proportional groups at f={share:g}: {check}"]
+    assert "reprice the content search budgets" in found.then
+    assert gates.NARROW_LAYOUT not in found.then
+
+
+def test_filtered_rows_name_a_truth_past_the_ranking_apart_from_a_recall_never_reached() -> None:
+    results = passing_results()
+    [cell] = [r for r in results["filtered_rows"] if r["layout"] == "fixed" and r["share"] == 0.03]
+    cell["draws"] = [
+        *[_draw(0.03)] * 10,
+        _draw(0.03, None),
+        {**_draw(0.03, None), "past_ranking": True},
+    ]
+
+    found = _line("filtered_rows", results)
+
+    checks = {c.name: c for c in found.checks}
+    assert checks["fixed groups at f=0.03: rows"].detail == (
+        "the truth of 1 of 12 draws lies past the rows ranked"
+    )
+    assert found.then == "fixed groups at f=0.03: rank the truth deeper and run the leg again"
+    cell["draws"][-1]["past_ranking"] = False
+    found = _line("filtered_rows", results)
+    checks = {c.name: c for c in found.checks}
+    assert checks["fixed groups at f=0.03: rows"].detail == (
+        "2 of 12 draws never reached recall 0.95 in the lists probed"
+    )
+    assert "reprice the content search budgets" in found.then
+
+
+def test_filtered_rows_at_the_narrowest_take_rung_ls_draws_and_the_narrow_layout() -> None:
+    results = passing_results()
+    model = passing_model()
+    model["narrowest_draws"] = NARROWEST_DRAWS + 1
+
+    found = _line("filtered_rows", results, model)
+
+    assert found.verdict == "fail"
+    assert gates.NARROW_LAYOUT in found.then
+    del model["narrowest_draws"]
+    checks = {c.name: c for c in _line("filtered_rows", results, model).checks}
+    assert checks["fixed groups at f=0.001"].detail == (
+        "the model gives no draw count or prediction"
+    )
+    assert gates.filtered_draws(0.03, gates.Model()) == 12
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "check", "then"),
+    [
+        (
+            "threads",
+            {str(t): 640.0 / min(t, 8) for t in gates.HOSTED_THREADS},
+            "speed-up at 32 threads",
+            "split each shard's candidate work",
+        ),
+        ("head_check_ms", 60.0, "the head check", "reprice the class targets"),
+        (
+            "rounds",
+            [
+                {"round": name, "gets": 100, "cold_p99_ms": 900.0, "warm_p99_ms": 30.0}
+                for name in gates.HOSTED_ROUNDS
+            ],
+            "round heads",
+            "reprice the cold targets",
+        ),
+        ("gets_a_second", 2000.0, "GETs a second a replica", "reprice the cold targets"),
+        (
+            "burst",
+            {
+                "p99_ms": {"one": 700.0, "five": 500.0, "org": 500.0},
+                "searches": {c: 1000 for c in gates.CLASSES},
+                "partial": {c: 0 for c in gates.CLASSES},
+                "to_serve_s": None,
+            },
+            "one under a burst",
+            "raise the search service's floor",
+        ),
+        (
+            "burst",
+            {
+                "p99_ms": {c: 500.0 for c in gates.CLASSES},
+                "searches": {c: 1000 for c in gates.CLASSES},
+                "partial": {"one": 0, "five": 11, "org": 0},
+                "to_serve_s": None,
+            },
+            "five under a burst",
+            "raise the search service's floor",
+        ),
+        ("partial_answers", 1, "timed answers whole", "find why a timed search lost a part"),
+        ("failed_statements", 2, "timed answers whole", "find why a timed search lost a part"),
+    ],
+)
+def test_h1_latency_fails_each_check_past_its_line(key, value, check, then) -> None:
+    results = passing_h1()
+    results["latency"][key] = value
+
+    found = _h1_line("latency", results)
+
+    checks = {c.name: c for c in found.checks}
+    assert checks[check].verdict == "fail"
+    assert then in found.then
+
+
+def test_h1_latency_records_the_spread_the_hedges_and_a_burst_with_no_replica_added() -> None:
+    results = passing_h1()
+    results["latency"]["burst"]["to_serve_s"] = None
+    results["latency"]["cold_start"]["p99_ms"]["org"] = 99_000.0
+
+    checks = {c.name: c for c in _h1_line("latency", results).checks}
+
+    assert checks["one under a burst"].detail == "p99 500 ms against 600, 10 of 1000 partial"
+    assert checks["timed answers whole"].detail == "0 answers lost a part, 0 statements failed"
+    assert checks["added replicas serve"].detail == "no replica was added"
+    assert checks["org from a cold start"].verdict == "recorded"
+    assert checks["hedges"].detail == "1 of 10 on the replica already running"
+    assert checks["statement spread over the shards"].detail == "p99 120 ms"
+    model = passing_model()
+    del model["head_check_ms"]
+    checks = {c.name: c for c in _h1_line("latency", results, model).checks}
+    assert checks["the head check"].detail == "the model gives no line"
+
+
+def test_h1_latency_takes_a_figure_no_statement_gave_as_not_measured() -> None:
+    results = passing_h1()
+    del results["latency"]["partial_answers"]
+    results["latency"]["threads"]["32"] = None
+    rounds = results["latency"]["rounds"]
+    rounds[0]["cold_p99_ms"] = None
+    rounds[1]["warm_p99_ms"] = None
+
+    found = _h1_line("latency", results)
+
+    checks = {c.name: c for c in found.checks}
+    assert checks["32 threads"].detail == "not measured"
+    assert checks["timed answers whole"].detail == "not measured"
+    assert "speed-up at 32 threads" not in checks
+    assert checks[f"round {gates.HOSTED_ROUNDS[0]}"].detail == "not measured"
+    heads = checks[f"round {gates.HOSTED_ROUNDS[1]}"]
+    assert heads.verdict == "pass" and "warm p99 not measured" in heads.detail
+    assert found.verdict == "fail"
+
+
+def test_h1_answers_name_what_follows_each_miss() -> None:
+    results = passing_h1()
+    results["answers"]["the self-hosted model"]["set-a"]["lower"] = -4.0
+    results["answers"]["agents"] = {"verdict": "fail", "detail": "two tasks lost"}
+
+    found = _h1_line("answers", results)
+
+    assert found.then == (
+        "the self-hosted model is not the default; the cutover does not merge; swap stages "
+        "back to find the one that fails"
+    )
+    del results["answers"]["agents"]
+    checks = {c.name: c for c in _h1_line("answers", results).checks}
+    assert checks["agents' tasks"].detail == "not measured"
+
+
+@pytest.mark.parametrize(
+    ("report", "detail", "then"),
+    [
+        ({"metrics": {"query_p99_ms": 20.0}}, "a CPU run prices nothing", ""),
+        (
+            _embedder("reprice", 0.03),
+            "reprice: $0.0300 a million tokens against $0.0200 (the provider $0.0500), query "
+            "p99 20.0 ms against 30",
+            "reprice the self-hosted line",
+        ),
+        (
+            _embedder("provider", 0.06),
+            "provider: $0.0600 a million tokens",
+            "the default embedder stays the provider and the embedding line is repriced",
+        ),
+        (_embedder("slow", 0.01, 45.0), "query p99 45.0 ms against 30", "reprice the self-hosted"),
+        (_embedder("harness", 0.01), "harness: ", "run the cost run again from a faster core"),
+        (_embedder("measured", 0.01), "measured: ", "an outcome the gate does not know: measured"),
+    ],
+)
+def test_h1_embedder_judges_the_cost_runs_report_by_its_outcome(report, detail, then) -> None:
+    results = passing_h1()
+    results["embedder"] = report
+
+    found = _h1_line("embedder", results)
+
+    assert found.verdict == "fail"
+    assert detail in found.checks[0].detail
+    assert found.then.startswith(then)
+    assert set(gates.EMBEDDER_REMEDIES) == set(embedder_cost.OUTCOMES) - {"pass"}
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "check"),
+    [
+        ("hours", [{"table": "vectors", "part_versions": 5}], "part versions on vectors"),
+        ("masking_cpu_s", 30.0, "masking CPU"),
+        (
+            "patch_parts",
+            {"written": True, "applied": True, "folded": True, "rewritten_parts": 2},
+            "patch parts",
+        ),
+        ("compacted_left", 3, "no compacted row left"),
+        ("cache_drop_accepted", False, "cache-key drop accepted"),
+        ("stale_cache_keys", 2, "no replaced part's key cached"),
+        ("merge_rates", {"vectors": 1.0e5}, "merge rate of vectors"),
+    ],
+)
+def test_erasure_passes_fail_each_check_past_its_line(key, value, check) -> None:
+    results = passing_results()
+    results["erasure_passes"][key] = value
+
+    found = _line("erasure_passes", results)
+
+    assert {c.name for c in found.checks if c.verdict == "fail"} == {check}
+    stale = "a cached key that outlives its part takes the support path"
+    assert (stale in found.then) == (key == "stale_cache_keys")
+
+
 @pytest.mark.parametrize(
     ("name", "key", "value"),
     [
@@ -537,6 +931,26 @@ def test_answers_needs_enough_queries_and_the_margin() -> None:
                 ]
             },
         ),
+        (
+            "visibility",
+            "visibility",
+            {
+                "vector_p99_s": 300.0,
+                "write_p99_ms": 400.0,
+                "holder_killed": {"code": "writer_starting", "refused_s": 9.0, "retried": True},
+            },
+        ),
+        (
+            "permissions",
+            "permissions",
+            {
+                "drained_s": 1200.0,
+                "gap_fails_closed": False,
+                "reset_fails_closed": True,
+                "listing_rate": 50.0,
+            },
+        ),
+        ("migration", "migration", {"hours": 30.0, "trained": True, "codes_written": True}),
     ],  # fmt: skip
 )
 def test_lines_fail_a_measured_figure_past_them(name, key, value) -> None:
@@ -558,7 +972,9 @@ def test_statements_need_the_models_table() -> None:
 def test_the_rung_table() -> None:
     local, h1, h2, h3 = (gates.RUNGS[r] for r in ("L", "H1", "H2", "H3"))
 
-    assert set(local.gates) == set(gates.LINES) | {"dimensions", "vocabulary"}
+    assert set(local.gates) - {"dimensions", "vocabulary"} <= set(gates.LINES)
+    assert all(gates.line_of(name, "H1") is not None for name in h1.gates)
+    assert {gate for gate, _ in gates.RUNG_LINES} <= set(h1.gates)
     assert {"cost", "lexical", "restore", "backup", "org_fanout"} <= set(h2.gates)
     assert "cost" not in h1.gates and "cost" not in h3.gates
     assert "latency" in h2.gates and "latency" not in h3.gates
@@ -630,11 +1046,42 @@ def test_judge_fails_a_rung_with_nothing_measured_and_passes_a_measured_one(monk
 
 
 def test_judge_fails_a_gate_this_harness_has_no_line_for() -> None:
-    found = {r.gate: r for r in gates.judge(gates.RUNGS["H1"], passing_results(), gates.Model())}
+    found = {r.gate: r for r in gates.judge(gates.RUNGS["H2"], passing_results(), gates.Model())}
 
-    assert found["filtered_rows"].verdict == "fail"
-    assert found["filtered_rows"].checks[0].detail == "this harness has no line for it yet"
-    assert found["permissions"].verdict == "held"
+    assert found["org_fanout"].verdict == "fail"
+    assert found["org_fanout"].checks[0].detail == "this harness has no line for it yet"
+    assert found["backup"].verdict == "fail"
+
+
+def test_judge_h1_on_its_own_lines_with_the_spend_beside_them(monkeypatch) -> None:
+    monkeypatch.setattr(gates.Need, "held", lambda self: self.module is not None)
+    model = gates.Model.from_json(passing_model())
+
+    found = {r.gate: r for r in gates.judge(gates.RUNGS["H1"], passing_h1(), model)}
+
+    assert gates.rung_verdict(list(found.values())) == "pass", [
+        (r.gate, c) for r in found.values() for c in r.checks if c.verdict == "fail"
+    ]
+    assert {found[g].verdict for g in ("permissions", "erasure_passes", "migration")} == {"held"}
+    assert "32 threads" in {c.name for c in found["latency"].checks}
+    assert found["spend"].checks[0].detail == (
+        "$9,000 over 30.0 h against the line's $10,000 (rung H1, real corpus: $6,000; rung H1, "
+        "generator corpus: $3,000)"
+    )
+    assert "spend" not in {r.gate for r in gates.judge(gates.RUNGS["L"], passing_h1(), model)}
+
+
+def test_spend_not_logged_fails_and_no_line_says_so() -> None:
+    model = gates.Model.from_json({})
+
+    assert gates.spend("H1", {}, model).checks[0].detail == "not measured"
+    kept = {"what": "services kept for the rung's suites", "hours": 0.5, "dollars": 6.0}
+    found = gates.spend("H1", {"spend": [{"hours": 1.0, "dollars": 300.0}, kept]}, model)
+    assert (found.verdict, found.checks[0].detail) == (
+        "recorded",
+        "$306 over 1.5 h, no line in the model (a run: $300; services kept for the rung's "
+        "suites: $6)",
+    )
 
 
 def test_outcome_with_no_check_fails_and_then_only_on_a_fail() -> None:
@@ -652,4 +1099,8 @@ def test_model_reads_its_file() -> None:
     assert model.lexical_cpu_ms == (2.0, 3.0)
     assert model.cost_lines == {"storage": 30_000.0, "Postgres cells": 10_000.0}
     assert model.ingest_docs_per_s == 10.0
+    assert model.filtered_rows[0.001] == 1100.0
+    assert (model.narrowest_draws, model.part_versions) == (NARROWEST_DRAWS, 4)
+    assert model.merge_rates == {"vectors": 1.1e6}
+    assert model.spend == {"H1": 10_000.0}
     assert gates.Model.from_json({}) == gates.Model()

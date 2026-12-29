@@ -246,7 +246,7 @@ burst raised with the rate cut records both.
 | `loom.namespaces` | `writer_proposals` | `per_value` ('' widening, required restrictive; another value unclassified) | namespace | `namespace.register` | 411 |
 | `loom.org_admins` | the row | `presence` (set widens) | org | `org.admin.add` | 279 |
 | `loom.org_admins` | `revoked_at` | `presence` (set restricts) | org | `org.admin.add` | 279 |
-| `loom.org_public_grants` | `enabled` | `flag_off_restrictive` | org | `org.set_public_grants` | 520 |
+| `loom.org_public_grants` | `enabled` | `flag_off_restrictive` | org | `org.set_public_grants` | 521 |
 | `loom.org_retention` | `retention_days` | `limit` (lower restricts; 0 is no limit) | org | `org.set_retention` | 279 |
 | `loom.principal_groups` | `deleted` | `flag_on_restrictive` | org | `/scim/v2/Groups` | 279 |
 | `loom.principal_groups` | `members` | `set_diff` (an added item widens) | org | `/scim/v2/Groups` | 279 |
@@ -321,9 +321,9 @@ person it served.
 | `collections` | collection restored, or attached under a parent that widens its reach | Documents | a collection admin moves it again (`collection.move`) or restores it (`collection.create`) | no |
 | `delegation_consents` | consent to a bot given or widened | — | the person accepts the bot's next consent link (`delegation.grant`) | yes |
 | `delegation_consents.admin_group` | group consent to a bot given or widened | — | an org admin sets the group consent again (`delegation.admin_consent.set`) | no |
-| `knowledge_group_members` | source group member added | Document sources | the source's next sync lists the members again; a namespace admin can sync now (`knowledge.source.sync_now`) | no |
-| `knowledge_source_rules` | exclusion rule removed | Document sources | a namespace admin removes the rule again (`knowledge.source.set_rules`) | no |
-| `knowledge_sources` | source opened, declared, resumed, kept or designated the org's identity source | Document sources | a namespace admin sets the source's access or declared rights again, or resumes it (`knowledge.source.update`, `knowledge.source.worker_assign`); a source the restore removed again is added again (`knowledge.source.add`); an org admin designates the identity source again (`org.set_identity_source`) | no |
+| `knowledge_group_members` | source group member added | Documents | the source's next sync lists the members again; a namespace admin can sync now (`knowledge.source.sync_now`) | no |
+| `knowledge_source_rules` | exclusion rule removed | Documents | a namespace admin removes the rule again (`knowledge.source.set_rules`) | no |
+| `knowledge_sources` | source opened, declared, resumed, kept or designated the org's identity source | Documents | a namespace admin sets the source's access or declared rights again, or resumes it (`knowledge.source.update`, `knowledge.source.worker_assign`); a source the restore removed again is added again (`knowledge.source.add`); an org admin designates the identity source again (`org.set_identity_source`) | no |
 | `legal_holds` | legal hold released or narrowed | Holds and erasures → Legal holds | a namespace admin releases the hold again (`knowledge.legal_hold.release`), or takes its targets out again (`knowledge.legal_hold.update`) | no |
 | `machine_identities` | bot widened | — | a platform admin runs `loom bot create --replace` with the bot's settings (`/v1/admin/bots.create`) | no |
 | `namespace_grants` | access granted | — | a namespace admin grants it again from the namespace's members (`grants.create`) | no |

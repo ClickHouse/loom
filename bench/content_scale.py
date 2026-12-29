@@ -9,25 +9,43 @@ H2, H3), fits each figure's growth and judges every gate against its line.
                                   vectors in V (an .npy of unit rows, read with the queries
                                   in Q) and of the generator, the generator's calibration
                                   and check, and the vector-growth section of a rung's
-                                  results: the shared-slope fits; no server
+                                  results: the shared-slope fits; no server. Its points go
+                                  to F's .npz
     run    --rung L --rig F --out F
                                   rung L's load and searches on a stack of the ladder's own
                                   (`content_scale_load`), its corpus drawn from the
                                   generator the rig checked; the end-to-end and cold
                                   sections of its results, saved after each row
-    judge  --rung R --results F... --model M
+    run    --rung H1 --out F --writer W --search S --approve-spend ...
+                                  rung H1's load and legs on services of the ladder's own
+                                  (`content_scale_hosted`): the filtered-rows, latency and
+                                  spend sections, and the growth points in F's .npz, each
+                                  saved as it is measured
+    drop   --results F            the services a run kept for the rung's suites
+                                  (`--keep-services`) stopped and deleted, and the hours
+                                  they were kept added to F's spend
+    growth --points P... [--rig F] --out F
+                                  the vector-growth section from every source's points: the
+                                  shared-slope fit, the generator pooled only if the rig's
+                                  check passed, the generator's slope against the
+                                  self-hosted vectors' over the sizes both were measured at,
+                                  and each hosted checkpoint's parts a partition
+    judge  --rung R --results F... --model M [--section NAME=F...]
                                   every gate of R on the recorded sections (merged from
-                                  each file), exit 1 on a fail
+                                  each file, and each NAME read whole from its F), exit 1 on
+                                  a fail
 
-A hosted rung refuses to start without its services' endpoints and the approval of its
-spend, and creates nothing; this harness runs rung L, and each hosted rung's legs come with
-its own change. Every run, the local one included, reads and writes only a stack of the
-ladder's own. `rig` and `run` measure: they are benchmark runs, not tests.
+A hosted rung refuses to start without its services' endpoints, the approval of its spend
+and what its spend and its services' drop need, and creates nothing; this harness runs
+rungs L and H1, and each later rung's legs come with its own change. Every run, the local
+one included, reads and writes only a stack of the ladder's own. `rig` and `run` measure:
+they are benchmark runs, not tests.
 
 The model file holds the lines measured or priced before this harness
 (`content_scale_gates.Model`): the planning line, the vector leg's scoped p99, the lexical
 leg's cost fit, the statement counts per op, the scanned bytes a chunk, the cost model's
-other lines and the reference ingest rate.
+other lines, the reference ingest rate and the hosted rungs' lines, rung L's draw count at
+the narrowest share among them.
 """
 
 from __future__ import annotations
@@ -171,6 +189,7 @@ def rig(args: argparse.Namespace) -> int:
         },
     }
     Path(args.out).write_text(json.dumps(out, indent=2) + "\n")
+    save_points(points_path(args.out), [(p, {"rung": "rig"}) for p in points])
     print(json.dumps(out["vector_growth"], indent=2))
     return 0
 
@@ -186,6 +205,66 @@ def _fit_json(f: fits.SlopeFit) -> dict[str, Any]:
         "left_out": list(f.left_out),
         "proven": f.proven,
     }
+
+
+def points_path(out: str) -> Path:
+    """Where a run whose results go to `out` keeps its points."""
+    return Path(out).with_suffix(".npz")
+
+
+def save_points(path: Path, points: Sequence[tuple[fits.Point, Mapping[str, Any]]]) -> None:
+    """Each point's records under its index, and an index of each one's source, size and
+    facts (its rung, the slice's rows, lists and parts), in one compressed file."""
+    index = [{**meta, "source": p.source, "n": p.n} for p, meta in points]
+    records: dict[str, Any] = {str(i): p.records for i, (p, _) in enumerate(points)}
+    records["index"] = np.asarray(json.dumps(index))
+    np.savez_compressed(path, **records)
+
+
+def load_points(path: str | Path) -> list[tuple[fits.Point, dict[str, Any]]]:
+    with np.load(path) as found:
+        index = json.loads(str(found["index"]))
+        return [
+            (fits.Point(m["source"], float(m["n"]), found[str(i)]), m) for i, m in enumerate(index)
+        ]
+
+
+def growth(args: argparse.Namespace) -> int:
+    """The vector-growth section from the points of every file: the fit of the rows for
+    recall 0.95 over every source, the generator's slope against the self-hosted vectors'
+    over the sizes both were measured at, and each hosted checkpoint's parts a partition."""
+    found = [pm for path in args.points for pm in load_points(path)]
+    checks = json.loads(Path(args.rig).read_text())["generator_check"] if args.rig else []
+    passed = bool(checks) and all(c["verdict"] == "pass" for c in checks)
+    name, stat = f"rows for recall {TARGET_RECALLS[0]:g}", fits.rows_for_recall(TARGET_RECALLS[0])
+    fit = fits.fit(name, [p for p, _ in found], statistic=stat, generator_passed=passed)
+    section: dict[str, Any] = {"fit": _fit_json(fit)}
+    # The rig's points are at sizes of their own: the two sources' slopes are compared over
+    # the hosted runs' checkpoints.
+    slope = generator_slope([p for p, m in found if m.get("rung") != "rig"], stat)
+    if slope is not None:
+        section["generator_slope"] = {"verdict": slope.verdict, "detail": slope.detail}
+    layouts = sorted((p.source, p.n, m["parts"]) for p, m in found if "parts" in m)
+    if layouts:
+        section["parts"] = [{"source": s, "n": n, "parts": k} for s, n, k in layouts]
+    out = {"vector_growth": section}
+    Path(args.out).write_text(json.dumps(out, indent=2) + "\n")
+    print(json.dumps(out, indent=2))
+    return 0
+
+
+def generator_slope(points: Sequence[fits.Point], stat: fits.Statistic) -> fits.Check | None:
+    """The generator's slope against the self-hosted vectors', each fit alone over the
+    sizes both sources were measured at; None when either source has no point."""
+    by = {s: [p for p in points if p.source == s] for s in (fits.SELF_HOSTED, fits.GENERATOR)}
+    if not all(by.values()):
+        return None
+    common = {p.n for p in by[fits.SELF_HOSTED]} & {p.n for p in by[fits.GENERATOR]}
+    real, generated = (
+        fits.fit(source, [p for p in found if p.n in common], statistic=stat, generator_passed=True)
+        for source, found in by.items()
+    )
+    return fits.same_slope(real, generated)
 
 
 def merged(paths: Sequence[str]) -> dict[str, Any]:
@@ -204,7 +283,11 @@ def merged(paths: Sequence[str]) -> dict[str, Any]:
 def judge(args: argparse.Namespace) -> int:
     rung = gates.RUNGS[args.rung]
     model = gates.Model.from_json(json.loads(Path(args.model).read_text()) if args.model else {})
-    found = gates.judge(rung, merged(args.results), model)
+    results = merged(args.results)
+    for named in args.section or ():
+        name, _, path = named.partition("=")
+        results[name] = json.loads(Path(path).read_text())
+    found = gates.judge(rung, results, model)
     for r in found:
         print(f"{r.gate}: {r.verdict}" + (f" -> {r.then}" if r.then else ""))
         for c in r.checks:
@@ -235,10 +318,16 @@ def _refused(args: argparse.Namespace) -> str | None:
     endpoints = (
         {"writer": args.writer, "search": args.search} if args.writer and args.search else {}
     )
-    why = gates.hosted_refusal(rung, endpoints, args.approve_spend) or gates.refusal(rung)
+    why = gates.hosted_refusal(rung, endpoints, args.approve_spend)
     if why is None and rung.hosted:
-        why = f"rung {rung.name}'s legs are not in this harness yet"
-    return why
+        if rung.name not in gates.LEGS:
+            return f"rung {rung.name}'s legs are not in this harness yet"
+        from bench import content_scale_hosted
+
+        why = content_scale_hosted.refusal(args)
+    if why is None and not rung.hosted and not args.rig:
+        why = "rung L draws its corpus from the generator a rig checked: --rig"
+    return why or gates.refusal(rung)
 
 
 def _saver(path: Path) -> Callable[[dict[str, Any]], None]:
@@ -258,6 +347,19 @@ def run(args: argparse.Namespace) -> int:
     if why is not None:
         print(f"refused: {why}", file=sys.stderr)
         return 2
+    if args.rung == "L":
+        return _rung_l(args)
+    from bench import content_scale_hosted
+
+    out, points = Path(args.out), points_path(args.out)
+    asyncio.run(
+        content_scale_hosted.rung_h1(args, _saver(out), lambda found: save_points(points, found))
+    )
+    print(f"wrote {args.out} and {points}")
+    return 0
+
+
+def _rung_l(args: argparse.Namespace) -> int:
     from bench import content_scale_run
 
     try:
@@ -290,6 +392,29 @@ def run(args: argparse.Namespace) -> int:
     return 0
 
 
+def drop(args: argparse.Namespace) -> int:
+    """The services a run kept for its rung's suites stopped and deleted, and the hours
+    they were kept added to its results' spend."""
+    from bench import content_scale_hosted
+
+    out = Path(args.results)
+    results = json.loads(out.read_text())
+    why = content_scale_hosted.drop_refusal(results)
+    if why is not None:
+        print(f"refused: {why}", file=sys.stderr)
+        return 2
+    left = asyncio.run(content_scale_hosted.drop_kept(results))
+    _saver(out)(results)
+    if left:
+        print(f"services NOT dropped, drop them by hand: {', '.join(left)}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _checkpoints(value: str) -> tuple[int, ...]:
+    return tuple(int(float(x)) for x in value.split(","))
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -305,7 +430,11 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--out", required=True)
     s = sub.add_parser("run")
     s.add_argument("--rung", choices=sorted(gates.RUNGS), default="L")
-    s.add_argument("--rig", required=True, help="the rig's output: the generator it checked")
+    s.add_argument(
+        "--rig",
+        help="the rig's output: the generator it checked, rung L's corpus and a hosted "
+        "rung's generator corpus",
+    )
     s.add_argument("--writer", help="the shard's writer service, host:port")
     s.add_argument("--search", help="the shard's search service, host:port")
     s.add_argument("--database", default="content_ladder")
@@ -317,7 +446,12 @@ def parser() -> argparse.ArgumentParser:
         default=200,
         help="documents a write holds, all of one namespace, split over its writer buckets",
     )
-    s.add_argument("--in-flight", type=int, default=8, help="writes run at once")
+    s.add_argument(
+        "--in-flight",
+        type=int,
+        default=8,
+        help="writes run at once: of one namespace at rung L, of a batch's namespaces at H1",
+    )
     s.add_argument(
         "--resume",
         action="store_true",
@@ -333,18 +467,53 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--approve-spend", action="store_true", help="a hosted rung's spend is approved")
     s.add_argument("--seed", type=int, default=0)
     s.add_argument("--out", required=True)
+    h = s.add_argument_group("a hosted rung (content_scale_hosted)")
+    h.add_argument("--corpus", choices=("real", "generator"), default="real")
+    h.add_argument("--texts", help='the real corpus: a JSONL file of {"text": ...} documents')
+    h.add_argument("--leg", action="append", choices=gates.LEGS["H1"], help="every leg by default")
+    h.add_argument("--checkpoints", type=_checkpoints, help="the growth slice's rows, a,b,...")
+    h.add_argument("--model", help="the model file: rung L's draw count at f = 0.001")
+    h.add_argument("--training-wait", type=float, default=6 * 3600.0, help="seconds")
+    h.add_argument(
+        "--embed-concurrency", type=int, default=8, help="embedding calls at once a batch"
+    )
+    h.add_argument("--latency-queries", type=int, default=40)
+    h.add_argument("--burst-concurrency", type=int, default=64)
+    h.add_argument("--burst-seconds", type=float, default=300.0)
+    h.add_argument("--hourly-usd", type=float, help="the services' and the embedder's price")
+    h.add_argument("--cloud-org", help="the ClickHouse Cloud organization of the services")
+    h.add_argument("--service", action="append", help="a service id dropped on exit")
+    h.add_argument(
+        "--keep-services",
+        action="store_true",
+        help="keep the services for the rung's suites; `drop` drops them afterwards",
+    )
+    s = sub.add_parser("drop")
+    s.add_argument("--results", required=True, help="the results of a run that kept them")
+    s = sub.add_parser("growth")
+    s.add_argument("--points", action="append", required=True)
+    s.add_argument("--rig", help="the rig's results, whose generator check decides pooling")
+    s.add_argument("--out", required=True)
     s = sub.add_parser("judge")
     s.add_argument("--rung", choices=sorted(gates.RUNGS), default="L")
     s.add_argument("--results", action="append", required=True)
     s.add_argument("--model")
+    s.add_argument("--section", action="append", help="NAME=FILE: a section read whole")
     s.add_argument("--verbose", action="store_true")
     return p
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parser().parse_args(argv)
-    command = {"plan": plan, "rig": rig, "run": run, "judge": judge}[args.command]
-    return command(args)
+    commands = {
+        "plan": plan,
+        "rig": rig,
+        "run": run,
+        "drop": drop,
+        "growth": growth,
+        "judge": judge,
+    }
+    return commands[args.command](args)
 
 
 if __name__ == "__main__":

@@ -902,10 +902,17 @@ async def _live_grant_rows(
     under each spelling the gate admits the person by, matched in any case. An
     address no verified account holds (`unheld`, returned beside the rows) and
     that never held a row here also takes the live rows of the unverified
-    accounts naming it (`aliases.spellings`). The public principal's rows are its own:
-    a revoke of `public` takes them alone, and a revoke of a person tied to the spelling
-    `public` leaves them."""
-    from server.auth.aliases import grant_spellings, spellings, verified_tie
+    accounts naming it (`aliases.spellings`), and is refused with 409 when more pairs
+    name it than that read takes: no row is taken on a part of them. The public
+    principal's rows are its own: a revoke of `public` takes them alone, and a revoke of
+    a person tied to the spelling `public` leaves them."""
+    from server.auth.aliases import (
+        WHOLE_TIE_ROWS,
+        TooManySpellings,
+        grant_spellings,
+        spellings,
+        verified_tie,
+    )
 
     if is_public(subject):
         return await _rows_under(org, namespace, [PUBLIC]), False
@@ -921,7 +928,15 @@ async def _live_grant_rows(
     if await grants_repo.stored_spellings(org, namespace, verified, rows="all"):
         return [], unheld  # revoked already: a retry takes nothing more
     seen = {s.lower() for s in verified}
-    reached = grant_spellings(subject, await spellings(org, subject))
+    try:
+        reached = grant_spellings(subject, await spellings(org, subject))
+    except TooManySpellings as e:
+        raise PreconditionFailedError(
+            f"more than {WHOLE_TIE_ROWS:,} pairs of handle and address name this address, "
+            "more than the revoke reads, and it holds no grant of its own here: no grant is "
+            "revoked; revoke each account's grant by the subject `grants.list` shows",
+            reason="too_many_spellings",
+        ) from e
     others = [s for s in reached if s.lower() not in seen]
     return await _rows_under(org, namespace, others), unheld
 

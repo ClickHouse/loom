@@ -1681,6 +1681,40 @@ which no search reads.
 `loom doctor`'s `vector_copy` line reads `complete` once the ledger records the
 migration.
 
+## Retired versions across an embedding rebuild
+
+A read finds a document version retired, a replaced one or a deleted document's, by a
+row of `loom.chunk_supersessions` under the model label of the chunk rows it reads. An
+embedding rebuild publishes every chunk row under its target's label, and this release's
+rebuild writes each retirement again under that label before it publishes
+([publication](../architecture/provider-reconfiguration.md#publication-primitives)).
+
+- **The upgrade.** Migration 520 (`520_chunk_retirements_under_chunk_labels.sql`)
+  writes, under each label the chunk rows hold, the retirements whose rows are under a
+  label no chunk row holds, and nothing where the chunk rows hold every retirement's
+  label. It writes only from rows the table holds: a retirement whose row the
+  retired-version purge deleted is not written again.
+- **Model changes.** Save none until every replica runs this release: the previous
+  release's embedding rebuild writes no retirement under its target's label. A replica
+  of this release takes no part in a model change while an older one serves: it neither
+  drains for it nor runs its steps, so a change saved during the rollout waits, its
+  model work held, until the last older replica stops. Start no replica of the previous
+  release while a change is pending: it can run the steps this release leaves. A rebuild
+  carries the retirements when this release takes its snapshot or publishes it, and
+  carries none when the previous release does both. Where a replica of the previous
+  release did start while a change is pending, stop it before the rebuild publishes:
+  this release goes on from the step the rebuild reached and carries when it publishes.
+  Where the previous release takes the snapshot and publishes with no replica of this
+  release serving, between `loom migrate` and the first replica of this release or after
+  a rollback of every replica, keep every retirement row before the change is saved
+  (`loom settings set knowledge_retired_version_purge_seconds 0`), run the `INSERT` of
+  the migration file again once the change has committed, with the database
+  `LOOM_CH_DATABASE` sets in place of `loom`, and then set the purge window back. Where
+  it published a change it took over, that setting is refused until the change commits:
+  set it and run the `INSERT` as soon as it has. A retirement row the purge deleted
+  first is not written again. The table replaces on its key, so the statement adds the
+  rows that are missing and may run more than once.
+
 ## Run reads
 
 Migration 373 creates `loom.run_reads`, a run's record of the namespaces it read
@@ -1860,24 +1894,24 @@ held back for a reason the dashboard does not know, and the CLI prints the code.
 
 From this release a grant to `public` serves only while its org's public grants are on
 ([public grants](../features/namespaces-and-sharing.md#public-grants)), and every org
-starts off: migration 520 adds `loom.org_public_grants`, and an org with no row is off.
+starts off: migration 521 adds `loom.org_public_grants`, and an org with no row is off.
 After the upgrade, each collection granted to `public` and each repository whose audience
 grants name `public` stays stored but opens nothing on this build, and a new grant to
 `public` is refused 403 `public_grants_off`, until an org admin turns the switch on. A
-replica of the previous build reads no switch and serves every public grant, so the
-switch takes effect everywhere once no such replica serves. Before upgrading, an org that
-relies on its public grants lists what holds one, then turns the switch on once the new
-build serves:
+replica of the previous build reads no switch: it serves every public grant, and accepts
+a new one, which opens nothing on this build while the switch is off. The switch takes
+effect everywhere once no such replica serves. Before upgrading, the second statement in
+[the reserved subject `public`](#the-reserved-subject-public) lists the collections
+granted to `public`. Once the new build serves, an org that relies on its public grants
+reads how many collections and repositories hold one, and turns the switch on:
 
 ```bash
 loom call org.public_grants org=<org>
 loom call org.set_public_grants org=<org> enabled=true reason="<why>"
 ```
 
-`org.public_grants` answers how many collections and repositories hold a grant to
-`public`. Turning the switch on takes an org admin signed in themselves, or a platform
-admin; any org admin turns it off. A rollback leaves the table, which the previous build
-ignores.
+Turning the switch on takes an org admin signed in themselves, or a platform admin; any
+org admin turns it off. A rollback leaves the table, which the previous build ignores.
 
 ## The speaker erasure request
 

@@ -162,7 +162,7 @@ Agent(org="", namespace="", agent=None, *, base_url=None, api_key=None, timeout_
 | Argument                    | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `org`, `namespace`, `agent` | The identity stamped on every call; see [Identity defaults](#identity-defaults) for what may be left empty. `user_id`, `session_id` and `run_id` are per call (the wire's `"-"` when omitted).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `timeout_s`                 | Per-attempt timeout. Unset, it is 60 s, and an op the server declares a longer client timeout for (`OpSpec.client_timeout_s` in `loom.ops`) waits that long for its answer: 300 s for `memory.redact`, `erasure.request`, `collection.delete`, `knowledge.move`, `knowledge.restore`, `knowledge.source.worker_preview` and `erasure.export`. A set `timeout_s` applies to every op, these included, except in a method that sets its own (`agent.tasks.pull`, `agent.tasks.stream`, `agent.tasks.updates`, `agent.mentor`, `agent.guide`); a per-call `timeout_s` changes one call alone.                                                                                                                                                                                                                    |
+| `timeout_s`                 | Per-attempt timeout. Unset, it is 60 s, and an op the server declares a longer client timeout for (`OpSpec.client_timeout_s` in `loom.ops`) waits that long for its answer: 300 s for `memory.redact`, `erasure.request`, `collection.delete`, `knowledge.move`, `knowledge.restore`, `knowledge.source.worker_preview`, `erasure.export` and `knowledge.synthesize`. A set `timeout_s` applies to every op, these included, except in a method that sets its own (`agent.tasks.pull`, `agent.tasks.stream`, `agent.tasks.updates`, `agent.mentor`, `agent.guide`); a per-call `timeout_s` changes one call alone.                                                                                                                                                                                            |
 | `profile`                   | The `loom login` session to use, on the server it signed in to; not combined with `api_key` or another `base_url` ([Credentials](#credentials)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `auth`                      | A login object, `MachineLogin` (`loom.machine`) or `StoredLogin` (`loom.credentials`), that is the credential: it sends and renews its own token, and no `api_key`, `LOOM_API_KEY`, bot, session or token file is read. Its server must be the `base_url` (else `LOOM_BASE_URL`, else localhost); a login for another server, or `auth` with `api_key` or `profile`, raises `ValueError` before any request.                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `consumer`                  | The product this process speaks for; stamped on every body that does not name its own and stored on the ledgers. `""` stamps nothing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -970,19 +970,25 @@ SDK's, which writes such numbers differently. The blocking twin is
   cost money. The range, and the fact that `count_documents` and `filter_documents`
   read the whole store while retrieval is capped at 100 chunk candidates, are in
   [Haystack](../features/integrations/frameworks.md#haystack).
-- `loom.integrations.dspy.LoomKnowledgeRetriever(agent)` and
-  `LoomMemoryRetriever(agent, user_id=...)` are DSPy retrievers over
-  `knowledge.search` and `memory.search`: calling one returns a `dspy.Prediction`
-  with `passages`, `sources`, `scores` and `metadata`, and `as_tool()` hands the
-  search to `dspy.ReAct`; install the `[dspy]` extra. A call needs a `SyncAgent`,
-  `acall` takes either agent.
+- `loom.integrations.dspy.LoomKnowledgeRetriever(agent)`,
+  `LoomMemoryRetriever(agent, user_id=...)` and `LoomCodeRetriever(agent)` are DSPy
+  retrievers over `knowledge.search`, `memory.search` and `code.search`: calling one
+  returns a `dspy.Prediction` with `passages`, `sources`, `scores` and `metadata`, and
+  `as_tool()` hands the search to `dspy.ReAct`. `LoomSaveLesson(agent).as_tool()` saves
+  one lesson with `memory.set`. Install the `[dspy]` extra. A call needs a `SyncAgent`,
+  `acall` takes either agent. The code retriever sends a blank org and no namespace, so
+  ClickHouse Loom fills the deployment's code namespace.
 - `loom.integrations.openai_agents.loom_tools(agent, user_id=...)` returns
   `AgentTools` as OpenAI Agents SDK `FunctionTool`s, and
   `LoomSession(agent, session_id, user_id=...)` is its `Session`, the history kept as
   episodic memories; install the `[openai-agents]` extra.
 - `loom.integrations.crewai.LoomCrewMemory(agent=...)` is a CrewAI `Memory`
   over a `SyncAgent`: `recall` is `memory.search`, a task's output goes to
-  `memory.set_from_messages`; install the `[crewai]` extra.
+  `memory.set_from_messages`. `loom_tools(agent, user_id=..., code_namespace=...)`
+  returns `BaseTool`s: `loom_search_documents` (`knowledge.search`), `loom_search_code`
+  (`code.search` of one code namespace) and `loom_save_memory` (one `memory.set`);
+  install the `[crewai]` extra
+  ([CrewAI](../features/integrations/crewai.md)).
 - `loom.integrations.autogen.LoomMemory(agent, user_id=...)` implements
   AutoGen's `Memory` protocol over `memory.set` and `memory.search`; install
   the `[autogen]` extra.
@@ -1026,7 +1032,14 @@ SDK's, which writes such numbers differently. The blocking twin is
   memory service: its recall processor adds the `memory.search` matches of the
   turn's user text to the shared `LLMContext`, and its capture processor sends
   the completed turn to `memory.set_from_messages`; install the `[pipecat]`
-  extra.
+  extra. The package
+  [`pipecat-clickhouse-loom`](../../integrations/pipecat-clickhouse-loom/README.md)
+  publishes those same classes.
+- `loom.integrations.semantic_kernel.loom_plugin(agent, user_id=..., code_namespace=...)`
+  is a Semantic Kernel `KernelPlugin` named `Loom`: the memory verbs, a document search,
+  and the code index tool when `code_namespace` is set. Pass it as `plugins` on a
+  `ChatCompletionAgent`, or add it with `kernel.add_plugin`. Install the
+  `[semantic-kernel]` extra.
 
 The recall callbacks and knowledge readers of the LangChain, LlamaIndex, Haystack, DSPy,
 CrewAI, AutoGen, AG2, Microsoft Agent Framework, Google ADK and Pipecat adapters read

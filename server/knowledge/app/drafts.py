@@ -139,6 +139,10 @@ class Proposal:
     metadata: str  # JSON, keys sorted, as loom.documents stores it
     change_note: str
     expected_draft_sha256: str | None
+    # The class the draft row stores: the one the write would store over the document
+    # the draft is held over (`writes._stored_class`), so a draft that holds a live
+    # document's text holds no weaker class than that document.
+    source_class: str
     replaces: tuple[str, ...] | None = None  # as sent; None when not sent
     derived_from: str = ""  # JSON as sent; '' when not sent
     # Who wrote the text and how its writer knows it, the class as the write sent it
@@ -493,7 +497,8 @@ async def _dry_run(
     doc = documents_repo.row_of(
         documents_repo.build_document_row(
             prior=prior,
-            **{k: stamp[k] for k in ("agent", "user_id", "session_id", "actor", "source_class")},
+            **{k: stamp[k] for k in ("agent", "user_id", "session_id", "actor")},
+            source_class=p.source_class,
             org=org,
             namespace=namespace,
             source_uri=source_uri,
@@ -560,7 +565,7 @@ def _draft_row(
         content=p.content,
         tags=p.tags,
         metadata=p.metadata,
-        source_class=stamp["source_class"],
+        source_class=p.source_class,
         content_sha256=sha,
         change_note=p.change_note,
         base_revision=live.revision if live.exists else 0,
