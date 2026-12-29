@@ -1804,6 +1804,15 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   (`id_namespace.one_reached_holder`, so a soft-deleted collection or an unverified grant
   refuses) and admits the row, else answers missing. `namespace_for_id` itself is
   unchanged, so an update, verify or review by id answers a mirror decision as missing.
+- **Sensitive reads.** The `memory.sensitive_read` row of a read of a `high` per-item
+  decision by key, by id or through its history is filed under the collection, and its
+  `row_labels` names the item it governs from (`audit_label.item_entry`). `audit.list`,
+  `erasure.export`, a namespace snapshot's audit tail and the audit chain of
+  `memory.lineage` serve the row only to a caller that item's current list admits, on
+  its own read under no audience, as the decision is read, so a viewer of the collection
+  the list leaves out is served neither the row nor the decision's key or id. A page of
+  `audit.list` is still paged by the rows it read, such a row among them, as the paging
+  rule of [audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows) says.
 - **Lists.** A list reads the collection's page, then at most twice its `limit` (1,000 at
   most) of the mirror's decisions that match the same filters, from the position its
   `mirror_cursor` carries, admits them in one batch and merges them newest first, the
@@ -1875,6 +1884,14 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   orphaned: no reader is admitted to it, and its collection's admins may delete it
   ([the orphaned purge](#the-orphaned-purge)). A later version carries `origin_item`
   forward.
+- **Rolling window.** A per-item source whose copies a rolling window bounds mines nothing
+  (`mining.refusal`, `mining.window_refuses`). The decisions it mined into the mirror
+  before the window applied, while an org admin's terms attestation held, say, are
+  stamped `rolling_expired` by the governance pass's rolling leg, as a rolling source's
+  decisions in its namespace are: the leg reads the mirror's edges of the source's name
+  whose address ends in its id, and the cascade decides each by the rules of
+  [terms causes](#terms-causes), which purge it rather than hand it to another item
+  ([rolling sources](source-governance.md#rolling-sources)).
 - **Chat notices.** A per-item chat source's channels are held to the notice its
   members were told as any chat source's are: its notice names mining by the switch in
   its controls, and turning that switch on holds each read channel told a notice without

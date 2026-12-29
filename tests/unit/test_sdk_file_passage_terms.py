@@ -636,3 +636,39 @@ def test_reported_recipient_can_have_a_modifier_and_repeat_the_input() -> None:
 )
 def test_spacing_cannot_turn_ambiguous_delivery_into_an_answer(phrase: str) -> None:
     assert not _audio(query=_DELIVERY.replace("monitor receive", phrase))
+
+
+def test_repeated_spellings_keep_each_offset_and_the_preceding_term() -> None:
+    memo: dict[str, file_passage_terms._Spelling] = {}
+    line = "Api apiKey 42 planÉ x_id apiKey"
+    want = [
+        ("api", 0),
+        ("@apikey", 4),
+        ("api", 4),
+        (":api key", 4),
+        ("key", 4),
+        ("#42", 11),
+        ("@plané", 14),
+        (":key plan", 14),
+        ("plan", 14),
+        ("@x_id", 20),
+        (":plan id", 20),
+        ("id", 20),
+        ("@apikey", 25),
+        (":id api", 25),
+        ("api", 25),
+        (":api key", 25),
+        ("key", 25),
+    ]
+    for _ in range(2):
+        assert list(file_passage_terms._tokens(line, memo)) == want
+    assert len(memo) == 4
+
+
+def test_passage_cache_stays_bounded_when_spellings_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    memo: dict[str, file_passage_terms._Spelling] = {}
+    line = "orderID account_id TaxRate orderID"
+    expected = list(file_passage_terms._tokens(line, {}))
+    monkeypatch.setattr(file_passage_terms, "_MEMO_WORDS", 2)
+    assert list(file_passage_terms._tokens(line, memo)) == expected
+    assert len(memo) <= 2

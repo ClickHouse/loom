@@ -69,9 +69,10 @@ const result = (dry_run = true) => ({
     limits: ["groups_not_expanded", "link_shares_not_read"],
   },
 });
-/** What a connected source's dry run answers of its media on a deployment that transcribes
- *  none of them: the route alone, nothing counted. */
-const unserved = (route: "none" | "unpriced"): KnowledgeSourceTranscription => ({
+/** What a connected source's dry run answers of its media on a deployment where no
+ *  transcriber takes them (`none`), an unpriced remote one takes some of them, which are
+ *  not transcribed (`unpriced`), or the daily quota is 0: the route alone, nothing counted. */
+const unserved = (route: KnowledgeSourceTranscription["route"]): KnowledgeSourceTranscription => ({
   audio_hours_per_window: null,
   window_days: null,
   daily_quota_hours: 1,
@@ -85,6 +86,7 @@ const unserved = (route: "none" | "unpriced"): KnowledgeSourceTranscription => (
   cost_usd_per_window: null,
   backfill_cost_usd: null,
   route,
+  untranscribed: [],
 });
 const parsedLinks = (links: string[]) => ({
   links: links.map((link) => {
@@ -238,11 +240,38 @@ describe("connected account to document source", () => {
   );
 
   // Fails when a connected Drive source naming audio is not shown the lines shared mode
-  // shows of the dry run's transcription, the route's warning included.
-  it.each(["none", "unpriced"] as const)(
+  // shows of the dry run's transcription, the route's warning included, or is told that an
+  // unpriced route leaves all of its media untranscribed, or nothing at a daily quota of 0.
+  const unservedCases: [string, KnowledgeSourceTranscription, RegExp][] = [
+    [
+      "none",
+      { ...unserved("none"), untranscribed: [{ kind: "audio", reason: "no_route" }] },
+      /^No transcriber serves audio or video on this deployment/,
+    ],
+    [
+      "none, before every process transcribes a source's media",
+      unserved("none"),
+      /^Not every Loom process on this deployment transcribes a source's audio and video yet/,
+    ],
+    [
+      "unpriced",
+      { ...unserved("unpriced"), untranscribed: [{ kind: "audio", reason: "unpriced" }] },
+      /^Audio files are not transcribed: the remote transcriber that takes them has no price /,
+    ],
+    [
+      "unpriced, naming no kind",
+      unserved("unpriced"),
+      /^The remote transcriber has no price \(.*\), so the files routed to it are not transcribed: /,
+    ],
+    [
+      "local at a daily quota of 0",
+      { ...unserved("local"), daily_quota_hours: 0, fits: false, backfill_days_at_quota: null },
+      /^This namespace's daily quota is 0, so it transcribes nothing until /,
+    ],
+  ];
+  it.each(unservedCases)(
     "shows the dry run's transcription lines for audio when the route is %s",
-    async (route) => {
-      const transcription = unserved(route);
+    async (_route, transcription, said) => {
       vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _form, dry) => ({
         ...result(dry),
         transcription: dry ? transcription : null,
@@ -264,11 +293,7 @@ describe("connected account to document source", () => {
       expect(lines).toHaveLength(1);
       const [{ text, warning }] = lines;
       expect(warning).toBe(true);
-      expect(text).toMatch(
-        route === "none"
-          ? /^No transcriber serves audio or video on this deployment/
-          : /^The remote transcriber has no price/,
-      );
+      expect(text).toMatch(said);
       expect(screen.getByText(text).closest("[data-testid='click-alert']")).not.toBeNull();
       expect(screen.queryByText(/of audio to transcribe|First sync/)).toBeNull();
       expect(await axeViolations(document.body)).toEqual([]);

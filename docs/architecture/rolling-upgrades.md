@@ -27178,17 +27178,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and N-1's removes whatever the copy's age, since N-1 reads no window for a worker-fed
       source; the worker's next put writes it again. N mines a worker-fed source under a
       window only on a switch an admin set, and a mirrored one not at all, refusing its
-      switch on (`BAD_CONFIG` naming `mine_decisions`), since its decisions live in the
-      mirror, which the window's purge does not reach; N-1 reads no window when it mines,
-      so during the roll it mines a namespace one on its origin's default and records no
-      copy range for it, and N's next sweep stamps those decisions due at once, since no
-      range keeps them: model calls spent on decisions N removes. A switch on that N-1
+      switch on (`BAD_CONFIG` naming `mine_decisions`); N-1 reads no window when it mines,
+      so during the roll it mines a namespace one on its origin's default and a mirrored
+      one on its switch, into the mirror, and records no copy range for either. While an
+      N-1 process may write, judged by the heartbeats of processes below the gate, kept
+      once they stop, plus the live window and the shutdown drain, N's sweep counts no read
+      of a worker-fed source's edges as complete, so a read that reaches the last edge, in
+      the namespace or the mirror, is followed by another from the first, and N stamps
+      those decisions due at once, since no range keeps them: model calls spent on
+      decisions N removes. A switch on that N-1
       takes over that default writes nothing, so N mines the source only once an admin
-      sends it to N. N-1 also mines a mirrored one on its switch, into the mirror; N's
-      sweep stamps no decision in a mirror, so those, like a mirrored source's decisions
-      mined before a window bounded its copies, stay: once a copy is purged, the decision
-      cascade hands each to an item of the list that still cites it, or keeps it with no
-      governing item. The answer fields `mail_terms_line`, `external_senders_effective`,
+      sends it to N. N's sweep also stamps the decisions a mirrored source mined into the
+      mirror before a window bounded its copies, and the decision cascade purges them with
+      the window. The answer fields `mail_terms_line`, `external_senders_effective`,
       the `applied` of `knowledge.source.update`, which names the stamp of a card edit that
       adds a mailbox and which N-1 leaves out, and, on list and inspect, the stored sender
       fields, the commit counts and a thread part's `omitted_bodies`, `external_left_out`
@@ -27204,6 +27206,65 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `source_worker/tests/test_mail_members.py` and
       `source_worker/tests/test_sync_qualify_turn.py` check the gate, and the mixed-version
       gate does not check this rule.
+
+1075. **A password sign-in to the dashboard starts a sign-in session** (no migration,
+      setting or stored column; `POST /v1/auth/login` and `POST /v1/auth/self-signup` add
+      `refresh_token` to their answers, and the sign-up serves `ttl_days`, ignores it and
+      names it in `ignored_args`). N's sign-in, and N's sign-up for the account it creates,
+      mint the access token the identity provider's dashboard sign-in mints
+      (`oauth.session_access_token`: `sid`, `fps`, the dashboard's `cl`, the access-token
+      lifetime) and save a `session_refresh` grant of the client `loom-dashboard`, a
+      record N-1 reads; N-1's sign-in and sign-up mint a token with no session, 365 days
+      long or the sign-up's `ttl_days`, and answer no `refresh_token`. N counts each such
+      session, and each password sign-in of its authorize form and its device page, in
+      `loom.auth_attempts` under the kinds `signin.session.account` and
+      `signin.session.address`, which N-1 neither writes nor reads and keeps and sweeps as
+      any kind of an hour's window; N-1's sign-in writes no sign-in state key, so it needs
+      no such limit, and N-1's authorize form and device page count nothing: while N-1
+      serves, the sessions they start are under no such limit. N-1 refreshes such a grant
+      as any client's, rotating it and ending the session on a replay as N does, but mints
+      `fps` for the device client alone and `cl` for none: until the next refresh on N, at
+      most one access-token lifetime, the
+      session's token reads as before, while what needs a first-party or dashboard session
+      (connecting an account, a personal agent token, `platform_admin` wielded as the
+      person's own, the per-item facts and disclosures a person's dashboard session is
+      shown) refuses it or counts it lower, which fails closed. N-1 ends such a session at `/oauth/revoke` as N does. N's dashboard
+      stores an answer with no `refresh_token` as a token with no session, which it never
+      refreshes; it keeps a refresh token with the session id it refreshes and refreshes
+      only the stored token of that session, so a token an N-1 dashboard stored over it is
+      never refreshed into it. N-1's dashboard keeps only the access token of N's answer:
+      that session ends with its access token, and its sign-out revokes the access token,
+      which ends the session on either build. A token N-1 or an earlier build minted at a
+      password sign-in verifies on N until it expires and does what it did, holding no
+      session: connecting an account and a personal agent token are refused with the words
+      to sign out and sign in again, and its sign-out only forgets it in the browser, as
+      before. N files an `auth.password_signin` audit row under `-` and answers its
+      `namespaces` as a sign-in row's, those the caller's read of the org shows
+      (`audit_naming`); N-1 knows no such event and answers its subject as stored, the
+      whole list, to an `audit.list` or `erasure.export` it serves, while both builds serve
+      and after a rollback. A rollback needs no step: N-1 refreshes and ends N's sessions as above, and
+      each lapses 30 days after its last refresh.
+      `tests/unit/test_password_sign_in_session.py`,
+      `tests/unit/test_org_admin_issue_time.py`, `tests/unit/test_sign_in_client.py` and
+      `frontend/src/api.sessionRefresh.test.ts` check N's side; the mixed-version gate does
+      not check this rule.
+
+1076. **The audit row of a per-item decision's read names the item it governs from** (no
+      migration; a stored form: a `row_labels` entry with `items`). N's
+      `memory.sensitive_read` row of a read of a per-item decision by key, by id or
+      through its history, filed under the collection, carries in `row_labels` an entry
+      of the collection's shadow with no label set and, under `items`, the mirror and the
+      address of the item the decision governs from
+      ([labels](labels.md#audit-rows-of-labelled-rows)). N's `audit.list`,
+      `erasure.export`, namespace snapshot audit tail and `memory.lineage` audit chain
+      serve that row only to a caller the item's current list admits, and never the
+      entry. N-1 writes the row with no entry, which both builds serve to every reader of
+      the collection, as N-1 serves its own rows. N-1 judges N's entry by its columns
+      alone, which no label scope admits: it serves N's row to nobody and never the entry,
+      so no reader reads on N-1 a row N refuses it, and a reader N admits finds the row on
+      N alone. A rollback leaves N's rows stored, which N-1 serves to nobody until N serves
+      again. `tests/unit/test_audit_label.py` checks both readings of the entry; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -76659,6 +76659,31 @@ pub enum KnowledgeSourceTranscriptionRoute {
     Unread,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceUntranscribedKind {
+    #[serde(rename = "audio")]
+    Audio,
+    #[serde(rename = "video")]
+    Video,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceUntranscribedReason {
+    #[serde(rename = "no_route")]
+    NoRoute,
+    #[serde(rename = "unpriced")]
+    Unpriced,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceUntranscribed {
+    pub kind: KnowledgeSourceUntranscribedKind,
+    pub reason: KnowledgeSourceUntranscribedReason,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceTranscription {
@@ -76684,6 +76709,8 @@ pub struct KnowledgeSourceTranscription {
     #[serde(default = "default_knowledge_source_transcription_backfill_cost_usd")]
     pub backfill_cost_usd: Option<f64>,
     pub route: KnowledgeSourceTranscriptionRoute,
+    #[serde(default = "default_knowledge_source_transcription_untranscribed")]
+    pub untranscribed: Vec<KnowledgeSourceUntranscribed>,
     #[serde(default = "default_knowledge_source_transcription_meeting_transcripts")]
     pub meeting_transcripts: bool,
 }
