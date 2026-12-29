@@ -1143,15 +1143,19 @@ async def retire_versions(
 
 
 async def carry_retirements(embedding_model: str, *, ch: _CHClient | None = None) -> None:
-    """Write every retirement again under `embedding_model`, one row a retired version, at
-    the earliest time another label retired it: an embedding rebuild publishes the chunk
-    rows of every label under its target's label, and a reader matches a retirement by
-    the label of the chunk rows it reads. It names no org: the rebuild is the
-    deployment's, and publishes every org's chunk rows at once. It reads the retirement
-    table alone, which replaces on its key, so a second send leaves one row a version and
-    label; it is sent with no deduplication token, since a retry groups the rows again
-    and may cut its blocks elsewhere. A decision statement: a retirement it missed would
-    be a version served."""
+    """Write every retirement another label holds again under `embedding_model`, one row
+    a retired version, at the earliest time any label retired it: an embedding rebuild
+    publishes the chunk rows of every label under its target's label, and a reader
+    matches a retirement by the label of the chunk rows it reads. The rebuild sends it
+    when it takes its snapshot and again before it publishes
+    (`provider_rebuild_backend.ClickHouseRebuildBackend`); no version is retired in
+    between, so a process of a build that sends none and runs the steps after the
+    snapshot still publishes chunk rows whose retirements are under their label. It
+    names no org: the rebuild is the deployment's, and publishes every org's chunk rows
+    at once. It reads the retirement table alone, which replaces on its key, so a second
+    send leaves one row a version and label; it is sent with no deduplication token,
+    since a retry groups the rows again and may cut its blocks elsewhere. A decision
+    statement: a retirement it missed would be a version served."""
     ch = ch or _default_client()
     # The statement groups every row of the table: it takes the DDL class's deadline, where
     # the write deadline would stop the publication at the same statement on every retry
@@ -1164,8 +1168,8 @@ async def carry_retirements(embedding_model: str, *, ch: _CHClient | None = None
                 (org, namespace, embedding_model, source_uri, doc_version, superseded_at)
             SELECT org, namespace, {{label:String}}, source_uri, doc_version, min(superseded_at)
             FROM {SUPERSESSIONS_TABLE}
-            WHERE embedding_model != {{label:String}}
             GROUP BY org, namespace, source_uri, doc_version
+            HAVING countIf(embedding_model != {{label:String}}) > 0
             """,
             params={"label": embedding_model},
             settings=decision_settings(),

@@ -21602,7 +21602,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      441: the runner refuses every migration while a model change is pending
      (`boot.migrations_fence`), and N neither acknowledges a model change nor runs its
      steps until
-     `instances.fleet_at_cached` says every live replica runs migration 441
+     `instances.fleet_at_cached` says every live replica runs migration 520, and so 441
      (`provider_coordinator.coordinate_once`), so N-1's coordinator, whose barrier waits
      for every participant, runs none once an N process enrolled, which it does before
      it migrates (`provider_barrier.enroll_before_migrations`). A change N-1 began after
@@ -26778,31 +26778,38 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `loom.chunk_supersessions`; no column, key or wire field changes). A read finds a
       version retired by a row of `loom.chunk_supersessions` under the model label of the
       chunk rows it reads, and a rebuild publishes the chunk rows of every label under
-      its target's label. N's rebuild writes every retirement again under that label
-      before its first rename (`carry_retirements`, `server/knowledge/store/chunks.py`),
-      and the migration writes, under each label the chunk rows hold, every retirement
-      whose row is under a label no chunk row of any org holds. A rebuild N-1 publishes
-      carries none, so the upgrade keeps N-1 from running one past the migration: the
-      runner refuses every migration while a model change is pending
-      (`boot.migrations_fence`), and N neither acknowledges a model change nor runs its
-      steps until `instances.fleet_at_cached` says every live replica runs the migration
-      (`live_chunks.RETIREMENTS_CARRIED_MIGRATION`,
+      its target's label. N's rebuild writes every retirement again under that label when
+      it takes its snapshot and again before its first rename (`carry_retirements`,
+      `server/knowledge/store/chunks.py`), and the migration writes, under each label the
+      chunk rows hold, every retirement whose row is under a label no chunk row of any
+      org holds. A rebuild whose snapshot N-1 takes carries none, so the upgrade keeps
+      N-1 from beginning one past the migration: the runner refuses every migration while
+      a model change is pending (`boot.migrations_fence`), and N neither acknowledges a
+      model change nor runs its steps until `instances.fleet_at_cached` says every live
+      replica runs the migration (`live_chunks.RETIREMENTS_CARRIED_MIGRATION`,
       `provider_coordinator.coordinate_once`), so N-1's coordinator, whose barrier waits
-      for every participant, runs none once an N process enrolled, which it does before
-      it migrates (`provider_barrier.enroll_before_migrations`). A change saved during
-      the rollout waits for its end. A rebuild N-1 publishes with no N process enrolled,
-      after the command line applied the migration and before the first N process
-      started or after a rollback of every replica, carries none: the
-      [upgrade notes](../operations/upgrades.md#retired-versions-across-an-embedding-rebuild)
-      say to save no model change until every replica runs N and, for one N-1 does
-      publish, to set `knowledge_retired_version_purge_seconds` to 0 before it and to run
-      the migration's statement again after it. The statement writes only from rows the
-      table holds: a retirement whose row the retired-version purge deleted is not
-      written again, so the purge is held first. The table replaces on its key, so a
-      second run adds the rows that are missing and leaves one row a version and label.
-      **Rollback**: the carried rows stay and N-1 reads each as any retirement row; a
-      rollback needs no step unless N-1 then publishes a rebuild, which takes the two
-      steps above. `tests/unit/test_rebuild_carries_retirements.py` and
+      for every participant, begins none while an N process is enrolled, which it is
+      before it migrates (`provider_barrier.enroll_before_migrations`). A change saved
+      during the rollout waits for its end. An acknowledgement N recorded stands when an
+      N-1 process starts after it, so that process can run the steps N leaves: no version
+      is retired from the drain to the publication, and what it publishes reads the
+      retirements N's snapshot step wrote. A rebuild whose snapshot N-1 takes carries
+      none: one with no N process enrolled, after the command line applied the migration
+      and before the first N process started or after a rollback of every replica, and
+      one an N-1 process takes over before N's snapshot step, having started after N
+      acknowledged or within the 30 s `instances.fleet_at_cached` keeps its read. The
+      [upgrade
+      notes](../operations/upgrades.md#retired-versions-across-an-embedding-rebuild) say
+      to save no model change until every replica runs N, to start no N-1 replica while
+      one is pending and, for a rebuild N-1 does begin, to set
+      `knowledge_retired_version_purge_seconds` to 0 before it and to run the migration's
+      statement again after it. The statement writes only from rows the table holds: a
+      retirement whose row the retired-version purge deleted is not written again, so the
+      purge is held first. The table replaces on its key, so a second run adds the rows
+      that are missing and leaves one row a version and label. **Rollback**: the carried
+      rows stay and N-1 reads each as any retirement row; a rollback needs no step unless
+      N-1 then begins a rebuild, which takes the two steps above.
+      `tests/unit/test_rebuild_carries_retirements.py` and
       `tests/unit/test_provider_rebuild_backend.py` check N's side and
       `tests/unit/test_provider_coordinator.py` that N takes no part in a model change
       while N-1 serves; the mixed-version gate does not check this rule.

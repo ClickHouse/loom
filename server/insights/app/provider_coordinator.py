@@ -130,13 +130,14 @@ async def coordinate_once(rows: list[dict[str, Any]]) -> None:
     if candidate is None:
         return
     # A build before `RETIREMENTS_CARRIED_MIGRATION` carries no retirement to the label its
-    # rebuild publishes the chunk rows under, where a read matches a retirement by that
-    # label. One before `vector_copy.VECTORS_IN_COPY_MIGRATION`, an earlier migration, also
-    # publishes the coded copy of the document vectors empty, and this build reads the
-    # vectors of every namespace but a derived shadow from it, an access mirror's per-item
-    # read aside. While one serves, this process neither acknowledges a change nor runs its
-    # steps, so an older coordinator, whose barrier waits for every participant, cannot run
-    # them either.
+    # rebuild publishes the chunk rows under (`chunks.carry_retirements`). One before
+    # `vector_copy.VECTORS_IN_COPY_MIGRATION`, an earlier migration, also publishes the
+    # coded copy of the document vectors empty, and this build reads the vectors of every
+    # namespace but a derived shadow from it, an access mirror's per-item read aside. While
+    # one serves, this process neither acknowledges a change nor runs its steps, so an
+    # older coordinator, whose barrier waits for every participant, cannot begin them. An
+    # acknowledgement recorded before an older process started stands: that process can
+    # run the steps this one leaves.
     if not await instances.fleet_at_cached(RETIREMENTS_CARRIED_MIGRATION):
         return
     transition = UUID(str(candidate["config_id"]))

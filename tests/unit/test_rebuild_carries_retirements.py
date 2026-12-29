@@ -94,8 +94,9 @@ async def test_the_carry_writes_each_retired_version_under_the_label_at_its_firs
 ) -> None:
     """Two versions retired under one label and a third under another, one of them under
     both at two times, the same address and version in another org and in another
-    namespace, a version retired under the target label alone, and one the target label
-    holds at a later time than the label that retired it first. Fails when a version has
+    namespace, a version retired under the target label alone, one the target label
+    holds at a later time than the label that retired it first, and one it holds at an
+    earlier time than another label. Fails when a version has
     no row under the target label or two, when its row takes another time than the
     earliest any label holds, when a row of another label changes or the target's row of
     a version no other label holds, and when a second send changes what a `FINAL` read
@@ -109,6 +110,9 @@ async def test_the_carry_writes_each_retired_version_under_the_label_at_its_firs
         ("p", "docs", OLD, REPLACED, FIRST_VERSION, DELETED_AT),
         ("o", "notes", OLD, REPLACED, FIRST_VERSION, LATER),
         ("o", "docs", NEW, "doc://since", ONLY_VERSION, LATER),
+        # A version the target label retired first: its row keeps its time.
+        ("o", "docs", OTHER, "doc://first", ONLY_VERSION, LATER),
+        ("o", "docs", NEW, "doc://first", ONLY_VERSION, DELETED_AT),
     ]
     # The target label's own row of a version another label retired earlier: the carried
     # row replaces it.

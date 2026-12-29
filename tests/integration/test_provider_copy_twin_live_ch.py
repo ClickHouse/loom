@@ -299,10 +299,12 @@ async def test_a_version_retired_before_a_chunks_rebuild_reads_retired_in_its_pr
     finally:
         try:
             await _cleared(client, owned, org)
-            await client.execute(
-                "DELETE FROM loom.chunk_supersessions WHERE org = {org:String}",
-                {"org": org},
-                settings={"lightweight_deletes_sync": 2},
-            )
         finally:
-            await client.disconnect()
+            try:
+                await client.execute(
+                    "DELETE FROM loom.chunk_supersessions WHERE org = {org:String}",
+                    {"org": org},
+                    settings={"lightweight_deletes_sync": 2},
+                )
+            finally:
+                await client.disconnect()

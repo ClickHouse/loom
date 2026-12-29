@@ -108,7 +108,11 @@ class ClickHouseRebuildBackend:
         return acknowledged
 
     async def snapshot(self, config_id: UUID) -> RebuildManifest:
+        """The manifest of the live tables, read once every retirement of a document
+        version is written under the target's label (`chunk_writes.carry_retirements`):
+        the steps after this one may be run by a process whose publication writes none."""
         self._require_job(config_id)
+        await chunk_writes.carry_retirements(self.target.model_name, ch=self.ch)
         return await snapshot_rebuild_manifest(
             config_id, self.fingerprint, prefix_dimensions=self.prefix_dimensions, ch=self.ch
         )
@@ -177,14 +181,12 @@ class ClickHouseRebuildBackend:
         """Rename every prepared table in, then reset what the old vectors derived.
 
         Before the first rename, every retirement of a document version is written again
-        under the target's label: the chunk rows renamed in carry that label, and a
-        reader matches a retirement by the label of the chunk rows it reads. No version
-        is retired in between: the runner confirms the drain before this effect as before
-        every other (`provider_rebuild_runner._advance`), and a drained process admits no
-        request that writes and no worker pass. A publish that fails after the insert
-        leaves retirement rows under a label no chunk row carries, which no reader
-        matches; a resumed publish sends the insert again, which leaves one row a version
-        and label."""
+        under the target's label (`chunk_writes.carry_retirements`), so no read finds a
+        retired version live after a rename. None is retired in between: the runner
+        confirms the drain before this effect as before every other
+        (`provider_rebuild_runner._advance`), and a drained process admits no request
+        that writes and no worker pass. A publish that fails after the insert leaves
+        retirement rows no reader matches, and a resumed publish sends it again."""
         self._require_job(config_id, manifest)
         manifest.require_prepared()
         await self._require_unchanged_live(config_id, manifest)

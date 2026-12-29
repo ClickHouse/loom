@@ -205,6 +205,7 @@ async def test_unacknowledged_barrier_prevents_snapshot_effects(setup):
     current.update(state="rebuilding", progress=json.dumps({"phase": "snapshot"}))
     barrier.return_value = False
     assert await runner.run_rebuild_step(current, backend) == current
+    effects["carry_retirements"].assert_not_awaited()
     effects["snapshot_rebuild_manifest"].assert_not_awaited()
     assert writes == []
 
@@ -226,6 +227,7 @@ async def test_backend_cannot_operate_on_another_job(setup):
     with pytest.raises(ValueError, match="does not own"):
         await backend.cleanup(uuid4(), manifest)
     barrier.assert_not_awaited()
+    effects["carry_retirements"].assert_not_awaited()
     effects["snapshot_rebuild_manifest"].assert_not_awaited()
     effects["cleanup_rebuild_copies"].assert_not_awaited()
 
@@ -561,6 +563,17 @@ async def test_a_table_altered_after_verification_stops_publish_before_any_renam
     effects["capture_rebuild_views"].assert_not_awaited()
     effects["carry_retirements"].assert_not_awaited()
     effects["publish_prepared_table"].assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_snapshot_carries_the_retirements_to_the_target_label(setup):
+    """No version is retired between a rebuild's snapshot and its publication, and a
+    process of a build whose publication carries no retirement may run the steps after
+    the snapshot. Fails when the snapshot carries none, or carries them to another label
+    or on another client."""
+    backend, manifest, effects, *_ = setup
+    assert await backend.snapshot(manifest.job_id) == manifest
+    effects["carry_retirements"].assert_awaited_once_with("new", ch=None)
 
 
 @pytest.mark.asyncio

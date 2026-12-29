@@ -62,7 +62,9 @@ any deployment runs a build before migration 520 (`instances.fleet_at_cached`): 
 build's rebuild writes no retirement under its target's label
 ([publication](#publication-primitives)), and a build before migration 441 also
 publishes the coded copy of document vectors empty, where this one reads every
-namespace's vectors. A transition saved during that rollout waits for its end.
+namespace's vectors. A transition saved during that rollout waits for its end. An
+acknowledgement recorded before such a replica started stands, so that replica can run
+the steps left, over the retirements the rebuild's snapshot step wrote.
 
 On [Loom Lite](loom-lite.md#process-model) chDB holds the data directory exclusively.
 Only the current process can write to its engine. The transition and the health
@@ -399,17 +401,21 @@ identity check guards the resume.
 After that check and before the first rename, publication writes every
 retirement of a document version again under the target's model label
 (`carry_retirements`, `server/knowledge/store/chunks.py`): one row of
-`loom.chunk_supersessions` for each retired version, at the earliest time another
-label retired it. The published chunk rows and coded copy rows all carry the
-target's label, and a read matches a retirement by the label of the rows it
-reads, so a version retired before the rebuild reads as retired after it. The
-table replaces on its key: a resumed publication sends the insert again and
-leaves one row a version and label. A publication that fails after the insert
-leaves retirement rows under a label no chunk row carries, which no read
-matches. Migration `520_chunk_retirements_under_chunk_labels.sql` writes, under
-each label the chunk rows hold, the retirements whose rows are under a label no
-chunk row holds. A label that a chunk row of any org holds is left out whole, and
-the migration writes only from rows the table holds: a retirement whose row the
+`loom.chunk_supersessions` for each retired version another label holds, at the
+earliest time any label retired it. The published chunk rows and coded copy rows
+all carry the target's label, and a read matches a retirement by the label of
+the rows it reads, so a version retired before the rebuild reads as retired
+after it. The rebuild's snapshot step writes the same rows first: no version is
+retired from the drain to publication, so a replica of a build before migration
+520 that starts after every process acknowledged, and runs the steps left,
+publishes chunk rows whose retirements are under their label. The table replaces
+on its key: a resumed publication sends the insert again and leaves one row a
+version and label. A publication that fails after the insert leaves retirement
+rows under a label no chunk row carries, which no read matches. Migration
+`520_chunk_retirements_under_chunk_labels.sql` writes, under each label the
+chunk rows hold, the retirements whose rows are under a label no chunk row
+holds. A label that a chunk row of any org holds is left out whole, and the
+migration writes only from rows the table holds: a retirement whose row the
 retired-version purge deleted is not written again.
 
 After the last replacement table is live and before the views are re-created,

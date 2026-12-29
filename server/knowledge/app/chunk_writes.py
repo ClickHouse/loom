@@ -385,10 +385,8 @@ async def unretire(
 
 async def carry_retirements(embedding_model: str, *, ch: _CHClient | None = None) -> None:
     """An embedding rebuild's carry of every retirement to its target's label
-    (`chunks_repo.carry_retirements`), sent before the publication's first rename: the
-    tables renamed in hold a retired version's chunk rows and copy rows under that label,
-    so no read finds one live between a rename and its retirement. As any retirement, it
-    writes no copy row and no index row."""
+    (`chunks_repo.carry_retirements`). As any retirement, it writes no copy row and no
+    index row."""
     await chunks_repo.carry_retirements(embedding_model, ch=ch)
 
 
