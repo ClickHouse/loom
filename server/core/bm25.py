@@ -145,7 +145,7 @@ def joined_words(text: str, *, min_len: int) -> list[str]:
     written without spaces, a Latin word written against such text (`使用ClickHouse`)
     included. A text index holds the whole run, so none of them is an index token, and a
     pattern that needs a word boundary finds none between `用` and `C`."""
-    runs = _RUN.findall((text or "").lower())
+    runs = _RUN.findall((text or "").translate(_INVISIBLE).lower())
     return _kept((word for run in runs if _UNSPACED.search(run) for word in words(run)), min_len)
 
 
