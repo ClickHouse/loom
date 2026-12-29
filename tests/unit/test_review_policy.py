@@ -682,7 +682,7 @@ async def test_a_service_account_cannot_change_the_policy(
 ) -> None:
     _caller(monkeypatch, _token("bot", sa=True))
     with pytest.raises(AuthInsufficientError, match="Only a person can change") as refused:
-        await h.admit_person_rule(REVIEW, after, None)  # type: ignore[arg-type]
+        await h.admit_person_rule("o", REVIEW, after, None)  # type: ignore[arg-type]
     assert refused.value.status_code == 403
 
 
@@ -693,7 +693,7 @@ async def test_a_signed_out_caller_cannot_change_the_policy(
 ) -> None:
     _caller(monkeypatch, None)
     with pytest.raises(ValidationError, match="Sign in to change") as refused:
-        await h.admit_person_rule(REVIEW, after, None)  # type: ignore[arg-type]
+        await h.admit_person_rule("o", REVIEW, after, None)  # type: ignore[arg-type]
     assert refused.value.extra == {"reason": "signed_out"}
 
 
@@ -703,10 +703,10 @@ async def test_turning_on_without_required_sign_in_is_refused(
 ) -> None:
     asked = _caller(monkeypatch, _token("alice"), sign_in_required=False)
     with pytest.raises(ValidationError, match="does not require sign-in") as refused:
-        await h.admit_person_rule(REVIEW, "independent", None)  # type: ignore[arg-type]
+        await h.admit_person_rule("o", REVIEW, "independent", None)  # type: ignore[arg-type]
     assert refused.value.extra == {"reason": "signed_out"} and asked == []
     # Turning it off needs neither required sign-in nor a ready fleet.
-    assert await h.admit_person_rule(REVIEW, "", None) == ALICE  # type: ignore[arg-type]
+    assert await h.admit_person_rule("o", REVIEW, "", None) == ALICE  # type: ignore[arg-type]
     assert asked == []
 
 
@@ -718,7 +718,7 @@ async def test_turning_the_policy_on_waits_for_the_fleet(
     """Fails when the rule turns on while a live replica would store what it refuses."""
     asked = _caller(monkeypatch, _token("alice"), fleet=fleet)
     with pytest.raises(OverloadedError, match="not every replica enforces") as refused:
-        await h.admit_person_rule(REVIEW, "independent", None)  # type: ignore[arg-type]
+        await h.admit_person_rule("o", REVIEW, "independent", None)  # type: ignore[arg-type]
     assert refused.value.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
     assert asked == [rp.REVIEW_POLICY_MIGRATION]
 
@@ -731,7 +731,7 @@ async def test_a_person_on_a_ready_fleet_turns_the_policy_on(
 
     asked = _caller(monkeypatch, _token("alice"))
     note_budget_shape("")
-    assert await h.admit_person_rule(REVIEW, "independent", None) == ALICE  # type: ignore[arg-type]
+    assert await h.admit_person_rule("o", REVIEW, "independent", None) == ALICE  # type: ignore[arg-type]
     assert asked == [rp.REVIEW_POLICY_MIGRATION]
     assert current_budget_shape() == "review_policy"
     note_budget_shape("")
@@ -761,7 +761,7 @@ async def test_a_turn_on_whose_audit_row_is_not_written_still_moves_the_policy_g
     order: list[Any] = []
     ch = _Registry(_existing(owner_email="o@x", tags=[AUTO_REGISTER_TAG]), order)
 
-    async def admitted(_rule: h.PersonRule, _after: str, _ch: Any) -> str:
+    async def admitted(_org: str, _rule: h.PersonRule, _after: str, _ch: Any) -> str:
         return ALICE
 
     async def unwritten(*_a: Any, **_k: Any) -> str:

@@ -185,6 +185,8 @@ REASON_WORDS: Final = {
     # A part of a composite read.
     "input_unavailable": "a part it reads from did not return",
     "input_empty": "a part it reads from found nothing",
+    # A page whose head check refused more candidates than its refills replaced.
+    "page_short": "page filled only in part",
     "policy": "an access rule denies it",
 }
 # The leg reasons: a new one is a new entry of `REASON_WORDS`, so every reason has words.
@@ -382,7 +384,7 @@ class LegCoverage(_NullsLeftOut):
     # Seconds until a rate-limited or broken upstream takes the leg's next call.
     retry_after_s: float | None = Field(default=None, ge=0)
     # Namespaces the reason concerns, readable ones only (a fan-out or scope limit, a tier
-    # stop).
+    # stop, a lexical read cut at a namespace's boundary).
     namespaces: list[str] | None = None
     # How many more names the summary view left out of `namespaces`.
     namespaces_more: int | None = Field(default=None, ge=1)
@@ -756,18 +758,40 @@ def finish_coverage(
     out = cov.model_copy(deep=True)
     out.withheld = {r: n for r, n in out.withheld.items() if n > 0}
     out.trimmed = {r: n for r, n in out.trimmed.items() if n > 0}
-    out.complete = (
-        all(leg.state == "searched" for leg in selected_legs(out.legs))
-        and all(s.state == "current" for s in out.sources)
-        and not out.connect_to_read
-        and not out.source_withheld
-        and not out.withheld
-        and past_complete is not False
-    )
+    out.complete = _complete(out) and past_complete is not False
     out.summary = summary_sentence(out, empty=empty, narrowed=narrowed)
     if view == "summary":
         _summary_view(out, vector_method)
     return out
+
+
+def _complete(cov: Coverage) -> bool:
+    """Whether what `cov` lists leaves its answer complete (`finish_coverage`)."""
+    return (
+        all(leg.state == "searched" for leg in selected_legs(cov.legs))
+        and all(s.state == "current" for s in cov.sources)
+        and not cov.connect_to_read
+        and not cov.source_withheld
+        and not cov.withheld
+    )
+
+
+def incomplete_for_audience_alone(cov: Coverage) -> bool:
+    """Whether the request's audience alone kept `cov`, a finished block, from complete:
+    the rule `finish_coverage` reads (`_complete`) fails on it and holds once the legs
+    read partly or skipped for the audience and the counts withheld for it
+    (`_AUDIENCE_COUNTS`) are left out. A count of the sources or notes the summary view or
+    a page left out (`sources_more`, `source_notes_more`) and a gap of a read at another
+    time (`finish_coverage`'s `past_complete`) are causes of their own."""
+    if cov.sources_more or cov.source_notes_more or cov.gaps:
+        return False
+    rest = cov.model_copy(
+        update={
+            "legs": [leg for leg in cov.legs if leg.reason != "audience"],
+            "withheld": {r: n for r, n in cov.withheld.items() if r not in _AUDIENCE_COUNTS},
+        }
+    )
+    return not _complete(cov) and _complete(rest)
 
 
 def present_coverage(

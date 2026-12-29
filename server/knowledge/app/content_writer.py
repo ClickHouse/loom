@@ -19,13 +19,14 @@ releases them all at shutdown.
 A batch: (1) reads the heads of its documents and refuses what an erasure removed, what
 moved past the head an entry read and a stale `expected_revision`; (2) reads its keys and
 its namespace's holds in one Postgres statement and refuses what a hold keeps; (3) writes
-its batch log, waited, on the cell's service, while its lease is held; (4) inserts every row
-a version needs, in parallel, then (5) its heads, guarded by the namespace's placement, the
-commit point; (6) re-checks its lease, answering `outcome_unknown` when it was lost; (7)
-inserts its sync entries. Every insert is sent under the lease (`rmt_carry.under_lease`),
-and a send left unanswered keeps the bucket from running anything else until it can no
-longer run. A batch whose heads did not land is closed by the holder before its next batch
-or release.
+its batch log, waited, on the cell's service, while its lease is held; (4) inserts the
+marker of each deleted version it restores, then every row a version needs, in parallel,
+then (5) its heads, guarded by the namespace's placement, the commit point; (6) re-checks
+its lease, answering `outcome_unknown` when it was lost; (7) inserts its sync entries, whose
+failure is logged: the batch is committed by then. Every insert is sent under the lease
+(`rmt_carry.under_lease`), and a send left unanswered keeps the bucket from running
+anything else until it can no longer run. A batch whose heads did not land is closed by the
+holder before its next batch or release.
 
 The embedder returns each vector to its bucket's writer (`submit_vectors`), whose next
 batch inserts it as a `vectors` row while its version's head, read in step 1, is `live`,
@@ -33,8 +34,11 @@ and drops it otherwise. Step 4 inserts a `vector_codes` row for each `vectors` r
 batch and for each stored vector of a version it narrows, widens or restores, whose list is
 assigned against the slice's centres read just before it is sent, and a bitmap row for
 each principal and source its groups name (`content_vectors`); the close of a batch that
-did not land codes such a version again under its head's group. A change of a namespace's
-bucket count (`change_buckets`) stops every writer of the namespace first.
+did not land codes such a version again under its head's group. The writer of a
+namespace's lowest bucket on a shard trains the slice's IVF centres under its lease, in a
+check a batch starts, at most one every `content_training_check_seconds`, which a release
+or a lost lease stops (`vector_training`). A change of a namespace's bucket count
+(`change_buckets`) stops every writer of the namespace first.
 """
 
 from __future__ import annotations
@@ -46,6 +50,7 @@ import time
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import (
+    AsyncIterator,
     Awaitable,
     Callable,
     Collection,
@@ -58,10 +63,19 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple, NoReturn
 
-from server.core import ch, content_directory, content_placement, leases, pg, rmt_carry
-from server.core.ch_errors import is_throw_if_refusal
+from server.core import (
+    background,
+    ch,
+    content_directory,
+    content_placement,
+    leases,
+    pg,
+    rmt_carry,
+)
+from server.core.ch_errors import is_throw_if_refusal, retry_may_pass
 from server.core.content_directory import WRITER_LEASE
-from server.knowledge.app import content_vectors, model_switch, writer_client
+from server.core.errors import LoomServerError
+from server.knowledge.app import content_vectors, model_switch, vector_training, writer_client
 from server.knowledge.app.writer_client import NamespaceMoved, OutcomeUnknown, WriterStarting
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_postings, content_seal, segments, vector_lists
@@ -92,6 +106,9 @@ LEASE_KINDS: Final = ("content-writer",)
 # Not a setting: one shutdown step, well inside the lifespan drains' budget. A lease still
 # being released then expires on its own.
 SHUTDOWN_RELEASE_S: Final = 10.0
+# The writer's own answers, which `_unsent` passes as they are though their class is a
+# store failure's: the lease's refusal, and a placement refusal or a restoring namespace.
+_OWN_ANSWERS: Final = (WriterStarting, NamespaceMoved, content_directory.NamespaceRestoring)
 
 
 class NotHolder(Exception):
@@ -125,11 +142,7 @@ def take_wait_s(found: leases.WriterRow | None) -> float:
 # Not a setting: the sends, one after another, around a bucket's last batch and in its
 # release: the wait for an unanswered one before each; then the close of a batch that did
 # not land, its mark, log, heads and second mark, the wait for them, and the closing record.
-# Left out: a batch that first opens the bucket's epoch (its placement row, the close of the
-# epoch before and the epoch), and the client's retries of a send. An org's deletion counts
-# the batch logs `ch_timeout_write_s` or more after it deletes them, so it finds a row such a
-# batch lands in between, and its next round deletes it. With that setting at 0 the count
-# follows the delete at once, and a row later still leaves with the table's TTL.
+# What they leave out: docs/architecture/cells.md, "Deleting an org", the stop wait.
 _LAST_SENDS: Final = 8
 
 
@@ -189,6 +202,12 @@ class Bucket:
     vectors: list[tuple[Embedded, asyncio.Future[bool]]] = field(default_factory=list)
     # Its slice's centres, which its batches assign their code rows' lists against.
     lists: content_vectors.SliceLists = field(default_factory=content_vectors.SliceLists)
+    # Its slice's training check, waiting for its time or running with the training it
+    # starts, when it is its namespace's lowest bucket on the shard; when the last check
+    # started (monotonic); and whether a batch landed while one ran, which another follows.
+    training: asyncio.Task[None] | None = None
+    training_checked: float = float("-inf")
+    training_again: bool = False
     flusher: asyncio.Task[None] | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -222,6 +241,9 @@ class _Writers:
     operations: dict[Key, leases.RowLease] = field(default_factory=dict)
     # The takes running, one per bucket.
     taking: dict[Key, asyncio.Task[Bucket]] = field(default_factory=dict)
+    # An event for each running take, by lease name, set when the take ends: a handover
+    # request that finds no bucket for the row waits for it (`hand_over`).
+    taking_names: dict[str, asyncio.Event] = field(default_factory=dict)
     # Its address on the writer listener: without one it takes no lease.
     pod_address: str = ""
     holder: str = field(default_factory=leases.default_holder)
@@ -252,6 +274,9 @@ def held_bucket(org: str, namespace: str, bucket: int) -> Bucket | None:
 def _forget(b: Bucket) -> None:
     if _writers.buckets.get(b.key) is b:
         del _writers.buckets[b.key]
+    if b.training is not None:
+        # A training check, waiting for its time or running, stops with the lease.
+        b.training.cancel()
 
 
 # -- leases ---------------------------------------------------------------------------------
@@ -265,32 +290,41 @@ def _start_renewer() -> None:
 
 async def renew_once() -> None:
     """One tick: renew every writer lease this process holds in one statement, drop the
-    ones it lost, and release the ones idle past `content_writer_idle_release_seconds`."""
+    ones it lost, and release the ones idle past `content_writer_idle_release_seconds`. A
+    lease taken while the statement runs is not in it, and the next tick judges it."""
     w = _writers
-    held_leases = [b.lease for b in w.buckets.values()] + list(w.operations.values())
+    buckets = list(w.buckets.values())
+    operations = list(w.operations.values())
+    held_leases = [b.lease for b in buckets] + operations
     renewed = await leases.renew_writer_rows([h for h in held_leases if not h.lost])
-    for b in list(w.buckets.values()):
-        if b.name not in renewed:
+    for b in buckets:
+        # A bucket released while the statement ran is no longer this process's.
+        if b.name not in renewed and w.buckets.get(b.key) is b:
             b.lease.lost = True
             _forget(b)
             log.warning("content writer lease %s was taken over", b.name)
-    for lease in w.operations.values():
+    for lease in operations:
         if lease.name not in renewed:
             lease.lost = True
     idle = time.monotonic() - settings.content_writer_idle_release_seconds
     for b in list(w.buckets.values()):
-        if b.used_at < idle and not b.queue and not b.vectors and not b.stopping:
+        if b.used_at < idle and not b.queue and not b.vectors and not b.stopping and _idle(b):
             # Apart from the renewals, which a release that waits for a send must not hold.
             task = asyncio.create_task(_release_quietly(b), name=f"content-writer-idle:{b.name}")
             w.releasing.add(task)
             task.add_done_callback(w.releasing.discard)
 
 
+def _idle(b: Bucket) -> bool:
+    """No training runs under `b`'s lease."""
+    return b.training is None or b.training.done()
+
+
 async def _release_quietly(b: Bucket) -> None:
     try:
         await release(b)
     except Exception as e:  # noqa: BLE001 — a failed release stops the renewals: the row expires
-        log.warning("content writer %s: release failed: %s", b.name, type(e).__name__)
+        log.warning("content writer %s: release failed: %s: %s", b.name, type(e).__name__, e)
 
 
 async def _renew_loop() -> None:
@@ -299,48 +333,94 @@ async def _renew_loop() -> None:
         try:
             await renew_once()
         except Exception as e:  # noqa: BLE001 — a failed tick must not stop the renewals
-            log.warning("content writer renewal failed: %s", type(e).__name__)
+            log.warning("content writer renewal failed: %s: %s", type(e).__name__, e)
         await asyncio.sleep(_ttl() / 6)
 
 
 async def take(org: str, namespace: str, bucket: int) -> Bucket:
     """Take bucket `bucket` of `namespace`'s writer lease: NotHolder when another live
     process holds it, or when this process has no listener to be forwarded to;
-    NamespaceMoved for a bucket past the namespace's count, which a sender that read the
-    count before a change of it names, and for a count that changed before the row was
-    taken. The bucket starts once its take's wait has passed (`ready`)."""
+    WriterStarting when this process's own row outlived its bucket, a sixth of the TTL while
+    the bucket is being released, else until the row expires; NamespaceMoved for a bucket
+    past the namespace's count, which a sender that read the count before a change of it
+    names, and for a count that changed before the row was taken. The bucket starts once its
+    take's wait has passed (`ready`)."""
     entry = await content_directory.read_for_write(org, namespace)
     if bucket >= entry.writer_buckets:
         # Never taken: a held bucket past the count would refuse every write of the bucket
         # that a later change of count makes again.
         raise NamespaceMoved("this namespace's writer buckets changed: retry")
     name = lease_name(entry.org_id, entry.ns_id, bucket)
+    ended = _writers.taking_names[name] = asyncio.Event()
+    try:
+        return await _take(entry, bucket, name)
+    finally:
+        ended.set()
+        if _writers.taking_names.get(name) is ended:
+            del _writers.taking_names[name]
+
+
+async def _take(entry: content_directory.Entry, bucket: int, name: str) -> Bucket:
+    """`take` of lease `name`, read from the directory row `entry`."""
     found = await leases.writer_row(name)
     if found is not None and not found.stale:
+        if found.holder == _writers.holder:
+            # A bucket this process is releasing, whose row goes within that release, or one
+            # it let go with its row left to expire unrenewed, as a placement refusal does:
+            # a write forwarded to this process would be refused.
+            releasing = _bucket_named(name) is not None
+            raise WriterStarting(_ttl() / 6 if releasing else found.expires_in_s)
         raise NotHolder(name, found.pod_address)
     if not _writers.pod_address:
         # No listener (content_writer_port 0): this process holds no writer lease.
         raise NotHolder(name, None)
     lease = leases.RowLease(name, ttl_s=_ttl(), holder=_writers.holder)
-    if not await leases.take_writer_row(lease, found, _writers.pod_address):
+    if not await _take_row(lease, found):
         now = await leases.writer_row(name)
         raise NotHolder(name, None if now is None else now.pod_address)
     # A change of count may have committed and handed the row back since the first read.
     # Read while the row is held, the count is current: a change takes the lease first.
     try:
-        held = await content_directory.read_for_write(org, namespace)
+        held = await content_directory.read_for_write(entry.org, entry.namespace)
         if (held.ns_id, held.writer_buckets) != (entry.ns_id, entry.writer_buckets):
             raise NamespaceMoved("this namespace's writer buckets changed: retry")
     except BaseException:
-        if found is None or found.released:
-            # Nothing ran under the row: its next take needs no wait. A row taken from a
-            # holder that stopped unheard expires instead, keeping that wait.
-            await leases.release_writer_row(lease)
+        await _let_go(lease, found)
         raise
     b = Bucket(held, bucket, lease, starts_at=time.monotonic() + take_wait_s(found))
     _writers.buckets[b.key] = b
     _start_renewer()
     return b
+
+
+async def _take_row(lease: leases.RowLease, found: leases.WriterRow | None) -> bool:
+    """Take `lease`'s row over `found` (`leases.take_writer_row`). A take that raises may
+    have committed, as when its answer is lost in a Postgres failover: the row is let go
+    (`_let_go`) before the error is raised."""
+    try:
+        return await leases.take_writer_row(lease, found, _writers.pod_address)
+    except BaseException:
+        await _let_go(lease, found)
+        raise
+
+
+async def _let_go(lease: leases.RowLease, found: leases.WriterRow | None) -> None:
+    """Let go of the row a take of `lease` may hold over `found`, or holds while an
+    operation's take is cancelled inside its wait. Nothing ran under a row that was missing
+    or released: it is released by the lease's nonce, so its next take needs no wait. A row
+    taken from a holder that stopped unheard, or handed over, expires instead, keeping that
+    wait."""
+    if found is not None and not found.released:
+        return
+    try:
+        await leases.release_writer_row(lease)
+    except Exception as e:  # noqa: BLE001 — an unreleased row expires on its own
+        log.warning(
+            "content writer %s: release of an unfinished take failed: %s: %s",
+            lease.name,
+            type(e).__name__,
+            e,
+        )
 
 
 async def _bucket(org: str, namespace: str, bucket: int) -> Bucket:
@@ -359,14 +439,32 @@ async def _bucket(org: str, namespace: str, bucket: int) -> Bucket:
     return await asyncio.shield(task)
 
 
-async def hand_over(name: str, holder: str, nonce: uuid.UUID, address: str) -> int | None:
-    """Hand bucket `name` to the successor `holder` with `nonce` at `address`, once no
-    batch runs and no send is unanswered, after its closing record: the successor's
-    fencing token, None when this process does not hold it."""
-    b = next((b for b in _writers.buckets.values() if b.name == name), None)
+async def hand_over(
+    name: str, holder: str, nonce: uuid.UUID, address: str
+) -> tuple[int, float] | None:
+    """Hand bucket `name` to the successor `holder` with `nonce` at `address`, once no batch
+    runs and no send is unanswered, after its closing record: the successor's fencing token
+    and what is left of the bucket's take wait, which the successor waits before its first
+    insert; None when this process does not hold the bucket. A take of the row that has not
+    made its bucket yet is waited for, at most half the TTL, inside the requester's wait of
+    the TTL (`writer_client.ask_hand_over`)."""
+    b = _bucket_named(name)
+    taking = _writers.taking_names.get(name)
+    if b is None and taking is not None:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(taking.wait(), _ttl() / 2)
+        b = _bucket_named(name)
     if b is None:
         return None
-    return await release(b, to=(holder, nonce, address))
+    token = await release(b, to=(holder, nonce, address))
+    if token is None:
+        return None
+    return token, max(0.0, b.starts_at - time.monotonic())
+
+
+def _bucket_named(name: str) -> Bucket | None:
+    """This process's bucket of lease `name`, stopping or not."""
+    return next((b for b in _writers.buckets.values() if b.name == name), None)
 
 
 async def release(b: Bucket, *, to: tuple[str, uuid.UUID, str] | None = None) -> int | None:
@@ -375,6 +473,10 @@ async def release(b: Bucket, *, to: tuple[str, uuid.UUID, str] | None = None) ->
     None) or handed to `to`. One that raises first stops renewing the row all the same, so
     it expires and its next take waits the TTL plus the send bound (`take_wait_s`)."""
     b.stopping = True
+    if b.training is not None and not b.training.done():
+        # Stopped before the closing record: its unanswered inserts end with the batches'.
+        b.training.cancel()
+        await asyncio.gather(b.training, return_exceptions=True)
     async with b.lock:
         try:
             await _sends_over(b)
@@ -390,7 +492,12 @@ async def release(b: Bucket, *, to: tuple[str, uuid.UUID, str] | None = None) ->
                         b.name,
                     )
                 except Exception as e:  # noqa: BLE001 — the next holder writes the record
-                    log.warning("content writer %s: closing record failed: %s", b.name, e)
+                    log.warning(
+                        "content writer %s: closing record failed: %s: %s",
+                        b.name,
+                        type(e).__name__,
+                        e,
+                    )
                 # The close's own inserts end before the row goes.
                 await _sends_over(b)
         finally:
@@ -419,32 +526,47 @@ async def shut_down() -> None:
 
 async def take_for_operation(org: str, namespace: str, bucket: int) -> leases.RowLease:
     """The lease of bucket `bucket` for an operation that needs the namespace's writers
-    stopped (a move, a restore, a bucket-count change, a namespace erasure): handed over
-    by its live holder, with no wait, or taken after the full wait when it does not
-    answer within the TTL or its stop fails. The operation hands it back with
+    stopped (a move, a restore, a bucket-count change, a namespace erasure): handed over by
+    each live holder the row names, asked once each, or taken once the row expired or was
+    released. Either way the operation then waits what is left of the wait the row's take
+    owes (`hand_over`, `take_wait_s`). Cancelled inside that wait, it stops renewing the
+    lease and lets the row go as a failed take does (`_let_go`). WriterStarting when it got
+    neither within twice the TTL plus the send bound. The operation hands it back with
     `hand_back`."""
     w = _writers
     entry = await content_directory.read_for_write(org, namespace)
     name = lease_name(entry.org_id, entry.ns_id, bucket)
     lease = leases.RowLease(name, ttl_s=_ttl(), holder=w.holder)
-    found = await leases.writer_row(name)
-    if found is not None and not found.stale and found.pod_address:
-        token = await writer_client.ask_hand_over(found.pod_address, lease, w.pod_address)
-        if token is not None:
-            lease.token = token
-            lease.renewal_landed(time.monotonic())
-            w.operations[(org, namespace, bucket)] = lease
-            _start_renewer()
-            return lease
+    # A row under the operation's own nonce is a handover whose answer was lost: it expires.
+    asked = {lease.nonce}
     deadline = time.monotonic() + 2 * _ttl() + rmt_carry.send_bound_s()
     while time.monotonic() < deadline:
         found = await leases.writer_row(name)
-        if (found is None or found.stale) and await leases.take_writer_row(
-            lease, found, w.pod_address
-        ):
-            w.operations[(org, namespace, bucket)] = lease
+        wait_s: float | None = None
+        if found is None or found.stale:
+            if await _take_row(lease, found):
+                wait_s = take_wait_s(found)
+        elif found.pod_address and found.nonce not in asked:
+            # A write's take can win the row after the operation read it: its holder is
+            # asked too.
+            asked.add(found.nonce)
+            handed = await writer_client.ask_hand_over(found.pod_address, lease, w.pod_address)
+            if handed is not None:
+                lease.token, wait_s = handed
+                lease.renewal_landed(time.monotonic())
+        if wait_s is not None:
+            key = (org, namespace, bucket)
+            w.operations[key] = lease
             _start_renewer()
-            await asyncio.sleep(take_wait_s(found))
+            try:
+                await asyncio.sleep(wait_s)
+            except BaseException:
+                # Cancelled inside the wait, before the operation ran anything: the lease is
+                # no longer renewed, and its row is let go as a failed take's is.
+                if w.operations.get(key) is lease:
+                    del w.operations[key]
+                await _let_go(lease, found)
+                raise
             return lease
         await asyncio.sleep(1)
     raise WriterStarting(_ttl())
@@ -458,6 +580,35 @@ async def hand_back(org: str, namespace: str, bucket: int) -> None:
         await leases.release_writer_row(lease)
 
 
+@contextlib.asynccontextmanager
+async def operation_leases(
+    org: str, namespace: str, buckets: Iterable[int]
+) -> AsyncIterator[list[leases.RowLease]]:
+    """The leases of `buckets` of `namespace`, in their order, all taken at once for an
+    operation (`take_for_operation`), so it waits for its slowest take alone, and handed
+    back when the block ends. Every take ends before any failure is raised, so each lease
+    taken is handed back."""
+    taken: list[int] = []
+
+    async def take_one(bucket: int) -> leases.RowLease:
+        lease = await take_for_operation(org, namespace, bucket)
+        taken.append(bucket)
+        return lease
+
+    try:
+        found = await asyncio.gather(*map(take_one, buckets), return_exceptions=True)
+        _raise_first(found)
+        yield [f for f in found if isinstance(f, leases.RowLease)]
+    finally:
+        for bucket in taken:
+            try:
+                await hand_back(org, namespace, bucket)
+            except Exception as e:  # noqa: BLE001 — an unreleased lease expires on its own
+                log.warning(
+                    "content writer %s: hand-back failed: %s: %s", namespace, type(e).__name__, e
+                )
+
+
 async def change_buckets(org: str, namespace: str, count: int) -> content_directory.Entry:
     """Change `namespace`'s writer-bucket count to `count`. Every writer lease of the
     namespace is handed to this operation (`take_for_operation`), all at once, so the
@@ -469,12 +620,6 @@ async def change_buckets(org: str, namespace: str, count: int) -> content_direct
     namespace cannot take."""
     entry = await content_directory.read_for_write(org, namespace)
     content_directory.bucket_change(entry, count)
-    taken: list[int] = []
-
-    async def take_one(bucket: int) -> leases.RowLease:
-        lease = await take_for_operation(org, namespace, bucket)
-        taken.append(bucket)
-        return lease
 
     async def close(bucket: int, lease: leases.RowLease) -> None:
         stopped = Bucket(entry, bucket, lease)
@@ -485,21 +630,13 @@ async def change_buckets(org: str, namespace: str, count: int) -> content_direct
             # close's too.
             await _sends_over(stopped)
 
-    buckets = range(entry.writer_buckets)
-    try:
-        found = await asyncio.gather(*map(take_one, buckets), return_exceptions=True)
-        _raise_first(found)
-        held = [f for f in found if isinstance(f, leases.RowLease)]
+    async with operation_leases(org, namespace, range(entry.writer_buckets)) as held:
         # Every close ends before a lease is handed back, a failed one's included.
-        _raise_first(await asyncio.gather(*map(close, buckets, held), return_exceptions=True))
+        closes = map(close, range(entry.writer_buckets), held)
+        _raise_first(await asyncio.gather(*closes, return_exceptions=True))
         async with content_directory.writing() as w:
-            return await content_directory.set_writer_buckets(w, entry, count)
-    finally:
-        for bucket in taken:
-            try:
-                await hand_back(org, namespace, bucket)
-            except Exception as e:  # noqa: BLE001 — an unreleased lease expires on its own
-                log.warning("content writer bucket change: hand-back failed: %s", e)
+            changed = await content_directory.set_writer_buckets(w, entry, count)
+    return changed
 
 
 def _raise_first(answers: Iterable[object]) -> None:
@@ -514,8 +651,10 @@ def _raise_first(answers: Iterable[object]) -> None:
 
 async def ready(b: Bucket, wait_s: float) -> None:
     """Wait out `b`'s take, then start its epoch: WriterStarting when that is more than
-    `wait_s` away, or once `b`'s release began, which may already have let the row go to
-    a holder that waits for nothing."""
+    `wait_s` away, once `b`'s release began, which may already have let the row go to a
+    holder that waits for nothing, or when its lease was lost before it started. A start
+    that fails sent none of the batch: a store's failure answers as `_unsent` says, and the
+    next call starts the bucket again."""
     if b.stopping:
         raise WriterStarting(_ttl() / 6)
     left = b.starts_at - time.monotonic()
@@ -524,8 +663,11 @@ async def ready(b: Bucket, wait_s: float) -> None:
     if left > 0:
         await asyncio.sleep(left)
     if not b.started:
-        await _sends_over(b)
-        await _start(b)
+        if not b.lease.held:
+            raise WriterStarting(_ttl() / 6)
+        with _unsent(b, "start"):
+            await _sends_over(b)
+            await _start(b)
 
 
 async def _start(b: Bucket) -> None:
@@ -696,6 +838,36 @@ async def _sends_over(b: Bucket) -> None:
 
 
 @contextlib.contextmanager
+def _unsent(b: Bucket, step: str) -> Iterator[None]:
+    """A store failure (`_store_failed`) of `step`, which runs before the batch's log and
+    so has sent none of its entries, answers WriterStarting with the store's own wait, at
+    least 1 s, and the next call runs the step again. Any other failure, a refusal or a
+    bug, raises as it is, as do the writer's own answers (`_OWN_ANSWERS`)."""
+    try:
+        yield
+    except _OWN_ANSWERS:
+        raise
+    except Exception as e:
+        if not _store_failed(e):
+            raise
+        # The error is logged here: the answer names only writer_starting.
+        log.warning("content writer %s: %s failed: %s: %s", b.name, step, type(e).__name__, e)
+        wait = e.extra.get("retry_after_s") if isinstance(e, LoomServerError) else None
+        raise WriterStarting(wait or 1) from e
+
+
+def _store_failed(e: Exception) -> bool:
+    """Whether `e` says a store could not answer now, which a retry may pass: ClickHouse
+    past a deadline, unreachable, busy or in a state of its own that clears
+    (`retry_may_pass`), a Postgres outage, or a close whose own outcome is unknown."""
+    return (
+        retry_may_pass(e)
+        or isinstance(e, (OutcomeUnknown, pg.PostgresUnavailableError))
+        or pg.is_outage(e)
+    )
+
+
+@contextlib.contextmanager
 def _sending(b: Bucket) -> Iterator[None]:
     """Inserts under `b`'s lease (`rmt_carry.claim_writes`): a send the server left
     unanswered keeps the bucket from running anything else until it can no longer run
@@ -850,22 +1022,47 @@ async def _batch(
 ) -> tuple[list[Refusal | None], list[bool]]:
     """One batch of `entries` and of the returned `vectors` under `b`'s lock, erasure steps
     first: each entry's refusal, or None for written, and whether each vector landed.
-    Raises, having written nothing, when the batch log is not written; OutcomeUnknown when
-    the lease was lost by the head insert."""
+    Before its log is written it has sent none of its entries (`_plan`), and a store's
+    failure answers as `_unsent` says. Raises, having written nothing, when the batch log
+    is not written; OutcomeUnknown when the lease was lost by the head insert."""
+    order = sorted(range(len(entries)), key=lambda i: not entries[i].erasure)
+    with _unsent(b, "batch"):
+        results, landed, plan = await _plan(b, [entries[i] for i in order], vectors)
+    if plan is not None:
+        await _commit(b, plan.shard, plan.built, plan.version, erasure=plan.erasure)
+        _observe_vectors(b, plan.kept)
+        _check_training(b, plan.shard)
+    out: list[Refusal | None] = [None] * len(entries)
+    for i, r in zip(order, results, strict=True):
+        out[i] = r
+    return out, landed
+
+
+class _Plan(NamedTuple):
+    """What a batch commits once its log is written: its rows at head version `version`,
+    whether it is an erasure step's alone, and the returned vectors that land."""
+
+    shard: ch.ContentShardClient
+    built: _Built
+    version: int
+    erasure: bool
+    kept: list[Embedded]
+
+
+async def _plan(
+    b: Bucket, ordered: list[Entry], vectors: list[Embedded]
+) -> tuple[list[Refusal | None], list[bool], _Plan | None]:
+    """A batch's steps before its log, none of which sends its entries: the close of the
+    bucket's unclosed batch, the directory refresh, steps 1 and 2 and the rows. Each
+    entry's refusal, whether each vector lands, and what to commit, None for nothing."""
     await _sends_over(b)
     if b.stopping:
         raise WriterStarting(_ttl() / 6)
     _refuse_unless_held(b)
     b.used_at = time.monotonic()
-    order = sorted(range(len(entries)), key=lambda i: not entries[i].erasure)
-    ordered = [entries[i] for i in order]
     shard = await _shard(b)
     if b.unclosed is not None:
-        try:
-            await _close_own(b, shard)
-        except OutcomeUnknown as unknown:
-            # Only the close's outcome is unknown: this batch sent nothing.
-            raise WriterStarting(_ttl() / 6) from unknown
+        await _close_own(b, shard)
     await _refresh(b)
     # Step 1: the heads, of the returned vectors' documents too.
     wanted = {e.doc_key for e in ordered} | {k for e in ordered for k, _ in e.built_from}
@@ -885,23 +1082,60 @@ async def _batch(
     # The models of the row `_refresh` just read: a switch narrows them within the
     # directory cache's bound.
     landed = cb.landing(vectors, heads, b.entry.models)
-    if todo or any(landed):
-        version = await _next_version(b, shard)
-        landing = [v for v, k in zip(vectors, landed, strict=True) if k]
-        built = await _build(b, shard, todo, docs, keys, version, landing)
-        written = built.rows["heads"]
-        landed = cb.landing(vectors, heads, b.entry.models, written)
-        kept = [v for v, k in zip(vectors, landed, strict=True) if k]
-        built.rows["vectors"] += [_vector_row(b, v) for v in kept]
-        again = vector_lists.recoded(written, heads)
-        await _code(b, shard, built, again, vector_lists.group_of(written, heads))
-        erasure = bool(todo) and all(e.op is Op.ERASE for e in todo)
-        await _commit(b, shard, built, version, erasure=erasure)
-        _observe_vectors(b, kept)
-    out: list[Refusal | None] = [None] * len(entries)
-    for i, r in zip(order, results, strict=True):
-        out[i] = r
-    return out, landed
+    if not todo and not any(landed):
+        return results, landed, None
+    version = await _next_version(b, shard)
+    landing = [v for v, k in zip(vectors, landed, strict=True) if k]
+    built = await _build(b, shard, todo, docs, keys, version, landing)
+    written = built.rows["heads"]
+    landed = cb.landing(vectors, heads, b.entry.models, written)
+    kept = [v for v, k in zip(vectors, landed, strict=True) if k]
+    built.rows["vectors"] += [_vector_row(b, v) for v in kept]
+    again = vector_lists.recoded(written, heads)
+    await _code(b, shard, built, again, vector_lists.group_of(written, heads))
+    erasure = bool(todo) and all(e.erasure for e in todo)
+    return results, landed, _Plan(shard, built, version, erasure, kept)
+
+
+def _check_training(b: Bucket, shard: ch.ContentShardClient) -> None:
+    """Start a training check of `b`'s slice (`_training_check`) when `b` is its namespace's
+    lowest bucket on the shard; a check that waits for its time reads this batch's rows,
+    and one that runs is followed by another."""
+    shard_id = b.entry.shard_of_bucket(b.bucket)
+    if b.bucket != vector_training.lowest_bucket(b.entry, shard_id):
+        return
+    if not _idle(b):
+        b.training_again = True
+        return
+    # A task of the process's own: a training belongs to no request.
+    b.training = background.detached_task(
+        _training_check(b, shard, shard_id), name=f"content-writer-training:{b.name}"
+    )
+
+
+async def _training_check(b: Bucket, shard: ch.ContentShardClient, shard_id: int) -> None:
+    """`b`'s training check (`vector_training.run`), once `content_training_check_seconds`
+    have passed since the last one started, and once more after a check during which a
+    batch landed. A batch inside that window leaves its check for the window's end, so the
+    rows that landed then are looked at though no batch follows."""
+    while True:
+        interval = float(settings.content_training_check_seconds)
+        wait = b.training_checked + interval - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        b.training_again = False
+        b.training_checked = time.monotonic()
+        trainer = vector_training.Trainer(
+            b.entry,
+            shard_id,
+            shard,
+            b.lease.nonce,
+            lambda: _sending(b),
+            lambda: b.lease.held and not b.stopping,
+        )
+        await vector_training.run(trainer)
+        if not b.training_again:
+            return
 
 
 def _vector_row(b: Bucket, v: Embedded) -> dict[str, Any]:
@@ -1054,7 +1288,7 @@ def _key_gone(b: Bucket, e: Entry, own: Sequence[StoredHead], keys: source_keys.
     again. An erasure step needs none."""
     if e.op is Op.WRITE:
         return _address(b, e) not in keys.sealing
-    if e.op is Op.ERASE or not e.sealed:
+    if e.erasure or not e.sealed:
         return False
     return _document_key(b, _version(own, e.content_version), keys) is None
 
@@ -1081,6 +1315,8 @@ class _Built:
     # are assigned just before they are sent.
     interned: Interned | None = None
     coded: list[content_vectors.ToCode] = field(default_factory=list)
+    # The markers of the deleted versions it restores, sent before every other row.
+    restoring: list[dict[str, Any]] = field(default_factory=list)
 
     def add(self, other: _Built) -> None:
         for table, found in other.rows.items():
@@ -1292,11 +1528,16 @@ async def _new_version(
     """A write's rows: its version's segments, postings, `chunk_terms` rows and counts,
     the vectors it reuses from the live version and the queue rows of the others, under
     each of `models`, the rows it carries, its `live` head and the live version's
-    `superseded` one."""
+    `superseded` one.
+
+    Its content version is past every version of the document with a head row in `own`,
+    withdrawn, taken-back and erased ones too, so a write retried after a close withdrew its
+    version takes a version of its own (docs/architecture/content-writers.md, the batch,
+    step 4)."""
     assert e.group is not None
     built = _Built()
     org_id, ns_id = b.entry.org_id, b.entry.ns_id
-    cv = cb.version_past(0 if e.over is None else e.over.content_version)
+    cv = cb.version_past(max((h.content_version for h in own), default=0))
     key_no, source = keys.sealing[_address(b, e)]
     wrap_key, _ = content_seal.subkeys(source)
     doc = content_seal.new_document_key()
@@ -1387,7 +1628,8 @@ def _head_change(
 ) -> None:
     """A head change of a stored version: one head row, in the state its op writes. A
     metadata change keeps the version's rows, an access-group move included; a restore
-    that carries its segments indexes them again."""
+    that carries its segments indexes them again. An erasure's head keeps no key, group
+    or person (`cb.ERASED_COLUMNS`), and a scrub's sets the person columns it names."""
     h = _version(own, e.content_version)
     extra: dict[str, Any] = dict(e.head)
     reindexes = e.op is Op.RESTORE and bool(e.segments)
@@ -1400,15 +1642,21 @@ def _head_change(
             # bucket's: a change of bucket count may have given the document to it.
             extra["writer_bucket"] = b.bucket
     if e.op is Op.ERASE:
+        extra.update(cb.ERASED_COLUMNS)
         extra["erased_hashes"] = sorted({*h.erased_hashes, *e.erased_hashes})
     if e.sealed and (key := _document_key(b, h, keys)) is not None:
-        # Step 2 refused a head change whose key was not read; an erasure step keeps the
-        # stored `enc`.
+        # Step 2 refused a head change whose key was not read.
         extra["enc"] = _sealed_head(b, e, key, e.content_version)
     state = cb.STATE_OF[e.op] or h.state
+    # Only an erasure step acts on a withdrawn version, and it stays withdrawn: an `erased`
+    # row of it would sort above the head its batch left in place.
+    if h.state == cb.WITHDRAWN:
+        state = cb.WITHDRAWN
     built.rows["heads"].append(_moved(b, h, version, state, extra))
     if h.state == "live" and state != "live":
         built.recount = True
+    if e.op is Op.RESTORE and h.state == "deleted":
+        built.restoring.append(cb.restore_marker(b.ids(), b.names(), h))
     if reindexes and e.group is not None:
         _index(b, built, e, e.content_version, e.group, indexes[e.group.id], f"restore:{version}")
 
@@ -1439,10 +1687,12 @@ async def _commit(
 
 
 async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, erasure: bool) -> None:
-    """Steps 4 to 7: the rows a version needs, in parallel, every one answered before the
-    heads, the commit point; the recount mark; the lease re-check; the sync entries. Every
-    send goes under the lease, and one left unanswered blocks the bucket (`_sends_over`).
-    A head insert that fails other than by the placement guard raises OutcomeUnknown."""
+    """Steps 4 to 7: the restore markers, then the rows a version needs, in parallel, every
+    one answered before the heads, the commit point; the recount mark; the lease re-check;
+    the sync entries. Every send goes under the lease, and one left unanswered blocks the
+    bucket (`_sends_over`). A head insert that fails other than by the placement guard
+    raises OutcomeUnknown. A sync entries insert that fails is logged: the batch is
+    committed by then."""
     rows = built.rows
     # The generations read just before the code rows go out: a batch that codes into one
     # generation alone was sent before the next one's centres were visible.
@@ -1450,13 +1700,18 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
         b.lists, shard, b.entry.org_id, b.entry.ns_id, built.coded
     )
     with _sending(b):
+        # The markers go first: a masking delete that could take a restored version's rows
+        # then reads its marker or its head.
+        await shard_writes.insert(shard, "pass_sets", built.restoring)
         await _send_before_heads(shard, built)
         try:
             # A batch of returned vectors alone has no head: nothing is sent.
             refused = await _insert_heads(b, shard, rows["heads"], erasure=erasure)
         except Exception as e:
             # A cut connection or a driver error: the heads may have landed.
-            log.warning("content writer %s: head insert failed: %s", b.name, e)
+            log.warning(
+                "content writer %s: head insert failed: %s: %s", b.name, type(e).__name__, e
+            )
             raise OutcomeUnknown() from e
         if refused:
             await _placement_refused(b)
@@ -1467,10 +1722,20 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
                 await mark_recount(shard, **b.ids(), **b.names())
             b.unclosed = None
         except Exception as e:  # noqa: BLE001 — the heads landed; the batch's close marks it
-            log.warning("content writer %s: recount mark failed: %s", b.name, type(e).__name__)
+            log.warning(
+                "content writer %s: recount mark failed: %s: %s", b.name, type(e).__name__, e
+            )
         await _recheck(b)
-        for group in _same_columns(rows.get("sync_entries", [])):
-            await shard_writes.insert(shard, "sync_entries", group)
+        try:
+            for group in _same_columns(rows.get("sync_entries", [])):
+                await shard_writes.insert(shard, "sync_entries", group)
+        except Exception as e:  # noqa: BLE001 — the batch committed; the next sync resends
+            log.warning(
+                "content writer %s: sync entries insert failed: %s: %s",
+                b.name,
+                type(e).__name__,
+                e,
+            )
 
 
 async def _send_before_heads(shard: ch.ContentShardClient, built: _Built) -> None:

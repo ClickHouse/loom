@@ -414,9 +414,11 @@ class MemoryGetOutput(
     # the content entered memory (asserted | extracted | observed | derived |
     # imported | external).
     actor: str = ""
-    # How the content entered memory: asserted | extracted | observed | derived |
-    # imported | external; `imported` for a row that stores none or an unknown one; for a
-    # `chunk:` key its copied class, '' for Loom's own text; '' when not found.
+    # The class the row is read by: asserted | extracted | observed | derived | imported |
+    # external, on a decision served with a copied record's people the copied class of
+    # the row and that record; '' for a `chunk:` of Loom's own text or no row. A row that
+    # stores none or an unknown one is read as `imported`, and a `chunk:` key by its
+    # copied class.
     source_class: str = ""
     # How the writer knows the fact: firsthand | reported | inferred; left out when the
     # writer stated none.
@@ -1571,9 +1573,13 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput, Decis
     # MemoryGetInput.fields.
     fields: list[str] = Field(default_factory=list, max_length=64)
     # The `namespace_version` a previous answer
-    # carried. When the namespace's newest version is still that one the
+    # carried. When this answer's would still be that one the
     # answer is `unchanged: true` with no rows, no total and no today-count
-    # — a poll that learns "nothing moved" costs one small read. A first page
+    # — a poll that learns "nothing moved" reads the namespace's newest version and
+    # loads the request's label scope, and reads once more for a request that reads
+    # rows of the namespace's derived shadow. A `kept_only` poll loads the person's
+    # kept sets first and is refused where a `kept_only` list is. A full answer
+    # reads the version twice, before its rows and after them. A first page
     # still carries the caller's private notes, which the version leaves out.
     # Omit it (agents, first loads) for the full answer.
     # A decimal STRING on the wire: the version is a nanosecond timestamp
@@ -1712,7 +1718,8 @@ class _MemoryListEntry(
     # be held (`source_class`, `server.core.ifc`) there, and on an entry of today's list
     # when the row was copied from outside Loom (`imported`, `external`), by which the
     # prompt fence tells its text. A row that stores no class, or one this build does not
-    # know, names `imported` (`provenance.fenced_class`).
+    # know, names `imported` (`provenance.fenced_class`), and a decision served with the
+    # people of a record a copy wrote the copied class that record is read by.
     actor: str = ""
     source_class: str = ""
     valid_to: datetime | None = None
@@ -1769,11 +1776,12 @@ class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     # Of `total`, how many were created since UTC midnight today — the true
     # "today" count (not the truncated page count the day-group headers show).
     today: int = 0
-    # The namespace's newest memory version (any
-    # agent, any status — every write moves it). Send it back as
-    # `known_version` to learn cheaply whether anything changed. "" when the
-    # namespace has no rows, the read did not compute it, or a write landed while the
-    # rows were read.
+    # The later of the namespace's newest memory version (any agent, any status) and the
+    # newest among the rows of its derived shadow the request may read: a write stored in
+    # the derived shadow for other readers alone does not move it. A `kept_only` list's is
+    # the newest among the rows it lists. Send it back as `known_version` to learn cheaply
+    # whether it moved. "" when there is no such version, the read did not compute it, or
+    # a write landed while the rows were read.
     namespace_version: str = ""
     # True when `known_version` matched: entries, total and today were not
     # read and are their defaults, but a first page still carries the private
@@ -1952,9 +1960,10 @@ class MemoryGetByIdOutput(
     sensitivity: str = ""
     # Who wrote the live version and how it entered memory.
     actor: str = ""
-    # How the content entered memory: asserted | extracted | observed | derived |
-    # imported | external; `imported` for a row that stores no class or an unknown one
-    # (`provenance.fenced_class`); '' when not found.
+    # The class the row is read by: asserted | extracted | observed | derived | imported |
+    # external; `imported` if it stores none; on a decision served with a copied record's
+    # people the copied class of the row and that record; '' when not found. A class
+    # Loom does not know is read as `imported` too (`provenance.fenced_class`).
     source_class: str = ""
     # The row's label, to a reader of the row: the namespaces it is hidden from readers
     # without, and the removals that lapsed. Absent for an unlabelled row.

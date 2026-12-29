@@ -1,0 +1,6 @@
+# Hatch copies the nearest .gitignore into the sdist. This file is that copy.
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.pyc

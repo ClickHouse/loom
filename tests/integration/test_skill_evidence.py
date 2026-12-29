@@ -31,6 +31,7 @@ from tests.integration._consolidation import (
     caller,
     consolidated,
     merge_answer,
+    merge_namespace,
     process_stores,
     run_rows,
     written,
@@ -66,6 +67,10 @@ class _Bench:
         """A memory of the cited namespace; its id."""
         ids = await written(self.author, self.cited, {key: value})
         return ids[key]
+
+    async def seasons(self) -> dict[str, str]:
+        await merge_namespace(self.boss, self.cited)
+        return await written(self.author, self.cited, VALUES)
 
     async def run(self) -> str:
         """A run of the cited namespace; its id."""
@@ -248,7 +253,7 @@ async def test_publish_passes_after_a_cited_memory_is_consolidated(
 ) -> None:
     """Fails if a memory a consolidation merged into a summary reads as gone: the draft
     that cites it publishes once the run's ledger row, written without waiting, is there."""
-    ids = await written(bench.author, bench.cited, VALUES)
+    ids = await bench.seasons()
     saved = await bench.save([bench.memory_entry(ids["k1"]), bench.memory_entry(ids["k3"])])
     out = await consolidated(
         monkeypatch, stores, bench.org, bench.cited, rows=3, answer=merge_answer("summary")
@@ -267,7 +272,7 @@ async def test_publish_is_refused_after_a_left_live_member_is_deleted(
     """A merge into a member's key leaves that member live as the summary. Fails if a
     draft that cites it, or a memory merged into it, still publishes after its writer
     deleted it."""
-    ids = await written(bench.author, bench.cited, VALUES)
+    ids = await bench.seasons()
     saved = await bench.save([bench.memory_entry(ids["k2"]), bench.memory_entry(ids["k1"])])
     out = await consolidated(
         monkeypatch, stores, bench.org, bench.cited, rows=3, answer=merge_answer("k2")
@@ -284,7 +289,7 @@ async def test_publish_is_refused_after_a_merged_memory_is_restored_and_deleted(
 ) -> None:
     """Fails if a merged memory its writer restored and deleted again reads as merged:
     its later tombstone is not the run's, though the summary lives."""
-    ids = await written(bench.author, bench.cited, VALUES)
+    ids = await bench.seasons()
     saved = await bench.save([bench.memory_entry(ids["k1"]), bench.memory_entry(ids["k2"])])
     await consolidated(
         monkeypatch, stores, bench.org, bench.cited, rows=3, answer=merge_answer("summary")
@@ -317,7 +322,7 @@ async def test_publish_is_refused_when_the_ledger_row_is_missing(
         return None
 
     monkeypatch.setattr(consolidate, "_record_consolidation_run", _lost)
-    ids = await written(bench.author, bench.cited, VALUES)
+    ids = await bench.seasons()
     saved = await bench.save([bench.memory_entry(ids["k1"])])
     out = await consolidated(
         monkeypatch, stores, bench.org, bench.cited, rows=3, answer=merge_answer("summary")

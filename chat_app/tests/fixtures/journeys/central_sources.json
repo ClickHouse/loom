@@ -1,0 +1,40 @@
+{
+  "op": "knowledge.source.list",
+  "answer": {
+    "sources": [
+      {
+        "name": "handbook",
+        "source_id": "src-handbook",
+        "kind": "wiki",
+        "access": "namespace",
+        "access_rule": {
+          "reader_policy": "collection_wide",
+          "limits": [],
+          "acknowledgement": "ok",
+          "acknowledged_at": "2026-05-01T09:00:00Z"
+        }
+      },
+      {
+        "name": "shared-drive",
+        "source_id": "src-drive",
+        "kind": "gdrive",
+        "access": "mirrored",
+        "access_rule": {
+          "reader_policy": "source_permission_checked",
+          "limits": []
+        }
+      },
+      {
+        "name": "team-spaces",
+        "source_id": "src-team-spaces",
+        "kind": "notion",
+        "access": "observed",
+        "access_rule": {
+          "reader_policy": "presenters_listed",
+          "limits": ["enumeration_incomplete"]
+        }
+      }
+    ],
+    "enabled": true
+  }
+}

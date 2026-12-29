@@ -2032,6 +2032,223 @@ PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size fifth \
     --restart-command './restart-replica.sh {replica}' --restart-replica clickhouse-2
 ```
 
+#### Observed and recheck arms
+
+`--arms observed,recheck` runs the load test's arms after the base schedule
+([results](./results.md#observed-access-and-live-recheck)). Each arm's checks run before
+the base schedule and write nothing; an arm that cannot run is withheld with the reason,
+and the base schedule runs either way. `--dry-run` prints the order, the checks, the
+deployment's figures for the source and each arm's wall time, and calls nothing, so run
+it first with the flags of the run:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size full \
+    --tokens tokens.json --spend-cap-usd 400 --arms observed,recheck \
+    --observed-presenters 200 --observed-access-sets 5 --observed-items 800 \
+    --upstream-cert api-notion.pem --upstream-key api-notion-key.pem --dry-run
+```
+
+Its `observed:` line ends `: withheld` when the workload cannot make the changes of its
+changed pass, or the deployment would refuse the cadence or cannot list the workload at
+it. The flags above make their changes and fit a deployment's default sync settings at
+the default cadence. Drop `--dry-run` to measure.
+
+**Wall time and spend.** Each arm runs the mix at the design rate until its own steps
+end, at most for its window: the observed arm for up to four cadences (two hours at the
+default `--observed-cadence-s` of 1,800 s), the recheck arm for about 17 minutes. Its
+spend is that time at the base schedule's spend an hour, and `--spend-cap-usd` covers
+the whole run, arms included: an arm whose window reaches the cap is `unresolved`, and
+one that starts past it is not run. Before the first arm a setup runs once with no mix
+running: the presenters' accounts, grants, connections and presenter rows, the source,
+and its first ingest, which fetches, chunks and embeds every item once. With a local
+embedder the first ingest takes hours and spends nothing. Everything is kept in the
+bench org, so a later run with the same workload passes `--observed-reuse` and skips it.
+A later run without it keeps the source an earlier run added: the add answers
+`SOURCE_EXISTS`, and a `knowledge.source.check` of the source sends the same probe.
+The collection `col-obs` belongs to the subject of the `admin` token that made it, and a
+later run's `collection.create` answers it again only for that subject, so mint every
+run's `admin` token in a bench org for one subject (`sa:bench-admin` above).
+A kept source that states another cadence than `--observed-cadence-s` is set to it by
+the collection admin's `knowledge.source.update`, so every run lists at its own flag.
+`--observed-teardown` removes the source and revokes the presenters' `viewer` grants
+after the arms, each sent again after a 429, and keeps the collection admin's grant,
+which the collection's last admin cannot lose. Its report counts the revokes refused
+and names the first 20.
+
+**The cadence and the deployment's rate model.** The deployment takes a source's
+`listing_cadence_s` of at least 900 s and `knowledge_source_sync_interval_seconds`, and
+at most half of `knowledge_source_acl_stale_seconds` (1,800 s at the default settings),
+and refuses any other, so the checks before the base schedule withhold both arms for a
+`--observed-cadence-s` outside those bounds, with the deployment's own refusal. The
+source lists four presenters at once, each at the kind's published rate on their own
+account, in the part of each cadence that listings start in, so the checks also
+withhold both arms when the deployment's own model of the workload needs a longer
+cadence than the source's, naming both
+([results](./results.md#observed-access-and-live-recheck)). The checks read the
+model in the bench process, and `--dry-run` prints its figures for the run's flags. At
+the presenter cap and the default items the model needs a cadence far past the longest a
+source may set. To measure, give fewer `--observed-presenters` or `--observed-items`, or
+run on a deployment whose `knowledge_source_sync_interval_seconds` and
+`knowledge_source_sync_max_pass_seconds` give listings more of each cadence.
+
+| Flag                     | Default                             | What it sets                                                |
+| ------------------------ | ----------------------------------- | ----------------------------------------------------------- |
+| `--observed-items`       | 1,000,000                           | the source's items: the deployment's item count of the kind |
+| `--observed-access-sets` | the presenters / 25                 | distinct presenter sets of the items                        |
+| `--observed-presenters`  | `knowledge_observed_presenters_max` | presenters, for a measurement before the cap is raised      |
+| `--observed-cadence-s`   | 1,800                               | the source's `listing_cadence_s`, within the bounds above   |
+| `--idp-host`             | `127.0.0.1`                         | where the bench serves the identity provider                |
+| `--idp-port`             | 7787                                | its port                                                    |
+| `--upstream-bind`        | `0.0.0.0:443`                       | where the bench upstream listens                            |
+| `--upstream-cert`        | none, required                      | the bench upstream's certificate for `api.notion.com`       |
+| `--upstream-key`         | none, required                      | its key                                                     |
+
+**Sign-in.** The arms act as signed-in people, so the bench deployment signs in through
+the fake identity provider that the bench process serves on `--idp-host` and
+`--idp-port`. `oidc_issuer` is read at boot, so start the deployment with
+`oauth_login_provider=oidc`, `oauth_issuer` its own address,
+`oidc_issuer=http://<idp-host>:<idp-port>`, the fake's client
+(`oidc_client_id=loom-oidc-client`, `oidc_client_secret=oidc-client-secret`),
+`oidc_jit_provision=true`, `oidc_jit_org` the bench org (`scale-docs`) and
+`oidc_jit_org_mode=fixed`, and pass the same `--idp-host` and `--idp-port` to every run.
+The bench binds the port itself, so a port in use withholds the arms. Only the 100
+sampled presenters and the collection admin sign in, since a deployment admits 300
+sign-in starts a client address in 15 minutes; the other presenters' accounts are made in
+the bench process.
+
+**The upstream.** The server's `notion` client sends only to `api.notion.com`, so a bench
+deployment reaches the bench upstream by that name, with no server change:
+
+1. Make a certificate authority for the bench and a certificate for `api.notion.com`
+   that it signs:
+
+   ```bash
+   openssl req -x509 -newkey rsa:2048 -nodes -days 7 -subj /CN=bench-ca \
+       -keyout bench-ca-key.pem -out bench-ca.pem
+   openssl req -newkey rsa:2048 -nodes -subj /CN=api.notion.com \
+       -keyout api-notion-key.pem -out api-notion.csr
+   openssl x509 -req -in api-notion.csr -CA bench-ca.pem -CAkey bench-ca-key.pem \
+       -CAcreateserial -days 7 -extfile <(printf 'subjectAltName=DNS:api.notion.com') \
+       -out api-notion.pem
+   ```
+
+2. On every server replica, set `SSL_CERT_FILE` to a bundle of the default roots and the
+   bench CA (`cat "$(python -m certifi)" bench-ca.pem > bundle.pem`): without the default
+   roots every other TLS call of the server fails.
+3. On every server host, resolve `api.notion.com` to the bench host, whose port 443
+   reaches `--upstream-bind` (a hosts entry; for a container, `--add-host`). Binding port
+   443 needs a user with `CAP_NET_BIND_SERVICE`, or a forward of 443 to an unprivileged
+   `--upstream-bind`.
+4. Set the kind's client to bench values the bench upstream accepts:
+   `connect_notion_client_id`, `connect_notion_client_secret` and
+   `connect_notion_read_content_only=true`. Without them every connection of the kind
+   reads as unavailable. Never set a real integration's values on a bench deployment.
+5. Under `outbound_hosts_mode=enforce`, list `api.notion.com` in
+   `outbound_hosts_allowlist`, as a real `notion` source needs.
+
+This routing belongs to a bench deployment only. The bench runs with the deployment's
+environment (its stores, its secrets-at-rest key, its sign-in settings and its
+`SSL_CERT_FILE`) on a host that resolves `api.notion.com` as the server replicas do,
+since it makes the unsampled presenters' accounts and seals their connections in its own
+process. The route is checked from the bench host before anything is written, from the
+replica that serves the source's add, or the check of a kept source, before any
+credential is written, and from the listing worker at the start of the pass the arm
+times.
+
+#### Audience admission arm
+
+`--arms admission` runs the audience admission arm after the base schedule
+([results](./results.md#audience-admission)), on the source, people and setup of the
+observed arms, so it takes their flags, alone or with `observed,recheck`. Run it first
+with `--dry-run`:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size full \
+    --tokens tokens.json --spend-cap-usd 400 --arms admission \
+    --observed-presenters 200 --observed-access-sets 5 --observed-items 800 \
+    --upstream-cert api-notion.pem --upstream-key api-notion-key.pem --dry-run
+```
+
+Its checks write nothing: the deployment's `knowledge_audience_admission_min_members`
+and `knowledge_audience_admission_max_members` admit a group of the 50 reading
+presenters (the defaults, 2 and 50, do), and the build takes `audience_admission`, asked
+as a dry run of `knowledge.source.update` that enrols nobody. The arm's window is about
+17 minutes after the observed setup, at the base schedule's spend an hour. Run it once
+every server replica runs a release that serves a bot the source's items under a bound
+group audience: a replica of an earlier release answers the bot with no hit, which fails
+the arm as admission not applied.
+
+Before its window the arm writes, in the bench org:
+
+- a present for each reader the source holds as stopped, after which the arm waits up
+  to an hour for the reader's first complete listing, since admission counts a member
+  only while they present with one;
+- the group `obs-readers`, with each reader as the end-user principal
+  `user:<address>`, written in the bench process through the server's own group writer,
+  and its `viewer` grant on `col-obs`, which the `admin` token sends;
+- the source's group evidence, one membership row naming the readers' verified
+  addresses, stamped as read a minute before it is written, so a replica whose clock
+  trails the bench host's still reads it as fresh, and written again right before the
+  window;
+- the bot `obs-admission-bot`, registered by the `admin` token with a new key on every
+  run, which replaces the key of the run before, and its `viewer` grant on `col-obs`,
+  which the `admin` token sends: a collection opens to its grants alone, and the bot's
+  namespace roles only cap its token;
+- the bot's enrolment on the source, sent by the collection admin as a dry run and then
+  as the confirm. A dry run that counts fewer than the 50 members, or not the
+  accountable person, presenting with a fresh listing withholds the arm before the
+  confirm, naming the dry run's warnings.
+
+Then the bot sends one search under the audience: a refusal withholds the arm before the
+window, so a gap in the setup does not spend the window.
+
+`--observed-teardown` removes the source and the enrolment with it. The bot, the group
+and their grants stay in the bench org, and the next run writes them again.
+
+#### Per-item labelled rows
+
+`--arms per-item` reads two namespaces whose rows carry per-item label entries at 10% and
+then 50% of each, and a person's kept rows of 4,096 items
+([results](./results.md#per-item-labelled-rows)). The arm needs a deployment of the
+ClickHouse authority: its source's rows are loaded straight into ClickHouse, which the
+Postgres authority does not read a mirror's items from, so `--arms per-item` on a
+Postgres-authority deployment exits 2 before anything is loaded. Its checks run before
+the base schedule and write nothing, in this order: both per-item limits served by
+`settings.list`, the server's own ClickHouse client the run's, the run's corpus at least
+`--per-item-rows` rows, and free disk for 1.2 times the rows the arm adds by its second
+phase.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size full \
+    --tokens tokens.json --spend-cap-usd 400 --arms per-item
+```
+
+**Wall time and spend.** The arm reads in three windows beside the mix at the design
+rate, one after each phase and one for the kept rows, each of 1,300 s: 300 s of reads
+and 500 pairs of searches, 250 of each kind, at one call a second. That is about 1.1
+hours of mix, at the base schedule's spend an hour. Before the windows it writes its rows
+through the server: `--per-item-memory-rows` base memories, then as many again by the
+second phase, 300 documents in the first phase (100 for each writer), whose label
+columns every later per-item document is loaded with, and the keeper's 1,000 rows. Each
+memory and document it writes is embedded once, which spends little next to the mix;
+every row is kept in the bench org, and a rerun writes only what is missing.
+`--spend-cap-usd` covers the arm too.
+
+| Flag                     | Default   | What it sets                                                         |
+| ------------------------ | --------- | -------------------------------------------------------------------- |
+| `--per-item-rows`        | 1,000,000 | chunks of `pi-docs`' base rows, from the run's corpus                |
+| `--per-item-memory-rows` | 100,000   | memories of `pi-mem`'s base rows                                     |
+| `--per-item-baseline`    | none      | an earlier run's `per_item_baseline.json`, for a rerun's count check |
+
+**Sign-in.** The arm's six people sign in through the bench's identity provider, as the
+observed arms' people do, with the same deployment settings and the same `--idp-host` and
+`--idp-port` ([sign-in](#observed-and-recheck-arms)).
+
+**Reruns.** The outsider's counts are compared with a baseline taken before any per-item
+row is stored, which the run saves as `per_item_baseline.json` beside its report. A
+rerun that finds per-item rows already stored passes that file as
+`--per-item-baseline`; without it the count check is `unresolved`.
+
 ### Documents scale ladder
 
 `bench/documents_scale_ladder.py` loads one namespace a point straight into the stores at
@@ -2073,6 +2290,243 @@ row alone: run each hosted rung against a server whose build applied it. `H2` an
 fits they test. The rows, fits and verdicts are written to
 `bench/out/documents_ladder/<rung>.json` unless `--out` names another file, and a failed
 verdict exits 1.
+
+### Content scale ladder
+
+`bench/content_scale.py` measures the content shards' search path, which runs under the
+Postgres authority, at 10^6 documents on a stack of its own (rung `L`), fits each figure's
+growth and judges every gate of a rung against its pass and fail line. The hosted rungs
+`H1`, `H2` and `H3` (10^8, 10^9 and 10^10 documents) refuse to start without their
+services' endpoints and `--approve-spend`, and create nothing. The harness holds the legs
+of rungs `H1` ([below](#rung-h1)) and `H2` ([below](#rung-h2)), not yet those of `H3`.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale plan --rung L
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale rig --vectors real.npy \
+    --real-queries real-queries.npy --out bench/out/content_scale/rig.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung L \
+    --rig bench/out/content_scale/rig.json --ingest-rate <documents a second> \
+    --out bench/out/content_scale/l.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
+    --results bench/out/content_scale/l.json --results bench/out/content_scale/rig.json \
+    --model model.json
+```
+
+- `plan` prints the gates the rung judges on this build, the ones held back until the
+  build holds what they need, and the ones another harness reports. Free.
+- `rig` needs no server. At nested sizes of the held-out real vectors and of the
+  generator, it trains the IVF lists as the server's training does, probes them as the
+  server's candidate statement does, and records each query's recall and rows scanned. It
+  calibrates the generator below the held-out size and checks that it predicts that size's
+  figures within their intervals; a generator that fails the check is never pooled with
+  the real vectors. The fit shares one slope across sources, each with its own level, and
+  its interval comes from a bootstrap over the queries. At the generator's largest size it
+  holds 8.8 GB of int8 vectors.
+- `run` draws its corpus from the generator the `--rig` output checked, and refuses one
+  that failed the check. It loads the corpus through the content writers onto the
+  ClickHouse and Postgres in its environment, which must be the ladder's own and migrated:
+  it refuses a content directory that holds another org.
+- The stack's ClickHouse keeps its parts on an object store behind a cache disk, its default
+  storage policy: S3 behind a cache disk, as ClickHouse Cloud does, or the local object
+  store of `dev/clickhouse-shard/`. `run` refuses a shard table on any other disk, where no
+  cache stands between a search and its parts. A cold search fetches its parts only from a
+  remote object store such as S3: a local object store's files stay in the operating
+  system's page cache, which no dropped cache empties, so there `run` records the cold rows
+  and `judge` fails the cold gate as not measured. An S3-compatible store on the stack's own
+  host serves its objects from that page cache too, yet `system.disks` names it `S3`, so
+  `judge` takes its cold rows as remote: inject S3-like latency in front of it, or the cold
+  gate's first judged run is `H1`'s. For `dev/clickhouse-shard/`'s store, mount its
+  `storage.xml` under `config.d` and its `profile.xml` under `users.d`, with a later
+  `config.d` file that raises `max_server_memory_usage` and the cache's `max_size`, which
+  are sized for the fault gate, to fit the rung.
+- `run` runs `--in-flight` writes at once, each of `--batch` documents of one namespace. The
+  load is CPU-bound in the harness's one process, mostly in the writers' batch work: about
+  50 ms of CPU a document, so about 14 hours for 10^6 documents. With `--resume` it
+  continues a run on the same stack, `--rig` and `--out`: a document already written is not
+  drawn again, only its vectors that did not land are sent, and the rows the `--out` file
+  holds are kept. It refuses an `--out` file that holds a run of another generator,
+  `--documents`, `--seed`, `--queries` or `--ingest-rate`.
+- One document in 2,000 is namespace-wide: every reader reads it, and the term statistics
+  count it, as they count namespace-wide documents alone. The others are access-listed.
+  The first namespace holds 3 documents in 10, so at 10^6 documents its slice passes the
+  exhaustive-read threshold; `run` waits for each slice's training and records on each row
+  whether each namespace was read through its lists or whole.
+- `run` waits for the term statistics to settle and refreshes them, then computes the exact
+  hybrid truth for each class and reader share with the statistics the server keeps. It runs
+  each cell warm, after a warm-up pass, with the shards' file caches dropped, and fully
+  cold, the early page in one pass and the complete answer in another. Each search's bytes
+  read, the bytes the filesystem cache read from the object store and served itself, its CPU
+  and its S3 GETs (none on a local object store) come from `system.query_log` under a tag of
+  its own. With `--ingest-rate` a writer process of its own adds documents at that rate
+  while the searches run, so its work never delays a timed search; the searches start once
+  its first batch has landed. The rate it reached counts the batches that landed in order,
+  over their schedule. The results are saved after each row. On a local object store it
+  spends nothing.
+- `rig` also writes its points to `rig.npz`, beside its output, for the `growth` command.
+- `judge` merges the results files, reads from the model file the lines measured or priced
+  before the harness, the cost model's other lines, the reference ingest rate and the
+  hosted rungs' lines (`bench/content_scale_gates.py`'s `Model`), and exits 1 on a fail. A
+  gate whose section no file holds fails as not measured. `--section NAME=FILE` reads a
+  section whole from a report another harness wrote, such as rung `H1`'s embedder section
+  from `bench/embedder_cost.py`'s report. A hosted rung's spend, summed over the runs whose
+  results it reads, is recorded beside its line.
+
+#### Rung H1
+
+Rung `H1` loads 10^8 documents onto a ClickHouse Cloud warehouse of the ladder's own, an
+inserting service (`--writer`) and a search service (`--search`), under a Postgres of its
+own (`LOOM_PG_DSN`), and runs its legs (`--leg`, every one by default) on the shard
+search path (`bench/content_scale_hosted.py`). It spends: it refuses to start until it
+names the services it stops and deletes through the ClickHouse Cloud API (`--cloud-org`,
+`--service` for each, and the key in `LOOM_LADDER_CLOUD_KEY_ID` and
+`LOOM_LADDER_CLOUD_KEY_SECRET`), the hourly price its spend is logged at (`--hourly-usd`)
+and, for the filtered leg, the model file (`--model`).
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 \
+    --writer <insert-host:port> --search <search-host:port> --approve-spend \
+    --cloud-org <org-id> --service <insert-id> --service <search-id> --hourly-usd <usd> \
+    --texts corpus.jsonl --model model.json --keep-services \
+    --out bench/out/content_scale/h1.json
+# The leakage suite and the rung's other suites run on the kept services here.
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale drop \
+    --results bench/out/content_scale/h1.json
+# The generator's run, on services and a Postgres directory of its own (a fresh
+# LOOM_PG_DSN): `run` refuses a directory that already holds the ladder's org.
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H1 --corpus generator \
+    --rig bench/out/content_scale/rig.json --leg growth \
+    --writer <generator-insert-host:port> --search <generator-search-host:port> \
+    --approve-spend --cloud-org <org-id> --service <generator-insert-id> \
+    --service <generator-search-id> --hourly-usd <usd> \
+    --out bench/out/content_scale/h1-generator.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale growth \
+    --points bench/out/content_scale/h1.npz \
+    --points bench/out/content_scale/h1-generator.npz \
+    --points bench/out/content_scale/rig.npz --rig bench/out/content_scale/rig.json \
+    --out bench/out/content_scale/h1-growth.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
+    --results bench/out/content_scale/h1.json \
+    --results bench/out/content_scale/h1-generator.json \
+    --results bench/out/content_scale/h1-growth.json \
+    --section embedder=embedder-cost.json --model model.json
+```
+
+- The corpus is real text (`--texts`, a JSONL file of `{"text": ...}` documents), chunked
+  as a write chunks it and embedded by the content embedder the settings name, or the
+  generator the rig checked (`--corpus generator --rig rig.json`, with `--leg growth` for
+  the slope check); a generator that failed its check is refused. The first `--queries`
+  documents of distinct first words are held out as the queries. Documents are dealt over
+  the namespaces as at rung `L`. The load writes `--in-flight` batches at once, each
+  batch's namespaces at once, and embeds the next batches while those write, in
+  `--embed-concurrency` calls a batch.
+- `growth`: as the first namespace passes each checkpoint (`--checkpoints`, 10^5 to 10^8
+  rows by default), and once more when the whole corpus is in, the load's writes drain,
+  the slice is trained on the rows it holds, as the rig trains its lists at each size, and
+  the run records the IVF path's recall and rows scanned over the slice's own lists,
+  probing the fine lists under each query's best coarse lists as the server does, with the
+  active parts of the slice's partition beside them. The truth is the exact int8 top 10 of
+  each query, ranked on the search service in one scan of the slice's vectors a batch of
+  at most 32 queries, the queries sent as a table in the request's body. Each query is a
+  constant the scan scores a row against, so a row holds a score a query and no copy of
+  the batch. Each of the scan's 16 threads ranks the whole batch, so a batch is cut to
+  keep its ranking within about 2 GiB: 10 queries at the narrowest filtered reader's
+  depth. The load runs with `content_exhaustive_rows` at 0, so a small slice has lists to
+  measure. The records go to the run's `.npz`, which the `growth` command fits with the
+  rig's, pools the generator only if the rig's check passed, and compares the generator's
+  slope against the self-hosted vectors' over the checkpoints.
+- `filtered`: on the first namespace (groups at a fixed count) and the last (one group a
+  10 documents), each trained on its rows once the load is in, readers granted groups at
+  each share from 0.3 to 0.001, as many draws as the share needs, rung `L`'s count at
+  0.001 from the model file; each draw's readable share as the server counts it, and the
+  rows its records scan for recall 0.95.
+- `latency`: whole-org searches at 1 to 32 candidate threads; each keyed round's GETs and
+  times with the shards' caches dropped and warm, read from every replica's query log by
+  the tables each statement reads; a replica's GET rate over rounds of cold searches as
+  wide as the search service's `max_io_thread_pool_size`, the caches dropped before each
+  round, for `--burst-seconds`; each class fully cold; a burst of searches while the
+  search service's replicas are counted (`--burst-concurrency`, `--burst-seconds`); and
+  the hedges that landed on the replica already running their statement. The passes whose
+  statements are timed raise every class's budget and send no hedge, so no statement is
+  cut, duplicated or cancelled; a failed statement is left out of the times, and the gate
+  fails on it and on a timed answer that lost a part. The burst runs as the server does,
+  starting with no answer or stage times as a process just started, so the timed passes
+  set none of its hedges or cut-offs: each class's p99 is judged beside the share of its
+  answers left partial, and the hedges are read from it. The leg's searches run on a
+  search client of their own with no slot gate, so the one process stands in for a
+  fleet's.
+- The results and the points are saved after the load, each checkpoint and each leg, so a
+  run that fails keeps what it measured. On the way out, whether the run ended or failed,
+  it logs its spend and stops its services, then deletes them one at a time in the
+  reverse of the order `--service` names them, each gone before the next, since Cloud
+  deletes a service after the call answers and a warehouse's first service only once its
+  others are gone; a delete it refuses is tried again once another is gone. A service left
+  standing is named. With `--keep-services` it keeps them instead, so the leakage suite,
+  the fault gate's cases that act on the ClickHouse service and the other gates that need
+  the loaded rung run on them; `drop` then stops and deletes them and adds the hours they
+  were kept to the results' spend, and a service it leaves standing stays kept for the
+  next `drop`.
+
+#### Rung H2
+
+Rung `H2` loads 10^9 documents of real text onto one warehouse of the ladder's own, each
+of the ladder's eight namespaces on a shard of its own, so the first namespace's slice
+reaches a full shard's 10^9 rows and a whole-org search reaches every shard. A namespace
+takes no more documents once it holds a full shard's rows: dealt 3 documents in 10, the
+first namespace would reach about 2.6 full shards. The documents left out are not
+embedded, and the results count them. The cap counts the ladder's own rows, and the
+neighbour orgs' copies of a namespace (below) are on its shard beside them: at the default
+`--neighbour-documents`, the eight neighbours' copies of the first namespace add about 2%
+of a full shard to its shard. It spends as rung `H1` does and takes the same arguments,
+with `--corpus real` only and, for the latency leg, the rate of the 3x peak
+(`--peak-rate`, searches a second), which it refuses below the model's `peak_rate`, and at
+least one held-out query for each neighbour org (`--queries`). It refuses to start until
+the build holds the masking and compaction passes, erasure at petabyte scale and the
+content shards' backup and restore; `plan --rung H2` names what is missing.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung H2 \
+    --writer <insert-host:port> --search <search-host:port> --approve-spend \
+    --cloud-org <org-id> --service <insert-id> --service <search-id> --hourly-usd <usd> \
+    --texts corpus.jsonl --model model.json --peak-rate <3x peak> \
+    --out bench/out/content_scale/h2.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H2 \
+    --results bench/out/content_scale/h2.json --model model.json
+```
+
+- `growth` and `filtered` run as at rung `H1`, the checkpoints at 10^6 to 10^9 rows. The
+  vectors are the content embedder's alone, so the growth line checks no generator slope.
+- The latency and org legs' reader reads every group of the fixed layout, so all of each
+  namespace dealt that way, and as many of the last namespace's groups as hold 0.001 of
+  it, the narrowest share the design serves: all of its groups would be a principal a
+  group, ten million at this rung.
+- `org`: at each checkpoint, each class searched one search at a time after a pass that
+  warms it, then warm and fully cold: each search's time, whether it came back complete,
+  the shards in its scope, and its candidate statements' CPU, hedges and refills included,
+  over the shards that answered, from every replica's query log. The judge needs every
+  warm whole-org answer complete and records the fully cold ones cut at their deadline; it
+  needs the largest checkpoint at a full shard's rows and, there, every class's warm
+  answers complete and within its warm targets, and it records each class's p99 and the
+  CPU a shard fitted over a shard's rows, no further than the full shard. Past a full
+  shard an org grows by shards, and the rung's 1, 5 and 8 shards span less than the decade
+  a fit needs, so the org sizes are the model's: the CPU a shard must be at or below the
+  model's, and each class's p99 the model derives at the largest org it names must be
+  within its warm target; its figures at 20 and 50 PB are recorded.
+- `latency`, on partitions of at least the design's 11 parts: searches arriving at random
+  at `--peak-rate` for `--peak-seconds`, each class drawn by the E6 mix and again with 30%
+  whole-org searches, a one- or five-namespace search over the namespaces the reader reads
+  whole, and each query at random from every held-out one. The judge holds the rate
+  offered to the model's peak and records the rate answered, which a random stream's count
+  and the pass's drain set below it, and how late the arrivals left the harness's loop; it
+  needs every search answered and complete and each class within its warm targets, and
+  records the contention model's estimate the run is nearer, the search service's replicas
+  and its busiest replica's CPU a second from every replica's metric log. Then the
+  ladder's own org searched beside 1, 2, 4 and 8 neighbour orgs, its queries drawn the
+  same way. Each neighbour holds the first `--neighbour-documents` documents of the load
+  (10^6 by default) and keeps `--neighbour-concurrency` whole-org searches running in a
+  process of its own, over a share of the held-out queries no other neighbour searches, so
+  the victim's searches alone run on the loop that times them.
+- The restore and backup gates have their lines; their legs come with the content shards'
+  backup and restore, and until then the judge holds them.
 
 ### Documents class run
 
@@ -2328,8 +2782,8 @@ both actions.
   run verdict, a passing failover row on the other authority, and in its `admission`
   block a passed restore drill by that build other than the one the second read. The
   second's `needs` and printed line name each authority not proved, then each of these
-  the report lacks, or that it proved the second's own authority. The drill is the other
-  deployment's own because what it restores and times depends on the authority: on a
+  the report lacks, or that it proved the second's own authority. The drill must be
+  another one because what a drill restores and times depends on the authority: on a
   ClickHouse authority deployment it restores the memory authority's own store, and on a
   Postgres one it restores ClickHouse alone and reconciles it against a copy of the
   Postgres, which it does not restore.
@@ -2472,6 +2926,20 @@ tokens a row, besides the extractor's model calls over the seeded meetings. The 
 holds the spend against `--spend-cap-usd`, read before and after each mix window of
 every leg, so a leg stops at the cap, its seeding counted, and is withheld with what it
 measured until then.
+
+#### Per-item leg
+
+`--leg per-item` runs the load test's per-item arm as a leg
+([per-item labelled rows](#per-item-labelled-rows)), before the governance leg when both
+run, and stores the arm's row under `legs.per-item.leg`. It is not a leg of the class, so
+`--leg all` leaves it out and an admission never needs it; a run that names it counts its
+row. It takes the load test's `--per-item-*` flags. Its people sign in through the
+identity provider the class run serves on `--idp-host` and `--idp-port` while it runs,
+so start the deployment with the sign-in settings the load test's arms need and pass
+the class run the same `--idp-host` and `--idp-port`. A provider that cannot serve, or a
+deployment whose `oidc_issuer` names another issuer, withholds the leg before its first
+write. On a Postgres-authority deployment `--leg per-item` exits 2 before any leg runs,
+and `--dry-run` names the same refusal.
 
 ### Web CPU a call
 

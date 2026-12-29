@@ -26,6 +26,7 @@ import server.code.workers.backport_gaps as wk
 import server.tracker.app.binding as binding
 from server.code.api.models_history import CodeBackportGapInput, CodeBackportGapsInput
 from server.code.store import backport_gaps as gr
+from server.code.store.index.sql import HISTORY_UNTIL_KEY
 from server.core.errors import AuthInsufficientError
 from server.observability import degradations
 from server.operations.base import Role
@@ -668,8 +669,8 @@ class _Repo:
             "body_excerpt": "",
         }
 
-    async def backport_prs_titled(self, org, ns, n, *, limit=8):
-        return []
+    async def backport_prs_titled(self, org, ns, upstreams, *, limit=8):
+        return {}
 
     async def symbol_names_present(self, org, ns, names):
         return {n: [n] for n in names}
@@ -1176,9 +1177,23 @@ class _GapsRepo:
 class _CodeRepo:
     def __init__(self, prs: list[int], head: str = "a" * 40) -> None:
         self.prs, self.head = prs, head
+        self.titled: list[tuple[str, list[int]]] = []
+        self.bound_reads = 0
 
     async def get_state(self, org, ns, key):
         return self.head if key == "git_head" else ""
+
+    async def state_rows_for_keys(self, keys, pairs=None):
+        """The branches' `git_head` rows at `head` and no history bound: the worker's head
+        bound read."""
+        self.bound_reads += 1
+        rows: dict[str, dict] = {k: {} for k in keys}
+        rows["git_head"] = {pair: {"value": self.head, "detail": ""} for pair in pairs or []}
+        return rows, 0
+
+    async def backport_prs_titled(self, org, ns, upstreams, *, limit=8):
+        self.titled.append((ns, sorted(upstreams)))
+        return {}
 
     async def labelled_fixes_in_window(
         self, org, ns, *, since, label_prefix="pr-must-backport", limit=2000
@@ -1361,7 +1376,10 @@ async def test_pass_computes_labelled_fixes_writes_rows_in_batches_and_counts(wo
     )
     out = result.outcome()
     assert out["rows_gap"] == 21 and out["rows_history"] == 3 and out["rows_undecided"] == 3
-    assert out["statements"] == 4 and out["partial"] is False and out["errors"] == 0
+    # the labels, QA's wanted PRs, the stamps, one insert, the pass's bounds read, eight
+    # branch reads and the bounds read of each of the four fixes
+    assert out["statements"] == 4 + 1 + len(BRANCHES) + 4
+    assert out["partial"] is False and out["errors"] == 0
     assert set(out) >= {
         "fixes_seen",
         "fixes_computed",
@@ -1478,17 +1496,19 @@ async def test_pass_caps_and_budgets_and_a_failing_fix_does_not_end_it(
             raise RuntimeError("boom")
         return _out(req.pr_number)
 
-    repo = _GapsRepo()
+    repo, code = _GapsRepo(), _CodeRepo([201, 202, 203, 204])
     result = wk.BackportGapsResult()
     await wk._run(
         result,
         now=NOW,
         repo=repo,
-        code_repo=_CodeRepo([201, 202, 203, 204]),
+        code_repo=code,
         source_factory=lambda org, ns: _WantedSource([], fail=True),
         runner=_runner,
     )
     assert seen == [201, 202] and result.fixes_deferred == 2 and result.partial is True
+    # one read a branch, carrying the fixes under the cap alone
+    assert sorted(code.titled) == sorted((ns, [201, 202]) for ns in BRANCHES)
     assert (
         result.resume == f"{NS}:#203"
         and result.fixes_unavailable == 1
@@ -1497,18 +1517,20 @@ async def test_pass_caps_and_budgets_and_a_failing_fix_does_not_end_it(
     assert any("backport_required unavailable" in e for e in result.errors)
     monkeypatch.setattr(settings, "code_backport_gaps_prs_per_pass", 300, raising=False)
     monkeypatch.setattr(settings, "code_backport_gaps_budget_s", -1.0, raising=False)
-    result = wk.BackportGapsResult()
+    result, code = wk.BackportGapsResult(), _CodeRepo([201])
     await wk._run(
         result,
         now=NOW,
         repo=_GapsRepo(),
-        code_repo=_CodeRepo([201]),
+        code_repo=code,
         source_factory=lambda org, ns: _WantedSource([]),
         runner=_runner,
     )
     assert (
         result.fixes_deferred == 1 and result.fixes_computed == 0 and result.resume == f"{NS}:#201"
     )
+    # past the budget: no fix is computed, no branch is read
+    assert code.titled == [] and code.bound_reads == 0
 
 
 @pytest.mark.asyncio
@@ -1527,6 +1549,166 @@ async def test_rows_are_inserted_every_fifty_fixes(worker_cfg) -> None:
         runner=_runner,
     )
     assert [len(b) for b in repo.inserted] == [400, 200] and result.rows_written == 600
+
+
+class _PassRepo(_CodeRepo, _Repo):
+    """The worker's store and the composed read's, one object: it counts the reads of the
+    branches' titled backports and answers one ledger backport of fix 202 on 26.6. The
+    pass's read of `fails_on` (more than one number) times out. At the `moves_at`th bounds
+    read 26.5 is indexed past a backport of 202 (pr 901) that its ledger answers from then
+    on, its bound moved by `moves` (its git_head, its history_until or the head that row
+    names); with `reread_fails` its read of more than one number times out from then on. The
+    `fails_at`th bounds read times out."""
+
+    def __init__(
+        self,
+        prs: list[int],
+        *,
+        fails_on: str = "",
+        moves_at: int = 0,
+        moves: str = "git_head",
+        fails_at: int = 0,
+        reread_fails: bool = False,
+    ) -> None:
+        _CodeRepo.__init__(self, prs)
+        _Repo.__init__(self)
+        self.fails_on, self.moves_at, self.fails_at = fails_on, moves_at, fails_at
+        self.moves, self.reread_fails, self.moved = moves, reread_fails, False
+
+    async def state_rows_for_keys(self, keys, pairs=None):
+        rows, now = await super().state_rows_for_keys(keys, pairs)  # counts the read
+        if self.bound_reads == self.fails_at:
+            raise TimeoutError("read timed out")
+        self.moved = self.moved or self.bound_reads == self.moves_at
+        branch = (ORG, "code-clickhouse-26-5")
+        if self.moved and branch in rows["git_head"]:
+            moved = {
+                "git_head": ("git_head", {"value": "c" * 40, "detail": ""}),
+                "until": (HISTORY_UNTIL_KEY, {"value": "1758000000", "detail": ""}),
+                "resolved": (HISTORY_UNTIL_KEY, {"value": "", "detail": "d" * 40}),
+            }
+            key, row = moved[self.moves]
+            rows[key][branch] = row
+        return rows, now
+
+    async def backport_prs_titled(self, org, ns, upstreams, *, limit=8):
+        self.titled.append((ns, sorted(upstreams)))
+        if ns == self.fails_on and len(upstreams) > 1:
+            raise TimeoutError("read timed out")
+        reread = self.moved and ns == "code-clickhouse-26-5" and len(upstreams) > 1
+        if reread and self.reread_fails:
+            raise TimeoutError("read timed out")
+        if 202 not in upstreams:
+            return {}
+        if ns == "code-clickhouse-26-6":
+            return {202: [_backport(900, "26.6")]}
+        if ns == "code-clickhouse-26-5" and self.moved:
+            return {202: [_backport(901, "26.5")]}
+        return {}
+
+
+def _backport(number: int, branch: str) -> dict[str, Any]:
+    title = f"Backport #202 to {branch}: Fix"
+    return {"pr_number": number, "pr_title": title, "merge_sha": b"\xbb" * 20, "merged": NOW}
+
+
+async def _pass(
+    wired: dict[str, Any], monkeypatch, store: _PassRepo
+) -> tuple[dict[Any, Any], wk.BackportGapsResult]:
+    """One pass over fixes 201 to 203 with `store` as both repositories: its rows by (fix,
+    branch), and its outcome."""
+    monkeypatch.setattr(settings, "code_backport_gaps_pace_s", 0.0, raising=False)
+    wired["repo"] = store
+    gaps = _GapsRepo()
+    result = wk.BackportGapsResult()
+    await wk._run(
+        result,
+        now=NOW,
+        repo=gaps,
+        code_repo=store,
+        source_factory=lambda org, ns: _WantedSource([]),
+    )
+    assert result.fixes_computed == 3
+    rows = {(r["pr_number"], r["branch"]): r for batch in gaps.inserted for r in batch}
+    return rows, result
+
+
+@pytest.mark.asyncio
+async def test_a_pass_reads_each_branchs_titled_backports_once_for_all_its_fixes(
+    wired, monkeypatch
+) -> None:
+    """Fails when each fix reads every branch's titled backports itself. One read a branch
+    carries every fix of the pass, and the fix a branch's ledger backported is covered
+    there."""
+    store = _PassRepo([201, 202, 203])
+    rows, _ = await _pass(wired, monkeypatch, store)
+    assert sorted(store.titled) == sorted((ns, [201, 202, 203]) for ns in BRANCHES)
+    assert rows[(202, "26.6")]["verdict"] == "covered"
+    assert rows[(202, "26.6")]["backport_pr"] == 900
+    assert rows[(201, "26.6")]["backport_pr"] == 0  # 202's backport is not 201's
+
+
+@pytest.mark.asyncio
+async def test_a_branch_the_pass_failed_to_read_is_read_by_each_fix(wired, monkeypatch) -> None:
+    """The pass's read of 26.6 times out: each fix reads 26.6 alone, and fix 202 is still
+    covered there. Fails when a fix takes a branch the pass could not read as one with no
+    backports. The pass's statements count the seven branch reads that answered."""
+    store = _PassRepo([201, 202, 203], fails_on="code-clickhouse-26-6")
+    rows, result = await _pass(wired, monkeypatch, store)
+    # the labels, QA's wanted PRs, the stamps, one insert, the pass's bounds read, seven
+    # branch reads and each fix's bounds read
+    assert result.statements == 4 + 1 + len(BRANCHES) - 1 + 3
+    alone = [("code-clickhouse-26-6", [n]) for n in (201, 202, 203)]
+    assert sorted(store.titled) == sorted([(ns, [201, 202, 203]) for ns in BRANCHES] + alone)
+    assert rows[(202, "26.6")]["verdict"] == "covered"
+    assert rows[(202, "26.6")]["backport_pr"] == 900
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("moves", "reread_fails"),
+    [("git_head", False), ("until", False), ("resolved", False), ("git_head", True)],
+)
+async def test_a_branch_indexed_past_its_bound_is_read_again_before_the_fix(
+    wired, monkeypatch, moves: str, reread_fails: bool
+) -> None:
+    """26.5 is indexed past a backport of 202 at 202's turn (the third bounds read), and its
+    git_head, its history_until or the head that row names moves: 202 reads 26.5 again with
+    the fixes left, and is covered there by the backport. Fails when the fix takes the
+    pass's older answer: the fix's lines read present with no backport to name. When that
+    read fails, 26.5 is no longer held and each fix left reads it alone."""
+    store = _PassRepo([201, 202, 203], moves_at=3, moves=moves, reread_fails=reread_fails)
+    rows, result = await _pass(wired, monkeypatch, store)
+    again = [("code-clickhouse-26-5", [202, 203])]
+    alone = [("code-clickhouse-26-5", [202]), ("code-clickhouse-26-5", [203])]
+    held = [(ns, [201, 202, 203]) for ns in BRANCHES]
+    assert sorted(store.titled) == sorted(held + again + (alone if reread_fails else []))
+    assert rows[(202, "26.5")]["verdict"] == "covered"
+    assert rows[(202, "26.5")]["backport_pr"] == 901
+    # the labels, QA's wanted PRs, the stamps, one insert, the pass's bounds read, eight
+    # branch reads, each fix's bounds read and 26.5 read again when that read answered
+    assert result.statements == 4 + 1 + len(BRANCHES) + 3 + (0 if reread_fails else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fails_at", "alone", "pass_reads"),
+    [(1, [201, 202, 203], False), (3, [202], True)],
+    ids=["the-pass", "one-fix"],
+)
+async def test_a_fix_whose_bounds_read_failed_reads_each_branch_alone(
+    wired, monkeypatch, fails_at: int, alone: list[int], pass_reads: bool
+) -> None:
+    """The pass's bounds read fails: nothing is held and every fix reads each branch alone.
+    202's bounds read fails: 202 reads each branch alone and the other fixes take the held
+    answers. 202 is covered on 26.6 either way."""
+    store = _PassRepo([201, 202, 203], fails_at=fails_at)
+    rows, _ = await _pass(wired, monkeypatch, store)
+    held = [(ns, [201, 202, 203]) for ns in BRANCHES] if pass_reads else []
+    singles = [(ns, [n]) for ns in BRANCHES for n in alone]
+    assert sorted(store.titled) == sorted(held + singles)
+    assert rows[(202, "26.6")]["verdict"] == "covered"
+    assert rows[(202, "26.6")]["backport_pr"] == 900
 
 
 def test_worker_is_registered_with_its_own_deadline(monkeypatch) -> None:
@@ -1886,17 +2068,21 @@ async def test_a_fix_that_falls_back_every_night_fails_each_pass() -> None:
 
 
 async def test_a_fix_that_fell_back_is_read_again_only_within_the_pass_budget() -> None:
-    """A fallback is often a timed-out leg: the second read that answers whole writes
-    the fix's rows; a pass already past its budget does not read it again."""
+    """A fallback is often a timed-out leg: the second read that answers whole writes the
+    fix's rows; a pass already past its budget does not read it again. The second read takes
+    none of the pass's held answers, which predate the first: fails when it reuses them."""
     import time
     from types import SimpleNamespace
 
     from server.observability import degradations
 
     calls: list[int] = []
+    handed: list[Any] = []
+    held = {"code-clickhouse-26-6": {7: []}}
 
     async def _once(req):
         calls.append(req.pr_number)
+        handed.append(req.ledger_backports)
         if len(calls) == 1:
             degradations.partial("code_index", "backport_ledger_dropped", ConnectionError("x"))
         return _out(req.pr_number)
@@ -1912,11 +2098,13 @@ async def test_a_fix_that_fell_back_is_read_again_only_within_the_pass_budget() 
             stamp=NOW,
             version=1,
             deadline=deadline,
+            ledger_backports=held,
         )
         return rows, result
 
     rows, result = await _fix(time.monotonic() + 60)
     assert calls == [7, 7] and rows and result.fixes_computed == 1
+    assert handed == [held, None]
     calls.clear()
     rows, result = await _fix(time.monotonic() - 1)
     assert calls == [7] and rows == [] and result.fixes_unavailable == 1

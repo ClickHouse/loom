@@ -18,8 +18,8 @@ sees them on the next search. Same row shapes as the extraction pipeline's
 own writers (`write_memory_chunks`, `_insert_session_summary`).
 Each exported item names the class of its text (`okf_evidence.evidence_class`), and the
 bundle carries no fence marker. An import ignores the class an item names: it stores every
-chunk under a source that reads as imported (`okf_evidence.imported_trace`), and writes a
-digest only where it repeats its source rows exactly (`summary_sources`)."""
+chunk as `imported`, under a source that reads as imported (`okf_evidence.imported_trace`),
+and writes a digest only where it repeats its source rows exactly (`summary_sources`)."""
 
 from __future__ import annotations
 
@@ -136,10 +136,10 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
     """`kind: edges`: the namespace's live typed links, one per edge whatever its authors,
     paged by edge `(from_key, to_key, relation)`. With `own`, the links the caller's own
     author row holds live, which the answer says it lists."""
-    from server.memory.app.ops import edge_author
+    from server.auth.context import caller_in
     from server.memory.store import operator_edges as operator_edges_repo
 
-    author = edge_author() if input.own else None
+    author = caller_in(input.org) if input.own else None
     # The label scope the ends are judged under (`judged_ends`), taken before any link is
     # read: what it counts as left out is then the same whether or not a page holds a link.
     await label_scope.scope(input.org, [input.namespace])
@@ -512,7 +512,9 @@ async def _without_forgotten[T](
 def _chunk_row(
     input: MemoryImportEvidenceInput, c: EvidenceChunk, user: str | None, model: str, now: datetime
 ) -> dict[str, Any]:
-    """The `loom.memory_chunks` row of an imported chunk, before its vector."""
+    """The `loom.memory_chunks` row of an imported chunk, before its vector. It stores the
+    class of copied evidence, so memory.ask judges it by its parent's read alone
+    (`probation.chunk_held_by_row`)."""
     return {
         "org": input.org,
         "namespace": input.namespace,
@@ -529,6 +531,7 @@ def _chunk_row(
         "line_start": int(c.line_start or 0),
         "line_end": int(c.line_end or 0),
         "source_url": imported_trace(c.source_url or input.source_trace),
+        "source_class": COPIED_EVIDENCE,
         "created_at": now,
         "tombstoned_at": None,
     }

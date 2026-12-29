@@ -75,7 +75,7 @@ def wired(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(aliases, "subject_aliases", _aliases)
     monkeypatch.setattr(nc, "restricted_set", _restricted)
-    monkeypatch.setattr(ns_mod, "resolve_subject", lambda s: s or SA)
+    monkeypatch.setattr(ns_mod, "resolve_subject", lambda _org, s=None: s or SA)
     return state
 
 
@@ -155,7 +155,7 @@ async def test_no_inheritance_when_opted_out_revoked_or_not_a_service_account(
         )
         assert [r.namespace for r in out.rows] == ["own"]
     # a person never inherits anything
-    monkeypatch.setattr(ns_mod, "resolve_subject", lambda s: "jdoe")
+    monkeypatch.setattr(ns_mod, "resolve_subject", lambda _org, s=None: "jdoe")
     fake = _FakeCH(grants, {"created_by": "someone", "inherit_creator_grants": True})
     _install(
         monkeypatch,
@@ -376,7 +376,7 @@ async def test_a_scoped_tokens_rows_name_the_role_its_map_gives_there(wired, mon
         return grant_cache.GrantMap(ranks=ranks)
 
     monkeypatch.setattr(grant_cache, "_read", _grants)
-    monkeypatch.setattr(ns_mod, "resolve_subject", lambda s: "ben")
+    monkeypatch.setattr(ns_mod, "resolve_subject", lambda _org, s=None: "ben")
     auth = AuthInfo(
         subject="ben",
         org=ORG,
@@ -431,7 +431,7 @@ async def test_a_scoped_tokens_collection_role_a_failed_read_refused_is_not_said
     monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
     monkeypatch.setattr(grant_cache, "_read", _grants)
     monkeypatch.setattr(sharing, "tree", _tree)
-    monkeypatch.setattr(ns_mod, "resolve_subject", lambda s: "ben")
+    monkeypatch.setattr(ns_mod, "resolve_subject", lambda _org, s=None: "ben")
     auth = AuthInfo(
         subject="ben",
         org=ORG,
@@ -483,7 +483,7 @@ async def test_a_delegated_tokens_rows_name_the_role_its_creators_grant_allows(
 
     monkeypatch.setattr(grant_cache, "_read", _grants)
     monkeypatch.setattr(authz, "_check_creator", _creator_active)
-    monkeypatch.setattr(ns_mod, "resolve_subject", lambda s: "bot")
+    monkeypatch.setattr(ns_mod, "resolve_subject", lambda _org, s=None: "bot")
     auth = AuthInfo(
         subject="bot",
         org=ORG,

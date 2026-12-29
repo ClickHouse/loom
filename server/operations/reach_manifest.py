@@ -1023,6 +1023,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.source.consolidate": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.source.exclude": (
         "sdk_method",
         "dashboard",
@@ -1949,6 +1953,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "org.plan_ontology": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "org.platform_grants": (
         "sdk_method",
         "dashboard",
     ),

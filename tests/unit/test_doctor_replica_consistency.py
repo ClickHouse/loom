@@ -125,6 +125,30 @@ def test_the_audit_log_is_checked_and_the_verifier_named(monkeypatch: pytest.Mon
     assert grade == doctor.WARN and "an audit verifier pass" in detail
 
 
+@pytest.mark.parametrize("postgres", [True, False])
+def test_the_change_requests_table_is_checked_and_its_guarantee_named(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Rejects of one change request sent together record one decision because the reject
+    that waited reads the other's decision row, in ClickHouse under either authority.
+    Fails when `loom.memory_change_requests` leaves the checked tables or the warning
+    stops naming what a missed write breaks."""
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    asked: list[dict[str, list[str]]] = []
+
+    def query(_s: object, _sql: str, params: dict[str, list[str]]) -> list[dict[str, object]]:
+        asked.append(params)
+        return [{"table": "memory_change_requests", "total_replicas": 2}]
+
+    monkeypatch.setattr(doctor, "_doctor_ch_query", query)
+    _, grade, detail = doctor._doctor_replica_consistency_check(SimpleNamespace())
+    assert "memory_change_requests" in asked[0]["tables"]
+    assert grade == doctor.WARN and "loom.memory_change_requests (2 replicas)" in detail
+    assert "a coverage ready event, a second reject of a change request, the document" in detail
+
+
 def test_under_postgres_the_tables_postgres_holds_are_not_checked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

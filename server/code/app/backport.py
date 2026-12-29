@@ -377,13 +377,42 @@ async def _file_presence(
     return set(present), as_of
 
 
-async def _ledger_backports(repo: CodeRepo, org: str, ns: str, number: int) -> list[dict[str, Any]]:
+# branch namespace -> fix number -> the branch ledger's titled backports of the fix
+LedgerBackports = dict[str, dict[int, list[dict[str, Any]]]]
+
+
+async def _read_branch_backports(
+    repo: CodeRepo, org: str, ns: str, number: int
+) -> list[dict[str, Any]]:
     try:
-        rows = await repo.backport_prs_titled(org, ns, number)
+        rows = (await repo.backport_prs_titled(org, ns, [number])).get(number, [])
     except Exception as e:  # noqa: BLE001 — the ledger leg is a second opinion
         degradations.partial("code_index", "backport_ledger_dropped", e)
         logger.debug("backport_gap: ledger read failed on %s: %s", ns, e)
         return []
+    return _ledger_rows(rows)
+
+
+async def read_ledger_backports(
+    repo: CodeRepo, org: str, branch_ns: list[str], numbers: list[int]
+) -> LedgerBackports:
+    """The branches' titled backports of `numbers`, one read a branch: what the nightly
+    worker reads for its pass and hands each fix's read
+    (`BackportGapRequest.ledger_backports`). Every number has an entry, [] when the branch
+    backported none. A branch whose read failed is left out: each fix reads it alone, and a
+    failure of that read is noted (`backport_ledger_dropped`)."""
+    out: LedgerBackports = {}
+    for ns in branch_ns:
+        try:
+            rows = await repo.backport_prs_titled(org, ns, numbers)
+        except Exception as e:  # noqa: BLE001 — each fix reads the branch alone instead
+            logger.warning("backport_gap: ledger read of %s for the pass failed: %s", ns, e)
+            continue
+        out[ns] = {n: _ledger_rows(rows.get(n, [])) for n in numbers}
+    return out
+
+
+def _ledger_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
         {
             "pr_number": int(r.get("pr_number") or 0),
@@ -471,10 +500,10 @@ def _patch_summary(groups: list[pp.HunkGroup], sections: list[str]) -> dict[str,
 
 @dataclass
 class BackportGapRequest:
-    """The composed read's arguments, after the gate: the handler builds one
-    from the wire input; the nightly `code_backport_gaps` worker builds one per labelled fix
-    with `exact` and `history` set and `trace` off (a pass writes no code_search_trace
-    row per fix)."""
+    """The composed read's arguments, after the gate: the handler builds one from the wire
+    input; the nightly `code_backport_gaps` worker builds one per labelled fix with `exact`
+    and `history` set, `trace` off (a pass writes no code_search_trace row per fix) and the
+    branch ledgers' titled backports the pass holds."""
 
     org: str
     namespace: str
@@ -488,6 +517,9 @@ class BackportGapRequest:
     agent: str = "-"
     user_id: str = "-"
     trace: bool = True
+    # the branches' titled backports as the worker holds them for its pass, each branch
+    # still at the head bound it was read under; a branch or number it lacks is read here
+    ledger_backports: LedgerBackports | None = None
 
 
 @dataclass
@@ -529,7 +561,7 @@ async def _issue_stage(
         if not st.number:
             st.number = _pick_fix(st.fixes)
         if not st.number:
-            st.fix_candidate = await lk.fix_candidate(org, tracker_ns, issue_number)
+            st.fix_candidate = await lk.fix_candidate(source, org, tracker_ns, issue_number)
             st.number = int(st.fix_candidate["pr_number"]) if st.fix_candidate else 0
     except TrackerUnavailable as e:
         logger.info("backport_gap: issue read unavailable (%s)", e)
@@ -578,20 +610,25 @@ async def _fix_stage(
             logger.debug("backport_gap: ledger fix read failed: %s", e)
             return None
 
-    ledgers = asyncio.gather(*(_ledger_backports(repo, req.org, b, number) for b in branch_ns))
+    async def _branch_ledger(b: str) -> list[dict[str, Any]]:
+        held = (req.ledger_backports or {}).get(b, {})
+        if number in held:
+            return held[number]
+        return await _read_branch_backports(repo, req.org, b, number)
+
+    fix_read = asyncio.create_task(_ledger_fix())
+    ledgers = asyncio.gather(*(_branch_ledger(b) for b in branch_ns))
     try:
         (st.change, st.tracker_backports, st.sections), st.ledger, rows = await asyncio.gather(
             _tracker_change(),
-            _ledger_fix(),
+            fix_read,
             ledgers,
         )
     except TrackerUnavailable as e:
         logger.info("backport_gap: qa unavailable (%s)", e)
         st.qa_ok = False
-        st.ledger, rows = await asyncio.gather(
-            _ledger_fix(),
-            asyncio.gather(*(_ledger_backports(repo, req.org, b, number) for b in branch_ns)),
-        )
+        # the ledger reads go on after the record's failure: their answers stand
+        st.ledger, rows = await asyncio.gather(fix_read, ledgers)
     st.ledger_rows = list(rows)
     return st
 

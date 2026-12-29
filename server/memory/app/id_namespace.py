@@ -42,9 +42,15 @@ async def namespace_for_id(
     (`namespace_labels.requested_rows`), never a soft-deleted target: `namespace.delete`
     leaves the requests on its shadow open. Only a caller whose next read renders the label
     scope passes it, since that scope serves the requested version alone, and it then
-    drops a row no grant of its reaches unless it is that version (`requested_only`)."""
-    import server.memory.store as memory_repo
+    drops a row no grant of its reaches unless it is that version (`requested_only`).
 
+    The lookup serves no row, and its checks may mark the call `mirrored`: the marks are
+    kept as they are before it reads (`request_work.note_lookup_by_id`), and a call that
+    then answers as for a missing row returns to them (`request_work.drop_row_namespace`)."""
+    import server.memory.store as memory_repo
+    from server.core import request_work
+
+    request_work.note_lookup_by_id()
     stored = await memory_repo.namespaces_of_id(org, memory_id, strong=strong, own_actor=own_actor)
     holders = await without_soft_deleted(org, sorted({naming.target_of(n) for n in stored}))
     reached = await _one_reached(org, holders, role)
@@ -110,7 +116,8 @@ async def namespace_named(org: str, namespace: str, role: Role = Role.VIEWER) ->
     """`namespace`, which an in-process caller of an op by id read the row in, when the
     caller reaches it with `role`; None when it does not or its grant could not be read,
     as `one_reached_holder` answers for one holder. The call names the namespace, so a
-    soft-deleted one is reached."""
+    soft-deleted one is reached, and no lookup by the id runs: the call's `mirrored` marks
+    stay as its caller's reads set them (`request_work.note_lookup_by_id`)."""
     return await _one_reached(org, [namespace], role)
 
 

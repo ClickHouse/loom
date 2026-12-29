@@ -4,14 +4,14 @@ namespaces the reader reads named, in stored order, and the others counted in
 
 These tests fail when the row names a label namespace its reader does not read, when a
 reader of every name gets the row other than as stored, or when an audit reader
-(`audit.list`, `erasure.export`, a snapshot's audit tail) answers the row without asking
-which of its names the caller reads.
+(`audit.list`, `erasure.export`, the compliance pack's audit section, a snapshot's audit
+tail) answers the row without asking which of its names the caller reads.
 
 The row's counts name the admins who lose the namespace. An admin of the row's namespace
 is named them, any other reader is told how many they are, and a snapshot's audit tail
 names them to nobody. These tests fail when a reader who does not administer the
-namespace is named one, or when a reader makes the admin check for a row that names
-none.
+namespace is named one, when a reader whose admin check failed or could not be verified
+is named one, or when a reader makes the admin check for a row that names none.
 """
 
 from __future__ import annotations
@@ -520,6 +520,65 @@ async def test_the_snapshot_tail_names_no_admin_to_any_caller(
     assert _admin_checks(roles) == []
 
 
+async def _pack_lines(monkeypatch: pytest.MonkeyPatch, stored: list[AuditRow]) -> list[Any]:
+    """The lines the compliance pack's audit section writes for a window that holds
+    `stored`: `audit.list`'s org-wide pages, each row cut to the section's allowlist."""
+    from server.insights.app import audit as audit_app
+    from server.insights.app import compliance_sections as sections
+
+    async def org_wide_scope(org: str) -> tuple[str, dict[str, Any]]:
+        assert org == ORG
+        return "", {}
+
+    async def list_page(org: str, **_: Any) -> list[AuditRow]:
+        return stored
+
+    monkeypatch.setattr(sections, "org_wide_scope", org_wide_scope)
+    monkeypatch.setattr(audit_app.audit_repo, "list_page", list_page)
+    window = sections.Window(datetime(2030, 1, 1, tzinfo=UTC), datetime(2030, 1, 2, tzinfo=UTC))
+    return [line async for page in sections.READERS["audit"].pages(ORG, window) for line in page]
+
+
+def _stored_row(namespace: str, subject: str, n: int) -> AuditRow:
+    return AuditRow(
+        ts=datetime(2030, 1, 1, 12, tzinfo=UTC),
+        event_type=EVENT,
+        org=ORG,
+        namespace=namespace,
+        actor="user:root",
+        subject=subject,
+        request_id=f"r{n}",
+        row_hash="ab" * 32,
+    )
+
+
+async def test_the_compliance_pack_names_only_the_label_namespaces_the_caller_reads(
+    monkeypatch: pytest.MonkeyPatch, asked: list[str]
+) -> None:
+    """Fails when the compliance pack's audit section writes a label settings change
+    with a label namespace its caller does not read, or without asking which of the
+    row's names the caller reads."""
+    lines = await _pack_lines(monkeypatch, [_stored_row(NS, STORED, 0)])
+    assert [json.loads(line["subject"]) for line in lines] == [SCOPED]
+    assert sorted(asked) == ["board", "finance", "legal"]
+
+
+async def test_the_compliance_pack_names_the_admins_only_in_a_namespace_the_caller_administers(
+    monkeypatch: pytest.MonkeyPatch, roles: list[tuple[str, Role]]
+) -> None:
+    """Fails when the compliance pack's audit section names the admins of a label
+    settings change to a caller who does not administer the row's namespace, writes
+    the row of a namespace the caller administers other than as stored, or writes a
+    `row_hash`, which covers the stored subject."""
+    stored = [_stored_row(NS, NAMING, 0), _stored_row("other", NAMING, 1)]
+    lines = await _pack_lines(monkeypatch, stored)
+    assert [json.loads(line["subject"])["counts"] for line in lines] == [NAMING_COUNTS, COUNTED]
+    assert lines[0]["subject"] == NAMING
+    assert not any(admin in lines[1]["subject"] for admin in ADMINS)
+    assert all("row_hash" not in line for line in lines)
+    assert _admin_checks(roles) == ["other", NS]
+
+
 async def test_an_admin_check_that_fails_withholds_the_admins_and_marks_the_request(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -540,3 +599,54 @@ async def test_an_admin_check_that_fails_withholds_the_admins_and_marks_the_requ
     assert held == frozenset({NS})
     assert answered_unverified()
     assert "BackendUnavailableError" in caplog.text and "grant read failed" not in caplog.text
+
+
+@pytest.mark.parametrize("reader", ["audit.list", "erasure.export"])
+async def test_an_admin_verdict_that_cannot_be_verified_withholds_the_admins(
+    monkeypatch: pytest.MonkeyPatch, reader: str
+) -> None:
+    """Fails when `audit.list` or `erasure.export` names the admins of a label settings
+    change to a caller whose admin role on the row's namespace could not be verified
+    (`authz.row_reach` answers None), when `audit.list` answers the `row_hash` of that
+    row, or when the request is not marked as answered without the check."""
+    unverified: list[str] = []
+
+    async def row_reach(org: str, namespace: str, role: Role = Role.VIEWER) -> bool | None:
+        assert org == ORG and role in (Role.VIEWER, Role.ADMIN)
+        if role == Role.VIEWER:
+            return True
+        unverified.append(namespace)
+        return None
+
+    async def note(auth: Any, **_: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(restricted_access, "note_restricted_access", note)
+    request_work.begin()
+    assert not answered_unverified()
+    if reader == "audit.list":
+        from server.insights.app import audit as handler
+
+        stored = AuditRow(
+            ts=datetime(2030, 1, 1, tzinfo=UTC),
+            event_type=EVENT,
+            org=ORG,
+            namespace=NS,
+            actor="user:root",
+            subject=NAMING,
+            request_id="r0",
+            row_hash="ab" * 32,
+        )
+        [row] = await handler._caller_rows(ORG, [stored])
+        assert row.row_hash == ""
+        subject = row.subject
+    else:
+        from server.erasure.app import handlers
+
+        rows: list[dict[str, object]] = [{"event_type": EVENT, "namespace": NS, "subject": NAMING}]
+        _, [audited] = await handlers._as_the_caller_reads(ORG, [], rows)
+        subject = str(audited["subject"])
+    assert json.loads(subject) == {**SUBJECT, "counts": COUNTED}
+    assert not any(admin in subject for admin in ADMINS)
+    assert unverified == [NS] and answered_unverified()

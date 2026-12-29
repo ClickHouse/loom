@@ -576,6 +576,7 @@ def _assert_chunks(ch: RecordingCH, evidence_ids: list[str]) -> None:
             "line_start": 1,
             "line_end": 2,
             "source_url": "memory.set_from_messages:s1",
+            "source_class": "extracted",
             "created_at": _NOW,
             "tombstoned_at": None,
         }

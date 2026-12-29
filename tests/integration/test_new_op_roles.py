@@ -148,6 +148,11 @@ _PAYLOADS: dict[str, dict[str, Any]] = {
         "dry_run": True,
         "upload_ids": [str(uuid.uuid4())],
     },
+    # A dry run, the op's default; the gate refuses it before the handler reads a source.
+    "knowledge.source.consolidate": {
+        "survivor": {"namespace": "canary", "name": "canary"},
+        "retiring": [{"namespace": "canary", "name": "canary"}],
+    },
     "knowledge.source.locate": {"entries": ["doc://canary"]},
     # A stop, which needs no notice and no connected account; `_SEEDS` names a real source.
     "knowledge.source.presenter_set": {"source_id": str(uuid.uuid4()), "present": False},

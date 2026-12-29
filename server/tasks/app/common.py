@@ -38,6 +38,7 @@ from server.core import pg
 from server.core.datetimes import UNIX_EPOCH
 from server.core.datetimes import utc_now as _now
 from server.core.errors import PreconditionFailedError
+from server.core.principals import subject_in
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.app.labels import NO_LINE, Line
@@ -208,12 +209,15 @@ def _naive(dt: datetime | None) -> datetime | None:
     return min(dt, _DATETIME_MAX)
 
 
-def _caller_subject(fallback: str = "") -> str:
+def _caller_subject(org: str, fallback: str = "") -> str:
+    """Who the caller is in `org` (`principals.subject_in`: an operator in another org is
+    `platform:<subject>`, never the member who shares its name); `fallback` with no
+    token."""
     from server.auth.context import current_auth
 
     auth = current_auth()
     if auth is not None and auth.subject:
-        return str(auth.subject)
+        return subject_in(auth, org)
     return fallback
 
 
@@ -236,7 +240,8 @@ def _actor(fallback: str) -> str:
 
 
 def _caller_is_human() -> bool:
-    from server.auth.context import current_auth, process_caller
+    from server.auth.context import current_auth
+    from server.core.principals import process_caller
 
     auth = current_auth()
     if auth is None:
@@ -295,11 +300,11 @@ def _is_poster(task: TaskRow, subject: str) -> bool:
     return bool(subject) and task.get("from_subject") == subject
 
 
-def _poster_cursor_subject(fallback: str = "") -> str:
-    """The subject whose posted tasks a poster cursor follows. The cursor is keyed by the
-    subject alone and an event names no kind, so the reminder process's subject has none:
-    it would hold the events of every reminder in the org."""
-    subject = _caller_subject(fallback)
+def _poster_cursor_subject(org: str, fallback: str = "") -> str:
+    """The subject whose posted tasks a poster cursor in `org` follows. The cursor is keyed
+    by the subject alone and an event names no kind, so the reminder process's subject has
+    none: it would hold the events of every reminder in the org."""
+    subject = _caller_subject(org, fallback)
     if not subject:
         raise _invalid("no caller subject; name from_subject in dev mode")
     if subject == REMINDER_SUBJECT:
@@ -698,7 +703,7 @@ def owner_subject(inbox: InboxRow) -> str:
     """The subject that registered the inbox, read from ``created_by``
     (``human:<subject>`` / ``process:<subject>``, stamped from the token).
     "" for a row of neither kind: an unattributed one, or a default question inbox."""
-    from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
+    from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 
     created_by = str(inbox.get("created_by") or "")
     for prefix in (HUMAN_PREFIX, PROCESS_PREFIX):
@@ -781,6 +786,6 @@ async def _readable(task: TaskRow) -> bool:
     if _hidden_by_scope(task) or await per_item.left_out(task["org"], task):
         return False
     # The poster's way in needs no read, so the owner check, last, decides alone.
-    if _is_poster(task, _caller_subject()):
+    if _is_poster(task, _caller_subject(task["org"])):
         return True
     return await _in_scope(task["org"], task["namespace"], write=False)

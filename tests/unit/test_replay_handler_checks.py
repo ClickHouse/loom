@@ -795,7 +795,9 @@ def _a_join_files_a_request(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     async def _claimed(*_a: Any, **_k: Any) -> AsyncIterator[None]:
         yield
 
-    async def _join(inp: Any, _subject: str, _others: Any) -> tuple[NamespaceJoinOutput, None]:
+    async def _join(
+        inp: Any, _subject: str, _others: Any
+    ) -> tuple[NamespaceJoinOutput, None, None]:
         joined.append(inp.namespace)
         filed = NamespaceJoinOutput(
             joined=False,
@@ -806,7 +808,7 @@ def _a_join_files_a_request(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             pending_admins=["ann"],
             joined_at=datetime(2026, 1, 1, tzinfo=UTC),
         )
-        return filed, None
+        return filed, None, None
 
     monkeypatch.setattr(namespace_membership, "_caller_rows", _no_rows)
     monkeypatch.setattr(namespace_membership, "grant_change", _claimed)
@@ -1645,15 +1647,15 @@ def test_a_key_in_use_is_answered_before_the_recorded_checks(
 @_TRANSPORTS
 @pytest.mark.parametrize(
     ("token_org", "role"),
-    [("o", Role.VIEWER), ("*", Role.VIEWER), ("another", Role.PLATFORM_ADMIN)],
+    [("o", Role.VIEWER), ("*", Role.PLATFORM_ADMIN), ("another", Role.PLATFORM_ADMIN)],
 )
 def test_a_stored_answer_is_filed_under_the_org_the_call_acted_in(
     served: _Served, monkeypatch: pytest.MonkeyPatch, token_org: str, role: Role, transport: str
 ) -> None:
-    """Fails when the stored answer of a call made in org `o` by a token of `o`, a token
-    of every org or a platform admin of another org is filed under another org than `o`,
-    when its key is hashed over another org than the token's, or when the repeat, whose
-    key is hashed the same way, is not served it."""
+    """Fails when the stored answer of a call made in org `o` by a token of `o`, or by a
+    platform admin's token of every org or of another org, is filed under another org than
+    `o`, when its key is hashed over another org than the token's, or when the repeat,
+    whose key is hashed the same way, is not served it."""
     filed: list[str] = []
     hashed: list[str] = []
     store, scoped_key = idempotency.store, idempotency.scoped_key
@@ -1957,8 +1959,15 @@ _UNNOTED_CALLERS = {
     ("server/memory/app/copy_rule_standing.py", "_decided"): (
         "judges the kept claims of a rule's owner, not the caller"
     ),
+    ("server/identity/app/grants.py", "_check_platform"): (
+        "its verdict is noted (`authz.note_admitted` at org_admin)"
+    ),
     ("server/identity/app/grants.py", "_claim_names"): (
         "scopes a listing's statement by the token's own claim"
+    ),
+    ("server/identity/app/platform_grants.py", "handle_org_platform_grants"): (
+        "an org-wide listing: its stored answer goes back only to the subject of the org it "
+        "was read for, past the org_admin role gate"
     ),
     ("server/tracker/app/sources.py", "_holds_admin"): "its verdict is noted by `_admits`",
     ("server/tracker/app/sources.py", "_administers_restricted"): (

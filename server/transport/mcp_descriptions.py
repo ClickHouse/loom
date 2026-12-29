@@ -1654,9 +1654,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     # ---- Knowledge: bulk + dedup ----
     "knowledge.list": (
-        "Enumerate stored documents (source_uri + title), of the namespace or of several "
-        "(`namespaces`) as one list, each row naming its namespace, newest first by write "
-        'time, or by the document\'s date with `order: "recent"`. Use for inventory '
+        "List stored documents by namespace and source_uri. Use collection.list to find a "
+        "collection's namespace, knowledge.get to read a row, or knowledge.source.list for "
+        "connections. Include other namespaces with `namespaces`. Newest write first, or "
+        'document date with `order: "recent"`. Use for inventory '
         "questions. Use `uri_contains` for a partial filename in any case. "
         "For semantic recall use loom_search. "
         'With one `uri_prefix` and `delimiter: "/"` it lists that folder: its documents '
@@ -2827,7 +2828,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "span and how each link was made."
     ),
     "memory.consolidate": (
-        "Merge clusters of near-duplicate memories into one canonical memory each. "
+        "Merge each group of near-duplicates into one memory. Skip open conflicts and "
+        "memories kept by Allow both. "
         "Costs one model call per cluster, also under `dry_run`, which writes no memory "
         "and records no consolidation run. A merging call asks the model again, so its "
         "merges can differ from the preview. A `dry_run` answers each cluster with a "
@@ -3401,7 +3403,9 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "kind's `total`, with why it waits and the role that settles it (`settle_role`) "
         "where they fit; `kinds` set to one kind's name returns at most five of its rows "
         "and, beside rows, every other kind's counts without why it waits or who settles "
-        "it. A kind is listed whole only when its `truncated` is false. `items` are "
+        "it. A kind is listed whole only when its `truncated` is false; a named kind "
+        "whose first row alone is too large for one result returns no rows, and its "
+        "`total` still counts them. `items` are "
         "memory rows, the most served key first: the row, who verified it and its key's "
         "served reads over "
         "`window_days`, never its value; for changed evidence an item's `state` says "
@@ -3478,10 +3482,11 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "Memories are searched with memory.search."
     ),
     "knowledge.list": (
-        "Enumerate the namespace's documents (source_uri and title), or several "
-        "namespaces' (`namespaces`) as one list, for an inventory, newest first by write "
-        'time, or by the document\'s date with `order: "recent"`. For content search '
-        "them with knowledge.search. Use `uri_contains` for a partial filename in any case. "
+        "List stored documents (namespace, source_uri, title). Use loom_fetch with the "
+        "row's namespace and source_uri to read it. Include other namespaces with "
+        '`namespaces`. Newest write first or document date with `order: "recent"`. '
+        "Search content with knowledge.search. Use `uri_contains` for a partial filename "
+        "in any case. "
         'With one `uri_prefix` and `delimiter: "/"` it lists that folder: its documents '
         "and, in `prefixes`, its subfolders with their document counts, in path order. "
         + STALE_LIST

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -211,3 +212,66 @@ async def test_location_hints_stay_with_the_selected_extent(source, compiler, ch
         check_sites(out)
     else:
         assert "boundaries" not in out.model_dump() and not source.bodies
+
+
+@pytest.mark.parametrize("external", [False, True])
+@pytest.mark.parametrize("has_sites", [False, True])
+async def test_only_a_published_hint_needs_the_second_read(
+    source: Any, monkeypatch: pytest.MonkeyPatch, external: bool, has_sites: bool
+) -> None:
+    from server.code.app import shipments
+    from server.code.domain.index.state import SHIPMENT_KEY
+
+    node = "pay" if has_sites else "simple"
+    if not has_sites:
+        source.node(node)
+    monkeypatch.setattr(shipments, "external", lambda *_: external)
+    state = {"n": {"git_head": {"value": SHA}, SHIPMENT_KEY: {"value": "one"}}}
+    clock = AsyncMock(return_value=(state, 1))
+    monkeypatch.setattr(source, "state_with_clock", clock, raising=False)
+    files = AsyncMock(wraps=source.file_rows_for_paths)
+    source.file_rows_for_paths = files
+    source.get_states = AsyncMock(wraps=source.get_states)
+    response = await boundaries.dispatch_boundaries(
+        source, "o", "n", [source.rows[-1]], op="code.callers"
+    )
+    assert source.bodies == [node]
+    assert bool(response.get("boundaries")) == has_sites
+    rounds = 2 if has_sites else 1
+    assert source.generation == rounds
+    assert source.get_states.await_count == (0 if external else rounds)
+    assert files.await_count == rounds
+    assert clock.await_count == (rounds if external else 0)
+
+
+async def test_a_boundary_still_checks_the_final_shipment(
+    source: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app import shipments
+    from server.code.domain.index.state import SHIPMENT_KEY
+
+    monkeypatch.setattr(shipments, "external", lambda *_: True)
+    clock = AsyncMock(
+        side_effect=[
+            ({"n": {"git_head": {"value": SHA}, SHIPMENT_KEY: {"value": value}}}, 1)
+            for value in ("one", "two")
+        ]
+    )
+    monkeypatch.setattr(source, "state_with_clock", clock, raising=False)
+    response = await boundaries.dispatch_boundaries(
+        source, "o", "n", [source.rows[-1]], op="code.callees"
+    )
+    assert source.bodies == ["pay"]
+    assert response == {} and clock.await_count == 2
+
+
+async def test_dispatch_name_is_a_source_hint_even_with_no_static_callers(source):
+    source.node(
+        "send", '    routes = {"fast": express, "slow": queue}\n    return routes["fast"](job)'
+    )
+    answer = await verify.handle_code_verify(CodeVerifyInput(kind="unused", subject="send"))
+    assert answer.reason == "no_caller_edges"
+    (site,) = answer.model_dump(mode="json")["boundaries"]
+    assert site["owner"] == "send" and site["key"] == "fast" and site["line"] == 12
+    assert site["selection"] == {"name": "express", "line": 11}

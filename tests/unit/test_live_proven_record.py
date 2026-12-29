@@ -157,6 +157,10 @@ def test_a_value_is_a_closed_shape() -> None:
         "run": "c" * 12,
     }
     assert ProvenValue.model_validate(value).engine == "clickhouse"
+    # A statement with no parameter: a ClickHouse read serves its record with no `example`.
+    bare = {k: v for k, v in value.items() if k != "example"}
+    bare |= {"statement": "SELECT count() FROM shop.orders", "params": []}
+    assert ProvenValue.model_validate(bare) == ProvenValue.model_validate(bare | {"example": {}})
     for wrong in (
         {"extra": 1},
         {"params": [{"name": "p0", "type": "Int64"}]},

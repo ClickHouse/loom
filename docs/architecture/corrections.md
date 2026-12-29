@@ -503,10 +503,12 @@ promotion and a report's resolution) says `single_user: true`
 4. **The resume read.** For every item without an `applied` outcome, the head at the
    item's key is read with sequential consistency. A served head under exactly the
    item's `agent`, `user_id` and `session_id` that carries the item's trace and the hash
-   of the item's value is this plan's own write: the item is recorded `applied` with
-   that head's `memory_id`, `version` and `content_sha256`. A definition item is
-   recorded only when the shared layer also holds that content; when it does not, the
-   promotion is made here and its outcome recorded
+   of the item's value is this plan's own write, and so is one that carries the trace
+   over a stored text holding that value, where the head serves the object as ClickHouse
+   renders it, with another hash (the value holds a whole float or a null member, say):
+   the item is recorded `applied` with that head's `memory_id`, `version` and
+   `content_sha256`. A definition item is recorded only when the shared layer also holds
+   that content; when it does not, the promotion is made here and its outcome recorded
    ([after a stop](#definition-and-procedure-items)). A procedure item is recorded when
    the procedure serves the item's graph and its row holds its fields in the shape Loom
    writes.
@@ -588,12 +590,12 @@ path, under the reviewer's token, and writes no shared row and no procedure row 
 that refuses records the item `refused` with its code and writes nothing. The item's row
 is then written as any item's, with `agent: "-"`, type `definition` and no expiry. The
 promotion follows: the `memory.promote` a reviewed definition draft makes, naming the
-`content_sha256` of the row just written as the hash it approves, with the trace as its
-`rationale`. The item is `applied`, with `promoted: true` and `promotion_event`, only
-once the promotion answered: until then no reader of the namespace is served the text.
-A promotion refused after the row was written (a name taken or the ceiling reached in
-between) records the item `refused` with the promotion's code. The row stays, carrying
-the trace, and the next accept promotes it.
+`content_sha256` a read of the row just written serves as the hash it approves, with the
+trace as its `rationale`. The item is `applied`, with `promoted: true` and
+`promotion_event`, only once the promotion answered: until then no reader of the
+namespace is served the text. A promotion refused after the row was written (a name
+taken or the ceiling reached in between) records the item `refused` with the promotion's
+code. The row stays, carrying the trace, and the next accept promotes it.
 
 **A procedure item.** The procedure is revised as `procedure.revise` revises it, never
 with `force`, with the trace as the revision's `reason`. The revision compares the
@@ -631,9 +633,11 @@ revision.
 
 `outcomes` holds one entry per item an accept reached:
 `{item, state, memory_id, version, version_text, content_sha256, code, reason}`, and for
-an applied definition item `promoted` and `promotion_event`. An applied procedure item
-holds `memory_key`, `version`, `revision`, `digest` and `under_test`, with no
-`memory_id` and no `content_sha256`.
+an applied definition item `promoted` and `promotion_event`. For an applied item that is
+no procedure, `content_sha256` is the hash a read of the published row serves; where the
+read that follows the write does not find the plan's row at the key, it is the hash the
+write answered. An applied procedure item holds `memory_key`, `version`, `revision`,
+`digest` and `under_test`, with no `memory_id` and no `content_sha256`.
 
 | `state`   | Means                                                                                              |
 | --------- | -------------------------------------------------------------------------------------------------- |

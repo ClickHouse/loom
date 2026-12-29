@@ -15,6 +15,9 @@ later took from it) under the request's filters and namespaces. Of its hits, tho
 hold a whole name and that the ordinary hits do not already hold go after the ordinary
 hits, at most `GLOSSARY_SHARE` of `top_k`. Nothing is stored: each search reads the
 definitions as they are at that moment.
+
+A content search's glossary leg (`content_glossary`) starts the same match (`start_match`)
+and takes the same decision (`decide`), so the two searches agree on what a query names.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ import dataclasses
 import logging
 import math
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 
 from server.auth.context import current_auth
 from server.core.background import create_deferred_task
@@ -67,16 +71,32 @@ def glossary_room(top_k: int) -> int:
 
 
 async def compared_namespaces(input: KnowledgeSearchInput) -> list[str]:
-    """The namespaces whose definitions `input` compares, each once, in the order named:
-    AuthInsufficientError (403) for the first the caller may not read, as for
-    `namespaces`."""
-    compared: list[str] = []
-    for name in input.glossary_namespaces or [input.namespace]:
+    """The namespaces whose definitions `input` compares (`compared`)."""
+    return await compared(input.org, input.namespace, input.glossary_namespaces)
+
+
+async def compared(org: str, namespace: str, names: list[str] | None) -> list[str]:
+    """The namespaces whose definitions a search addressed to `namespace` compares, `names`
+    or `namespace` alone, each once, in the order named: AuthInsufficientError (403) for the
+    first the caller may not read, as for `namespaces`."""
+    out: list[str] = []
+    for name in names or [namespace]:
         # `namespace` itself comes back alone; any other name is checked as a read.
-        resolved = (await readable_namespaces(input.org, input.namespace, [name]))[-1]
-        if resolved not in compared:
-            compared.append(resolved)
-    return compared
+        resolved = (await readable_namespaces(org, namespace, [name]))[-1]
+        if resolved not in out:
+            out.append(resolved)
+    return out
+
+
+def start_match(
+    org: str, namespaces: list[str], query: str
+) -> list[asyncio.Task[NamedDefinitions]]:
+    """Each of `namespaces`' governed definitions that `query` names, matched from now on, a
+    task a namespace."""
+    tasks = [create_deferred_task(named_definitions(org, ns, query)) for ns in namespaces]
+    for task in tasks:
+        task.add_done_callback(_retrieved)
+    return tasks
 
 
 async def search(
@@ -88,10 +108,8 @@ async def search(
     what was done. The request is checked (422), then every compared namespace as a read
     (403), before anything is searched."""
     check_glossary(search_mode=input.search_mode, order=input.order)
-    compared = await compared_namespaces(input)
-    tasks = [create_deferred_task(named_definitions(input.org, ns, input.query)) for ns in compared]
-    for task in tasks:
-        task.add_done_callback(_retrieved)
+    namespaces = await compared_namespaces(input)
+    tasks = start_match(input.org, namespaces, input.query)
     try:
         output = await ordinary(input)
         await asyncio.wait(tasks, timeout=settings.memory_term_leg_wait_ms / 1000)
@@ -99,7 +117,7 @@ async def search(
         for task in tasks:
             task.cancel()
         raise
-    answer = await with_glossary(input, compared, [_outcome(t) for t in tasks], output)
+    answer = await with_glossary(input, namespaces, [outcome(t) for t in tasks], output)
     # The ordinary search judged its own hits (`ordinary` records no miss): a passage the
     # glossary added answers the query too.
     if output.missed and not any(h.glossary_name for h in answer.results):
@@ -115,27 +133,69 @@ def _retrieved(task: asyncio.Task[NamedDefinitions]) -> None:
         task.exception()
 
 
-def _withheld(reason: BaseException) -> None:
+def withheld(reason: BaseException) -> None:
     degradations.partial("knowledge.search", "glossary_withheld", reason)
 
 
-def _outcome(task: asyncio.Task[NamedDefinitions]) -> Matched:
+def outcome(task: asyncio.Task[NamedDefinitions]) -> Matched:
     """What one namespace's match found, or the status that withheld it."""
     if not task.done():
         task.cancel()
-        _withheld(TimeoutError())
+        withheld(TimeoutError())
         return "timed_out"
     if task.cancelled():
-        _withheld(asyncio.CancelledError())
+        withheld(asyncio.CancelledError())
         return "failed"
     if (e := task.exception()) is not None:
-        _withheld(e)
+        withheld(e)
         log.warning("glossary matching failed, nothing added: %s", error_summary(e))
         return "failed"
     named = task.result()
     if named.status == "timed_out":  # the term leg's work bound
-        _withheld(TimeoutError())
+        withheld(TimeoutError())
     return named
+
+
+@dataclass(frozen=True)
+class Decision:
+    """What the compared namespaces' matches decide, for both searches: the `glossary`
+    block's status and receipts and, under `expanded`, the names every compared namespace's
+    copy of the definition keeps in its order (`kept`), of them those the query holds
+    (`held`), and the other names a search looks for (`names`, `other_names`)."""
+
+    status: GlossaryStatus
+    receipts: list[GlossaryDefinition] = field(default_factory=list)
+    kept: list[str] = field(default_factory=list)
+    names: list[str] = field(default_factory=list)
+    held: list[str] = field(default_factory=list)
+
+
+def decide(query: str, compared: list[str], matched: list[Matched]) -> Decision:
+    """The decision of `matched`, each compared namespace's match of `query`: a namespace
+    not matched in full, or no match, adds nothing; a name the query holds that two
+    namespaces define differently adds nothing and lists each definition; otherwise the
+    first definition the first namespace that names one names applies, with every
+    namespace's copy of it, by value."""
+    statuses = {m if isinstance(m, str) else m.status for m in matched}
+    limit = next((s for s in ("failed", "timed_out", "capped") if s in statuses), None)
+    if limit is not None:
+        return Decision(limit)
+    named = [
+        (ns, m) for ns, m in zip(compared, matched, strict=True) if isinstance(m, NamedDefinitions)
+    ]
+    if not any(m.definitions for _, m in named):
+        return Decision("no_match")
+    if alternatives := _disputed(query, named):
+        return Decision("ambiguous", [_receipt(ns, d) for ns, d in alternatives])
+    chosen = next(m.definitions[0] for _, m in named if m.definitions)
+    copies = [(ns, m, d) for ns, m in named if (d := _first_copy(m, chosen.sha256)) is not None]
+    receipts = [_receipt(ns, d) for ns, _, d in copies]
+    # The names every namespace's copy keeps: a later definition may take one in one.
+    kept = [m.names.get(d.memory_key, []) for _, m, d in copies]
+    common = set.intersection(*({fold_name(n) for n in k} for k in kept))
+    names = [n for n in kept[0] if fold_name(n) in common]
+    held = held_names(query, names)
+    return Decision("expanded", receipts, names, other_names(names, held), held)
 
 
 async def with_glossary(
@@ -145,39 +205,23 @@ async def with_glossary(
     output: KnowledgeSearchOutput,
 ) -> KnowledgeSearchOutput:
     """`output` with what `matched`, each compared namespace's match, brings in."""
-    statuses = {m if isinstance(m, str) else m.status for m in matched}
-    limit = next((s for s in ("failed", "timed_out", "capped") if s in statuses), None)
-    if limit is not None:
-        return _answered(output, limit)
-    named = [
-        (ns, m) for ns, m in zip(compared, matched, strict=True) if isinstance(m, NamedDefinitions)
-    ]
-    if not any(m.definitions for _, m in named):
-        return _answered(output, "no_match")
-    if alternatives := _disputed(input.query, named):
-        return _answered(output, "ambiguous", [_receipt(ns, d) for ns, d in alternatives])
-    # The first definition the first namespace that names one names; every namespace's
-    # copy of it, by value.
-    chosen = next(m.definitions[0] for _, m in named if m.definitions)
-    copies = [(ns, m, d) for ns, m in named if (d := _first_copy(m, chosen.sha256)) is not None]
-    receipts = [_receipt(ns, d) for ns, _, d in copies]
-    # The names every namespace's copy keeps: a later definition may take one in one.
-    kept = [m.names.get(d.memory_key, []) for _, m, d in copies]
-    held = set.intersection(*({fold_name(n) for n in k} for k in kept))
-    names = other_names(input.query, [n for n in kept[0] if fold_name(n) in held])
+    decision = decide(input.query, compared, matched)
+    if decision.status != "expanded":
+        return _answered(output, decision.status, decision.receipts)
+    names = decision.names
     free, weak = _room_on_page(input.top_k, output.results)
     room = min(glossary_room(input.top_k), free + len(weak))
     try:
         added, notes = await _added(input, output, names, room) if names and room else ([], None)
     except Exception as e:  # noqa: BLE001 — the glossary's pass never fails the ordinary answer
-        _withheld(e)
+        withheld(e)
         log.warning("glossary pass failed, nothing added: %s", error_summary(e))
         return _answered(output, "failed")
     # Past the free slots, each added passage takes the place of the lowest-ranked hit
     # no lexical or exact-key leg matched.
     dropped = {id(h) for h in weak[: max(0, len(added) - free)]}
     kept_hits = [h for h in output.results if id(h) not in dropped]
-    return _answered(output, "expanded", receipts, [*kept_hits, *added], notes)
+    return _answered(output, "expanded", decision.receipts, [*kept_hits, *added], notes)
 
 
 def _first_copy(m: NamedDefinitions, sha256: str) -> SharedDefinition | None:
@@ -240,20 +284,15 @@ def _answered(
     return answer
 
 
-def other_names(query: str, names: list[str]) -> list[str]:
-    """The names, each once by its folded form as first written, that `query` does not
-    hold and that a lexical search can find (one word of the tokenizer's length at
-    least)."""
-    chars = joined_chars(query_text(query))
-    folded = "".join(chars).casefold()
+def other_names(names: list[str], held: list[str]) -> list[str]:
+    """The names, each once by its folded form as first written, but those the query holds
+    (`held`, `held_names` of `names`) and those a lexical search cannot find (no word of
+    the tokenizer's length)."""
     unique: dict[str, str] = {}
     for n in names:
         unique.setdefault(fold_name(n), n)
-    return [
-        n
-        for n in unique.values()
-        if name_start(chars, Name.of(n), folded) is None and knowledge_bm25.tokenize(n)
-    ]
+    skip = set(held)
+    return [n for n in unique.values() if n not in skip and knowledge_bm25.tokenize(n)]
 
 
 async def _added(
@@ -361,6 +400,13 @@ def _passage(hit: _SearchHit, input: KnowledgeSearchInput) -> tuple[str, str, st
     else:
         part = f"#{hit.chunk_idx}"
     return (hit.namespace, hit.source_uri, part)
+
+
+def held_names(query: str, names: list[str]) -> list[str]:
+    """The names of `names` that `query` holds whole, as written."""
+    chars = joined_chars(query_text(query))
+    folded = "".join(chars).casefold()
+    return [n for n in names if name_start(chars, Name.of(n), folded) is not None]
 
 
 def held_name(text: str, names: list[tuple[str, Name]]) -> str | None:

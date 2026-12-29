@@ -37,6 +37,9 @@ from server.core.errors import (
 )
 from server.core.principals import personal_name
 from server.core.secrets_at_rest import unseal
+from server.core.write_deadline import DEADLINE_S
+from server.identity.app import collection_readers
+from server.identity.app.collection_readers import Readers
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceCheckInput,
@@ -51,7 +54,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import source_covering, source_gates, source_probes
 from server.knowledge.app import sources as app
-from server.knowledge.domain import rolling
+from server.knowledge.domain import mining, rolling
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_prefix
 from server.knowledge.domain.source_profile import is_profile_kind
@@ -238,6 +241,11 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Store:
 
     monkeypatch.setattr(source_covering, "tenant_id", _no_tenant)
 
+    async def _no_readers(org: str, namespace: str) -> Readers:
+        return Readers(frozenset(), False)  # a dry run's Who reads counts no grants here
+
+    monkeypatch.setattr(collection_readers, "readers", _no_readers)
+
     @contextlib.asynccontextmanager
     async def _holding(name: str, **kw: Any) -> AsyncIterator[bool]:
         fake.leases.append(name)
@@ -317,6 +325,9 @@ def _add(**kw: Any) -> KnowledgeSourceAddInput:
     return KnowledgeSourceAddInput(**body)
 
 
+# A page store add's permission path: an acknowledgement no person sends stores it due.
+ACK = "0" * 64
+
 # A terms attestation with no `rolling_days`: the Drive source keeps its copies as any
 # source does, so it is not rolling and may be mined.
 ATTESTED = {"terms_attestation": {"at": "2026-01-01T00:00:00+00:00", "sha256": "0" * 64}}
@@ -373,7 +384,8 @@ def test_a_page_store_source_stores_its_ids_in_one_form(fake: _Store) -> None:
     page = "0123456789abcdef0123456789ABCDEF"
     dashed = "01234567-89ab-cdef-0123-456789abcdef"
     config = {"page_ids": [page, dashed], "database_ids": ["fedcba98-7654-3210-fedc-ba9876543210"]}
-    out = asyncio.run(app.handle_knowledge_source_add(_add(kind="notion", config=config)))
+    added = _add(kind="notion", config=config, collection_wide_ack=ACK)
+    out = asyncio.run(app.handle_knowledge_source_add(added))
     assert out.config == {
         "page_ids": [dashed],
         "database_ids": ["fedcba98-7654-3210-fedc-ba9876543210"],
@@ -385,7 +397,8 @@ def test_list_and_inspect_answer_the_blocks_a_page_store_s_last_turn_left_out(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = {"page_ids": ["01234567-89ab-cdef-0123-456789abcdef"]}
-    asyncio.run(app.handle_knowledge_source_add(_add(kind="notion", config=config)))
+    added = _add(kind="notion", config=config, collection_wide_ack=ACK)
+    asyncio.run(app.handle_knowledge_source_add(added))
     # As a turn stores them: summed over the pages it wrote, by block type.
     left_out = {"audio": 1, "child_database": 2}
     detail = {"status": "ok", "skipped_blocks": left_out}
@@ -1008,6 +1021,18 @@ def test_every_source_answer_states_its_access_rule(
             "permission_lag_bound_s": None,  # only a mirrored source has a bound
             "capped": False,
             "recheck_after_s": None,  # only a source read per item takes one
+            # only a source a person acknowledged states when, and the readers counted
+            "acknowledged_at": None,
+            "reader_count": None,
+            # a shared drive read collection-wide takes one it lacks: stored due, with no
+            # deadline before every process keeps acknowledgements
+            "acknowledgement": "ack_due",
+            "acknowledgement_due_at": None,
+            "public_grant": False,  # read only for an acknowledged source
+            # only a source assigned to a worker declares its upstream's rights
+            "upstream_rights": None,
+            "upstream_rights_at": None,
+            "upstream_rights_by": None,
         }
     # A worker row states no rule, and nothing that follows from its items.
     key = (ORG, NS, "design-decks")
@@ -1022,6 +1047,120 @@ def test_every_source_answer_states_its_access_rule(
     assert worker is not None and worker.model_dump(exclude_defaults=True) == {
         "reader_policy": "not_stated"
     }
+
+
+def test_a_declaration_names_who_made_it_from_its_calls_audit_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a rule stating a declaration does not name the actor the read of its
+    calls' audit rows answers for its source, when that read is not asked for each such
+    source's value from a moment before its declaration's time to the call's write
+    deadline after it (`store.declarers`), where a later call that sent the value again
+    would stand in for a row the audit log dropped; when rules that state none read the
+    audit log, or when a failed read fails the answer or goes unnoted."""
+    from server.knowledge.api.models_sources import KnowledgeSourceAccessRule
+
+    at = datetime(2026, 5, 1, 12, tzinfo=UTC)
+
+    def rule(**more: Any) -> KnowledgeSourceAccessRule:
+        return KnowledgeSourceAccessRule(reader_policy="current_team_access", **more)
+
+    def declared(value: str = "per_item") -> KnowledgeSourceAccessRule:
+        return rule(upstream_rights=value, upstream_rights_at=at)
+
+    asked: list[tuple[Any, ...]] = []
+
+    async def declarers(org: str, namespace: str, wanted: Any, **kw: Any) -> dict[str, str]:
+        asked.append((org, namespace, list(wanted), sorted(kw["events"])))
+        return {"notes": "ana@example.com"}
+
+    monkeypatch.setattr(app.store, "declarers", declarers)
+    notes, unread, plain = declared(), declared("none"), rule()
+    named = [("notes", notes), ("unread", unread), ("plain", plain), ("none", None)]
+    asyncio.run(app._fill_declared_by("knowledge.source.list", ORG, NS, named))
+    assert notes.upstream_rights_by == "ana@example.com"
+    assert unread.upstream_rights_by is None and plain.upstream_rights_by is None
+    # Each from a moment before its stored time, so a clock step never misses its row, to
+    # the deadline of the call that stored it.
+    span = (at - timedelta(seconds=1), at + timedelta(seconds=DEADLINE_S + 1))
+    wanted = [
+        store.Declaration("notes", "per_item", *span),
+        store.Declaration("unread", "none", *span),
+    ]
+    assert asked == [(ORG, NS, wanted, sorted(app._DECLARING_OPS))]
+    asyncio.run(app._fill_declared_by("knowledge.source.list", ORG, NS, [("plain", plain)]))
+    assert len(asked) == 1
+
+    async def failing(*_a: Any, **_k: Any) -> dict[str, str]:
+        raise ConnectionError("store down")
+
+    monkeypatch.setattr(app.store, "declarers", failing)
+    late = declared()
+
+    async def fill_failing() -> list[str]:
+        degradations.begin()
+        await app._fill_declared_by("knowledge.source.inspect", ORG, NS, [("notes", late)])
+        return degradations.current()
+
+    notes_after = asyncio.run(fill_failing())
+    assert late.upstream_rights_by is None
+    assert any(n.startswith("knowledge.source.inspect: declarers_unread") for n in notes_after)
+
+
+def test_list_and_inspect_read_declarers_under_their_own_op(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when list or inspect hands the declarer read another op's name, so a failed
+    read would be noted under the wrong op."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    ops: list[str] = []
+
+    async def spy(op: str, *_a: Any) -> None:
+        ops.append(op)
+
+    monkeypatch.setattr(app, "_fill_declared_by", spy)
+    asyncio.run(app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS)))
+    asyncio.run(
+        app.handle_knowledge_source_inspect(
+            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+        )
+    )
+    assert ops == ["knowledge.source.list", "knowledge.source.inspect"]
+
+
+def test_the_audit_row_of_an_update_that_stores_a_declaration_names_it() -> None:
+    """Fails when the audit row of an update that stores a declaration leaves out its
+    value, from which the source card names who made it, or when that of a dry run, which
+    stores none, names it."""
+    answer = {"name": "design-decks", "added": [], "removed": []}
+    stored = app.source_update_audit_subject(_update(upstream_rights="none"), answer)
+    assert stored["upstream_rights"] == "none"
+    dry = _update(upstream_rights="none", dry_run=True)
+    assert "upstream_rights" not in app.source_update_audit_subject(dry, answer)
+    assert "upstream_rights" not in app.source_update_audit_subject(_update(), answer)
+
+
+def test_an_acknowledged_add_answers_the_acknowledgement_it_stored(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a person's add that stores the acknowledgement of its dry run's hash
+    answers the rule of the row before it: due, with no time or reader count."""
+    from server.knowledge.app import collection_wide_ack
+
+    async def keeping() -> bool:
+        return True
+
+    monkeypatch.setattr(collection_wide_ack, "keeping", keeping)
+    monkeypatch.setattr(collection_wide_ack.document_rules, "person_over_http", lambda **_: True)
+    probed = asyncio.run(app.handle_knowledge_source_add(_add(dry_run=True)))
+    assert probed.ack_hash
+    added = asyncio.run(app.handle_knowledge_source_add(_add(collection_wide_ack=probed.ack_hash)))
+    stored = fake.rows[(ORG, NS, "design-decks")].collection_wide_ack
+    rule = added.access_rule
+    # The rolling Drive source's mining default is the only option it took.
+    assert rule is not None and [a.field for a in added.applied] == ["mine_decisions"]
+    assert (rule.acknowledgement, rule.reader_count) == ("ok", 0)
+    assert rule.acknowledged_at == datetime.fromisoformat(stored["at"])
 
 
 def test_unknown_sources_are_not_found(fake: _Store) -> None:
@@ -1139,35 +1278,137 @@ def _refused(call: Any) -> tuple[str, str, str]:
     return str(detail["code"]), str(detail.get("reason", "")), str(e.value)
 
 
-def test_a_rolling_drive_source_is_never_mined(fake: _Store, fleet: Any) -> None:
-    """Fails when a decision is mined from a copy derived again within a window: a Drive
-    source stores mining off when the add leaves it out, refuses it sent on at the add
-    and at an update, and a row that still says on lists it off."""
+@pytest.fixture
+def mining_fleet(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The fleet as a gate reads it: every live process runs each migration but those in
+    `below`; each migration asked is kept."""
+    from server.auth import machines
+
+    state: dict[str, Any] = {"below": set(), "asked": []}
+
+    async def _fleet_at(ch: Any, migration: int) -> bool:
+        state["asked"].append(migration)
+        return migration not in state["below"]
+
+    monkeypatch.setattr(machines, "fleet_at", _fleet_at)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: None)
+    return state
+
+
+def _listed_mining(name: str) -> bool:
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    return {s.name: s for s in listed.sources}[name].mine_decisions
+
+
+def test_a_rolling_drive_source_is_mined_only_once_an_admin_turns_it_on(
+    fake: _Store, mining_fleet: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a decision is mined from a rolling copy without an admin's explicit
+    `true`, or a source turned on keeps no time it was: an add that leaves mining out
+    stores it off and unstamped, one that sends it on stores it stamped, off clears both,
+    and a row stored on with no stamp lists off until an update turns it on."""
+    now = datetime(2026, 3, 2, 9, 0, tzinfo=UTC)
+    monkeypatch.setattr(app, "utc_now", lambda: now)
     asyncio.run(app.handle_knowledge_source_add(_add()))
     key = (ORG, NS, "design-decks")
-    assert fake.rows[key].mine_decisions is False
-    code, reason, text = _refused(
-        app.handle_knowledge_source_add(_add(name="plans", mine_decisions=True))
-    )
-    assert (code, reason) == ("BAD_CONFIG", "mine_decisions") and "rolling_days" in text
-    assert (ORG, NS, "plans") not in fake.rows
-    asyncio.run(app.handle_knowledge_source_add(_add(name="notes", mine_decisions=False)))
-    assert fake.rows[(ORG, NS, "notes")].mine_decisions is False
-    before = dict(fake.rows)
-    code, reason, _ = _refused(app.handle_knowledge_source_update(_update(mine_decisions=True)))
-    assert (code, reason) == ("BAD_CONFIG", "mine_decisions") and fake.rows == before
-    # A row stored before the window applied, with mining on, is not mined.
+    assert (fake.rows[key].mine_decisions, fake.rows[key].mining_enabled_at) == (False, "")
+    asyncio.run(app.handle_knowledge_source_add(_add(name="plans", mine_decisions=True)))
+    plans = fake.rows[(ORG, NS, "plans")]
+    assert (plans.mine_decisions, plans.mining_enabled_at) == (True, now.isoformat())
+    assert mining.served_mines(plans) and _listed_mining("plans")
+    assert domain.ROLLING_MINING_MIGRATION in mining_fleet["asked"]
+    off = KnowledgeSourceUpdateInput(org=ORG, namespace=NS, name="plans", mine_decisions=False)
+    asyncio.run(app.handle_knowledge_source_update(off))
+    plans = fake.rows[(ORG, NS, "plans")]
+    assert (plans.mine_decisions, plans.mining_enabled_at) == (False, "")
+    # A row stored on before the switch, with no stamp, is not mined...
     fake.rows[key] = dataclasses.replace(fake.rows[key], mine_decisions=True)
-    listed = asyncio.run(
-        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    assert not mining.served_mines(fake.rows[key])
+    assert not _listed_mining("design-decks")
+    # ...until an admin turns it on.
+    asyncio.run(app.handle_knowledge_source_update(_update(mine_decisions=True)))
+    assert fake.rows[key].mining_enabled_at == now.isoformat()
+    assert _listed_mining("design-decks")
+    # Kept as any source (a terms attestation and no `rolling_days`), it is mined with no
+    # stamp: its decisions are kept as any source's.
+    _mined(fake, "plans")
+    assert _listed_mining("plans") and fake.rows[(ORG, NS, "plans")].mining_enabled_at == ""
+
+
+def test_mining_a_rolling_source_needs_a_window_of_four_days_and_the_fleet(
+    fake: _Store, mining_fleet: dict[str, Any]
+) -> None:
+    """Fails when a rolling source is mined under a window too short for each decision's
+    stamp to fall well after its copy was derived, when the window of one that mines is
+    lowered below that, or when mining is turned on before every live process purges its
+    decisions with the window, as an older process would keep them."""
+    short = {"rolling_days": 3}
+    code, reason, text = _refused(
+        app.handle_knowledge_source_add(_add(name="plans", kind_options=short, mine_decisions=True))
     )
-    assert {s.name: s.mine_decisions for s in listed.sources}["design-decks"] is False
-    # Kept as any source (a terms attestation and no `rolling_days`), it is mined.
-    _mined(fake)
-    listed = asyncio.run(
-        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    assert (code, reason) == ("BAD_CONFIG", "mine_decisions") and "at least 4 days" in text
+    assert (ORG, NS, "plans") not in fake.rows
+    # Off, a short window is any rolling source's.
+    asyncio.run(app.handle_knowledge_source_add(_add(name="plans", kind_options=short)))
+    asyncio.run(
+        app.handle_knowledge_source_add(_add(kind_options={"rolling_days": 4}, mine_decisions=True))
     )
-    assert {s.name: s.mine_decisions for s in listed.sources}["design-decks"] is True
+    key = (ORG, NS, "design-decks")
+    assert fake.rows[key].mining_enabled_at
+    before = dict(fake.rows)
+    code, reason, _ = _refused(app.handle_knowledge_source_update(_update(kind_options=short)))
+    assert (code, reason) == ("BAD_CONFIG", "mine_decisions") and fake.rows == before
+    # Before every live process runs the gate's migration, turning it on is refused...
+    mining_fleet["below"].add(domain.ROLLING_MINING_MIGRATION)
+    on = KnowledgeSourceUpdateInput(
+        org=ORG,
+        namespace=NS,
+        name="plans",
+        mine_decisions=True,
+        kind_options={"rolling_days": 7},
+    )
+    with pytest.raises(OverloadedError) as e:
+        asyncio.run(app.handle_knowledge_source_update(on))
+    assert e.value.to_detail()["reason"] == "rollout_incomplete" and fake.rows == before
+    # ...while turning it off, or an update that leaves it on, is not gated.
+    asyncio.run(app.handle_knowledge_source_update(_update(kind_options={"rolling_days": 5})))
+    assert fake.rows[key].mining_enabled_at == before[key].mining_enabled_at
+    asyncio.run(app.handle_knowledge_source_update(_update(mine_decisions=False)))
+    assert fake.rows[key].mining_enabled_at == ""
+
+
+@pytest.mark.parametrize("racing", ["mining", "window"])
+def test_mining_and_a_short_window_committed_meanwhile_never_leave_a_short_mined_source(
+    fake: _Store, mining_fleet: dict[str, Any], racing: str
+) -> None:
+    """Fails when the 4-day least is judged only on the source an update read before the
+    sources lease: a 3-day window sent while mining is turned on, or mining turned on
+    while a 3-day window is set, each read before the other committed, would leave a mined
+    source whose decisions are stamped too close to their copy's derivation."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    on, short = _update(mine_decisions=True), _update(kind_options={"rolling_days": 3})
+    first, late = (on, short) if racing == "mining" else (short, on)
+
+    async def _commit_first(org: str, ns: str, name: str) -> None:
+        await app.handle_knowledge_source_update(first)
+
+    _after_first_read(fake, _commit_first)
+    code, reason, _ = _refused(app.handle_knowledge_source_update(late))
+    assert (code, reason) == ("BAD_CONFIG", "mine_decisions")
+    src = fake.rows[key]
+    # The update committed first stands alone.
+    assert (bool(src.mining_enabled_at), src.kind_options.get("rolling_days")) == (
+        (True, None) if racing == "mining" else (False, 3)
+    )
+
+
+def test_the_rolling_mining_gate_is_its_migration() -> None:
+    migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    [found] = migrations.glob(f"{domain.ROLLING_MINING_MIGRATION:03d}_*.sql")
+    assert found.name == "515_rolling_mining_gate.sql"
 
 
 @pytest.mark.parametrize("mode", ["connected", "crawl"])
@@ -2052,7 +2293,7 @@ def test_audit_subjects_carry_no_credential() -> None:
         "items": items,
         "include": ["docs"],
         "config": {"folder_ids": [FOLDER]},
-        # As stored: a Drive source is rolling, and a rolling source is not mined.
+        # As stored: a Drive source is rolling, which mines only when sent on.
         "mine_decisions": False,
         "dry_run": False,
     }
@@ -3356,6 +3597,40 @@ def test_update_refuses_a_source_replaced_during_its_probe(
             app.handle_knowledge_source_update(_update(add_items=[{"type": "file", "id": FILE}]))
         )
     assert _stored(fake) is readded
+
+
+def test_an_update_adding_an_item_stamps_an_acknowledged_source_due(
+    fake: _Store, fleet: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an update whose added item names a new root stores an acknowledged
+    source as it was, its card reading `ok` for a collection the person never saw. Before
+    every live process keeps acknowledgements it is due with no deadline, which no replica
+    withholds; after that it is withheld, keeping the acknowledgement the source card's
+    Renew starts from. One that removes the item again stamps nothing more."""
+    from server.knowledge.app import collection_wide_ack
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    ack = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3, "preview_sha256": "a" * 64}
+    held = dataclasses.replace(fake.rows[key], collection_wide_ack=ack, ack_due_at="")
+    fake.rows[key] = held
+    item = {"type": "file", "id": FILE}
+    asyncio.run(app.handle_knowledge_source_update(_update(add_items=[item])))
+    stored = _stored(fake)
+    assert item in stored.items and (stored.collection_wide_ack, stored.ack_due_at) == ({}, "")
+    assert collection_wide_ack.state(stored) == "ack_due"
+
+    async def keeping() -> bool:
+        return True
+
+    monkeypatch.setattr(collection_wide_ack, "keeping", keeping)
+    fake.rows[key] = held
+    asyncio.run(app.handle_knowledge_source_update(_update(add_items=[item])))
+    stored = _stored(fake)
+    assert collection_wide_ack.state(stored) == "withheld" and stored.collection_wide_ack == ack
+    fake.rows[key] = dataclasses.replace(stored, ack_due_at="")
+    asyncio.run(app.handle_knowledge_source_update(_update(remove_items=[item])))
+    assert item not in _stored(fake).items and _stored(fake).ack_due_at == ""
 
 
 def test_update_retries_when_the_source_changed_during_its_probe(
@@ -5224,7 +5499,8 @@ def test_removing_a_source_that_keeps_its_copies_queues_no_purge(
     sweep removes a removed source's copies at their expiry age."""
     if shape == "notion":
         config = {"page_ids": ["0123456789abcdef0123456789abcdef"]}
-        asyncio.run(app.handle_knowledge_source_add(_add(kind="notion", config=config)))
+        added = _add(kind="notion", config=config, collection_wide_ack=ACK)
+        asyncio.run(app.handle_knowledge_source_add(added))
     else:
         asyncio.run(app.handle_knowledge_source_add(_add()))
     if shape == "attested":
@@ -6417,3 +6693,90 @@ def test_a_platform_admin_s_read_narrowed_to_an_audience_shows_no_mirrored_progr
         figures = progress.model_dump(exclude={"engine", "scope"})
         assert set(figures.values()) <= {None, ""}, figures
     assert read == ([] if narrowed else ["mirror-of-the-namespace"] * 2)
+
+
+def test_upstream_rights_on_a_native_source_are_refused_by_the_dry_run_too(
+    fake: _Store, fleet: Any
+) -> None:
+    """Fails when an update's dry run answers a declaration of upstream rights that its
+    confirm refuses: a native kind's rights come from its capability record."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    before = dict(fake.rows)
+    for body in (_update(dry_run=True, upstream_rights="none"), _update(upstream_rights="none")):
+        code, reason, _ = _refused(app.handle_knowledge_source_update(body))
+        assert (code, reason) == ("BAD_CONFIG", "upstream_rights") and fake.rows == before
+
+
+def test_an_acknowledgement_sent_with_a_connected_or_crawl_add_is_refused(fake: _Store) -> None:
+    """Fails when a connected or crawl add, mirrored by its credential mode, takes
+    `collection_wide_ack` and drops it unnamed, while the shared-only `duplicate_reason`
+    beside it is refused."""
+    for mode in ("connected", "crawl"):
+        for dry_run in (True, False):
+            body = _add(
+                credential_mode=mode, credential="", collection_wide_ack="a" * 64, dry_run=dry_run
+            )
+            code, reason, _ = _refused(app.handle_knowledge_source_add(body))
+            assert (code, reason) == ("BAD_CONFIG", "nothing_to_acknowledge")
+    assert fake.rows == {}
+
+
+def test_a_public_grant_is_named_on_the_list_and_the_card(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the Library's Who reads column, which reads the list, names the reader
+    count of an acknowledged source a `public` grant opens, or the lineage grants are read
+    more than once an answer."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    ack = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3, "preview_sha256": "a" * 64}
+    fake.rows[key] = dataclasses.replace(fake.rows[key], collection_wide_ack=ack, ack_due_at="")
+    reads: list[str] = []
+
+    async def opened(org: str, namespace: str) -> bool:
+        reads.append(namespace)
+        return True
+
+    monkeypatch.setattr(collection_readers, "opened_publicly", opened)
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    seen = asyncio.run(
+        app.handle_knowledge_source_inspect(
+            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+        )
+    )
+    for rule in (listed.sources[0].access_rule, seen.access_rule):
+        assert rule is not None and (rule.acknowledgement, rule.public_grant) == ("ok", True)
+    assert reads == [NS, NS]
+
+
+async def test_the_declarer_read_takes_a_row_per_source_within_its_own_declaration() -> None:
+    """Fails when the read of who declared each source's upstream rights takes the
+    namespace's audit rows from the earliest declaration on under one row bound, where a
+    source whose declaration is sent again on every call crowds out the others, or with no
+    end, where such a call stands in for a row the audit log dropped: the statement groups
+    by source and reads each within its own declaration's span, for the value it holds."""
+    early, late = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 3, 1, tzinfo=UTC)
+    within = timedelta(minutes=10)
+    ch = RecordingCH().on("FROM loom.audit_log", [{"source_name": "wiki", "declarer": "ana"}])
+    found = await store.declarers(
+        "acme",
+        "docs",
+        [
+            store.Declaration("wiki", "none", late, late + within),
+            store.Declaration("drive", "per_item", early, early + within),
+        ],
+        events=["knowledge.source.update"],
+        ch=ch,
+    )
+    assert found == {"wiki": "ana"}
+    [read] = ch.calls
+    assert "GROUP BY source_name" in read.sql and "LIMIT" not in read.sql
+    millis = [int(at.timestamp() * 1000) for at in (early, late)]
+    ends = [int((at + within).timestamp() * 1000) for at in (early, late)]
+    assert read.params["names"] == ["drive", "wiki"] and read.params["froms"] == millis
+    assert read.params["untils"] == ends
+    assert read.params["wanted"] == [("drive", "per_item"), ("wiki", "none")]
+    assert (read.params["since"], read.params["until"]) == (millis[0], ends[1])
+    assert await store.declarers("acme", "docs", [], events=["e"], ch=RecordingCH()) == {}

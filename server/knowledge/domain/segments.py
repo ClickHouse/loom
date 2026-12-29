@@ -11,14 +11,17 @@ segments after it up to window i's end (`window_text`), and embedded with its ch
 context (`window`): the same characters the write embeds, so the input's digest is the same.
 
 A segment's row (`seal`) holds its text sealed under its version's document key with its
-heading path and speakers, so any one segment opens alone, and plain: its window's start and
-end, so a read picks the segments a window reaches into without opening any, its version's
-chunk count, so a read knows whether its shard holds them all (`whole`), and its chunk's
-hidden-text mark.
+heading path, its speakers and the hidden passages that start in it, so any one segment
+opens alone and a read of a whole version cuts each passage by its exact span, and plain:
+its window's start and end, so a read picks the segments a window reaches into without
+opening any, where its text ends, so a read sizes its version's text by the last one, its
+version's chunk count, so a read knows whether its shard holds them all (`whole`), and its
+chunk's hidden-text mark.
 """
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
@@ -28,7 +31,7 @@ from server.knowledge.domain import content_seal
 from server.knowledge.domain.chunking import Chunk, WindowContext, embedding_text
 from server.knowledge.domain.content_seal import DocumentKey
 from server.knowledge.domain.extract.structural import StructuralChunk
-from server.knowledge.domain.hidden_text import VISIBLE, ChunkMark
+from server.knowledge.domain.hidden_text import VISIBLE, ChunkMark, HiddenSpan
 from server.knowledge.domain.section_split import marker_lines
 
 # A span of the document's text, `end` exclusive.
@@ -51,7 +54,8 @@ class ChunkWindow:
 class Segment:
     """One chunk's segment: its text, which starts at its window's start (at 0 for chunk 0),
     where its window ends, how many chunks its version has, the window's heading path and
-    speakers, the marker lines of its text that the window reads as spaces, and its chunk's
+    speakers, the marker lines of its text that the window reads as spaces, the document's
+    hidden passages that start in it (offsets into the document's text), and its chunk's
     hidden-text mark, the passage as its 64-bit id (`passage_id`)."""
 
     chunk: int
@@ -65,11 +69,17 @@ class Segment:
     hidden: int = 0
     hidden_reason: str = ""
     hidden_passage: int = 0
+    spans: tuple[HiddenSpan, ...] = ()
 
     @property
     def start(self) -> int:
         """Where the segment starts in the document's text."""
         return 0 if self.chunk == 0 else self.window_start
+
+    @property
+    def end(self) -> int:
+        """Where the segment ends in the document's text, exclusive."""
+        return self.start + len(self.text)
 
 
 def passage_id(passage_sha256: str) -> int:
@@ -78,19 +88,33 @@ def passage_id(passage_sha256: str) -> int:
     return int(passage_sha256[:16], 16) if passage_sha256 else 0
 
 
-def split(text: str, windows: Sequence[ChunkWindow], blanks: Iterable[Span] = ()) -> list[Segment]:
+def split(
+    text: str,
+    windows: Sequence[ChunkWindow],
+    blanks: Iterable[Span] = (),
+    hidden: Sequence[HiddenSpan] = (),
+) -> list[Segment]:
     """The segments of `text` cut by its chunks' `windows`, in chunk order. `blanks`: the
     spans of `text` the windows read as spaces (the marker lines the text chunker blanks).
-    ValueError for no window, or a window outside the text or starting before the one before
-    it."""
+    `hidden`: the text's hidden passages, in order and apart (`hidden_text.merged`), each
+    kept by the segment it starts in. ValueError for no window, a window outside the text or
+    starting before the one before it, or a chunk marked with a passage `hidden` lacks."""
     if not windows:
         raise ValueError("a document has at least one chunk")
     if any(not 0 <= w.start <= w.end <= len(text) for w in windows) or any(
         b.start < a.start for a, b in pairwise(windows)
     ):
         raise ValueError("each window lies in the text and starts at or past the one before")
+    # A read cuts by the spans alone, so a chunk's mark without its span would serve it.
+    if not {w.mark.passage for w in windows if w.mark.passage} <= {
+        h.passage_sha256 for h in hidden
+    }:
+        raise ValueError("a chunk is marked with a hidden passage the spans do not hold")
     spans = sorted(blanks)
     cuts = [0, *(w.start for w in windows[1:]), len(text)]
+    held: list[list[HiddenSpan]] = [[] for _ in windows]
+    for h in hidden:
+        held[min(bisect_right(cuts, h.start), len(windows)) - 1].append(h)
     out: list[Segment] = []
     for i, (w, a, b) in enumerate(zip(windows, cuts[:-1], cuts[1:], strict=True)):
         out.append(
@@ -106,31 +130,40 @@ def split(text: str, windows: Sequence[ChunkWindow], blanks: Iterable[Span] = ()
                 hidden=w.mark.hidden,
                 hidden_reason=w.mark.reason,
                 hidden_passage=passage_id(w.mark.passage),
+                spans=tuple(held[i]),
             )
         )
     return out
 
 
 def of_chunks(
-    content: str, chunks: Sequence[Chunk], marks: Sequence[ChunkMark] | None = None
+    content: str,
+    chunks: Sequence[Chunk],
+    marks: Sequence[ChunkMark] | None = None,
+    hidden: Sequence[HiddenSpan] = (),
 ) -> list[Segment]:
     """The segments of a document the text chunker cut (`chunk_document`): each chunk's
-    window at its `char_start`, with the marker lines the chunker blanks and each chunk's
-    mark of `marks` (None: every chunk visible)."""
+    window at its `char_start`, with the marker lines the chunker blanks, each chunk's mark
+    of `marks` (None: every chunk visible) and the text's hidden passages `hidden`."""
     windows = [
         ChunkWindow(c.char_start, c.char_start + len(c.text), c.section_path, c.speakers, m)
         for c, m in zip(chunks, marks or [VISIBLE] * len(chunks), strict=True)
     ]
-    return split(content, windows, [(o, o + len(line)) for o, line in marker_lines(content)])
+    lines = [(o, o + len(line)) for o, line in marker_lines(content)]
+    return split(content, windows, lines, hidden)
 
 
 def of_blocks(
-    content: str, chunks: Sequence[StructuralChunk], marks: Sequence[ChunkMark] | None = None
+    content: str,
+    chunks: Sequence[StructuralChunk],
+    marks: Sequence[ChunkMark] | None = None,
+    hidden: Sequence[HiddenSpan] = (),
 ) -> list[Segment]:
     """The segments of an extracted file's text (`ingest_run.render_text`), cut by the
     chunks of its blocks (`chunk_artifact`), each found in the text from just past where the
-    chunk before starts, as the write finds a chunk's passages (`hidden_text.locate`).
-    ValueError when a chunk's text is not found there."""
+    chunk before starts, as the write finds a chunk's passages (`hidden_text.locate`), with
+    the text's hidden passages `hidden`. ValueError when a chunk's text is not found
+    there."""
     windows: list[ChunkWindow] = []
     after = 0
     for c, m in zip(chunks, marks or [VISIBLE] * len(chunks), strict=True):
@@ -139,7 +172,7 @@ def of_blocks(
             raise ValueError("an extracted chunk's text is not in its document's text")
         windows.append(ChunkWindow(at, at + len(c.text), c.section_path, (), m))
         after = at + 1
-    return split(content, windows)
+    return split(content, windows, hidden=hidden)
 
 
 def join(segments: Sequence[Segment]) -> str:
@@ -189,9 +222,10 @@ def seal(
 ) -> list[dict[str, Any]]:
     """Each of a version's segments as its `segments` row holds it beside the version's key
     and identity columns: its chunk, the version's chunk count, its window's start and end,
-    its chunk's hidden-text mark, and `enc`, its text sealed under `key` at its own place
-    (`content_seal.seal_bytes`) with its heading path, its speakers and the spans it blanks,
-    each left out when empty."""
+    where its text ends, its chunk's hidden-text mark, and `enc`, its text sealed under
+    `key` at its own place (`content_seal.seal_bytes`) with its heading path, its speakers,
+    the spans it blanks and the hidden passages that start in it, each left out when
+    empty."""
     rows: list[dict[str, Any]] = []
     for s in segments:
         payload: dict[str, Any] = {"text": s.text}
@@ -201,6 +235,8 @@ def seal(
             payload["speakers"] = list(s.speakers)
         if s.blanks:
             payload["blanks"] = [list(b) for b in s.blanks]
+        if s.spans:
+            payload["hidden"] = [h.to_dict() for h in s.spans]
         at = _place(org_id, ns_id, doc_key, content_version, s.chunk)
         rows.append(
             {
@@ -208,6 +244,7 @@ def seal(
                 "chunk_count": s.chunk_count,
                 "window_start": s.window_start,
                 "window_end": s.window_end,
+                "text_end": s.end,
                 "enc": content_seal.seal_bytes(payload, key, at),
                 "hidden": s.hidden,
                 "hidden_reason": s.hidden_reason,
@@ -246,6 +283,7 @@ def opened(
                 hidden=int(r["hidden"]),
                 hidden_reason=str(r["hidden_reason"]),
                 hidden_passage=int(r["hidden_passage"]),
+                spans=tuple(HiddenSpan(**h) for h in payload.get("hidden", ())),
             )
         )
     return out

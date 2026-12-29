@@ -1073,6 +1073,22 @@ it ran, and turn each one that differs from what you want on or off (`loom knowl
 source update --namespace <ns> --name <source> --mining`, or `--no-mining`)
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 984).
 
+## Decisions mined from a rolling source
+
+From this release an admin can turn decision mining on for a rolling Drive source, with
+an explicit `mine_decisions: true` on `knowledge.source.add` or `.update` (or
+`loom knowledge source update --mining`), once every Loom process runs the release; a
+stored `mine_decisions` alone mines none, and a rolling source added without the field
+takes no origin default (`LOOM_KNOWLEDGE_MINE_DECISIONS_DEFAULT_ORIGINS`): it is
+registered with mining off. The source's decisions, and the rows derived from them, are
+then purged with its window, and a person's confirmation, pin or restore no
+longer keeps one: a provider's terms bound everything the source's text produced
+([terms causes](../architecture/decision-lineage.md#terms-causes)). This also reaches the
+decisions mined from a rolling source before its window that the decision cascade kept
+because a person stood behind them: the first governance pass after every process runs
+the release writes their edges `live` again, and the cascade purges them. A source with an
+org admin's terms attestation is not rolling, and its decisions are kept as before.
+
 ## Outbound host enforcement
 
 Migration 274 marks the first release whose every outbound client checks the
@@ -1265,9 +1281,9 @@ involved. Upgrade in this order:
    reserve it as the cell's next value with that release's `loom cell update --config`
    ([update a cell's configuration](cell-update.md)): a replica whose fingerprint
    matches neither of the cell's values answers 503 to every request but its health
-   probes. A later cell's configured orgs are fixed at registration, so there keep the
-   former tracker org named by an operator namespace entry, which may read that org's
-   self-service source by its name.
+   probes. An attaching later cell's configured orgs are fixed at registration, so there
+   keep the former tracker org named by an operator namespace entry, which may read that
+   org's self-service source by its name.
 3. Roll out the release. Until `LOOM_TRACKER_ORG` is removed, every replica of the new
    release logs it as an unknown setting.
 4. Remove `LOOM_TRACKER_ORG`, and `tracker_org` from a settings file. When step 2 reserved
@@ -1664,6 +1680,40 @@ which no search reads.
 
 `loom doctor`'s `vector_copy` line reads `complete` once the ledger records the
 migration.
+
+## Retired versions across an embedding rebuild
+
+A read finds a document version retired, a replaced one or a deleted document's, by a
+row of `loom.chunk_supersessions` under the model label of the chunk rows it reads. An
+embedding rebuild publishes every chunk row under its target's label, and this release's
+rebuild writes each retirement again under that label before it publishes
+([publication](../architecture/provider-reconfiguration.md#publication-primitives)).
+
+- **The upgrade.** Migration 520 (`520_chunk_retirements_under_chunk_labels.sql`)
+  writes, under each label the chunk rows hold, the retirements whose rows are under a
+  label no chunk row holds, and nothing where the chunk rows hold every retirement's
+  label. It writes only from rows the table holds: a retirement whose row the
+  retired-version purge deleted is not written again.
+- **Model changes.** Save none until every replica runs this release: the previous
+  release's embedding rebuild writes no retirement under its target's label. A replica
+  of this release takes no part in a model change while an older one serves: it neither
+  drains for it nor runs its steps, so a change saved during the rollout waits, its
+  model work held, until the last older replica stops. Start no replica of the previous
+  release while a change is pending: it can run the steps this release leaves. A rebuild
+  carries the retirements when this release takes its snapshot or publishes it, and
+  carries none when the previous release does both. Where a replica of the previous
+  release did start while a change is pending, stop it before the rebuild publishes:
+  this release goes on from the step the rebuild reached and carries when it publishes.
+  Where the previous release takes the snapshot and publishes with no replica of this
+  release serving, between `loom migrate` and the first replica of this release or after
+  a rollback of every replica, keep every retirement row before the change is saved
+  (`loom settings set knowledge_retired_version_purge_seconds 0`), run the `INSERT` of
+  the migration file again once the change has committed, with the database
+  `LOOM_CH_DATABASE` sets in place of `loom`, and then set the purge window back. Where
+  it published a change it took over, that setting is refused until the change commits:
+  set it and run the `INSERT` as soon as it has. A retirement row the purge deleted
+  first is not written again. The table replaces on its key, so the statement adds the
+  rows that are missing and may run more than once.
 
 ## Run reads
 
@@ -2154,6 +2204,57 @@ Keep `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=false` on every older process that c
 the worker until a build that recognises the decision takes over. A combined server
 with that setting also stops queuing new writes for the resolver. If those checks must
 continue, roll forward with the corrected resolver.
+
+## Collection-wide acknowledgements
+
+Migration 514 marks the first release that keeps a person's acknowledgement of a source
+read by every reader of its collection ([acknowledging a collection-wide
+source](../features/knowledge.md#acknowledging-a-collection-wide-source)). Until every
+live replica runs it, an add or assignment that needs one and carries no valid hash is
+stored due with no deadline and `applied` naming it, except a shared `notion` add that
+names no path, which is refused 422 `permission_path_missing` ([a shared page store's
+paths](../features/knowledge.md#a-shared-page-stores-paths)); no grant is checked or
+stamped, and no join turns into a request; from then on a person's add needs the hash its
+dry run answered, and a grant that adds readers past a source's count is renewed in its
+own confirm. An older replica names `collection_wide_ack` and `upstream_rights` in
+`ignored_args`, and would run a grant's `dry_run` for real, so the dashboard sends that
+only after this release refused the grant ([rolling
+upgrades](../architecture/rolling-upgrades.md), rule 1044).
+
+Sources added before the upgrade that need an acknowledgement or a declaration serve for
+a grace period and are then withheld until fixed ([the grace period of a due
+source](../features/knowledge.md#the-grace-period-of-a-due-source)). The first
+`knowledge_source_retire` pass after every live replica runs migration 514 stores each
+one's deadline, now plus `knowledge_collection_wide_ack_grace_days` (14 by default; 0
+withholds them at that pass), and the deadline stays put across restarts and replicas.
+Once the upgrade is done, `loom worklist --namespace <ns> --kind acknowledgement_due` and
+`--kind declaration_due` list them, each with its deadline. Within the period an admin
+acknowledges one with **Renew** on its card,
+or `loom knowledge source update --namespace <ns> --name <source> --dry-run`, then
+`--collection-wide-ack` with the printed hash, and declares a worker source's upstream in
+its Edit assignment. The `LoomCollectionWideAckDue` alert fires while a source is due
+within `knowledge_collection_wide_ack_alert_days`, and `loom doctor` names those sources
+and the ones withheld.
+
+A rollback leaves the acknowledgements and deadlines in each source's options until an
+older build rewrites the source, which drops them from a source holding its own
+credential, and from a worker source on an assignment that changes it; an older build
+withholds nothing for them, so a withheld source serves again while it runs. Such a
+source reads as never acknowledged, a worker source as `declaration_due`, until its admin
+declares and renews it after the next upgrade.
+
+## Bots bound to team audiences
+
+Migration 517 marks the first release that keeps the bots a namespace admin enrolled on a
+source read per item and the group audiences each answers
+([answering in team channels](../features/knowledge.md#answering-in-team-channels)).
+Until every live replica runs it, a `knowledge.source.update` whose
+`audience_admission` adds a binding answers 503 `OVERLOADED`, reason `rollout_incomplete`,
+`retry_after_s` 30, since an older replica's rewrite of a source holding its own
+credential drops the enrolments ([rolling upgrades](../architecture/rolling-upgrades.md),
+rule 1053); removing bindings does not wait. No step is needed. A rollback leaves the enrolments in each source's options
+until an older build rewrites the source; check them on the source's card after the next
+upgrade.
 
 ## Upgrade procedure
 

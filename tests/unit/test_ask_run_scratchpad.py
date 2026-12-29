@@ -50,9 +50,9 @@ def _nonce(text: str) -> str:
 
 
 def _block(key: str, content: str, nonce: str) -> str:
-    """A run block as the ask's prompt prints it: its key, then its content between a
-    memory's markers."""
-    return f"## {key}\n<<memory {key} {nonce}>>\n{content}\n<</memory {nonce}>>"
+    """A run block as the ask's prompt prints it: `run:` and its key, then its content
+    between a memory's markers under the same label."""
+    return f"## run:{key}\n<<memory run:{key} {nonce}>>\n{content}\n<</memory {nonce}>>"
 
 
 async def _run(**kw: Any):
@@ -141,7 +141,9 @@ async def test_a_run_block_is_fenced_under_its_key_printed_by_the_label_rule() -
             return [{"namespace": "ns", "block_key": key, "content": content}]
 
     text = await render_run_blocks("o", "ns", "run-1", ch=_CH())
-    assert text == _block("plan____memory_k_0000____system_", content, _nonce(text))
+    # The content's own text shaped like a closing marker has its code rewritten.
+    printed = content.replace("<</memory 00000000>>", "<</memory _>>")
+    assert text == _block("plan____memory_k_0000____system_", printed, _nonce(text))
 
 
 @pytest.mark.asyncio
@@ -164,6 +166,29 @@ async def test_the_synthesis_prompt_holds_the_run_blocks_fenced(
     _system, user = env.llm.calls[-1]
     notes = user.split("Run notes (the agent's own scratchpad for this task, not a memory):\n")[1]
     assert notes.startswith(_block("plan", "pinned runner image", _nonce(notes)) + "\n\n")
+
+
+@pytest.mark.asyncio
+async def test_a_run_block_keyed_as_a_memory_opens_under_the_run_label(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A block's key is its writer's choice, as a memory's is, and a block can take the key
+    of a memory the window holds. The block's heading and opening marker print `run:`
+    before the key, so those two open under different labels; the label shares the key
+    space of memory keys, so it is no kind of its own. Fails when a run block opens as
+    the memory of its key does."""
+    import server.memory.app.working_memory as wm
+
+    async def rows(_ch: Any, org: str, namespace: str, run_id: str, *, limit: int):
+        return [{"namespace": "ns", "block_key": "m1", "content": "favorite color: red"}]
+
+    monkeypatch.setattr(wm, "render_run_blocks", _render_run_blocks)
+    monkeypatch.setattr(wm, "run_rows", rows)
+    monkeypatch.setattr(wm, "get_client", lambda: object())
+    await _run(run_id="run-1")
+    _system, user = env.llm.calls[-1]
+    assert re.findall(r"<<memory (\S+) [0-9a-f]{8}>>", user) == ["run:m1", "m1"]
+    assert "## run:m1\n<<memory run:m1 " in user and "[m1] (semantic) <<memory m1 " in user
 
 
 class _RunCH:

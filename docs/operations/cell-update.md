@@ -55,11 +55,16 @@ include both values of every other attached or attaching cell. A different pendi
 value refuses. Repeating the identical candidate repairs an interrupted local
 write without placing an org twice.
 
-New configured placements obey the cell's closed flag and quota. Existing winners
-in that cell remain valid while closed or full. An org held elsewhere refuses the
-whole reservation. A later cell refuses configured-org changes: its configured orgs
-are fixed at registration and placed by its attach, after which every update finds them
-held. A first cell attaching after begin accepts them through the normal placement gate.
+New configured placements obey the cell's closed flag and quota. Existing winners in that
+cell remain valid while closed or full. An org held elsewhere refuses the whole reservation.
+An `attaching` later cell refuses configured-org changes: its configured orgs are fixed at
+registration and placed by its attach, after which every update finds them held. A `serving`
+later cell may drop a configured org, whose placement stays, so the org is then an ordinary
+org of the cell, or add one whose placement names the cell; it adds no org placed nowhere
+and none placed elsewhere, and no org an unfinished move takes out of it ([a configured org
+of a later cell](cell-move.md#a-configured-org-of-a-later-cell)). While such an update is
+pending, a `loom cell prepare` rerun of the cell is refused until `--finish` or `--revert`.
+A first cell attaching after begin accepts them through the normal placement gate.
 
 A first cell's pair stays local until attach/begin records it in the directory:
 before then, update claims the registration's generation and changes only the local

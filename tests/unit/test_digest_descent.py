@@ -69,11 +69,15 @@ def test_recent_turns_block_renders_bounded_newest_last() -> None:
     )
     lines = block.split("\n")
     assert lines[0].startswith("RECENT TURNS")
-    assert lines[1] == "[user Caroline @ 2026-09-12T10:00:00] Did she like the plan?"
-    assert lines[2] == "[assistant] She said it needed a smaller first step."
+    # each turn's head, then its words between a memory's markers
+    assert lines[1].startswith("[user Caroline @ 2026-09-12T10:00:00] <<memory recent_turn ")
+    assert lines[2] == "Did she like the plan?"
+    assert lines[4].startswith("[assistant] <<memory recent_turn ")
+    assert lines[5] == "She said it needed a smaller first step."
+    assert lines[3] == lines[6] and lines[3].startswith("<</memory ")
     # one long turn is clipped; many turns drop the oldest first
     long = recent_turns_block([{"role": "user", "content": "x" * 5000}])
-    assert len(long) < 1700 and long.endswith("…[truncated]")
+    assert len(long) < 1700 and "…[truncated]\n<</memory " in long
     many = recent_turns_block(
         [{"role": "user", "content": f"turn {i} " + "y" * 900} for i in range(60)]
     )

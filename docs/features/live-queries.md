@@ -219,11 +219,11 @@ any other writer's `knowledge.upsert`, `knowledge.add`, `knowledge.bulk_add`,
 `knowledge.ingest`, `knowledge.update_metadata`, `knowledge.delete`,
 `knowledge.bulk_delete`, `knowledge.move`, `knowledge.restore` or
 `knowledge.dedup_resolve` at a card's address answers 422 `LIVE_CARD_LOCKED`. A write that
-leaves the card exactly as it is and sends no `derived_from`, `replaces` or `change_note`
-passes, so `loom rechunk` cuts a card again under new window settings or a new embedder,
-and the card stays the cards writer's. No other document replaces a card: a `replaces`
-entry naming one answers 422 `replaces_unknown`, and a frontmatter `replaces` or
-`supersedes` entry naming one is a `link_warning`.
+leaves the card exactly as it is, its `source_class` too, and sends no `derived_from`,
+`replaces` or `change_note` passes, so `loom rechunk` cuts a card again under new window
+settings or a new embedder, and the card stays the cards writer's. No other document
+replaces a card: a `replaces` entry naming one answers 422 `replaces_unknown`, and a
+frontmatter `replaces` or `supersedes` entry naming one is a `link_warning`.
 
 An applied `live.source.remove` retires every document under the source's card prefix,
 `live-card:<name>:`, whoever wrote it, and `cards_retired` counts them. One a legal hold
@@ -721,6 +721,11 @@ written after the answer as its asker. Its value holds:
 - `registration` and `source_id`, the live source it ran on, `as_of`, when it ran, and
   `run`, 12 hex of the answer's run, which never holds the run's id.
 
+Under the ClickHouse authority `memory.get` serves the value as its JSON column renders it
+([versions](memory/history-and-provenance.md#versions-memoryhistory)): without the
+`example` of a statement with no parameter, without an `as_of` that is null, and with a
+whole `Float64` value of `example` as an integer.
+
 An answer is offered ad hoc SQL only beside the approved operations it may run: its system
 block lists those operations, and a call names a live source as their addresses do. A set
 whose live sources have no operation the answer may run offers no `live.query`, so an
@@ -790,9 +795,10 @@ recorded once as a rejected candidate that holds no value, with the reason, coun
 only while one of its records in the window may be copied into a spec, one not classed
 `high` and with no label of its own, since an approval takes its golden parameters from
 such a record. Only records still present count: a deleted or erased record stops counting
-at once, and so does a record of a removed source of the same name. A worker pass proposes
-nothing until every live process runs the migration that indexes the records' writers for
-erasure.
+at once, and so does a record of a removed source of the same name. Each record counts for
+the person whose answer kept it: someone else who pins it, or revises it without changing
+its text, adds no one to the count. A worker pass proposes nothing until every live
+process runs the migration that indexes the records' writers for erasure.
 
 Only the namespace's admins see a draft or decide it. They review it in Review queue →
 Definitions, under **Proposed operations**, or list it with `loom definitions list`

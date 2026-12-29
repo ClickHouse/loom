@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from functools import cache
 from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_class_operands import _barriers
 from loom.file_intent import paired_locations
 from loom.file_keyed_records import private, private_member, replacements
+from loom.file_local_calls import probes
 from loom.file_lookups import _assigned, _body, _function
 from loom.file_scoped_pairs import indexed_class, indexed_method
 from loom.file_selection import _locations
@@ -41,10 +42,54 @@ _ENCODE = re.compile(
 )
 
 
-def _link(catalog: FileCatalog) -> tuple[Link, _Declaration] | None:
+def _constructor(
+    catalog: FileCatalog, caller: _Declaration, names: Iterable[str]
+) -> _Declaration | None:
+    owner = indexed_class(catalog, caller.qualified.split("::")[1])
+    if (
+        not owner
+        or indexed_method(owner, caller.name, catalog._owners.get(caller.name, ())) != caller
+    ):
+        return None
+    if any(
+        name != caller.name and indexed_method(owner, name, catalog._owners[name]) for name in names
+    ):
+        return owner
+    return None
+
+
+def _probe(catalog: FileCatalog) -> Link | None:
+    # Group the potential consumers once, before pairing constructors with parsers.
+    methods: dict[str, set[str]] = {}
+    for name, group in catalog._owners.items():
+        if name != "__init__":
+            for row in group:
+                if row.kind in ("method", "function"):
+                    methods.setdefault(row.qualified.rpartition("::")[0], set()).add(name)
+
+    def allowed(caller: _Declaration) -> bool:
+        if caller.name != "__init__":
+            return False
+        names = methods.get(caller.qualified.rpartition("::")[0])
+        return bool(names and _constructor(catalog, caller, names))
+
+    return next(
+        probes(
+            catalog,
+            caller_ok=allowed,
+            scope="method",
+            target_name=lambda n: "parse" in n and not private(n),
+        ),
+        None,
+    )
+
+
+def _link(
+    catalog: FileCatalog, local_calls: tuple[Link, ...] = ()
+) -> tuple[Link, _Declaration] | None:
     candidates = [
         link
-        for link in catalog._links
+        for link in catalog._links or local_calls
         if link.kind == "calls"
         and link.caller.name == "__init__"
         and link.caller.qualified.count("::") == 2
@@ -59,18 +104,13 @@ def _link(catalog: FileCatalog) -> tuple[Link, _Declaration] | None:
     link = candidates[0]
     caller, target = link.caller, link.target
     files = {m.path for m in catalog._modules}
-    owner = indexed_class(catalog, caller.qualified.split("::")[1])
+    owner = _constructor(catalog, caller, catalog._owners)
     if (
         not owner
         or private(target.name)
         or target.qualified != target.path[:-3].replace("/", ".") + "::" + target.name
         or not _module_path(target.path, files)
         or not _module_path(caller.path, files)
-        or indexed_method(owner, caller.name, catalog._owners.get(caller.name, ())) != caller
-        or not any(
-            name != caller.name and indexed_method(owner, name, rows)
-            for name, rows in catalog._owners.items()
-        )
     ):
         return None
     return link, owner
@@ -92,11 +132,19 @@ def paths(
         field = "query" if report[1] == "question mark" else "fragment"
         if parser[1] != field or parser[2] not in ("one", field) or report[2] != consumer[1]:
             return ()
-        if not (pairing := _link(catalog)):
-            return ()
-        link, _ = pairing
-        if sites is not None and (link, field) not in sites:
-            return ()
+        if sites is None:
+            if catalog._links_omitted:
+                if not (link := _probe(catalog)):
+                    return ()
+            elif pairing := _link(catalog):
+                link, _ = pairing
+            else:
+                return ()
+        else:
+            matches = {candidate for candidate, key in sites if key == field}
+            if len(matches) != 1:
+                return ()
+            link = matches.pop()
         result = (link.target.path, link.caller.path)
         return _locations(query, result[::-1] if reverse else result)
     return None
@@ -704,9 +752,12 @@ def _preserved(fn: ast.FunctionDef, field: str, module: _Module, caller: ast.Fun
 
 
 def sites(
-    catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module]
+    catalog: FileCatalog,
+    sources: Mapping[str, str],
+    trees: dict[str, ast.Module],
+    local_calls: tuple[Link, ...] = (),
 ) -> frozenset[tuple[Link, str]]:
-    if not sources or not (pairing := _link(catalog)):
+    if not sources or not (pairing := _link(catalog, local_calls)):
         return frozenset()
     link, owner = pairing
     a, b = link.caller, link.target

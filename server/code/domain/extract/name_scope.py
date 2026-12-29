@@ -63,6 +63,17 @@ _NATIVE_MARKS_RE = re.compile("[" + re.escape("".join(sorted(_NATIVE_MARKS))) + 
 # How the scope of a file or Go package at the top level starts (`/.app`, `/.main`)
 _TOP_LEVEL_FILE = f"{TOP_LEVEL_SCOPE}."
 
+# A Python root file retains its filename. The slash belongs to the first
+# component so two unrelated root files share no dotted package prefix.
+_ROOT_PYTHON = re.compile(r"/([^./:\\]+\.py)\Z")
+
+
+def root_python_path(scope: str) -> str:
+    if scope.startswith(TOP_LEVEL_SCOPE) and (match := _ROOT_PYTHON.fullmatch(scope)):
+        return match[1]
+    return ""
+
+
 _CLASS_BY_LANG: dict[str, str] = {
     "cpp": NATIVE,
     "python": SCRIPT,
@@ -321,6 +332,8 @@ def qualified_name_class(qualified_name: str) -> str:
     # module scope (`lang_python.module_scope`) is letters, digits, `_`, `-`
     # and `.` only — never a path separator, a `$`, a bracket or a space —
     # so any of those marks says native before the `.` is even consulted.
+    if scope.startswith(TOP_LEVEL_SCOPE) and root_python_path(scope.partition("::")[0]):
+        return SCRIPT
     if scope.startswith(_TOP_LEVEL_FILE):
         scope = scope[len(TOP_LEVEL_SCOPE) :]
     if _NATIVE_MARKS_RE.search(scope):
@@ -369,6 +382,10 @@ def _binds(caller_lang: str, qualified_name: str, kind: str = "") -> bool:
         return False  # Even a literal property of the same name has no lexical proof.
     if kind in SQL_ONLY_KINDS:
         return caller_lang == SQL_LANG
+    if qualified_name.startswith(TOP_LEVEL_SCOPE) and root_python_path(
+        qualified_name.partition("::")[0]
+    ):
+        return caller_lang == "python"
     caller_class = language_class(caller_lang)
     if not caller_class:
         return True  # no rule for this language; the resolver's own rungs decide
@@ -435,6 +452,7 @@ __all__ = [
     "gate_name_table",
     "language_class",
     "qualified_name_class",
+    "root_python_path",
 ]
 
 
@@ -510,10 +528,12 @@ def defined_in_language(
     script; for Go the scope minus its package clause (or the whole scope) must be a
     directory that holds a `.go` file, the top level's name standing for the top level
     (`/.main` is a package of a `.go` file at the top)."""
+    scope = qualified_name.partition("::")[0]
+    if path := root_python_path(scope):
+        return lang == "python" and path in present
     exts = LANGUAGE_EXTENSIONS.get(lang)
     if exts is None or qualified_name_class(qualified_name) != SCRIPT:
         return True
-    scope = qualified_name.split("::", 1)[0]
     if lang == "go":
         dirs = go_dirs if go_dirs is not None else go_package_dirs(present)
         if scope.startswith(_TOP_LEVEL_FILE):

@@ -5,6 +5,7 @@
  */
 import { Agent } from "../../src/agent.js";
 import type { AutomaticPerItem } from "../../src/per-item.js";
+import { SessionProtection } from "../../src/session-protection.js";
 
 export const baseUrl = process.env.LOOM_BASE_URL ?? "";
 export const apiKey = process.env.LOOM_API_KEY ?? "";
@@ -13,11 +14,29 @@ export const apiKey = process.env.LOOM_API_KEY ?? "";
 // answer's mirrored mark and ignored_args.
 export type Sent = { op: string; read: string | null; perItem: unknown; mirrored: boolean; ignored: string[] };
 
+/** A session protection handle whose state is held in memory, one for each client. */
+export function protection(): SessionProtection {
+  let state: "clean" | "protected" = "clean";
+  return new SessionProtection({
+    read: async () => state,
+    mark: async () => {
+      state = "protected";
+    },
+  });
+}
+
 /**
  * An Agent of `org`'s `namespace` named `name`, at `setting`, whose op requests are recorded in
- * `sent` as each answer arrives.
+ * `sent` as each answer arrives. With `handle` it binds that handle and declares session
+ * protection, which a deployment that holds a mirror requires of a session-content op.
  */
-export function recorded(org: string, namespace: string, name: string, setting: AutomaticPerItem) {
+export function recorded(
+  org: string,
+  namespace: string,
+  name: string,
+  setting: AutomaticPerItem,
+  handle?: SessionProtection,
+) {
   const sent: Sent[] = [];
   const fetch = async (url: string, init: RequestInit) => {
     const response = await globalThis.fetch(url, init);
@@ -43,6 +62,7 @@ export function recorded(org: string, namespace: string, name: string, setting: 
     consumer: "ts-sdk-integ",
     automaticPerItem: setting,
     fetch,
+    ...(handle ? { sessionProtection: handle, declareSessionProtection: true } : {}),
   });
   return { agent, sent };
 }

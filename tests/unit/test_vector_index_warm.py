@@ -210,7 +210,7 @@ async def test_the_replica_list_is_read_on_no_searchs_scan_slots() -> None:
     ch = _SlotsTaken([{"replica": "ch-1", "started": 100.0}])
 
     async def search(org: str) -> tuple[warm.ReplicaStart, ...] | None:
-        scan_slots.ACCOUNT.set(scan_slots._Account(org, admitted=False, permits=1))
+        scan_slots.ACCOUNT.set(scan_slots.Account(org, admitted=False, permits=1))
         return await warm.replicas(ch=ch)  # type: ignore[arg-type]
 
     assert await asyncio.create_task(search("acme")) == ONE

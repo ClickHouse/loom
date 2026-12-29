@@ -673,6 +673,7 @@ async def _admission(q: search.HybridSearchQuery, plan: ReadPlan | None) -> _Adm
             mirrors=mirrors,
             source_tags=sorted({source_id_tag(sid) for _, sid in sources}),
             coarse=None if pg.enabled() else plan.discovery_keys(),
+            observed_tags=plan.discovery_tags(),
             timeout_s=timeout_s,
         )
         async with aclosing(groups):

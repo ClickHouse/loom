@@ -474,12 +474,12 @@ ORDER BY writes DESC
 The row outcomes of the batch write path (`memory.bulk_set`, `memory.set_from_messages`,
 `memory.import`) are counted only deployment-wide.
 
-Outcome is an eleven-value enum set in `memory/app/set_commit.count_write`:
+Outcome is a thirteen-value enum set in `memory/app/set_commit.count_write`:
 
 | Outcome               | Means                                                                                                                                                                  |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `created`             | first write to this `memory_key` — genuinely new knowledge                                                                                                             |
-| `updated`             | a new version of a key that already existed                                                                                                                            |
+| `created`             | a write to a key with no live version (a new key, or one written again after a delete), or on the point path to one whose live version the caller's label scope hides  |
+| `updated`             | a new version over a live version of the key                                                                                                                           |
 | `merged`              | canonical-form match — caller restated something Loom already knew, **no row inserted**                                                                                |
 | `duplicate`           | very-high similarity but canonical mismatch; inserted with `status='duplicate'`                                                                                        |
 | `conflicted`          | close-but-different peers; inserted and both sides flagged                                                                                                             |
@@ -487,20 +487,23 @@ Outcome is an eleven-value enum set in `memory/app/set_commit.count_write`:
 | `blacklisted`         | value matched a blacklist pattern (422 BLACKLISTED)                                                                                                                    |
 | `too_large`           | value exceeded `char_limit` (422 CHAR_LIMIT_EXCEEDED)                                                                                                                  |
 | `precondition_failed` | `if_match_sha256` did not match the live row (409)                                                                                                                     |
+| `protected`           | a person pinned or verified the memory, and only people change it in this namespace (423 LOCKED, `reason: memory_protected`); the bulk/extract path skips the entry    |
 | `error`               | any other failure — a CH outage or a namespace-config bug, deliberately NOT labelled `rejected` so an infrastructure failure is not read as a policy refusal           |
 | `unchanged`           | bulk/extract path only: a byte-identical restatement skipped by the re-ingest gate. Distinct from `merged`, which is a canonical-form conflict merge on the point path |
+| `deduplicated`        | bulk/extract path only: a new key whose bytes a live row of the same agent and user holds, under any key in any session; that row is reinforced, **no row inserted**   |
 
 The four refusal outcomes are mapped once at the handler boundary from the
 `code` in the raised `HTTPException` (`_WRITE_OUTCOME_BY_ERROR_CODE`), not
 counted at each raise site, so a namespace whose writes are all being
 blacklisted or all failing `if_match_sha256` still emits, and does not look
 identical to one receiving no traffic. A body refused with a `ValidationError`
-counts `rejected` at the same boundary.
+counts `rejected` at the same boundary, and a write to a memory a person
+protects (`MemoryProtectedError`) counts `protected` there.
 
 `created` vs `updated` cannot be read off the response: `memory_id` is reused
 when a row already exists for that key, so both shapes return an identical
-`MemorySetOutput`. The handler captures `had_existing_row` before the merge
-branch rebinds `existing`, which is the only place the distinction survives.
+`MemorySetOutput`. The write holds the distinction as
+`_SetWrite.had_existing_row`, set when its row is built.
 
 The mix is the signal, not the total. A namespace whose writes are ~all
 `merged` has stopped learning and is only re-hearing itself — indistinguishable

@@ -82,7 +82,7 @@ from server.core.datetimes import (
 from server.core.grant_sql import LIVE_GRANT
 from server.core.label_scope import PERSON_ENTRY_PREFIX, is_person_entry, person_parts
 from server.core.naming import is_anonymous_user
-from server.core.principals import USER
+from server.core.principals import USER, is_platform
 from server.core.retention_stamps import FOREVER_DAYS
 from server.core.shielded import in_thread
 from server.identity.domain.grants import kept_expiry, kept_reason
@@ -280,6 +280,8 @@ def build_plan(
         by_ns.setdefault(kind, set()).add(str(subject))
 
     for g in bundle.records("grants"):
+        if is_platform(str(g["subject"])):  # an operator of the source (`_grants`)
+            continue
         _bundle_grant(g)  # one neither store keeps stops the plan, not an apply part way
         add(g, "grant", g["subject"])
     for r in rows:
@@ -1153,6 +1155,12 @@ async def _grants(run: _Run) -> None:
     rows = []
     async for g in run.bundle.arecords("grants"):
         d = run.by_source.get((g["org"], g["namespace"]))
+        if is_platform(str(g["subject"])):
+            # A platform grant admits an operator of the source deployment, who is no one on
+            # the target: its org's admins give their own.
+            if d is not None:
+                run.count(d, "grants_platform_dropped")
+            continue
         subject = run.subject(g["org"], g["subject"])
         if d is None or subject is None or (d.action == "merge" and not d.grants):
             continue
@@ -1257,14 +1265,19 @@ async def _write_grants(run: _Run, rows: list[dict[str, Any]]) -> None:
     each row's version as ClickHouse does, so a writer's change made there after the read
     stands."""
     from server.identity.store import grants as grants_repo
+    from server.knowledge.app import collection_wide_ack
 
     with _identity():
         for org in sorted({r["org"] for r in rows}):
             batch = [r for r in rows if r["org"] == org]
+            # Before the write and once more after it: a source read by every reader of a
+            # namespace that an imported grant widens is stamped due.
+            widened = await collection_wide_ack.stamp_by_namespace(org, batch)
             if pg.enabled():
                 await pg_grants.write_versioned(await grants_repo.with_classes(batch))
             else:
                 await grants_repo.insert_rows(batch, ch=run.ch)
+            await collection_wide_ack.stamp_written(org, *widened)
 
 
 async def _links(run: _Run) -> None:

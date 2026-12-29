@@ -802,6 +802,28 @@ memory the condition hides is left out with the parent. The query-spelling roll-
 every row of a namespace, so a search reads it only while its scope leaves no row of the
 namespace out (`LabelScope.narrows`); otherwise it counts the rows it may read.
 
+The change watermark of a `memory.list` answer (`namespace_version`) is the later of the
+namespace's newest version and the newest among the rows of its shadow the request's scope
+reads (`reads.readable_shadow_version`); a `kept_only` list's is the newest among the rows
+of the person's kept sets alone. A write stored in the shadow alone moves it for the readers
+of that write and for no one else, so a `known_version` poll lists the write for a caller
+who may read it and answers `unchanged` to one who may not. The statement takes no `FINAL`:
+it serves no row, and each version is tested on its own label columns. The list's remembered
+counts key on the watermark, on the namespace's newest version, which a newer shadow row the
+request reads keeps out of the watermark, and on the newest version of the whole shadow,
+since a revision that adds an entry the caller does not hold takes the row out of its list.
+
+The watermark names a newest version, so a `known_version` poll can be answered `unchanged`
+after a change that leaves that version where it was; a list sent without `known_version` is
+always whole. A revision that adds an entry the caller does not hold moves that caller's
+watermark only when the version of the row the caller read was the watermark, and then only
+once ClickHouse has merged that version into the row's newest. A write draws its version
+from its writer's clock before it is stored (`rows.next_version`), so one can be stored
+under a version below one the watermark already names, and leaves the watermark as it was. A
+grant change, a removal entry that lapses, a change to an item's list, and a hard delete by
+an erasure or the retention window write no version: each can change what a caller lists and
+leave its watermark where it was.
+
 The agent list skips `FINAL` while the condition names the namespaces alone, which every
 version of a row matches alike; once it reads a label column (`LabelScope.reads_labels`)
 it merges versions first. A cache of a read's answer keys on the scope beside the read's
@@ -1561,16 +1583,15 @@ that names the function the leg enters at and how its rows are labelled:
   entry of a source's label and the holder of every removal it carries, judged under the
   target's facts. The target itself drops out, so a row derived within its sources'
   namespace carries removals only, and one derived into another namespace names the
-  sources'. A source in an access mirror refuses (`derived_from_mirror`), since each of
-  its documents is read through its own access list, and label state that cannot be
-  read refuses as `derivation_pending`. A copy rule's copy is labelled as its owner's copy
-  (`labels.label_for_copy`, [above](#lapsed-removals)), which counts as the computation too; a
-  copy with no principal behind its writer is labelled by `labels.derive_label`.
-- `skips_mirror_documents`: a `labels` leg that also leaves a document of an access mirror
-  out before its label (`naming.is_mirror_name`). `loom decisions extract` is one. The
-  `decision_mining` worker's leg is a `labels` leg that labels each decision the same way,
-  and `extract_document` refuses a document of an access mirror before the label.
-  [Mined decisions](#mined-decisions) holds the rules of both.
+  sources'. A source in an access mirror other than the target refuses
+  (`derived_from_mirror`), since each of its documents is read through its own access list:
+  a decision mined from a mirror's document into that mirror names no mirror. Label state
+  that cannot be read refuses as `derivation_pending`. A copy rule's copy is labelled as
+  its owner's copy (`labels.label_for_copy`, [above](#lapsed-removals)), which counts as
+  the computation too; a copy with no principal behind its writer is labelled by
+  `labels.derive_label`.
+  `loom decisions extract` and the `decision_mining` worker's leg are `labels` legs;
+  [Mined decisions](#mined-decisions) holds their rules.
 - `carries`: the rows carry the label columns of the rows they were built from
   (`labels.removals_of`, `labels.joined`).
 - `skips_shadow`: the leg leaves out every shadow row and every row that carries removals
@@ -1584,8 +1605,7 @@ inserts into such a table (`_insert_sites`), in the function, in a function nest
 or held in a module constant it names, or a call of a write entry that stores the row its
 caller gives it (`memory.set`'s, `decision.record`'s, a kind row's or a record's, and the
 memory insert), unless the call is a dry run. The walk fails on a `labels` leg that
-reaches no label computation, or reaches it only after the write, a
-`skips_mirror_documents` leg whose mirror check does not come before its label, and a leg
+reaches no label computation, or reaches it only after the write, and a leg
 of another rule that reaches the computation, whose rule is then `labels`. A worker's leg
 takes a rule its census rule allows (`labels` or `carries` for `union`, `skips_shadow`
 for `skips_shadow`), and every `union` or `skips_shadow` worker of the census has a leg. A
@@ -1598,7 +1618,11 @@ walk or is a carry the census lists.
 `loom decisions extract` and the `decision_mining` worker label each decision from the
 document's served row into the namespace the decisions go to, joined with the labels of
 the decisions its placement shows the model (`decision_lineage_write.CandidateReads`).
-[Decision lineage](decision-lineage.md#versions-and-scopes) has the placement steps.
+[Decision lineage](decision-lineage.md#versions-and-scopes) has the placement steps. A
+per-item document's decisions go to its namespace's mirror and take the mirror's label,
+with no item entry and no item set: the leg answers no request and reads no item for a
+person. Who reads such a decision is the current list of the item it governs from
+([per-item decisions](decision-lineage.md#per-item-decisions)), not its label.
 
 - **Where the label is kept.** A decision whose label drops namespaces stores the
   removals on its row, after their removal entries, and on its record and the record's
@@ -2807,8 +2831,8 @@ before them, and a failed link write stores no chunk
 columns and the call's evidence ids: the shadow holds every attributed capture's turns of
 the session, each under its own label, so the retry chunks and links the call's turns
 alone, and a failure that names no id stays active. None is recorded as
-`memory_chunk_sources`, whose repair links every chunk of the session to every turn of the
-source, another capture's included. The user corrections the turns hold and the assistant
+`memory_chunk_sources`, whose repair links chunks that are already stored: until it ran, a
+person erasure would not find them. The user corrections the turns hold and the assistant
 rules filed from them as learning candidates are not stored: neither table carries a
 label, the namespace's admins read every author's correction events and review the
 candidates, and an accepted offer or a promoted rule is stored for every reader. The call
@@ -4128,7 +4152,13 @@ which its handler alone checks, so a call sent again with its idempotency key is
 again. A request sent again answers the request its first call opened, with
 `requested: false`, while that request is open and names the same holders; once it is closed
 or its holders changed the call opens a request, and once the row is gone it answers
-`found: false`. A decline sent again answers `declined: false`, as for any closed request.
+`found: false`. A decline sent again answers `declined: false`, as for any closed request. A
+`memory.set` or `memory.update_by_id` that names `disclosure` keeps no stored answer either,
+a preview or a confirm (`Operation.keeps_answer`): its handler alone checks the person's
+dashboard session and their rights over each item and the target, so a call sent again with
+its idempotency key is checked again on the row as it is then, and the two ops' other calls
+keep their answer. A confirm sent again after it landed runs as the same call sent with no
+key does and writes what that call writes.
 
 A disclosure of a kept row is bound to the target of an open request naming the caller that
 the call names, else to the row's own target, else to the newest such request's: a holder
@@ -4170,13 +4200,14 @@ the caller.
 An item leaves Loom when its document is deleted from its mirror, when its source or its
 mirror is removed, or when an erasure or a privacy removal takes it. `item_check.gone`
 reads which items have: an item whose mirror no live registration names, whose document no
-longer serves it, or whose source is no longer an active mirrored registration of the
-namespace its mirror copies, and the retired marker a label set carries once it loads short
-of the items it counts (`namespace_labels.as_counted`). It reads these from the same facts
-a check for readers reads (`item_check._facts`). A stale listing, a list that admits nobody
-and a source under another credential than a shared one are not an item that left, though
-a check for readers refuses each: a later sync may admit readers again, and a read admits
-the copies of such a source to some readers (their owner, a worker's readers). The read
+longer serves it, or whose source is no longer an active mirrored or observed registration
+of the namespace its mirror copies, and the retired marker a label set carries once it loads
+short of the items it counts (`namespace_labels.as_counted`). It reads these from the same
+facts a check for readers reads (`item_check._facts`). A stale listing, a list that admits
+nobody, a source under another credential than a shared one and an observed source are not
+an item that left, though a check for readers refuses each: a later sync may admit readers
+again, and a read admits the copies of such a source to some readers (their owner, a
+worker's readers, the presenters a copy's set names). The read
 check needs nothing more: no list admits an item that left, so a row whose label carries
 one reads for nobody, the person a kept row is kept for and every reader of its target
 included, and a disclosure preview, a share and a publication request of it answer as for
@@ -4247,9 +4278,11 @@ row's person deletes a gone row kept for them, and an admin of the namespace a g
 labelled row, a gone row kept for a writer identity, or any row kept for a person who
 left. Whether the row's items are gone is read again, with sequential consistency, before
 the delete. Any other caller, a bot's token and any other id are answered
-`deleted: false`, as a missing row is. A kept row's open publication requests close as
-`gone`. MCP does not list the op and the dashboard offers no control, since the row reads
-for nobody and no drawer opens it: the assistant's Worklist card lists the entries, and
+`deleted: false`, as a missing row is. The answer serves no row, so it carries no
+`mirrored` mark: the check of which summaries the caller reads marks no mirror read
+(`per_item_scope.checking_rows`). A kept row's open publication requests close as `gone`.
+MCP does not list the op and the dashboard offers no control, since the row reads for
+nobody and no drawer opens it: the assistant's Worklist card lists the entries, and
 `loom worklist --namespace <ns> --kind label_item_gone` (or `--kind kept_person_inactive`)
 prints under each one the `loom call memory.delete_unreadable` that deletes it.
 

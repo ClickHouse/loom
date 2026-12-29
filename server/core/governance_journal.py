@@ -97,9 +97,10 @@ CONTENT_KEYS: Final = frozenset({"content", "text", "title", "summary", "query",
 # its append once the journal takes it (`governance_journal_store`): ids, the governance
 # tables' columns that name who made, holds or owns a row, a requester (an erasure's, a
 # source rule's) and the digest a long one is named by (`text_field`), an erasure's scope,
-# a blacklist pattern, and the person columns of a keep-out entry's row record. A person
-# hash is salted by the org alone, so a guessed email would reverse it; sealed, it reads
-# only while its month key exists.
+# a blacklist pattern, the person columns of a keep-out entry's row record, and a source's
+# audience bindings, whose members hold a digest of their accountable person's login
+# handle. A person hash is salted by the org alone, so a guessed email would reverse it;
+# sealed, it reads only while its month key exists.
 SEALED_KEYS: Final = frozenset(
     {
         "actor",
@@ -139,6 +140,7 @@ SEALED_KEYS: Final = frozenset(
         "uid_sha256",
         "form_sha256",
         "selected",
+        "audience_admission",
     }
 )
 # A keep-out entry's columns that hold document and item address hashes, not a person's:
@@ -157,12 +159,19 @@ OUTBOX_NS: Final = uuid.UUID("5f0c2e3a-6d4b-5e7f-9a1b-2c3d4e5f6a7b")
 # call.
 WRITE_ID: Final = "write_id"
 # The records that change nothing and are kept as evidence: a sealed audit checkpoint, an
-# evidence pack's manifest, an erasure's completion and an applied `loom reconcile`.
-# `evidence_change` builds each one `restrictive`, since it widens nothing, under a
-# `stable_record_id` that every attempt at it shares. A restore never applies one: it is
-# read when the journal is checked against what the stores hold.
+# evidence pack's manifest, an erasure's completion, an applied `loom reconcile` and a
+# step of a source consolidation, whose removal records itself. `evidence_change` builds
+# each one `restrictive`, since it widens nothing, under a `stable_record_id` that every
+# attempt at it shares. A restore never applies one: it is read when the journal is
+# checked against what the stores hold.
 EVIDENCE_KINDS: Final = frozenset(
-    {"audit.checkpoint", "compliance.export", "erasure.receipt", "restore.reconciled"}
+    {
+        "audit.checkpoint",
+        "compliance.export",
+        "erasure.receipt",
+        "restore.reconciled",
+        "source_consolidation",
+    }
 )
 
 
@@ -624,6 +633,114 @@ _PATHS: dict[str, PathRule] = {
             "deletes the bitmap rows that hold a deleted access group's index and inserts "
             "them again from the groups the namespace keeps: a bitmap only narrows a "
             "search's candidates, and the head check decides what is served"
+        ),
+    ),
+    # A content namespace's access groups that no head row referenced at two compaction runs
+    # a day apart (`access_groups.delete`).
+    "knowledge.group_deletion": PathRule(
+        "housekeeping",
+        frozenset({"content.access_groups", "content.access_members"}),
+        "worker",
+        reason=(
+            "deletes the access groups no head row of any state referenced at two compaction "
+            "runs a day apart, with their members: a group names who may read, no content, "
+            "and a batch that references one writes it again"
+        ),
+    ),
+    # A content slice's training deleting every generation of a model's space but the one
+    # it keeps (`vector_codes.delete_centres_but`, `delete_codes_but`).
+    "knowledge.vector_training": PathRule(
+        "housekeeping",
+        frozenset({"content.vector_centres", "content.vector_codes"}),
+        "worker",
+        reason=(
+            "deletes the centres and code rows of a generation no search reads: the one a "
+            "training replaced once the next is complete, or one a stopped training left "
+            "incomplete; the generation kept holds a code row of every chunk"
+        ),
+    ),
+    # A content slice's centre recompute replacing its centres (`vector_codes.replace_centres`).
+    "knowledge.centre_recompute": PathRule(
+        "housekeeping",
+        frozenset({"content.vector_centres"}),
+        "worker",
+        reason=(
+            "deletes the centre rows a recompute replaced with the unit means of what their "
+            "lists keep, after inserting the new ones: a centre is derived from the code "
+            "rows, which stay"
+        ),
+    ),
+    # The content shards' masking pass (`server/erasure/app/content_masking.py`): its
+    # deletes of the rows of ended versions, by key, and of a dropped namespace, whole.
+    "content.masking": PathRule(
+        "housekeeping",
+        frozenset(
+            f"content.{t}"
+            for t in (
+                "heads",
+                "segments",
+                "vectors",
+                "vector_codes",
+                "vector_centres",
+                "chunk_terms",
+                "postings",
+                "term_df",
+                "term_changes",
+                "document_blobs",
+                "held_keys",
+                "sync_entries",
+                "access_groups",
+                "access_members",
+                "access_principal_groups",
+                "datasets",
+                "dataset_rows",
+                "discussion_turns",
+                "document_parses",
+                "document_anchors",
+                "document_facets",
+                "document_facet_items",
+                "document_links",
+                "document_link_targets",
+                "document_marks",
+                "document_mark_events",
+                "document_open_marks",
+                "item_derivations",
+                "knowledge_held_items",
+                "item_links",
+                "item_link_ends",
+                "address_aliases",
+                "address_alias_owners",
+                "link_audit_labels",
+            )
+        ),
+        "worker",
+        reason=(
+            "deletes the rows of versions whose newest head ended them, which the head check "
+            "already refuses to every read, and every row of a namespace an erasure gave a "
+            "fresh id, which no directory row names; the head, erasure and drop that ended "
+            "them were recorded"
+        ),
+    ),
+    # The content shards' compaction pass (`server/erasure/app/content_compaction.py`).
+    "content.compaction": PathRule(
+        "housekeeping",
+        frozenset({"content.heads", "content.vectors", "content.chunk_terms"}),
+        "worker",
+        reason=(
+            "rewrites parts without the rows a recorded delete already removed from every "
+            "read, and deletes an erased head once its evidence window has passed and no "
+            "earlier head row of its version is left"
+        ),
+    ),
+    # A dropped content namespace's batch logs, once its shard rows are gone
+    # (`content_masking._finish_drops`).
+    "content.namespace_drop": PathRule(
+        "housekeeping",
+        frozenset({"loom.content_batch_logs", "loom.content_term_stats"}),
+        "worker",
+        reason=(
+            "deletes the batch logs and the term statistics of a namespace an erasure gave a "
+            "fresh id, once its rows have left its shards; the erasure was recorded"
         ),
     ),
     "reembed.delete_old": PathRule(

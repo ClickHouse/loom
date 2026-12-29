@@ -98,7 +98,12 @@ function DetailSection({ id, section, children }: { id: string; section: SourceS
  *  where its copies are stored. Where the source keeps an exclusion list, the
  *  administrator excludes a listed document, and whoever may change the list lets an
  *  excluded one back in: each change is confirmed, sent once, and moves the row in place
- *  without a second read. */
+ *  without a second read. A read of the details in flight when the server takes a change
+ *  shown in place (an exclusion, a channel removed or read again, the recheck age, the
+ *  disclosure choice, a backfill cancelled or resumed) answers what was stored before it:
+ *  its answer is dropped and the details are read again. A change of the channels reads
+ *  the list for them, and an answer to a read that a later such change overtook is
+ *  dropped too. */
 export function SourceDetailsDialog({
   org,
   namespace,
@@ -143,6 +148,9 @@ export function SourceDetailsDialog({
   onClose: () => void;
 }) {
   const [detail, setDetail] = useState<KnowledgeSourceDetail | null>(null);
+  // How many changes the server took are shown in place: a read of the details that
+  // started under an earlier count answers what was stored before the last of them.
+  const inPlaceChanges = useRef(0);
   // How many reads of the details have answered: Access gives a disclosure choice saved
   // there up to a later one.
   const [reads, setReads] = useState(0);
@@ -151,8 +159,9 @@ export function SourceDetailsDialog({
   // The last read of the details failed: the next read that succeeds clears it, so a poll
   // that failed once leaves no alert behind.
   const [readError, setReadError] = useState<unknown>(null);
-  // Bumped when a section or a dialog of the details changed the source, or a history
-  // import is followed: the details, and the Overview's card with its tier, are read again.
+  // Bumped when a section or a dialog of the details changed the source, a history import
+  // is followed, or a read's answer was dropped: the details, and the Overview's card with
+  // its tier, are read again.
   const [nonce, setNonce] = useState(0);
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [cardOpen, setCardOpen] = useState(false);
@@ -168,9 +177,15 @@ export function SourceDetailsDialog({
   const [privacyAt, setPrivacyAt] = useState<{ rule: string } | { setting: "optout_reaction" } | undefined>(undefined);
   useAbortableEffect(
     (signal, live) => {
+      const before = inPlaceChanges.current;
       inspectKnowledgeSource({ org, namespace }, name, { signal })
         .then((d) => {
           if (!live()) return;
+          if (inPlaceChanges.current !== before) {
+            // Its answer would undo a change shown in place: the details are read again.
+            setNonce((n) => n + 1);
+            return;
+          }
           setDetail(d);
           setReads((n) => n + 1);
           setReadError(null);
@@ -179,6 +194,11 @@ export function SourceDetailsDialog({
     },
     [org, namespace, name, nonce],
   );
+  /** Shows a change the server took in place, with no read of the details. */
+  const showInPlace = (change: (d: KnowledgeSourceDetail) => KnowledgeSourceDetail) => {
+    inPlaceChanges.current += 1;
+    setDetail((d) => (d ? change(d) : d));
+  };
   const expired = useStore((s) => s.sessionExpired);
   // The exclusion button whose call is in flight; every other one waits for it.
   const [pending, setPending] = useState<string | null>(null);
@@ -224,25 +244,29 @@ export function SourceDetailsDialog({
     target.focus();
     setChannelFocus(null);
   }, [channelFocus, channelsId, detail]);
+  // How many list reads a change of the channels started: the last one answers every
+  // change before it.
+  const channelReads = useRef(0);
   // The channels as the list answers them now: one list call, in place. The list leaves out
   // the channels waiting for their notice, which neither change touches: the details keep
   // theirs. It holds the read ones waiting for the mining notice.
   const reloadChannels = async (focus: string | null) => {
+    channelReads.current += 1;
+    const read = channelReads.current;
     try {
       const listed = await listKnowledgeSources({ org, namespace });
+      // It started before a later change of the channels, whose own read shows both: its
+      // answer would undo that change.
+      if (read !== channelReads.current) return;
       const fresh = listed.sources.find((src) => src.name === name);
       if (fresh) {
         const answered = fresh.channels ?? [];
         const ids = new Set(answered.map((c) => c.id));
-        setDetail((d) =>
-          d
-            ? {
-                ...d,
-                channels: [...answered, ...waitingChannels(d).filter((c) => !ids.has(c.id))],
-                items: fresh.items ?? d.items,
-              }
-            : d,
-        );
+        showInPlace((d) => ({
+          ...d,
+          channels: [...answered, ...waitingChannels(d).filter((c) => !ids.has(c.id))],
+          items: fresh.items ?? d.items,
+        }));
       }
     } catch (e) {
       setError(e);
@@ -295,8 +319,7 @@ export function SourceDetailsDialog({
     // nothing again. The focus goes to the row that followed, else to the heading.
     const rows = action === "exclude" ? detail.documents : (detail.exclusions ?? []);
     const next = rows[rows.findIndex((row) => row.source_uri === uri) + 1];
-    setDetail((d) => {
-      if (!d) return d;
+    showInPlace((d) => {
       const listed = d.exclusions ?? [];
       if (action === "let-in") return { ...d, exclusions: listed.filter((e) => e.source_uri !== uri) };
       const doc = d.documents.find((x) => x.source_uri === uri);
@@ -430,8 +453,8 @@ export function SourceDetailsDialog({
                   onOpenRule={(rule) => openPrivacy({ rule })}
                   onOpenOptout={() => openPrivacy({ setting: "optout_reaction" })}
                   onRecheckSaved={(recheck_after_s) => {
-                    setDetail((d) =>
-                      d?.access_rule ? { ...d, access_rule: { ...d.access_rule, recheck_after_s } } : d,
+                    showInPlace((d) =>
+                      d.access_rule ? { ...d, access_rule: { ...d.access_rule, recheck_after_s } } : d,
                     );
                     onChanged();
                   }}
@@ -440,9 +463,19 @@ export function SourceDetailsDialog({
                     setNonce((n) => n + 1);
                     onChanged();
                   }}
-                  // Read again: a read that started before the save answers the choice
-                  // stored before it, and the read this starts ends that one.
-                  onDisclosureSaved={() => setNonce((n) => n + 1)}
+                  // Shown in place too: a read that started before the save answers the
+                  // choice stored before it, whichever of the two answers first.
+                  onDisclosureSaved={(disclosure) => showInPlace((d) => ({ ...d, disclosure }))}
+                  onRenewed={() => {
+                    // Read again: the rule names the renewed count and time.
+                    setNonce((n) => n + 1);
+                    onChanged();
+                  }}
+                  onAudienceSaved={() => {
+                    // Read again: the stored enrolments replace the draft.
+                    setNonce((n) => n + 1);
+                    onChanged();
+                  }}
                 />
               )}
               {section === "content" && (
@@ -471,7 +504,7 @@ export function SourceDetailsDialog({
                   reload={() => setNonce((n) => n + 1)}
                   onChanged={onChanged}
                   onDerivation={(derivation) => {
-                    setDetail((d) => (d ? { ...d, derivation } : d));
+                    showInPlace((d) => ({ ...d, derivation }));
                     onChanged();
                   }}
                 />

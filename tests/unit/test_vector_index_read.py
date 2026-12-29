@@ -694,6 +694,7 @@ _NOT_A_FILTER = {
     "include_hidden",  # widens the scope past what an index holds: scanned, as a filter is
     "audience_withheld",  # namespaces an audience cut: ranked in a read of their own, unserved
     "counts_labels",  # rows withheld for their label: ranked in a scan of their own, unserved
+    "answer_cut",  # an answer's cut: ranked in a read of its own apart from the request, unserved
     "literals",  # the literal leg's terms: that leg is a scan of its own, the others read none
     "literal_leg",  # marks the literal leg's scan, which reads no vector index
     "rewrite_vec",  # the rewrite leg's vector: its statement ranks by it, as by `query_vec`

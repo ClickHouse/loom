@@ -33,6 +33,10 @@ def participant_tag(identity: UUID | str) -> str:
     return f"loom-participant/{UUID(str(identity)).hex}"
 
 
+# A whole participant tag: a statement whose user agent contains one is that process's.
+PARTICIPANT_TAG = re.compile(r"loom-participant/[0-9a-f]{32}")
+
+
 def client_name() -> str:
     """The `client_name` every ClickHouse client of this process is opened with."""
     return participant_tag(process_identity())

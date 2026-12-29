@@ -10,7 +10,9 @@ process runs the decision mining worker (DECISION_MINING_MIGRATION), before whic
 process mines in its sync pass and none of them is kept. A chat source's channels waiting
 for the notice that names mining are taken from its answer's channels, read from the same
 sync state. A source whose documents are never mined is served why, its other fields left
-at their zero values.
+at their zero values; a rolling source says so (`rolling`), since its decisions are
+removed with its window, and its switch reads on only once an admin turned it on
+(`mining.switch_of`).
 """
 
 from __future__ import annotations
@@ -29,13 +31,14 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app.mining_budget import utc_day
 from server.knowledge.app.source_notices import notice_sha256
-from server.knowledge.domain import mining, mining_defaults
+from server.knowledge.domain import mining, mining_defaults, rolling
 from server.knowledge.domain.mail_guard import SHAPE as EMAIL_SHAPE
 from server.knowledge.domain.slack import MINING_PENDING_NOTICE
-from server.knowledge.domain.source_controls import MiningOptions, mining_options
+from server.knowledge.domain.source_controls import MiningOptions, mining_json_of, mining_options
 from server.knowledge.domain.sources import KnowledgeSource, is_assigned
 from server.knowledge.store import decision_mining as mining_store
 from server.knowledge.store import mining_spend
+from server.knowledge.store import source_controls as controls_store
 from server.observability import degradations
 from server.settings import settings
 
@@ -89,6 +92,7 @@ async def views(
         stored = mining_options(raw)
         options = MiningOptions.of(stored)
         switch = mining.switch_of(src, raw)
+        is_rolling = rolling.rolling_of(src) is not None
         c = (counts or {}).get(sid) or mining_store.Counts()
         shown = names.get(src.name, {})
         origin = reason = ""
@@ -96,7 +100,12 @@ async def views(
         if mail is not None or not is_assigned(src):
             shape = EMAIL_SHAPE if mail and sid in mail else None
             origin = mining_defaults.source_origin(src.kind, shape)
-            reason = mining_defaults.shown_reason(mining_defaults.stored_reason(stored), switch)
+            reason = mining_defaults.stored_reason(stored)
+            # A rolling source's switch stored on that no admin turned on is off for being
+            # rolling, whatever default stored it.
+            if is_rolling and src.mine_decisions and not switch:
+                reason = mining_defaults.ROLLING
+            reason = mining_defaults.shown_reason(reason, switch, rolling=is_rolling)
         out[src.name] = KnowledgeSourceMiningView(
             mine_decisions=switch,
             origin=origin,
@@ -124,6 +133,7 @@ async def views(
             quiet_period_s=options.quiet_s(settings.knowledge_mining_quiet_period_seconds),
             quiet_period_default=options.quiet_period_s is None,
             pending_notice=waiting.get(src.name),
+            rolling=is_rolling,
         )
     return out
 
@@ -142,6 +152,24 @@ def pending_notice(
     )
 
 
+async def stored_options(
+    org: str, namespace: str, sources: Sequence[KnowledgeSource], *, op: str
+) -> dict[str, str]:
+    """source name -> its stored mining options (`Controls.mining_json`), for each of
+    `sources` whose switch is in its controls (`mining.switch_in_controls`), read from
+    their controls rows in one statement: the switch `mining.mines` reads. A source whose
+    row is absent or unreadable has none, and so has every one when the read fails, which
+    is noted for `op`: their switch reads off."""
+    held = [s for s in sources if mining.switch_in_controls(s)]
+    if not held:
+        return {}
+    names = [s.name for s in held]
+    rows = await _or_empty(controls_store.read_controls(org, namespace, names), {}, op)
+    return {
+        s.name: mining_json_of(rows.get(s.name), kind=s.kind, source_id=s.source_id) for s in held
+    }
+
+
 async def _or_empty[T](read: Awaitable[T], empty: T, op: str) -> T:
     """`read`'s answer, or `empty` when it fails, noted for `op`."""
     try:
@@ -151,4 +179,4 @@ async def _or_empty[T](read: Awaitable[T], empty: T, op: str) -> T:
         return empty
 
 
-__all__ = ["pending_notice", "views"]
+__all__ = ["pending_notice", "stored_options", "views"]

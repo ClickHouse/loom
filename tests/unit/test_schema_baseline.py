@@ -23,10 +23,12 @@ from server.identity.domain.type_tree import ONTOLOGY_TYPES_MIGRATION
 from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
 from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
 from server.knowledge.app.conformance import PERSON_LISTING_MIGRATION
+from server.knowledge.domain.audience_admission import AUDIENCE_ADMISSION_MIGRATION
 from server.knowledge.domain.derived_rules import DERIVED_RULES_MIGRATION
 from server.knowledge.domain.entity_catalog import ENTITY_CATALOG_MIGRATION
 from server.knowledge.domain.item_links import SERVED_TEXT_MIGRATION
 from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION, LINK_CHECKS_MIGRATION
+from server.knowledge.domain.live_chunks import RETIREMENTS_CARRIED_MIGRATION
 from server.knowledge.domain.mail_guard import MAIL_SOURCES_MIGRATION
 from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
 from server.knowledge.domain.mining import (
@@ -45,6 +47,7 @@ from server.live.domain.cards import CATALOG_LINES_MIGRATION
 from server.memory.app.private_notes import PRIVATE_NOTES_MIGRATION
 from server.memory.domain.change_requests import CHANGE_REQUESTS_MIGRATION
 from server.memory.domain.decision_rederive import DECISION_REDERIVE_MIGRATION
+from server.memory.domain.decision_scope import DECISION_SCOPE_MIGRATION
 from server.memory.domain.entity_kinds import (
     ENTITY_PAIRS_MIGRATION,
     ENTITY_PERSON_MIGRATION,
@@ -642,7 +645,14 @@ def test_the_journal_files() -> None:
         "511_content_term_stats.sql",
         "512_observed_listing.sql",
         "513_shadow_clusters_gate.sql",
-        "514_graph_link_formats.sql",
+        "514_collection_wide_ack_gate.sql",
+        "515_rolling_mining_gate.sql",
+        "516_memory_shadow_clusters_gate.sql",
+        "517_audience_admission_gate.sql",
+        "518_memory_chunk_class.sql",
+        "519_decision_scope_gate.sql",
+        "520_chunk_retirements_under_chunk_labels.sql",
+        "521_graph_link_formats.sql",
     ]
 
 
@@ -689,6 +699,11 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{LINK_TABLES_MIGRATION}_tracker_link_tables_gate.sql").is_file()
     assert (MIGRATIONS / f"{PERSON_LISTING_MIGRATION}_person_listing_gate.sql").is_file()
     assert (MIGRATIONS / f"{CAPTURE_TURNS_MIGRATION}_capture_turns_apart_gate.sql").is_file()
+    assert (MIGRATIONS / f"{AUDIENCE_ADMISSION_MIGRATION}_audience_admission_gate.sql").is_file()
+    assert (MIGRATIONS / f"{DECISION_SCOPE_MIGRATION}_decision_scope_gate.sql").is_file()
+    # An embedding rebuild waits for the fleet at the migration it carries retirements from.
+    carried = f"{RETIREMENTS_CARRIED_MIGRATION}_chunk_retirements_under_chunk_labels.sql"
+    assert (MIGRATIONS / carried).is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

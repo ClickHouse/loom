@@ -1,0 +1,15 @@
+{
+  "op": "memory.publish_request",
+  "answer": {
+    "found": true,
+    "requested": true,
+    "holders": ["member-1@example.com"],
+    "request": {
+      "request_id": "pub-1",
+      "state": "open",
+      "target": "platform-team",
+      "opened_at": "2026-05-04T09:30:00Z",
+      "holders": ["member-1@example.com"]
+    }
+  }
+}

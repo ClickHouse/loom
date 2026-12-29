@@ -18,10 +18,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
+# The tables `loom cell move` copies or clears (`server/cli/cell_move_inventory.py`), which
+# leave the security mirrors to their heads' deliveries (rule `mirror`).
+_MOVE_COPIES = "the tables a move copies or clears, no security mirror among them"
+
 # `<path>::<function>` -> the scope the call declares (`orgs`, `skip`, `patch`, `source`),
 # or why the statement never reads a mirror's rows through the guard.
 SITES = {
     # Declared scopes.
+    "server/cli/cell_move_remove.py::_ch_orgs": "orgs",
     "server/erasure/store/org_scope.py::count_orgs": "orgs",
     "server/identity/store/namespace_census.py::in_use": "orgs",
     "server/identity/store/namespace_census.py::_org_probe": "orgs",
@@ -34,6 +39,26 @@ SITES = {
     "server/cli/authority_mover.py::_partition_fingerprints": "the tables the authority move copies",
     "server/cli/authority_mover.py::_scope_insert": "a Postgres statement",
     "server/cli/authority_mover.py::copy_scope": "a Postgres statement",
+    "server/cli/cell_move_copy.py::_patch_sets": "system.parts, no mirror",
+    "server/cli/cell_move_copy.py::_sets_at": _MOVE_COPIES,
+    "server/cli/cell_move_copy.py::ch_units": _MOVE_COPIES,
+    "server/cli/cell_move_copy.py::clear_ch": _MOVE_COPIES,
+    "server/cli/cell_move_copy.py::clear_pg": "a Postgres statement",
+    "server/cli/cell_move_copy.py::_write": _MOVE_COPIES,
+    "server/cli/cell_move_copy.py::copy_pg_unit": "a Postgres statement",
+    "server/cli/cell_move_copy.py::drop_pg_unit": "a Postgres statement",
+    "server/cli/cell_move_copy.py::drop_staging": "a move's own staging table",
+    "server/cli/cell_move_copy.py::fingerprint_sql": _MOVE_COPIES,
+    "server/cli/cell_move_copy.py::pg_units": "a Postgres statement",
+    "server/cli/cell_move_copy.py::read_sql": _MOVE_COPIES,
+    "server/cli/cell_move_copy.py::select": "a Postgres statement",
+    "server/cli/cell_move_fence.py::_inserts": "system.processes, no mirror",
+    "server/cli/cell_move_fence.py::add": "a constraint, which writes no row, in `publishing()`",
+    "server/cli/cell_move_fence.py::drop": "a constraint, which writes no row, in `publishing()`",
+    "server/cli/cell_move_fence.py::moves_shown": "system.tables, no mirror",
+    "server/cli/cell_move_fence.py::mutations": "system.mutations, no mirror",
+    "server/cli/cell_move_fence.py::shown": "system.tables, no mirror",
+    "server/cli/cell_move_fence.py::unproved": "system.tables, no mirror",
     "server/cli/backup.py::_cmd_restore": "a message",
     "server/cli/backup.py::_next_steps": "a message",
     "server/cli/backup.py::_print_plan": "a message",
@@ -44,6 +69,14 @@ SITES = {
     "server/cli/backup.py::_take": "SYSTEM SYNC REPLICA reads no rows",
     "server/cli/backup.py::_take_backup_definitions": "a restore, which publishes the mirrors it writes",
     "server/cli/backup.py::restore_refusal": "a message",
+    # Removal at a cell, under the move's org in `loom cell move remove` and behind the
+    # cell's barrier in `loom cell restore`, which runs with the cell stopped.
+    "server/cli/cell_move_remove.py::_insert_row": "the `org.move_out` row of audit_log, no mirror",
+    "server/cli/cell_move_remove.py::_move_records": "a Postgres statement",
+    "server/cli/cell_move_remove.py::_pg_holds": "a Postgres statement",
+    "server/cli/cell_move_remove.py::_pg_orgs": "a Postgres statement",
+    "server/cli/cell_move_remove.py::audit_days": "audit_log, no mirror",
+    "server/cli/cell_move_remove.py::write_move_out": "audit_log, no mirror",
     "server/cli/cell_scan.py::reverse_clickhouse": "DESCRIBE reads no rows",
     "server/cli/cell_scan.py::ch_scan_sql": "judge_clickhouse never scans a mirror",
     "server/cli/cell_writers.py::_view_reads_outside": "a message",
@@ -114,11 +147,11 @@ SITES = {
     "server/core/schema/prechecks.py::_refuse_while_held": "the migration runner's client",
     "server/core/schema/preflight.py::_readable": "the migration runner's client",
     "server/core/schema/preflight.py::replicas_sql": "a system table on every replica",
-    "server/core/schema/staging_tables.py::staging_ddl": (
-        "a restore's, a deployment move's or an absorb's client"
-    ),
     "server/core/schema/staging_tables.py::staging_engine_ddl": (
-        "a restore's, a deployment move's or an absorb's client"
+        "a restore's, a deployment move's, an absorb's or a cell move's client"
+    ),
+    "server/core/schema/staging_tables.py::staging_statement": (
+        "a restore's, a deployment move's, an absorb's or a cell move's client"
     ),
     "server/core/schema/table_rebuild.py::apply": "the migration runner's client",
     "server/core/schema/table_rebuild.py::copy_sql": (

@@ -94,7 +94,7 @@ def test_a_method_follows_its_renamed_class() -> None:
         )
 
     after = _after(("reader.py", program("Reader")), ("reader.py", program("Loader")))
-    assert (after.state, after.qualified_name) == ("moved", "reader::Loader::fetch_rows")
+    assert (after.state, after.qualified_name) == ("moved", "/reader.py::Loader::fetch_rows")
 
 
 def test_a_method_of_a_removed_class_never_moves_to_a_namesake_in_another() -> None:
@@ -131,7 +131,7 @@ _GONE = _KEPT + "\n\ndef fetch_rows(data):\n    return sorted(data, key=len)[:10
 )
 def test_a_successor_is_named_only_on_corroborated_evidence(after: str, state: str) -> None:
     link = _after(("reader.py", _GONE), ("reader.py", after))
-    assert (link.state, link.qualified_name) == (state, "reader::fetch_rows")
+    assert (link.state, link.qualified_name) == (state, "/reader.py::fetch_rows")
 
 
 @pytest.mark.parametrize(
@@ -221,7 +221,7 @@ def test_a_comparison_past_its_bound_is_unsure_not_a_match() -> None:
 )
 def test_a_rename_with_an_added_statement_is_changed(before: str, after: str) -> None:
     link = _after(("reader.py", before), ("reader.py", after))
-    assert (link.state, link.qualified_name) == ("changed", "reader::load_rows")
+    assert (link.state, link.qualified_name) == ("changed", "/reader.py::load_rows")
 
 
 @pytest.mark.parametrize(
@@ -356,7 +356,7 @@ def test_a_rename_with_an_edit_follows_across_a_file_move() -> None:
     edited = _LOOP.replace("row.value)", "row.value + 1)")
     after = f"def load_rows{edited}\n\ndef fetch_cols{_LOOP}"
     link = _after(("reader.py", before), ("loader.py", after))
-    assert (link.state, link.qualified_name) == ("changed", "loader::load_rows")
+    assert (link.state, link.qualified_name) == ("changed", "/loader.py::load_rows")
 
 
 @pytest.mark.parametrize(
@@ -440,7 +440,7 @@ def test_a_renamed_class_carries_its_method_whatever_its_siblings_were(
         )
 
     link = _after(("m.py", program("R", *before)), ("m.py", program("S", *after)))
-    assert (link.state, link.qualified_name) == (state, "m::S::fetch_rows")
+    assert (link.state, link.qualified_name) == (state, "/m.py::S::fetch_rows")
 
 
 def test_a_successor_search_is_linear_in_the_file() -> None:
@@ -465,7 +465,7 @@ def test_a_method_renamed_as_its_class_is_renamed_is_followed() -> None:
     )
     after = before.replace("def fetch_rows", "def load_rows").replace("class R", "class S")
     link = _after(("m.py", before), ("m.py", after))
-    assert (link.state, link.qualified_name) == ("changed", "m::S::load_rows")
+    assert (link.state, link.qualified_name) == ("changed", "/m.py::S::load_rows")
 
 
 def test_another_class_losing_a_namesake_does_not_block_a_renamed_class() -> None:
@@ -483,7 +483,7 @@ def test_another_class_losing_a_namesake_does_not_block_a_renamed_class() -> Non
         .replace("def load_rows(self):\n        return 5", "def read_all(self):\n        return 5")
     )
     link = _after(("m.py", before), ("m.py", after))
-    assert (link.state, link.qualified_name) == ("changed", "m::S::load_rows")
+    assert (link.state, link.qualified_name) == ("changed", "/m.py::S::load_rows")
 
 
 def test_a_method_removed_as_its_class_is_renamed_is_missing() -> None:
@@ -541,7 +541,7 @@ def test_a_class_rename_search_is_linear_in_the_number_of_classes() -> None:
             )
 
         before, after = _side("m.py", program("Old")), _side("m.py", program("New"))
-        was = next(d for d in before.defs if d.qualified_name == "m::Old0::fetch_rows")
+        was = next(d for d in before.defs if d.qualified_name == "/m.py::Old0::fetch_rows")
         return count(lambda: successor(was, before, after))
 
     assert work(400) / work(50) < 12
@@ -642,7 +642,7 @@ def test_a_rename_with_a_comment_added_in_its_body_is_moved() -> None:
     before = "def fetch_rows(a):\n    return a * 2 + 1\n"
     after = "def load_rows(a):\n    # note\n    return a * 2 + 1\n"
     got = _after(("reader.py", before), ("reader.py", after))
-    assert (got.state, got.qualified_name) == ("moved", "reader::load_rows")
+    assert (got.state, got.qualified_name) == ("moved", "/reader.py::load_rows")
 
 
 @pytest.mark.parametrize("name", ["fetch_rows", "close"])
@@ -658,7 +658,7 @@ def test_a_class_renamed_with_a_comment_added_above_a_method_moves_its_methods(
 
     before, after = program("Reader"), program("Loader", "    # closes it\n")
     got = _after(("reader.py", before), ("reader.py", after), name)
-    assert (got.state, got.qualified_name) == ("moved", f"reader::Loader::{name}")
+    assert (got.state, got.qualified_name) == ("moved", f"/reader.py::Loader::{name}")
 
 
 # ---- renamed as it moved to another file or scope -----------------------------------
@@ -748,7 +748,7 @@ _OTHER_ROWS = "class Other:\n" + _METHOD
 def test_a_function_renamed_as_it_moved_to_another_file_is_moved(gone: str | None) -> None:
     after = {"b.py": _ROWS.replace("fetch_rows", "warm_up")} | ({"a.py": gone} if gone else {})
     got = _elsewhere({"a.py": _KEEP + "\n\n" + _ROWS}, after)
-    assert (got.state, got.path, got.qualified_name) == ("moved", "b.py", "b::warm_up")
+    assert (got.state, got.path, got.qualified_name) == ("moved", "b.py", "/b.py::warm_up")
     assert got.body_hash == got.checked_hash  # only its name changed: the new baseline
 
 
@@ -825,7 +825,7 @@ def test_a_small_definition_moved_under_a_condition_is_told_token_for_token(
     after = {"a.py": _KEEP, "b.py": "X = 1\n" + stayed + _GUARDED.replace("NAME", name)}
     got = _elsewhere(before, after, "CertError")
     assert got.state == state
-    assert (got.qualified_name == f"b::{name}") == (state == "changed")
+    assert (got.qualified_name == f"/b.py::{name}") == (state == "changed")
 
 
 def test_a_removed_stub_is_not_handed_to_a_new_stub_sharing_a_word_of_its_name() -> None:
@@ -838,7 +838,7 @@ def test_a_removed_stub_is_not_handed_to_a_new_stub_sharing_a_word_of_its_name()
     # the same stub made private as it moved is still the one the memory names
     after = {"errors.py": _KEEP, "retry.py": stub.replace("ReadError", "_ReadError")}
     got = _elsewhere(before, after, "ReadError")
-    assert (got.state, got.qualified_name) == ("moved", "retry::_ReadError")
+    assert (got.state, got.qualified_name) == ("moved", "/retry.py::_ReadError")
 
 
 @pytest.mark.parametrize(
@@ -870,7 +870,7 @@ def test_a_class_renamed_as_it_moved_takes_its_members(name: str) -> None:
     got = _elsewhere({"a.py": _KEEP + "\n\n" + _READER}, after, name)
     assert (got.state, got.qualified_name) == (
         "moved",
-        "b::" + name.replace("Reader", "Loader").replace(".", "::"),
+        "/b.py::" + name.replace("Reader", "Loader").replace(".", "::"),
     )
 
 
@@ -879,7 +879,7 @@ def test_a_method_that_left_its_class_for_another_file_reads_changed() -> None:
     got = _elsewhere(
         {"a.py": _READER}, {"a.py": _READER_CLOSES, "b.py": _OTHER_ROWS}, "Reader.fetch_rows"
     )
-    assert (got.state, got.qualified_name) == ("changed", "b::Other::fetch_rows")
+    assert (got.state, got.qualified_name) == ("changed", "/b.py::Other::fetch_rows")
     assert got.carried
 
 
@@ -888,7 +888,7 @@ def test_a_method_that_became_a_function_reads_changed() -> None:
     got = _elsewhere(
         {"a.py": _READER}, {"a.py": _READER_CLOSES + "\n\n" + function}, "Reader.fetch_rows"
     )
-    assert (got.state, got.qualified_name) == ("changed", "a::fetch_rows")
+    assert (got.state, got.qualified_name) == ("changed", "/a.py::fetch_rows")
 
 
 @pytest.mark.parametrize(
@@ -984,7 +984,7 @@ def test_a_small_method_follows_its_class_renamed_with_an_alias_left_behind() ->
     before = {"a.py": _DICT.format("Multi", "iter(self.data)")}
     after = {"a.py": _DICT.format("Folded", "iter(self.data)") + "\n\nMulti = Folded\n"}
     got = _elsewhere(before, after, "Multi.__iter__")
-    assert (got.state, got.qualified_name) == ("moved", "a::Folded::__iter__")
+    assert (got.state, got.qualified_name) == ("moved", "/a.py::Folded::__iter__")
 
 
 def test_a_small_method_never_becomes_a_function_of_its_name() -> None:
@@ -1006,7 +1006,7 @@ def test_a_close_namesake_that_stayed_leaves_an_edited_move_unresolved() -> None
     # with no namesake kept beside it, the new one is followed
     alone = {"b.py": "class Async:\n" + other}
     got = _elsewhere({"a.py": "class Sync:\n" + sync}, alone, "Sync.fetch_rows")
-    assert (got.state, got.qualified_name) == ("changed", "b::Async::fetch_rows")
+    assert (got.state, got.qualified_name) == ("changed", "/b.py::Async::fetch_rows")
 
 
 def test_a_namesake_that_stayed_never_makes_removed_code_unresolved() -> None:
@@ -1030,7 +1030,7 @@ def test_its_tokens_under_a_name_that_held_another_text_are_it(theirs: str, stat
     before = {"a.py": "class Sync:\n" + _METHOD, "b.py": "class Client:\n" + other}
     after = {"b.py": "class Client:\n" + sync + "\n\nclass Async:\n" + other}
     got = _elsewhere(before, after, "Sync.fetch_rows")
-    assert (got.state, got.qualified_name) == (state, f"b::Client::{theirs}")
+    assert (got.state, got.qualified_name) == (state, f"/b.py::Client::{theirs}")
     # a second name that took its tokens: either may be it
     after["b.py"] += "\n\nclass Third:\n" + sync
     before["b.py"] += "\n\nclass Third:\n" + other
@@ -1073,7 +1073,7 @@ def test_removed_twins_each_follow_the_new_definition_of_their_own_name() -> Non
     moved = twins.replace("Reader", "Loader").replace("Writer", "Saver")
     before, after = {"a.py": _KEEP + "\n\n" + twins}, {"a.py": _KEEP, "b.py": moved}
     got = _elsewhere(before, after, "Writer.put_rows")
-    assert (got.state, got.qualified_name) == ("moved", "b::Saver::put_rows")
+    assert (got.state, got.qualified_name) == ("moved", "/b.py::Saver::put_rows")
     # the same `close` in both: which class's it is cannot be told by the method alone
     assert _elsewhere(before, after, "Writer.close").state == "unresolved"
 
@@ -1114,7 +1114,7 @@ def test_a_near_text_is_no_answer_without_the_edited_rules() -> None:
     was = next(d for d in old.defs if d.name == "fetch_rows")
     turnover = _turnover(before, after)
     assert elsewhere(was, old, *turnover, edited=False).definition is None
-    assert elsewhere(was, old, *turnover).definition.qualified_name == "b::warm_up"
+    assert elsewhere(was, old, *turnover).definition.qualified_name == "/b.py::warm_up"
 
 
 def test_a_small_definition_is_never_told_by_a_near_text() -> None:
@@ -1130,7 +1130,7 @@ def test_a_near_text_goes_to_the_removed_definition_nearest_to_it() -> None:
     after = {"a.py": _KEEP, "c.py": _KEEP, "b.py": _ROWS_EDITED.replace("fetch_rows", "warm_up")}
     assert _elsewhere({"a.py": _KEEP + "\n\n" + _ROWS, "c.py": twin}, after).state == "unresolved"
     got = _elsewhere({"a.py": twin, "c.py": _KEEP + "\n\n" + _ROWS}, after, "scan_rows")
-    assert (got.state, got.qualified_name) == ("moved", "b::warm_up")
+    assert (got.state, got.qualified_name) == ("moved", "/b.py::warm_up")
 
 
 def test_a_text_that_stayed_as_near_under_a_name_it_had_leaves_it_unresolved() -> None:
@@ -1147,7 +1147,7 @@ def test_a_text_that_stayed_as_near_under_a_name_it_had_leaves_it_unresolved() -
     # with no such name kept beside it, the near one is it
     alone = {"b.py": "class Async:\n" + theirs}
     got = _elsewhere({"a.py": "class Sync:\n" + sync}, alone, "Sync.fetch_rows")
-    assert (got.state, got.qualified_name) == ("changed", "b::Async::load_rows")
+    assert (got.state, got.qualified_name) == ("changed", "/b.py::Async::load_rows")
 
 
 _INNER = (
@@ -1167,7 +1167,7 @@ def test_a_near_text_inside_a_new_wrapper_is_it_not_the_wrapper() -> None:
     before = {"a.py": _KEEP + "\n\n" + function}
     after = {"a.py": _KEEP, "b.py": "def make():\n" + inner + "\n    return gather\n"}
     got = _elsewhere(before, after, "collect")
-    assert (got.state, got.qualified_name) == ("changed", "b::make::gather")
+    assert (got.state, got.qualified_name) == ("changed", "/b.py::make::gather")
 
 
 def test_a_function_nested_in_it_is_the_one_a_new_function_alike_became() -> None:
@@ -1182,7 +1182,7 @@ def test_a_function_nested_in_it_is_the_one_a_new_function_alike_became() -> Non
     after = {"a.py": _KEEP, "b.py": host}
     assert _elsewhere(before, after).state == "unresolved"
     got = _elsewhere(before, after, "fetch_rows.collect")
-    assert (got.state, got.qualified_name) == ("changed", "b::run::gather")
+    assert (got.state, got.qualified_name) == ("changed", "/b.py::run::gather")
 
 
 # ---- a small definition goes with its scope -------------------------------------------
@@ -1204,7 +1204,7 @@ def test_a_small_module_level_definition_goes_into_a_scope_under_its_own_words(
     got = _elsewhere({"a.py": _KEEP + "\n\n" + _STUB}, after, "Row")
     assert got.state == state
     if state == "changed":  # what surrounds it is new
-        assert (got.qualified_name, got.carried) == (f"b::make_row::{name}", True)
+        assert (got.qualified_name, got.carried) == (f"/b.py::make_row::{name}", True)
 
 
 _SUITE = (
@@ -1227,7 +1227,7 @@ def test_a_small_method_renamed_as_its_class_moved_goes_with_the_class(
     after = {"a.py": _KEEP, "b.py": _SUITE.replace("NAME", name)}
     got = _elsewhere(before, after, "TestRows.distinct")
     assert got.state == state
-    assert (got.qualified_name == f"b::TestRows::{name}") == (state == "changed")
+    assert (got.qualified_name == f"/b.py::TestRows::{name}") == (state == "changed")
 
 
 _WIDE = (
@@ -1301,7 +1301,7 @@ def test_a_small_method_goes_with_a_class_keeping_two_names_and_a_larger_sibling
     }
     got = _elsewhere({"a.py": _KEEP + "\n\n" + old}, after, "CookieJar.__getitem__")
     assert got.state == state
-    assert (got.qualified_name == "b::RequestsJar::__getitem__") == (state == "changed")
+    assert (got.qualified_name == "/b.py::RequestsJar::__getitem__") == (state == "changed")
 
 
 def test_small_siblings_do_not_vouch_for_a_small_method() -> None:

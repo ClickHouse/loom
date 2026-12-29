@@ -20,15 +20,15 @@ from server.core.errors import (
 )
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import decision_supersede as ds
-from server.memory.app import decisions as svc
 from server.memory.app.standing import behind as standing_behind
+from server.memory.domain.decision_scope import decision_key
 from server.memory.domain.protection import MemoryProtectedError
 from tests.unit.decision_inputs import record_input
 
-_NEW = svc.decision_key("deploy", "Roll back or hotfix the 26.5 image?")
-_D = svc.decision_key("deploy", "Ship the hotfix on Fridays?")
-_E = svc.decision_key("deploy", "Pin the base image?")
-_F = svc.decision_key("deploy", "Canary every release?")
+_NEW = decision_key("deploy", "Roll back or hotfix the 26.5 image?")
+_D = decision_key("deploy", "Ship the hotfix on Fridays?")
+_E = decision_key("deploy", "Pin the base image?")
+_F = decision_key("deploy", "Canary every release?")
 _NEW_ID = "new-row"
 _NEW_ROW = {"memory_id": _NEW_ID, "source_class": "asserted"}  # the decision as stored
 

@@ -57,12 +57,15 @@ from server.core.principals import (
     USER,
     end_user_revocation_subject,
     has_aliases,
+    in_org,
+    is_platform,
     is_public,
     is_reserved_subject,
     principal_id,
 )
 from server.core.shielded import finish_cleanup
 from server.identity.api.models_grants import (
+    GrantRenewalPreview,
     GrantsAcceptInviteInput,
     GrantsAcceptInviteOutput,
     GrantsCancelInviteInput,
@@ -76,6 +79,8 @@ from server.identity.api.models_grants import (
 )
 from server.identity.app import mail
 from server.identity.app.grants import (
+    PLATFORM_BY_CREATE,
+    check_grant,
     enforce_principal_target,
     listed_subject,
     public_reserved,
@@ -118,19 +123,19 @@ def _role(value: str) -> GrantRoleStr | None:
     return next((r for r in GRANT_ROLES if r == value), None)
 
 
-def mail_maker() -> str:
-    """Whose admin an invitation stands on, and whom any email is counted against: a
-    delegated token's creator, else the caller."""
+def mail_maker(org: str) -> str:
+    """Whose admin an invitation in `org` stands on, and whom any email is counted against:
+    a delegated token's creator, else the caller, as it is in `org` (`in_org`)."""
     from server.auth.context import current_auth
 
     auth = current_auth()
-    return str(auth.creator or auth.subject) if auth is not None else ""
+    return in_org(auth, org, str(auth.creator or auth.subject)) if auth is not None else ""
 
 
 def _shown_name(subject: str) -> str:
     """`subject` as an email names them: a person's handle, else "" for a service account
     acting as itself or an end user's `user:<id>`, who name nobody the reader knows. An
-    invitation or notice passes `mail_maker()`, so a delegated token's creator, or the
+    invitation or notice passes `mail_maker`, so a delegated token's creator, or the
     subject an on-behalf request acts for, is named; a join request passes its requester,
     the token's own subject, so a request through a service account's delegated token
     names nobody."""
@@ -172,6 +177,8 @@ async def _held(org: str, person: str) -> str | None:
 
 
 async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
+    if is_platform(input.to.strip()):  # before `_person`, which names no platform grant
+        raise ValidationError(PLATFORM_BY_CREATE)
     person = _person(input.to)
     enforce_principal_target(input.namespace, person)
     refuse_past(input.expires_at)
@@ -179,7 +186,7 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
     if subject is not None:
         # An email verified for an account is someone in the org, told where the role is.
         return await _granted(input, subject, notify=person if "@" in person else "")
-    maker = mail_maker()
+    maker = mail_maker(input.org)
     if not maker:
         # A request with no token, which only auth off serves: no one signs in to accept.
         return await _granted(input, person)
@@ -211,6 +218,9 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
     ceiling = code_role_ceiling_violation(kind, input.role)
     if ceiling:
         raise ValidationError(ceiling, code="ROLE_CEILING")
+    if input.dry_run:
+        # An invitation grants nothing until it is accepted, which stamps what it widens.
+        return GrantsInviteOutput(outcome="invited", role=input.role, renewal=GrantRenewalPreview())
     return await _invite(input, person.lower(), maker, kind)
 
 
@@ -219,20 +229,43 @@ async def _granted(
 ) -> GrantsInviteOutput:
     """Grant `subject`, and email `notify`, an address of someone in the org, where the
     role is, as the server sends mail and the mail limits allow; a request with no token
-    has no inviter to count them against, and emails nobody."""
+    has no inviter to count them against, and emails nobody. A grant that adds readers to
+    a source read by every reader of its collection renews its acknowledgement first,
+    after the grant's checks that hold no claim (`collection_wide_ack.renew_for_grant`,
+    `grants.check_grant`); a dry run grants and emails nothing."""
+    from server.auth.aliases import canonical_subject
+    from server.knowledge.app import collection_wide_ack  # it reads the source registry
+
+    ask = GrantsCreateInput(
+        org=input.org,
+        namespace=input.namespace,
+        subject=subject,
+        role=input.role,
+        expires_at=input.expires_at,
+        reason=input.reason,
+    )
+    await check_grant(ask)
+    renewal = await collection_wide_ack.renew_for_grant(
+        input.org,
+        input.namespace,
+        subject,
+        input.role,
+        op="grants.invite",
+        dry_run=input.dry_run,
+        preview_sha256=input.preview_sha256,
+    )
+    if input.dry_run:
+        return GrantsInviteOutput(
+            outcome="granted",
+            role=input.role,
+            subject=await canonical_subject(input.org, subject),
+            expires_at=input.expires_at,
+            **renewal.answer(),
+        )
     # The answer names the subject the row is stored under: an email-shaped handle another
     # account verified moves onto that account's handle.
-    granted = await store_grant(
-        GrantsCreateInput(
-            org=input.org,
-            namespace=input.namespace,
-            subject=subject,
-            role=input.role,
-            expires_at=input.expires_at,
-            reason=input.reason,
-        )
-    )
-    maker = mail_maker()
+    granted = await store_grant(ask, checked=True)
+    maker = mail_maker(input.org)
     emailed = bool(notify and maker) and await _notify(input, maker, notify.lower())
     return GrantsInviteOutput(
         outcome="granted",
@@ -240,6 +273,7 @@ async def _granted(
         subject=granted.subject,
         expires_at=granted.expires_at,
         emailed=emailed,
+        **renewal.answer(),
     )
 
 
@@ -280,7 +314,7 @@ async def tell_admins(
     the request (`mail_maker`), so tokens they delegate do not multiply theirs, and a
     request with no token has nobody to count them against, so it emails nobody. The
     request is on file, so nothing here fails the join."""
-    maker = mail_maker()
+    maker = mail_maker(org)
     if not admins or not maker or not mail.can_send():
         return
     url = mail.link_base() + _opens(namespace, kind)
@@ -509,7 +543,8 @@ async def handle_grants_cancel_invite(input: GrantsCancelInviteInput) -> GrantsC
 def _accepter(org: str) -> str:
     """The signed-in person accepting: a service account, a bot reading as a person, a
     principal, a trusted caller acting for someone or a token of another org is refused."""
-    from server.auth.context import current_auth, process_caller
+    from server.auth.context import current_auth
+    from server.core.principals import process_caller
 
     auth = current_auth()
     if auth is None or not auth.subject:
@@ -621,16 +656,19 @@ async def _reopen_unless_granted(invite: domain.Invite, subject: str) -> None:
 
 def invite_audit_subject(input: GrantsInviteInput, response: dict[str, Any]) -> dict[str, Any]:
     """What an invitation's audit row records: who got the role, or the invitation by the
-    hash it is stored under, never the address it was made for."""
-    out = {
+    hash it is stored under, never the address it was made for. A dry run's row says it
+    is one: it granted and invited nothing, so it names no invitation."""
+    out: dict[str, Any] = {
         "org": input.org,
         "namespace": input.namespace,
         "role": response["role"],
         "outcome": response["outcome"],
     }
+    if input.dry_run:
+        out["dry_run"] = True
     if response["outcome"] == "granted":
         out["subject"] = response["subject"]
-    else:
+    elif not input.dry_run:
         out["invite_id"] = response["invite_id"]
     return out
 

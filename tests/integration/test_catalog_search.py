@@ -23,6 +23,7 @@ from tests.integration import _in_process
 from tests.integration._archived import post, served, token  # noqa: F401 — fixture reuse
 from tests.integration._catalog import person, private_channel
 from tests.integration._resources import unique_org
+from tests.unit._fleet import lowest_live
 
 # Each native kind, with a description of two sentences.
 SOURCES = (
@@ -219,10 +220,7 @@ def test_a_namespace_erasure_deletes_its_index_lines(
     own step, counts none left, and completes."""
     from server.knowledge.app import catalog_section
 
-    async def every_replica_current(ch: Any, migration: int) -> bool | None:
-        return True  # this process sends no heartbeat
-
-    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
     org, ns = unique_org("catalog-search-erase"), "support"
 
     async def indexed() -> bool:

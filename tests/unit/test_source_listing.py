@@ -45,6 +45,8 @@ def world(monkeypatch):
         discovery_sources=sources,
         discovery_reader=None,
         discovery_keys=lambda: ["anyone"],
+        discovery_tags=lambda: [],
+        unpresented=lambda: [],
         current=lambda _item: not state.expired,
         discoverable=lambda _item: True,
     )
@@ -93,7 +95,7 @@ def world(monkeypatch):
         ]
 
     @asynccontextmanager
-    async def discovery(org, selected, coarse):
+    async def discovery(org, selected, coarse, observed_tags=()):
         assert org == "acme" and selected and selected.items() <= sources.items()
 
         async def rows():

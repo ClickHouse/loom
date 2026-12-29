@@ -532,7 +532,7 @@ def _fenced_block(key: str, content: str, text: str) -> str:
     opened = re.search(r"<<memory [\w.:/#@+-]+ ([0-9a-f]{8})>>\n", text)
     assert opened is not None, text
     nonce = opened.group(1)
-    return f"## {key}\n<<memory {key} {nonce}>>\n{content}\n<</memory {nonce}>>"
+    return f"## run:{key}\n<<memory run:{key} {nonce}>>\n{content}\n<</memory {nonce}>>"
 
 
 def _stored(namespace: str, key: str, version: int, content: str, **columns: Any) -> str:

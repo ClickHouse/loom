@@ -352,7 +352,7 @@ async def test_each_turn_writes_its_own_result_under_its_own_tenant(monkeypatch)
     ) -> None:
         written[src.name] = (src.namespace, result.changed)
 
-    async def start(src: Any, *, prompt: bool = False, wait_s: float) -> tuple[Any, dict]:
+    async def start(src: Any, run: Any, *, wait_s: float) -> tuple[Any, dict]:
         return src, {}
 
     monkeypatch.setattr(source_sync.leases, "cluster_lease", lease)
@@ -368,6 +368,7 @@ async def test_each_turn_writes_its_own_result_under_its_own_tenant(monkeypatch)
                 credential_mode="",
                 worker_history=None,
                 rate_budget={},
+                ack_due_at="",
                 tier="",
                 tier_override="",
             )

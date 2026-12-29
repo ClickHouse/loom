@@ -91,8 +91,10 @@ READS: dict[str, frozenset[str]] = {
             "head_versions",
             "heads_owed_at",
             "heads_owed_in",
+            "held_items",
             "highest_number",
             "holds_protected",
+            "item_addresses",
             "known_uris",
             "label_hidden",
             "label_split",
@@ -279,6 +281,7 @@ NOT_READS: dict[str, frozenset[str]] = {
     "knowledge.store.chunks": frozenset(
         {
             "build_chunk_rows",
+            "carry_retirements",  # a rebuild's retirement rows under its label: a write
             "column_file",  # an external table's file, no statement
             "copy_revision",
             "copy_revisions",
@@ -310,6 +313,7 @@ APPLIES = frozenset(
         "knowledge.app.citations._identified",
         "knowledge.app.citations.first_unshared",
         "knowledge.app.citations.served_revision_heads",
+        "knowledge.app.consolidate._name",
         "knowledge.app.covering._read_page",
         "knowledge.app.covering._rows",
         "knowledge.app.covering.covering_rows",
@@ -395,6 +399,7 @@ APPLIES = frozenset(
         "knowledge.app.vector_index_read._read_legs",
         "knowledge.app.vector_index_read.plan",
         "knowledge.app.worklist.open_reports",
+        "knowledge.app.worklist.stale_sections",
         "memory.app.declassify.Reader.admits",
         "memory.app.declassify.Reader.served",
         "memory.app.entity_address_decide.dry_run_mentions",
@@ -414,6 +419,13 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "knowledge.app.inspect._Inspect.one",
     ),
     "knowledge.app.copy_freshness.kept": "bound",
+    "knowledge.app.consolidate._blocked": "count",
+    "knowledge.app.consolidate._opened": "count",
+    "knowledge.app.consolidate._repoint": "retirement and sync",
+    "knowledge.app.consolidate._require_repointable": "count",
+    "knowledge.app.consolidate._retiring": "count",
+    # it splits a retiring copy's addresses, whose names go through `_name`'s bound
+    "knowledge.app.consolidate._shown": "retirement and sync",
     "cli.instance_export.refuse_unpublished_documents": "offline",
     "cli.instance_import._held_uri": "offline",
     "cli.ops._Rechunk._page": "offline",

@@ -17,6 +17,7 @@ import { manageLine } from "../lib/callReason";
 import { invalidateShared } from "../lib/sharedReads";
 import { toast, toastError, toastErrorLine } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
+import { renewReaders } from "./renewReaders";
 import { IconButton } from "../components/IconButton";
 import { MenuChoice } from "../components/MenuChoice";
 import { MenuTrigger } from "../components/ui/Menu";
@@ -519,7 +520,12 @@ export function MembersDialog({
       const expiresAt = newExpires ? `${newExpires}T00:00:00Z` : null;
       const reason = newReason.trim();
       if (isPersonSpelling(subj)) {
-        const out = await invite({ org, namespace }, subj, newRole, { expiresAt, reason });
+        // A grant that adds a reader past a source's acknowledgement renews it in its confirm.
+        const out = await renewReaders(
+          (renew) => invite({ org, namespace }, subj, newRole, { expiresAt, reason, ...renew }),
+          "Renew and add",
+        );
+        if (out === null) return;
         if (out.outcome === "invited") {
           // The link stays on screen to copy, and the add field open for the next person.
           setSent((s) => [{ key: rowsKey, email: subj, result: out }, ...s]);
@@ -530,7 +536,11 @@ export function MembersDialog({
         const told = out.emailed ? ", and emailed them" : "";
         toast(`Added ${subjectLabel(out.subject, org)} as ${roleWord(newRole)}${told}`, "ok");
       } else {
-        await createGrant({ org, namespace }, subj, newRole, { expiresAt, reason });
+        const out = await renewReaders(
+          (renew) => createGrant({ org, namespace }, subj, newRole, { expiresAt, reason, ...renew }),
+          "Renew and grant",
+        );
+        if (out === null) return;
         toast(`Added ${subjectLabel(subj, org)} as ${roleWord(newRole)}`, "ok");
       }
       setNewSubject("");
@@ -692,8 +702,16 @@ export function MembersDialog({
     let firstError: unknown = null;
     for (const t of targets) {
       try {
-        await approveGrant({ org, namespace: t.namespace }, subject, decision);
-        ok++;
+        // An approval that adds a reader past a source's acknowledgement renews it in its
+        // confirm; a reject adds none. A target answered 409 is renewed, then the rest go on.
+        const out =
+          decision === "approve"
+            ? await renewReaders(
+                (renew) => approveGrant({ org, namespace: t.namespace }, subject, decision, undefined, renew),
+                "Renew and approve",
+              )
+            : await approveGrant({ org, namespace: t.namespace }, subject, decision);
+        if (out !== null) ok++;
       } catch (e) {
         firstError ??= e;
       }

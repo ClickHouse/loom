@@ -79,7 +79,7 @@ Render every section in (org, namespace) into one prompt fragment.
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `format` | `str` | `'xml'` | "xml" \| "markdown" |
+| `format` | `Literal['xml', 'markdown']` | `'xml'` | `xml` wraps each section in a `<section label=...>` tag; `markdown` puts it under a `## <label>` heading. |
 | `labels` | `list[str] \| None` | `None` | if set, render only these labels in this order |
 | `scope` | `str` | `'namespace'` | "namespace" (default; fan-out) \| "this_agent" |
 | `read_scope` | `Literal['namespace', 'own_user', 'own_session']` | `'namespace'` | How far the render reaches across USERS (same grammar as memory.search.read_scope, the token's claim is the ceiling). |

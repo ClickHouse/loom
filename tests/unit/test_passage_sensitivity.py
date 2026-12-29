@@ -118,7 +118,13 @@ async def test_a_conversation_chunk_holding_a_key_is_stored_without_a_vector(
     monkeypatch.setattr(chmod, "get_client", lambda: ch)
     monkeypatch.setattr(embmod, "get_embedder", lambda: emb)
     write = SimpleNamespace(
-        org="o", namespace="n", agent="a", user_id="u", session_id="s", run_id="-"
+        org="o",
+        namespace="n",
+        agent="a",
+        user_id="u",
+        session_id="s",
+        run_id="-",
+        source_class=None,
     )
     # Two turns over the chunk size, so each lands in its own chunk.
     secret_turn = f"here is the key {OPENAI_KEY} " + "and some context. " * 40

@@ -9,7 +9,10 @@ the registry (tests/unit/test_org_registry.py)."""
 from __future__ import annotations
 
 import ast
+import pkgutil
 import re
+import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -362,6 +365,7 @@ _RAW_MUTATIONS = {
     "server/cli/authority_mover.py": _OPERATOR,
     "server/cli/authority_switch.py": _OPERATOR,
     "server/cli/cell_control.py": _OPERATOR,
+    "server/cli/cell_move_copy.py": _OPERATOR,
     "server/code/store/coverage_watches.py": _CLEARED,
     "server/core/audit_keys.py": _NO_ORG,
     "server/core/control_state.py": _NO_ORG,
@@ -846,6 +850,55 @@ async def test_the_cell_wide_sweeps_leave_out_the_orgs_a_move_fences(
     assert missing == []
 
 
+class _ReadsOne(_Recorded):
+    """`_Recorded`, but a read answers one row: a sweep that reads before it deletes then
+    sends its delete."""
+
+    def __init__(self, row: dict[str, Any]) -> None:
+        super().__init__()
+        self.row = row
+
+    async def fetch(self, sql: str, *_: Any) -> list[Any]:
+        self.sql.append(sql)
+        return [] if "DELETE" in sql else [self.row]
+
+
+_WHEN = datetime(2026, 1, 1, tzinfo=UTC)
+# Its `ch:` location is one `object_store.delete_locations` passes over.
+_HEAD = {
+    "org": "x",
+    "namespace": "ns",
+    "blob_key": "k",
+    "location": "ch:#offload/k",
+    "expires_at": _WHEN,
+}
+_CANDIDATE = {"org": "x", "id": uuid.UUID(int=1), "created_at": _WHEN, "received": 0}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("dotted", "row"),
+    [
+        ("server.memory.store.pg_context_offloads.sweep_expired", _HEAD),
+        ("server.code.store.index.pg_scip_jobs.sweep", _CANDIDATE),
+        ("server.code.store.index.pg_paths_jobs.sweep", _CANDIDATE),
+    ],
+)
+async def test_a_sweep_that_reads_then_deletes_leaves_out_an_org_fenced_since_its_read(
+    dotted: str, row: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a sweep that reads its rows before it deletes them leaves the orgs a move
+    fences out of its read alone: an org fenced between the two would fail the delete of
+    every org's rows."""
+    sweep = pkgutil.resolve_name(dotted)
+    recorded = _ReadsOne(row)
+    for name in ("fetchval", "fetch"):
+        monkeypatch.setattr(pg, name, getattr(recorded, name))
+    await sweep(10, None)
+    (delete,) = [sql for sql in recorded.sql if "DELETE FROM loom." in sql]
+    assert org_registry.pg_unfenced_sql("x.org").split(" AND ", 1)[0] in delete
+
+
 # Every statement that reads `loom.tenancy` and names no state, with why it counts every
 # row: a row that is not `held` is an org a move lists, which no other reader may count as
 # held. Keyed by file and a fragment of the statement.
@@ -860,6 +913,9 @@ _STATELESS_READERS = {
         "whether the cell holds any row: a prepared cell"
     ),
     ("server/cli/cell_prepare.py", "count(*)"): "how many rows the cell holds: a prepared cell",
+    ("server/cli/cell_move_apply.py", "SELECT change_seq"): (
+        "the seq of the org's last change before a run, which C1's readers must have read"
+    ),
     ("server/cli/cell_restore_pg.py", "org <> ALL"): (
         "a restore compares every row with the directory's placements"
     ),
