@@ -81,6 +81,7 @@ import { restateNoteOf, restateOf, useRestates } from "./restates";
 import {
   readReviewCounts,
   startEarlierCheck,
+  usableEarlierCount,
   withEarlierCount,
   reviewDecided,
   STEWARDSHIP_ITEM_KEYS,
@@ -652,20 +653,24 @@ function RecheckEarlierDecisions({ visible }: { visible: boolean }) {
     const result = await readReviewWork({ org, namespace }, { fresh: true }, ["names_replaced"]).catch(() => null);
     const state = useStore.getState();
     // A later poll or a decision owns the new answer, even if this click finishes last.
-    if (!mounted.current) return;
     const work = state.reviewWork[scope];
     if (!work || work === "failed" || state.reviewDecisions !== decisions || work.earlierCheck !== earlierCheck) {
-      setPhase("idle");
+      if (mounted.current) setPhase("idle");
       return;
     }
     const hidden = result?.hidden.includes("names_replaced");
     const count = hidden ? undefined : result?.counts.names_replaced;
-    if (!hidden && (!count || (count.capped && !count.n))) {
+    // An inconclusive retry releases the count to the overlapping poll in either response order.
+    const answered = hidden || (mounted.current && usableEarlierCount(count));
+    const next = answered
+      ? withEarlierCount(work, earlierCheck, count)
+      : withEarlierCount(work, undefined, work.earlierFallback ?? work.counts.names_replaced);
+    useStore.setState({ reviewWork: { ...state.reviewWork, [scope]: next } });
+    if (!mounted.current) return;
+    if (!answered) {
       setPhase("incomplete");
       return;
     }
-    const next = withEarlierCount(work, earlierCheck, count);
-    useStore.setState({ reviewWork: { ...state.reviewWork, [scope]: next } });
     if (!count || !button.current) return;
     toast(
       count.n ? "Updated the count for earlier decisions." : "No memories need review for earlier decisions.",

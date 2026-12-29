@@ -12,7 +12,7 @@ import {
 } from "../api";
 import { VIEW_LOADERS } from "../views/registry";
 import { sameIdentity } from "./boot";
-import type { ReviewWork } from "../api/reviewWork";
+import type { KindCount, ReviewWork } from "../api/reviewWork";
 import { invalidateReviewWork, sharedReviewWork } from "./sharedReads";
 import { NAMESPACE_NAME, canReadNamespace, isCollectionName, sameAnswer, withReached } from "./namespace";
 import { hasOwnReach, readsOrg } from "./role";
@@ -1117,6 +1117,8 @@ export function reviewDecided(): void {
 interface ReviewSnapshot extends ReviewWork {
   /** Start order of the separate check for earlier decisions. */
   earlierCheck?: number;
+  /** A poll answered while the reader was still waiting for the recheck. */
+  earlierFallback?: KindCount;
 }
 
 let reviewRead = 0;
@@ -1130,14 +1132,19 @@ export function startEarlierCheck(scope: string): number | null {
   const work = reviewWork[scope];
   if (!work || work === "failed" || !work.counts.names_replaced || work.hidden.includes("names_replaced")) return null;
   const earlierCheck = ++reviewRead;
-  useStore.setState({ reviewWork: { ...reviewWork, [scope]: { ...work, earlierCheck } } });
+  useStore.setState({ reviewWork: { ...reviewWork, [scope]: { ...work, earlierCheck, earlierFallback: undefined } } });
   return earlierCheck;
+}
+
+/** A capped zero says the search ran out of time. A positive floor is still useful. */
+export function usableEarlierCount(count: KindCount | undefined): count is KindCount {
+  return !!count && (count.n > 0 || !count.capped);
 }
 
 /** A role restriction supersedes a count. An incomplete poll may omit it. */
 export function withEarlierCount(
   work: ReviewSnapshot,
-  earlierCheck: number,
+  earlierCheck: number | undefined,
   count: ReviewWork["counts"][string] | undefined,
 ): ReviewSnapshot {
   const counts = { ...work.counts };
@@ -1147,6 +1154,7 @@ export function withEarlierCount(
   return {
     ...work,
     earlierCheck,
+    earlierFallback: undefined,
     counts,
     unknown: work.unknown.filter((k) => k !== "names_replaced"),
     hidden: !count && !hidden.includes("names_replaced") ? [...hidden, "names_replaced"] : hidden,
@@ -1172,7 +1180,13 @@ export function readReviewCounts(id: Pick<Identity, "org" | "namespace">): Promi
     if (prior?.earlierCheck && prior.earlierCheck > poll) {
       if (next === "failed") return;
       if (!next.hidden.includes("names_replaced")) {
-        next = withEarlierCount(next, prior.earlierCheck, prior.counts.names_replaced);
+        const heldCount = prior.counts.names_replaced;
+        const fromPoll = next.counts.names_replaced;
+        next = withEarlierCount(next, prior.earlierCheck, heldCount);
+        // Only the incomplete zero can still have a retry in progress.
+        if (heldCount?.capped && !heldCount.n) {
+          next.earlierFallback = usableEarlierCount(fromPoll) ? fromPoll : prior.earlierFallback;
+        }
       }
     }
     useStore.setState({

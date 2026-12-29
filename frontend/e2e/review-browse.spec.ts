@@ -195,10 +195,14 @@ test("an admin can recheck the count for earlier decisions without reloading the
   ]);
 });
 
-for (const expired of [false, true]) {
-  test(`returning to the queue during an older poll keeps earlier decisions current (cache ${expired ? "expired" : "shared"})`, async ({
-    page,
-  }) => {
+for (const scenario of ["cache expired", "cache shared", "retry fails first", "retry fails last"]) {
+  test(`the queue keeps earlier decisions current during an older poll (${scenario})`, async ({ page }) => {
+    const expired = scenario === "cache expired";
+    const fails = scenario.startsWith("retry");
+    let finishRetry = () => {};
+    const manual = new Promise<void>((r) => {
+      finishRetry = r;
+    });
     await page.clock.install();
     await installApi(page);
     await page.route("**/v1/conflicts.list", (r) =>
@@ -217,6 +221,10 @@ for (const expired of [false, true]) {
       const single = kinds.length === 1;
       const poll = target && !single ? ++polls : 0;
       if (poll === 2) await resume;
+      if (target && single && fails) {
+        if (scenario === "retry fails last") await manual;
+        return r.fulfill({ status: 502, json: { detail: { message: "Count failed" } } });
+      }
       if (poll > 2)
         return r.fulfill({ status: 403, json: { detail: { code: "AUTH_INSUFFICIENT", message: "Restricted." } } });
       return r.fulfill({
@@ -247,6 +255,31 @@ for (const expired of [false, true]) {
         res.request().postDataJSON().kinds.includes("names_replaced") &&
         res.status() === 200,
     );
+    if (fails) {
+      const requested = page.waitForRequest(
+        (r) =>
+          r.url().endsWith("/v1/namespace.worklist") &&
+          r.postDataJSON().kinds?.length === 1 &&
+          r.postDataJSON().kinds[0] === "names_replaced",
+      );
+      try {
+        await retry.click();
+        await requested;
+        if (scenario === "retry fails first")
+          await expect(page.getByText(/count for earlier decisions is still incomplete/)).toBeVisible();
+        release();
+        await older;
+        if (scenario === "retry fails last") await expect(retry).toHaveAttribute("aria-busy", "true");
+      } finally {
+        release();
+        finishRetry();
+      }
+      await expect(tab).toHaveText(/Upstream changes\s*7/);
+      await expect(badge).toHaveText("8");
+      await expect(retry).toHaveCount(0);
+      await expect(page.getByRole("heading", { level: 1, name: "Review queue" })).toBeFocused();
+      return;
+    }
     try {
       await retry.click();
       await expect(tab).toHaveText(/Upstream changes\s*2/);
