@@ -1666,6 +1666,22 @@ def test_a_table_that_differs_from_its_definition_in_the_backup_names_it_and_the
     assert "migrate None" not in offline.ch.sent
 
 
+@pytest.mark.parametrize("postgres", [False, True])
+def test_a_registry_that_differs_names_the_authority_only_where_it_is_not_postgres(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Fails when a ClickHouse-only restore of a backup taken under the Postgres authority
+    sends the operator to settings that do not shape loom.code_repos."""
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    said = backup._restore_failure(
+        "Code: 608. DB::Exception: The table has a different definition: (...): While checking "
+        "table acme.code_repos. (CANNOT_RESTORE_TABLE)",
+        HEAD,
+    )
+    assert ("set LOOM_STORAGE_AUTHORITY=postgres and LOOM_PG_DSN" in said) is not postgres
+    assert ("LOOM_EMBEDDING_DIM" in said) is postgres
+
+
 def test_a_ttl_that_moves_rows_to_a_volume_the_server_lacks_names_the_volume(
     offline: _World, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1820,16 +1836,18 @@ def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
             + ", ".join(f"TABLE {t} AS loom._restore_<id>_{t[5:]}" for t in tables if t in reshaped)
             + f" FROM Disk('backups', '{path}/') SETTINGS id = "
             f"'loom-restore-{group}-<id>-structure', structure_only = 1 ASYNC, {coded}",
+            *(
+                [
+                    "would send, where the copy of loom.code_repos lacks the fetch token: ALTER "
+                    "TABLE loom.code_repos DROP COLUMN github_token_enc"
+                ]
+                if pg_code_repos.TABLE in tables
+                else []
+            ),
             "would exchange each table a migration sets the block-number columns on for its "
             "copy where the copy lacks them (EXCHANGE TABLES <table> AND <copy>), give each "
             "other table the TTL its copy carries (ALTER TABLE <table> MODIFY TTL <ttl>), then "
             "send DROP TABLE IF EXISTS <copy> SYNC for each copy",
-            *(
-                "would send, where the copy of loom.code_repos lacks the fetch token: ALTER "
-                "TABLE loom.code_repos DROP COLUMN github_token_enc"
-                for _ in [0]
-                if "loom.code_repos" in tables
-            ),
             f"would send: RESTORE {', '.join(f'TABLE {t}' for t in tables)} FROM "
             f"Disk('backups', '{path}/') SETTINGS id = 'loom-restore-{group}-<id>' ASYNC, {coded}",
         ]

@@ -319,7 +319,8 @@ source's database (a backup holds each table under the name it was taken under),
 settings the migrations shape a table's definition from set as the source had them:
 `LOOM_EMBEDDING_DIM` (the width of the embedding model the source served, which sizes the
 vector tables), `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` (the merge settings of `loom.chunks`),
-`LOOM_CH_REPLICATED_MERGETREE` (the table engine) and, for the codec of the vector tables,
+`LOOM_CH_REPLICATED_MERGETREE` (the table engine), for the governance group
+`LOOM_STORAGE_AUTHORITY` (whether `loom.code_repos` holds the fetch token) and, for the codec of the vector tables,
 whether the ClickHouse user may turn on `enable_quantized_codec` and
 `allow_suspicious_codecs` ([gated
 settings](../architecture/clickhouse.md#gated-clickhouse-settings)). The restore refuses a

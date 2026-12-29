@@ -939,17 +939,17 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
             print(
                 f"would send: {structure_statement(copies, dest, restore_id=restore_id)}, {codecs}"
             )
+            if pg_code_repos.TABLE in copies:
+                print(
+                    f"would send, where the copy of {pg_code_repos.TABLE} lacks the fetch token: "
+                    f"ALTER TABLE {pg_code_repos.TABLE} DROP COLUMN {pg_code_repos.TOKEN}"
+                )
             print(
                 "would exchange each table a migration sets the block-number columns on for "
                 "its copy where the copy lacks them (EXCHANGE TABLES <table> AND <copy>), give "
                 "each other table the TTL its copy carries (ALTER TABLE <table> MODIFY TTL "
                 "<ttl>), then send DROP TABLE IF EXISTS <copy> SYNC for each copy"
             )
-            if pg_code_repos.TABLE in copies:
-                print(
-                    f"would send, where the copy of {pg_code_repos.TABLE} lacks the fetch token: "
-                    f"ALTER TABLE {pg_code_repos.TABLE} DROP COLUMN {pg_code_repos.TOKEN}"
-                )
         restore_id = f"loom-restore-{group}-<id>"
         print(f"would send: {restore_statement(tables, dest, restore_id=restore_id)}, {codecs}")
         if group == "governance":
@@ -1224,6 +1224,8 @@ async def _restore_group(
 def _restore_failure(error: str, head: int) -> str:
     """What a group's failed `RESTORE` prints: ClickHouse's `error` and, where it names
     something the target can change, what lets the next run restore."""
+    from server.core import pg, pg_code_repos
+
     again = f"DROP DATABASE {database()} SYNC, and run the restore again"
     if (m := _NOT_IN_BACKUP.search(error)) is not None:
         return (
@@ -1238,6 +1240,13 @@ def _restore_failure(error: str, head: int) -> str:
         )
     if "different definition" in error:
         m = _DIFFERENT_TABLE.search(error)
+        registry = pg_code_repos.TABLE.partition(".")[2]
+        if m and m[1].rpartition(".")[2] == registry and not pg.enabled():
+            return (
+                f"{error}: the backup was taken under the Postgres authority, where Postgres "
+                f"holds the head of {m[1]}: set LOOM_STORAGE_AUTHORITY=postgres and "
+                f"LOOM_PG_DSN to the Postgres restored with this backup, {again}"
+            )
         return (
             f"{error}: the definition of {m[1] if m else 'a table'} in the backup differs "
             f"from the one this build's migrations create at head {head}. They shape it from "
