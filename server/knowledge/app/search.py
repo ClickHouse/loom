@@ -464,8 +464,9 @@ def _leg(q: HybridSearchQuery, plain: leg_work.SearchLeg) -> leg_work.SearchLeg:
 async def _ranked_by_vector(q: HybridSearchQuery, ch: _CHClient, record: bool) -> list[ChunkHit]:
     """`hybrid_search`'s reads: its page, and beside it, each a count of its own, the count
     of what the audience cut (`_cut_nearest`), that of the shadow rows it withheld for
-    their label (`_label_nearest`) and that of the answer's cut, so a count that fails
-    leaves the others standing."""
+    their label (`_label_nearest`), that of the answer's cut (`_count_cut` with `carried`)
+    and that of the shadow rows labelled with it (`_count_asker_labels`), so a count that
+    fails leaves the others standing."""
     page = _vector_page(
         dataclasses.replace(q, audience_withheld=(), counts_labels=False, answer_cut=()),
         ch,
@@ -561,9 +562,19 @@ async def _cut_nearest_sent(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHi
     """`_cut_nearest` of the answer's cut, in a count apart from the request, sent only
     when the ClickHouse pool has a free slot for each of the statements it sends at once
     (`_cut_slots`); None when it has not. The label scope of the cut is the one the
-    counts beside the search's other legs share (`namespace_labels.shared_scope`)."""
-    await namespace_labels.shared_scope(q.org, q.audience_withheld)
-    if not pool_has_room(await _cut_slots(q)):
+    counts beside the search's other legs share (`namespace_labels.shared_scope`), loaded,
+    as `_cut_nearest` reads, under the request's query tag with a step of its own, in a run
+    of the vector leg of its own, its statements stopped when its task is cancelled."""
+    with (
+        query_step_tag("audience_count"),
+        stops_when_cut(),
+        leg_work.search_leg(_leg(q, "knowledge_vector")),
+    ):
+        # For its lock and its unverified note: `_cut_slots` and the read take the scope
+        # from the memo it fills.
+        await namespace_labels.shared_scope(q.org, q.audience_withheld)
+        slots = await _cut_slots(q)
+    if not pool_has_room(slots):
         return None
     return await _cut_nearest(q, ch)
 
@@ -674,6 +685,8 @@ async def _cut_ranked(
         q, namespaces=q.answer_cut, audience_withheld=(), counts_labels=False, answer_cut=()
     )
     with query_step_tag("audience_count"), stops_when_cut(), leg_work.search_leg(run):
+        # For its lock and its unverified note: `cut_where` takes the scope from the memo
+        # it fills.
         await namespace_labels.shared_scope(cut.org, cut.namespaces)
         where, params = await cut_where(cut)
         return await rank_in(cut, where, params)
@@ -1819,7 +1832,8 @@ async def lexical_search(
     cosine distance so fusion has both legs for every candidate; with
     `q.rows_after_fusion` the hits are keys and scores in that order, and no row is
     read. Returns [] when the query has no tokens or the corpus statistics are cold
-    (no avgdl yet)."""
+    (no avgdl yet). Under an assistant answer's cut, what its audience withheld is counted
+    beside the ranking into the answer alone (`answer_counted`)."""
     if not q.tokens or not q.idfs or len(q.idfs) != len(q.tokens) or q.avgdl <= 0:
         return []
     # Imported here: the leg's module reads this one's query, hit and filters.

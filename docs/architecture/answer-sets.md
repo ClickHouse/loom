@@ -144,7 +144,8 @@ Those reads run apart from the call (`coverage_tally.apart`): their label scopes
 checks and item loads use memos of their own, with the whole item budget, they serve,
 pool and note nothing, and a check in one that could not verify counts nothing and
 leaves the call's answer verified. The counts beside the legs of one document search,
-which run at once, share those memos and build each label scope once between them
+which run at once, share their label scopes and gate checks, each count still loading
+items in a memo of its own, and build each label scope once between them
 (`namespace_labels.counts_share_scopes`, `shared_scope`): the token's own scope over
 the cut, and the one judged for the asker, each with one gate check per label namespace
 and one read of their incarnations. A count that takes a scope another count built

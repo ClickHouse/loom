@@ -5,25 +5,26 @@ none of them, and count each document ranked ahead of the last row they serve un
 `audience` alone; a postings ranking leaves them to the count beside it, which ranks
 them from their text; the keyword leg ranks each once and counts against the page it
 serves; the vector leg ranks them in a read of their own, through their vector index
-where the request may read it, and counts those at or nearer than its page's last hit;
-a search of several passes counts them once, against the page its passes serve
-together; a statement that does not rank (`search._where`) never reads them; and a count
-that fails, runs past the wait once the page is read or is not sent for want of a free
-pool slot, cut namespaces past the cap or in a named set, or an active mirrored or
-observed source in the namespaces a search reads for an audience, whose copies no count
-covers, mark the tally. Under an assistant answer's token the answer's cut is ranked the
-same way beside the page and counted into the answer alone, by a request of the answer's
-org and token alone, by the vector leg and by the legs ranked by words or by date, a
-literal search's included; beside it, the rows the token's label check leaves out for a
-label set naming a namespace of that cut are judged for the asker and counted into the
-answer alone under `label`, none for a cut that names no label set; a count of it that
-is not sent, fails or runs past the wait counts and marks nothing. Each leg of a fused
-search ranks those against the page the search serves, not its wider pool, and the word
-leg ranks one page for them, not the two it ranks for its own page; a deeper fetch
-counts none of them again, and the counts beside the legs of one search build the
-token's scope of the cut and the scope judged for the asker once each. That count runs apart from the request: a cut whose label set carries items leaves the op's reply, its
-coverage block and per-item entry, and what the request noted as they were without it,
-and one whose check could not verify counts nothing and leaves the answer verified.
+where the request may read it, and counts those at or nearer than its page's last hit; a
+search of several passes counts them once, against the page its passes serve together; a
+statement that does not rank (`search._where`) never reads them; and a count that fails,
+runs past the wait once the page is read or is not sent for want of a free pool slot,
+cut namespaces past the cap or in a named set, or an active mirrored or observed source
+in the namespaces a search reads for an audience, whose copies no count covers, mark the
+tally. Under an assistant answer's token the answer's cut is ranked the same way beside
+the page and counted into the answer alone, by a request of the answer's org and token
+alone, by the vector leg and by the legs ranked by words or by date, a literal search's
+included; beside it, the rows the token's label check leaves out for a label set naming
+a namespace of that cut are judged for the asker and counted into the answer alone under
+`label`, none for a cut that names no label set; a count of it that is not sent, fails
+or runs past the wait counts and marks nothing. Each leg of a fused search ranks those
+against the page the search serves, not its wider pool, and the word leg ranks one page
+for them, not the two it ranks for its own page; a deeper fetch counts none of them
+again, and the counts beside the legs of one search build the token's scope of the cut
+and the scope judged for the asker once each. That count runs apart from the request: a
+cut whose label set carries items leaves the op's reply, its coverage block and per-item
+entry, and what the request noted as they were without it, and one whose check could not
+verify counts nothing and leaves the answer verified.
 
 A defect these fail on: a row of a cut namespace served, a cut namespace bound in an
 unranked read or a postings ranking, a postings ranking that takes a key set for them, a
@@ -31,19 +32,19 @@ cut namespace ranked by both keyword rankings or counted against a part's own pa
 audience-held copy counted under a copy reason too, a row past the served head counted,
 the cut read reading text or under the request's query tag, a pass counted against its
 own short page or a shallower fetch, a count made before the passes end, a failed count
-that fails the page or leaves the leg reading as counted, a failed label count that drops
-the cut's count or the reverse, a page that waits for the label scope only the label count
-reads, a slow cut read the page waits for without end or one sent into a full pool, a
-failed count named for copies it never held, a copy of a cut namespace left out of its count, mirrored registrations asked again
-by each search of one answer, a native withheld document counted, the rewrite leg
-ranking the cut, a search by words or by date that counts none of the answer's cut, a
-row labelled with the answer's cut served, uncounted or counted for an asker who does
-not read its label or whose token's gate check of it could not verify, a fused leg's
-count of the answer ranked against its pool, a word leg's count of more rows than its
-page holds, a leg's count that builds a label scope another leg's count built, a deeper
-fetch that counts the answer again,
-or cut namespaces past the cap or in a named set or mirrored copies
-lost to the audience dropped without a mark."""
+that fails the page or leaves the leg reading as counted, a failed label count that
+drops the cut's count or the reverse, a page that waits for the label scope only the
+label count reads, a slow cut read the page waits for without end or one sent into a
+full pool, a failed count named for copies it never held, a copy of a cut namespace left
+out of its count, mirrored registrations asked again by each search of one answer, a
+native withheld document counted, the rewrite leg ranking the cut, a search by words or
+by date that counts none of the answer's cut, a row labelled with the answer's cut
+served, uncounted or counted for an asker who does not read its label or whose token's
+gate check of it could not verify, a fused leg's count of the answer ranked against its
+pool, a word leg's count of more rows than its page holds, a leg's count that builds a
+label scope another leg's count built, a deeper fetch that counts the answer again, or
+cut namespaces past the cap or in a named set or mirrored copies lost to the audience
+dropped without a mark."""
 
 from __future__ import annotations
 
@@ -1987,6 +1988,27 @@ class _BothScans(_NearestScans):
         return await super().query_all(sql, params, **kw)
 
 
+def _both_store() -> _BothScans:
+    """The chunks of `WORDED`, each with a distance too: the cut's doc/1 is nearer and
+    scores higher than the page's second hit, doc/2 neither; `k`'s shadow rows doc/w1 and
+    doc/w2 likewise."""
+    rows = [
+        {**row, "distance": distance}
+        for row, distance in zip(WORDED, (0.1, 0.3, 0.5, 0.6, 0.7, 0.8, 0.2, 0.9), strict=True)
+    ]
+    return _BothScans(
+        *rows,
+        {**_worded("k~derived", "doc/w1", "2024-03-09 12:00:00", 8.7), "distance": 0.2},
+        {**_worded("k~derived", "doc/w2", "2024-01-01 09:00:00", 0.5), "distance": 0.9},
+    )
+
+
+def _fused_answer_query(cut: coverage_tally.AnswerCut) -> search.HybridSearchQuery:
+    """The query of each leg of a fused search for a page of two under `cut`."""
+    q = _keyword(answer_cut=cut.names)
+    return dataclasses.replace(q, top_k=20, page_k=2, rows_after_fusion=True)
+
+
 async def test_the_counts_beside_a_fused_searchs_legs_build_each_label_scope_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2018,22 +2040,12 @@ async def test_the_counts_beside_a_fused_searchs_legs_build_each_label_scope_onc
     monkeypatch.setattr(namespace_labels, "_removals", no_removals)
     monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
     monkeypatch.setattr("server.auth.context.current_auth", lambda: ANSWER_TOKEN)
-    rows = [
-        {**row, "distance": distance}
-        for row, distance in zip(WORDED, (0.1, 0.3, 0.5, 0.6, 0.7, 0.8, 0.2, 0.9), strict=True)
-    ]
-    store = _BothScans(
-        *rows,
-        {**_worded("k~derived", "doc/w1", "2024-03-09 12:00:00", 8.7), "distance": 0.2},
-        {**_worded("k~derived", "doc/w2", "2024-01-01 09:00:00", 0.5), "distance": 0.9},
-    )
+    store = _both_store()
     cut_names = frozenset({"s", "j"})
     for shared in (True, False):
         built.clear()
         cut = coverage_tally.AnswerCut("acme", "ans-1", ("s", "j"))
-        q = dataclasses.replace(
-            _keyword(answer_cut=cut.names), top_k=20, page_k=2, rows_after_fusion=True
-        )
+        q = _fused_answer_query(cut)
         block = namespace_labels.counts_share_scopes() if shared else contextlib.nullcontext()
         with coverage_tally.carrying(cut), coverage_tally.collect() as tally, block:
             await asyncio.gather(
@@ -2044,6 +2056,73 @@ async def test_the_counts_beside_a_fused_searchs_legs_build_each_label_scope_onc
         counts = 1 if shared else 2
         assert built.count((None, ("j", "s"))) == counts, "the token's scope of the cut"
         assert built.count((cut_names, ("k",))) == counts, "the scope judged for the asker"
+
+
+@pytest.mark.parametrize("readable", [True, False], ids=["readable", "unreadable"])
+async def test_the_cut_counts_of_a_fused_search_whose_cut_label_state_is_unread_count_nothing(
+    monkeypatch: pytest.MonkeyPatch, readable: bool
+) -> None:
+    """Through the request's label scope loader over stores faked here, the vector and word
+    legs of a fused search count the answer's cut at once, under `counts_share_scopes`, and
+    take the token's scope over the cut in turn: where the label state of the cut's
+    shadows can be read, each counts doc/1; where it cannot, the scope serves no shadow row
+    and says so (`LabelScope.shadows_unread`) with no check noted unverified, and neither
+    count counts, the one that took the scope from the memo too, and the request's answer
+    stays verified. Fails when a count whose scope may have missed the cut's shadow rows
+    counts what the rest of the cut holds."""
+    from server.auth import authz
+    from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSets
+
+    cut_shadows = {"s~derived", "j~derived"}
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        if not readable and cut_shadows.intersection(shadows):
+            raise namespace_labels.LabelStateUnavailable()
+        return {s: ShadowSets() for s in shadows}
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool:
+        return name == "k"
+
+    async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        return {n: NamespaceLabelFacts() for n in names}
+
+    async def plain(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
+        return LabelScope(targets=targets, org=org)
+
+    async def no_removals(org: str) -> tuple[()]:
+        return ()
+
+    _nothing_withheld(monkeypatch)
+    monkeypatch.setattr(lexical_leg.knowledge_bm25, "postings_namespaces", _no_postings)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(namespace_labels, "facts", facts)
+    monkeypatch.setattr(namespace_labels, "_scope", plain)
+    monkeypatch.setattr(namespace_labels, "_removals", no_removals)
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: ANSWER_TOKEN)
+    request_work.begin()
+    store = _both_store()
+    found: list[set[Any]] = []
+    for leg in (search.hybrid_search, search.lexical_search):
+        # Each leg's count alone, then both at once beside one another.
+        cut = coverage_tally.AnswerCut("acme", "ans-1", ("s", "j"))
+        with coverage_tally.carrying(cut), coverage_tally.collect() as tally:
+            with namespace_labels.counts_share_scopes():
+                await leg(_fused_answer_query(cut), ch=store)
+        assert tally.counts() == {}
+        found.append(cut.found)
+    both = coverage_tally.AnswerCut("acme", "ans-1", ("s", "j"))
+    with coverage_tally.carrying(both), coverage_tally.collect() as tally:
+        q = _fused_answer_query(both)
+        with namespace_labels.counts_share_scopes():
+            await asyncio.gather(
+                search.hybrid_search(q, ch=store), search.lexical_search(q, ch=store)
+            )
+    assert tally.counts() == {}
+    counted = {("s", "doc/1")} if readable else set()
+    assert found == [counted, counted] and both.found == counted
+    assert not fail_closed.answered_unverified()
 
 
 @pytest.mark.parametrize("mode", ["semantic", "hybrid"])
