@@ -18446,9 +18446,9 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
 }
 
 export interface DecisionSwitchPreview {
-  /** Decisions mined from the source's copies that a person confirmed, pinned or edited, or whose outcome was recorded. A widening moves them into the namespace with */
+  /** Decisions mined from the source's copies that a person confirmed, pinned or edited, or whose outcome was recorded. */
   move?: number;
-  /** Decisions mined from the source's copies that nobody reviewed. A widening removes them and the namespace's copies are mined again; a narrowing retires them with */
+  /** Decisions mined from the source's copies that nobody reviewed. */
   retire?: number;
 }
 

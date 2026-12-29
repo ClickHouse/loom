@@ -29,7 +29,8 @@ SCOPE_RELATIONS: Final[tuple[ScopeRelation, ...]] = ("restates", "revises")
 # one said earlier: `restates` and `revises` between the decisions of two scopes,
 # `supersedes` between two versions of one decision.
 CHAIN_RELATIONS: Final = (*SCOPE_RELATIONS, "supersedes")
-_NONE_MOVED: Final[Mapping[str, str]] = MappingProxyType({})
+# The `moved` of a call that moves no decision.
+NONE_MOVED: Final[Mapping[str, str]] = MappingProxyType({})
 
 
 @dataclass(frozen=True, slots=True, order=True)
@@ -73,7 +74,7 @@ def merged(
     stored: Iterable[ScopeLink],
     add: Iterable[ScopeLink] = (),
     drop: Collection[str] = (),
-    moved: Mapping[str, str] = _NONE_MOVED,
+    moved: Mapping[str, str] = NONE_MOVED,
 ) -> list[ScopeLink]:
     """The scope links a decision keeps: those it holds, a link to a decision of `moved`
     (the address it had -> the one it has now) naming its new address by the same
@@ -120,6 +121,7 @@ def link_set(
 __all__ = [
     "CHAIN_RELATIONS",
     "DECISION_LINKS_MIGRATION",
+    "NONE_MOVED",
     "SCOPE_RELATIONS",
     "ScopeLink",
     "ScopeRelation",

@@ -29,7 +29,6 @@ import logging
 from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from types import MappingProxyType
 from typing import Final
 
 from server.core.background import bounded_gather
@@ -43,7 +42,7 @@ from server.memory.app import decision_current, decision_gates
 from server.memory.app.decision_lineage import memory_key_of, served
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import decision_lineage_links as lineage_links
-from server.memory.domain.decision_lineage_links import ScopeLink
+from server.memory.domain.decision_lineage_links import NONE_MOVED, ScopeLink
 from server.memory.domain.decision_versions import stamp_of
 from server.memory.domain.lineage import EXTRACTOR_WRITER, LineageEdge
 from server.memory.store import KindRecord, MemoryRow, memory_rows_by_identity_keys
@@ -56,7 +55,6 @@ log = logging.getLogger(__name__)
 LEASE_WAIT_S: Final = 5.0
 # not a setting: the sets one event sends at once
 SENDS_AT_ONCE: Final = 8
-_NONE_MOVED: Final[Mapping[str, str]] = MappingProxyType({})
 
 
 async def ready() -> bool:
@@ -133,7 +131,7 @@ async def link_set(
     *,
     add: Iterable[ScopeLink] = (),
     drop: Collection[str] = (),
-    moved: Mapping[str, str] = _NONE_MOVED,
+    moved: Mapping[str, str] = NONE_MOVED,
     without: Collection[str] = (),
 ) -> list[LineageLink]:
     """The whole lineage link set of the decision `row` heads. Its scope links are those
@@ -197,7 +195,7 @@ class Held:
         *,
         add: Iterable[ScopeLink] = (),
         drop: Collection[str] = (),
-        moved: Mapping[str, str] = _NONE_MOVED,
+        moved: Mapping[str, str] = NONE_MOVED,
         without: Collection[str] = (),
         erase: bool = False,
     ) -> list[LineageLink]:
@@ -228,7 +226,7 @@ async def _send_whole(
     *,
     add: Iterable[ScopeLink] = (),
     drop: Collection[str] = (),
-    moved: Mapping[str, str] = _NONE_MOVED,
+    moved: Mapping[str, str] = NONE_MOVED,
     without: Collection[str] = (),
     erase: bool = False,
 ) -> list[LineageLink]:
@@ -277,7 +275,7 @@ async def _assert(
     *,
     add: Iterable[ScopeLink] = (),
     drop: Collection[str] = (),
-    moved: Mapping[str, str] = _NONE_MOVED,
+    moved: Mapping[str, str] = NONE_MOVED,
     erase: bool = False,
     wait_s: float = LEASE_WAIT_S,
     memory_id: str | None = None,
@@ -482,7 +480,7 @@ async def _relink_holders(
             and ref.namespace == holder_ns
         )
     drop: Collection[str] = gone.keys()
-    moved: Mapping[str, str] = _NONE_MOVED
+    moved: Mapping[str, str] = NONE_MOVED
     if moved_to:
         drop, moved = (), {a: decision_address(moved_to, k) for a, k in gone.items()}
     ordered = sorted(holders)
@@ -512,8 +510,9 @@ async def erase_purged(
     """Delete every lineage link row of each purged decision of `memory_keys`, under the
     lease of the row each held (`memory_ids`, read before its rows went), then send the
     set of every decision whose `restates` or `revises` link names one of them, with
-    `erase`, under its lease (`_relink_holders`): without that link, or, for decisions a
-    move put in `moved_to`, with the link naming them there. The caller holds the leases
+    `erase`, under its lease (`_relink_holders`): without that link, or, with `moved_to`,
+    the namespace that holds each purged decision once its rows here are gone, with the
+    link naming it there. The caller holds the leases
     whose memory ids `leased` names, and none of those is taken again. The keys whose
     rows are gone, each with no rows to delete before the link writers ran; a key whose
     delete failed (its lease busy, the gates closed, a write error) is left out, so the

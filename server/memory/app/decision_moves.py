@@ -8,7 +8,11 @@ switch sends, while a decision a person stood behind moves into the collection w
 memory id, key and history (`move`). The dry run of the switch counts both from lineage
 (`dry_run`). Only a decision every live or kept edge of which comes from the source's
 documents is counted, retired or moved: one another source also supports stays where it
-is.
+is. In the mirror a document is its source's by the source's id, which ends its address,
+so the decisions of an earlier source of the same name stay where they are. A decision a
+person stood behind moves only while one of those documents has a copy, in the mirror or
+sent to the collection: one whose items all left before the switch stays in the mirror,
+read by no one, as the switch carries none of them to the collection's readers.
 
 A move holds the decision's review lease from its first copy to the source's purge, so a
 review, an attestation, a placement, the cascade or mining waits for it; a widening's move
@@ -60,7 +64,8 @@ from server.core import pg
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads, get_client, own_write_reads
 from server.core.errors import OverloadedError
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.knowledge.app import document_state
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, mirror_uri_suffix
 from server.memory.app import (
     decision_current,
     decision_gates,
@@ -270,10 +275,10 @@ class Moved:
     none of it, else why it stopped: `busy` (a lease, a pending send, a write since the
     copy, or a removed copy's history still being deleted at the target), `refused`,
     `gone` (no row at the source and no copy at the target), `stays` (a widening's move
-    found the decision, under its lease, no longer served, no longer the source's alone
-    or no longer one a person stands behind), `purging` (a purge, of the source or of a
-    copy left at the target, not yet confirmed), `failed`, or `later` (past the call's
-    budget)."""
+    found the decision, under its lease, no longer served, no longer the source's alone,
+    no longer one a person stands behind or with none of its documents' copies left),
+    `purging` (a purge, of the source or of a copy left at the target, not yet
+    confirmed), `failed`, or `later` (past the call's budget)."""
 
     memory_key: str
     left: str = ""
@@ -284,12 +289,40 @@ class Widened:
     """What a widening did with a source's decisions: the keys retired, moved, and left
     with the reason (`Moved.left`'s). A decision found no longer the source's alone, no
     longer served or, at its move, no longer one a person stands behind (`stays`) is left
-    in the mirror, where the cascade judges it as the source's copies there retire; one
-    with no row anywhere (`gone`) leaves nothing to move. Neither is in any list."""
+    in the mirror, where the cascade judges it as the source's copies there retire, and
+    so is one a person stands behind none of whose documents has a copy, in the mirror or
+    sent to the collection; one with no row anywhere (`gone`) leaves nothing to move. None
+    of them is in any list."""
 
     retired: list[str] = field(default_factory=list)
     moved: list[str] = field(default_factory=list)
     left: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class _Docs:
+    """A source's documents in one store, as the decisions mined from them cite them: those
+    of `namespace` the source `name` wrote and, in its mirror, only those whose address
+    ends in `suffix`, its id's (`mirror_uri_suffix`): there a document is its source's by
+    the source's id, so a later source of the same name owns none of an earlier one's."""
+
+    namespace: str
+    name: str
+    suffix: str = ""
+
+    def cite(self, edge: LineageEdge) -> bool:
+        """Whether `edge` cites one of these documents."""
+        return (
+            edge.doc_namespace == self.namespace
+            and edge.source_name == self.name
+            and edge.source_uri.endswith(self.suffix)
+        )
+
+
+def _docs(namespace: str, name: str, source_id: str) -> _Docs:
+    """The documents of the source `name` in `namespace`, its mirror when `source_id` is
+    given."""
+    return _Docs(namespace, name, mirror_uri_suffix(source_id) if source_id else "")
 
 
 @dataclass(frozen=True, slots=True)
@@ -318,10 +351,6 @@ def _key(namespace: str, memory_key: str) -> MemoryKey:
     return (namespace, *EXTRACTOR_WRITER, memory_key)
 
 
-def _of_source(edge: LineageEdge, namespace: str, source_name: str) -> bool:
-    return edge.doc_namespace == namespace and edge.source_name == source_name
-
-
 async def _heads(
     org: str, namespace: str, keys: Collection[str], *, tombstoned: bool = True
 ) -> dict[str, MemoryRow]:
@@ -338,20 +367,21 @@ async def _heads(
     return {idents[i]: row for i, row in rows.items()}
 
 
-async def _source_keys(org: str, namespace: str, source_name: str) -> list[str]:
-    """The keys of the extractor's decisions of `namespace` with a live or kept edge from
-    a document of `source_name` there."""
+async def _source_keys(org: str, docs: _Docs) -> list[str]:
+    """The keys of the extractor's decisions of `docs.namespace` with a live or kept edge
+    from one of `docs`."""
     with decision_reads(), own_write_reads():
-        return await store.source_keys(org, namespace, source_name, SUPPORTING_STATES)
+        return await store.source_keys(
+            org, docs.namespace, docs.name, SUPPORTING_STATES, uri_suffix=docs.suffix
+        )
 
 
-async def _judge(
-    org: str, namespace: str, source_name: str, keys: Collection[str]
-) -> dict[str, _Judged]:
-    """Each of `keys` whose extractor head in `namespace` is served and holds a live or
-    kept own edge, every one of which comes from the source's documents there, with why
-    it is frozen (`decision_frozen_reason`; `unknown` when the author of its content was
-    not read, which keeps it)."""
+async def _judge(org: str, docs: _Docs, keys: Collection[str]) -> dict[str, _Judged]:
+    """Each of `keys` whose extractor head in `docs.namespace` is served and holds a live
+    or kept own edge, every one of which cites one of `docs`, with why it is frozen
+    (`decision_frozen_reason`; `unknown` when the author of its content was not read,
+    which keeps it)."""
+    namespace = docs.namespace
     heads = await _heads(org, namespace, keys, tombstoned=False)
     wanted = {k: _key(namespace, k) for k, row in heads.items() if served(row)}
     if not wanted:
@@ -366,7 +396,7 @@ async def _judge(
             for e in own_edges(str(row.memory_id), edges.get(m, []))
             if e.state in SUPPORTING_STATES
         ]
-        if own and all(_of_source(e, namespace, source_name) for e in own):
+        if own and all(docs.cite(e) for e in own):
             standing[k] = (row, own)
     if not standing:
         return {}
@@ -386,14 +416,39 @@ async def _judge(
     return out
 
 
-async def dry_run(org: str, namespace: str, source_name: str) -> MoveCounts:
+async def _carried(
+    org: str, docs: _Docs, judged: Mapping[str, _Judged], *, sent_to: str = ""
+) -> dict[str, _Judged]:
+    """`judged` without each decision a person stands behind none of whose documents has
+    a copy now: live in `docs.namespace` or, with `sent_to`, at the address the switch
+    sends it to there (its address without `docs.suffix`). Its items left before the
+    switch, which takes none of them to new readers, so it neither moves nor retires."""
+    uris = {e.source_uri for j in judged.values() if j.frozen for e in j.edges}
+    if not uris:
+        return dict(judged)
+    with decision_reads():
+        here = await document_state.head_facts(org, docs.namespace, uris)
+        live = {uri for uri, head in here.items() if not head.deleted}
+        if sent_to and (rest := uris - live):
+            sent = {uri.removesuffix(docs.suffix): uri for uri in rest}
+            there = await document_state.head_facts(org, sent_to, sent)
+            live |= {sent[uri] for uri, head in there.items() if not head.deleted}
+    return {
+        k: j
+        for k, j in judged.items()
+        if not j.frozen or any(e.source_uri in live for e in j.edges)
+    }
+
+
+async def dry_run(org: str, namespace: str, source_name: str, *, source_id: str = "") -> MoveCounts:
     """What a switch of the path of the source `source_name`, whose documents live in
-    `namespace`, does with the decisions mined from them, counted from their live and
-    kept edges from those documents, the rule a widening retires and moves by: `move`
-    those a person confirmed, pinned or edited (or whose author was not read), `retire`
-    the others. A count of this moment: mining changes it."""
-    keys = await _source_keys(org, namespace, source_name)
-    judged = await _judge(org, namespace, source_name, keys)
+    `namespace` (its mirror when `source_id`, its id, is given), does with the decisions
+    mined from them, counted from their live and kept edges from those documents, the
+    rule a widening retires and moves by: `move` those a person confirmed, pinned or
+    edited (or whose author was not read) while one of those documents has a copy,
+    `retire` the unreviewed. A count of this moment: mining changes it."""
+    docs = _docs(namespace, source_name, source_id)
+    judged = await _carried(org, docs, await _judge(org, docs, await _source_keys(org, docs)))
     move = sum(1 for j in judged.values() if j.frozen)
     return MoveCounts(move=move, retire=len(judged) - move)
 
@@ -413,9 +468,7 @@ async def _audit(inp: Any) -> None:
     )
 
 
-async def _retire(
-    org: str, namespace: str, source_name: str, memory_key: str, memory_id: str
-) -> str:
+async def _retire(org: str, docs: _Docs, memory_key: str, memory_id: str) -> str:
     """Retire one unreviewed decision under its review lease, read again there: its live
     own edges dropped first, so its tombstone never reads as a person's delete, then the
     row withdrawn at the version read (no refusal, so the new scope may mine the same
@@ -427,8 +480,9 @@ async def _retire(
     from server.memory.api.models_crud import MemoryDeleteVersionInput
     from server.memory.app.handlers import handle_memory_delete_version
 
+    namespace = docs.namespace
     async with review_lease(org, memory_id):
-        judged = (await _judge(org, namespace, source_name, [memory_key])).get(memory_key)
+        judged = (await _judge(org, docs, [memory_key])).get(memory_key)
         if judged is None:
             return "stays"
         if str(judged.row.memory_id) != memory_id:
@@ -461,7 +515,7 @@ async def _retire(
 
 
 async def _retire_judged(
-    org: str, namespace: str, source_name: str, judged: Mapping[str, _Judged], *, until: float
+    org: str, docs: _Docs, judged: Mapping[str, _Judged], *, until: float
 ) -> tuple[list[str], dict[str, str]]:
     """Retire the unreviewed of `judged` (`_retire`), none started past `until`: the keys
     retired, and every other judged decision with what it is, `kept` (a person stands
@@ -472,7 +526,7 @@ async def _retire_judged(
         if time.monotonic() >= until:
             return "later"
         memory_id = str(judged[memory_key].row.memory_id)
-        return await _retire(org, namespace, source_name, memory_key, memory_id)
+        return await _retire(org, docs, memory_key, memory_id)
 
     unreviewed = sorted(k for k, j in judged.items() if not j.frozen)
     got = await bounded_gather(
@@ -482,7 +536,7 @@ async def _retire_judged(
     others: dict[str, str] = {k: "kept" for k, j in judged.items() if j.frozen}
     for k, outcome in zip(unreviewed, got, strict=True):
         if isinstance(outcome, BaseException):
-            log.warning("decision %s/%s not retired: %s", namespace, k, outcome)
+            log.warning("decision %s/%s not retired: %s", docs.namespace, k, outcome)
             others[k] = "left"
         elif outcome == "retired":
             retired.append(k)
@@ -875,16 +929,17 @@ async def _move_held(
     from_store: str,
     to_store: str,
     set_keys: Mapping[str, Any],
-    source_name: str | None,
+    docs: _Docs | None,
     until: float,
 ) -> tuple[dict[str, str], list[str]]:
     """Steps one to five of the moves of `heads` (key -> its source head), under their
-    review leases, which the caller holds: each read again there, and with `source_name`
-    judged again as a widening judges it (`_judge`), its target written (`_write_target`),
-    its link set sent, then the source purged at the version copied (`_purge`), which
-    names it in the target in each link another decision holds to it. Key -> '' for a
-    move done, else why it stopped; and the keys whose copy began and whose source's
-    deletes never ran, whose copy the caller removes."""
+    review leases, which the caller holds: each read again there, and with `docs`, the
+    source's documents, judged again as a widening judges it (`_judge`, `_carried`), its
+    target written (`_write_target`), its link set sent, then the source purged at the
+    version copied (`_purge`), which names it in the target in each link another
+    decision holds to it. Key -> '' for a move done, else why it stopped; and the keys
+    whose copy began and whose source's deletes never ran, whose copy the caller
+    removes."""
     leased = {str(h.memory_id) for h in heads.values()}
     now = await _heads(org, from_store, heads)
     out = {
@@ -893,10 +948,11 @@ async def _move_held(
         if k not in now or str(now[k].memory_id) != str(h.memory_id)
     }
     todo = {k: now[k] for k in heads if k not in out}
-    if source_name is not None:
-        # Placement, a person's delete or a review withdrawn since the widening's read
-        # keeps it in the source: it moves only while the rule a widening judges by holds.
-        judged = await _judge(org, from_store, source_name, todo)
+    if docs is not None:
+        # Placement, a person's delete, a review withdrawn or the last item gone since the
+        # widening's read keeps it in the source: it moves only while the rule a widening
+        # judges by holds.
+        judged = await _carried(org, docs, await _judge(org, docs, todo), sent_to=to_store)
         out |= {k: "stays" for k in todo if k not in judged or not judged[k].frozen}
         todo = {k: row for k, row in todo.items() if k not in out}
     there = await _heads(org, to_store, todo)
@@ -976,13 +1032,13 @@ async def _move_keys(
     to_store: str,
     set_keys: Mapping[str, Any],
     until: float,
-    source_name: str | None = None,
+    docs: _Docs | None = None,
 ) -> dict[str, str]:
     """`move` for each of `memory_keys`, their leases held together, with one purge of the
-    source for them all, each judged again under its lease with `source_name`
-    (`_move_held`); a copy that began and whose source's deletes never ran is then
-    removed under the same leases (`_remove_held_strays`), the key keeping why its move
-    stopped. Key -> '' for a move done, else why it stopped."""
+    source for them all, each judged again under its lease with `docs`, the source's
+    documents (`_move_held`); a copy that began and whose source's deletes never ran is
+    then removed under the same leases (`_remove_held_strays`), the key keeping why its
+    move stopped. Key -> '' for a move done, else why it stopped."""
     heads = await _heads(org, from_store, memory_keys)
     out = await _finish_gone(
         org,
@@ -1003,7 +1059,7 @@ async def _move_keys(
                 from_store=from_store,
                 to_store=to_store,
                 set_keys=set_keys,
-                source_name=source_name,
+                docs=docs,
                 until=until,
             )
             out |= moved
@@ -1043,24 +1099,28 @@ async def move(
     return Moved(memory_key, done[memory_key])
 
 
-async def widen(org: str, *, mirror: str, collection: str, source_name: str) -> Widened:
-    """A source of `collection` whose per-item copies lived in its `mirror` is now read by
-    the whole collection: its unreviewed decisions there retire, the others move into the
-    collection (`move`, `MOVES_A_PURGE` at a time, each judged again under its lease), a
-    move an earlier call left with no row at the mirror is purged there, and a copy an
-    earlier move left of a decision that stays in the mirror is removed, as the sync
-    worker; a decision whose copy is not yet removed is left `purging` and does not
-    retire. A repeat finishes what an earlier call left; what is not started within
-    `WIDEN_BUDGET_S` is left `later`. Nothing before every live server reads a scoped
-    decision key (`decision_gates.scope_ready`), when no decision is mined into a
-    mirror."""
+async def widen(
+    org: str, *, mirror: str, collection: str, source_name: str, source_id: str
+) -> Widened:
+    """The source `source_name` (id `source_id`) of `collection`, whose per-item copies
+    lived in its `mirror`, is now read by the whole collection: its unreviewed decisions
+    there retire, those a person stood behind move into the collection while one of
+    their documents has a copy (`move`, `MOVES_A_PURGE` at a time, each judged again
+    under its lease), a move an earlier call left with no row at the mirror is purged
+    there, and a copy an earlier move left of a decision that stays in the mirror is
+    removed, as the sync worker; a decision whose copy is not yet removed is left
+    `purging` and does not retire. A repeat finishes what an earlier call left; what is
+    not started within `WIDEN_BUDGET_S` is left `later`. Nothing before every live server
+    reads a scoped decision key (`decision_gates.scope_ready`), when no decision is mined
+    into a mirror."""
     out = Widened()
     if not await decision_gates.scope_ready():
         return out
     until = time.monotonic() + WIDEN_BUDGET_S
+    docs = _docs(mirror, source_name, source_id)
     with acting_as(SYNC_WORKER_ACTOR):
-        keys = await _source_keys(org, mirror, source_name)
-        judged = await _judge(org, mirror, source_name, keys)
+        keys = await _source_keys(org, docs)
+        judged = await _carried(org, docs, await _judge(org, docs, keys), sent_to=collection)
         unjudged = [k for k in keys if k not in judged]
         present = await _heads(org, mirror, unjudged)
         removing = await _remove_strays(
@@ -1073,7 +1133,7 @@ async def widen(org: str, *, mirror: str, collection: str, source_name: str) -> 
         # A decision whose copy is left in the collection does not retire yet: the retire
         # drops the edges by which the next widening finds it, and so the copy.
         retiring = {k: j for k, j in judged.items() if k not in removing}
-        out.retired, others = await _retire_judged(org, mirror, source_name, retiring, until=until)
+        out.retired, others = await _retire_judged(org, docs, retiring, until=until)
         out.left = dict.fromkeys(sorted(removing), "purging")
         out.left |= {k: why for k, why in others.items() if why != "kept"}
         gone = [k for k in unjudged if k not in present]
@@ -1101,7 +1161,7 @@ async def widen(org: str, *, mirror: str, collection: str, source_name: str) -> 
                 to_store=collection,
                 set_keys=WIDENED,
                 until=until,
-                source_name=source_name,
+                docs=docs,
             )
             out.moved += [k for k in chunk if not done[k]]
             out.left |= {k: why for k, why in done.items() if why not in ("", "stays", "gone")}

@@ -12,7 +12,8 @@ ClickHouse table of `DECISION_PURGE_TABLES`; then a residue check, of the Postgr
 too, and only for the keys with nothing left, once each one's lineage links are deleted
 under the review lease of the row it held (`decision_lineage_links.erase_purged`, which
 also sends the set of each decision that links to it without that link, or with the link
-naming it where a move put it), are the lineage edges written `deleted`. A key whose rows
+naming the namespace that holds it once its rows here are gone), are the lineage edges
+written `deleted`. A key whose rows
 are still readable (a running mutation, a fence that was busy, a delivery that landed
 during the deletes) or whose links were not deleted keeps its edges and is answered
 unconfirmed, for the caller's next call, as is the group while a content send of its
@@ -261,10 +262,10 @@ async def purge_keys(
     HeadsMoved names the keys that moved and the group deletes nothing. `leased`: the
     memory ids whose review leases the caller holds, the purged keys' or others': the
     link set of a purged decision, or of one holding a link to it, is sent under such a
-    lease, never by taking it again. `moved_to`: the namespace a move put the purged
-    decisions in, where a link another decision holds to one of them names it again
-    rather than being dropped (`decision_lineage_links.erase_purged`). Answers the keys
-    confirmed."""
+    lease, never by taking it again. `moved_to`: the namespace that holds each purged
+    decision once its rows here are gone, where a link another decision holds to one of
+    them names it again rather than being dropped (`decision_lineage_links.erase_purged`).
+    Answers the keys confirmed."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
     confirmed: list[MemoryKey] = []

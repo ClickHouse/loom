@@ -46,8 +46,16 @@ async def org(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> str:
 
 async def _widen(org: str) -> decision_moves.Widened:
     return await decision_moves.widen(
-        org, mirror=dm.STORE, collection=dm.COLLECTION, source_name=dm.SOURCE
+        org,
+        mirror=dm.STORE,
+        collection=dm.COLLECTION,
+        source_name=dm.SOURCE,
+        source_id=dm.SOURCE_ID,
     )
+
+
+async def _dry_run(org: str) -> decision_moves.MoveCounts:
+    return await decision_moves.dry_run(org, dm.STORE, dm.SOURCE, source_id=dm.SOURCE_ID)
 
 
 async def _record_rows(org: str, namespace: str, key: str) -> dict[str, int]:
@@ -68,9 +76,7 @@ async def test_a_widening_retires_the_unreviewed_and_moves_the_pinned_with_its_i
     from server.memory.app.handlers import handle_memory_get_by_id
 
     w = await dm.world(org)
-    assert await decision_moves.dry_run(org, dm.STORE, dm.SOURCE) == decision_moves.MoveCounts(
-        move=1, retire=1
-    )
+    assert await _dry_run(org) == decision_moves.MoveCounts(move=1, retire=1)
     versions = await dm.versions(org, dm.STORE, w.kept)
     records = await dm.records(org, dm.STORE, w.kept)
     assert len(versions) >= 2 and records  # the mined version and the pin
@@ -117,7 +123,7 @@ async def test_a_widening_retires_the_unreviewed_and_moves_the_pinned_with_its_i
     )
     assert "live" not in {e["state"] for e in await lineage.edges(org, memory_key=w.unreviewed)}
     assert {e["state"] for e in await lineage.edges(org, memory_key=w.other)} == {"live"}
-    assert await decision_moves.dry_run(org, dm.STORE, dm.SOURCE) == decision_moves.MoveCounts()
+    assert await _dry_run(org) == decision_moves.MoveCounts()
 
 
 async def test_a_repeat_after_the_copies_finishes_the_move_and_copies_nothing_twice(

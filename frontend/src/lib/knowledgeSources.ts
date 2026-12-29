@@ -7612,7 +7612,7 @@ export const ASSIGN_WORDS = {
   decisionsKept: (n: number) =>
     `${n.toLocaleString("en-US")} ${n === 1 ? "decision" : "decisions"} that people confirmed, pinned or recorded an outcome for ${n === 1 ? "is" : "are"} kept.`,
   // A count of 0 is left out; the caller asks for none when both are 0.
-  decisionsMove: (move: number, retire: number, noun: PlaceNoun) =>
+  decisionsSwitch: (move: number, retire: number, noun: PlaceNoun) =>
     `${[
       move === 0
         ? ""

@@ -1383,7 +1383,7 @@ def _record_row(
         "identity_agent": input.agent,
         "user_id": input.user_id,
         "session_id": input.session_id,
-        "record_json": json.dumps(record_json, sort_keys=True, default=str),
+        "record_json": stored_record_json(record_json),
         "status": status,
         "valid_at": input.valid_at,
         "valid_to": input.valid_to if ttl is None else now + timedelta(seconds=ttl),
@@ -1531,7 +1531,7 @@ def _restamped(
         status = change.status
         tombstoned_at = now if change.status == "tombstoned" else None
     return record_rewrites.Restamp(
-        record_json=json.dumps(dict(change.record_json), sort_keys=True, default=str),
+        record_json=stored_record_json(change.record_json),
         status=status,
         valid_to=held.row["valid_to"] if change.valid_to is UNSET else change.valid_to,
         tombstoned_at=tombstoned_at,
@@ -1695,9 +1695,9 @@ def restamped_record(record_json: Any, set_keys: Mapping[str, Any]) -> dict[str,
 
 
 def stored_record_json(record: Mapping[str, Any]) -> str:
-    """A record JSON as a copy stores it: keys sorted, any value JSON cannot hold as its
-    text."""
-    return json.dumps(record, sort_keys=True, default=str)
+    """A record JSON as the records store it: keys sorted, any value JSON cannot hold as
+    its text."""
+    return json.dumps(dict(record), sort_keys=True, default=str)
 
 
 async def copy_records(

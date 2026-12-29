@@ -805,7 +805,7 @@ async def handle_knowledge_source_worker_assign(
     if ack.acknowledged:
         # After the lease: a grant that landed since the readers were counted stamps it.
         await collection_wide_ack.recheck(plan.row)
-    if not plan.created and plan.row.access != MIRRORED_ACCESS:
+    if not plan.created and plan.row.access == NAMESPACE_ACCESS:
         await _move_decisions(plan.row)
     contract = (
         contract_view.view(
@@ -1128,7 +1128,11 @@ async def _move_decisions(row: KnowledgeSource) -> None:
             return
         with private_work():
             out = await decision_moves.widen(
-                row.org, mirror=mirror, collection=row.namespace, source_name=row.name
+                row.org,
+                mirror=mirror,
+                collection=row.namespace,
+                source_name=row.name,
+                source_id=row.source_id,
             )
     except Exception as e:  # noqa: BLE001 — the assignment is stored; its decisions stay put
         log.warning("source %s: decisions not moved: %s", row.name, e)
@@ -1223,7 +1227,9 @@ async def _switch_preview(plan: _Plan) -> dict[str, Any]:
         home = await mirrors.assigned_home(held)
         copies = await store.count_assigned_copies(held.org, home, held.source_id) if home else 0
         kept = (
-            await decision_moves.dry_run(held.org, home, held.name)
+            await decision_moves.dry_run(
+                held.org, home, held.name, source_id=held.source_id if mirrored else ""
+            )
             if home
             else decision_moves.MoveCounts()
         )

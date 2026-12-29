@@ -62,7 +62,11 @@ async def test_a_moved_decision_keeps_its_ids_in_the_authority(org: str) -> None
     assert rids
 
     out = await decision_moves.widen(
-        org, mirror=dm.STORE, collection=dm.COLLECTION, source_name=dm.SOURCE
+        org,
+        mirror=dm.STORE,
+        collection=dm.COLLECTION,
+        source_name=dm.SOURCE,
+        source_id=dm.SOURCE_ID,
     )
     assert (out.retired, out.moved, out.left) == ([w.unreviewed], [w.kept], {})
 

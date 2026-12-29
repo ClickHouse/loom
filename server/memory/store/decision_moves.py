@@ -41,6 +41,7 @@ FROM loom.decision_sources FINAL
 WHERE {_FROM} AND {EXTRACTOR_ROWS_SQL}
   AND doc_namespace = {{ns:String}}
   AND source_name = {{name:String}}
+  AND endsWith(source_uri, {{suffix:String}})
   AND state IN {{states:Array(String)}}
 ORDER BY memory_key
 LIMIT {{lim:UInt32}}"""
@@ -159,16 +160,19 @@ async def source_keys(
     source_name: str,
     states: Collection[str],
     *,
+    uri_suffix: str = "",
     ch: _CHClient | None = None,
 ) -> list[str]:
     """The keys of the extractor's decisions of `namespace` with an edge in one of `states`
-    from a document of `source_name` in that namespace."""
+    from a document of `source_name` in that namespace whose address ends in `uri_suffix`
+    (a mirrored source's id, by which a mirror's documents are its own)."""
     rows = await (ch or _default_client()).query_all(
         _SOURCE_KEYS,
         {
             "org": org,
             "ns": namespace,
             "name": source_name,
+            "suffix": uri_suffix,
             "states": sorted(states),
             "lim": SOURCE_KEYS_MAX,
         },

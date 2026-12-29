@@ -31,6 +31,11 @@ ORG = "acme"
 MIRROR = "acl-0123456789abcdef01234567"
 COLLECTION = "docs"
 SOURCE = "notes"
+SOURCE_ID = "33333333-3333-4333-8333-333333333333"
+# An earlier source of the same name, removed: its copies stay in the mirror under its id.
+EARLIER_ID = "55555555-5555-4555-8555-555555555555"
+# The source's documents in the mirror, as a widening reads them.
+DOCS = decision_moves._docs(MIRROR, SOURCE, SOURCE_ID)
 ID = "11111111-1111-4111-8111-111111111111"
 OTHER_ID = "44444444-4444-4444-8444-444444444444"
 KEY = "decision:0123456789abcdef~0123456789abcdef"
@@ -63,7 +68,7 @@ def _row(key: str = KEY, **over: Any) -> SimpleNamespace:
     return SimpleNamespace(**(base | over))
 
 
-def _edge(row: Any, uri: str = "page-1", **over: Any) -> LineageEdge:
+def _edge(row: Any, uri: str = f"page-1#{SOURCE_ID}", **over: Any) -> LineageEdge:
     base: dict[str, Any] = dict(
         org=ORG,
         key=decision_lineage.memory_key_of(row),
@@ -688,8 +693,8 @@ def test_edges_a_removed_copy_left_are_no_landed_copy(world: _World) -> None:
 
 @dataclass
 class _Lineage:
-    """Rows, edges, records and content authors of the source's decisions, and the
-    collection's heads and edges."""
+    """Rows, edges, records and content authors of the source's decisions, the
+    collection's heads and edges, and which documents have a copy in either."""
 
     rows: dict[str, Any] = field(default_factory=dict)
     edges: dict[str, list[LineageEdge]] = field(default_factory=dict)
@@ -697,6 +702,8 @@ class _Lineage:
     records: dict[str, str] = field(default_factory=dict)
     there: dict[str, Any] = field(default_factory=dict)
     there_edges: dict[str, list[LineageEdge]] = field(default_factory=dict)
+    gone: set[str] = field(default_factory=set)  # mirror addresses whose copy was deleted
+    sent: set[str] = field(default_factory=set)  # collection addresses holding a copy
 
 
 @pytest.fixture
@@ -704,12 +711,22 @@ def lineage(monkeypatch: pytest.MonkeyPatch) -> _Lineage:
     held = _Lineage()
     m = decision_moves
 
-    async def source_keys(org: str, namespace: str, name: str, states: Any, **_: Any) -> list:
+    async def source_keys(
+        org: str, namespace: str, name: str, states: Any, *, uri_suffix: str = "", **_: Any
+    ) -> list:
         return sorted(
             k
             for k, edges in held.edges.items()
-            if any(e.source_name == name and e.state in states for e in edges)
+            if any(
+                e.source_name == name and e.source_uri.endswith(uri_suffix) and e.state in states
+                for e in edges
+            )
         )
+
+    async def head_facts(org: str, namespace: str, uris: Any) -> dict[str, Any]:
+        if namespace == MIRROR:
+            return {u: SimpleNamespace(deleted=u in held.gone) for u in uris}
+        return {u: SimpleNamespace(deleted=False) for u in uris if u in held.sent}
 
     async def heads(idents: list[tuple], **kw: Any) -> dict[tuple, Any]:
         stored = {MIRROR: held.rows, COLLECTION: held.there}
@@ -736,6 +753,7 @@ def lineage(monkeypatch: pytest.MonkeyPatch) -> _Lineage:
     monkeypatch.setattr(m.decision_sources, "edges_of_decisions", edges_of)
     monkeypatch.setattr(m.decision_current, "held_versions_by_key", versions)
     monkeypatch.setattr(m.decision_sources, "content_authors", authors)
+    monkeypatch.setattr(m.document_state, "head_facts", head_facts)
     return held
 
 
@@ -770,7 +788,7 @@ def test_the_dry_run_counts_from_lineage(lineage: _Lineage) -> None:
     _decision(lineage, "gone", author=SYNC_WORKER_ACTOR, tombstoned_at="2030-01-01")
     earlier = _decision(lineage, "earlier", author=SYNC_WORKER_ACTOR)
     lineage.edges["earlier"] = [_edge(earlier, memory_id="an-earlier-id")]
-    got = asyncio.run(decision_moves.dry_run(ORG, MIRROR, SOURCE))
+    got = asyncio.run(decision_moves.dry_run(ORG, MIRROR, SOURCE, source_id=SOURCE_ID))
     assert got == decision_moves.MoveCounts(move=4, retire=3)
 
 
@@ -789,7 +807,9 @@ def test_a_widening_moves_nothing_before_the_fleet_reads_scoped_keys(
     monkeypatch.setattr(decision_moves.decision_gates, "scope_ready", closed)
     monkeypatch.setattr(decision_moves.store, "source_keys", refused)
     got = asyncio.run(
-        decision_moves.widen(ORG, mirror=MIRROR, collection=COLLECTION, source_name=SOURCE)
+        decision_moves.widen(
+            ORG, mirror=MIRROR, collection=COLLECTION, source_name=SOURCE, source_id=SOURCE_ID
+        )
     )
     assert got == decision_moves.Widened()
 
@@ -880,7 +900,9 @@ def widening(lineage: _Lineage, monkeypatch: pytest.MonkeyPatch) -> _Widening:
 
 def _widen() -> decision_moves.Widened:
     return asyncio.run(
-        decision_moves.widen(ORG, mirror=MIRROR, collection=COLLECTION, source_name=SOURCE)
+        decision_moves.widen(
+            ORG, mirror=MIRROR, collection=COLLECTION, source_name=SOURCE, source_id=SOURCE_ID
+        )
     )
 
 
@@ -909,6 +931,55 @@ def test_a_widening_retires_the_unreviewed_and_moves_the_rest(
         ("schema", COLLECTION),
         ("move", ["edited", "moved"], MIRROR, COLLECTION, {"scope": "", "origin_item": ""}),
     ]
+
+
+def test_an_earlier_source_of_the_same_name_keeps_its_decisions_in_the_mirror(
+    lineage: _Lineage, widening: _Widening
+) -> None:
+    """Fails when a widening or its dry run takes a decision of an earlier source of the
+    same name, whose copies stay in the mirror under that source's id, for this one's: a
+    kept decision it moved would be read by every reader of the collection though only an
+    item's list admitted it, an unreviewed one it retired would be withdrawn, and either
+    would be counted in the preview."""
+    _decision(lineage, "edited", author="user:alice")
+    for key, pinned in (("earlier-kept", True), ("earlier-mined", False)):
+        r = _decision(lineage, key, author=SYNC_WORKER_ACTOR, pinned=pinned)
+        state = "kept" if pinned else "live"
+        lineage.edges[key] = [_edge(r, f"page-1#{EARLIER_ID}", state=state)]
+    # One an item of the earlier source supports too is not this source's alone.
+    both = _decision(lineage, "both", author="user:alice")
+    lineage.edges["both"].append(_edge(both, f"page-2#{EARLIER_ID}", state="kept"))
+    counted = asyncio.run(decision_moves.dry_run(ORG, MIRROR, SOURCE, source_id=SOURCE_ID))
+    assert counted == decision_moves.MoveCounts(move=1, retire=0)
+    assert _widen() == decision_moves.Widened(moved=["edited"])
+    assert [e for e in widening.log if e[0] in ("move", "delete")] == [
+        ("move", ["edited"], MIRROR, COLLECTION, dict(decision_moves.WIDENED))
+    ]
+
+
+def test_a_decision_whose_items_all_left_before_the_switch_stays_in_the_mirror(
+    lineage: _Lineage, widening: _Widening
+) -> None:
+    """Fails when a widening moves, or its dry run counts, a decision a person stands
+    behind none of whose documents has a copy, in the mirror or sent to the collection:
+    no reader of its item's list reads it now, and the move would open it to every reader
+    of the collection; when one whose mirror copy is gone is not moved once the
+    collection holds the copy the switch sent (the dry run, before the switch, reads the
+    mirror alone); or when an unreviewed decision of a gone item does not retire."""
+    for key, author in (
+        ("kept", "user:alice"),
+        ("gone", "user:alice"),
+        ("sent", "user:alice"),
+        ("mined", SYNC_WORKER_ACTOR),
+    ):
+        r = _decision(lineage, key, author=author)
+        if key != "kept":
+            lineage.edges[key] = [_edge(r, f"{key}#{SOURCE_ID}")]
+            lineage.gone.add(f"{key}#{SOURCE_ID}")
+    lineage.sent = {"sent"}
+    counted = asyncio.run(decision_moves.dry_run(ORG, MIRROR, SOURCE, source_id=SOURCE_ID))
+    assert counted == decision_moves.MoveCounts(move=1, retire=1)
+    assert _widen() == decision_moves.Widened(retired=["mined"], moved=["kept", "sent"])
 
 
 def test_a_copy_left_of_a_decision_deleted_since_is_removed(
@@ -1024,7 +1095,7 @@ def test_a_copy_whose_rows_went_before_its_edges_is_found_by_them(
     assert got.retired == ["earlier", "mined"]
 
 
-@pytest.mark.parametrize("since", ["placed", "deleted", "unpinned"])
+@pytest.mark.parametrize("since", ["placed", "deleted", "unpinned", "item gone"])
 def test_a_decision_that_changed_between_the_read_and_the_lease_stays(
     lineage: _Lineage, monkeypatch: pytest.MonkeyPatch, since: str
 ) -> None:
@@ -1032,8 +1103,9 @@ def test_a_decision_that_changed_between_the_read_and_the_lease_stays(
     lease it moves it under: one another source's item gained an edge on since the
     widening read it would move with that source's quotes, one a person deleted would
     move too, and one whose pin was taken off, which nobody stands behind any more, would
-    move rather than retire; or when such a decision is named as left for a later
-    assignment to move."""
+    move rather than retire, and one whose last item's copy was deleted would open its
+    words to every reader of the collection; or when such a decision is named as left for
+    a later assignment to move."""
     pinned = _decision(lineage, "pinned", author=SYNC_WORKER_ACTOR, pinned=True)
     m = decision_moves
 
@@ -1043,6 +1115,8 @@ def test_a_decision_that_changed_between_the_read_and_the_lease_stays(
             lineage.edges["pinned"].append(_edge(pinned, "other.md", source_name="other"))
         elif since == "deleted":
             lineage.rows["pinned"] = _row("pinned", memory_id=pinned.memory_id, tombstoned_at="x")
+        elif since == "item gone":
+            lineage.gone.add(f"page-1#{SOURCE_ID}")
         else:
             lineage.rows["pinned"] = _row("pinned", memory_id=pinned.memory_id)
         yield
@@ -1079,8 +1153,8 @@ def test_a_decision_no_longer_served_when_its_retire_reads_it_is_not_left(
         yield
 
     monkeypatch.setattr(decision_moves, "review_lease", lease)
-    judged = asyncio.run(decision_moves._judge(ORG, MIRROR, SOURCE, ["mined"]))
-    got = asyncio.run(decision_moves._retire_judged(ORG, MIRROR, SOURCE, judged, until=FOREVER))
+    judged = asyncio.run(decision_moves._judge(ORG, DOCS, ["mined"]))
+    got = asyncio.run(decision_moves._retire_judged(ORG, DOCS, judged, until=FOREVER))
     assert got == ([], {})
 
 
@@ -1113,8 +1187,8 @@ def test_a_retire_whose_delete_raises_writes_the_edges_back(
     monkeypatch.setattr(m.decision_sources, "drop_edges", drop)
     monkeypatch.setattr(m.decision_sources, "write_edges", write_back)
     monkeypatch.setattr(handlers, "handle_memory_delete_version", delete)
-    judged = asyncio.run(m._judge(ORG, MIRROR, SOURCE, ["mined"]))
-    retired, others = asyncio.run(m._retire_judged(ORG, MIRROR, SOURCE, judged, until=FOREVER))
+    judged = asyncio.run(m._judge(ORG, DOCS, ["mined"]))
+    retired, others = asyncio.run(m._retire_judged(ORG, DOCS, judged, until=FOREVER))
     assert (retired, others, written) == ([], {"mined": "left"}, [["mined"]])
 
 
@@ -1195,6 +1269,24 @@ def test_a_landed_copy_is_read_by_the_memory_id_of_the_source_edges() -> None:
         )
         == set()
     )
+
+
+def test_a_sources_decisions_in_its_mirror_are_read_by_its_id() -> None:
+    """Fails when the read of the decisions a source's documents hold edges to leaves out
+    the address end the source's id gives its copies in a mirror, which would take the
+    decisions of an earlier source of the same name for its own, or narrows a namespace's
+    read past the source's name."""
+    client = _Counting({})
+    suffix = f"#{SOURCE_ID}"
+    asyncio.run(
+        move_store.source_keys(ORG, MIRROR, SOURCE, SUPPORTING_STATES, uri_suffix=suffix, ch=client)
+    )
+    asyncio.run(move_store.source_keys(ORG, COLLECTION, SOURCE, SUPPORTING_STATES, ch=client))
+    assert [(r["ns"], r["name"], r["suffix"]) for r in client.reads] == [
+        (MIRROR, SOURCE, suffix),
+        (COLLECTION, SOURCE, ""),
+    ]
+    assert "AND endsWith(source_uri, {suffix:String})" in move_store._SOURCE_KEYS
 
 
 _RID = "22222222-2222-4222-8222-222222222222"

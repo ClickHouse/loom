@@ -519,7 +519,8 @@ async def test_a_holder_whose_lease_the_caller_holds_drops_its_link_under_it(
     lineage.head_reads.clear()
     lineage.scope = [("restates", holder, decision_address("team", gone))]
     assert await app.erase_purged("acme", "team", [gone], {gone: "m-gone"}, leased={"m-gone"})
-    # Read once to name the lease, once more under it: no read before the lease is taken.
+    # Read once to name the lease, once more under it: no second read before the lease is
+    # taken.
     assert lineage.leases == [M_ROW] and lineage.head_reads.count(KEY) == 2
 
 

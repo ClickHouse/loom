@@ -243,7 +243,7 @@ function switchLines(out: AssignmentPreview, noun: PlaceNoun): string[] {
 function decisionLines(out: AssignmentPreview, noun: PlaceNoun): string[] {
   const move = out.decisions?.move ?? 0;
   const retire = out.decisions?.retire ?? 0;
-  return move || retire ? [ASSIGN_WORDS.decisionsMove(move, retire, noun)] : [];
+  return move || retire ? [ASSIGN_WORDS.decisionsSwitch(move, retire, noun)] : [];
 }
 
 function shownOf(held: SourceAssignment, body: SourceAssignment, out: AssignmentPreview, noun: PlaceNoun): Shown {

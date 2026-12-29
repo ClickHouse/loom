@@ -6123,21 +6123,23 @@ LOSING_REACH_MAX = 200  # not a setting: a wire bound clients validate against
 class DecisionSwitchPreview(BaseModel):
     """The decisions mined from a source's copies that a switch of its access concerns.
 
-    Counted from their lineage: only decisions the source's copies alone support."""
+    Counted from their lineage: only decisions the source's copies alone support, and one
+    a person stands behind only while one of those copies is held. A widening moves the
+    `move` decisions into the namespace with their ids and keys and removes the `retire`
+    ones, which the namespace's copies are mined for again; a narrowing keeps the `move`
+    decisions in the namespace and retires the `retire` ones with the namespace's copies,
+    and the mirror's copies are mined again."""
 
     move: int = Field(
         0,
         ge=0,
         description="Decisions mined from the source's copies that a person confirmed, "
-        "pinned or edited, or whose outcome was recorded. A widening moves them into the "
-        "namespace with their ids and keys; a narrowing keeps them in the namespace.",
+        "pinned or edited, or whose outcome was recorded.",
     )
     retire: int = Field(
         0,
         ge=0,
-        description="Decisions mined from the source's copies that nobody reviewed. A "
-        "widening removes them and the namespace's copies are mined again; a narrowing "
-        "retires them with the namespace's copies, and the mirror's copies are mined again.",
+        description="Decisions mined from the source's copies that nobody reviewed.",
     )
 
 

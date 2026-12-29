@@ -369,14 +369,14 @@ def test_a_narrowing_preview_counts_the_decisions_that_move_and_retire(
     assert (preview["switch"], preview["preview_sha256"]) == ("narrow", "")
 
 
-def _mined_from_the_copy(org: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A decision the extractor mines, in this process, from the copy of page-1 in the
+def _mined_from_the_copy(org: str, uri: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A decision the extractor mines, in this process, from the copy at `uri` in the
     home's mirror, which no person reviews."""
     from server.knowledge.app import mirrors
     from tests.integration import _lineage as lineage
 
     _mining(monkeypatch)
-    said, uri = "The ferry bell rings twice.", "pages/page-1"
+    said = "The ferry bell rings twice."
 
     async def mined() -> None:
         mirror = await mirrors.live_mirror(org, HOME)
@@ -454,7 +454,7 @@ def test_a_widening_is_written_only_with_the_hash_of_a_current_preview(
 
     # A decision mined from the copy after the preview is counted by the next one and
     # leaves the hash, so the confirm with the earlier one stands.
-    _mined_from_the_copy(org, monkeypatch)
+    _mined_from_the_copy(org, put["source_uri"], monkeypatch)
 
     def counted() -> dict[str, Any] | None:
         shown = preview()

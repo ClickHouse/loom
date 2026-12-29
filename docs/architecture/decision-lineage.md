@@ -1703,9 +1703,18 @@ what an earlier one left.
 
 - **Which decisions.** A decision of the mirror counts when it holds a live or kept own
   edge and every one of them comes from the source's documents there: one another source
-  also supports stays where it is. Each is judged by the frozen rule
-  (`decision_frozen_reason`): one a person confirmed, pinned or edited, one whose outcome
-  is recorded, and one whose author was not read move; the others retire.
+  also supports stays where it is. In the mirror a document is its source's by the
+  source's id, which ends its address (`mirror_uri_suffix`), never by its name, so the
+  decisions of an earlier source of the same name, removed before this one was assigned,
+  stay where they are. Each is judged by the frozen rule (`decision_frozen_reason`): one
+  a person confirmed, pinned or edited, one whose outcome is recorded, and one whose
+  author was not read move; the others retire. A decision that moves needs one of those
+  documents to have a copy now: live in the mirror, or at the address the switch sends
+  it to in the namespace (its mirror address without the source's suffix). One whose
+  items all left before the switch neither moves nor retires: no reader is admitted to
+  it in the mirror, and the switch, which carries none of its items to the namespace,
+  must not open it to every reader there. One whose mirror copies the switch retired
+  before the namespace's copies arrived moves at a later assignment.
 - **Retire.** Under the decision's review lease, read again there, its live own edges are
   dropped and its row withdrawn at the version read (`memory.delete_version` with
   `withdraw_version`, so no refusal is recorded), then its pending proposals are
@@ -1721,9 +1730,9 @@ what an earlier one left.
   keys together, `MOVES_A_PURGE`, in memory id order, waiting a second for each and none
   past its budget: a key whose lease another call holds is `busy`, one not tried in time
   `later`), and judges the decision again there by the rule above: one placed onto by
-  another source's item, deleted by a person or no longer frozen since the widening's
-  read stays in the mirror, where the cascade judges it as the mirror's copies retire,
-  and is not named. While the namespace holds no head of the key but still a history of
+  another source's item, deleted by a person, no longer frozen or left with no copy of
+  its items since the widening's read stays in the mirror, where the cascade judges it
+  as the mirror's copies retire, and is not named. While the namespace holds no head of the key but still a history of
   it, a history left by a removed copy whose delete still runs, the key is `busy`: the
   version copy would take those versions for copied. Otherwise it writes the target
   first: every extractor record of the key with its record id, status, validity and
@@ -1770,8 +1779,9 @@ what an earlier one left.
   the decision at its mirror address again, where it stays. The removal is purged again
   while it is not confirmed, as the mirror's purge is. A widening also looks for such a
   copy of a decision that stays in the mirror (one about to retire, one a person
-  deleted, one another source also supports) and removes it under the decision's review
-  lease, so no copy a move is still writing is taken for one. A decision whose copy is
+  deleted, one another source also supports, one whose items all left) and removes it
+  under the decision's review lease, so no copy a move is still writing is taken for
+  one. A decision whose copy is
   not removed by the end of the widening (its removal unconfirmed, or its lease busy)
   does not retire yet, since the retire drops the edges by which the next widening finds
   the copy, and is named `purging`. A key with no row in the mirror whose namespace edges
@@ -1797,9 +1807,10 @@ what an earlier one left.
   classed.
 - **Preview.** `knowledge.source.worker_assign_preview` answers
   `decisions: {move, retire}` on either switch (`decision_moves.dry_run`), judged by the
-  same rule from the live and kept edges from the source's documents where they live now,
-  outside `preview_sha256`: mining changes the counts while a preview is open. A narrowing
-  moves nothing yet; its counts say what a person stands behind.
+  same rule from the live and kept edges from the source's documents where they live now
+  and their copies there, outside `preview_sha256`: mining changes the counts while a
+  preview is open. A narrowing moves nothing yet; its counts say what a person stands
+  behind.
 - **Rollout.** Nothing moves before every live server runs migration 513 (rule 1042):
   before then no decision is mined into a mirror.
 

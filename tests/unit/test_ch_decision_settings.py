@@ -2484,16 +2484,24 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
 async def _decision_move_reads(client: _SettingsRecorder) -> None:
     """What decides which decisions a source's switch moves or retires and what a move
     copies or removes: the keys a source's documents hold edges to, their heads and edges,
-    a key with no row at the source and no copy at the target, the keys whose copy landed,
+    whether a kept decision's documents have a copy in the mirror or the collection, a key
+    with no row at the source and no copy at the target, the keys whose copy landed,
     the copies a stopped move left, by their rows and their edges, the key's memory
     versions, every keyed copy's count, and the records a copy reads at both ends."""
     m = decision_moves
     stores = {"from_store": "team-items", "to_store": "team"}
     record_id = "00000000-0000-4000-8000-00000000000b"
-    assert await m.dry_run("acme", "team-items", "notes") == m.MoveCounts()
-    assert await m._judge("acme", "team-items", "notes", ["k"]) == {}
+    source_id = "00000000-0000-4000-8000-00000000000c"
+    docs = m._docs("team-items", "notes", source_id)
+    assert await m.dry_run("acme", "team-items", "notes", source_id=source_id) == m.MoveCounts()
+    assert await m._judge("acme", docs, ["k"]) == {}
     assert await m._finish_gone("acme", ["k"], **stores, until=0.0) == {"k": "gone"}
     head: Any = SimpleNamespace(memory_key="k", memory_id="00000000-0000-4000-8000-00000000000a")
+    # A decision a person stands behind, its item's copy read in the mirror and where the
+    # switch sends it.
+    edge: Any = SimpleNamespace(source_uri=f"page-1#{source_id}")
+    pinned = {"k": m._Judged(head, [edge], "pinned")}
+    assert await m._carried("acme", docs, pinned, sent_to="team") == {}
     assert await m._strays("acme", {"k": str(head.memory_id)}, **stores) == set()
     assert await m._copy_versions("acme", head, **stores) == (0, {str(head.memory_id)})
     await m._copy_keyed("acme", "k", [str(head.memory_id)], **stores, scope="")

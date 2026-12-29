@@ -4,7 +4,9 @@ there, a person's pin on one of them, and a key's memory versions and records as
 ClickHouse holds them.
 
 A store here is an ordinary namespace: a move reads and writes the stores it is given,
-whatever their names."""
+whatever their names. Each document is stored at an address that ends in its source's id,
+as a mirrored source's copies are (`mirror_uri`), so a widening takes it for the
+source's."""
 
 from __future__ import annotations
 
@@ -14,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from server.knowledge.domain.sources import mirror_uri
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from tests.integration import _lineage as lineage
 from tests.integration import _versions as v
@@ -21,7 +24,9 @@ from tests.integration import _versions as v
 STORE = "notes-items"  # the store the source's copies were mined in
 COLLECTION = "notes"  # the store the whole collection reads
 SOURCE = "drive"
+SOURCE_ID = "0b6f2d4e-1c3a-4e5f-8a7b-9c0d1e2f3a4b"
 OTHER = "wiki"  # another source whose documents live in STORE too
+OTHER_ID = "7e8f9a0b-2c3d-4e5f-9a6b-1c2d3e4f5a6b"
 
 
 @dataclass(frozen=True)
@@ -48,11 +53,12 @@ def open_gates(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(decision_gates, "scope_ready", ready)
 
 
-async def _decided(org: str, scenario: str, source: str) -> str:
+async def _decided(org: str, scenario: str, source: str, source_id: str) -> str:
     """A decision the extractor holds in STORE with one live edge to a document of
-    `source` there; its key."""
-    uri = f"items/{scenario}.md"
+    `source` (id `source_id`) stored there; its key."""
+    uri = mirror_uri(f"items/{scenario}.md", source_id)
     outcome = f"We settle the {scenario} plan."
+    await lineage.add(org, STORE, uri, outcome)
     key = await lineage.record_as_extractor(
         org, STORE, f"knowledge:{STORE}/{uri}#{scenario}", scenario, outcome
     )
@@ -62,9 +68,9 @@ async def _decided(org: str, scenario: str, source: str) -> str:
 
 
 async def world(org: str) -> World:
-    kept = await _decided(org, "retries", SOURCE)
-    unreviewed = await _decided(org, "backups", SOURCE)
-    other = await _decided(org, "quotas", OTHER)
+    kept = await _decided(org, "retries", SOURCE, SOURCE_ID)
+    unreviewed = await _decided(org, "backups", SOURCE, SOURCE_ID)
+    other = await _decided(org, "quotas", OTHER, OTHER_ID)
     await lineage.pin(org, STORE, kept)
     rows = await lineage.rows(org, STORE)
     return World(kept, unreviewed, other, {k: str(rows[k]["memory_id"]) for k in rows})

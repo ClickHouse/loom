@@ -1810,7 +1810,9 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   to the decisions mined from the mirror's copies: once the switch is stored, the
   `move` ones a person confirmed, pinned or edited move into the namespace with their
   ids, keys and history, and the `retire` ones nobody reviewed are removed and mined
-  again from the namespace's copies. A decision that could not move yet is named
+  again from the namespace's copies. A confirmed decision whose documents were all
+  removed before the switch is in neither count and stays out of the namespace, read by
+  no one. A decision that could not move yet is named
   `decisions_left` in the answer's `degraded`, and assigning the source again moves it.
   The counts are not part of the hash, so ingestion or mining between the preview and
   the confirm does not refuse it.
