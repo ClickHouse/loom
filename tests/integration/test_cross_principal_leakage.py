@@ -1675,10 +1675,8 @@ def test_a_named_set_that_lists_namespace_a_counts_it_and_reads_nothing_of_it(
             for name in ("memory", "knowledge", "profile", "conversations")
             if (section := (out.get(name) or {}).get("results"))
         }
-        # `tier` is a time too: `cold` once a statement of the leg took long enough.
-        timed = ("ms", "tier")
-        legs = [{k: v for k, v in leg.items() if k not in timed} for leg in out["coverage"]["legs"]]
-        return {"hits": hits, "legs": legs, "complete": out["coverage"].get("complete")}
+        coverage = _without_timing(out)["coverage"]
+        return {"hits": hits, "legs": coverage["legs"], "complete": coverage.get("complete")}
 
     assert answer(seed.ns_a) == answer(f"no-such-{uuid.uuid4().hex[:8]}")
 
@@ -2303,7 +2301,7 @@ async def test_an_observed_copy_reaches_no_reader_its_presenter_set_leaves_out(
         at = {"org": org, "namespace": ns}
 
         async def found_by(token: str) -> list[httpx.Response]:
-            """Every search, list and read of the copy."""
+            """Every search and list that can show the copy."""
             out = []
             for mode in ("lexical", "hybrid"):
                 body = {**at, "query": nonce, "search_mode": mode, "namespace_scope": "this"}
@@ -2311,9 +2309,11 @@ async def test_an_observed_copy_reaches_no_reader_its_presenter_set_leaves_out(
             sections = {**at, "query": nonce, "sections": ["knowledge"], "namespace_scope": "this"}
             out.append(await _post_in_process(client, token, "search.query", sections))
             out.append(await _post_in_process(client, token, "knowledge.list", at))
-            got = {**at, "source_uri": copy.public_uri}
-            out.append(await _post_in_process(client, token, "knowledge.get", got))
             return out
+
+        async def read_by(token: str, uri: str) -> httpx.Response:
+            got = {**at, "source_uri": uri}
+            return await _post_in_process(client, token, "knowledge.get", got)
 
         async def told_to(token: str) -> list[httpx.Response]:
             """The answers and the catalogue: none quotes the copy to a caller it admits
@@ -2332,7 +2332,10 @@ async def test_an_observed_copy_reaches_no_reader_its_presenter_set_leaves_out(
                 (c.get("documents") for c in cards if c["name"] == _observed_copy.NAME), None
             )
 
-        found = await found_by(person(named))
+        found = [
+            *await found_by(person(named)),
+            await read_by(person(named), copy.public_uri),
+        ]
         assert all(r.status_code == 200 for r in found), [r.text[:300] for r in found]
         assert all(nonce in r.text or copy.public_uri in r.text for r in found), found
 
@@ -2344,10 +2347,10 @@ async def test_an_observed_copy_reaches_no_reader_its_presenter_set_leaves_out(
                 assert r.status_code < 500, (who, r.status_code, r.text[:300])
             # `knowledge.get` repeats the address it was asked for, so its answer is held to
             # the one for an address nothing holds.
-            other = {**at, "source_uri": f"{copy.public_uri}-absent"}
-            absent = await _post_in_process(client, token, "knowledge.get", other)
-            read = searched.pop().json()
-            assert read == {**absent.json(), "source_uri": copy.public_uri}, (who, read)
+            read = await read_by(token, copy.public_uri)
+            absent = await read_by(token, f"{copy.public_uri}-absent")
+            assert read.status_code == absent.status_code, (who, read.text[:300])
+            assert read.json() == {**absent.json(), "source_uri": copy.public_uri}, (who, read.text)
             for r in (*searched, *told):
                 leaked = [s for s in hidden if s in r.text]
                 assert not leaked, (who, leaked)
@@ -16521,13 +16524,21 @@ async def test_a_member_finds_a_private_thread_over_mcp_and_a_colleague_gets_not
     # The member found the thread; the colleague got nothing and no count.
 
 
+# What a coverage leg says of the time its read took (`timings._LEG_TIMES`): its `ms`, and the
+# `tier` of a vector read, which is `cold` once one of its statements took
+# `vector_cold_read_ms`, whatever rows it served.
+_LEG_TIMES = ("ms", "tier")
+
+
 def _without_timing(answer: dict[str, Any]) -> dict[str, Any]:
     """`answer` without what differs between two calls that found the same: the instant its
-    coverage names, and each leg's `tier`, which tells how long the leg's statements took."""
+    coverage names, and each leg's times."""
     coverage = answer.get("coverage")
     if not coverage:
         return answer
-    legs = [{k: v for k, v in leg.items() if k != "tier"} for leg in coverage.get("legs") or []]
+    legs = [
+        {k: v for k, v in leg.items() if k not in _LEG_TIMES} for leg in coverage.get("legs") or []
+    ]
     return {**answer, "coverage": {**coverage, "legs": legs, "known_as_of": "", "summary": ""}}
 
 
@@ -28477,14 +28488,12 @@ _CHAT = "/v1/assistant/chat/completions"
 # What differs between two answers to one question, by where it sits: the answer's or
 # event's own id and run id, and the `duration_ms` of a streamed `loom.model`,
 # `loom.context` or `loom.tool` event; the ids and timings its `completion` holds; how
-# long each of an event's steps took; and what a coverage leg says of the time its read
-# took (`timings._LEG_TIMES`): its `ms`, and the `tier` of a vector read, which is `cold`
-# once one of its statements took `vector_cold_read_ms`, whatever rows it served.
+# long each of an event's steps took; and a coverage leg's times.
 _PER_ANSWER = {
     "": ("id", "run_id", "duration_ms"),
     "completion": ("run_id", "request_id", "duration_ms", "queue_ms"),
     "steps": ("duration_ms",),
-    "legs": ("ms", "tier"),
+    "legs": _LEG_TIMES,
 }
 
 
