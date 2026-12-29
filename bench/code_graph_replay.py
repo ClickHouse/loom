@@ -12,7 +12,10 @@ on missing coverage, read failures or clipping. A concept names a distinct match
 term. Gold pairs give a path and one required physical line.
 
 For an eligible search, supply the original query and function kinds to replay directed
-calls. The route IDs select a separate flow lookup and never supply search direction.
+calls. Set compiler_watermarks to the active compiler keys and their nonempty values at
+the same snapshot, such as {"scip_commit_py": "tree-a"}. Use {} for a checked absence.
+Omitting the field prevents a parser-only inbound read from proving a unique route.
+The route IDs select a separate flow lookup and never supply search direction.
 The examples in bench/fixtures/code_graph_routes.jsonl are synthetic, with zero read times.
 
 Record only prior session events. Advance epoch on edit, compaction, revocation or reset.
@@ -25,7 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from math import ceil
 from pathlib import Path
 from statistics import mean
@@ -69,6 +72,27 @@ def overlap(c: Capture, d: Definition) -> float:
     return covered / (d.end_line - d.start_line + 1)
 
 
+def _search_graph(c: Capture, base: list[str]) -> tuple[Capture, Neighborhood] | None:
+    # The store filters search reads before counting sites, including repeated pairs.
+    sites = [
+        s for s in c.edges if s.stamp == c.stamp and s.edge_kind == "calls" and s.confidence >= 0.8
+    ]
+    counts = Counter(s.from_symbol_id for s in sites), Counter(s.to_symbol_id for s in sites)
+    search = c.model_copy(update={"edges": sites})
+    graph = neighborhood(project(search), base)
+    first = set(graph.seeds)
+    second = {v for u in first for v in graph.adjacent[u]} - first
+    limit = connectivity._MAX_NEIGHBORS
+    if any(count[u] > limit for count in counts for u in first):
+        return None
+    # Only the last layer can use a sample. Each direction reads one spare site.
+    reads = sum(min(count[u], limit + 1) for count in counts for u in first | second)
+    if reads > connectivity._MAX_SITES:
+        return None
+    graph.partial |= any(count[u] > limit for count in counts for u in second)
+    return search, graph
+
+
 def _helpers(
     c: Capture,
     graph: Neighborhood,
@@ -95,7 +119,11 @@ def _helpers(
         )
         for u, d in units.items()
     }
-    evidence = connectivity._RouteEvidence(request, {})
+    evidence = connectivity._RouteEvidence(
+        request,
+        {key: {"value": value} for key, value in (c.compiler_watermarks or {}).items()},
+        compiler_seen=c.compiler_watermarks is None,
+    )
     # The two reads cover outgoing calls from seeds and their immediate neighbors.
     evidence.outgoing.update(seeds)
     for u in seeds:
@@ -103,12 +131,7 @@ def _helpers(
     rows = []
     for site in c.edges:
         u, v = site.from_symbol_id, site.to_symbol_id
-        if (
-            site.stamp != c.stamp
-            or not site.current
-            or site.edge_kind != "calls"
-            or (u not in evidence.outgoing and v not in evidence.outgoing)
-        ):
+        if u not in evidence.outgoing and v not in evidence.outgoing:
             continue
         evidence.compiler_seen |= site.tier == "scip"
         if not site.verified or not site.resolved or site.via or site.via_override:
@@ -148,10 +171,13 @@ def rank(
         info["graph_attempted"] = True
         if c.search_ms + c.graph_ms >= c.latency_ms:
             return base, info | dict(partial=True, deadline=True)
-        n = neighborhood(project(c), base)
+        walk_inputs = _search_graph(c, base)
+        if walk_inputs is None:
+            return base, info | dict(partial=True)
+        search, n = walk_inputs
         # Only scores eligible to change the order contribute to the ranking.
         values = {u: score for u, score in support(n).items() if not nodes[u].exact}
-        helpers = _helpers(c, n, nodes, base, exact, values)
+        helpers = _helpers(search, n, nodes, base, exact, values)
         info.update(
             partial=n.partial,
             graph_used=bool(values),

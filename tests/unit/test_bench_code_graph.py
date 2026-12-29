@@ -96,6 +96,87 @@ def test_incomplete_route_keeps_the_blend(routes: dict[str, Capture], gap: str) 
     assert not {"validate", "serialize"}.intersection(row["ids"])
 
 
+@pytest.mark.parametrize(
+    ("compiler", "watermarks", "complete"),
+    [
+        (True, {}, False),
+        (False, {"scip_commit_py": "head"}, False),
+        (False, {"scip_commit_go": "head"}, True),
+        (False, {}, True),
+        (False, None, False),
+    ],
+)
+def test_inbound_parser_call_needs_compiler_state(
+    routes: dict[str, Capture], compiler: bool, watermarks: dict[str, str] | None, complete: bool
+) -> None:
+    case = routes["four-calls"]
+    case.compiler_watermarks = watermarks
+    for i, site in enumerate(case.edges):
+        if not compiler or i == 2:
+            site.tier, site.confidence = "treesitter", 0.9
+    row = evaluate(case, "connections", 400)
+    assert row["ids"] == [
+        "handler",
+        "writer",
+        "convert",
+        *(["validate", "serialize"] if complete else []),
+        "write_record",
+    ]
+
+
+def test_weak_calls_neither_hide_a_route_nor_open_a_lookup(routes: dict[str, Capture]) -> None:
+    case = routes["four-calls"]
+    edge = case.edges[0].model_copy(
+        update=dict(
+            to_symbol="write_record", to_symbol_id="write_record", tier="treesitter", confidence=0.6
+        )
+    )
+    case.edges.append(edge)
+    case.route = ("handler", "write_record")
+    assert bundle(case, 900)["flow"]["state"] == "found"
+    assert evaluate(case, "connections", 400)["candidates"] == 3
+    case.edges.pop()
+    case.ranked.append("convert")
+    for caller, target in [("write_record", "handler"), ("writer", "write_record")]:
+        case.edges.append(
+            edge.model_copy(
+                update=dict(
+                    from_symbol=caller,
+                    from_symbol_id=caller,
+                    path=caller + ".py",
+                    to_symbol=target,
+                    to_symbol_id=target,
+                )
+            )
+        )
+    row = evaluate(case, "connections", 400)
+    assert row["edges"] == 4 and row["candidates"] == 1
+    assert row["ids"] == ["handler", "writer", "convert", "write_record"]
+
+
+@pytest.mark.parametrize("hop", [0, 1, 2, 3])
+def test_call_site_limits_apply_before_collapsing_repeated_pairs(
+    routes: dict[str, Capture], hop: int
+) -> None:
+    case = routes["four-calls"]
+    site = case.edges.pop(hop)
+    other_sites = list(case.edges)
+    owner = case.visible()[site.from_symbol_id]
+    for count in (32, 33):
+        owner.end_line = owner.start_line + count
+        owner.body = owner.signature + "\n" + f"    {site.to_symbol}()\n" * count
+        case.edges = other_sites + [
+            site.model_copy(update={"line": site.line + i}) for i in range(count)
+        ]
+        row = evaluate(case, "connections", 3600)
+        if count == 32:
+            assert not row["partial"] and row["candidates"] == 3
+        elif hop in (0, 3):
+            assert row["partial"] and not row["graph_used"] and row["ids"] == case.ranked
+        else:
+            assert row["partial"] and row["graph_used"] and row["candidates"] == 1
+
+
 def test_frozen_controls_do_not_fill_a_tie_or_invent_evidence(routes: dict[str, Capture]) -> None:
     rows = {key: evaluate(case, "connections", 400) for key, case in routes.items()}
     assert rows["competing-routes"]["ids"] == ["handler", "writer", "convert", "write_record"]

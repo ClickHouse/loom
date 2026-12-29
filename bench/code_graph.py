@@ -7,10 +7,11 @@ from dataclasses import dataclass, field
 from time import perf_counter
 from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, field_validator
 
 from server.code.api.models_symbol import CodeEdgeWire
 from server.code.domain.connectivity import Neighborhood, directed_bridges
+from server.code.domain.index.compiler_tiers import WATERMARK_KEYS
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CodeUnit, estimate_json_tokens
 
@@ -90,6 +91,7 @@ class Capture(BaseModel, strict=True, extra="forbid", allow_inf_nan=False):
     ranked: list[Name] = Field(max_length=512)
     gold: list[tuple[Name, PositiveInt]] = Field(min_length=1)
     query: str = ""
+    compiler_watermarks: dict[str, Name] | None = None
     route: tuple[Name, Name] | None = None
     session: str = ""
     epoch: int = 0
@@ -101,6 +103,13 @@ class Capture(BaseModel, strict=True, extra="forbid", allow_inf_nan=False):
     latency_ms: float = Field(gt=0)
     graph_partial: bool = False
     abstain: bool = False
+
+    @field_validator("compiler_watermarks")
+    @classmethod
+    def known_watermarks(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+        if value and any(key not in WATERMARK_KEYS for key in value):
+            raise ValueError("unknown compiler watermark")
+        return value
 
     def visible(self) -> dict[str, Definition]:
         nodes: dict[str, Definition] = {}
