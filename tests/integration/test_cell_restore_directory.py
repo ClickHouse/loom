@@ -170,9 +170,13 @@ class OfflineClickHouse:
             return None if self.nonce is None else {"holder": self.nonce}
         raise AssertionError(sql)
 
-    async def query_all(self, sql, params=None):
+    async def query_all(self, sql, params=None, *, settings=None):
         if "loom._provider_participants" in sql:
             return []  # every process stopped
+        if "system.clusters" in sql:
+            return [{"n": 1}]  # one server
+        if "loom_out_" in sql:
+            return []  # no table holds a move's constraint
         if "loom._migrations" in sql:
             from server.core.paths import MIGRATIONS_DIR
             from server.core.schema.migrate import _checksum
