@@ -38,7 +38,7 @@ async def handle_org_set_public_grants(input: OrgSetPublicGrantsInput) -> OrgPub
             f"turning public grants on for org {quoted_name(input.org)} needs an org admin "
             "signed in themselves, or a platform admin"
         )
-    by, _ = caller()
+    by, _ = caller(input.org)
     row: dict[str, Any] = {
         "org": input.org,
         "enabled": int(input.enabled),

@@ -846,7 +846,6 @@ server/memory/app/ops.py::_open_conflict_for_edge::1                            
 server/memory/app/ops.py::_open_conflict_for_edge::2                                   write
 server/memory/app/ops.py::_page_vectors::timeout::1                                    deadline  # the write deadline's handoff: handle_memory_reindex ends its page at the last row decided
 server/memory/app/ops.py::_page_vectors.vectors::1                                     noted_by_caller  # returns None for a refused text: handle_memory_reindex counts it in left_out
-server/memory/app/ops.py::edge_author::1                                               write  # the author column of an edge row being written: a caller with no auth context writes it empty
 server/memory/app/ops.py::handle_memory_outcome::1                                     write
 server/memory/app/ops.py::handle_memory_outcome::2                                     write
 server/memory/app/ops.py::handle_memory_outcome_run::1                                 write

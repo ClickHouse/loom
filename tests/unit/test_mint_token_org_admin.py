@@ -57,14 +57,17 @@ def test_an_org_admin_gets_a_token_that_holds_the_role(
 
 
 @pytest.mark.parametrize(
-    ("org", "said"),
+    ("org", "code", "said"),
     [
-        ("acme", "oz@oth.test is not an org admin of acme: make them one first"),
-        ("*", "a token of org '*' administers no org: pass --org <the org they administer>"),
+        ("acme", 1, "oz@oth.test is not an org admin of acme: make them one first"),
+        # Refused offline, as every other tenant role of `*` is.
+        ("*", 2, "--org '*' mints only --platform-admin"),
     ],
 )
-def test_anyone_else_gets_no_token(capsys: pytest.CaptureFixture[str], org: str, said: str) -> None:
-    assert cli.main([*_MINT, "--org", org, "--roles", "org_admin", "writer"]) == 1
+def test_anyone_else_gets_no_token(
+    capsys: pytest.CaptureFixture[str], org: str, code: int, said: str
+) -> None:
+    assert cli.main([*_MINT, "--org", org, "--roles", "org_admin", "writer"]) == code
     out, err = capsys.readouterr()
     assert out == "" and said in err
 

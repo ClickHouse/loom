@@ -99,6 +99,7 @@ from server.core.errors import (
 )
 from server.core.field_classes import NO_MASKING
 from server.core.hashing import sha256_text
+from server.core.principals import subject_in
 from server.core.read_envelope import Applied
 from server.core.secrets_at_rest import seal, unseal
 from server.identity.app import collection_readers, namespace_classification
@@ -1608,7 +1609,7 @@ def _own_assignment(
     """The assignment's fields inspect answers to the subject that assigned the source,
     which wrote them; None for any other caller and with sign-in off."""
     auth = current_auth()
-    if config is None or auth is None or auth.subject != src.registrant_subject:
+    if config is None or auth is None or subject_in(auth, src.org) != src.registrant_subject:
         return None
     return KnowledgeSourceAssignment(
         ref=config.ref,
@@ -3925,7 +3926,7 @@ async def _add_shared(
         kind_options=_options_probed(input, kind, options, probe),
         rate_budget=budget,
         discover_org_wide=bool(input.discover_org_wide),
-        created_by=acting_subject(),
+        created_by=acting_subject(input.org),
         # Observed access keeps each item's copy for the presenters whose own listing held it.
         access=access,
         tier=tier,
@@ -7783,7 +7784,7 @@ def _require_registrant_or_operator(src: KnowledgeSource, does: str = "removes i
     if auth is None:
         if not settings.auth_actually_required():
             return
-    elif auth.subject == src.registrant_subject or auth.has_role(Role.PLATFORM_ADMIN):
+    elif subject_in(auth, src.org) == src.registrant_subject or auth.has_role(Role.PLATFORM_ADMIN):
         return
     refused = (
         f"source {src.name!r} is managed by {src.registrant_subject}; only that subject "

@@ -124,7 +124,7 @@ async def handle_inbox_register(input: InboxRegisterInput) -> InboxRegisterOutpu
 async def handle_inbox_list(input: InboxListInput) -> InboxListOutput:
     if input.mine_everywhere:
         rows = await repo.list_inboxes(input.org, limit=input.limit)
-        subject = _caller_subject()
+        subject = _caller_subject(input.org)
         # The inboxes the caller may post to; a filter never marks the answer unverified.
         keep = []
         for r in rows:

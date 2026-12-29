@@ -740,10 +740,11 @@ class RetentionAppliesError(ValidationError):
 class PrivateUnavailableError(LoomServerError):
     """403 — a `memory.set` or `memory.pin` with `private: true` was not saved, in the
     person's own namespace or anywhere else. `why` says what is missing: `no_person` (the
-    token is not a person's), `no_reach` (the person's own namespace is outside the token's
-    reach, or they have none), `no_sign_in` (a server without sign-in keeps nothing private)
-    or `not_addressed` (the call names no team namespace). The message names the step. Do
-    not save the note to the team instead: tell the user."""
+    token is not a person's, or is an operator's in an org other than its own), `no_reach`
+    (the person's own namespace is outside the token's reach, or they have none),
+    `no_sign_in` (a server without sign-in keeps nothing private) or `not_addressed` (the
+    call names no team namespace). The message names the step. Do not save the note to the
+    team instead: tell the user."""
 
     code = "PRIVATE_UNAVAILABLE"
     status_code = 403

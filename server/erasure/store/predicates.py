@@ -22,7 +22,13 @@ from typing import Any
 
 from server.core.naming import SHADOW_SUFFIX, target_sql
 from server.core.pg_registry import folded
-from server.core.principals import SERVICE_ACCOUNT, UNMAPPED, USER
+from server.core.principals import (
+    HUMAN_PREFIX,
+    PROCESS_PREFIX,
+    SERVICE_ACCOUNT,
+    UNMAPPED,
+    USER,
+)
 from server.core.vectors.index.classes import DERIVED_SCOPE
 from server.erasure.domain.scopes import (
     ERASED,
@@ -42,14 +48,7 @@ from server.memory.domain.entity_kinds import PERSON_KEYS_SQL, USER_RECORD_SQL
 from server.memory.domain.memory_types import PROVEN_QUERY
 from server.memory.domain.run_reads import BEGIN, INCOMPLETE, ITEM_INCOMPLETE, PARENT
 from server.memory.domain.set_chunk_session import CAPTURE_SOURCE
-from server.memory.domain.trust import (
-    ACTOR_SUBJECT,
-    HUMAN_PREFIX,
-    PRINCIPAL_KINDS,
-    PROCESS_PREFIX,
-    fold_principal,
-    names_user,
-)
+from server.memory.domain.trust import ACTOR_SUBJECT, PRINCIPAL_KINDS, fold_principal, names_user
 from server.tasks.domain.questions import KEPT_FOR, PRIVATE_ANSWER, QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND
 
@@ -420,7 +419,7 @@ PROVEN_QUERY_ACTOR = (
 # sign-in names them, bare or as the `user:` principal, as is the org admin who set a group
 # consent; the revoker after `admin:` from the admin routes (a bot's disable revokes its
 # consents), where the operator's subject may itself be `user:<id>`, or after `human:` or
-# `process:` from an op (`trust.actor_for`).
+# `process:` from an op (`principals.actor_for`).
 CONSENT_PREFIXES = f"^(admin:)?({USER})?"
 # A consent the user gave a bot, set for a group, opted out of or revoked, under any of
 # their spellings, as `names_user` compares them.
