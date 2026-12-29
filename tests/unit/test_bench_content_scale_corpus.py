@@ -1,7 +1,7 @@
 """bench/content_scale_corpus.py: the generator's documents the same in any batch and nested
 across sizes, its vectors of record as the server makes them, its calibration on real sizes
-below the held-out one, the access-group layouts and share draws, and the slice sampler.
-Pure: no server."""
+below the held-out one, the layout's namespace-wide documents and access groups, and the
+share draws. Pure: no server."""
 
 from __future__ import annotations
 
@@ -100,73 +100,71 @@ def test_calibration_reads_only_the_real_sizes_below_the_held_out_one() -> None:
         corpus.calibrate(measure, real, [], held_out=4e3)
 
 
-def test_layouts_deal_documents_into_groups_as_at_random() -> None:
-    fixed = corpus.Layout("fixed", 100_000)
-    proportional = corpus.Layout("proportional", 1001)
+def test_a_chunks_words_are_the_vocabularys() -> None:
+    doc = corpus.document(SMALL, 3)
 
-    assert fixed.groups == 4096
-    assert corpus.Layout("fixed", 100).groups == 100
-    assert proportional.groups == 101
-    sizes = np.bincount([fixed.group_of(d) for d in range(100_000)], minlength=fixed.groups)
+    assert all(
+        w in set(corpus._vocabulary()) or w == corpus.topic_word(doc.topic)
+        for t in doc.texts
+        for w in t.split()
+    )
+    assert corpus._vocabulary()[:3] == [corpus.word(i) for i in range(3)]
+
+
+def test_layouts_deal_documents_into_groups_as_at_random() -> None:
+    layout = corpus.Layout(100_000)
+
+    assert layout.groups == 4096
+    assert corpus.Layout(100).groups == 100
+    groups = [layout.group_of(d) for d in range(100_000)]
+    dealt = [g for g in groups if g is not None]
+    sizes = np.bincount(dealt, minlength=layout.groups)
     # Dealt as at random: the sizes spread as a Poisson count's, with no clumping.
     assert sizes.std() <= 1.2 * np.sqrt(sizes.mean())
-    # A namespace's documents (every eighth index, as the loader deals them) fill groups
-    # of every residue, as at random (1 - e^-3 of them), not an eighth of the groups.
-    filled = {fixed.group_of(d) for d in range(0, 100_000, 8)}
-    assert {g % 8 for g in filled} == set(range(8))
-    assert len(filled) >= 0.9 * fixed.groups
-    rows = corpus.group_rows(corpus.Layout("fixed", 4, fixed_groups=2), [1, 2, 3, 4])
+    # A namespace's documents (every tenth index, as the loader deals the last namespaces)
+    # fill groups of every residue, as at random, not a tenth of the groups.
+    filled = {layout.group_of(d) for d in range(0, 100_000, 10)} - {None}
+    assert {g % 10 for g in filled} == set(range(10))
+    assert len(filled) >= 0.9 * layout.groups
+
+
+def test_one_document_in_wide_every_is_namespace_wide_whatever_its_group() -> None:
+    layout = corpus.Layout(400_000)
+
+    wide = [d for d in range(400_000) if layout.group_of(d) is None]
+
+    assert len(wide) == pytest.approx(400_000 / corpus.WIDE_EVERY, rel=0.15)
+    # The pick is independent of the group the mix would deal: the picked documents' groups
+    # are as spread as any documents'.
+    assert len({corpus._mix(d) % layout.groups for d in wide}) >= 0.9 * len(wide)
+    assert corpus.Layout(10, wide_every=1).group_of(3) is None
+
+
+def test_group_rows_count_the_namespace_wide_rows_apart() -> None:
+    layout = corpus.Layout(4, fixed_groups=2, wide_every=10**9)
+
+    rows, wide = corpus.group_rows(layout, [1, 2, 3, 4])
+
     assert set(rows) <= {0, 1}
-    assert sum(rows.values()) == 10
+    assert sum(rows.values()) == 10 and wide == 0
+    rows, wide = corpus.group_rows(corpus.Layout(4, wide_every=1), [1, 2, 3, 4])
+    assert (rows, wide) == ({}, 10)
 
 
 def test_a_grant_reads_within_the_tolerance_of_its_share() -> None:
-    layout = corpus.Layout("fixed", 20_000)
+    layout = corpus.Layout(20_000)
     counts = [len(d.texts) for d in corpus.documents(SMALL, 0, 20_000)]
-    rows = corpus.group_rows(layout, counts)
-    total = sum(rows.values())
+    rows, wide = corpus.group_rows(layout, counts)
+    total = sum(rows.values()) + wide
     rng = np.random.default_rng(0)
 
-    for f in (0.3, 0.1, 0.01):
-        granted = corpus.grant(rows, f, rng)
+    for f in (0.3, 0.1, 0.01, 0.001):
+        granted = corpus.grant(rows, f, rng, held=wide)
         assert granted is not None
-        held = sum(rows[g] for g in granted)
+        held = wide + sum(rows[g] for g in granted)
         assert abs(held - f * total) <= corpus.SHARE_TOLERANCE * f * total
         assert granted == sorted(set(granted))
     assert corpus.grant({0: 100}, 0.5, rng) is None
-
-
-def test_draws_a_share_keep_the_standard_error_under_its_bound() -> None:
-    assert corpus.draws_for(0.27) == 12
-    assert corpus.draws_for(0.43) == 29
-    assert corpus.draws_for(0.1) == corpus.MIN_DRAWS
-
-
-def test_slices_are_drawn_from_each_size_and_age_and_read_at_every_share() -> None:
-    slices = [
-        corpus.Slice("a", 0, 5_000, 4_000),
-        corpus.Slice("b", 0, 6_000, 100),
-        corpus.Slice("c", 1, 7_000, 0),
-        corpus.Slice("d", 1, 50_000, 10),
-        corpus.Slice("e", 2, 900, 900),
-    ]
-
-    draws = corpus.sample_slices(slices, 1, np.random.default_rng(0))
-
-    picked = {d.slice.namespace for d in draws}
-    cells = {(s.decade, s.age) for s in slices if s.namespace in picked}
-    assert cells == {(3, "new"), (3, "merged"), (4, "merged"), (2, "new")}
-    assert len(picked) == 4
-    for name in picked:
-        assert [d.share for d in draws if d.slice.namespace == name] == list(corpus.SHARES)
-    assert len(corpus.sample_slices(slices, 5, np.random.default_rng(0))) == 5 * len(corpus.SHARES)
-
-
-def test_recall_interval_brackets_the_mean() -> None:
-    mean, lo, hi = corpus.recall_interval([0.8, 0.9, 1.0, 1.0, 0.7] * 20)
-
-    assert lo < mean < hi
-    assert mean == pytest.approx(0.88)
-    assert corpus.recall_interval([1.0, 1.0]) == (1.0, 1.0, 1.0)
-    with pytest.raises(ValueError):
-        corpus.recall_interval([])
+    # Namespace-wide rows already at the share need no group; past it, none reaches it.
+    assert corpus.grant({0: 100, 1: 100}, 0.5, rng, held=200) == []
+    assert corpus.grant({0: 100, 1: 100}, 0.1, rng, held=200) is None

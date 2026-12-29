@@ -12,15 +12,16 @@ size: the sizes are nested, as the real vectors' random prefixes are. Queries ar
 same way from a stream of their own: each is a chunk of a document that is not in the
 corpus.
 
-The generator's four parameters are calibrated on the real vectors' sizes below the
-held-out size (`calibrate`); `content_scale_fit.generator_check` then decides whether its
-figures at the held-out size count as evidence.
+Two of the generator's parameters, the topics and the document spread, are calibrated on the
+real vectors' sizes below the held-out size (`calibrate`, over the grid `rig` gives it);
+`content_scale_fit.generator_check` then decides whether its figures at the held-out size
+count as evidence.
 
-A namespace's documents are dealt into access groups (`Layout`): a fixed number of groups,
-or one group a `PER_GROUP` documents. A reader of share f is granted whole groups until the
-rows it reads are within `SHARE_TOLERANCE` of f of the namespace's (`grant`). A slice is a
-namespace's rows on one shard; the slice sampler (`sample_slices`) draws slices by size and
-by age, each read at every readable share.
+The corpus's documents are dealt (`Layout`): one in `WIDE_EVERY` is namespace-wide, which
+every reader of its namespace reads and the term statistics count, and the rest go into a
+fixed number of access groups, as the rigs dealt them. A reader of share f reads the
+namespace-wide documents and is granted whole groups until the rows it reads are within
+`SHARE_TOLERANCE` of f of the namespaces' (`grant`).
 """
 
 from __future__ import annotations
@@ -29,7 +30,6 @@ import functools
 import math
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal
 
 import numpy as np
 
@@ -39,17 +39,14 @@ from bench.documents_scale import VOCABULARY, word
 _TOPIC, _DOCUMENT, _QUERY = 1, 2, 3
 INT8_LEVELS = 127  # as content_vectors.int8_of
 QUERY_WORDS = 6
-# Readable shares the ladder measures at, and the queries each slice draw is read with.
-SHARES = (1.0, 0.3, 0.1, 0.03, 0.01, 0.001)
-SLICE_QUERIES = 400
 # A share draw grants groups until the rows it reads are this close to f, as a fraction of
-# f, in at most GRANT_ATTEMPTS orders; and its mean's standard error stays under SE_MAX with
-# at least MIN_DRAWS draws a share.
+# f, in at most GRANT_ATTEMPTS orders.
 SHARE_TOLERANCE = 0.05
 GRANT_ATTEMPTS = 100
-SE_MAX = 0.08
-MIN_DRAWS = 4
-PER_GROUP = 10  # documents a group, in the proportional layout
+# One document in WIDE_EVERY is namespace-wide: half the narrowest share the ladder reads at
+# (0.001), so every reader holds them and still has groups to grant, and the term
+# statistics, which count namespace-wide documents alone, are not empty.
+WIDE_EVERY = 2000
 
 
 @dataclass(frozen=True)
@@ -76,7 +73,12 @@ class Document:
 
     @property
     def uri(self) -> str:
-        return f"ladder://doc/{self.index}"
+        return uri_of(self.index)
+
+
+def uri_of(index: int) -> str:
+    """Document `index`'s address, known without drawing it."""
+    return f"ladder://doc/{index}"
 
 
 @dataclass(frozen=True)
@@ -128,9 +130,15 @@ def topic_word(t: int) -> str:
     return "topic" + word(t)
 
 
+@functools.cache
+def _vocabulary() -> list[str]:
+    return [word(i) for i in range(VOCABULARY)]
+
+
 def _words(rng: np.random.Generator, n: int) -> list[str]:
     ranks = np.floor((VOCABULARY + 1) ** rng.random(n)).astype(np.int64) - 1
-    return [word(int(r)) for r in ranks]
+    vocabulary = _vocabulary()
+    return [vocabulary[r] for r in ranks.tolist()]
 
 
 def _drawn(spec: Spec, index: int) -> tuple[np.random.Generator, int, np.ndarray]:
@@ -218,29 +226,28 @@ def calibrate(
 
 
 # --- access groups and share draws --------------------------------------------------------
-LayoutKind = Literal["fixed", "proportional"]
-
-
 @dataclass(frozen=True)
 class Layout:
-    """How a namespace's `documents` are dealt into groups: `fixed`, `groups` of them, as
-    the rigs dealt them; `proportional`, one group a `PER_GROUP` documents."""
+    """How the corpus's `documents` are dealt: one in `wide_every` namespace-wide, the rest
+    into `fixed_groups` access groups (fewer when there are fewer documents)."""
 
-    kind: LayoutKind
     documents: int
     fixed_groups: int = 4096
+    wide_every: int = WIDE_EVERY
 
     @property
     def groups(self) -> int:
-        if self.kind == "fixed":
-            return min(self.fixed_groups, self.documents)
-        return max(1, -(-self.documents // PER_GROUP))
+        return min(self.fixed_groups, self.documents)
 
-    def group_of(self, d: int) -> int:
-        """Document `d`'s group: a 64-bit mix of its index, so documents are dealt as at
-        random, none of a group's is a run written together, and a group's spread over every
-        namespace (the loader deals documents by index modulo the namespaces)."""
-        return _mix(d) % self.groups
+    def group_of(self, d: int) -> int | None:
+        """Document `d`'s group, None for a namespace-wide one: a 64-bit mix of its index,
+        so documents are dealt as at random, none of a group's is a run written together,
+        and a group spreads over every namespace. Its high half picks the namespace-wide
+        documents and its low half the group, so the two are independent."""
+        mixed = _mix(d)
+        if (mixed >> 32) % self.wide_every == 0:
+            return None
+        return mixed % self.groups
 
 
 _MASK = (1 << 64) - 1
@@ -254,104 +261,47 @@ def _mix(x: int) -> int:
     return x ^ (x >> 31)
 
 
-def group_rows(layout: Layout, chunks: Sequence[int]) -> dict[int, int]:
-    """Each group's chunk rows, from each document's chunk count."""
-    out: dict[int, int] = {}
+def group_rows(layout: Layout, chunks: Sequence[int]) -> tuple[dict[int, int], int]:
+    """Each group's chunk rows, and the namespace-wide documents' rows, from each
+    document's chunk count."""
+    groups: dict[int, int] = {}
+    wide = 0
     for d, n in enumerate(chunks):
         g = layout.group_of(d)
-        out[g] = out.get(g, 0) + n
-    return out
+        if g is None:
+            wide += n
+        else:
+            groups[g] = groups.get(g, 0) + n
+    return groups, wide
 
 
 def grant(
     rows: Mapping[int, int],
     f: float,
     rng: np.random.Generator,
+    *,
+    held: int = 0,
     tolerance: float = SHARE_TOLERANCE,
     attempts: int = GRANT_ATTEMPTS,
 ) -> list[int] | None:
-    """Groups, in a random order, granted until the rows they hold are within `tolerance`
-    of `f` of all rows: a group that would carry the share past it is skipped, and an order
-    that never reaches it is drawn again, up to `attempts` orders. None when none does."""
-    total = sum(rows.values())
+    """Groups, in a random order, granted to a reader who already reads `held` rows (the
+    namespace-wide ones) until the rows it reads are within `tolerance` of `f` of all rows:
+    a group that would carry the share past it is skipped, and an order that never reaches
+    it is drawn again, up to `attempts` orders. None when none does."""
+    total = sum(rows.values()) + held
     lo, hi = f * total * (1 - tolerance), f * total * (1 + tolerance)
+    if held > hi:
+        return None
+    if held >= lo:
+        return []
     for _ in range(attempts):
-        granted, held = [], 0
+        granted, read = [], held
         for g in rng.permutation(sorted(rows)):
             n = rows[int(g)]
-            if held + n > hi:
+            if read + n > hi:
                 continue
             granted.append(int(g))
-            held += n
-            if held >= lo:
+            read += n
+            if read >= lo:
                 return sorted(granted)
     return None
-
-
-def draws_for(cv: float) -> int:
-    """The share draws a point needs for its mean's standard error to stay under `SE_MAX`
-    at a spread of `cv` between draws, at least `MIN_DRAWS`."""
-    return max(MIN_DRAWS, math.ceil((cv / SE_MAX) ** 2))
-
-
-# --- slices -------------------------------------------------------------------------------
-Age = Literal["new", "merged"]
-
-
-@dataclass(frozen=True)
-class Slice:
-    """A namespace's code rows on one shard, and how many sit in parts written since its
-    partition's last merge."""
-
-    namespace: str
-    shard: int
-    rows: int
-    unmerged_rows: int
-
-    @property
-    def age(self) -> Age:
-        return "new" if 2 * self.unmerged_rows >= self.rows else "merged"
-
-    @property
-    def decade(self) -> int:
-        return int(math.floor(math.log10(max(self.rows, 1))))
-
-
-@dataclass(frozen=True)
-class SliceDraw:
-    slice: Slice
-    share: float
-
-
-def sample_slices(
-    slices: Sequence[Slice],
-    per_cell: int,
-    rng: np.random.Generator,
-    shares: Sequence[float] = SHARES,
-) -> list[SliceDraw]:
-    """Up to `per_cell` slices from each (size decade, age) cell, each read at every share
-    of `shares`: the draws the IVF path's sampled recall is measured on."""
-    cells: dict[tuple[int, Age], list[Slice]] = {}
-    for s in slices:
-        cells.setdefault((s.decade, s.age), []).append(s)
-    out: list[SliceDraw] = []
-    for key in sorted(cells):
-        found = cells[key]
-        picked = rng.choice(len(found), size=min(per_cell, len(found)), replace=False)
-        for i in sorted(int(x) for x in picked):
-            out.extend(SliceDraw(found[i], f) for f in shares)
-    return out
-
-
-def recall_interval(
-    per_query: Sequence[float], resamples: int = 2000, seed: int = 0
-) -> tuple[float, float, float]:
-    """The mean recall@10 over a draw's queries and its 95% interval from a bootstrap over
-    them."""
-    values = np.asarray(per_query, dtype=np.float64)
-    if not len(values):
-        raise ValueError("a draw is read with queries")
-    rng = np.random.default_rng(seed)
-    means = values[rng.integers(0, len(values), (resamples, len(values)))].mean(axis=1)
-    lo, hi = np.quantile(means, [0.025, 0.975])
-    return float(values.mean()), float(lo), float(hi)

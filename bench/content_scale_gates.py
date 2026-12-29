@@ -10,10 +10,10 @@ has yet names no module and is never held.
 A gate's line (`LINES`) reads the figures a rung recorded, one section of the results a
 gate, and gives its verdict: `pass`, `fail` with what follows the fail, or `recorded` for
 a figure the rung measures and does not judge. A figure a line needs and no section holds
-fails as not measured. The lines that rest on figures measured before this harness, the
-lexical leg's cost fit, the statement counts per op, the vector leg's scoped p99, the
-scanned bytes a chunk and the planning line, come from a model file (`Model`), not from
-here.
+fails as not measured. The lines that rest on figures measured or priced before this
+harness, the lexical leg's cost fit, the statement counts per op, the vector leg's scoped
+p99, the scanned bytes a chunk, the planning line, the cost model's other lines and the
+reference ingest rate, come from a model file (`Model`), not from here.
 """
 
 from __future__ import annotations
@@ -50,11 +50,10 @@ TARGETS = {
 RECALL = 0.95  # end-to-end recall@10 against exact hybrid search over what the caller reads
 SHARES = (1.0, 0.3, 0.1, 0.01, 0.001)
 NARROWEST = 0.001
-# The remedies for a recall miss at a share, in the order they are tried.
-REMEDIES = (
-    "raise the share's probes in content_probe_table",
-    "raise the rescoring margin and limit",
-)
+# The remedies for a recall miss at a share, in the order they are tried; the probes only
+# where a slice of the search was read through its lists.
+PROBES = "raise the share's probes in content_probe_table"
+RESCORING = "raise the rescoring margin and limit"
 NARROW_LAYOUT = "measure the narrow-reader layout"
 # The layouts the end-to-end searches are repeated on.
 LAYOUTS = (
@@ -115,8 +114,11 @@ THREADS = (1, 2, 4)
 
 @dataclass(frozen=True)
 class Model:
-    """The lines measured before this harness, read from the model file: none has a
-    default, so a gate whose line is missing fails rather than judge against a guess."""
+    """The lines measured or priced before this harness, read from the model file: none has
+    a default, so a gate whose line is missing fails rather than judge against a guess.
+    `cost_lines` are the cost model's lines a PB-month beside the components the ladder
+    measures (storage and the rest), in dollars; `ingest_docs_per_s` the reference mix's
+    ingest rate at the rung's size, which the searches' writer must reach."""
 
     planning: PlanningLine | None = None
     scoped_p99_ms: float | None = None  # the vector leg's scoped p99
@@ -124,6 +126,8 @@ class Model:
     lexical_rows: tuple[float, float] | None = None  # R_LEX, and a granule's rows
     statements: Mapping[str, int] = field(default_factory=dict)  # each op's most
     scanned_bytes_a_chunk: float | None = None
+    cost_lines: Mapping[str, float] = field(default_factory=dict)
+    ingest_docs_per_s: float | None = None
 
     @classmethod
     def from_json(cls, d: Mapping[str, Any]) -> Model:
@@ -136,6 +140,8 @@ class Model:
             lexical_rows=(float(rows[0]), float(rows[1])) if rows else None,
             statements=dict(d.get("statements") or {}),
             scanned_bytes_a_chunk=d.get("scanned_bytes_a_chunk"),
+            cost_lines={k: float(v) for k, v in (d.get("cost_lines") or {}).items()},
+            ingest_docs_per_s=d.get("ingest_docs_per_s"),
         )
 
 
@@ -175,11 +181,13 @@ def outcome(gate: str, checks: Sequence[Check], then: Sequence[str] = ()) -> Gat
 
 
 # --- the end-to-end searches --------------------------------------------------------------
-def next_remedy(share: float, tried: Collection[str]) -> str:
-    """The next remedy for a recall miss at `share`, after those `tried`: the probes, then
-    the rescoring margin and limit, then, at the narrowest share alone, the narrow-reader
-    layout; past them, the model is repriced."""
-    order = [*REMEDIES, *([NARROW_LAYOUT] if share == NARROWEST else [])]
+def next_remedy(share: float, tried: Collection[str], *, probed: bool = True) -> str:
+    """The next remedy for a recall miss at `share`, after those `tried`: the probes where a
+    slice was read through its lists (`probed`), then the rescoring margin and limit, then,
+    at the narrowest share alone, the narrow-reader layout; past them, the model is
+    repriced."""
+    order = [*([PROBES] if probed else []), RESCORING]
+    order += [NARROW_LAYOUT] if share == NARROWEST else []
     return next((r for r in order if r not in tried), "reprice the model from the measured rows")
 
 
@@ -191,12 +199,25 @@ def _rows(results: Results, cls: str, share: float, cache: str) -> list[Mapping[
     ]
 
 
+def _probed(row: Mapping[str, Any]) -> bool:
+    """Whether a search read any slice through its lists."""
+    return "lists" in (row.get("paths") or {}).values()
+
+
+def _label(name: str, rows: Sequence[Mapping[str, Any]], i: int) -> str:
+    """A check's name for row `i` of several rows of one cell, each a layout or a run."""
+    if len(rows) == 1:
+        return name
+    return f"{name} ({rows[i].get('layout') or f'row {i + 1}'})"
+
+
 def end_to_end(results: Results, model: Model) -> GateResult:
     """Recall@10 of the whole pipeline against exact hybrid search at each class and share,
-    each class's warm p50 and p99 against its targets, and each search's bytes,
-    CPU-seconds and GETs warm, cold-data and fully cold, its times to first result, first
-    page and complete answer with the recall of each, and how often late shards change the
-    top 10, recorded; the layouts are each searched, and a writer ingests throughout."""
+    each class's warm p50 and p99 against its targets, every row of a cell judged (one a
+    layout or a run), and each search's reads warm, cold-data and fully cold, its times to
+    first result and first page with the early page's recall, and how often late shards
+    change the top 10, recorded. The one-namespace class's slice is read through its lists,
+    the layouts are each searched, and a writer ingests throughout at the reference rate."""
     checks, then = [], []
     tried: Mapping[str, Sequence[str]] = results.get("tried") or {}
     for cls in CLASSES:
@@ -207,63 +228,92 @@ def end_to_end(results: Results, model: Model) -> GateResult:
             if not warm:
                 checks.append(_missing(f"recall {name}"))
                 continue
-            row = warm[0]
-            recall = float(row["recall"])
-            checks.append(_check(f"recall {name}", recall >= RECALL, f"{recall:.4f}"))
-            if recall < RECALL:
-                then.append(f"{name}: {next_remedy(share, tried.get(f'{cls}@{share:g}', ()))}")
-            ok = row["p50_ms"] <= target.warm_p50_ms and row["p99_ms"] <= target.warm_p99_ms
-            checks.append(
-                _check(
-                    f"warm latency {name}",
-                    ok,
-                    f"p50 {row['p50_ms']:.0f} / p99 {row['p99_ms']:.0f} ms against "
-                    f"{target.warm_p50_ms:.0f} / {target.warm_p99_ms:.0f}",
+            for i, row in enumerate(warm):
+                recall = float(row["recall"])
+                checks.append(
+                    _check(_label(f"recall {name}", warm, i), recall >= RECALL, f"{recall:.4f}")
                 )
-            )
-            if not ok:
-                then.append("reprice the search service's replicas from the measured CPU")
+                if recall < RECALL:
+                    remedy = next_remedy(
+                        share, tried.get(f"{cls}@{share:g}", ()), probed=_probed(row)
+                    )
+                    then.append(f"{name}: {remedy}")
+                ok = row["p50_ms"] <= target.warm_p50_ms and row["p99_ms"] <= target.warm_p99_ms
+                checks.append(
+                    _check(
+                        _label(f"warm latency {name}", warm, i),
+                        ok,
+                        f"p50 {row['p50_ms']:.0f} / p99 {row['p99_ms']:.0f} ms against "
+                        f"{target.warm_p50_ms:.0f} / {target.warm_p99_ms:.0f}",
+                    )
+                )
+                if not ok:
+                    then.append("reprice the search service's replicas from the measured CPU")
             checks.extend(_recorded_search(name, results, cls, share))
+    checks.append(_lists_probed(results))
     checks.extend(_layouts(results))
-    checks.append(
-        _check("a writer ingests throughout", bool(results.get("ingesting")), "")
-        if "ingesting" in results
-        else _missing("a writer ingests throughout")
-    )
+    checks.append(_ingesting(results, model))
     return outcome("end_to_end", checks, then)
 
 
-_PER_SEARCH = ("bytes", "cpu_s", "gets")
-_STAGES = (
-    "first_result_ms",
-    "first_page_ms",
-    "complete_ms",
-    "first_page_recall",
-    "complete_recall",
-    "late_change_share",
-)
+def _lists_probed(results: Results) -> Check:
+    """The one-namespace class's searches read its slice through its lists, so the IVF
+    path, its probes and their share factors are what the rows measure."""
+    name = "the one-namespace class probes its lists"
+    rows = [r for r in results.get("searches") or [] if r.get("class") == "one"]
+    if not rows:
+        return _missing(name)
+    whole = sum(not _probed(r) for r in rows)
+    return _check(name, not whole, f"{whole} of {len(rows)} rows read every code row")
+
+
+def _ingesting(results: Results, model: Model) -> Check:
+    """A writer ingested through every search at the reference rate or above."""
+    name = "a writer ingests throughout"
+    rows = results.get("searches") or []
+    found = results.get("ingest")
+    if not rows or not found:
+        return _missing(name)
+    if model.ingest_docs_per_s is None:
+        return Check(name, "fail", "the model gives no reference ingest rate")
+    stopped = sum(not r.get("ingesting") for r in rows)
+    rate = float(found["docs_per_s"])
+    ok = not stopped and rate >= model.ingest_docs_per_s
+    detail = f"{rate:.1f} documents a second against {model.ingest_docs_per_s:g}"
+    if stopped:
+        detail += f"; stopped before {stopped} of {len(rows)} rows ended ({found.get('error')})"
+    return _check(name, ok, detail)
+
+
+# Each search's reads, recorded per cache state.
+_PER_SEARCH = ("read_bytes", "fetched_bytes", "cached_bytes", "cpu_s", "gets")
+_STAGES = ("first_result_ms", "first_page_ms", "first_page_recall", "late_change_share")
 
 
 def _recorded_search(name: str, results: Results, cls: str, share: float) -> list[Check]:
     out = []
     for cache in CACHES:
         rows = _rows(results, cls, share, cache)
-        if not rows or any(rows[0].get(k) is None for k in _PER_SEARCH):
+        if not rows:
             out.append(_missing(f"{cache} reads {name}"))
-            continue
-        r = rows[0]
-        out.append(
-            Check(
-                f"{cache} reads {name}",
-                "recorded",
-                f"{r['bytes']} bytes, {r['cpu_s']} CPU-s, {r['gets']} GETs",
+        for i, r in enumerate(rows):
+            label = _label(f"{cache} reads {name}", rows, i)
+            if any(r.get(k) is None for k in _PER_SEARCH):
+                out.append(_missing(label))
+                continue
+            detail = (
+                f"{r['read_bytes']} bytes read, {r['fetched_bytes']} fetched, "
+                f"{r['cached_bytes']} from the cache, {r['cpu_s']} CPU-s, {r['gets']} GETs"
             )
-        )
+            out.append(Check(label, "recorded", detail))
     warm = _rows(results, cls, share, "warm")
-    if warm and all(warm[0].get(k) is not None for k in _STAGES):
-        r = warm[0]
-        out.append(Check(f"stages {name}", "recorded", ", ".join(f"{k} {r[k]}" for k in _STAGES)))
-    else:
+    for i, r in enumerate(warm):
+        label = _label(f"stages {name}", warm, i)
+        if all(r.get(k) is not None for k in _STAGES):
+            out.append(Check(label, "recorded", ", ".join(f"{k} {r[k]}" for k in _STAGES)))
+        else:
+            out.append(_missing(label))
+    if not warm:
         out.append(_missing(f"stages {name}"))
     return out
 
@@ -402,8 +452,19 @@ def vector_growth(results: Results, model: Model) -> GateResult:
     section = results.get("vector_growth") or {}
     checks, then = [], ["reprice the model from the measured rows"]
     fit = section.get("fit")
-    if not fit or not fit.get("interval"):
+    if not fit:
         checks.append(_missing("the scanned rows' growth"))
+    elif fit.get("status") != "fit" or not fit.get("interval"):
+        why = fit.get("status") if fit.get("status") != "fit" else "no interval"
+        checks.append(Check("the scanned rows' growth", "fail", str(why)))
+    elif not fit.get("proven"):
+        checks.append(
+            Check(
+                "the scanned rows' growth",
+                "fail",
+                "the generator's points alone, and its check did not pass: not evidence",
+            )
+        )
     elif model.planning is None:
         checks.append(Check("the scanned rows' growth", "fail", "the model gives no planning line"))
     else:
@@ -542,8 +603,8 @@ def _lexical_cost(section: Mapping[str, Any], model: Model) -> list[Check]:
 # --- the rest of rung L -------------------------------------------------------------------
 def cost(results: Results, model: Model) -> GateResult:
     """A PB-month at the reference mix, priced from each named component at the measured
-    rate, at or below the ceiling; the scanned bytes a chunk within a band of the
-    model's."""
+    rate with the cost model's other lines, at or below the ceiling; the scanned bytes a
+    chunk within a band of the model's."""
     section = results.get("cost") or {}
     components: Mapping[str, float] = section.get("components") or {}
     checks = [
@@ -552,10 +613,16 @@ def cost(results: Results, model: Model) -> GateResult:
         else _missing(f"component: {c}")
         for c in COST_COMPONENTS
     ]
-    total = sum(float(v) for v in components.values())
-    checks.append(
-        _check("a PB-month", total <= COST_CEILING, f"{total:,.0f} against {COST_CEILING:,.0f}")
-    )
+    checks += [
+        Check(f"model line: {k}", "recorded", f"{v:,.0f}") for k, v in model.cost_lines.items()
+    ]
+    total = sum(float(v) for v in components.values()) + sum(model.cost_lines.values())
+    if not model.cost_lines:
+        checks.append(Check("a PB-month", "fail", "the model gives no other cost lines"))
+    else:
+        checks.append(
+            _check("a PB-month", total <= COST_CEILING, f"{total:,.0f} against {COST_CEILING:,.0f}")
+        )
     measured = section.get("scanned_bytes_a_chunk")
     if measured is None or model.scanned_bytes_a_chunk is None:
         checks.append(_missing("scanned bytes a chunk"))

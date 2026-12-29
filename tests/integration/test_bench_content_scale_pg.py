@@ -1,11 +1,13 @@
 """The content scale ladder's loader and searches (`bench/content_scale_load.py`) on a
 Postgres database and content shards of the test's own (LOOM_PG_DSN, LOOM_CH_*): the
-generator's documents written through the content writers in each reader's access group,
-every vector of record landing; a search over them, its query embedded as the generator's
-vector, answering the same page warm, with the shards' file caches dropped and fully cold,
-every cache-drop statement accepted by the server; each search's statements found in the
-query log under its own tag; and, the term statistics refreshed, the exact hybrid truth's
-top 10 met by the search."""
+generator's documents written through the content writers, each in a reader's access group
+or namespace-wide, every vector of record landing, and a resumed load finding every one of
+them landed and writing nothing; the slice's training state and the path a search takes; a
+stack on a local disk refused for cold figures; a search over them, its query embedded as
+the generator's vector, answering the same page warm, with the shards' file caches dropped
+and fully cold, every cache-drop statement accepted by the server; each search's statements
+found in the query log under its own tag; and, the term statistics refreshed over the
+namespace-wide documents, the exact hybrid truth's top 10 met by the search."""
 
 from __future__ import annotations
 
@@ -17,7 +19,7 @@ from bench import content_scale_corpus as corpus
 from bench import content_scale_load as load
 from bench import content_scale_rig as rig
 from bench import content_scale_run as run
-from server.core import ch
+from server.core import ch, content_directory
 from server.knowledge.app import content_search
 from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
@@ -28,6 +30,7 @@ pytestmark = pytest.mark.asyncio
 
 DOCUMENTS = 60
 GROUPS = 4
+WIDE_EVERY = 6  # about ten namespace-wide documents, which the term statistics count
 
 
 @pytest.fixture
@@ -39,10 +42,12 @@ async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
 @pytest.fixture(autouse=True)
 def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
     """Batches sent at once, slices read whole, every vector candidate rescored in one
-    round, and a budget no local statement reaches: both legs rank every row exactly, as
-    the truth does."""
+    round, every term's postings read and none capped, and a budget no local statement
+    reaches: both legs rank every row exactly, as the truth does."""
     monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
     monkeypatch.setattr(settings, "content_exhaustive_rows", 10**9)
+    monkeypatch.setattr(settings, "knowledge_content_lexical_df_share_cap", 1.0)
+    monkeypatch.setattr(settings, "knowledge_content_lexical_postings_per_term", 1_000_000)
     monkeypatch.setattr(settings, "content_rescore_round", 10**4)
     monkeypatch.setattr(settings, "content_rescore_limit", 10**4)
     monkeypatch.setattr(settings, "content_retrain_growth", 1e9)
@@ -58,16 +63,41 @@ async def test_loaded_documents_answer_their_truth_alike_warm_and_cold(
     entry = await _namespace(shards, "ladder")
     monkeypatch.setattr(load, "ORG", entry.org)
     spec = corpus.Spec(seed=3, dims=load.width(entry), topics=8, words=40)
-    layout = corpus.Layout("fixed", DOCUMENTS, fixed_groups=GROUPS)
+    layout = corpus.Layout(DOCUMENTS, fixed_groups=GROUPS, wide_every=WIDE_EVERY)
     docs = list(corpus.documents(spec, 0, DOCUMENTS))
+    assert any(layout.group_of(d.index) is None for d in docs)
 
     loaded = await load.write_batch(entry, docs, layout)
 
     chunks = sum(len(d.texts) for d in docs)
     assert loaded == load.Loaded(documents=DOCUMENTS, chunks=chunks)
 
-    # The hour of term changes settled, as a rung waits for it, then the refresh.
+    # A resumed load finds every document and vector landed, and writes nothing again.
     shard = entry.shard_of_bucket(0)
+    client = await content_directory.writer_client(shard)
+    count = "SELECT count() AS n FROM vectors WHERE org_id = {o:UInt64} AND ns_id = {n:UInt64}"
+    ids = {"o": entry.org_id, "n": entry.ns_id}
+    [before] = await client.query_all(count, ids)
+    landed = await load.written_before(entry, range(DOCUMENTS))
+    assert {d: len(c) for d, (_, c) in landed.items()} == {d.index: len(d.texts) for d in docs}
+    resumed, counts = await load.load_documents(
+        entry, spec, layout, list(range(DOCUMENTS)), resume=True
+    )
+    assert resumed == load.Loaded(documents=DOCUMENTS, chunks=chunks)
+    assert counts == {d.index: len(d.texts) for d in docs}
+    [after] = await client.query_all(count, ids)
+    assert int(after["n"]) == int(before["n"]) == chunks
+
+    # A slice under the exhaustive threshold is read whole, with no training due.
+    assert await load.trained(shard, {entry.namespace: entry}, wait_s=0) == {
+        entry.namespace: "exhaustive"
+    }
+    # The test's ClickHouse keeps its parts on a local disk: no cold figure means anything.
+    database = (await content_directory.get_shard(shard)).database
+    why = await load.cold_storage_refusal(await content_directory.search_client(shard), database)
+    assert why is not None and "not an object store behind a filesystem cache" in why
+
+    # The hour of term changes settled, as a rung waits for it, then the refresh.
     await settle_term_changes([shard])
     await load.term_statistics(shard, wait_s=0)
 
@@ -81,7 +111,6 @@ async def test_loaded_documents_answer_their_truth_alike_warm_and_cold(
             d.vectors[c],
             d.texts[c],
             load.chunk_key(entry, d, c),
-            counted=False,  # access-listed, as every ladder document is
         )
         for d in docs
         for c in range(len(d.texts))
@@ -89,6 +118,7 @@ async def test_loaded_documents_answer_their_truth_alike_warm_and_cold(
     scopes = {"one": frozenset({entry.namespace})}
     terms = [t for q in queries for t in rig.query_terms(q.text)]
     stats = rig.frequencies([truth_chunks], scopes, terms)
+    assert stats["one"].chunks > 0  # the namespace-wide chunks give real statistics
     cases = [rig.Case(name, "one", frozenset(g)) for name, g in readers.items()]
     truth = rig.hybrid_truth(
         [truth_chunks], [(q.vector, q.text) for q in queries], cases, scopes, stats
@@ -97,7 +127,7 @@ async def test_loaded_documents_answer_their_truth_alike_warm_and_cold(
     assert len(servers) == 1  # the test's one ClickHouse, under two endpoints
 
     for name, groups in readers.items():
-        readable = {c.id for c in truth_chunks if c.group in groups}
+        readable = {c.id for c in truth_chunks if c.group is None or c.group in groups}
         for q, want in zip(queries, truth[name], strict=True):
             with load.generator_embeds(queries):
                 pages = {
@@ -118,4 +148,4 @@ async def test_loaded_documents_answer_their_truth_alike_warm_and_cold(
             assert rig.recall_at(warm.page, want) == 1.0, (name, q.text)
             for found in pages.values():
                 assert found.reads.statements >= 1
-                assert found.reads.bytes > 0
+                assert found.reads.read_bytes > 0

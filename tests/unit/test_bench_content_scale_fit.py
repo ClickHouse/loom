@@ -1,6 +1,6 @@
-"""bench/content_scale_fit.py: the shared-slope fit and its bootstrap over queries, the
-pooling rule for the generator, the planning line's raise, the generator's checks and the
-slope-equality check. Pure: no server."""
+"""bench/content_scale_fit.py: the shared-slope fit and its bootstrap over queries, a
+figure's interval at one size, the pooling rule for the generator, the planning line's
+raise and the generator's checks. Pure: no server."""
 
 from __future__ import annotations
 
@@ -34,8 +34,8 @@ def test_shared_slope_is_not_tilted_by_sources_at_different_levels() -> None:
     assert found.status == "fit"
     assert found.b == pytest.approx(0.5, abs=1e-6)
     for p in points:
-        assert found.at(p.source, p.n) == pytest.approx(float(np.mean(p.records)), rel=1e-6)
-    assert found.at(fits.SELF_HOSTED, 1e4) is None
+        at = found.levels[p.source] * p.n**found.b
+        assert at == pytest.approx(float(np.mean(p.records)), rel=1e-6)
 
 
 def test_bootstrap_draws_a_sources_queries_once_for_all_its_sizes() -> None:
@@ -187,21 +187,16 @@ def test_generator_check_fails_calibration_at_the_held_out_size_and_bad_predicti
     assert not fits.passed([])
 
 
-def test_generator_check_of_the_filtered_figures() -> None:
-    required = (*fits.GENERATOR_FIGURES, *fits.FILTERED_FIGURES)
-    predictions = [_prediction(n, 100.0) for n in fits.GENERATOR_FIGURES]
+def test_a_figures_interval_brackets_it_and_leaves_undefined_resamples_out() -> None:
+    records = np.asarray([0.8, 0.9, 1.0, 1.0, 0.7] * 20)
 
-    checks = fits.generator_check([1e4], 4e4, predictions, required)
+    lo, hi = fits.interval(records, fits.mean, resamples=500)
 
-    assert [c.name for c in checks if c.verdict == "fail"] == list(fits.FILTERED_FIGURES)
-
-
-def _slope(b: float | None, sizes=SIZES) -> fits.SlopeFit:
-    return fits.SlopeFit("rows", "fit", b=b, points=tuple(("x", n, 1.0) for n in sizes))
-
-
-def test_same_slope_within_the_tolerance_over_the_same_sizes() -> None:
-    assert fits.same_slope(_slope(0.50), _slope(0.54)).verdict == "pass"
-    assert fits.same_slope(_slope(0.50), _slope(0.56)).verdict == "fail"
-    assert fits.same_slope(_slope(0.50), _slope(0.50, sizes=SIZES[:3])).verdict == "fail"
-    assert fits.same_slope(_slope(0.50), _slope(None)).detail == "a source is not fit"
+    assert lo < fits.mean(records) < hi
+    assert fits.interval(np.ones(5), fits.mean, resamples=50) == (1.0, 1.0)
+    # A recall never reached in some resamples: those are left out of the interval.
+    one = np.zeros((4, 2, 1))
+    one[0, 0, 0], one[:, 1, 0] = 1.0, 10.0
+    assert fits.interval(one, fits.rows_for_recall(0.5), resamples=200) == (10.0, 10.0)
+    with pytest.raises(ValueError, match="undefined in every resample"):
+        fits.interval(np.zeros((3, 2, 1)), fits.rows_for_recall(0.5), resamples=20)

@@ -1,7 +1,7 @@
 """bench/content_scale_gates.py: each gate line's pass and fail and what follows the fail,
-the remedies' order, a figure no section holds failing as not measured, and the rung table:
-which gates each rung judges, holds back or points elsewhere, and when a rung refuses to
-start. Pure: no server."""
+the remedies' order by the path a search took, every row of a cell judged, a figure no
+section holds failing as not measured, and the rung table: which gates each rung judges,
+holds back or points elsewhere, and when a rung refuses to start. Pure: no server."""
 
 from __future__ import annotations
 
@@ -23,19 +23,21 @@ def _search(cls: str, share: float, cache: str, layout: str = gates.LAYOUTS[0]) 
         "share": share,
         "cache": cache,
         "layout": layout,
+        "paths": {"ns0": "lists", "ns1": "exhaustive"},
         "recall": 0.97,
         "p50_ms": 100.0,
         "p99_ms": 400.0,
-        "bytes": 1000,
+        "read_bytes": 1000,
+        "fetched_bytes": 400,
+        "cached_bytes": 600,
         "cpu_s": 0.1,
         "gets": 3,
         "first_result_ms": 50.0,
         "first_page_ms": 80.0,
-        "complete_ms": 100.0,
         "first_page_recall": 0.9,
-        "complete_recall": 0.97,
         "late_change_share": 0.1,
         "unmarked_short": 0,
+        "ingesting": True,
     }
 
 
@@ -50,7 +52,7 @@ def passing_results() -> dict[str, Any]:
     searches += [_search("one", 1.0, "warm", layout) for layout in gates.LAYOUTS[1:]]
     return {
         "searches": searches,
-        "ingesting": True,
+        "ingest": {"documents": 7200, "seconds": 600.0, "docs_per_s": 12.0, "error": ""},
         "keyed_reads": {
             "searches": [
                 {"case": "normal", "reads": 250, "refill_rounds": 0, "extra_rounds": 0},
@@ -71,7 +73,7 @@ def passing_results() -> dict[str, Any]:
         "transitions": {name: {"before": 0.96, "after": 0.97} for name in gates.TRANSITIONS},
         "write_chain": {"steps": [{"step": s} for s in gates.WRITE_STEPS], "p99_ms": 500.0},
         "vector_growth": {
-            "fit": {"b": 0.45, "interval": [0.4, 0.5]},
+            "fit": {"status": "fit", "b": 0.45, "interval": [0.4, 0.5], "proven": True},
             "parts_per_partition": gates.PARTS,
             "across_shards": {"recall": 0.96, "lone": 0.961, "interval": [-0.01, 0.008]},
             "drift": {"fresh": 0.96, "after_30_days": 0.955},
@@ -148,6 +150,8 @@ def passing_model() -> dict[str, Any]:
         "lexical_rows": [8192.0, 8192.0],
         "statements": {"content.search": 3, "content.write": 5},
         "scanned_bytes_a_chunk": 1000.0,
+        "cost_lines": {"storage": 30_000.0, "Postgres cells": 10_000.0},
+        "ingest_docs_per_s": 10.0,
     }
 
 
@@ -175,14 +179,14 @@ def test_every_line_fails_a_section_not_measured(name: str) -> None:
 
 
 def test_a_recall_miss_takes_the_remedies_in_order() -> None:
-    assert gates.next_remedy(0.1, ()) == gates.REMEDIES[0]
-    assert gates.next_remedy(0.1, gates.REMEDIES[:1]) == gates.REMEDIES[1]
-    assert gates.next_remedy(0.1, gates.REMEDIES) == "reprice the model from the measured rows"
-    assert gates.next_remedy(0.001, gates.REMEDIES) == gates.NARROW_LAYOUT
-    assert (
-        gates.next_remedy(0.001, (*gates.REMEDIES, gates.NARROW_LAYOUT))
-        == "reprice the model from the measured rows"
-    )
+    reprice = "reprice the model from the measured rows"
+    assert gates.next_remedy(0.1, ()) == gates.PROBES
+    assert gates.next_remedy(0.1, [gates.PROBES]) == gates.RESCORING
+    assert gates.next_remedy(0.1, [gates.PROBES, gates.RESCORING]) == reprice
+    assert gates.next_remedy(0.001, [gates.PROBES, gates.RESCORING]) == gates.NARROW_LAYOUT
+    assert gates.next_remedy(0.001, [gates.PROBES, gates.RESCORING, gates.NARROW_LAYOUT]) == reprice
+    # A search that read every slice whole has no probes to raise.
+    assert gates.next_remedy(0.1, (), probed=False) == gates.RESCORING
 
 
 def test_end_to_end_names_the_next_remedy_of_each_miss() -> None:
@@ -190,13 +194,37 @@ def test_end_to_end_names_the_next_remedy_of_each_miss() -> None:
     for row in results["searches"]:
         if row["cache"] == "warm" and row["share"] in (0.1, 0.001) and row["class"] == "one":
             row["recall"] = 0.9
-    results["tried"] = {"one@0.001": list(gates.REMEDIES)}
+        if row["cache"] == "warm" and row["share"] == 0.3 and row["class"] == "five":
+            row["recall"] = 0.9
+            row["paths"] = {"ns1": "exhaustive"}
+    results["tried"] = {"one@0.001": [gates.PROBES, gates.RESCORING]}
 
     found = _line("end_to_end", results)
 
     assert found.verdict == "fail"
-    assert f"one at f=0.1: {gates.REMEDIES[0]}" in found.then
+    assert f"one at f=0.1: {gates.PROBES}" in found.then
     assert f"one at f=0.001: {gates.NARROW_LAYOUT}" in found.then
+    assert f"five at f=0.3: {gates.RESCORING}" in found.then
+
+
+def test_end_to_end_judges_every_row_of_a_cell() -> None:
+    results = passing_results()
+    worse = _search("one", 0.3, "warm", gates.LAYOUTS[1])
+    worse.update(recall=0.5, p99_ms=99_999.0)
+    results["searches"].append(worse)
+
+    found = _line("end_to_end", results)
+    checks = {c.name: c for c in found.checks}
+
+    assert found.verdict == "fail"
+    assert checks[f"recall one at f=0.3 ({gates.LAYOUTS[0]})"].verdict == "pass"
+    assert checks[f"recall one at f=0.3 ({gates.LAYOUTS[1]})"].verdict == "fail"
+    assert checks[f"warm latency one at f=0.3 ({gates.LAYOUTS[1]})"].verdict == "fail"
+    # Rows of one cell with no layout are named by their place.
+    for row in results["searches"]:
+        row.pop("layout")
+    checks = {c.name: c for c in _line("end_to_end", results).checks}
+    assert checks["recall one at f=0.3 (row 2)"].verdict == "fail"
 
 
 def test_end_to_end_fails_warm_latency_past_the_target_and_a_layout_not_searched() -> None:
@@ -209,17 +237,41 @@ def test_end_to_end_fails_warm_latency_past_the_target_and_a_layout_not_searched
     checks = {c.name: c for c in _line("end_to_end", results).checks}
 
     assert checks["warm latency five at f=1"].verdict == "fail"
-    assert checks["warm latency one at f=1"].verdict == "pass"
+    assert checks[f"warm latency one at f=1 ({gates.LAYOUTS[0]})"].verdict == "pass"
     assert checks[f"layout: {gates.LAYOUTS[-1]}"].detail == "not measured"
 
 
-def test_end_to_end_fails_when_no_writer_ingested() -> None:
+def test_end_to_end_fails_when_the_one_namespace_class_read_its_slice_whole() -> None:
     results = passing_results()
-    results["ingesting"] = False
+    rows = [r for r in results["searches"] if r["class"] == "one"]
+    rows[0]["paths"] = {"ns0": "exhaustive"}
 
     checks = {c.name: c for c in _line("end_to_end", results).checks}
 
+    found = checks["the one-namespace class probes its lists"]
+    assert found.verdict == "fail"
+    assert found.detail == f"1 of {len(rows)} rows read every code row"
+
+
+@pytest.mark.parametrize(
+    ("change", "detail"),
+    [
+        (lambda r, m: r["ingest"].update(docs_per_s=9.9), "9.9 documents a second against 10"),
+        (lambda r, m: r["searches"][4].update(ingesting=False), "stopped before 1 of"),
+        (lambda r, m: m.pop("ingest_docs_per_s"), "the model gives no reference ingest rate"),
+        (lambda r, m: r.pop("ingest"), "not measured"),
+    ],
+)
+def test_end_to_end_needs_a_writer_ingesting_throughout_at_the_reference_rate(
+    change, detail
+) -> None:
+    results, model = passing_results(), passing_model()
+    change(results, model)
+
+    checks = {c.name: c for c in _line("end_to_end", results, model).checks}
+
     assert checks["a writer ingests throughout"].verdict == "fail"
+    assert detail in checks["a writer ingests throughout"].detail
 
 
 def test_cold_judges_each_class_and_the_whole_orgs_coverage_notes() -> None:
@@ -300,7 +352,12 @@ def test_write_chain_needs_the_log_first_and_the_p99() -> None:
 
 def test_vector_growth_past_the_planning_line_raises_it_and_the_cost_line() -> None:
     results = passing_results()
-    results["vector_growth"]["fit"] = {"b": 0.6, "interval": [0.5, 0.65]}
+    results["vector_growth"]["fit"] = {
+        "status": "fit",
+        "b": 0.6,
+        "interval": [0.5, 0.65],
+        "proven": True,
+    }
 
     found = _line("vector_growth", results)
 
@@ -308,6 +365,27 @@ def test_vector_growth_past_the_planning_line_raises_it_and_the_cost_line() -> N
     raised = 280_000.0 - 50_000.0 + 50_000.0 * 1000.0**0.1
     assert f"the cost gate's line to {raised:,.0f}" in found.then
     assert "the planning line rises to 0.65" in found.then
+
+
+@pytest.mark.parametrize(
+    ("fit", "detail"),
+    [
+        (
+            {"status": "fit", "b": 0.45, "interval": [0.4, 0.5], "proven": False},
+            "the generator's points alone, and its check did not pass: not evidence",
+        ),
+        ({"status": "not fit: 2 points, 3 needed", "proven": True}, "not fit: 2 points, 3 needed"),
+        ({"status": "fit", "b": 0.45, "interval": None, "proven": True}, "no interval"),
+    ],
+)
+def test_vector_growth_fails_a_fit_that_is_no_evidence(fit, detail) -> None:
+    results = passing_results()
+    results["vector_growth"]["fit"] = fit
+
+    checks = {c.name: c for c in _line("vector_growth", results).checks}
+
+    assert checks["the scanned rows' growth"].verdict == "fail"
+    assert checks["the scanned rows' growth"].detail == detail
 
 
 def test_vector_growth_needs_the_models_planning_line() -> None:
@@ -379,6 +457,22 @@ def test_cost_fails_past_the_ceiling_and_off_the_scanned_bytes() -> None:
     assert checks["a PB-month"].verdict == "fail"
     assert checks["scanned bytes a chunk"].verdict == "fail"
     assert found.then == "reprice the model; the cutover waits until the repriced total is approved"
+
+
+def test_cost_adds_the_models_other_lines_and_needs_them() -> None:
+    results = passing_results()
+    # The components alone come to 280,000; storage and the cells carry it past the line.
+    results["cost"]["components"] = {c: 28_000.0 for c in gates.COST_COMPONENTS}
+
+    checks = {c.name: c for c in _line("cost", results).checks}
+
+    assert checks["a PB-month"].verdict == "fail"
+    assert checks["a PB-month"].detail == "320,000 against 300,000"
+    assert checks["model line: storage"].verdict == "recorded"
+    model = passing_model()
+    del model["cost_lines"]
+    checks = {c.name: c for c in _line("cost", passing_results(), model).checks}
+    assert checks["a PB-month"].detail == "the model gives no other cost lines"
 
 
 def test_answers_needs_enough_queries_and_the_margin() -> None:
@@ -526,4 +620,6 @@ def test_model_reads_its_file() -> None:
 
     assert model.planning == PlanningLine(0.55, 50_000.0, 280_000.0, 1e6, 1e9)
     assert model.lexical_cpu_ms == (2.0, 3.0)
+    assert model.cost_lines == {"storage": 30_000.0, "Postgres cells": 10_000.0}
+    assert model.ingest_docs_per_s == 10.0
     assert gates.Model.from_json({}) == gates.Model()

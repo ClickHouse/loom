@@ -7,12 +7,14 @@ H2, H3), fits each figure's growth and judges every gate against its line.
     rig    --out F [--vectors V --real-queries Q]
                                   the vector leg's records at nested sizes of the real
                                   vectors in V (an .npy of unit rows, read with the queries
-                                  in Q) and of the generator, their shared-slope fits, the
-                                  generator's check, and the vector-growth section of a
-                                  rung's results; no server
-    run    --rung L --out F       rung L's load and searches on a stack of the ladder's own
-                                  (`content_scale_load`); the end-to-end and cold sections
-                                  of its results
+                                  in Q) and of the generator, the generator's calibration
+                                  and check, and the vector-growth section of a rung's
+                                  results: the shared-slope fits; no server
+    run    --rung L --rig F --out F
+                                  rung L's load and searches on a stack of the ladder's own
+                                  (`content_scale_load`), its corpus drawn from the
+                                  generator the rig checked; the end-to-end and cold
+                                  sections of its results, saved after each row
     judge  --rung R --results F... --model M
                                   every gate of R on the recorded sections (merged from
                                   each file), exit 1 on a fail
@@ -22,9 +24,10 @@ spend, and creates nothing; this harness runs rung L, and each hosted rung's leg
 its own change. Every run, the local one included, reads and writes only a stack of the
 ladder's own. `rig` and `run` measure: they are benchmark runs, not tests.
 
-The model file holds the lines measured before this harness (`content_scale_gates.Model`):
-the planning line, the vector leg's scoped p99, the lexical leg's cost fit, the statement
-counts per op and the scanned bytes a chunk.
+The model file holds the lines measured or priced before this harness
+(`content_scale_gates.Model`): the planning line, the vector leg's scoped p99, the lexical
+leg's cost fit, the statement counts per op, the scanned bytes a chunk, the cost model's
+other lines and the reference ingest rate.
 """
 
 from __future__ import annotations
@@ -32,9 +35,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import math
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -52,38 +54,29 @@ HELD_OUT = 363_254
 GENERATOR_SIZES = (363_254, 1_000_000, 3_000_000, 8_600_000)
 RIG_QUERIES = 400
 TARGET_RECALLS = (0.95, 0.90)
-PROGRESS_EVERY_S = 60.0
+# The figures a size's records give, by name, with the records each reads: the IVF path's
+# rows scanned for each target recall, and the codes' recall at each top N.
+FIGURES: dict[str, tuple[str, fits.Statistic]] = {
+    **{f"rows for recall {t:g}": ("ivf", fits.rows_for_recall(t)) for t in TARGET_RECALLS},
+    **{f"codes recall@{n}": ("codes", fits.column_mean(j)) for j, n in enumerate(fits.CODE_TOPS)},
+}
 
 
 def _records(
-    values: np.ndarray, scales: np.ndarray, queries: np.ndarray, seed: int
+    values: np.ndarray, scales: np.ndarray, queries: np.ndarray, seed: int, *, codes: bool
 ) -> dict[str, np.ndarray]:
-    """One size's IVF and code records (`content_scale_rig`)."""
+    """One size's IVF records, and its code records with `codes` (`content_scale_rig`)."""
     from bench import content_scale_rig as rig
 
     lists = rig.train_lists(values, seed=seed)
-    return {
-        "ivf": rig.ivf_records(values, scales, lists, queries),
-        "codes": rig.code_records(values, scales, queries),
-    }
-
-
-def _figures(records: Mapping[str, np.ndarray]) -> dict[str, float]:
-    out = {
-        f"rows for recall {t:g}": fits.rows_for_recall(t)(records["ivf"]) for t in TARGET_RECALLS
-    }
-    for j, n in enumerate(fits.CODE_TOPS):
-        out[f"codes recall@{n}"] = fits.column_mean(j)(records["codes"])
+    out = {"ivf": rig.ivf_records(values, scales, lists, queries)}
+    if codes:
+        out["codes"] = rig.code_records(values, scales, queries)
     return out
 
 
-def _interval(records: np.ndarray, stat: fits.Statistic, seed: int) -> tuple[float, float]:
-    rng = np.random.default_rng(seed)
-    q = len(records)
-    values = [stat(records[rng.integers(0, q, q)]) for _ in range(fits.RESAMPLES)]
-    finite = [v for v in values if math.isfinite(v)]
-    lo, hi = np.quantile(finite, [fits.ALPHA / 2, 1 - fits.ALPHA / 2])
-    return float(lo), float(hi)
+def _figures(records: Mapping[str, np.ndarray]) -> dict[str, float]:
+    return {name: stat(records[kind]) for name, (kind, stat) in FIGURES.items()}
 
 
 def _generated(spec: corpus.Spec, n: int) -> tuple[np.ndarray, np.ndarray]:
@@ -101,10 +94,12 @@ def _generated(spec: corpus.Spec, n: int) -> tuple[np.ndarray, np.ndarray]:
     return values, scales
 
 
-def _generator_records(spec: corpus.Spec, n: int, count: int, seed: int) -> dict[str, np.ndarray]:
+def _generator_records(
+    spec: corpus.Spec, n: int, count: int, seed: int, *, codes: bool = True
+) -> dict[str, np.ndarray]:
     """The records of the generator's first `n` chunks, read with `count` of its queries."""
     queries = np.asarray([q.vector for q in corpus.queries(spec, count)])
-    return _records(*_generated(spec, n), queries, seed)
+    return _records(*_generated(spec, n), queries, seed, codes=codes)
 
 
 def rig(args: argparse.Namespace) -> int:
@@ -114,8 +109,9 @@ def rig(args: argparse.Namespace) -> int:
     real = corpus.int8_rows(np.load(args.vectors)) if args.vectors else None
     dims = real[0].shape[1] if real is not None else corpus.Spec.dims
     spec = corpus.Spec(seed=args.seed, dims=dims)
-    points: dict[str, list[fits.Point]] = {"ivf": [], "codes": []}
+    points: list[fits.Point] = []
     checks: list[fits.Check] = []
+    generated: dict[int, dict[str, np.ndarray]] = {}
     if real is not None:
         values, scales = real
         queries = np.load(args.real_queries).astype(np.float32)[: args.queries]
@@ -128,9 +124,8 @@ def rig(args: argparse.Namespace) -> int:
         held: dict[str, np.ndarray] = {}
         for n in (*REAL_SIZES, HELD_OUT):
             rows = np.sort(order[:n])
-            got = _records(values[rows], scales[rows], queries, args.seed)
-            points["ivf"].append(fits.Point(fits.REAL, n, got["ivf"]))
-            points["codes"].append(fits.Point(fits.REAL, n, got["codes"]))
+            got = _records(values[rows], scales[rows], queries, args.seed, codes=True)
+            points.append(fits.Point(fits.REAL, n, got["ivf"]))
             found[n] = _figures(got)
             if n == HELD_OUT:
                 held = got
@@ -145,50 +140,39 @@ def rig(args: argparse.Namespace) -> int:
             grid,
             HELD_OUT,
         )
-        predicted = _figures(_generator_records(spec, HELD_OUT, args.queries, args.seed))
-        predictions = [
-            fits.Prediction(
-                name,
-                predicted[name],
-                found[HELD_OUT][name],
-                _interval(
-                    held["ivf"] if name.startswith("rows") else held["codes"],
-                    _stat(name),
-                    args.seed,
-                ),
+        generated[HELD_OUT] = _generator_records(spec, HELD_OUT, args.queries, args.seed)
+        predicted = _figures(generated[HELD_OUT])
+        predictions = []
+        for name in fits.GENERATOR_FIGURES:
+            kind, stat = FIGURES[name]
+            spread = fits.interval(held[kind], stat, seed=args.seed)
+            predictions.append(
+                fits.Prediction(name, predicted[name], found[HELD_OUT][name], spread)
             )
-            for name in fits.GENERATOR_FIGURES
-        ]
         checks = fits.generator_check(calibrated_on, HELD_OUT, predictions)
-    passed = fits.passed(checks)
     for n in GENERATOR_SIZES:
-        got = _generator_records(spec, n, args.queries, args.seed)
-        points["ivf"].append(fits.Point(fits.GENERATOR, n, got["ivf"]))
-        points["codes"].append(fits.Point(fits.GENERATOR, n, got["codes"]))
+        got = generated.get(n) or _generator_records(spec, n, args.queries, args.seed, codes=False)
+        points.append(fits.Point(fits.GENERATOR, n, got["ivf"]))
     growth = [
         fits.fit(
             f"rows for recall {t:g}",
-            points["ivf"],
+            points,
             statistic=fits.rows_for_recall(t),
-            generator_passed=passed,
+            generator_passed=fits.passed(checks),
         )
         for t in TARGET_RECALLS
     ]
     out = {
         "spec": asdict(spec),
         "generator_check": [asdict(c) for c in checks],
-        "fits": [_fit_json(f) for f in growth],
-        "vector_growth": {"fit": _fit_json(growth[0])},
+        "vector_growth": {
+            "fit": _fit_json(growth[0]),
+            f"fit at recall {TARGET_RECALLS[1]:g}": _fit_json(growth[1]),
+        },
     }
     Path(args.out).write_text(json.dumps(out, indent=2) + "\n")
     print(json.dumps(out["vector_growth"], indent=2))
     return 0
-
-
-def _stat(name: str) -> fits.Statistic:
-    if name.startswith("rows for recall"):
-        return fits.rows_for_recall(float(name.rsplit(" ", 1)[1]))
-    return fits.column_mean(fits.CODE_TOPS.index(int(name.rsplit("@", 1)[1])))
 
 
 def _fit_json(f: fits.SlopeFit) -> dict[str, Any]:
@@ -257,6 +241,18 @@ def _refused(args: argparse.Namespace) -> str | None:
     return why
 
 
+def _saver(path: Path) -> Callable[[dict[str, Any]], None]:
+    """Results written to `path` whole each time, through a file beside it, so a run that
+    stops leaves the last rows it saved."""
+
+    def save(results: dict[str, Any]) -> None:
+        part = path.with_name(path.name + ".part")
+        part.write_text(json.dumps(results, indent=2) + "\n")
+        part.replace(path)
+
+    return save
+
+
 def run(args: argparse.Namespace) -> int:
     why = _refused(args)
     if why is not None:
@@ -264,8 +260,23 @@ def run(args: argparse.Namespace) -> int:
         return 2
     from bench import content_scale_run
 
-    results = asyncio.run(content_scale_run.rung_l(args))
-    Path(args.out).write_text(json.dumps(results, indent=2) + "\n")
+    try:
+        spec = content_scale_run.calibrated(json.loads(Path(args.rig).read_text()))
+    except content_scale_run.Unchecked as e:
+        print(f"refused: {e}: a corpus drawn from it is not evidence", file=sys.stderr)
+        return 2
+    out = Path(args.out)
+    kept: list[dict[str, Any]] = []
+    if args.resume:
+        # The run being resumed saved its spec before loading: a stack loaded from another
+        # generator holds documents the truth would not.
+        earlier = json.loads(out.read_text()) if out.exists() else {}
+        if earlier.get("spec") != asdict(spec):
+            print(f"refused: {args.out} holds no run of this rig's generator", file=sys.stderr)
+            return 2
+        kept = earlier.get("searches") or []
+    results = asyncio.run(content_scale_run.rung_l(args, spec, _saver(out), kept))
+    _saver(out)(results)
     print(f"wrote {args.out}")
     return 0
 
@@ -285,16 +296,30 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--out", required=True)
     s = sub.add_parser("run")
     s.add_argument("--rung", choices=sorted(gates.RUNGS), default="L")
+    s.add_argument("--rig", required=True, help="the rig's output: the generator it checked")
     s.add_argument("--writer", help="the shard's writer service, host:port")
     s.add_argument("--search", help="the shard's search service, host:port")
     s.add_argument("--database", default="content_ladder")
     s.add_argument("--target-bytes", type=int, default=1 << 42)
     s.add_argument("--documents", type=int, help="the rung's documents by default")
-    s.add_argument("--batch", type=int, default=200, help="documents a writer batch")
-    s.add_argument("--queries", type=int, default=RIG_QUERIES)
-    s.add_argument("--layout", default="parts of a 0.27 TB shard", choices=gates.LAYOUTS)
     s.add_argument(
-        "--ingest-rate", type=float, default=0.0, help="documents a second written while searching"
+        "--batch",
+        type=int,
+        default=200,
+        help="documents drawn at a time, then split over the namespaces and their buckets",
+    )
+    s.add_argument("--in-flight", type=int, default=16, help="batches written at once")
+    s.add_argument(
+        "--resume",
+        action="store_true",
+        help="continue a run on its stack: written documents and saved rows are kept",
+    )
+    s.add_argument("--queries", type=int, default=RIG_QUERIES)
+    s.add_argument(
+        "--ingest-rate",
+        type=float,
+        default=0.0,
+        help="documents a second written while searching, the reference rate to pass",
     )
     s.add_argument("--approve-spend", action="store_true", help="a hosted rung's spend is approved")
     s.add_argument("--seed", type=int, default=0)

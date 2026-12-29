@@ -1,8 +1,11 @@
 """bench/content_scale_load.py: a document's write and its vectors as the writers' batch
-takes them, each by its writer bucket, the load's namespaces, a chunk's key, the refusal of
-a shared directory, the cache drops of each state, a search's reads summed from the query
-log under its own tag, and the generator's query vectors served in place of an embed. No
-server: the writers' batch, the shards and Postgres are fakes."""
+takes them, each by its writer bucket, namespace-wide documents in the namespace's group,
+the load's namespaces and its batches in flight, a resumed load writing only what did not
+land, the wait for each slice's training and the path it leaves, the refusal of a shared
+directory and of a stack whose tables are not on a cached object store, a chunk's key, the
+cache drops of each state, a search's reads summed from the query log under its own tag and
+tried again on a busy server, and the generator's query vectors served in place of an embed.
+No server: the writers' batch, the shards and Postgres are fakes."""
 
 from __future__ import annotations
 
@@ -15,13 +18,18 @@ import pytest
 from bench import content_scale_corpus as corpus
 from bench import content_scale_load as load
 from server.core import ch, content_directory
+from server.core.errors import OverloadedError
 from server.embedding import content as content_embedding
 from server.knowledge.app.writer_client import WriterStarting
+from server.knowledge.domain import vector_lists
+from server.knowledge.domain.access_groups import namespace_group
 from server.knowledge.domain.content_batch import Refusal
-from server.knowledge.domain.content_seal import doc_address
+from server.knowledge.domain.content_seal import DIRECT, doc_address
+from server.settings import settings
 
 SPEC = corpus.Spec(seed=5, dims=16, topics=8, words=6)
 MODEL = "prefix:16:test-model"
+NO_WIDE = 10**9  # a layout's wide_every that picks no document namespace-wide
 
 
 def _entry(namespace: str = "ns0", writer_buckets: int = 1) -> content_directory.Entry:
@@ -95,7 +103,7 @@ def test_a_documents_write_lays_its_chunks_end_to_end() -> None:
 async def test_a_batch_writes_each_document_then_its_vectors_of_record(writers) -> None:
     docs = list(corpus.documents(SPEC, 0, 5))
     writers.refuse = {docs[1].uri}
-    layout = corpus.Layout("fixed", 5, fixed_groups=3)
+    layout = corpus.Layout(5, fixed_groups=3, wide_every=NO_WIDE)
 
     got = await load.write_batch(_entry(), docs, layout)
 
@@ -127,7 +135,7 @@ async def test_a_batch_writes_each_document_by_its_writer_bucket(writers) -> Non
     docs = list(corpus.documents(SPEC, 0, 40))
     entry = _entry(writer_buckets=4)
 
-    await load.write_batch(entry, docs, corpus.Layout("fixed", 40), group_index=9)
+    await load.write_batch(entry, docs, corpus.Layout(40), group_index=9)
 
     assert len({b for b, _ in writers.writes}) > 1
     for bucket, entries in writers.writes:
@@ -148,18 +156,34 @@ async def test_a_batch_waits_out_a_starting_writer(writers, monkeypatch) -> None
 
     monkeypatch.setattr(load.asyncio, "sleep", sleep)
 
-    got = await load.write_batch(
-        _entry(), list(corpus.documents(SPEC, 0, 2)), corpus.Layout("fixed", 2)
-    )
+    got = await load.write_batch(_entry(), list(corpus.documents(SPEC, 0, 2)), corpus.Layout(2))
 
     assert got.documents == 2
     assert slept == [1.0, 1.0]
 
 
+async def test_a_namespace_wide_document_is_written_in_the_namespaces_group(writers) -> None:
+    docs = list(corpus.documents(SPEC, 0, 3))
+
+    await load.write_batch(_entry(), docs, corpus.Layout(3, wide_every=1))
+
+    [(_, entries)] = writers.writes
+    assert {e.group for e in entries} == {namespace_group(11, DIRECT)}
+    assert load.access_group(_entry(), None) == namespace_group(11, DIRECT)
+
+
+def test_the_first_namespace_takes_three_documents_in_ten() -> None:
+    dealt = [load.namespace_of(d) for d in range(1000)]
+
+    assert dealt.count(load.NAMESPACES[0]) == 300
+    assert all(dealt.count(n) == 100 for n in load.NAMESPACES[1:])
+
+
 async def test_the_load_writes_each_document_into_its_namespace(monkeypatch) -> None:
     calls: list[tuple[str, list[int]]] = []
 
-    async def write_batch(entry, docs, layout, group_index=None) -> load.Loaded:
+    async def write_batch(entry, docs, layout, group_index=None, *, again=()) -> load.Loaded:
+        assert again == []
         calls.append((entry.namespace, [d.index for d in docs]))
         return load.Loaded(documents=len(docs), chunks=sum(len(d.texts) for d in docs))
 
@@ -167,13 +191,106 @@ async def test_the_load_writes_each_document_into_its_namespace(monkeypatch) -> 
     # The directory's entries in another order than NAMESPACES.
     entries = {n: _entry(n) for n in reversed(load.NAMESPACES)}
 
-    done = await load.load(entries, SPEC, corpus.Layout("fixed", 30), 30, 12)
+    done = await load.load(entries, SPEC, corpus.Layout(30), 30, 12, in_flight=2)
 
     for namespace, indexes in calls:
         assert all(load.namespace_of(d) == namespace for d in indexes)
     assert sorted(d for _, ds in calls for d in ds) == list(range(30))
     assert done.documents == 30
     assert done.counts == [len(d.texts) for d in corpus.documents(SPEC, 0, 30)]
+
+
+async def test_the_load_keeps_its_batches_in_flight_together(monkeypatch) -> None:
+    running, most = 0, 0
+    gate = load.asyncio.Event()
+
+    async def write_batch(entry, docs, layout, group_index=None, *, again=()) -> load.Loaded:
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        if most >= 4:
+            gate.set()
+        await gate.wait()  # each write waits, as one waiting out the writer's batch timer
+        running -= 1
+        return load.Loaded(documents=len(docs))
+
+    monkeypatch.setattr(load, "write_batch", write_batch)
+    entries = {n: _entry(n) for n in load.NAMESPACES}
+
+    done = await load.load(entries, SPEC, corpus.Layout(40), 40, 10, in_flight=2)
+
+    # Two batches at once, each of its namespaces at once: more than one batch's writes.
+    assert most >= 4
+    assert done.documents == 40
+
+
+async def test_bounded_runs_its_jobs_a_few_at_a_time_and_stops_at_the_first_failure() -> None:
+    started: list[int] = []
+    cancelled: list[int] = []
+
+    async def job(i: int) -> None:
+        started.append(i)
+        try:
+            if i == 2:
+                raise RuntimeError("a failed batch")
+            await load.asyncio.sleep(10)
+        except load.asyncio.CancelledError:
+            cancelled.append(i)
+            raise
+
+    with pytest.raises(RuntimeError, match="a failed batch"):
+        await load.bounded((job(i) for i in range(100)), 3)
+
+    assert started == [0, 1, 2]
+    assert sorted(cancelled) == [0, 1]
+
+
+async def test_a_resumed_load_writes_only_what_did_not_land(writers, monkeypatch) -> None:
+    entry = _entry()
+    docs = list(corpus.documents(SPEC, 0, 3))
+    # Document 0 landed whole, document 1 lost its last vector, document 2 never landed.
+    landed = {
+        doc_address(docs[0].uri): set(range(len(docs[0].texts))),
+        doc_address(docs[1].uri): set(range(len(docs[1].texts) - 1)),
+    }
+    asked: list[dict[str, Any]] = []
+
+    async def heads_of(shard: Any, org_id: int, ns_id: int, keys: list[bytes]):
+        written = {doc_address(e.source_uri) for _, es in writers.writes for e in es}
+        return [
+            SimpleNamespace(doc_key=k, content_version=4, state="live")
+            for k in keys
+            if k in landed or k in written
+        ]
+
+    class Shard:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            asked.append(params)
+            return [{"doc_key": k, "chunks": sorted(landed[k])} for k in params["doc_keys"]]
+
+    async def writer_client(shard: int) -> Shard:
+        return Shard()
+
+    monkeypatch.setattr(load.shard_writes, "heads_of", heads_of)
+    monkeypatch.setattr(load.content_directory, "writer_client", writer_client)
+
+    got, counts = await load.load_documents(
+        entry, SPEC, corpus.Layout(3, wide_every=NO_WIDE), [0, 1, 2], resume=True
+    )
+
+    [(_, entries)] = writers.writes
+    assert [e.source_uri for e in entries] == [docs[2].uri]
+    last = len(docs[1].texts) - 1
+    assert [(v.doc_key, v.chunk) for v in writers.vectors] == [
+        (doc_address(docs[1].uri), last),
+        *((doc_address(docs[2].uri), c) for c in range(len(docs[2].texts))),
+    ]
+    values, _ = corpus.int8_rows(docs[1].vectors)
+    assert writers.vectors[0].values == tuple(values[last].tolist())
+    assert asked[0]["versions"] == [4] and asked[0]["model"] == MODEL
+    assert counts == {d.index: len(d.texts) for d in docs}
+    assert got.documents == 3
+    assert got.chunks == sum(len(d.texts) for d in docs)
 
 
 async def test_the_loader_writes_under_its_own_address_and_lets_go_after(monkeypatch) -> None:
@@ -225,16 +342,129 @@ async def test_a_directory_holding_another_org_or_an_earlier_run_is_refused(monk
     assert asked == [(load.ORG, False), (load.ORG, True)]
 
 
+async def test_a_resumed_run_takes_the_shard_an_earlier_run_registered(monkeypatch) -> None:
+    async def fetchrow(sql: str, *args: Any) -> None:
+        return None  # the directory holds the ladder's org alone
+
+    shards = {
+        4: SimpleNamespace(shard=4, warehouse=load.WAREHOUSE, database="db"),
+        5: SimpleNamespace(shard=5, warehouse="other", database="db"),
+    }
+
+    async def registry() -> Any:
+        return SimpleNamespace(shards=shards)
+
+    monkeypatch.setattr(load.pg, "fetchrow", fetchrow)
+    monkeypatch.setattr(load.content_directory, "registry", registry)
+
+    assert await load.register(load.Stack("w:1", "s:1", "db", 1 << 40), resume=True) == 4
+    with pytest.raises(load.SharedStack, match="no one shard"):
+        await load.register(load.Stack("w:1", "s:1", "other_db", 1 << 40), resume=True)
+
+
+async def test_trained_waits_for_each_slice_and_names_the_path_it_takes(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "content_exhaustive_rows", 1000)
+    monkeypatch.setattr(settings, "content_retrain_growth", 2.0)
+    when = vector_lists.Generation.__dataclass_fields__["completed"].default
+    trained = vector_lists.Generation(MODEL, 1, True, when, rows=1200, lists=4)
+    running = vector_lists.Generation(MODEL, 2, False, when)
+    # ns0: due a training, then running one, then trained past the threshold; ns1 small.
+    states = iter(
+        [
+            ([], {(MODEL, vector_lists.UNTRAINED): 1500}),
+            ([running], {(MODEL, vector_lists.UNTRAINED): 1500}),
+            ([trained], {(MODEL, 1): 1500}),
+        ]
+    )
+    current: dict[int, Any] = {}
+
+    async def generations(client: Any, org_id: int, ns_id: int):
+        if ns_id == 11:
+            current[11] = next(states)
+            return current[11][0]
+        return []
+
+    async def slice_rows(client: Any, org_id: int, ns_id: int):
+        return current[11][1] if ns_id == 11 else {(MODEL, vector_lists.UNTRAINED): 900}
+
+    slept: list[float] = []
+
+    async def sleep(s: float) -> None:
+        slept.append(s)
+
+    async def writer_client(shard: int) -> str:
+        return "shard"
+
+    monkeypatch.setattr(load.code_store, "generations", generations)
+    monkeypatch.setattr(load.code_store, "slice_rows", slice_rows)
+    monkeypatch.setattr(load.content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(load.asyncio, "sleep", sleep)
+    small = content_directory.Entry(**{**_entry("ns1").__dict__, "ns_id": 12})
+
+    paths = await load.trained(3, {"ns0": _entry(), "ns1": small})
+
+    assert paths == {"ns0": "lists", "ns1": "exhaustive"}
+    assert slept == [load.TRAINING_POLL_S] * 2
+    states = iter([([], {(MODEL, vector_lists.UNTRAINED): 1500})] * 3)
+    with pytest.raises(RuntimeError, match="ns0 still train"):
+        await load.trained(3, {"ns0": _entry()}, wait_s=0)
+
+
+@pytest.mark.parametrize(
+    ("rows", "why"),
+    [
+        ([], "holds no MergeTree table"),
+        (
+            [
+                {"table": "vectors", "disk": "cached_s3", "remote": 1, "cache": "/cache/"},
+                {"table": "heads", "disk": "default", "remote": 0, "cache": ""},
+            ],
+            "1 tables of 'db' keep their parts on a disk that is not an object store behind a "
+            "filesystem cache, such as heads on default",
+        ),
+        ([{"table": "vectors", "disk": "s3", "remote": 1, "cache": ""}], "such as vectors on s3"),
+        ([{"table": "vectors", "disk": "cached_s3", "remote": 1, "cache": "/cache/"}], None),
+    ],
+)
+async def test_cold_figures_need_the_tables_on_an_object_store_behind_a_cache(rows, why) -> None:
+    class Shard:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            assert params == {"db": "db"}
+            return rows
+
+    found = await load.cold_storage_refusal(Shard(), "db")
+
+    if why is None:
+        assert found is None
+    else:
+        assert found is not None and why in found
+
+
+def _logged(statements: int, read: int, fetched: int, cached: int, cpu: float, gets: int):
+    return {
+        "statements": statements,
+        "read_bytes": read,
+        "fetched_bytes": fetched,
+        "cached_bytes": cached,
+        "cpu_s": cpu,
+        "gets": gets,
+    }
+
+
 class Server:
-    def __init__(self, row: dict[str, Any] | None = None) -> None:
+    def __init__(self, row: dict[str, Any] | None = None, busy: int = 0) -> None:
         self.executed: list[str] = []
         self.queries: list[dict[str, Any]] = []
-        self.row = row or {"statements": 2, "bytes": 100, "cpu_s": 0.25, "gets": 3}
+        self.row = row or _logged(2, 100, 40, 60, 0.25, 3)
+        self.busy = busy
 
     async def execute(self, statement: str) -> None:
         self.executed.append(statement)
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if self.busy:
+            self.busy -= 1
+            raise OverloadedError("busy", retry_after_s=1)
         self.queries.append(params)
         return [self.row]
 
@@ -265,7 +495,7 @@ async def test_a_fully_cold_search_forgets_this_processs_caches(monkeypatch) -> 
 
 
 async def test_a_measured_search_runs_under_its_own_tag_and_sums_its_reads() -> None:
-    servers = [Server(), Server({"statements": 1, "bytes": 50, "cpu_s": 0.5, "gets": 1})]
+    servers = [Server(), Server(_logged(1, 50, 0, 50, 0.5, 1))]
     seen: list[str] = []
 
     async def search() -> Any:
@@ -279,11 +509,25 @@ async def test_a_measured_search_runs_under_its_own_tag_and_sums_its_reads() -> 
     assert tag.startswith("content-ladder:")
     assert got.page == [load.chunk_id(3, 2)]
     assert got.coverage == 1
-    assert got.reads == load.Reads(3, 150, 0.75, 4)
+    assert got.reads == load.Reads(3, 150, 40, 110, 0.75, 4)
     for s in servers:
         assert s.executed == ["SYSTEM FLUSH LOGS"]
         assert s.queries == [{"tag": tag}]
     assert ch.current_query_tag() != tag
+
+
+async def test_a_busy_servers_query_log_is_read_again(monkeypatch) -> None:
+    slept: list[float] = []
+
+    async def sleep(s: float) -> None:
+        slept.append(s)
+
+    monkeypatch.setattr(load.asyncio, "sleep", sleep)
+
+    assert await load.reads([Server(busy=2)], "t") == load.Reads(2, 100, 40, 60, 0.25, 3)
+    assert slept == [1.0, 2.0]
+    with pytest.raises(OverloadedError):
+        await load.reads([Server(busy=load.READ_TRIES)], "t")
 
 
 async def test_a_search_embeds_its_query_as_the_generators_vector() -> None:

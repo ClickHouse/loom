@@ -3,22 +3,28 @@ Postgres authority on a stack of the ladder's own.
 
 The loader registers the stack's warehouse and shard in the content directory, places the
 ladder's namespaces of its own org on it, and writes the corpus through the namespace
-writers' batch (`content_writer.write`, then each chunk's vector by `submit_vectors`), one
-batch of documents at a time, so the generator's vectors never sit in memory whole. As the
-writer, it trains each slice's lists when its batches make a training due. Once it is done,
-it runs the term statistics refresh as the hourly worker does, each hour of term changes
-once it has settled (`term_statistics`). It starts no server and answers no op, and it
-refuses a directory that holds another org: no caller's namespace is ever placed on a
-shard by it.
+writers' batch (`content_writer.write`, then each chunk's vector by `submit_vectors`), a
+batch of documents at a time, so the generator's vectors never sit in memory whole. Several
+batches are in flight at once, each writing its namespaces and their writer buckets at once,
+so the vectors of all of them wait out one writer batch timer together. As the writer, it
+trains each slice's lists when its batches make a training due. Once it is done, it runs the
+term statistics refresh as the hourly worker does, each hour of term changes once it has
+settled (`term_statistics`), and waits for each slice's training to catch up (`trained`). A
+run that stopped part way is resumed on the same stack: a document already written is not
+written again, and its vectors are sent only where they did not all land. It starts no
+server and answers no op, and it refuses a directory that holds another org: no caller's
+namespace is ever placed on a shard by it.
 
-A search is measured in one of three cache states (`Cache`): warm, as the searches before
-it left the caches; cold data, the shards' filesystem caches dropped and every process's
-caches kept; and fully cold, every cache dropped, ClickHouse's in-memory caches and this
-process's directory, plans and term statistics too, as a process just started finds them.
-Each search runs under a query tag of its own, and its statements' bytes read, CPU-seconds
-and object-store GETs are summed from `system.query_log` on every server it reached. Its
-query's vector is the generator's, answered in this process (`generator_embeds`): the
-embedder's own cost is the embedder gate's.
+A search is measured in one of three cache states (`Cache`): warm, as the searches before it
+left the caches; cold data, the shards' filesystem caches dropped and every process's caches
+kept; and fully cold, every cache dropped, ClickHouse's in-memory caches and this process's
+directory, plans and term statistics too, as a process just started finds them. The cold
+states mean something only where the shards' parts live on an object store behind a
+filesystem cache (`cold_storage_refusal`). Each search runs under a query tag of its own,
+and its statements' bytes read, bytes fetched from the object store and from the cache,
+CPU-seconds and object-store GETs are summed from `system.query_log` on every server it
+reached. Its query's vector is the generator's, answered in this process
+(`generator_embeds`): the embedder's own cost is the embedder gate's.
 """
 
 from __future__ import annotations
@@ -32,6 +38,7 @@ from collections.abc import (
     AsyncIterator,
     Awaitable,
     Callable,
+    Collection,
     Iterable,
     Iterator,
     Mapping,
@@ -42,8 +49,11 @@ from enum import StrEnum
 from typing import Any
 from unittest import mock
 
+import numpy as np
+
 from bench import content_scale_corpus as corpus
 from server.core import ch, content_directory, content_placement, pg
+from server.core.errors import BackendUnavailableError, OverloadedError
 from server.core.schema import content_migrate
 from server.core.vectors.prefix import parse_prefix_label
 from server.embedding import content as content_embedding
@@ -51,15 +61,23 @@ from server.knowledge.app import access_scope, content_bm25, content_search, con
 from server.knowledge.app import content_writer as cw
 from server.knowledge.app.writer_client import WriterStarting
 from server.knowledge.domain import content_search as search_domain
-from server.knowledge.domain.access_groups import Group, list_group, principals
+from server.knowledge.domain import vector_lists
+from server.knowledge.domain.access_groups import Group, list_group, namespace_group, principals
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.content_batch import Embedded, Entry, Op, Refusal
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.segments import Segment
 from server.knowledge.store import shard_writes
+from server.knowledge.store import vector_codes as code_store
+from server.settings import settings
 
 ORG = "scale-content"
 NAMESPACES = tuple(f"ns{i}" for i in range(8))
+# How documents are dealt over NAMESPACES, by index modulo its length: the first namespace
+# takes 3 in 10, so the one-namespace class's slice (2.58 x 10^6 chunks at rung L) is past
+# `content_exhaustive_rows` and searched through its lists, while each other one's 0.86 x
+# 10^6 chunks are read whole.
+DEAL = (0, 0, 0, 1, 2, 3, 4, 5, 6, 7)
 WAREHOUSE = "ladder"
 # A document's chunk ids: document d's chunk c is d * CHUNK_IDS + c.
 CHUNK_IDS = 1024
@@ -71,6 +89,12 @@ LOADER_ADDRESS = "127.0.0.1:1"
 # An hour of term changes settles once it has ended and its settle time has passed.
 TERM_STATS_WAIT_S = 2 * 3600.0
 TERM_STATS_POLL_S = 60.0
+# A training check runs at most every `content_training_check_seconds` after a batch, and a
+# training of a slice of millions of rows takes a while on a CPU.
+TRAINING_WAIT_S = 4 * 3600.0
+TRAINING_POLL_S = 60.0
+# Tries of a query-log read that a busy server refused.
+READ_TRIES = 5
 
 
 class SharedStack(Exception):
@@ -113,9 +137,20 @@ async def refuse_shared(*, fresh: bool = False) -> None:
         )
 
 
-async def register(stack: Stack) -> int:
-    """The stack's warehouse and shard registered, with the content migrations applied, on
-    a directory that holds no org yet."""
+async def register(stack: Stack, *, resume: bool = False) -> int:
+    """The stack's warehouse and shard registered, with the content migrations applied, on a
+    directory that holds no org yet; with `resume`, the shard an earlier run registered on a
+    directory that holds the ladder's org alone."""
+    if resume:
+        await refuse_shared()
+        found = [
+            s.shard
+            for s in (await content_directory.registry()).shards.values()
+            if s.warehouse == WAREHOUSE and s.database == stack.database
+        ]
+        if len(found) != 1:
+            raise SharedStack(f"no one shard of database {stack.database!r} to resume on")
+        return found[0]
     await refuse_shared(fresh=True)
     async with content_directory.writing() as w:
         await content_directory.register_warehouse(w, WAREHOUSE, stack.writer, stack.search)
@@ -138,16 +173,19 @@ async def place(
     return dict((await content_directory.resolve(ORG, list(namespaces))).placed)
 
 
-def namespace_of(d: int, namespaces: Sequence[str] = NAMESPACES) -> str:
-    return namespaces[d % len(namespaces)]
+def namespace_of(d: int) -> str:
+    return NAMESPACES[DEAL[d % len(DEAL)]]
 
 
 def group_email(g: int) -> str:
     return f"group-{g}@ladder.invalid"
 
 
-def access_group(entry: content_directory.Entry, g: int) -> Group:
-    """Access group `g` of a namespace: a list of one member, the group's reader."""
+def access_group(entry: content_directory.Entry, g: int | None) -> Group:
+    """Access group `g` of a namespace, a list of one member, the group's reader; the
+    namespace-wide group for None."""
+    if g is None:
+        return namespace_group(entry.ns_id, DIRECT)
     return list_group(entry.ns_id, DIRECT, AccessList(emails=(group_email(g),)))
 
 
@@ -202,12 +240,50 @@ def width(entry: content_directory.Entry) -> int:
 
 @dataclass
 class Loaded:
+    """What a load put in the store: documents and chunks, written now or by the run it
+    resumed, documents refused, vectors dropped, its seconds, and each document's chunks
+    by index."""
+
     documents: int = 0
     chunks: int = 0
     refused: int = 0
     vectors_dropped: int = 0
     seconds: float = 0.0
-    counts: list[int] = field(default_factory=list)  # each document's chunks, by index
+    counts: list[int] = field(default_factory=list)
+
+    def add(self, other: Loaded) -> None:
+        self.documents += other.documents
+        self.chunks += other.chunks
+        self.refused += other.refused
+        self.vectors_dropped += other.vectors_dropped
+
+
+async def bounded(jobs: Iterable[Awaitable[None]], in_flight: int) -> None:
+    """`jobs` run with at most `in_flight` at once, each started as a slot frees, and taken
+    from `jobs` only then; the first to fail cancels the others and raises."""
+    running: set[asyncio.Future[None]] = set()
+
+    async def settle() -> None:
+        nonlocal running
+        finished, running = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+        for f in finished:
+            f.result()
+
+    waiting = iter(jobs)
+    try:
+        while True:
+            while len(running) >= in_flight:
+                await settle()
+            job = next(waiting, None)
+            if job is None:
+                break
+            running.add(asyncio.ensure_future(job))
+        while running:
+            await settle()
+    finally:
+        for f in running:
+            f.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
 
 
 async def _write(
@@ -222,21 +298,42 @@ async def _write(
     return await cw.write(entry.org, entry.namespace, bucket, entries)
 
 
+def embedded(
+    entry: content_directory.Entry,
+    key: bytes,
+    version: int,
+    vectors: np.ndarray,
+    skip: Collection[int] = (),
+) -> list[Embedded]:
+    """A document's chunk vectors as the embedder returns them, but the chunks in `skip`."""
+    values, scales = corpus.int8_rows(vectors)
+    return [
+        Embedded(key, version, c, entry.models[0], tuple(values[c].tolist()), float(scales[c]),
+                 _NO_DIGEST, False, 0)
+        for c in range(len(vectors))
+        if c not in skip
+    ]  # fmt: skip
+
+
 async def write_batch(
     entry: content_directory.Entry,
     docs: Sequence[corpus.Document],
     layout: corpus.Layout,
     group_index: int | None = None,
+    *,
+    again: Sequence[Embedded] = (),
 ) -> Loaded:
-    """One batch of `docs` of `entry`'s namespace written, each by its writer bucket, then
-    their vectors; each document in its layout's group, or all in `group_index`."""
+    """One batch of `docs` of `entry`'s namespace written, its writer buckets at once, then
+    their vectors with `again`, vectors of documents written before; each document in its
+    layout's group (namespace-wide where it has none), or all in `group_index`."""
     by_bucket: dict[int, list[corpus.Document]] = {}
     for d in docs:
         bucket = content_directory.doc_bucket(doc_address(d.uri), entry.writer_buckets)
         by_bucket.setdefault(bucket, []).append(d)
-    written: list[corpus.Document] = []
-    version: dict[bytes, int] = {}
-    for bucket, part in sorted(by_bucket.items()):
+
+    async def written(
+        bucket: int, part: list[corpus.Document]
+    ) -> tuple[list[corpus.Document], dict[bytes, int]]:
         groups = [layout.group_of(d.index) if group_index is None else group_index for d in part]
         entries = [entry_of(d, access_group(entry, g)) for d, g in zip(part, groups, strict=True)]
         refused = await _write(entry, bucket, entries)
@@ -245,24 +342,90 @@ async def write_batch(
         heads = await shard_writes.heads_of(
             shard, entry.org_id, entry.ns_id, [doc_address(d.uri) for d in landed]
         )
-        version.update((bytes(h.doc_key), h.content_version) for h in heads if h.state == "live")
-        written += landed
-    vectors = []
-    for d in written:
+        return landed, {bytes(h.doc_key): h.content_version for h in heads if h.state == "live"}
+
+    found = await asyncio.gather(*(written(b, part) for b, part in sorted(by_bucket.items())))
+    version = {k: v for _, versions in found for k, v in versions.items()}
+    landed = [d for part, _ in found for d in part]
+    vectors = list(again)
+    for d in landed:
         key = doc_address(d.uri)
-        values, scales = corpus.int8_rows(d.vectors)
-        vectors += [
-            Embedded(key, version[key], c, entry.models[0], tuple(int(x) for x in values[c]),
-                     float(scales[c]), _NO_DIGEST, False, 0)
-            for c in range(len(d.texts))
-        ]  # fmt: skip
-    landed_vectors = await cw.submit_vectors(entry, vectors)
+        vectors += embedded(entry, key, version[key], d.vectors)
+    landed_vectors = await cw.submit_vectors(entry, vectors) if vectors else []
     return Loaded(
-        documents=len(written),
-        chunks=sum(len(d.texts) for d in written),
-        refused=len(docs) - len(written),
+        documents=len(landed),
+        chunks=sum(len(d.texts) for d in landed),
+        refused=len(docs) - len(landed),
         vectors_dropped=landed_vectors.count(False),
     )
+
+
+# The chunks whose vectors landed of each live version a resumed batch read: keyed by the
+# table's sort key, its content version first.
+_LANDED = (
+    "SELECT doc_key, groupUniqArray(chunk) AS chunks FROM vectors "
+    "WHERE content_version IN {versions:Array(UInt64)} AND org_id = {org_id:UInt64} "
+    "AND ns_id = {ns_id:UInt64} AND doc_key IN {doc_keys:Array(FixedString(16))} "
+    "AND model = {model:String} GROUP BY doc_key"
+)
+
+
+async def written_before(
+    entry: content_directory.Entry, indices: Sequence[int]
+) -> dict[int, tuple[int, set[int]]]:
+    """The documents of `indices` an earlier run wrote: each one's live content version and
+    the chunks whose vectors landed."""
+    keys = {doc_address(corpus.uri_of(d)): d for d in indices}
+    by_shard: dict[int, list[bytes]] = {}
+    for k in keys:
+        bucket = content_directory.doc_bucket(k, entry.writer_buckets)
+        by_shard.setdefault(entry.shard_of_bucket(bucket), []).append(k)
+    out: dict[int, tuple[int, set[int]]] = {}
+    for shard_id, part in by_shard.items():
+        shard = await content_directory.writer_client(shard_id)
+        heads = await shard_writes.heads_of(shard, entry.org_id, entry.ns_id, part)
+        live = {bytes(h.doc_key): h.content_version for h in heads if h.state == "live"}
+        if not live:
+            continue
+        rows = await shard.query_all(
+            _LANDED,
+            {
+                "versions": sorted(set(live.values())),
+                "org_id": entry.org_id,
+                "ns_id": entry.ns_id,
+                "doc_keys": sorted(live),
+                "model": entry.models[0],
+            },
+        )
+        chunks = {bytes(r["doc_key"]): {int(c) for c in r["chunks"]} for r in rows}
+        out |= {keys[k]: (v, chunks.get(k, set())) for k, v in live.items()}
+    return out
+
+
+async def load_documents(
+    entry: content_directory.Entry,
+    spec: corpus.Spec,
+    layout: corpus.Layout,
+    indices: Sequence[int],
+    *,
+    resume: bool = False,
+) -> tuple[Loaded, dict[int, int]]:
+    """Documents `indices` of the corpus written into `entry`'s namespace, and each one's
+    chunks. With `resume`, one an earlier run wrote is not drawn again: only its vectors
+    are, and only those that did not land are sent."""
+    before = await written_before(entry, indices) if resume else {}
+    again: list[Embedded] = []
+    counts: dict[int, int] = {}
+    for d, (version, landed) in before.items():
+        vectors = corpus.document_vectors(spec, d)
+        counts[d] = len(vectors)
+        again += embedded(entry, doc_address(corpus.uri_of(d)), version, vectors, landed)
+    docs = [corpus.document(spec, d) for d in indices if d not in before]
+    counts |= {d.index: len(d.texts) for d in docs}
+    got = await write_batch(entry, docs, layout, again=again)
+    got.documents += len(before)
+    got.chunks += sum(counts[d] for d in before)
+    return got, counts
 
 
 async def load(
@@ -271,24 +434,33 @@ async def load(
     layout: corpus.Layout,
     total: int,
     batch_documents: int,
+    *,
+    in_flight: int = 1,
+    resume: bool = False,
     progress: Callable[[Loaded], None] = lambda _: None,
 ) -> Loaded:
-    """The corpus's first `total` documents written, each into its namespace of
-    `NAMESPACES` (`namespace_of`), a batch of `batch_documents` at a time."""
-    done, started = Loaded(), time.monotonic()
-    for batch in corpus.batches(spec, total, batch_documents):
-        by: dict[str, list[corpus.Document]] = {}
-        for d in batch:
-            by.setdefault(namespace_of(d.index), []).append(d)
-        done.counts += [len(d.texts) for d in batch]
-        for name, docs in by.items():
-            got = await write_batch(entries[name], docs, layout)
-            done.documents += got.documents
-            done.chunks += got.chunks
-            done.refused += got.refused
-            done.vectors_dropped += got.vectors_dropped
+    """The corpus's first `total` documents written, each into its namespace of `NAMESPACES`
+    (`namespace_of`), a batch of `batch_documents` at a time and `in_flight` batches at
+    once, each batch's namespaces at once (`load_documents`)."""
+    done, started = Loaded(counts=[0] * total), time.monotonic()
+
+    async def batch(start: int) -> None:
+        by: dict[str, list[int]] = {}
+        for d in range(start, min(start + batch_documents, total)):
+            by.setdefault(namespace_of(d), []).append(d)
+        found = await asyncio.gather(
+            *(load_documents(entries[n], spec, layout, ds, resume=resume) for n, ds in by.items())
+        )
+        for got, counts in found:
+            done.add(got)
+            for d, n in counts.items():
+                done.counts[d] = n
         done.seconds = time.monotonic() - started
         progress(done)
+
+    if batch_documents < 1:
+        raise ValueError("a batch holds a document")
+    await bounded((batch(s) for s in range(0, total, batch_documents)), in_flight)
     return done
 
 
@@ -306,6 +478,76 @@ async def term_statistics(shard: int, *, wait_s: float = TERM_STATS_WAIT_S) -> N
         if time.monotonic() > deadline:
             raise RuntimeError(f"shard {shard}'s term changes did not settle in {wait_s:.0f} s")
         await asyncio.sleep(TERM_STATS_POLL_S)
+
+
+async def trained(
+    shard: int, entries: Mapping[str, content_directory.Entry], *, wait_s: float = TRAINING_WAIT_S
+) -> dict[str, str]:
+    """How a search reads each namespace's slice on `shard` once its training caught up with
+    the load: `lists` for a slice past `content_exhaustive_rows` with a complete generation,
+    else `exhaustive`, every code row read (`vector_lists.plan`). It waits while a slice is
+    due a training, as the writer's training check decides (`vector_lists.due`), or one is
+    running; RuntimeError when one still is after `wait_s`."""
+    client = await content_directory.writer_client(shard)
+    deadline = time.monotonic() + wait_s
+    while True:
+        paths, waiting = {}, []
+        for name, e in entries.items():
+            model = e.models[0]
+            found = await code_store.generations(client, e.org_id, e.ns_id)
+            coded = await code_store.slice_rows(client, e.org_id, e.ns_id)
+            done = vector_lists.newest_complete(found, model)
+            rows = coded.get(
+                (model, vector_lists.UNTRAINED if done is None else done.generation), 0
+            )
+            due = vector_lists.due(
+                rows,
+                done,
+                exhaustive_rows=settings.content_exhaustive_rows,
+                growth=settings.content_retrain_growth,
+            )
+            if due or any(g.model == model and not g.complete for g in found):
+                waiting.append(name)
+            past = done is not None and rows > settings.content_exhaustive_rows
+            paths[name] = "lists" if past else "exhaustive"
+        if not waiting:
+            return paths
+        if time.monotonic() > deadline:
+            raise RuntimeError(
+                f"the slices of {', '.join(waiting)} still train after {wait_s:.0f} s"
+            )
+        await asyncio.sleep(TRAINING_POLL_S)
+
+
+# The disks under each MergeTree table of a database: an object store behind a filesystem
+# cache shows as a remote disk with a cache path.
+_DISKS = (
+    "SELECT t.name AS table, d.name AS disk, d.is_remote AS remote, d.cache_path AS cache "
+    "FROM system.tables AS t "
+    "INNER JOIN (SELECT policy_name, arrayJoin(disks) AS disk FROM system.storage_policies) "
+    "AS p ON p.policy_name = t.storage_policy "
+    "INNER JOIN system.disks AS d ON d.name = p.disk "
+    "WHERE t.database = {db:String} AND t.engine LIKE '%MergeTree'"
+)
+
+
+async def cold_storage_refusal(client: Any, database: str) -> str | None:
+    """Why a search of the shard tables in `database` cannot be measured cold: a table on a
+    disk that is not an object store behind a filesystem cache, as ClickHouse Cloud keeps
+    them. On a local disk a dropped cache leaves the operating system's page cache warm and
+    no read is a GET. None when every table's every disk is one."""
+    rows = await client.query_all(_DISKS, {"db": database})
+    if not rows:
+        return f"database {database!r} holds no MergeTree table"
+    bare = sorted(
+        {f"{r['table']} on {r['disk']}" for r in rows if not (r["remote"] and r["cache"])}
+    )
+    if bare:
+        return (
+            f"{len(bare)} tables of {database!r} keep their parts on a disk that is not an "
+            f"object store behind a filesystem cache, such as {bare[0]}"
+        )
+    return None
 
 
 # --- searches -----------------------------------------------------------------------------
@@ -338,7 +580,8 @@ def drops(cache: Cache) -> tuple[str, ...]:
 
 def forget_process_caches() -> None:
     """This process's caches, as a process just started has none: the directory, the
-    searches' plans and stage times, the term statistics and the readers' principals."""
+    searches' answer and stage times and plans, the term statistics and the readers'
+    principals."""
     content_directory.clear()
     content_search.reset()
     content_bm25.reset_cache()
@@ -354,10 +597,14 @@ async def drop_caches(servers: Sequence[Any], cache: Cache) -> None:
 
 
 # Initial statements only: a parallel replica's statement carries its initial statement's
-# comment, and the initial statement's counters already hold what it read.
+# comment, and the initial statement's counters already hold what it read. `read_bytes` is
+# what the statements processed, uncompressed, whatever the caches held; the bytes fetched
+# from the object store and read from the filesystem cache are what a cold search pays.
 _STATEMENTS = """
 SELECT count() AS statements,
-       sum(read_bytes) AS bytes,
+       sum(read_bytes) AS read_bytes,
+       sum(ProfileEvents['ReadBufferFromS3Bytes']) AS fetched_bytes,
+       sum(ProfileEvents['CachedReadBufferReadFromCacheBytes']) AS cached_bytes,
        sum(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds'])
            / 1e6 AS cpu_s,
        sum(ProfileEvents['DiskS3GetObject']) AS gets
@@ -369,29 +616,50 @@ WHERE event_date >= yesterday() AND type IN ('QueryFinish', 'ExceptionWhileProce
 
 @dataclass(frozen=True)
 class Reads:
-    statements: int
-    bytes: int
-    cpu_s: float
-    gets: int
+    statements: int = 0
+    read_bytes: int = 0
+    fetched_bytes: int = 0
+    cached_bytes: int = 0
+    cpu_s: float = 0.0
+    gets: int = 0
 
     def __add__(self, other: Reads) -> Reads:
         return Reads(
             self.statements + other.statements,
-            self.bytes + other.bytes,
+            self.read_bytes + other.read_bytes,
+            self.fetched_bytes + other.fetched_bytes,
+            self.cached_bytes + other.cached_bytes,
             self.cpu_s + other.cpu_s,
             self.gets + other.gets,
         )
 
 
+async def _logged(server: Any, tag: str) -> Reads:
+    """What `server` logged under `tag`, tried again while the server is busy."""
+    for attempt in range(READ_TRIES):
+        try:
+            await server.execute("SYSTEM FLUSH LOGS")
+            [row] = await server.query_all(_STATEMENTS, {"tag": tag})
+            break
+        except (OverloadedError, BackendUnavailableError):
+            if attempt == READ_TRIES - 1:
+                raise
+            await asyncio.sleep(2.0**attempt)
+    return Reads(
+        int(row["statements"]),
+        int(row["read_bytes"]),
+        int(row["fetched_bytes"]),
+        int(row["cached_bytes"]),
+        float(row["cpu_s"]),
+        int(row["gets"]),
+    )
+
+
 async def reads(servers: Sequence[Any], tag: str) -> Reads:
     """What the statements under `tag` read, summed over `servers`."""
-    total = Reads(0, 0, 0.0, 0)
+    total = Reads()
     for server in servers:
-        await server.execute("SYSTEM FLUSH LOGS")
-        [row] = await server.query_all(_STATEMENTS, {"tag": tag})
-        total += Reads(
-            int(row["statements"]), int(row["bytes"]), float(row["cpu_s"]), int(row["gets"])
-        )
+        total += await _logged(server, tag)
     return total
 
 

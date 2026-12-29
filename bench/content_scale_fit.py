@@ -15,8 +15,8 @@ source from the same draw, not from the t-interval.
 
 The generator's points join a fit only when its check passed (`generator_check`): a failed
 or unchecked generator is never pooled with another source, and a fit of its points alone
-is marked unproven. Where the self-hosted model's vectors are measured at the generator's
-nested sizes, the two slopes must agree within `SLOPE_TOLERANCE` (`same_slope`).
+is marked unproven. A figure at one size has its interval from the same bootstrap over the
+queries (`interval`).
 
 The planning line is the slope the cost model prices the IVF path's scanned rows at. A fit
 whose interval's upper end passes it raises the line to that end, and the model's scan line
@@ -36,7 +36,6 @@ import numpy as np
 
 REAL = "real"
 GENERATOR = "generator"
-SELF_HOSTED = "self-hosted"
 
 MIN_POINTS = 3
 MIN_SPAN = 10.0  # one source's points span at least a decade
@@ -45,16 +44,9 @@ ALPHA = 0.05
 # The share of resamples a figure may be undefined in (a recall never reached) before the
 # interval is withheld.
 UNDEFINED_MAX = 0.01
-# How far two sources' slopes over the same nested sizes may differ and still be one slope.
-SLOPE_TOLERANCE = 0.05
-# The figures the generator must predict at the held-out real size, and the filtered ones a
-# generator that stands in for real vectors at the largest rung must predict too.
+# The figures the generator must predict at the held-out real size.
 CODE_TOPS = (100, 200, 400, 1000, 2000)
 GENERATOR_FIGURES = ("rows for recall 0.95", *(f"codes recall@{n}" for n in CODE_TOPS))
-FILTERED_FIGURES = (
-    "filtered rows for recall 0.95 at f=0.3",
-    "filtered rows for recall 0.95 at f=0.1",
-)
 
 Verdict = Literal["pass", "fail"]
 Statistic = Callable[[np.ndarray], float]
@@ -141,12 +133,6 @@ class SlopeFit:
     proven: bool = True
     resamples: int = 0
     undefined: int = 0
-
-    def at(self, source: str, n: float) -> float | None:
-        """The fit's value for `source` at `n`, or None where it has no fit for it."""
-        if self.b is None or source not in self.levels:
-            return None
-        return float(self.levels[source] * n**self.b)
 
 
 def pool(points: Sequence[Point], generator_passed: bool) -> tuple[list[Point], list[str]]:
@@ -241,6 +227,22 @@ def fit(
     )
 
 
+def interval(
+    records: np.ndarray, statistic: Statistic, *, resamples: int = RESAMPLES, seed: int = 0
+) -> tuple[float, float]:
+    """The 95% interval of `statistic` over `records`, one row a query, from a bootstrap
+    over the queries; resamples where it is undefined (a recall never reached) are left
+    out."""
+    rng = np.random.default_rng(seed)
+    q = len(records)
+    values = [statistic(records[rng.integers(0, q, q)]) for _ in range(resamples)]
+    finite = [v for v in values if math.isfinite(v)]
+    if not finite:
+        raise ValueError("the statistic is undefined in every resample")
+    lo, hi = np.quantile(finite, [ALPHA / 2, 1 - ALPHA / 2])
+    return float(lo), float(hi)
+
+
 # --- the planning line --------------------------------------------------------------------
 @dataclass(frozen=True)
 class PlanningLine:
@@ -280,14 +282,11 @@ class Prediction:
 
 
 def generator_check(
-    calibrated_on: Collection[float],
-    held_out: float,
-    predictions: Sequence[Prediction],
-    required: Sequence[str] = GENERATOR_FIGURES,
+    calibrated_on: Collection[float], held_out: float, predictions: Sequence[Prediction]
 ) -> list[Check]:
     """Whether a generator counts as evidence: calibrated on real sizes below `held_out`
-    only, it predicts every `required` figure at `held_out` within the real figure's
-    interval. One check a figure, and one for the calibration sizes."""
+    only, it predicts every figure of `GENERATOR_FIGURES` at `held_out` within the real
+    figure's interval. One check a figure, and one for the calibration sizes."""
     above = sorted(n for n in calibrated_on if n >= held_out)
     out = [
         Check(
@@ -297,7 +296,7 @@ def generator_check(
         )
     ]
     by = {p.figure: p for p in predictions}
-    for name in required:
+    for name in GENERATOR_FIGURES:
         p = by.get(name)
         if p is None:
             out.append(Check(name, "fail", "no prediction"))
@@ -316,18 +315,3 @@ def generator_check(
 
 def passed(checks: Sequence[Check]) -> bool:
     return bool(checks) and all(c.verdict == "pass" for c in checks)
-
-
-def same_slope(a: SlopeFit, b: SlopeFit, tolerance: float = SLOPE_TOLERANCE) -> Check:
-    """Whether two sources' slopes over the same nested sizes are one slope: both fit, over
-    the same sizes, within `tolerance` of each other."""
-    name = f"slopes within {tolerance:g}"
-    if a.b is None or b.b is None:
-        return Check(name, "fail", "a source is not fit")
-    sizes_a = sorted(n for _, n, _ in a.points)
-    sizes_b = sorted(n for _, n, _ in b.points)
-    if sizes_a != sizes_b:
-        return Check(name, "fail", f"sizes differ: {sizes_a} against {sizes_b}")
-    gap = abs(a.b - b.b)
-    verdict: Verdict = "pass" if gap <= tolerance else "fail"
-    return Check(name, verdict, f"{a.b:.3f} against {b.b:.3f}, {gap:.3f} apart")

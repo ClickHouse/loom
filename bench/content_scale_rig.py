@@ -1,23 +1,24 @@
 """Offline measures of a content slice's vector leg and of exact hybrid search, for the
 content scale ladder (`bench/content_scale.py`). Pure: no I/O; numpy.
 
-The IVF path's records use the server's own training and assignment
-(`vector_lists.train`, `vector_lists.assign`, the recompute's unit means) at the catalog's
-list size, minimum list rows and training sample, so a slice's lists are the ones a writer
-and a training would give it. A query ranks the lists by its dot product with their centres
-as stored (int8 values times scale); after each list probed it records the rows scanned so
-far, every row of each probed list whether the caller reads it or not, and its recall: the
-share of the exact int8 top 10 over the rows it reads that the probed lists hold
-(`ivf_records`). The codes' records are the share of that top 10 within the best N rows by
-the server's sign-code score (`code_records`).
+The IVF path's records use the server's own training and assignment (`vector_lists.train`,
+`vector_lists.assign`, the recompute's unit means for the fine centres and their weighted
+means for the coarse ones) at the catalog's list size, minimum list rows and training
+sample, so a slice's lists are the ones a writer and a training would give it. A query picks
+its best coarse lists, as many as `content_probe_table` names, and ranks the fine lists
+under them by its dot product with their centres as stored (int8 values times scale), as the
+candidate statement does; after each list probed it records the rows scanned so far, every
+row of each probed list whether the caller reads it or not, and its recall: the share of the
+exact int8 top 10 over the rows it reads that the probed lists hold (`ivf_records`). The
+codes' records are the share of that top 10 within the best N rows by the server's sign-code
+score (`code_records`).
 
 The exact hybrid truth (`hybrid_truth`) scores every row a caller reads in a scope by both
 legs exactly: the int8 dot product, and BM25 over every query term with the scope's term
 statistics as the server keeps them, which count a namespace-wide document's chunks alone,
-then fuses them as the search does (`content_search.fuse`, the catalog's fusion depth, k
-and weights), equal scores in each leg and in the fusion ordered by key. It streams the
-corpus in batches and keeps each case's best rows, so the corpus never sits in memory
-whole.
+then fuses them as the search does (`content_search.fuse`, the catalog's fusion depth, k and
+weights), equal scores in each leg and in the fusion ordered by key. It streams the corpus
+in batches and keeps each case's best rows, so the corpus never sits in memory whole.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from server.knowledge.app.search_legs import read_fusion
 from server.knowledge.domain import content_postings, content_vectors, vector_lists
 from server.knowledge.domain import content_search as search_domain
 from server.settings import settings
+from server.settings.catalog import parse_probe_table
 
 TOP = 10
 BLOCK = 16_384  # rows converted to float32 at a time
@@ -42,18 +44,30 @@ BLOCK = 16_384  # rows converted to float32 at a time
 
 @dataclass(frozen=True)
 class Lists:
-    """A slice's trained lists: each list's id and stored centre, and each row's list."""
+    """A slice's trained lists: each fine list's id, stored centre and coarse list, each
+    coarse list's stored centre, and each row's fine list."""
 
     ids: np.ndarray  # uint32, ascending
     centres: np.ndarray  # float32, the stored int8 centres times their scales
+    parents: np.ndarray  # int64, each fine list's coarse list, an index into `coarse`
+    coarse: np.ndarray  # float32, the stored coarse centres
     rows: np.ndarray  # uint32, each row's list id
+
+
+def _stored(vectors: np.ndarray) -> np.ndarray:
+    """Centres as a search scores them: their stored int8 values times their scales."""
+    return np.asarray(
+        [np.asarray(v, dtype=np.float32) * s for v, s in vector_lists.quantized(vectors)],
+        dtype=np.float32,
+    )
 
 
 def train_lists(values: np.ndarray, *, seed: int = 1) -> Lists:
     """A training of the slice whose int8 vectors are `values`, as `vector_training` runs
-    one: its list count and sample from the catalog, spherical k-means on the sample, every
-    row assigned to its nearest centre, then each centre recomputed as its rows' unit
-    mean and stored as int8."""
+    one: its list count and sample from the catalog, spherical k-means on the sample with
+    its coarse level, every row assigned to its nearest centre, then each fine centre
+    recomputed as its rows' unit mean and each coarse one as its fine centres' mean
+    weighted by their rows, all stored as int8."""
     n = len(values)
     count = vector_lists.lists_for(
         n, list_rows=settings.content_list_rows, sample_rows=settings.content_training_sample_rows
@@ -72,11 +86,9 @@ def train_lists(values: np.ndarray, *, seed: int = 1) -> Lists:
     for start in range(0, n, BLOCK):  # a page at a time, as the recompute adds them
         page = slice(start, start + BLOCK)
         vector_lists.add_rows(sums, counts, centres.lists, assigned[page], values[page])
-    recomputed = vector_lists.quantized(vector_lists.unit_means(sums))
-    vectors = np.asarray(
-        [np.asarray(v, dtype=np.float32) * s for v, s in recomputed], dtype=np.float32
-    )
-    return Lists(centres.lists, vectors, assigned)
+    fine = vector_lists.unit_means(sums)
+    coarse = vector_lists.coarse_centres(fine, counts, trained.parents, len(trained.coarse))
+    return Lists(centres.lists, _stored(fine), trained.parents, _stored(coarse), assigned)
 
 
 def top_k(
@@ -108,30 +120,47 @@ def top_k(
     return best_i
 
 
+def _best(scores: np.ndarray) -> np.ndarray:
+    """Indexes by score, best first, equal scores by index, as the statement ranks centres
+    (`ORDER BY score DESC, list`)."""
+    return np.lexsort((np.arange(len(scores)), -scores))
+
+
 def ivf_records(
     values: np.ndarray,
     scales: np.ndarray,
     lists: Lists,
     queries: np.ndarray,
     readable: np.ndarray | None = None,
+    *,
+    coarse: int | None = None,
 ) -> np.ndarray:
-    """Records shaped (queries, 2, lists): each query's recall of its exact top 10 over
-    the rows it reads, and the rows scanned, after each list it probes in its order
+    """Records shaped (queries, 2, lists): each query's recall of its exact top 10 over the
+    rows it reads, and the rows scanned, after each list it probes in its order. A query
+    probes only the fine lists under its best `coarse` coarse lists (`content_probe_table`'s
+    by default); past them its records stay at their last value
     (`content_scale_fit.rows_for_recall` reads them)."""
+    if coarse is None:
+        coarse = parse_probe_table(settings.content_probe_table).coarse
     truth = top_k(values, scales, queries, TOP, readable)
     position = np.searchsorted(lists.ids, lists.rows)
     sizes = np.bincount(position, minlength=len(lists.ids)).astype(np.float64)
     out = np.zeros((len(queries), 2, len(lists.ids)), dtype=np.float32)
     for i, q in enumerate(np.asarray(queries, dtype=np.float32)):
-        order = np.lexsort((np.arange(len(lists.ids)), -(lists.centres @ q)))
+        under = np.isin(lists.parents, _best(lists.coarse @ q)[:coarse])
+        order = _best(np.where(under, lists.centres @ q, -np.inf))
+        probed = int(under.sum())
         rank = np.empty(len(order), dtype=np.int64)
         rank[order] = np.arange(len(order))
         found = truth[i][truth[i] >= 0]
         if not len(found):
             raise ValueError(f"query {i} reads no row")
         hits = np.bincount(rank[position[found]], minlength=len(order))
+        hits[probed:] = 0
+        scanned = sizes[order]
+        scanned[probed:] = 0
         out[i, 0] = np.cumsum(hits) / len(found)
-        out[i, 1] = np.cumsum(sizes[order])
+        out[i, 1] = np.cumsum(scanned)
     return out
 
 
@@ -180,18 +209,17 @@ def code_records(
 
 @dataclass(frozen=True)
 class Chunk:
-    """A chunk as the truth reads it: an id unique in the corpus, which the caller maps back
-    to its key; its namespace and access group; its vector and text; the key the legs order
-    equal scores by, (ns_id, doc_key, content version, chunk); and whether the term
-    statistics count it, as they count a namespace-wide document's chunks alone."""
+    """A chunk as the truth reads it: an id unique in the corpus; its namespace and access
+    group, None for a namespace-wide document's, which every reader reads and the term
+    statistics count alone; its vector and text; and the key the legs order equal scores
+    by, (ns_id, doc_key, content version, chunk)."""
 
     id: int
     namespace: str
-    group: int
+    group: int | None
     vector: np.ndarray  # float32 unit
     text: str
     key: search_domain.ChunkKey
-    counted: bool
 
 
 @dataclass(frozen=True)
@@ -245,15 +273,15 @@ def frequencies(
     scopes: Mapping[str, frozenset[str]],
     terms: Iterable[str],
 ) -> dict[str, Frequencies]:
-    """Each scope's term statistics over its namespaces' counted chunks, every reader's
-    alike."""
+    """Each scope's term statistics over its namespaces' namespace-wide chunks, every
+    reader's alike; `batches` may hold those alone."""
     wanted = set(terms)
     n = dict.fromkeys(scopes, 0)
     lengths = dict.fromkeys(scopes, 0)
     df: dict[str, Counter[str]] = {s: Counter() for s in scopes}
     for batch in batches:
         for c in batch:
-            if not c.counted:
+            if c.group is not None:
                 continue
             counts, length = term_counts(c.text)
             for scope, namespaces in scopes.items():
@@ -294,13 +322,20 @@ class _Top:
             s, c = kept_s, kept_c
         self.scores, self.cols = s, c
 
-    def ranked(self, q: int) -> list[tuple[int, float]]:
-        """Query `q`'s rows as (id, score)."""
+    def ranked(self, q: int) -> list[tuple[int, search_domain.Ranked]]:
+        """Query `q`'s rows as (id, the row ranked by its key and score). The key holds the
+        doc_key's first 8 bytes, which order rows as the whole doc_key does, at content
+        version 0, as a ladder document's chunks all are."""
         return [
-            (int(i), float(s))
-            for i, s in zip(self.cols[0, q], self.scores[q], strict=True)
+            (int(i), _ranked((int(ns), _key8(int(k8)), 0, int(chunk)), float(s)))
+            for i, ns, k8, chunk, s in zip(*self.cols[:, q], self.scores[q], strict=True)
             if np.isfinite(s)
         ]
+
+
+def _key8(signed: int) -> bytes:
+    """The first 8 bytes of a doc_key from their signed int64 form (`_columns`)."""
+    return (signed + (1 << 63)).to_bytes(8, "big")
 
 
 def _columns(batch: Sequence[Chunk]) -> np.ndarray:
@@ -324,7 +359,7 @@ def hybrid_truth(
     reads in its scope, the int8 dot product and BM25 over every query term with the
     scope's `stats`, each leg's best `knowledge_content_fusion_depth` fused as the search
     fuses them, equal scores by key. `batches` streams the chunks; only each case's leg
-    tops are kept."""
+    tops are kept, each row with its id and key."""
     depth = settings.knowledge_content_fusion_depth
     fusion = read_fusion(1.0)
     qv = np.asarray([q for q, _ in queries], dtype=np.float32)
@@ -332,7 +367,6 @@ def hybrid_truth(
     vocabulary = {t: j for j, t in enumerate(dict.fromkeys(t for ts in terms for t in ts))}
     vector = {c.name: _Top(len(queries), depth) for c in cases}
     lexical = {c.name: _Top(len(queries), depth) for c in cases}
-    keys: dict[int, search_domain.ChunkKey] = {}
     for batch in batches:
         cols = _columns(batch)
         values, scales = _int8([c.vector for c in batch])
@@ -346,18 +380,18 @@ def hybrid_truth(
             rows = _rows(batch, scopes[case.scope], case.groups)
             if not len(rows):
                 continue
-            keys.update((batch[r].id, batch[r].key) for r in rows)
             vector[case.name].add(vscores[rows].T, cols[:, rows])
             scores = lex[case.scope][:, rows]
             lexical[case.name].add(np.where(scores > 0, scores, -np.inf), cols[:, rows])
-    ids = {key: i for i, key in keys.items()}
     out: dict[str, list[list[int]]] = {}
     for case in cases:
         tops = []
         for q in range(len(queries)):
+            by_vector, by_text = vector[case.name].ranked(q), lexical[case.name].ranked(q)
+            ids = {r.key: i for i, r in (*by_vector, *by_text)}
             fused = search_domain.fuse(
-                [_ranked(keys[i], s) for i, s in vector[case.name].ranked(q)],
-                [_ranked(keys[i], s) for i, s in lexical[case.name].ranked(q)],
+                [r for _, r in by_vector],
+                [r for _, r in by_text],
                 depth=depth,
                 k=fusion.k,
                 weights=fusion.weights,
@@ -406,7 +440,8 @@ def _rows(
         [
             r
             for r, c in enumerate(batch)
-            if c.namespace in namespaces and (groups is None or c.group in groups)
+            if c.namespace in namespaces
+            and (groups is None or c.group is None or c.group in groups)
         ],
         dtype=np.int64,
     )

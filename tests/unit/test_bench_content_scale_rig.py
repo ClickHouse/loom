@@ -1,7 +1,9 @@
 """bench/content_scale_rig.py: the exact top 10 and the sign codes as the server scores
-them, the IVF and code records, the term counts and weights as the writer's postings hold
-them, and the streamed exact hybrid truth against a direct score of every row, equal scores
-at the fusion depth's cut kept by key. Pure: no server."""
+them, the lists and their coarse level as the training and its recompute leave them, the IVF
+records probing only under a query's best coarse lists, the code records, the term counts
+and weights as the writer's postings hold them, and the streamed exact hybrid truth against
+a direct score of every row, namespace-wide chunks read by every reader and counted alone,
+equal scores at the fusion depth's cut kept by key. Pure: no server."""
 
 from __future__ import annotations
 
@@ -94,6 +96,17 @@ def test_lists_are_the_servers_training_at_the_catalogs_size(monkeypatch) -> Non
     assert np.array_equal(lists.ids, whole.ids)
     assert np.array_equal(lists.rows, whole.rows)
     assert np.allclose(lists.centres, whole.centres)
+    # Each fine list sits under a coarse list, each coarse centre its fine centres' mean
+    # weighted by their rows, as the recompute stores it.
+    assert lists.parents.shape == (len(lists.ids),)
+    assert set(lists.parents) <= set(range(len(lists.coarse)))
+    counts = np.bincount(np.searchsorted(lists.ids, lists.rows), minlength=len(lists.ids))
+    for j in range(len(lists.coarse)):
+        under = lists.parents == j
+        mean = (lists.centres[under] * counts[under][:, None]).sum(axis=0)
+        if np.linalg.norm(mean) and np.linalg.norm(lists.coarse[j]):
+            cosine = mean @ lists.coarse[j] / np.linalg.norm(mean) / np.linalg.norm(lists.coarse[j])
+            assert cosine > 0.999
 
 
 def test_ivf_records_scan_every_list_to_full_recall() -> None:
@@ -108,6 +121,30 @@ def test_ivf_records_scan_every_list_to_full_recall() -> None:
     assert np.all(records[:, 1, -1] == len(values))
     rows = fits.rows_for_recall(0.9)(records)
     assert 0 < rows <= len(values)
+
+
+def test_ivf_records_probe_only_the_lists_under_the_best_coarse_lists() -> None:
+    values, scales, queries = _corpus(3000)
+    lists = rig.train_lists(values, seed=2)
+    assert len(lists.coarse) > 1
+
+    records = rig.ivf_records(values, scales, lists, queries, coarse=1)
+
+    sizes = np.bincount(np.searchsorted(lists.ids, lists.rows), minlength=len(lists.ids))
+    for i, q in enumerate(queries):
+        best = rig._best(lists.coarse @ q)[0]
+        under = lists.parents == best
+        # Past the lists under its best coarse list, nothing more is scanned or found.
+        probed = int(under.sum())
+        assert records[i, 1, -1] == sizes[under].sum()
+        assert np.all(records[i, :, probed - 1 :] == records[i, :, -1:])
+        # Within them, the fine lists go by their centres' score, best first.
+        order = np.argsort(-(lists.centres[under] @ q), kind="stable")
+        steps = np.diff(records[i, 1, :probed], prepend=0)
+        assert steps.tolist() == sizes[under][order].tolist()
+    assert np.all(records[:, 0, -1] <= 1.0)
+    whole = rig.ivf_records(values, scales, lists, queries, coarse=len(lists.coarse))
+    assert np.all(whole[:, 0, -1] == 1.0)
 
 
 def test_ivf_records_read_the_readable_rows_truth_and_scan_every_row() -> None:
@@ -173,7 +210,7 @@ def _key(index: int, chunk: int) -> search_domain.ChunkKey:
     return (index % 3 + 1, hashlib.blake2b(str(index).encode(), digest_size=16).digest(), 0, chunk)
 
 
-def _chunks(counted) -> list[rig.Chunk]:
+def _chunks(wide) -> list[rig.Chunk]:
     out = []
     for d in corpus.documents(SPEC, 0, 60):
         for c, text in enumerate(d.texts):
@@ -181,11 +218,10 @@ def _chunks(counted) -> list[rig.Chunk]:
                 rig.Chunk(
                     d.index * 100 + c,
                     f"ns{d.index % 3}",
-                    d.index % 4,
+                    None if wide(d.index) else d.index % 4,
                     d.vectors[c],
                     text,
                     _key(d.index, c),
-                    counted(d.index),
                 )
             )
     return out
@@ -193,15 +229,16 @@ def _chunks(counted) -> list[rig.Chunk]:
 
 def _direct(chunks, queries, case, scopes) -> list[list[int]]:
     """The exact hybrid top 10, scored row by row with the server's own helpers: the
-    statistics over the scope's counted chunks, equal scores by key."""
+    statistics over the scope's namespace-wide chunks, which every reader reads, equal
+    scores by key."""
     namespaces = scopes[case.scope]
     in_scope = [c for c in chunks if c.namespace in namespaces]
-    rows = [c for c in in_scope if case.groups is None or c.group in case.groups]
+    rows = [c for c in in_scope if case.groups is None or c.group is None or c.group in case.groups]
     df: dict[str, int] = {}
     with_terms = length = 0
     for c in in_scope:
         counts, n = rig.term_counts(c.text)
-        if not c.counted or not counts:
+        if c.group is not None or not counts:
             continue
         with_terms += 1
         length += n
@@ -239,13 +276,13 @@ def _direct(chunks, queries, case, scopes) -> list[list[int]]:
 
 
 @pytest.mark.parametrize(
-    "counted",
-    [lambda d: d % 2 == 0, lambda d: False],
-    ids=["half-namespace-wide", "all-access-listed"],
+    "wide",
+    [lambda d: d % 5 == 0, lambda d: False],
+    ids=["a fifth namespace-wide", "all-access-listed"],
 )
-def test_hybrid_truth_streamed_equals_a_direct_score_of_every_row(monkeypatch, counted) -> None:
+def test_hybrid_truth_streamed_equals_a_direct_score_of_every_row(monkeypatch, wide) -> None:
     monkeypatch.setattr(settings, "knowledge_content_fusion_depth", 15)
-    chunks = _chunks(counted)
+    chunks = _chunks(wide)
     queries = [(q.vector, q.text) for q in corpus.queries(SPEC, 8)]
     scopes = {"one": frozenset({"ns0"}), "all": frozenset({"ns0", "ns1", "ns2"})}
     cases = [
@@ -261,11 +298,14 @@ def test_hybrid_truth_streamed_equals_a_direct_score_of_every_row(monkeypatch, c
 
     for case in cases:
         assert truth[case.name] == _direct(chunks, queries, case, scopes), case.name
-    readable = {c.id for c in chunks if c.group in {0, 2}}
+    readable = {c.id for c in chunks if c.group is None or c.group in {0, 2}}
     assert all(set(page) <= readable for page in truth["all@half"])
-    counted_chunks = [c for c in chunks if c.counted and rig.term_counts(c.text)[0]]
-    assert stats["all"].chunks == len(counted_chunks)
-    assert stats["all"].length == sum(rig.term_counts(c.text)[1] for c in counted_chunks)
+    counted = [c for c in chunks if c.group is None and rig.term_counts(c.text)[0]]
+    assert stats["all"].chunks == len(counted)
+    assert stats["all"].length == sum(rig.term_counts(c.text)[1] for c in counted)
+    # The statistics read only the namespace-wide chunks: those alone give the same.
+    alone = [[c for c in batch if c.group is None] for batch in batches]
+    assert rig.frequencies(alone, scopes, terms) == stats
 
 
 def test_equal_scores_at_the_cut_keep_the_least_keys() -> None:
@@ -276,7 +316,11 @@ def test_equal_scores_at_the_cut_keep_the_least_keys() -> None:
     top.add(np.asarray([[0.5, 0.5, 0.5, 0.5]], dtype=np.float32), cols)
     top.add(np.asarray([[0.5, -np.inf]], dtype=np.float32), cols[:, :2] * [[10], [1], [1], [1]])
 
-    assert top.ranked(0) == [(4, 0.5), (3, 0.5)]
+    ranked = top.ranked(0)
+    assert [(i, r.score) for i, r in ranked] == [(4, 0.5), (3, 0.5)]
+    # Each row's key: its ns_id, its doc_key's first 8 bytes, version 0 and its chunk.
+    assert ranked[0][1].key == (0, rig._key8(7), 0, 3)
+    assert rig._key8(-(1 << 63)) == bytes(8)
 
 
 def test_recall_at_reads_the_first_ten() -> None:

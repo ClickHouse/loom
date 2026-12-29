@@ -2305,6 +2305,7 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale plan --rung L
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale rig --vectors real.npy \
     --real-queries real-queries.npy --out bench/out/content_scale/rig.json
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung L \
+    --rig bench/out/content_scale/rig.json --ingest-rate <documents a second> \
     --out bench/out/content_scale/l.json
 PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
     --results bench/out/content_scale/l.json --results bench/out/content_scale/rig.json \
@@ -2314,23 +2315,44 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
 - `plan` prints the gates the rung judges on this build, the ones held back until the
   build holds what they need, and the ones another harness reports. Free.
 - `rig` needs no server. At nested sizes of the held-out real vectors and of the
-  generator, it trains the IVF lists as the server's training does and records each
-  query's recall and rows scanned. It calibrates the generator below the held-out size
-  and checks that it predicts that size's figures within their intervals; a generator
-  that fails the check is never pooled with the real vectors. The fit shares one slope
-  across sources, each with its own level, and its interval comes from a bootstrap over
-  the queries. At the generator's largest size it holds 8.8 GB of int8 vectors.
-- `run` loads the corpus through the content writers onto the ClickHouse and Postgres in
-  its environment, which must be the ladder's own and migrated: it refuses a content
-  directory that holds another org. It waits for the term statistics to settle and
-  refreshes them, then computes the exact hybrid truth for each class and reader share
-  with the statistics the server keeps, which count namespace-wide documents alone; every
-  ladder document is access-listed. It runs each search warm, with the shards' file caches
-  dropped, and fully cold. Each search's bytes, CPU and object-store GETs come from
-  `system.query_log` under a tag of its own. A run takes hours and spends nothing.
-- `judge` merges the results files, reads the lines measured before the harness from the
-  model file (`bench/content_scale_gates.py`'s `Model`), and exits 1 on a fail. A gate
-  whose section no file holds fails as not measured.
+  generator, it trains the IVF lists as the server's training does, probes them as the
+  server's candidate statement does, and records each query's recall and rows scanned. It
+  calibrates the generator below the held-out size and checks that it predicts that size's
+  figures within their intervals; a generator that fails the check is never pooled with
+  the real vectors. The fit shares one slope across sources, each with its own level, and
+  its interval comes from a bootstrap over the queries. At the generator's largest size it
+  holds 8.8 GB of int8 vectors.
+- `run` draws its corpus from the generator the `--rig` output checked, and refuses one
+  that failed the check. It loads the corpus through the content writers onto the
+  ClickHouse and Postgres in its environment, which must be the ladder's own and migrated:
+  it refuses a content directory that holds another org.
+- The stack's ClickHouse keeps its parts on an S3-compatible object store behind a cache
+  disk, its default storage policy, as ClickHouse Cloud does. `run` refuses a shard table
+  on any other disk: there a dropped cache leaves the operating system's page cache warm
+  and no read is a GET.
+- `run` writes `--in-flight` batches of `--batch` documents at once. With `--resume` it
+  continues a run on the same stack, `--rig` and `--out`: a document already written is
+  not drawn again, only its vectors that did not land are sent, and the rows the `--out`
+  file holds are kept. It refuses an `--out` file that holds no run of the same generator.
+  How long a load takes depends on the load host's CPU, since the generator draws every
+  document's text in the harness's process.
+- One document in 2,000 is namespace-wide: every reader reads it, and the term statistics
+  count it, as they count namespace-wide documents alone. The others are access-listed.
+  The first namespace holds 3 documents in 10, so at 10^6 documents its slice passes the
+  exhaustive-read threshold; `run` waits for each slice's training and records on each row
+  whether each namespace was read through its lists or whole.
+- `run` waits for the term statistics to settle and refreshes them, then computes the
+  exact hybrid truth for each class and reader share with the statistics the server keeps.
+  It runs each cell warm, after a warm-up pass, with the shards' file caches dropped, and
+  fully cold, the early page in one pass and the complete answer in another. Each search's
+  bytes read, fetched from the object store and read from the cache, its CPU and GETs come
+  from `system.query_log` under a tag of its own. With `--ingest-rate` a writer adds
+  documents at that rate while the searches run, and the rate it reached is recorded. The
+  results are saved after each row. On a local object store it spends nothing.
+- `judge` merges the results files, reads from the model file the lines measured or priced
+  before the harness, the cost model's other lines and the reference ingest rate
+  (`bench/content_scale_gates.py`'s `Model`), and exits 1 on a fail. A gate whose section
+  no file holds fails as not measured.
 
 ### Documents class run
 
