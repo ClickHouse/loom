@@ -27113,8 +27113,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       key decides `delete` ahead of every other rule; the mixed-version gate does not check
       this rule.
 
-1071. **A mail source is read per thread by its mailbox's delegates or members, and keeps
-      what its provider's terms allow** (`522_mail_terms_gate.sql`, no statement;
+1074. **A mail source is read per thread by its mailbox's delegates or members, and keeps
+      what its provider's terms allow** (`523_mail_terms_gate.sql`, no statement;
       `mail_guard.MAIL_TERMS_MIGRATION`). N lists `mail_terms` among a claim's
       `server_features` only once `instances.fleet_at_cached` says every live process runs
       the gate. Only then does N's worker send `outside_bodies` in its declared contract's
