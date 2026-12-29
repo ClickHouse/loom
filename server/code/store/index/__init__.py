@@ -10,8 +10,9 @@ so a FINAL read can name its key filters in an explicit PREWHERE: sort-key colum
 which every version of a row passes or fails together, with tombstone and other
 row-state checks in WHERE, after FINAL (the incoming read of `edges_for_symbols`).
 tests/integration/test_code_plane_prewhere_parity.py compares PREWHERE with WHERE in
-those shapes over multi-part `code_edges` on the oldest supported ClickHouse release
-and the latest.
+those shapes over a multi-part table shaped like `code_edges`, on the oldest supported
+ClickHouse release and the latest; tests/integration/test_code_incoming_edges_final.py
+checks that the incoming read answers from each site's newest version.
 
 Layout: `rows` (column registries, row builders), `sql` (shared fragments and
 batched reads) and `symbol_rank` (pure row ranking) are leaves; `base` holds
