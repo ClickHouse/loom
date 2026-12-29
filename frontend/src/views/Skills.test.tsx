@@ -226,6 +226,22 @@ describe("Skills", () => {
     vi.clearAllMocks();
   });
 
+  it("uses the cursor when a changing total catches up to the loaded skills", async () => {
+    vi.mocked(listSkills).mockImplementation(async (_id, opts = {}) => {
+      if (opts.cursor === "more") return { skills: [BUILTINS[0]], total: 2, next_cursor: "last" };
+      if (opts.cursor === "last") return { skills: [BUILTINS[1]], total: 2, next_cursor: "" };
+      return { skills: [TEAM[0]], total: 4, next_cursor: "more" };
+    });
+    render(<Skills />);
+    expect(await screen.findByText("1 of 4 skills")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("2 skills loaded")).toBeVisible();
+    expect(screen.getByLabelText("Search and filters")).not.toHaveTextContent(/1 saved skill/);
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("3 skills loaded")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
   it("separates saved and built-in skill counts after the last page", async () => {
     vi.mocked(listSkills)
       .mockResolvedValueOnce({ skills: [TEAM[0]], total: 4, next_cursor: "more" })
@@ -234,7 +250,9 @@ describe("Skills", () => {
     expect(await screen.findByText("1 of 4 skills")).toBeVisible();
     expect(screen.queryByText("No skills saved in this namespace")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Load more" }));
-    expect(await screen.findByText("1 saved skill · 3 built-in skills")).toBeVisible();
+    const count = within(screen.getByLabelText("Search and filters"));
+    expect(await count.findByText("1 saved skill")).toBeVisible();
+    expect(count.getByText("3 built-in skills")).toBeVisible();
     expect(screen.queryByText("No skills saved in this namespace")).toBeNull();
   });
 

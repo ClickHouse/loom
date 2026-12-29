@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { violations } from "./axe";
-import { installApi, isRecord, mineAs, NAMESPACE, type InstallOptions } from "./fixtures";
+import { installApi, isRecord, mineAs, NAMESPACE, posted, type InstallOptions } from "./fixtures";
 
 // A skill written on the Skills page: a new skill is saved as a draft, is in the list its
 // author returns to, reopens with its text, and is deleted; a draft is saved with a note
@@ -299,6 +299,73 @@ for (const shared of ["", "writer@example.com", "group:team", "everyone"]) {
     },
   );
 }
+
+test("the mixed skill count clears the search and filters on a phone and a tablet", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 850 });
+  await installApi(page);
+  await installSkills(page);
+  const saved = Array.from({ length: 100 }, (_, i) => ({
+    kind: "team",
+    namespace: NAMESPACE,
+    name: "note-" + i,
+    description: "Share a note.",
+    state: "published",
+    published_revision: 1,
+    latest_revision: 1,
+    updated_at: DECIDED_AT,
+  }));
+  const built = ["loom", "loom-memory", "loom-code"].map((name) => ({
+    kind: "builtin",
+    namespace: "",
+    name,
+    description: "Read the guide.",
+  }));
+  const all = [...saved, ...built];
+  await page.route("**/v1/skill.list", (route) => {
+    const request = posted(route);
+    if (request.open_draft_only || request.count_only) return route.fallback();
+    const first = Number(request.cursor || 0);
+    const end = first + 50;
+    return route.fulfill({
+      json: {
+        skills: all.slice(first, end),
+        total: all.length,
+        next_cursor: end < all.length ? String(end) : "",
+        coverage: SEARCHED,
+      },
+    });
+  });
+  await page.goto("/skills", { waitUntil: "domcontentloaded" });
+  const toolbar = page.getByRole("search", { name: "Search and filters" });
+  const load = page.getByRole("button", { name: "Load more" });
+  for (const shown of [50, 100]) {
+    await expect(toolbar).toContainText(shown + " of 103 skills");
+    await load.click();
+  }
+  await expect(toolbar).toContainText("100 saved skills");
+  await expect(toolbar).toContainText("3 built-in skills");
+  await expect(load).toHaveCount(0);
+  for (const width of [375, 340, 320, 730, 940, 1024, 1280, 1440]) {
+    await page.setViewportSize({ width, height: 850 });
+    await expect
+      .poll(
+        async () =>
+          toolbar.evaluate((el) => {
+            const count = el.querySelector('[aria-live="polite"]')?.getBoundingClientRect();
+            const controls = el.firstElementChild;
+            if (!count || !controls) return false;
+            return (
+              count.bottom <= el.getBoundingClientRect().bottom + 1 &&
+              count.right <= window.innerWidth &&
+              controls.getBoundingClientRect().left + controls.scrollWidth + 8 <= count.left &&
+              document.documentElement.scrollWidth <= window.innerWidth
+            );
+          }),
+        { message: "Count has its own space at " + width + "px" },
+      )
+      .toBe(true);
+  }
+});
 
 test("a new skill is saved as a draft, reopened and deleted", async ({ page }) => {
   await installApi(page);

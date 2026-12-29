@@ -66,7 +66,7 @@ import { reviewDecided, setViewParam, urlParam, useIdentity, useStore } from "..
 import { RUNS_SERVED_THIS } from "../lib/runsWords";
 import { PageLink } from "../components/PageLink";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
-import { PHONE_QUERY, useMedia } from "../lib/useMedia";
+import { useMedia } from "../lib/useMedia";
 import { useOpReason } from "../lib/useOpReason";
 import { useRowNav } from "../lib/useRowNav";
 import { useUrlParam } from "../lib/useUrlParam";
@@ -192,7 +192,7 @@ function pageOf(answer: SkillListResponse) {
 function SkillList() {
   const identity = useIdentity();
   const navigate = useStore((s) => s.navigate);
-  const phone = useMedia(PHONE_QUERY);
+  const narrow = useMedia("(max-width: 1279px)");
   const whoami = useStore((s) => s.whoami);
   const mine = useStore((s) => s.myNamespaces);
   const [query, setQuery] = useState("");
@@ -346,7 +346,7 @@ function SkillList() {
     !filtering &&
     !current.nextCursor &&
     current.skipped === 0 &&
-    (current.total === null || current.total <= current.skills.length) &&
+    (current.total === null || current.total === current.skills.length) &&
     !current.skills.some((r) => r.kind !== "builtin");
   const offeredBelow = noneHeld && holdsSkills && newReason === null;
   const header = (action: boolean) => (
@@ -467,11 +467,14 @@ function SkillList() {
       onSelect: () => setDeleting({ namespace: row.namespace, name: row.name, revision: 0 }),
     },
   ];
+  // A narrow toolbar has room for just the search and the count. A partial read
+  // adds a notice beside the filters, which also needs a row of its own.
+  const filtersBelow = narrow || !!current?.skipped;
   const builtin = shown?.skills.filter((r) => r.kind === "builtin") ?? [];
   const held = shown?.skills.filter((r) => r.kind !== "builtin") ?? [];
   const count =
     current && shown === current && current.error === null && current.total !== null && current.skills.length > 0
-      ? countText(current.skills.length, current.total, builtin.length)
+      ? skillCount(current.skills.length, current.total, builtin.length, !!current.nextCursor)
       : undefined;
 
   return (
@@ -491,10 +494,9 @@ function SkillList() {
             maxLength={MAX_SEARCH_CHARS}
           />
         </ListToolbarSearch>
-        {!phone && filter}
+        {!filtersBelow && filter}
       </ListToolbar>
-      {/* A phone's toolbar has room for the search only: the filters sit under it. */}
-      {phone && <div className="mb-3 flex flex-wrap items-center gap-2">{filter}</div>}
+      {filtersBelow && <div className="mb-3 flex flex-wrap items-center gap-2">{filter}</div>}
       {!holdsSkills && (
         <div className="mb-3">
           <Alert
@@ -613,14 +615,24 @@ function SkillList() {
   );
 }
 
-/** Split the count only when every matching row is present. */
-function countText(shown: number, total: number, builtIn: number): string {
+/** The total can shrink while paging. A cursor always means more rows are coming. */
+function skillCount(shown: number, total: number, builtIn: number, more: boolean) {
   const noun = total === 1 ? "skill" : "skills";
   if (shown < total) return `${shown.toLocaleString()} of ${total.toLocaleString()} ${noun}`;
-  if (!builtIn || shown !== total) return `${total.toLocaleString()} ${noun}`;
+  if (more || shown > total) return `${shown.toLocaleString()} ${shown === 1 ? "skill" : "skills"} loaded`;
+  if (!builtIn) return `${total.toLocaleString()} ${noun}`;
   const included = `${builtIn.toLocaleString()} built-in ${builtIn === 1 ? "skill" : "skills"}`;
   const saved = total - builtIn;
-  return saved ? `${saved.toLocaleString()} saved ${saved === 1 ? "skill" : "skills"} · ${included}` : included;
+  if (!saved) return included;
+  return (
+    <span className="flex flex-col items-end leading-tight @min-[480px]:flex-row @min-[480px]:gap-1">
+      <span>{`${saved.toLocaleString()} saved ${saved === 1 ? "skill" : "skills"}`}</span>
+      <span aria-hidden="true" className="hidden @min-[480px]:inline">
+        ·
+      </span>
+      <span>{included}</span>
+    </span>
+  );
 }
 
 /** The rows of one group. A namespace's skill also shows its state, the revision that is
