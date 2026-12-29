@@ -200,6 +200,8 @@ async def test_a_distant_action_cannot_nominate_an_unseen_caller() -> None:
         "different work",
         "rival",
         "indexed rival",
+        "shared noun",
+        "helper only",
         "name only",
         "comment",
         "literal",
@@ -227,6 +229,15 @@ async def test_a_previewed_operation_can_identify_its_caller_by_a_shared_operand
             "    return parcel.weight\n"
         ),
     }
+    if variant == "shared noun":
+        query = "A parcel carries a handling charge. What triggers parcel rounding, and who encrypts the parcel?"
+    if variant == "helper only":
+        query = "A parcel carries a handling charge. What triggers rounding, and who records the weight?"
+        files[_ORIGIN] = (
+            files[_ORIGIN]
+            .replace("def parcel_weight", "def process_parcel")
+            .replace("return parcel.weight", "return 0")
+        )
     symbol = "src.collect.round_parcel_weight"
     if variant == "different owner":
         symbol = "src.collect.Other.round_parcel_weight"

@@ -157,11 +157,30 @@ def _in_code(doc: terms.Document, spans: tuple[tuple[int, int], ...], words: set
     return False
 
 
-def _previewed_call(sources: SourceCatalog, edge: Link, symbol: str, actions: set[bytes]) -> bool:
+def _previewed_call(
+    sources: SourceCatalog,
+    edge: Link,
+    symbol: str,
+    caller: terms.Document,
+    a: set[bytes],
+    b: set[bytes],
+) -> bool:
     # A preview can identify the exact operation. Its only caller file must
     # contain a verified call from a declaration naming the same operand.
-    operands = edge.terms - actions
-    if edge.kind != "typed" or not operands or not edge.terms & actions:
+    operands = edge.terms - a - b
+    if (
+        edge.kind != "typed"
+        or not operands
+        or not any(
+            helper & edge.terms
+            and any(
+                caller.layout.code[i] == 1
+                for word in other - edge.terms
+                for i in caller.positions.get(word, ())
+            )
+            for helper, other in ((a, b), (b, a))
+        )
+    ):
         return False
     name = symbol.rpartition(".")[2]
     rows = sources.catalog._owners.get(name, ())
@@ -256,7 +275,7 @@ def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> Link
         if not nearby and (
             not survey.first.files[pair.caller].local
             or not survey.second.files[pair.caller].local
-            or not _previewed_call(sources, edge, preview[pair.target], first ^ second)
+            or not _previewed_call(sources, edge, preview[pair.target], docs[pair.caller], a, b)
         ):
             return None
     return pair
