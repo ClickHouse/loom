@@ -438,9 +438,9 @@ _COUNTS = (
     "mailbox_refused",
     # Email threads of a mirrored source not stored: their list hashes otherwise than
     # their mailbox's latest member report (a member change the next pass sends again),
-    # no complete report of it is stored yet, or the list is past the server's entry cap.
-    # A thread whose mailbox this turn listed incompletely is not sent, and counts
-    # `mailbox_members_unknown`.
+    # that report is missing or was of an incomplete listing, or the list is past the
+    # server's entry cap. A thread whose mailbox this turn listed incompletely is not
+    # sent, and counts `mailbox_members_unknown`.
     "access_mismatch",
     "mailbox_members_unknown",
     "acl_too_large",

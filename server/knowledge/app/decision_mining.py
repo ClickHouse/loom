@@ -1038,8 +1038,8 @@ async def mine_batch(
 class _Turn:
     """One source as a pass mines it under its lease: its channel entries a chat
     document's notice hold reads, its budget for the turn, the facets of its chosen
-    documents an exclusion rule names, a rolling source's recorded revisions, and how many
-    rows its options left out."""
+    documents an exclusion rule names, its window and a rolling source's recorded
+    revisions, and how many rows its options left out."""
 
     m: Mining
     # `mining.notice_entries`: {} for a source of another kind.
@@ -1048,6 +1048,9 @@ class _Turn:
     # (document namespace, address) -> facet -> values: only the excluded facets' values,
     # of the documents whose facets are derived at their revision.
     facets: Mapping[tuple[str, str], Mapping[str, Sequence[str]]]
+    # The source's window as the turn read it (`source_windows.window`), by which the
+    # extractor judges each copy with no read of its own.
+    window: rolling.Rolling | None
     # A rolling source's copies recorded before they are mined (`_record_rolling`): address
     # -> the copy recorded, None for one whose decisions would come due too soon. None for
     # a source that is not rolling.
@@ -1196,7 +1199,7 @@ async def _mine_source(
                     src.org, src.namespace, src.source_id, m.budget_usd, utc_now()
                 )
                 ready = mining.mines_per_item(src) and await decision_gates.per_item_ready()
-                turn = _Turn(m, channels, budget, facets, per_item_ready=ready)
+                turn = _Turn(m, channels, budget, facets, window, per_item_ready=ready)
                 turn.rolling_copies = await _record_rolling(turn, window, rows, heads)
                 try:
                     await _mine_rows(turn, rows, heads, clock, may_write, result)
@@ -1310,6 +1313,7 @@ async def _mine_row(
                 spend,
                 compare_again=row.compare_keys,
                 rolling_copy=(turn.rolling_copies or {}).get(row.source_uri),
+                window=turn.window,
             )
         )
     except LLMDisabledError:
@@ -1613,17 +1617,19 @@ async def _mine_one(
     spend: _Spend,
     *,
     compare_again: Sequence[str] = (),
+    window: rolling.Rolling | None,
     rolling_copy: rolling.Recorded | None = None,
 ) -> ExtractReport:
     """`extract_document` on one document of `src` stored in `doc_namespace` (its
     namespace, or a per-item source's mirror), comparing the decisions `compare_again` names
     with the link scopes again (`MiningRow.compare_keys`), a rolling copy as
-    `_record_rolling` recorded it alone (`rolling_copy`), its spend billed to the
-    source's namespace, which the cap reads, and kept in `spend`, whether the run ends or
-    raises. Run as its own task, so the cost accumulator it binds leaves the pass's own as
-    it was. Once its writes finished, the decisions it recorded from a held document that
-    quote a person a speaker erasure keeps out go (`speaker_saga.after_mined`): memory is
-    not held."""
+    `_record_rolling` recorded it alone (`rolling_copy`), the copy judged with no read by
+    `src` and `window`, the window its turn read, its spend billed to the source's
+    namespace, which the cap reads, and kept in `spend`, whether the run ends or raises.
+    Run as its own task, so the cost accumulator it binds leaves the pass's own as it was.
+    Once its writes finished, the decisions it recorded from a held document that quote a
+    person a speaker erasure keeps out go (`speaker_saga.after_mined`): memory is not
+    held."""
     from server.erasure.app import speaker_saga  # it imports this plane's app modules
     from server.memory.app.decision_extract import extract_document, finish_writes
     from server.workers.cost_event import emit_worker_cost_event_for
@@ -1644,6 +1650,7 @@ async def _mine_one(
             notice_checked=True,
             compare_again=compare_again,
             rolling_copy=rolling_copy,
+            mined_for=(src, window),
         )
     finally:
         try:

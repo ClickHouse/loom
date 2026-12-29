@@ -52,10 +52,21 @@ def test_type_and_property_tests_cannot_own_implementation_answers() -> None:
         source("pkg/merge.test-d.ts", "mergeValues"),
         source("pkg/merge.spec-d.mts", "mergeValues"),
         source("pkg/merge.test-prop.ts", "mergeValues"),
+        source("test-d/merge.ts", "mergeValues"),
+        source("pkg/test-d/inputs/merge.tsx", "mergeValues"),
+        source("pkg/test-d/merge.mts", "mergeValues"),
+        source("pkg/test-d/merge.cts", "mergeValues"),
         source("pkg/merge.ts", "mergeValues"),
         source("pkg/merge.test-data.ts", "buildData"),
+        source("pkg/test-d/driver.js", "runDriver"),
+        source("pkg/contest-d/retry.ts", "retry"),
     )
-    assert catalog.source_paths == ("pkg/merge.ts", "pkg/merge.test-data.ts")
+    assert catalog.source_paths == (
+        "pkg/merge.ts",
+        "pkg/merge.test-data.ts",
+        "pkg/test-d/driver.js",
+        "pkg/contest-d/retry.ts",
+    )
     assert catalog.shortlist("mergeValues", expected_commit=_HEAD) == ("pkg/merge.ts",)
 
 

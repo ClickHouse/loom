@@ -1497,14 +1497,17 @@ its line says why. Turning it on there answers 422 `inherit_not_allowed`.
 
 ### Audience grants
 
-A read that names an audience
-([reading for an audience](../../architecture/sharing.md#reading-for-an-audience))
-serves only what both the caller and that audience read. Every audience of the org reads
-the org-readable repositories. Any other repository is served under an audience only when
-its `audience_grants` names it: `group:<id>` for that group and for each of its members,
-and `public` for every audience, since what anyone may read, a group, the whole org and
-each person may read too. `everyone`
-is not a grant, and `public` is never served from a restricted repository.
+A read that names an audience serves only what both the caller and that audience read
+([reading for an audience](../../architecture/sharing.md#reading-for-an-audience)).
+Every audience of the org reads the org-readable repositories. Any other repository is
+served under an audience only when its `audience_grants` names it: `group:<id>` for
+that group and for each of its members, and `public` for every audience, since what
+anyone may read, a group, the whole org and each person may read too. `everyone` is
+not a grant, and `public` is never served from a restricted repository. `public`
+serves only while the org's public grants are on: while they are off, a stored
+`public` stays in the list and serves no one, `code.repo.set_access` refuses to add
+it, and a `public` an operator entry names is stored and serves no one either
+([public grants](../namespaces-and-sharing.md#public-grants)).
 
 The grants are set on the trunk, and a branch that takes its trunk's readers reads its
 trunk's. A branch that keeps its own readers has grants of its own, and is listed in
@@ -1537,6 +1540,7 @@ The refusals:
 | 422 `audience_grants_inherited`                                 | the call names a branch that takes its trunk's readers: set the trunk's                                                                             |
 | 422 `public_grant_restricted`                                   | `public` on a restricted repository                                                                                                                 |
 | 403 `AUTH_INSUFFICIENT`                                         | a group added to a restricted repository by anyone but an org admin who holds a direct admin grant on it; `public` added by anyone but an org admin |
+| 403 `AUTH_INSUFFICIENT`, reason `public_grants_off`             | `public` added while the org's public grants are off                                                                                                |
 | 409 `PRECONDITION_FAILED`, reason `audience_grants_entry_owned` | an operator entry sets the repository's `audience_grants`; `entry` names it                                                                         |
 | 409 `PRECONDITION_FAILED`, reason `preview_changed`             | the confirm's `preview_sha256` is not the hash of the dry run taken again                                                                           |
 
@@ -1592,10 +1596,12 @@ not a list of `group:<id>` and `public` entries, `audience_grants_everyone`,
 
 An opened repository's card lists its trunk's **Audience grants** to every reader of its
 trunk: each group, and **Public: readable outside the org**, each marked **Set here** or
-**Configuration**. A list an operator entry sets is shown and never changed there. The
-controls show only to those the `code.repo.set_access` gate admits on the trunk. A branch
-that keeps its own readers has a list of its own, which the card does not show: set it with
-`loom call code.repo.set_access` on that branch.
+**Configuration**. Unless the card read the org's public grants switch on, which only an
+org admin or a platform admin can read, `public` reads "Public: readable outside the org
+while the org's public grants are on". A list an operator entry sets is shown and never
+changed there. The controls show only to those the `code.repo.set_access` gate admits on
+the trunk. A branch that keeps its own readers has a list of its own, which the card does
+not show: set it with `loom call code.repo.set_access` on that branch.
 
 - A maintainer of a standard repository adds a group (`group:<id>`) and removes any entry.
   Each change sends the whole list as the card shows it, and the server stores that list.

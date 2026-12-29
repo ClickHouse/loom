@@ -120,6 +120,9 @@ describe("fileVerdict", () => {
     expect(fileVerdict(file("data.json"), FORMATS)).toMatchObject({ format: "json", listed: true });
     // The server titles a JSON transcript by the file's own title.
     expect(titleFromName("standup.transcript.json")).toBe("");
+    // And each thread of a mail file by its subject.
+    expect(titleFromName("help-2026.mbox")).toBe("");
+    expect(titleFromName("Launch.EML")).toBe("");
     expect(titleFromName("standup.vtt")).toBe("standup");
     expect(titleFromName("Q3 plan.pdf")).toBe("Q3 plan");
   });

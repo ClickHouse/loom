@@ -909,17 +909,24 @@ no extension, so they take the extensions the Drive desktop client shows for the
 A pattern names the type Drive gives a file, not the file's name: `*.md` reads what
 Drive types as Markdown, and a `.md` upload Drive types `text/x-markdown` is skipped, as
 the `include` paragraph below says. The list is closed: the server lists Drive by MIME
-type, each type has an extractor, and audio and video go to the deployment's transcriber.
-The field names any other extension it holds
-("Loom can't read .zip files from Drive"), refuses a file name, a path or a wildcard
-(`report.pdf`, `**/*.pdf`, `*`) and an empty field, and lists the patterns it takes;
-Check and Add stay off until it names only these. Under the field, a chip per type adds
-its pattern and hands the focus to the field, and **Use the default file types** puts
-the four default patterns back. Once the field names an audio or video pattern, a line
-under it says that every file of that kind is pulled, whatever its extension, and
-transcribed. The form sends the same `include` keys in the server's order, whatever
-order the patterns were typed in. A source's details list its `include` under **File
-types**, and a filter item's `kinds`, as these patterns.
+type, each type has an extractor, and audio and video go to the deployment's
+transcriber. The field names any other extension it holds ("Loom can't read .zip files
+from Drive"), refuses a file name, a path or a wildcard (`report.pdf`, `**/*.pdf`, `*`)
+and an empty field, and lists the patterns it takes; Check and Add stay off until it
+names only these. **All file types** writes the pattern of each type in the table by
+name, audio and video included, in the server's order, so a type a later server reads is
+pulled only once an admin names it; unticked, it puts back what the field held before it
+was ticked, or the four default patterns. Under the field, a chip per type adds its
+pattern and hands the focus to the field, and **Use the default file types** puts the
+four default patterns back. Once the field names an audio or video pattern, a line under
+it says that every file of that kind is pulled, whatever its extension, and transcribed
+where the deployment has a speech-to-text service it can run or pay for and a daily
+quota above 0 for the namespace, and that Check warns when it has none, for a source of
+a shared credential or a connected account alike. While a server does not yet read every
+type the field names, the add is refused until it does. The form sends the same
+`include` keys in the server's order, whatever order the patterns were typed in. A
+source's details list its `include` under **File types**, and a filter item's `kinds`,
+as these patterns.
 
 A worker source's row menu holds up to six items, by the source's kind and the caller.
 The server authorizes each call, and a refusal is shown as it came back:
@@ -1808,10 +1815,44 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   not listed. `losing_reach_truncated` is true past 200, or when a collection above that
   you cannot see grants someone not listed. `decisions` counts the decisions mined from
   the copies that only they support: `move` those a person confirmed, pinned or edited,
-  or whose outcome was recorded, which the switch keeps, and `retire` the unreviewed
-  ones. `loom knowledge source assign --dry-run` prints who loses reach and the `move`
-  count as `Loses reach:` and `Decisions kept:` lines, and the dashboard's review shows
-  them before the save.
+  or whose outcome was recorded, and `retire` the unreviewed ones.
+  `loom knowledge source assign --dry-run` prints who loses reach and the `move` count as
+  `Loses reach:` and `Decisions kept:` lines, and the dashboard's review shows them before
+  the save. Once the switch is stored, the unreviewed ones are removed and mined again
+  from the mirror's copies. An unreviewed decision another source also supports is
+  removed too when it holds words only this source's documents gave (a version no other
+  source supports, or one this source's document wrote), and the other source's
+  documents are mined again, within its budget, to state it from their own words; the
+  answer's `degraded` counts those the switch could not ask (`documents_unasked`), whose
+  decision comes back at their next change. Each kept
+  decision is split by version: a version only the source's documents support moves to
+  a decision only each document's readers see, and one another source
+  also supports stays, stated again from that source's words when the source's document
+  gave its text; a version that cannot be stated again (no person of that source was told
+  a model reads it, or the switch reached its cap) moves too. `decisions.affected` lists
+  at most 100 of the kept decisions with a version that moves or is stated again, each
+  with the record ids of its versions that move (`moving`), stay (`staying`) and are
+  stated again (`rederive`), and `affected_total` counts them all. A decision the split
+  leaves because it changed while its copies were made or the store was busy is split
+  again before the copies the switch retires are removed; meanwhile the source sends
+  nothing to the mirror and another switch of it answers `SOURCE_RETIRING`. One a rerun
+  cannot split, because a writer's own edit through `memory.update_by_id` would be lost,
+  its copy's key holds another decision or the extractor holds no record of its
+  versions, does not hold the copies: the answer's `decisions_left` note names it, by
+  reason (`edited: <key>; refused: <key>; unread: <key>`). Once nothing a rerun may
+  split is left, or after a day, the copies go. A split still owed
+  then is run again by the worker that retires copies until it leaves nothing, once an
+  hour while all it leaves waits for a person, and a decision left for a person stays
+  readable to the whole collection until a run splits it: that worker's status counts
+  those its passes leave (`narrowed_for_a_person` in the `counts` of
+  `GET /v1/admin/workers.status`, which `loom workers status` and the
+  dashboard's Health page show). The Review queue lists a decision whose
+  kept version was stated again as `returned` until a person confirms it, naming who had
+  confirmed that version
+  ([narrowing a source](../architecture/decision-lineage.md#narrowing-a-source)).
+  `loom knowledge source assign --access mirrored` previews first: when the switch would
+  move or state again versions of kept decisions it lists them, changes nothing and exits
+  2, and `--move-decisions` applies it.
 - **To `namespace` (widening)** lets every reader of the namespace read the copies, so
   it needs a confirmed preview. The preview answers `switch: widen`, the `copies` the
   source holds, of those the `access_stale` ones, the people who then read them through
@@ -5289,7 +5330,11 @@ periodic one, or `sync_now` with `full`). The count is of the new files the turn
 try, so it includes any that might never be written (a format no extractor reads), and
 only a turn that lists them notes it, so a clean status between full listings does not
 mean every file is in. The turn reads the stored copies in pages by address, so a source
-over the bound (a lowered setting) still compares every file and retires as usual.
+over the bound (a lowered setting) still compares every file and retires as usual. In a
+content namespace a source's documents have no such bound, its org's quotas holding them
+([content shards](../architecture/content-shards.md#quotas)), though a Notion workspace
+source still records at most that many page ids in its sync state, and a Slack source keeps
+at most that many of the bot threads it left out.
 
 Trouble with one file is that file's:
 
@@ -7294,21 +7339,37 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   Drive source or of a recording source's first backfill over its `backfill_days`
   (`backfill_hours`), the days that takes at the quota (`backfill_days_at_quota`, null at
   a quota of 0), and on a priced remote route their cost at
-  `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD`. `route` says where the media goes: `local`,
-  `remote`, `unpriced` (a remote route with no price, whose jobs end `stt_unpriced`),
-  `none` (no route takes it, or not every Loom process transcribes a source's media yet)
-  or `unread` (the route's capabilities, or the deployment's processes, could not be
-  read). The count runs within what is left of the probe's time bound and starts from
-  what the probe read. A Drive file counts its video length, else its size at 128 kbit/s
-  (`estimated`); a file the source's retention or an exclusion rule keeps out of its
-  turns counts nothing (a dry run of the add judges by the retention and rules it sets),
-  and so does a file or meeting larger than `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` or
-  longer than the lower of `LOOM_KNOWLEDGE_STT_MAX_MEDIA_SECONDS` and its route's
-  `max_media_seconds` (the setting alone when the route was not read), which no job
-  transcribes. A recording source read by scope counts each meeting without a finished
-  transcript in the newest month of up to 20 people of its scope, the first of them as
-  the probe listed it, and scales their hours to every person it reads; one with an id
-  list counts each instance its probe listed, read one at a time. A rolling Drive source
+  `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD`, which only the hours that route takes incur:
+  a source whose audio goes to a local route and whose video to a priced remote one pays
+  for its video alone, and answers `partly_local: true`, so the cost line says it covers
+  the hours the remote transcriber takes. `route` says where the media goes: `local`,
+  `remote`, `unpriced` (a remote route with no price takes some of it, and the files it
+  takes are not transcribed: their jobs end `stt_unpriced`), `none` (no route takes it, or
+  not every Loom process transcribes a source's media yet) or `unread` (the route's
+  capabilities, or the deployment's processes, could not be read). The count runs within
+  what is left of the probe's time bound and starts from what the probe read. Only the
+  media a local or priced remote route takes counts: a file or meeting no route takes, or
+  that goes to a remote route with no price, counts nothing, so a source whose audio goes
+  to a local route and whose video to an unpriced remote one answers `unpriced` and counts
+  its audio alone (every file counts when the route was not read). `untranscribed` names
+  each media kind the source includes no file of which is transcribed, with why:
+  `no_route` (no route takes it; a turn counts each item `no_extractor`) or `unpriced` (a
+  remote route with no price takes it). A source whose audio goes to a local route and
+  whose video to none answers `local` and names `video`; a kind some of whose media types
+  a route transcribes is not named, and no kind is named when the route was not read, nor
+  on `none` before every Loom process transcribes a source's media, when no route is read:
+  a turn then counts an item a route takes `skipped`, and one no route takes
+  `no_extractor`. A source none of whose files is transcribed reads no listing. A Drive
+  file counts its video length, else its size at 128 kbit/s (`estimated`); a file the
+  source's retention or an exclusion rule keeps out of its turns counts nothing (a dry
+  run of the add judges by the retention and rules it sets), and so does a file or
+  meeting larger than `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` or longer than the lower of
+  `LOOM_KNOWLEDGE_STT_MAX_MEDIA_SECONDS` and its route's `max_media_seconds` (the setting
+  alone when the route was not read), which no job transcribes. A recording source read
+  by scope counts each meeting without a finished transcript in the newest month of up to
+  20 people of its scope, the first of them as the probe listed it, and scales their
+  hours to every person it reads; one with an id list counts each instance its probe
+  listed, read one at a time. A rolling Drive source
   transcribes each file each time its copy is derived again:
   `LOOM_KNOWLEDGE_SOURCE_ROLLING_MARGIN_HOURS` before the window ends, and never before
   half of the window less 24 hours. A 28-day window at the default 48 hours counts each
@@ -7337,14 +7398,27 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   `transcription` and `transcription_unread: true`; the dry run or check answers as it
   would without it. A connected source's probe lists as its owner and answers no count
   of what it lists ([access follows the source](../architecture/document-sources.md#access-follows-the-source)),
-  so its media are never counted: its dry run and its owner's check answer `transcription`
-  only when `route` is `none` (no transcriber takes them) or `unpriced` (the files a
-  remote route with no price takes are not transcribed), with no file counted and 0
-  hours, and none on any other route. An administrator's check of another person's connected source
-  answers none.
+  so its media are never counted: its dry run and its owner's check answer
+  `transcription` only when some of its media is not transcribed: `untranscribed` names a
+  kind, `route` is `none` or `route` is `unpriced` (the files a remote route with no price
+  takes are not transcribed); or when the daily quota
+  (`LOOM_KNOWLEDGE_STT_DAILY_AUDIO_SECONDS`) is 0, which transcribes none of them
+  (`backfill_days_at_quota` null, and `fits` false for a source whose copies are derived
+  again), with no file counted, 0 hours and no cost, and none when all of its media is
+  transcribed. An administrator's check of another person's connected source answers
+  none.
   `loom knowledge source add --dry-run` prints it as sentences on standard error after
   the answer, `loom knowledge source check` after its text, and the dashboard under the
-  check's result, a quota the window passes as a warning.
+  check's result, a quota of 0 or a quota the window passes as a warning. On `none` a
+  warning stands in place of the hours: that no transcriber serves audio or video or,
+  when no kind is named, that not every Loom process transcribes a source's media yet, so
+  nothing is transcribed for now and a later dry run or check names any kind no
+  transcriber takes. Otherwise there is one warning for each reason `untranscribed` gives
+  ("Video files are not transcribed: no transcriber on this deployment takes them, ..."),
+  and on `unpriced` with no kind named `unpriced` one that the files the remote route
+  takes are not transcribed; these come before the hours of the rest, or stand alone when
+  no file was counted. With no file counted at a daily quota of 0, a warning that the
+  namespace transcribes nothing until the quota is raised stands in place of the hours.
 
 `knowledge.get` answers a transcript's `discussion`: its precision, participants and
 recording files, and with `include_turns: true` a page of at most 200 turns and a
@@ -7412,11 +7486,11 @@ asks Zoom about each stored transcript and removes those Zoom deleted
 ([below](#following-zooms-deletions)). Zoom lists only recent meetings, so absence from a
 listing is not deletion. Without it, a recording's document goes with
 `remove(delete_documents=true)` or `knowledge.delete`; while the store still lists it, a
-full listing writes it again. At `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` a source holds
-back every new recording until the setting is raised or some of its documents are
-deleted. A recording source's [retention](#retention-of-a-source) counts from each
-meeting's start: a transcript past it is deleted for good, and a listing that still has
-the recording never fetches it again.
+full listing writes it again. Outside a content namespace, at
+`LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` a source holds back every new recording until the
+setting is raised or some of its documents are deleted. A recording source's
+[retention](#retention-of-a-source) counts from each meeting's start: a transcript past it
+is deleted for good, and a listing that still has the recording never fetches it again.
 
 Speaker names are text of the transcript like any other, under the same rules as every
 document: the document is written as the sync worker with `user_id` `-`, so a
@@ -12896,7 +12970,8 @@ The `knowledge_ingest` worker then sends the original's bytes to the extractor s
 its format is routed to, which returns the extraction artifact the server checks as
 untrusted input ([document extraction](../architecture/document-extraction.md)); the
 server parses nothing itself but a transcript upload, which it converts ([transcript
-uploads](#transcript-uploads)). It stores the artifact, cuts structural chunks, embeds
+uploads](#transcript-uploads)), and a mail upload, which it threads ([mail
+uploads](#mail-uploads)). It stores the artifact, cuts structural chunks, embeds
 them (a window whose input a live chunk at the source's address holds under the same
 model keeps that vector, as does one a live chunk elsewhere in the namespace holds when at
 most 16 windows are still missing and the namespace is small enough for that read: [vector
@@ -12926,33 +13001,39 @@ fails `revision_conflict`.
 last change, an upload's for 7 days after it expires. A failed job names why in
 `error_code`:
 
-| `error_code`            | Means                                                                                                                                                                                                  |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `format_unavailable`    | no configured extractor takes the format (none routed, it does not declare it, or it answers `format_unavailable`)                                                                                     |
-| `unsupported_format`    | an `options.format` Loom does not know, or bytes of no format the extractor reads                                                                                                                      |
-| `format_mismatch`       | the declared or named format is not what the bytes are                                                                                                                                                 |
-| `corrupt`               | the file is damaged, or the extractor's parser fails on it                                                                                                                                             |
-| `timeout`               | the extraction took longer than the extractor allows                                                                                                                                                   |
-| `resource_limit`        | the extraction passed the extractor's memory or output limit, or the artifact the server's `LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES`                                                                |
-| `encoding`              | the text is not valid in its encoding; declare it in `options.encoding`                                                                                                                                |
-| `invalid_option`        | an unknown encoding or SQL dialect                                                                                                                                                                     |
-| `incomplete_extraction` | coverage is incomplete and `allow_partial` was off                                                                                                                                                     |
-| `no_text`               | the file holds no text to index                                                                                                                                                                        |
-| `transcript_invalid`    | a transcript upload breaks its format; `error_message` names the field first (`turns[3].end: ...`)                                                                                                     |
-| `too_large`             | the original is over the extractor's `max_bytes`, or it cut more chunks than `LOOM_KNOWLEDGE_INGEST_MAX_CHUNKS`                                                                                        |
-| `no_extractor`          | no transcriber of the deployment takes the audio or video format ([audio and video uploads](#audio-and-video-uploads))                                                                                 |
-| `too_long`              | the audio or video is longer than the length bound this deployment transcribes                                                                                                                         |
-| `no_speech`             | the audio or video holds no speech                                                                                                                                                                     |
-| `stt_unpriced`          | the transcriber is a remote endpoint and `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD` is unset                                                                                                            |
-| `revision_conflict`     | the live revision is not `expected_revision`, or a later write of the source landed after this ingest began to publish                                                                                 |
-| `checks_required`       | a [required regression suite](regression-suites.md#a-document) holds the text; `error_message` names the hash to record results for                                                                    |
-| `legal_hold`            | the publish would drop a `source:<name>` tag of a [held document](#documents-under-legal-hold); keep the tag                                                                                           |
-| `suppressed`            | a [speaker erasure](memory/retention-and-erasure.md#erasing-a-persons-words) deleted the document at this source whole, and this text still names the person; `error_message` names the keep-out entry |
-| `original_gone`         | the upload's bytes are no longer stored                                                                                                                                                                |
-| `retries_exhausted`     | the extractor, a provider or a store failed `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` times (`retrying` before)                                                                                             |
-| `invalid_artifact`      | the extractor answered with an artifact that breaks the contract                                                                                                                                       |
-| `refused`               | the extractor refused the source with a `4xx` that names no contract code                                                                                                                              |
-| `internal`              | a defect; the log line has it                                                                                                                                                                          |
+| `error_code`              | Means                                                                                                                                                                                                  |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `format_unavailable`      | no configured extractor takes the format (none routed, it does not declare it, or it answers `format_unavailable`)                                                                                     |
+| `unsupported_format`      | an `options.format` Loom does not know, or bytes of no format the extractor reads                                                                                                                      |
+| `format_mismatch`         | the declared or named format is not what the bytes are                                                                                                                                                 |
+| `corrupt`                 | the file is damaged, or the extractor's parser fails on it                                                                                                                                             |
+| `timeout`                 | the extraction took longer than the extractor allows                                                                                                                                                   |
+| `resource_limit`          | the extraction passed the extractor's memory or output limit, or the artifact the server's `LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES`                                                                |
+| `encoding`                | the text is not valid in its encoding; declare it in `options.encoding`                                                                                                                                |
+| `invalid_option`          | an unknown encoding or SQL dialect                                                                                                                                                                     |
+| `incomplete_extraction`   | coverage is incomplete and `allow_partial` was off                                                                                                                                                     |
+| `no_text`                 | the file holds no text to index                                                                                                                                                                        |
+| `transcript_invalid`      | a transcript upload breaks its format; `error_message` names the field first (`turns[3].end: ...`)                                                                                                     |
+| `mail_invalid`            | a `.eml` or `.mbox` upload is no mail Loom reads; `error_message` names the message first (`message 3: ...`)                                                                                           |
+| `mail_not_own`            | an upload for the uploader's own threads holds no thread one of their verified addresses sent or received                                                                                              |
+| `mailbox_refused`         | the mail source's guard does not admit the mailbox when the job runs; `error_message` names the rule                                                                                                   |
+| `mailbox_members_unknown` | a mirrored mail source holds no list for the mailbox yet: upload again after its next sync of the mailbox                                                                                              |
+| `mail_source_gone`        | the mail source the upload named was removed or replaced after the submit                                                                                                                              |
+| `no_threads`              | every thread of the mail upload is automated mail, or mail its sender rules leave out                                                                                                                  |
+| `too_large`               | the original is over the extractor's `max_bytes`, or it cut more chunks than `LOOM_KNOWLEDGE_INGEST_MAX_CHUNKS`                                                                                        |
+| `no_extractor`            | no transcriber of the deployment takes the audio or video format ([audio and video uploads](#audio-and-video-uploads))                                                                                 |
+| `too_long`                | the audio or video is longer than the length bound this deployment transcribes                                                                                                                         |
+| `no_speech`               | the audio or video holds no speech                                                                                                                                                                     |
+| `stt_unpriced`            | the transcriber is a remote endpoint and `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD` is unset                                                                                                            |
+| `revision_conflict`       | the live revision is not `expected_revision`, or a later write of the source landed after this ingest began to publish                                                                                 |
+| `checks_required`         | a [required regression suite](regression-suites.md#a-document) holds the text; `error_message` names the hash to record results for                                                                    |
+| `legal_hold`              | the publish would drop a `source:<name>` tag of a [held document](#documents-under-legal-hold); keep the tag                                                                                           |
+| `suppressed`              | a [speaker erasure](memory/retention-and-erasure.md#erasing-a-persons-words) deleted the document at this source whole, and this text still names the person; `error_message` names the keep-out entry |
+| `original_gone`           | the upload's bytes are no longer stored                                                                                                                                                                |
+| `retries_exhausted`       | the extractor, a provider or a store failed `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` times (`retrying` before)                                                                                             |
+| `invalid_artifact`        | the extractor answered with an artifact that breaks the contract                                                                                                                                       |
+| `refused`                 | the extractor refused the source with a `4xx` that names no contract code                                                                                                                              |
+| `internal`                | a defect; the log line has it                                                                                                                                                                          |
 
 A transient failure (an extractor that cannot be reached, times out, or answers a `5xx`,
 `408`, `429` or another status that is neither a result nor a refusal; a provider or a
@@ -13079,6 +13160,57 @@ document already served); past `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` the job ends
 and the document cites its 5-minute sections. The format, the `.vtt` rules and recipes
 for converting a vendor's output are in [transcript
 uploads](../guides/transcript-uploads.md).
+
+### Mail uploads
+
+A `.eml` file (one message) or a `.mbox` file (mboxrd, at most 50,000 messages) goes
+through the same two steps, and the server threads it itself: `knowledge.formats` lists
+`mail` (`message/rfc822`, `application/mbox`) once every live process threads it, and
+until then `knowledge.ingest` answers 503 `rollout_incomplete` and queues nothing. The
+messages are grouped into threads by their conversation and reply headers, and each
+thread becomes one document, composed as a mail source's thread is
+([threads](../guides/mail-sources.md#threads)). A thread's address is the ingest's
+`source_uri` and its thread key, so the same file ingested again under the same
+`source_uri` writes the same documents and answers `unchanged` for each one that did not
+change. Each thread takes its subject as its title and is written over the revision it
+holds, so the answer names `title`, `description`, `expected_revision` and
+`allow_partial` in `ignored_args` when they are sent. A job writes at most 1,000 threads
+and ends `partial` past them, saying how many it left, and `partial` when a thread is not
+written. `knowledge.ingest_cancel` stops a running job before its next thread: it ends
+`cancelled`, and the threads it wrote stay, counted in its coverage. A job's coverage
+counts `threads` written, `not_own`, `skipped_automated` (threads whose every message is
+automated mail or from a sender the rules leave out) and `html_unread`: a message sent
+only as HTML is read as text by the extractor when its thread keeps it, and one the
+extractor cannot read is kept with no body and named in a warning. A mail file is sent
+either for a mailbox or as the uploader's own, and the submit refuses one sent with both
+or neither (422 `mail_owner_needed`). A server a release behind, which does not thread
+mail, names `mailbox`, `mail_source` and `own_mail` in `ignored_args` and stores the file
+as one text document every reader of the namespace reads: a caller that sees them there
+cancels the job (`knowledge.ingest_cancel`), as the dashboard does.
+
+- **For a mailbox.** With `mailbox` and `mail_source`, sent together by a namespace admin,
+  the threads become the copies of that mail source, read as its own threads are: by the
+  mailbox's list on a mirrored source, by every reader of the namespace otherwise. The
+  submit refuses any other caller (403) before it reads a source, then a namespace with no
+  mail source of that name (422 `no_mail_source`) and a source that does not name the
+  mailbox (422 `mailbox_unnamed`). The job asks the guard again when it runs: a mailbox it
+  no longer admits fails the job `mailbox_refused` before any thread is written. A thread
+  the source's exclusion list names, or that its retention or first-run window keeps out,
+  is not written, and its coverage names it `excluded` or `retention`; one a write
+  refuses is named by the refusal's code, such as `source_address_taken`. The copies
+  carry the source's actor and none of the upload's `metadata`, `source_link` or
+  `source_modified_at`, which the answer names in `ignored_args`; a `knowledge.ingest`
+  audit row for each part stored, written as soon as the part is, names the uploader.
+- **The uploader's own.** With `own_mail`, each thread keeps the messages one of the
+  uploader's verified addresses sent or received in `To` or `Cc`, and the others are
+  left out. A thread left with none is counted `not_own`; a file with no thread of theirs
+  fails `mail_not_own`. The submit refuses `own_mail` from a token that acts for no
+  person, such as a service account's (403 `person_required`). Each thread is written as
+  the uploader's document, class `imported`, labelled `user:<handle>` with their login
+  handle so only they read it, whichever address they sign in with, and erased with them.
+
+The steps, the dashboard's mailbox picker and a person's live mail are in [mail
+sources](../guides/mail-sources.md#uploading-mail).
 
 ### Audio and video uploads
 

@@ -1,7 +1,8 @@
 """knowledge.ingest / ingest_status / ingest_cancel / ingest_retry: a job that has the
 extractor service extract an upload, or the server convert a transcript upload, and
-publishes it as a document revision (`ingest_run`); knowledge.formats: the formats those
-services read, and the ones the server converts.
+publishes it as a document revision (`ingest_run`), or threads a mail upload into one
+document a thread (`mail_ingest`); knowledge.formats: the formats those services read,
+and the ones the server converts.
 
 An ingest names an upload of the same namespace that the caller made and that
 has not expired; the job carries the caller's authorship, so the worker writes
@@ -25,13 +26,19 @@ from server.core.datetimes import as_aware_utc, utc_now
 from server.core.document_formats import (
     DEFAULT_FORMAT,
     KNOWN_FORMATS,
+    MAIL_FORMAT,
     MEDIA_FORMATS,
     SERVER_FORMATS,
     legacy_extensions,
     names_of,
     read_format,
 )
-from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    NotFoundError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.knowledge.api.models_knowledge import (
     KnowledgeFormat,
     KnowledgeFormatsInput,
@@ -55,17 +62,28 @@ from server.knowledge.app import (
     hidden_visible,
     ingest_jobs,
     legal_holds,
+    mail_guard,
     screening,
 )
 from server.knowledge.app import media as app_media
+from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import hidden_text, mark_notes, media
+from server.knowledge.domain import mail_ingest as mail_rules
+from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
 from server.knowledge.domain.ingest_states import (
     OPEN_STATES,
     TURN_MAP_RETRYING,
     published_waiting,
 )
-from server.knowledge.domain.sources import json_object, require_live_card_writer
+from server.knowledge.domain.source_fields import DATE_KEY, LINK_KEY
+from server.knowledge.domain.sources import (
+    is_assigned,
+    json_object,
+    normalize_name,
+    require_live_card_writer,
+)
 from server.knowledge.store import ingestions, pg_uploads
+from server.knowledge.store import sources as sources_store
 from server.settings import settings
 
 
@@ -160,13 +178,15 @@ async def _queue_media(
     author: dict[str, str],
     fmt: str,
     author_kind: str,
+    ignored: list[str],
 ) -> KnowledgeIngestOutput:
     """The job of an audio or video upload by `author`, whose text is of `author_kind`, for
     the transcribe worker, once every live replica transcribes (503 `rollout_incomplete`
-    before: no job is written). An upload a job of which has ended is refused (409), as an
-    expired one is: that end released its file. One no transcriber of the deployment
-    takes, or past knowledge_stt_max_media_bytes, is written already failed, so its status
-    says why at once; one whose transcriber cannot be read now waits for it."""
+    before: no job is written), its answer naming `ignored`. An upload a job of which has
+    ended is refused (409), as an expired one is: that end released its file. One no
+    transcriber of the deployment takes, or past knowledge_stt_max_media_bytes, is written
+    already failed, so its status says why at once; one whose transcriber cannot be read
+    now waits for it."""
     await machines.require_fleet(get_client(), media.MEDIA_MIGRATION)
     transcription = input.transcription or KnowledgeIngestTranscription()
     try:
@@ -227,7 +247,7 @@ async def _queue_media(
         media=media.MediaJob().to_json(),
     )
     await ingest_jobs.submit(row)
-    return _queued(row)
+    return _queued(row, ignored)
 
 
 async def find_upload(
@@ -315,10 +335,18 @@ async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeInges
     fmt = read_format(upload["filename"], upload["content_type"], input.options.format)
     # Decided here, where the uploader's token is read: the worker that publishes the job
     # holds no request.
+    if fmt == MAIL_FORMAT:
+        # Other people's words beside the uploader's: the class `source_class_for` gives
+        # a mail file, and so of no author kind of the uploader's.
+        author = authorship(input, ingested_format=fmt)
+        return await _queue_mail(input, upload, author, await writer_author_kind(author) or "")
     author_kind = await writer_author_kind(author) or ""
+    # Read only for a mail upload; on any other file they have no effect.
+    not_mail = [f for f in ("mailbox", "mail_source", "own_mail") if getattr(input, f)]
     if fmt in MEDIA_FORMATS:
-        return await _queue_media(input, upload, author, fmt, author_kind)
+        return await _queue_media(input, upload, author, fmt, author_kind, not_mail)
     ignored = ["transcription"] if input.transcription is not None else []
+    ignored += not_mail
     # A file the server converts has its format named in the job's options, so an older
     # worker, which converts none, fails the job `unsupported_format` instead of storing
     # its bytes as text. Its title stays empty when the ingest names none: the conversion
@@ -352,6 +380,146 @@ async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeInges
     )
     await ingest_jobs.submit(row)
     return _queued(row, ignored)
+
+
+def _no_mail_source_text(namespace: str, name: str) -> str:
+    return f"{namespace} has no mail source named {name}"
+
+
+def _mailbox_unnamed_text(namespace: str, name: str, mailbox: str) -> str:
+    return (
+        f"Mail source {name} does not name {mailbox}; `loom knowledge source inspect "
+        f"--namespace {namespace} --name {name}` lists its mailboxes"
+    )
+
+
+async def _mail_options(input: KnowledgeIngestInput) -> mail_rules.MailOptions:
+    """What a mail upload's job is written for: the mailbox and the mail source it names,
+    checked now, or with `own_mail` the caller's person, whose own threads it writes. 422
+    when `mailbox` and `mail_source` are not sent together, and when a file is sent with
+    both or neither of a mailbox and `own_mail`; 403 `person_required` for `own_mail` from a
+    token that acts for no person; for a mailbox, 403 for a caller who is no
+    admin of the namespace, before any source is read, as the source list shows a source's
+    mailboxes to an admin alone; then 422 when the namespace has no mail source of that
+    name, and when that source does not name the mailbox, whatever another mail source
+    names. The guard and the mailbox's list are read again when the job runs."""
+    from server.auth.context import current_auth
+    from server.auth.own_namespace import person_behind
+
+    if bool(input.mailbox) != bool(input.mail_source):
+        raise ValidationError(
+            "mailbox and mail_source: send both, the mailbox and the name of the mail "
+            "source that names it",
+            reason="mailbox_needs_source",
+        )
+    if bool(input.mailbox) == input.own_mail:
+        raise ValidationError(
+            "a mail file is written for a mailbox or as your own: send mailbox with "
+            "mail_source, or own_mail, and not both",
+            reason="mail_owner_needed",
+            field="own_mail",
+        )
+    if input.own_mail:
+        person = person_behind(current_auth(), input.org).lower()
+        if not person:
+            # No verified address to keep a thread by, so the job could only fail.
+            raise AuthInsufficientError(
+                "own_mail: this token acts for no person, so no thread is its own; sign in "
+                "or call with a personal token",
+                reason="person_required",
+            )
+        return mail_rules.MailOptions(person=person)
+    # The threads become the source's copies, which every member of the mailbox reads.
+    await source_ops.require_source_admin(
+        input.org, input.namespace, "a namespace administrator uploads mail for a mailbox"
+    )
+    # Each thread's copy is addressed by an id the source's own ids are bounded by.
+    if len(input.source_uri.encode()) + mail_rules.MAILBOX_SUFFIX_BYTES > MAX_ITEM_ID_BYTES:
+        raise ValidationError(
+            f"source_uri: at most {MAX_ITEM_ID_BYTES - mail_rules.MAILBOX_SUFFIX_BYTES} "
+            "bytes for an upload for a mailbox",
+            field="source_uri",
+        )
+    name = normalize_name(input.mail_source)
+    src = await sources_store.get_source(input.org, input.namespace, name)
+    config = await mail_guard.config_of(src) if src is not None and is_assigned(src) else None
+    if src is None or config is None:
+        raise ValidationError(
+            _no_mail_source_text(input.namespace, input.mail_source),
+            reason="no_mail_source",
+            field="mail_source",
+        )
+    mailbox = input.mailbox.strip().lower()
+    if mailbox not in config.mailboxes:
+        raise ValidationError(
+            _mailbox_unnamed_text(input.namespace, input.mail_source, input.mailbox),
+            reason="mailbox_unnamed",
+            field="mailbox",
+        )
+    return mail_rules.MailOptions(mailbox=mailbox, mail_source=name, source_id=src.source_id)
+
+
+def _mail_ignored(input: KnowledgeIngestInput, mail: mail_rules.MailOptions) -> list[str]:
+    """The fields sent with a mail upload that its job reads nothing of: each thread takes
+    its subject as its title and is written over whatever revision it holds, and a thread
+    a write refuses leaves the job `partial` whatever `allow_partial` says. An upload for a
+    mailbox writes the source's copies, which carry none of the upload's metadata."""
+    unread = {
+        "title": bool(input.title),
+        "description": bool(input.description),
+        "expected_revision": input.expected_revision is not None,
+        "allow_partial": input.allow_partial,
+        "transcription": input.transcription is not None,
+    }
+    if mail.mailbox:
+        unread |= {
+            "metadata": bool(input.metadata.keys() - {LINK_KEY, DATE_KEY}),
+            "source_link": bool(input.source_link),
+            "source_modified_at": bool(input.source_modified_at),
+        }
+    return [f for f, sent in unread.items() if sent]
+
+
+async def _queue_mail(
+    input: KnowledgeIngestInput,
+    upload: dict[str, Any],
+    author: dict[str, str],
+    author_kind: str,
+) -> KnowledgeIngestOutput:
+    """The job of a `.eml` or `.mbox` upload, once every live replica threads mail (503
+    `rollout_incomplete` before: no job is written, and an older build would read the file
+    as text). Its format and what it is written for are named in its options
+    (`_mail_options`), and its answer names the fields it reads nothing of
+    (`_mail_ignored`). The document addresses are built from `source_uri` when it runs."""
+    await machines.require_fleet(get_client(), mail_rules.MAIL_UPLOAD_MIGRATION)
+    mail = await _mail_options(input)
+    options = {
+        **input.options.model_dump(mode="json"),
+        "format": MAIL_FORMAT,
+        "mail": mail.model_dump(mode="json"),
+    }
+    row = ingestions.ingestion_row(
+        **author,
+        author_kind=author_kind,
+        org=input.org,
+        namespace=input.namespace,
+        ingestion_id=str(uuid.uuid4()),
+        source_uri=input.source_uri,
+        upload_id=upload["upload_id"],
+        sha256=upload["sha256"],
+        filename=upload["filename"],
+        content_type=upload["content_type"],
+        title="",
+        description="",
+        tags=input.tags,
+        metadata=json.dumps(input.metadata, sort_keys=True),
+        options=json.dumps(options, sort_keys=True),
+        expected_revision=-1,
+        allow_partial=False,
+        state="pending",
+    )
+    await ingest_jobs.submit(row)
+    return _queued(row, _mail_ignored(input, mail))
 
 
 async def _media_format(fmt: str, *, gated: bool) -> KnowledgeFormat:
@@ -456,12 +624,14 @@ async def handle_knowledge_ingest_status(
 async def handle_knowledge_ingest_cancel(
     input: KnowledgeIngestCancelInput,
 ) -> KnowledgeIngestCancelOutput:
-    """A pending job is cancelled at once; a running one stops before it
-    publishes; a finished one, or one that published and waits only to write its turn
-    map, stays as it is. The cancel is recorded apart from the job's versions
-    (`ingest_jobs.request_cancel`), and the job is read again after it is written:
-    still pending then and not published, no worker has started it, and the one that
-    takes it reads the cancel first."""
+    """A pending job is cancelled at once; a running one stops before it publishes, a mail
+    upload before its next thread, keeping the threads it wrote; a finished or published
+    one stays as it is. A job that published and waits only to write its turn map counts
+    as published, and a mail upload's status counts the threads it wrote
+    (`mail_ingest.run_mail_job`). The cancel is recorded apart from the job's versions
+    (`ingest_jobs.request_cancel`), and the job is read again after it is written: still
+    pending then and not published, no worker has started it, and the one that takes it
+    reads the cancel first."""
     from server.core.ch import own_write_reads
     from server.knowledge.app.writes import authorship_of
 
@@ -562,22 +732,23 @@ async def _require_rerunnable(job: dict[str, Any]) -> None:
 async def handle_knowledge_formats(input: KnowledgeFormatsInput) -> KnowledgeFormatsOutput:
     """Each known format with the names that select it and whether a configured
     extractor declares it: unknown (None) while the service it goes to cannot be read.
-    A format the server converts itself is always available. Audio and video are
+    A format the server converts itself is available, mail once every live replica
+    threads it. Audio and video are
     available once their transcriber declares them and every live replica transcribes,
     with the longest media transcribed."""
     gated = await instances.fleet_at_cached(media.MEDIA_MIGRATION)
+    mail_taken = await instances.fleet_at_cached(mail_rules.MAIL_UPLOAD_MIGRATION)
     # The services and the media routes are read at once, each within its bound.
     media_formats = asyncio.gather(*(_media_format(fmt, gated=gated) for fmt in MEDIA_FORMATS))
     served, formats = await asyncio.gather(extractors.format_availability(), media_formats)
     for fmt in KNOWN_FORMATS + SERVER_FORMATS:
         exts, media_types = names_of(fmt)
         url = "server" if fmt in SERVER_FORMATS else served[fmt]
+        # Mail is taken once every live replica threads it (`_queue_mail`).
+        available = None if url is None else bool(url) and (fmt != MAIL_FORMAT or mail_taken)
         formats.append(
             KnowledgeFormat(
-                format=fmt,
-                extensions=exts,
-                media_types=media_types,
-                available=None if url is None else bool(url),
+                format=fmt, extensions=exts, media_types=media_types, available=available
             )
         )
     formats.sort(key=lambda f: f.format)

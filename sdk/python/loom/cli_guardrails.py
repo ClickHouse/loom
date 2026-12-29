@@ -82,10 +82,12 @@ in the shell history, or that starts with `-`, is read from a file:
 
   loom call blacklist.add pattern=@FILE pattern_type=regex reason=... --namespace team
 
-The org's switch for model calls is read and set with:
+The org's switches for model calls and for public grants are read and set with:
 
   loom call org.model_calls
   loom call org.set_model_calls enabled=false reason=...
+  loom call org.public_grants
+  loom call org.set_public_grants enabled=true reason=...
 """
 
 from __future__ import annotations

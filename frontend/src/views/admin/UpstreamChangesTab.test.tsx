@@ -162,6 +162,9 @@ const asideAnswer = (e: UpstreamEntry): SetAsideResult => ({
 const hypothesisRow = (value: unknown): MemoryById => ({
   found: true,
   memory_id: "u-h",
+  agent: "a",
+  user_id: "-",
+  session_id: "-",
   namespace: "team",
   memory_key: "hyp/ledger-latency",
   value,
@@ -291,7 +294,8 @@ describe("the Upstream changes tab", () => {
   });
 
   it("keeps every settle out of a viewer's reach, and sends nothing", async () => {
-    vi.mocked(listUpstreamChanges).mockResolvedValue(list([entry("decisions/db")]));
+    const row = entry("decisions/db");
+    vi.mocked(listUpstreamChanges).mockResolvedValue(list([row]));
     seed("viewer");
     render(<UpstreamChangesPanel />);
     const still = await screen.findByRole("button", {
@@ -307,16 +311,31 @@ describe("the Upstream changes tab", () => {
     expect(inspect).not.toHaveBeenCalled();
     expect(useStore.getState().inspectedSection).toBeUndefined();
     await userEvent.click(screen.getByRole("button", { name: "Open decisions/db" }));
-    expect(inspect).toHaveBeenCalledWith("decisions/db", { agent: "a", userId: "-", sessionId: "-" });
+    expect(inspect).toHaveBeenCalledWith("decisions/db", {
+      namespace: "team",
+      exact: true,
+      memoryId: row.ref,
+      agent: "a",
+      userId: "-",
+      sessionId: "-",
+    });
   });
 
   it("opens a writer's Edit with the editor open, naming the group's upstream", async () => {
-    vi.mocked(listUpstreamChanges).mockResolvedValue(list([entry("decisions/db")]));
+    const row = entry("decisions/db");
+    vi.mocked(listUpstreamChanges).mockResolvedValue(list([row]));
     seed("writer");
     render(<UpstreamChangesPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Edit decisions/db" }));
     expect(useStore.getState().inspectedSection).toEqual({ editFrom: "assumption/pg" });
-    expect(inspect).toHaveBeenCalledWith("decisions/db", { agent: "a", userId: "-", sessionId: "-" });
+    expect(inspect).toHaveBeenCalledWith("decisions/db", {
+      namespace: "team",
+      exact: true,
+      memoryId: row.ref,
+      agent: "a",
+      userId: "-",
+      sessionId: "-",
+    });
     act(() => useStore.setState({ inspectedSection: undefined }));
   });
 
@@ -401,6 +420,23 @@ describe("the Upstream changes tab", () => {
     expect(screen.getByText("decisions/cache", { selector: "span" })).toBeInTheDocument();
   });
 
+  it("opens a revised upstream by ID with both versions for comparison", async () => {
+    const e = entry("note");
+    vi.mocked(listUpstreamChanges).mockResolvedValue(list([e]));
+    seed("viewer");
+    render(<UpstreamChangesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: U.lineNames.openUpstream(e.upstream.key) }));
+    expect(inspect).toHaveBeenCalledWith("assumption/pg", {
+      namespace: "team",
+      exact: true,
+      memoryId: "u-1",
+      agent: "a",
+      userId: "-",
+      sessionId: "-",
+      versions: ["100", "200"],
+    });
+  });
+
   it("offers a re-point before keeping a replaced upstream", async () => {
     const successor = { key: "assumption/pg2", memory_id: "u-2", agent: "a", user_id: "-", session_id: "-" };
     const row = entry("decisions/db", { change: "superseded", successor });
@@ -415,6 +451,15 @@ describe("the Upstream changes tab", () => {
     expect(actions.indexOf("Rest on assumption/pg2 instead: decisions/db")).toBeLessThan(
       actions.indexOf("Still holds; keep resting on assumption/pg: decisions/db"),
     );
+    await userEvent.click(within(group).getByRole("button", { name: "assumption/pg2" }));
+    expect(inspect).toHaveBeenCalledWith("assumption/pg2", {
+      namespace: "team",
+      exact: true,
+      memoryId: "u-2",
+      agent: "a",
+      userId: "-",
+      sessionId: "-",
+    });
     await userEvent.click(within(group).getByRole("button", { name: "Rest on assumption/pg2 instead: decisions/db" }));
     expect(linkEdge).toHaveBeenCalledWith("acme", expect.objectContaining({ successor_key: "assumption/pg2" }));
     expect(await screen.findByText("decisions/db: Now rests on assumption/pg2.")).toBeInTheDocument();
@@ -662,6 +707,18 @@ describe("the Upstream changes tab", () => {
     expect(getMemoryById).toHaveBeenCalledWith("acme", "u-h", { omit_high_value: true });
   });
 
+  it.each([{ namespace: "restored" }, { memory_key: "different" }, { agent: "bot" }, { memory_id: "another" }])(
+    "omits the excerpt for a different upstream %o",
+    async (patch) => {
+      vi.mocked(getMemoryById).mockResolvedValue({ ...hypothesisRow("Unrelated excerpt"), ...patch });
+      vi.mocked(listUpstreamChanges).mockResolvedValue(list([kindEntry("decisions/ledger")]));
+      seed("viewer");
+      render(<UpstreamChangesPanel />);
+      expect(await screen.findByText(/^Rests on/)).toHaveTextContent("Rests on hyp/ledger-latency, refuted");
+      expect(screen.queryByText(/Unrelated excerpt/)).toBeNull();
+    },
+  );
+
   it("names the upstream by its key when its text cannot be read", async () => {
     vi.mocked(getMemoryById).mockRejectedValue(new ApiError({ status: 404, code: "NOT_FOUND" }));
     vi.mocked(listUpstreamChanges).mockResolvedValue(list([kindEntry("decisions/ledger")]));
@@ -847,9 +904,7 @@ describe("the Upstream changes tab", () => {
 });
 
 describe("the memories that name something from a replaced decision", () => {
-  // The key is a button, which the accessible name sets off with a space.
-  const heading = (name: string) => screen.findByRole("heading", { name: (said) => said.replace(" ;", ";") === name });
-  const TAIL = "what a replaced or set-aside decision was about";
+  const heading = (name: string) => screen.findByRole("heading", { name });
 
   it("groups them by decision under the upstreams, each row opening its memory", async () => {
     vi.mocked(listUpstreamChanges).mockResolvedValue(list([entry("decisions/db")]));
@@ -858,32 +913,66 @@ describe("the memories that name something from a replaced decision", () => {
     );
     seed("viewer");
     const { container } = render(<UpstreamChangesPanel />);
-    const group = await heading(`decisions/store; 2 memories name ${TAIL}`);
-    expect(await heading(`decisions/queue; 1 memory names ${TAIL}`)).toBeInTheDocument();
+    const group = await heading("decisions/store · 2 memories to check");
+    expect(screen.getByText(U.INTRO_LEAD, { exact: false })).toBeVisible();
+    expect(await heading("decisions/queue · 1 memory to check")).toBeInTheDocument();
     expect(
       (await heading("assumption/pg was revised on 12 Dec by bob; 2 memories rest on it")).compareDocumentPosition(
         group,
       ),
     ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(screen.getByText(/^These memories mention the subject/)).toHaveTextContent(
-      /A writer can correct it or choose Still true\.$/,
+    expect(screen.getByText(/^Each changed decision counts once/)).toHaveTextContent(
+      /A writer can correct each memory or choose Still true\.$/,
     );
-    expect(screen.getByText("setup/tests").closest("li")).toHaveTextContent(
-      "setup/testsa for ananames REDIS_URL; a decision about Redis was replaced on 12 DecOpen",
-    );
+    const note = screen.getByText("setup/tests").closest("li");
+    expect(note).toHaveTextContent("a for ana");
+    expect(note).toHaveTextContent("Mentions REDIS_URL. The decision about Redis was replaced on 12 Dec.");
     expect(await axeViolations(container)).toEqual([]);
 
     await userEvent.click(screen.getByRole("button", { name: "Open setup/tests" }));
-    expect(inspect).toHaveBeenLastCalledWith("setup/tests", { agent: "a", userId: "ana", sessionId: "s-1" });
+    expect(inspect).toHaveBeenLastCalledWith("setup/tests", {
+      namespace: "team",
+      exact: true,
+      memoryId: "m-setup/tests",
+      agent: "a",
+      userId: "ana",
+      sessionId: "s-1",
+    });
     await userEvent.click(screen.getByRole("button", { name: "decisions/store" }));
-    expect(inspect).toHaveBeenLastCalledWith("decisions/store", { agent: "planner", userId: "-", sessionId: "-" });
+    expect(inspect).toHaveBeenLastCalledWith("decisions/store", {
+      namespace: "team",
+      exact: true,
+      memoryId: "id-decisions/store",
+      agent: "planner",
+      userId: "-",
+      sessionId: "-",
+    });
+  });
+
+  it("identifies an unnamed writer and opens the exact memory even with an empty key", async () => {
+    const e = { ...naming("one"), target_key: "", agent: "" };
+    vi.mocked(listNamesReplaced).mockResolvedValue(page([e]));
+    seed("viewer");
+    render(<UpstreamChangesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Open m-one" }));
+    expect(screen.getByText("Unnamed writer for ana")).toBeVisible();
+    expect(screen.queryByText(U.INTRO_LEAD, { exact: false })).toBeNull();
+    expect(screen.getByText("Still true")).toBeVisible();
+    expect(inspect).toHaveBeenCalledWith("", {
+      namespace: "team",
+      exact: true,
+      memoryId: "m-one",
+      agent: "",
+      userId: "ana",
+      sessionId: "s-1",
+    });
   });
 
   it("says at least when the list is cut, and that a cut read found none", async () => {
     vi.mocked(listNamesReplaced).mockResolvedValueOnce(page([naming("setup/tests")], { cut: true }));
     seed("viewer");
     const { unmount } = render(<UpstreamChangesPanel />);
-    expect(await heading(`decisions/store; at least 1 memory names ${TAIL}`)).toBeInTheDocument();
+    expect(await heading("decisions/store · at least 1 memory to check")).toBeInTheDocument();
     unmount();
 
     vi.mocked(listNamesReplaced).mockResolvedValueOnce(page([], { cut: true }));
@@ -994,7 +1083,7 @@ describe("the memories that name something from a replaced decision", () => {
     await settle("setup/ci", [all[1], all[2]]);
     expect(screen.getByRole("button", { name: "Open setup/tests" })).toHaveFocus();
     await settle("setup/tests", [all[2]]);
-    expect(await heading(`decisions/queue; 1 memory names ${TAIL}`)).toHaveFocus();
+    expect(await heading("decisions/queue · 1 memory to check")).toHaveFocus();
     await settle("runbook", []);
     expect(screen.getAllByText(U.EMPTY)).toHaveLength(1);
     expect(screen.getByText(U.EMPTY)).toHaveFocus();
