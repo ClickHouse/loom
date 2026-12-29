@@ -811,7 +811,12 @@ class Mailboxes(_Model):
     names, or whose path the mapping leaves out, reads as unreported: the server then reads
     the mailbox only with a person admin's attestation (type) or acknowledgement (scope).
     Without `converted_path`, or at a value `converted_from_user` does not name, the
-    mailbox reads as not converted."""
+    mailbox reads as not converted. `members_path` names where the same result lists the
+    mailbox's delegates (a shared mailbox) or members (a group or a list), and
+    `member_address_path` where each entry holds its address, the entry itself when left
+    out: each thread of a mirrored source is read by that list, and a listing with an
+    entry that is no address, or no `members_path`, is incomplete, so none of the
+    mailbox's threads is written."""
 
     addresses: tuple[_Address, ...] = Field(..., min_length=1, max_length=500)
     call: ToolCall
@@ -823,6 +828,8 @@ class Mailboxes(_Model):
     converted_from_user: tuple[_Word, ...] = Field((), max_length=16)
     scope_path: PathSpec | None = None
     scopes: dict[_Word, CredentialScope] = Field(default_factory=dict, max_length=16)
+    members_path: PathSpec | None = None
+    member_address_path: PathSpec | None = None
 
     @model_validator(mode="after")
     def _coherent(self) -> Mailboxes:
@@ -838,6 +845,8 @@ class Mailboxes(_Model):
                 raise ValueError(f"mailboxes: {path} goes with its table of values")
         if (self.converted_path is None) != (not self.converted_from_user):
             raise ValueError("mailboxes: converted_path goes with converted_from_user")
+        if self.member_address_path is not None and self.members_path is None:
+            raise ValueError("mailboxes: member_address_path goes with members_path")
         return self
 
 

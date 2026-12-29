@@ -266,31 +266,56 @@ def person_listing_of(caps: Capabilities) -> PersonListingProof:
 
 Storage = Literal["allowed", "bounded", "forbidden"]
 _STRICTNESS: Mapping[Storage, int] = MappingProxyType({"allowed": 0, "bounded": 1, "forbidden": 2})
+OutsideBodies = Literal["allow", "deny"]
 
 
 @dataclass(frozen=True, slots=True)
 class Terms:
     """What the upstream's terms let Loom keep: copies without a bound, copies for
-    `bounded_days`, or none."""
+    `bounded_days`, or none; and whether a mail source may store the bodies of messages
+    from senders outside the org's verified domains (`outside_bodies`), None when the
+    terms do not say, which stores none."""
 
     storage: Storage
     bounded_days: int = 0  # >= 1 when storage is `bounded`, else 0
     note: str = ""
+    outside_bodies: OutsideBodies | None = None
 
 
-def looser_terms(spec: Terms, terms: Terms) -> bool:
-    """Whether `terms` let Loom keep more than `spec`: a storage that keeps more, or both
-    bounded and more days. The note is not judged."""
+def _looser_storage(spec: Terms, terms: Terms) -> bool:
     spec_rank, rank = _STRICTNESS[spec.storage], _STRICTNESS[terms.storage]
     if rank != spec_rank:
         return rank < spec_rank
     return terms.storage == "bounded" and terms.bounded_days > spec.bounded_days
 
 
+def looser_terms(spec: Terms, terms: Terms) -> bool:
+    """Whether `terms` let Loom keep more than `spec`: a storage that keeps more, both
+    bounded and more days, or outside senders' bodies allowed where `spec` does not allow
+    them. An unstated `outside_bodies` loosens nothing. The note is not judged."""
+    if terms.outside_bodies == "allow" and spec.outside_bodies != "allow":
+        return True
+    return _looser_storage(spec, terms)
+
+
+def tighter_outside(
+    spec: OutsideBodies | None, admin: OutsideBodies | None
+) -> OutsideBodies | None:
+    """`deny` when either says it, else `allow` only when the spec says it, else None: an
+    admin's None or `allow` never loosens."""
+    if "deny" in (spec, admin):
+        return "deny"
+    return "allow" if spec == "allow" else None
+
+
 def tighter_terms(spec: Terms, admin: Terms | None) -> Terms:
     """The stricter of the two: an admin may only tighten. Both bounded: the fewer days.
-    An admin's terms as strict as the spec's are kept, with the admin's note."""
-    return spec if admin is None or looser_terms(spec, admin) else admin
+    An admin's storage as strict as the spec's is kept, with the admin's note; outside
+    senders' bodies as `tighter_outside` decides."""
+    if admin is None:
+        return spec
+    kept = spec if _looser_storage(spec, admin) else admin
+    return replace(kept, outside_bodies=tighter_outside(spec.outside_bodies, admin.outside_bodies))
 
 
 ClockName = Literal["content", "permissions", "discoverability", "deletion"]

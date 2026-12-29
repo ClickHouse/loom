@@ -97,6 +97,7 @@ from server.erasure.store.predicates import (
     RUN_READ_SESSION_UP_TO,
     RUN_ROW_CALLER_UP_TO,
     RUN_STATE_CALLER_UP_TO,
+    SEARCH_TRACE_READER_UP_TO,
     SESSION_TURN_COPIES,
     SHADOW_CLUSTERS_EQ,
     STEWARD_OR_ACTOR,
@@ -124,6 +125,7 @@ from server.erasure.store.predicates import (
     USER_SUMMARY_IDS,
     USER_SUMMARY_VECTORS,
     USER_WINDOW_KEYS,
+    chunk_source_user,
     table_session_pred,
     user_params,
 )
@@ -501,7 +503,7 @@ _CENSUS: tuple[Substrate, ...] = (
     ),
     Substrate(
         "loom.memory_chunk_sources",
-        USER_PARENT_KEYS,
+        chunk_source_user(USER_PARENT_KEYS),
         "source_links.tombstone",
         "source_links.tombstone",
     ),
@@ -831,15 +833,13 @@ _CENSUS: tuple[Substrate, ...] = (
         "memory_usage_events.delete",
         "memory_usage_events.scrub",
     ),
-    # A search's trace row names its reader, the token's subject (`actor`). A person
-    # erasure takes the rows whose reader is an address that is no Loom user id: a
-    # trusted caller acting for it or a bot reading as it. No user erasure step takes a
-    # Loom user's.
+    # User erasure deletes every spelling of the reader. Only the census stops at
+    # the recorded second. Person erasure covers addresses without a Loom user id.
     Substrate(
         "loom.search_trace_log",
-        None,
+        SEARCH_TRACE_READER_UP_TO,
         "search_trace_log.delete",
-        None,
+        "search_trace_log.delete",
         speaker_step="speaker.receipts",
     ),
     # A person erasure takes the misses that name the person by an identifier that is no
@@ -1593,7 +1593,10 @@ CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
     "content.placement": (
         "a namespace's ids, generation, state and cell, and its org and namespace names"
     ),
-    "content.metering": "hourly counts per namespace and metric; no document or person",
+    "content.metering": (
+        "counts per namespace, metric and hour, or minute for the drain's settled queue rows; "
+        "no document or person"
+    ),
     "content.writer_epochs": "a writer bucket's epochs per namespace; ids and times only",
     "content.pass_marks": "the passes' watermarks and marks per namespace; no document",
     "content.embed_queue": (
@@ -1649,8 +1652,9 @@ CONTENT_MASKS: dict[str, tuple[str, ...]] = {
 #                                       itself. Not counted here: a namespace
 #                                       erasure keeps the rollup's namespace
 #                                       rows, as it keeps the events.
-#   subject_last_seen.delete         — an end user's newest-call row: an
-#                                       identifier, no memory content.
+#   subject_last_seen.delete         — the newest-call rows of the subjects
+#                                       that name the user: an identifier and a
+#                                       time, no memory content.
 #   consolidated.tombstone           — loom.memory rows under another identity,
 #                                       their search rows, code links and event
 #                                       refs. The memory and search rows count
@@ -1680,7 +1684,7 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # both on the cell's service and keyed by the directory's ids. The masking pass deletes
     # a dropped namespace's rows of both by (org_id, ns_id) once its shard rows are gone (no
     # refresh writes a slice that is not `active`, and one that wrote it meanwhile takes its
-    # rows back); every other scope's batch log rows leave with the table's 8-day TTL
+    # rows back); every other scope's batch log rows leave with the table's 9-day TTL
     # (docs/architecture/content-writers.md#the-batch-log). An org's deletion takes the batch
     # logs by `org_id` (`org_scope.BATCH_LOGS`) and the term statistics by `org`
     # (docs/architecture/content-shards.md#term-statistics).
@@ -2088,9 +2092,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "of what an answer may carry, not subject data."
     ),
     "loom.org_directory": (
-        "with no router, each org's row: display name, origin, version, state, when it was "
-        "suspended, moved to deleting and deleted, and its owner claim's hash and times; no "
-        "memory, no subject or email. A deleted org's row is kept, so its name stays retired."
+        "with no router, each org's row: display name, origin, owner address, version, state, "
+        "when it was suspended, moved to deleting and deleted, and its owner claim's hash and "
+        "times; no memory, no subject. A deleted org's row is kept, with no display name or "
+        "owner address, so its name stays retired."
     ),
     "loom.org_deletions": (
         "with no router, the org_delete job's record of each org it erases: its step, its "
@@ -2394,6 +2399,10 @@ PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.namespaces": _PRINCIPALS,
     "loom.oauth_state": _PRINCIPALS,
     "loom.operator_edges": _PRINCIPALS,
+    "loom.org_directory": (
+        "none: an org's owner address, which its admins change and the org's deletion "
+        "blanks; a person erasure removes a person's words, not an org's contact"
+    ),
     "loom.org_identity_groups": (
         "none: the org directory's groups by id, display name and the group's own "
         "addresses, no person's; their members are rows of loom.knowledge_group_members"

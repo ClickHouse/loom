@@ -200,24 +200,83 @@ def _choice(action: str) -> str | None:
         if sep:
             return None
         stage, body = subject[1], body[subject.end() :]
+    return _root(stage) if _sequence(body, single=True) else None
+
+
+def _sequence(body: str, *, single: bool = False) -> bool:
     clauses = re.split(r",? (and(?: then)?|before|then|after) ", body)
-    if len(clauses) == 1:
-        selected = _operation(body) or _decision(body.removeprefix("does it "))
-        return _root(stage) if selected else None
+    if single and len(clauses) == 1:
+        return bool(_operation(body) or _decision(body.removeprefix("does it ")))
     if len(clauses) != 3:
-        return None
+        return False
     left, order, right = clauses
     if order == "after":
         left, right = right, left
-    if (_operation(left), _operation(right)) != ("continue", "return"):
+    return (_operation(left), _operation(right)) == ("continue", "return")
+
+
+def _reported_choice(query: str, catalog: FileCatalog, *, cold: bool) -> str | None:
+    """An unnamed registration needs the receiver, processing stage and both outcomes."""
+    if (
+        "query " not in query.lower()
+        or "percent " not in query.lower()
+        or not (ask := location_request(query))
+        or not any(m.path.endswith(".go") for m in catalog._modules)
+        or not re.fullmatch(
+            r"(?:a|the|my) (?:url )?query (?:parameter|field|key) "
+            r"(?:(?:occurs|appears) (?:twice|more than once)|is repeated),? (?:and|but) "
+            r"(?:the|its) first (?:value|entry) (?:has|contains) (?:a|an) "
+            r"(?:bad|malformed|broken|invalid) percent (?:escape|encoding)",
+            ask.report.lower(),
+        )
+        or not (
+            action := re.fullmatch(
+                r"[Ww]here does (?:the )?([A-Za-z][a-z]+) ([a-z]{4,}ing) (.+)", ask.action
+            )
+        )
+    ):
         return None
-    return _root(stage)
+    receiver, stage, body = action.groups()
+    body = re.sub(
+        r"\b(?:take|pick|return|select|choose) the first (?:one|value|entry) it can decode$",
+        "return the first decodable value",
+        body,
+    )
+    if not _sequence(body):
+        return None
+    owner = receiver.capitalize()
+    rows = catalog._owners.get(owner, ())
+    if (
+        not go_package(catalog)
+        or len(rows) != 1
+        or rows[0].kind != "struct"
+        or (
+            receiver != owner
+            and any(name != owner and name.casefold() == receiver for name in catalog._owners)
+        )
+    ):
+        # An unresolved receiver still rules out a plain word match.
+        return None if cold else ""
+    # A missing call can rule out a deferred read. A filename match
+    # still cannot decide the question on its own.
+    if cold and (
+        not 1 <= len(catalog._links) <= 256
+        or not any(
+            link.kind == "calls" and link.caller.qualified.rpartition("::")[0] == rows[0].qualified
+            for link in catalog._links
+        )
+    ):
+        return None
+    return _label(owner, _root(stage), 0)
 
 
 def query_request(query: str, catalog: FileCatalog, *, cold: bool = False) -> str | None:
-    """Require the example and one registered method before loading a checkout."""
-    if "%" not in query or "&" not in query or len(query) > 256:
+    """Check a named registration or a report of both outcomes before a source read."""
+    if len(query) > 256:
         return None
+    if "%" not in query or "&" not in query:
+        choice = _reported_choice(query, catalog, cold=cold)
+        return None if cold and choice and _parser() is None else choice
     # A query string delimiter and an indirect object are not separate location requests.
     text = re.sub(r"(?<!\S)\?(?=[\w~-]+=)", "", query)
     text = re.sub(r"\b(?:which|what) (?=\w+ to )", "one ", text, flags=re.I)
@@ -664,6 +723,121 @@ def _stages(decls: dict[str, _Decl], owner: str, getter: str) -> set[str]:
     return stages
 
 
+def _distinct_modes(root: Node | None, mode: str) -> set[str]:
+    # Decimal literals in separate declarations need no constant evaluator.
+    constants = {
+        literal[1]: literal[2]
+        for item in _items(root)
+        if item.type == "const_declaration"
+        and (literal := re.fullmatch(r"const (\w+) = (0|[1-9][0-9]*)", _text(item)))
+    }
+    if mode not in constants:
+        return set()
+    return {name for name, value in constants.items() if value != constants[mode]}
+
+
+def _sole_mode_call(root: Node, helpers: dict[str, _Slots], mode: str, distinct: set[str]) -> bool:
+    count = 0
+    checked: dict[Node, set[str]] = {}
+    for selector in _nodes(root, "selector_expression"):
+        if not (slots := helpers.get(_child(selector, "field"))):
+            continue
+        call = selector.parent
+        if (
+            not call
+            or call.type != "call_expression"
+            or call.child_by_field_name("function") != selector
+        ):
+            return False
+        args = _items(call.child_by_field_name("arguments"))
+        if len(args) != slots.arity:
+            return False
+        actual = _text(args[slots.mode])
+        if actual == mode:
+            count += 1
+            continue
+        # A variable or shadowed constant can select this same mode.
+        scope = call
+        while scope.parent and scope.parent != root:
+            scope = scope.parent
+        if actual not in distinct:
+            return False
+        checked.setdefault(scope, set()).add(actual)
+    return count == 1 and not any(_rebound(scope, *names) for scope, names in checked.items())
+
+
+def _exclusive_construction(
+    roots: list[Node | None], ctor: str, owner: str, mode: _Mode, helpers: int
+) -> bool:
+    # Every registration must use the known constructor. Count the name at
+    # its definition and each forwarding call, and the mode argument once.
+    references = literals = arguments = 0
+    for tree in roots:
+        if not tree:
+            return False
+        for node in _nodes(tree, "identifier", "type_identifier", "field_identifier"):
+            name, parent = _text(node), node.parent
+            if not parent:
+                return False
+            if name == ctor:
+                references += 1
+            if name == owner:
+                if parent.type == "composite_literal":
+                    literals += 1
+                elif parent.type not in ("type_spec", "pointer_type"):
+                    return False
+            if name == mode.value:
+                if parent.type == "argument_list":
+                    arguments += 1
+                elif parent.type not in ("const_spec", "binary_expression"):
+                    return False
+            # Elided literals and changes to a copy can bypass the type name.
+            if name == mode.field and parent.type == "selector_expression":
+                expr = parent.parent
+                if (
+                    expr
+                    and expr.type == "expression_list"
+                    and expr.parent
+                    and expr == expr.parent.child_by_field_name("left")
+                ):
+                    return False
+    return references == helpers + 1 and literals == arguments == 1
+
+
+def _sole_registration(
+    scripts: Mapping[str, str],
+    decls: dict[str, _Decl],
+    bridges: list[tuple[Link, _Slots]],
+    owner: str,
+    mode: _Mode,
+    distinct: set[str],
+) -> bool:
+    # Inspect all helpers together. A call can compete even if the enclosing
+    # method has no current catalog row or its arguments could not be traced.
+    if not 1 <= len(bridges) <= 16:
+        return False
+    first = bridges[0][0]
+    path = first.caller.path
+    ctor = first.target.name
+    helpers = {link.caller.name: slots for link, slots in bridges}
+    if len(helpers) != len(bridges) or any(
+        link.caller.path != path or link.target != first.target for link, _ in bridges
+    ):
+        return False
+    if any(name in text for file, text in scripts.items() if file != path for name in helpers):
+        return False
+    roots = {d.row.path: d.node.parent for d in decls.values()}
+    root = roots.get(path)
+    if not root or any(
+        (ctor in text or owner in text or mode.value in text) and file not in roots
+        for file, text in scripts.items()
+    ):
+        return False
+    return _exclusive_construction(
+        list(roots.values()), ctor, owner, mode, len(helpers)
+    ) and _sole_mode_call(root, helpers, mode.value, distinct)
+
+
 def query_sites(
     catalog: FileCatalog, scripts: Mapping[str, str], load: GoLoader, digest: Callable[[str], bytes]
 ) -> dict[bytes, str]:
@@ -707,21 +881,30 @@ def query_sites(
     reader, mode = readers[0]
     owner = _receiver(reader.node)[1]
     siblings = _siblings(fn.parent, mode.value, scripts)
+    distinct = siblings | _distinct_modes(fn.parent, mode.value)
     stages = _stages(decls, owner, reader.row.name)
     found: dict[bytes, str] = {}
-    for link in catalog._links:
-        if (
-            link.kind != "calls"
-            or link.target.path != path
-            or not (slots := _forwarded(decls, link, owner, mode, siblings))
-        ):
-            continue
+    bridges = [
+        (link, slots)
+        for link in catalog._links
+        if link.kind == "calls"
+        and link.target.path == path
+        and (slots := _forwarded(decls, link, owner, mode, siblings))
+    ]
+    sole: bool | None = None
+    for link, slots in bridges:
         host = link.caller.qualified.split("::")[-2]
         for key, api in decls.items():
             if api.row.path != link.caller.path or not key.startswith(host + "::"):
                 continue
             for arity in _registers(api.node, link.caller.name, slots, mode):
+                if not arity and sole is None and any(stages):
+                    sole = _sole_registration(scripts, decls, bridges, owner, mode, distinct)
                 for stage in stages:
                     label = digest(_label(key, stage, arity))
                     found[label] = path if label not in found else ""
+                    # The receiver alone cannot distinguish multiple registrations.
+                    if not arity and stage:
+                        label = digest(_label(host, stage, 0))
+                        found[label] = path if sole and label not in found else ""
     return found

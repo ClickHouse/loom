@@ -33,7 +33,7 @@ from server.knowledge.domain.discussion import (
 )
 from server.settings import settings
 
-AutomatedSenders = Literal["exclude", "include"]
+AutomatedSenders = Literal["include", "exclude"]
 # The headers a message keeps, by lower-cased name: the ones that mark automated mail.
 AUTOMATED_HEADERS: Final = ("auto-submitted", "precedence", "x-autoreply", "x-autorespond")
 # Local parts of the addresses only machines send from.
@@ -129,8 +129,9 @@ class EmailThreadRecord:
     # them, and their turns are a bot's.
     automated: frozenset[str] = frozenset()
     # For a continuation, the messages of the parts before that this part's messages
-    # answer, and the last message of the part before, oldest first: read only to strip
-    # the copies they quote, never shown.
+    # answer, and the last message of the part before, oldest first; and any message a
+    # source's sender rules leave out of the thread: read only to strip the copies they
+    # quote, never shown.
     context: tuple[EmailMessage, ...] = ()
 
 
@@ -171,6 +172,11 @@ class ComposedThread:
         )
 
 
+def sent_order(m: EmailMessage) -> tuple[datetime, str]:
+    """The order messages are read in: by when they were sent, then by id."""
+    return (m.sent_at, m.message_id)
+
+
 def thread_records(
     messages: Iterable[EmailMessage],
     *,
@@ -195,7 +201,7 @@ def thread_records(
         per_thread_max = settings.knowledge_mail_messages_per_thread_max
     window = timedelta(days=window_days)
     known: dict[str, EmailMessage] = {}  # by id, oldest first
-    for m in sorted(messages, key=lambda each: (each.sent_at, each.message_id)):
+    for m in sorted(messages, key=sent_order):
         known.setdefault(m.message_id, m)
     keys: dict[str, str] = {}
     threads: dict[str, list[EmailMessage]] = {}
@@ -281,7 +287,7 @@ def _context(
     and `last`, the part before's last message, oldest first, so `last` comes last."""
     found = {a.message_id: a for m in part if (a := _answered_message(m, earlier)) is not None}
     found[last.message_id] = last
-    return tuple(sorted(found.values(), key=lambda each: (each.sent_at, each.message_id)))
+    return tuple(sorted(found.values(), key=sent_order))
 
 
 def _parts(kept: Sequence[EmailMessage], window: timedelta, most: int) -> list[list[EmailMessage]]:
@@ -350,8 +356,9 @@ def compose_thread(
     The text is a head (`# <subject>`, the participants, and for a continuation the part it
     continues), then per message, oldest first, `<sender> wrote at <time>:` over its own
     text: the body without the history it quotes (`strip_quotes`, against the message it
-    answers, else the one before it, in this part or, for a continuation, the part before)
-    and without its signature, then its attachments' names and sizes. An encrypted body,
+    answers, else the one sent before it, in this part or among those the record reads
+    only to strip such copies, `EmailThreadRecord.context`) and without its signature,
+    then its attachments' names and sizes. An encrypted body,
     or one the source's terms leave out, keeps its turn with a line that says so. Past
     `max_bytes` the head and the first message stay, the oldest messages after it leave
     first and one line counts them; no block is cut. A message whose HTML body was not yet
@@ -367,8 +374,12 @@ def compose_thread(
     blocks: list[tuple[str, EmailMessage]] = []
     stripped = encrypted = omitted = 0
     known = {m.message_id: m for m in (*record.context, *record.messages)}
-    previous = record.context[-1] if record.context else None
-    for m in record.messages:
+    own = {m.message_id for m in record.messages}
+    previous: EmailMessage | None = None
+    for m in sorted(known.values(), key=sent_order):
+        if m.message_id not in own:
+            previous = m  # read only to strip the copy a later message quotes
+            continue
         if m.encrypted:
             encrypted += 1
             text = ENCRYPTED_TEXT
@@ -695,6 +706,7 @@ __all__ = [
     "automated",
     "compose_thread",
     "participants_line",
+    "sent_order",
     "strip_quotes",
     "strip_signature",
     "thread_records",

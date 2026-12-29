@@ -4,8 +4,8 @@ mark: at `"own"`, the default, and at `False` a knowledge search serves no mirro
 and counts the one the reader's list admits, which a knowledge reader warns of once; at
 `True` it serves the copy to that reader alone. A previous release's SDK, which sends
 neither, is still served the copy, and a search hit's `next` it replays as given reads the
-copy whole, as an MCP client's read of a hit does, by the hit's `next` or, where the hit
-names none, by its address; the reader the copy's list leaves out is answered as for a
+copy whole. So does an MCP client's read of a hit, by the hit's `next` or, where the hit
+names none, by its address. The reader the copy's list leaves out is answered as for a
 missing document. LangChain's knowledge retriever, which needs the `langchain` extra,
 reads the same way when an application or a model's tool calls it.
 
@@ -53,7 +53,6 @@ import pytest
 from tests.integration._in_process import on_port
 from tests.integration._per_item_entry import per_item_entry
 from tests.integration._resources import unique_org
-from tests.integration._session_protection import DECLARED
 from tests.integration.fixtures.access import expected_per_item, previous_build
 from tests.integration.per_item_world import ROWS as STORED
 from tests.integration.per_item_world import PerItemWorld
@@ -374,12 +373,15 @@ async def test_a_knowledge_retriever_serves_the_copy_only_when_the_client_asks(
 
 
 async def test_a_hits_next_replayed_as_given_reads_the_copy_whole() -> None:
-    """Fails when the previous release's SDK over HTTP, replaying a search hit's `next` as
-    given, which names no `include_per_item`, does not read the copy whole; when the reader
-    the copy's list leaves out is answered otherwise than for a missing document; or when
-    an MCP client's read of a hit, by the `next` a compact profile's hit keeps as given or
-    by the address of a standard profile's hit, which names no `next`, does not read the
-    copy whole."""
+    """The previous release's SDK over HTTP replays a search hit's `next` as given. Fails
+    when that `next` names `include_per_item` or does not read the copy whole, or when the
+    reader the copy's list leaves out is answered otherwise than for a missing document.
+
+    An MCP client reads a hit by its `next` as given or, where the hit names none, by its
+    address. Fails when a compact profile's hit names no `next`, a standard profile's
+    names one, or a `next` names `include_per_item`. Fails too when the read does not
+    serve the copy whole, or when the same read sent `include_per_item: false`, which
+    serves no per-item content, finds the copy."""
     sent = {"X-Loom-SDK": previous_build("loom-py")}
     async with _mirrored_copy("sdk-per-item-next") as copy:
         async with httpx.AsyncClient(base_url=copy.base, timeout=30) as client:
@@ -442,12 +444,18 @@ async def test_a_hits_next_replayed_as_given_reads_the_copy_whole() -> None:
                 if "next" in hit:
                     assert hit["next"]["tool"] == "loom_fetch", hit
                     read = hit["next"]["arguments"]
+                    assert "include_per_item" not in read, hit
                 else:
                     read = {"source_uri": hit["source_uri"], "namespace": hit["namespace"]}
-                assert "include_per_item" not in read
                 whole = await tool(copy.owner, "loom_fetch", read, profile)
                 assert whole["found"] and whole["complete"] is True, whole
                 assert copy.secret in whole["content"]
+                # `loom_fetch` reads `include_per_item`, which its listing leaves out: sent
+                # `false`, the same read finds no document.
+                at_false = {**read, "include_per_item": False}
+                closed = await tool(copy.owner, "loom_fetch", at_false, profile)
+                assert closed["found"] is False, (profile, closed)
+                assert copy.secret not in json.dumps(closed), profile
 
 
 # --- Memory recalls and the history list, in this process over HTTP (`per_item_writes`),
@@ -909,14 +917,15 @@ async def test_a_crew_s_memory_recall_reads_as_the_client_asks(
 
 
 async def _autogen_recall(
-    target: str, url: str, org: str, token: str, setting: bool | str
+    target: str, url: str, org: str, token: str, setting: bool | str, families: Path
 ) -> tuple[set[str], list[_Sent]]:
     """`_autogen_recall.py` run against `url` on `token` at `setting` by this interpreter
     with `-S -P`, whose path then holds `target` and the standard library alone: the rows of
-    `TEXTS` it served and the requests it sent. Its client sends `DECLARED`, as a client
-    in a process a case starts does."""
+    `TEXTS` it served and the requests it sent. Each text is read by a client of its own,
+    which binds a new session protection family under `families` and declares it, since a
+    family an answer marked stops its later automatic reads."""
     asked = {"base_url": url, "org": org, "namespace": ENG, "token": token, "setting": setting}
-    request = json.dumps({**asked, "headers": DECLARED, "texts": [*TEXTS.values()]})
+    request = json.dumps({**asked, "families": str(families), "texts": [*TEXTS.values()]})
     script = Path(__file__).with_name("_autogen_recall.py")
     child = await asyncio.create_subprocess_exec(
         sys.executable,
@@ -938,11 +947,13 @@ async def _autogen_recall(
 async def test_autogen_s_memory_recall_reads_as_the_client_asks(
     writes: Writes,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """AutoGen's `update_context` at each setting, in an interpreter whose path holds the
     private target `LOOM_AUTOGEN_CLIENT` names, with the SDK's `autogen` extra, and the
     standard library alone: the server's environment needs a later `protobuf` than
-    `autogen-core` allows. Fails as `_check_recall` and `_each_phase` say."""
+    `autogen-core` allows. Each text is read by a client that declares session protection
+    over a family of its own. Fails as `_check_recall` and `_each_phase` say."""
     target = os.environ.get("LOOM_AUTOGEN_CLIENT") or pytest.skip(
         "LOOM_AUTOGEN_CLIENT names no target holding the autogen extra"
     )
@@ -950,7 +961,8 @@ async def test_autogen_s_memory_recall_reads_as_the_client_asks(
     async with on_port(w.http._transport.app) as url:
 
         async def recall(token: str, setting: bool | str, clamped: bool) -> None:
-            found, sent = await _autogen_recall(target, url, w.org, token, setting)
+            families = tmp_path / "families"
+            found, sent = await _autogen_recall(target, url, w.org, token, setting, families)
             _check_recall(found, sent, setting, clamped)
 
         await _each_phase(writes, monkeypatch, "autogen", recall)

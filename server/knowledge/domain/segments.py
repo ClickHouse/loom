@@ -11,12 +11,15 @@ segments after it up to window i's end (`window_text`), and embedded with its ch
 context (`window`): the same characters the write embeds, so the input's digest is the same.
 
 A segment's row (`seal`) holds its text sealed under its version's document key with its
-heading path, its speakers and the hidden passages that start in it, so any one segment
-opens alone and a read of a whole version cuts each passage by its exact span, and plain:
-its window's start and end, so a read picks the segments a window reaches into without
-opening any, where its text ends, so a read sizes its version's text by the last one, its
-version's chunk count, so a read knows whether its shard holds them all (`whole`), and its
-chunk's hidden-text mark.
+heading path, its speakers, the hidden passages that start in it and its chunk's embedding
+context, so any one segment's text opens alone and a read of a whole version cuts each
+passage by its exact span, and plain: its window's start and end, so a read picks the
+segments a window reaches into without opening any, where its text ends, so a read sizes its
+version's text by the last one, its version's chunk count, so a read knows whether its shard
+holds them all (`whole`), and its chunk's hidden-text mark. The embedding drain rebuilds a
+chunk's embedding input from the segments its window reaches (`reach`, `stored_input`): the
+window text and the context the write embedded, without the window spec the write's context
+came from.
 """
 
 from __future__ import annotations
@@ -70,6 +73,9 @@ class Segment:
     hidden_reason: str = ""
     hidden_passage: int = 0
     spans: tuple[HiddenSpan, ...] = ()
+    # The chunk's embedding context as an opened row holds it (`stored_input`). A write
+    # carries its contexts apart (`seal`).
+    context: str = ""
 
     @property
     def start(self) -> int:
@@ -208,6 +214,27 @@ def window(segments: Sequence[Segment], i: int, context: WindowContext) -> str:
     return embedding_text(context(s.path, s.speakers), window_text(segments, i))
 
 
+def reach(found: Mapping[int, Segment], i: int) -> tuple[list[Segment], int | None]:
+    """The segments of chunk i's window that `found` (opened segments of its version, by
+    chunk) holds, from segment i on, and the next chunk the window reaches that `found`
+    lacks: None when they are the whole window. Segment j follows into the window while the
+    one before it ends before the window does, since the segments tile the text."""
+    first = found[i]
+    window = [first]
+    while window[-1].end < first.window_end and window[-1].chunk + 1 < first.chunk_count:
+        after = found.get(window[-1].chunk + 1)
+        if after is None:
+            return window, window[-1].chunk + 1
+        window.append(after)
+    return window, None
+
+
+def stored_input(window: Sequence[Segment]) -> str:
+    """A chunk's embedding input as its write embedded it, from its window's segments
+    (`reach`): its segment's context, then its window text."""
+    return embedding_text(window[0].context, window_text(window, 0))
+
+
 def _place(org_id: int, ns_id: int, doc_key: bytes, content_version: int, chunk: int) -> bytes:
     return content_seal.place("segments", "enc", org_id, ns_id, doc_key, content_version, chunk)
 
@@ -219,16 +246,19 @@ def seal(
     ns_id: int,
     doc_key: bytes,
     content_version: int,
+    contexts: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     """Each of a version's segments as its `segments` row holds it beside the version's key
     and identity columns: its chunk, the version's chunk count, its window's start and end,
     where its text ends, its chunk's hidden-text mark, and `enc`, its text sealed under
     `key` at its own place (`content_seal.seal_bytes`) with its heading path, its speakers,
     the spans it blanks and the hidden passages that start in it, each left out when
-    empty."""
+    empty, and its chunk's embedding context of `contexts` (one a segment, or none)."""
     rows: list[dict[str, Any]] = []
-    for s in segments:
+    for i, s in enumerate(segments):
         payload: dict[str, Any] = {"text": s.text}
+        if contexts and contexts[i]:
+            payload["context"] = contexts[i]
         if s.path:
             payload["path"] = list(s.path)
         if s.speakers:
@@ -284,6 +314,7 @@ def opened(
                 hidden_reason=str(r["hidden_reason"]),
                 hidden_passage=int(r["hidden_passage"]),
                 spans=tuple(HiddenSpan(**h) for h in payload.get("hidden", ())),
+                context=payload.get("context", ""),
             )
         )
     return out

@@ -152,13 +152,13 @@ explicitly.
 
 The bundled ClickHouse starts with the files in `deploy/clickhouse-config/`:
 
-| File                                    | Why                                                                                                                      |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `lemmatizers.xml` + `deploy/lemmagen3/` | The English lemmatizer for ad-hoc `lemmatize('en', …)` queries. Loom lemmatizes in Python.                               |
-| `nlp_user_settings.xml`                 | The `loom_reader` user and profile (below), the per-tenant quota, and the experimental NLP and AI SQL flags.             |
-| `keeper.xml`                            | An embedded single-node Keeper, so the `KeeperMap` tables work.                                                          |
-| `system_logs.xml`                       | [Log retention](#log-retention): the system logs keep 30 days, `text_log` from Information up, `trace_log` as addresses. |
-| `named_collections.xml`                 | Named collections for ClickHouse's `ai*` SQL functions. Git-ignored; defines none as shipped; keys come via `from_env`.  |
+| File                                    | Why                                                                                                                     |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `lemmatizers.xml` + `deploy/lemmagen3/` | The English lemmatizer for ad-hoc `lemmatize('en', …)` queries. Loom lemmatizes in Python.                              |
+| `nlp_user_settings.xml`                 | The `loom_reader` user and profile (below), the per-tenant quota, and the experimental NLP and AI SQL flags.            |
+| `keeper.xml`                            | An embedded single-node Keeper, so the `KeeperMap` tables work.                                                         |
+| `system_logs.xml`                       | The logs [log retention](#log-retention) names keep 30 days; `text_log` from Information up, `trace_log` as addresses.  |
+| `named_collections.xml`                 | Named collections for ClickHouse's `ai*` SQL functions. Git-ignored; defines none as shipped; keys come via `from_env`. |
 
 - **Read-only user.** Loom runs the reads a caller shapes (`code.grep`, a patterned
   `code.search`, `memory.aggregate`, `memory.record.query`, `run.reliance`,
@@ -374,9 +374,9 @@ back.
   source's row on Users › Credentials shows only the last run of any of its
   repositories. A repository on an application key reseals nothing, and its run does no
   harm; an allowlisted repository the feed does not configure, and a tracker source no
-  feed writes, need no run. This release opens no token sealed under `LOOM_JWT_SECRET`,
-  so run the same syncs on the previous release, once its sealing root is set, before
-  upgrading ([GitHub feed](../features/tracker/github-feed.md#with-a-sealed-token)).
+  feed writes, need no run. For a ClickHouse upgrade from 1.4,
+  [configure and sync each repository that uses a token](../features/tracker/github-feed.md#with-a-sealed-token)
+  on the destination under the separate sealing root.
 - **Refusals.** Each `loom secrets reseal` refuses with exit 3 while a model change is
   pending, writing nothing: let a rebuild finish, and retry or discard a failed one in
   Admin › Models first. It refuses with exit 2 while no sealing root is set or the key
@@ -951,9 +951,9 @@ addresses, from `deploy/clickhouse-config/system_logs.xml`. The server's log fil
 keeps every level, and `send_logs_level = 'trace'` returns one statement's lines to the
 client. ClickHouse reads the file when it starts. A `helm upgrade` that changes it rolls
 the dev ClickHouse, but an installer upgrade that keeps the ClickHouse image does not
-restart it: after one that changes the file, run `docker compose --project-directory
-~/.loom restart clickhouse`. On a self-managed server, put the same file in
-`/etc/clickhouse-server/config.d/` and restart the server:
+restart it: after one that changes the file, run
+`docker compose --project-directory ~/.loom restart clickhouse`. On a self-managed
+server, put the same file in `/etc/clickhouse-server/config.d/` and restart the server:
 
 ```xml
 <clickhouse>

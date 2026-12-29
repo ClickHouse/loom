@@ -90,6 +90,7 @@ from server.memory.domain.lineage import (
     item_time_of,
     item_type_of,
     origin_of,
+    orphan_marked,
     own_edges,
     source_name_of,
 )
@@ -801,7 +802,10 @@ async def _decide_batch(
         if not batch.edges.get(row.memory_key):
             continue  # every edge deleted since the candidate read
         verdict, frozen = verdict_of(batch, row.memory_key, authors, others, now)
-        if verdict is not None and by_version(batch, row.memory_key):
+        # An orphaned purge takes the whole key, under a privacy cause too: no version is
+        # kept for anyone.
+        whole = orphan_marked(batch.edges[row.memory_key])
+        if verdict is not None and not whole and by_version(batch, row.memory_key):
             if versions_ready is None:
                 versions_ready = await decision_gates.versions_ready()
             # Read again for each key until they are behind: a plan's purge adds mutations.

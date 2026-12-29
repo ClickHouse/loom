@@ -5,7 +5,7 @@ import { axeViolations, unlabeledControls } from "../test/axe";
 import { listConnections } from "../api/connections";
 import { addKnowledgeSource, parseKnowledgeSourceLinks } from "../api/knowledgeSources";
 import { ApiError } from "../lib/errors";
-import { sourceAddBody } from "../lib/knowledgeSources";
+import { type KnowledgeSourceTranscription, sourceAddBody, transcriptionLines } from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
 import { AddSourceDialog } from "./KnowledgeSourceDialog";
 
@@ -68,6 +68,23 @@ const result = (dry_run = true) => ({
     later_matches: false,
     limits: ["groups_not_expanded", "link_shares_not_read"],
   },
+});
+/** What a connected source's dry run answers of its media on a deployment that transcribes
+ *  none of them: the route alone, nothing counted. */
+const unserved = (route: "none" | "unpriced"): KnowledgeSourceTranscription => ({
+  audio_hours_per_window: null,
+  window_days: null,
+  daily_quota_hours: 1,
+  fits: true,
+  files_counted: 0,
+  estimated: false,
+  cut: false,
+  backfill_hours: 0,
+  backfill_days: null,
+  backfill_days_at_quota: 0,
+  cost_usd_per_window: null,
+  backfill_cost_usd: null,
+  route,
 });
 const parsedLinks = (links: string[]) => ({
   links: links.map((link) => {
@@ -217,6 +234,44 @@ describe("connected account to document source", () => {
       expect(screen.getByLabelText(/^Content links/)).toHaveValue(`${LINK}\n${OTHER}`);
       expect(addKnowledgeSource).not.toHaveBeenCalled();
       expect(screen.getByRole("button", { name: "Add source" })).toBeDisabled();
+    },
+  );
+
+  // Fails when a connected Drive source naming audio is not shown the lines shared mode
+  // shows of the dry run's transcription, the route's warning included.
+  it.each(["none", "unpriced"] as const)(
+    "shows the dry run's transcription lines for audio when the route is %s",
+    async (route) => {
+      const transcription = unserved(route);
+      vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _form, dry) => ({
+        ...result(dry),
+        transcription: dry ? transcription : null,
+        transcription_unread: false,
+      }));
+      open();
+      await fill();
+      fireEvent.change(screen.getByRole("textbox", { name: "File types to pull" }), {
+        target: { value: "*.gdoc, *.gslides, *.pdf, *.pptx, *.mp3" },
+      });
+      await check();
+      const [id, form, dry] = vi.mocked(addKnowledgeSource).mock.calls[0];
+      expect(sourceAddBody(id.org, id.namespace, form, dry)).toMatchObject({
+        credential_mode: "connected",
+        include: ["docs", "slides", "pdf", "pptx", "audio"],
+        dry_run: true,
+      });
+      const lines = transcriptionLines(transcription);
+      expect(lines).toHaveLength(1);
+      const [{ text, warning }] = lines;
+      expect(warning).toBe(true);
+      expect(text).toMatch(
+        route === "none"
+          ? /^No transcriber serves audio or video on this deployment/
+          : /^The remote transcriber has no price/,
+      );
+      expect(screen.getByText(text).closest("[data-testid='click-alert']")).not.toBeNull();
+      expect(screen.queryByText(/of audio to transcribe|First sync/)).toBeNull();
+      expect(await axeViolations(document.body)).toEqual([]);
     },
   );
 

@@ -87,7 +87,7 @@ async def _ranked[H](
         return by, float(field(hit, "score") if rerank is None else rerank)
 
     def pinned(hit: H) -> bool:
-        placed = field(hit, "glossary_name") or field(hit, "noise")
+        placed = field(hit, "glossary_name") or field(hit, "noise") or field(hit, "link_score")
         return bool(placed) or field(hit, "replaced_by") is not None or lowered(hit)
 
     def part(hit: H) -> tuple[bool, bool]:

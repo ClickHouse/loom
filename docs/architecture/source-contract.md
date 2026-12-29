@@ -461,7 +461,16 @@ A source's terms are one of `allowed` (copies with no bound), `bounded` (copies 
 a number of days) or `forbidden` (no copies). An admin may tighten the spec's terms and
 never loosen them: `tighter_terms` keeps the stricter of the two, and of two bounded
 terms the fewer days. An admin's terms as strict as the spec's are kept, so the admin's
-note is the one shown; `looser_terms` judges the storage and days alone, never the note.
+note is the one shown; `looser_terms` judges the storage, days and `outside_bodies` alone,
+never the note.
+
+Terms may also say whether a mail source stores the bodies of messages from senders
+outside the organization: `outside_bodies` is `allow`, `deny`, or left out. Of the spec's
+and the admin's, `tighter_terms` keeps `deny` when either says it and `allow` only from the
+spec, so an admin's terms that leave it out keep the spec's word, and an admin's `allow`
+over a spec that denies it or leaves it out is refused `terms_looser`. A body is stored
+only under `allow` ([mail sources](../guides/mail-sources.md#senders)). A worker declares
+the word only once the server lists `mail_terms` among a claim's `server_features`.
 
 ## Modes
 
@@ -549,7 +558,8 @@ other card field of the call:
 - `lag_bounds`: the bound of each clock in seconds (`content_s`, `permissions_s`,
   `discoverability_s`, `deletion_s`), 60 to 31,536,000.
 - `terms`: `allowed`, `bounded` with `bounded_days`, or `forbidden`, with an optional
-  `note`. The note is card text: `catalog_admin.check_note` runs the card's lint on it,
+  `note` and an optional `outside_bodies` (`allow` or `deny`), taken only once every live
+  process reads it. The note is card text: `catalog_admin.check_note` runs the card's lint on it,
   with no link allowed since the view reads no origin of the source, and a refusing
   finding refuses the call with reason `description_lint` before the checks below.
 - `deletion_lag_action`: what reads do once the deletion clock is past its bound. `flag`,
@@ -573,7 +583,7 @@ contract and the words it is proven to keep, and refuses the first check that fa
 | `unknown_data_set`         | a rung for a data set the source does not declare; the message lists those it does                                                                                                                                                                                                                  |
 | `mode_not_built`           | the reserved rung `delegated`                                                                                                                                                                                                                                                                       |
 | `lag_bound_looser`         | a bound above the spec's, or the deployment's when the spec declares none; the deletion bound also above `knowledge_source_deletion_lag_max_seconds`                                                                                                                                                |
-| `terms_looser`             | terms looser than the spec's by storage or days (`looser_terms`); the note is not compared                                                                                                                                                                                                          |
+| `terms_looser`             | terms looser than the spec's by storage, days or `outside_bodies` (`looser_terms`); the note is not compared                                                                                                                                                                                        |
 | `rung_unproven`            | a rung none of whose word sets is proven; `detail.missing` names the cheapest set's unproven words and the message every way to prove it. A copy rung over an `access` this build does not know has no word set and misses nothing (`detail.missing` is empty)                                      |
 | `terms_ceiling`            | a rung above what the terms allow, `rolling(60)` under terms bounded to 30 days for example                                                                                                                                                                                                         |
 | `cache_ttl_over_bound`     | a `cache` sent with a `ttl_s` above the permissions bound the change leaves, or a stored one of a declared data set when the change moves that bound                                                                                                                                                |

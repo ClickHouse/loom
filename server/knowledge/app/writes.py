@@ -4164,6 +4164,9 @@ class SourceBatch:
     # The quoted sections the worker's write appended to an entry's text
     # (`unfurl_app.apply`), before the screen; an entry left out quotes none.
     unfurled: Mapping[str, unfurl.Sections] = field(default_factory=dict)
+    # The entries a source under a rolling window derives at this write: a stored vector
+    # is of a copy derived earlier, so each of their windows is embedded again.
+    derived_anew: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -4517,9 +4520,11 @@ async def _embed_entries(
     (`key_outputs.profiles_kept`).
 
     A source worker's batch (`b.source`) sends the `windows` it cut each entry into,
-    entry by entry (`_entry_windows`), and embeds as its own write path: its embedding
-    call's length answer, Loom's or the provider's (`length_refusal`), is raised as
-    EmbedderInputTooLarge, whichever window it was, the one place the batch reads one."""
+    entry by entry (`_entry_windows`), reuses no stored vector for an entry its rolling
+    source derives anew (`SourceBatch.derived_anew`), and embeds as its own write path:
+    its embedding call's length answer, Loom's or the provider's (`length_refusal`), is
+    raised as EmbedderInputTooLarge, whichever window it was, the one place the batch
+    reads one."""
     org, namespace, embedder, priors = b.input.org, b.input.namespace, b.embedder, b.priors
     if windows is None:
         with key_outputs.profiles_kept():
@@ -4545,12 +4550,13 @@ async def _embed_entries(
     keys = [w.keys_digest for w in windows]
     live = [e.source_uri for e in entries if _live_id(priors.get(e.source_uri))]
     path: ReusePath = "bulk_add" if b.source is None else "worker_put_batch"
-    sent = [
-        text
-        for chunks, skip in zip(cut, held, strict=True)
-        for i, text in enumerate(embedding_texts(chunks))
-        if i not in skip
-    ]
+    anew = b.source.derived_anew if b.source is not None else frozenset()
+    sent: list[str] = []
+    reuse: list[bool] = []  # of each input: whether a stored vector may stand for it
+    for entry, chunks, skip in zip(entries, cut, held, strict=True):
+        texts = [text for i, text in enumerate(embedding_texts(chunks)) if i not in skip]
+        sent += texts
+        reuse += [entry.source_uri not in anew] * len(texts)
     with traced("embed.chunks", model=embedder.model_name, chunk_count=len(sent)):
         try:
             got = await vector_reuse.embed_reusing(
@@ -4561,6 +4567,7 @@ async def _embed_entries(
                 source_uris=live,
                 copies_of=[e.source_uri for e in entries],
                 path=path,
+                reuse=reuse,
             )
         except Exception as e:  # re-raised: a batch's length answer under its own type
             if b.source is None or not length_refusal(e):

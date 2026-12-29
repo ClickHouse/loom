@@ -1763,6 +1763,12 @@ _FINDS_IT_FOR = {
     ("server/memory/app/publish_requests.py", "_own_kept_row"): {
         ("server/memory/app/publish_requests.py", "handle_publish_request")
     },
+    # Finds the collection a per-item decision read by id is served under, once the caller
+    # reaches it as a viewer: the call is filed there, never under the mirror.
+    ("server/memory/app/decision_mirror.py", "collection_of_id"): {
+        ("server/memory/app/handlers.py", "handle_memory_get_by_id"),
+        ("server/memory/app/handlers.py", "_memory_get_by_id_at"),
+    },
 }
 # The other ops marked `row_scoped`: the handler authorizes the namespaces the call names
 # or lists, and notes the namespace of no row. `live.query` reading a stored page by its

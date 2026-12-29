@@ -609,6 +609,9 @@ class MemorySearchHit:
     # name's own spellings (another name of its cluster in the namespace's identity);
     # None otherwise.
     entity_via: str | None = field(default=None, kw_only=True)
+    # When the query names something only a replaced memory mentions and this hit replaced
+    # it, that memory's key; None otherwise.
+    matched_via_superseded: str | None = field(default=None, kw_only=True)
     version: int = 0
     # The exact decimal revision, when the server sent one; "" otherwise.
     version_text: str = field(default="", kw_only=True)
@@ -999,6 +1002,7 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         superseded_at=_opt_str(r.get("superseded_at")),
         resolved_from=_opt_str(r.get("resolved_from")),
         entity_via=_opt_str(r.get("entity_via")),
+        matched_via_superseded=_opt_str(r.get("matched_via_superseded")),
         version=int(r.get("version") or 0),
         version_text=str(r.get("version_text") or ""),
         created_at=str(r.get("created_at") or ""),

@@ -14,8 +14,9 @@ worker, which the restore drills would verify, remove or refuse, and
 sends a call again after a rate limit refuses it, the namespace's, the org's or the
 credential's, and `past_rate_limit_sync` does so for a blocking client.
 `past_admission_contention` sends a write again after a 503 `ADMISSION_CONTENDED`
-refuses it as contended. `as_person` runs an in-process handler call as a person's token,
-and `as_caller` awaits one as any caller's.
+refuses it as contended, and `past_pending_publication_sync` one that answered that it is
+committed and its rows have yet to land. `as_person` runs an in-process handler call as a
+person's token, and `as_caller` awaits one as any caller's.
 `letters_id` draws a random id of letters alone, for a value the server is to grade no
 sensitivity. `auth_on` tells whether the server checks bearers, and
 `require_mirrored_sources` skips a case on a server that takes no new mirrored source.
@@ -113,6 +114,31 @@ async def past_admission_contention(
             return r
         await asyncio.sleep(float(detail.get("retry_after_s") or 1))
     return await send()
+
+
+def past_pending_publication_sync(
+    send: Callable[[], httpx.Response], *, within: float = 60.0
+) -> httpx.Response:
+    """The answer to `send()`. A write that is committed but whose ClickHouse rows did not
+    land while it waited (503 `PUBLICATION_PENDING`, `committed: true`) is sent again each
+    second until it answers otherwise or `within` seconds have passed: for a setup write
+    that sets the same state when it is repeated. `namespace.register` and
+    `conversation.set_logging` write the row on each call, so their 200 says that it landed.
+    `collection.settings_set` finds the values stored and writes nothing, so its 200 after a
+    refusal says only that they are committed. Any other answer, another code under 503 and
+    the refusal the deadline leaves included, is returned as it came."""
+    until = time.monotonic() + within
+    while True:
+        r = send()
+        try:
+            detail = r.json()["detail"] if r.status_code == 503 else None
+        except (ValueError, KeyError, TypeError):
+            detail = None
+        if not isinstance(detail, dict) or detail.get("code") != "PUBLICATION_PENDING":
+            return r
+        if detail.get("committed") is not True or time.monotonic() >= until:
+            return r
+        time.sleep(1)
 
 
 # What a write may declare its content derives from: any one of them is a declaration.

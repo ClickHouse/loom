@@ -483,6 +483,61 @@ async def test_a_listed_decision_names_the_class_its_record_is_read_by(
     assert records.calls == [("ns", ["deploy/window"])] * 2  # one read per view
 
 
+@pytest.mark.usefixtures("trust_reads")
+@pytest.mark.parametrize("recorded", [False, True], ids=["no_record", "a_record_with_no_class"])
+@pytest.mark.parametrize("explain", [False, True], ids=["lean", "whole"])
+def test_a_newest_row_that_stores_no_class_is_fenced_as_copied_text_over_mcp(
+    monkeypatch: pytest.MonkeyPatch,
+    records: SimpleNamespace,  # noqa: F811
+    recorded: bool,
+    explain: bool,
+) -> None:
+    """A decision row among the newest whose memory stores no class, with no record and
+    under a record that stores none, read over MCP. The row names the class it stores, '',
+    which a lean answer leaves out, and the fence reads it as copied text, as `memory.get`
+    names `imported` for the same row: its excerpt, its type and its record's people are
+    fenced as data in the text block and in `structuredContent`. Fails when any of them
+    reaches a model as written, or when the row names another class than the one stored."""
+    import json
+
+    from server.memory.domain import prompt_fence
+    from server.transport import mcp_tools
+    from tests.unit.test_untrusted_fence import _claude_code
+
+    nonce = "0a1b2c3d"
+    listed = {"memory_type": "decision", "source_class": "", "org": "o", "namespace": "team"}
+
+    def decision(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [_newest(sql, params)[0] | listed]
+
+    if recorded:
+        records.by_ns = {"team": [_classed_record(decision("", {})[0], "")]}
+    fake = _ch(newest=decision)
+    fake.strict = False
+    fake.install(monkeypatch, "server.identity.app.namespace_catalog")
+    monkeypatch.setattr(prompt_fence, "new_nonce", lambda *parts: nonce)
+    call = _claude_code(monkeypatch)
+    try:
+        asked = {"subject": "user", "id": "u1", "sample_limit": 1, "explain": explain}
+        result = call("loom_memory_inspect", asked)
+    finally:
+        mcp_tools._INSTRUCTED.clear()
+
+    fenced = {"excerpt": "Deploys on Tuesdays.", "memory_type": "decision"}
+    if recorded:
+        fenced |= {"decision_maker": "Ana Ruiz", "owner": "Ben Lee"}
+    note, _, text = result["content"][0]["text"].partition("\n")
+    assert note == prompt_fence.UNTRUSTED_NOTE
+    for sent in (result["structuredContent"], json.loads(text)):
+        for view in ("own", "others"):
+            (row,) = sent[view]["newest"]
+            assert {k: row.get(k) for k in fenced} == {
+                k: prompt_fence.fence_data(k, v, nonce) for k, v in fenced.items()
+            }
+            assert row.get("source_class", "") == "" and ("source_class" in row) is explain
+            assert row.get("decision_maker_basis") == ("asserted" if recorded else None)
+
+
 @pytest.mark.asyncio
 async def test_a_row_whose_preview_was_not_read_is_left_out_and_the_view_is_not_complete(
     monkeypatch: pytest.MonkeyPatch,

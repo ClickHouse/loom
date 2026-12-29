@@ -4940,6 +4940,11 @@ adds `select_sequential_consistency = 1` where it matters:
   window run under `sequential_reads()`
   ([conversation state](storage-layout.md#conversation-state)); `conversation.compact`
   reads its window that way always.
+- **A list of a namespace's sources** (`knowledge.source.list`) reads the source rows and
+  their sync states under `sequential_reads()` on ClickHouse alone (under the Postgres
+  authority both are read from Postgres): the dashboard reads a list right after each change
+  of a source's items or channels and draws what it answers, so a replica behind that change
+  would show it undone.
 
 The scope is a context variable, so spawned tasks inherit it.
 

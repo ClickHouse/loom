@@ -609,6 +609,29 @@ async def test_reviews_below_the_gate_raise_their_origin_and_write_only_the_repo
     assert len(world.inserted) == 1, "a get writes nothing"
 
 
+async def test_a_mirrored_precision_item_reads_its_review_from_the_task_namespace(
+    world: World,
+) -> None:
+    mirrored = _precision(
+        0,
+        "meeting",
+        "calls",
+        item_namespace="policies-mirror",
+        source_uri="doc://m0#src",
+        per_item=1,
+    )
+    world.add(mirrored)
+    world.reviews[(NS, mirrored["memory_id"])] = Review("correct")
+
+    out = await app.handle_decision_sample(_input("report"))
+    assert out.figures["meeting"].decision_precision.n == 1
+    assert out.figures["meeting"].decision_precision.hits == 1
+    assert out.origins["meeting"].precision_reviewed == 1
+
+    got = await app.handle_decision_sample(_input("get", task_id=TASK))
+    assert got.origins["meeting"].precision_reviewed == 1
+
+
 def _review_row(
     memory_id: str, n: int, action: str, before: str, after: str, *fields: str
 ) -> dict[str, Any]:

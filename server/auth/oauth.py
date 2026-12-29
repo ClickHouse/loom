@@ -2880,7 +2880,7 @@ async def _delegation_exchange_grant(
     except machines.Refused as e:
         raise _refused(e) from None
     # Counted against the bot's exchange limit once its key is proved, as a workload's is.
-    await _admit_exchange(m["name"], "")
+    await _admit_exchange(m["name"], "", org=m["org"])
     try:
         audience = _aud_principal(f)
         if member:
@@ -2919,7 +2919,7 @@ async def _token_exchange_grant(f: dict[str, str], *, jkt: str = "") -> dict[str
             m, proof = await machines.verify_any_workload(token)
         if m["agent_claim"]:
             agent = agents.agent_of(m, proof)
-        await _admit_exchange(m["name"], agent)
+        await _admit_exchange(m["name"], agent, org=m["org"])
         if agent:
             own = await agents.ensure_namespace(m, agent)
     except machines.Refused as e:
@@ -2940,9 +2940,10 @@ async def _token_exchange_grant(f: dict[str, str], *, jkt: str = "") -> dict[str
 _EXCHANGE_WINDOW_S = 600  # not a setting: the window both limits are stated over
 
 
-async def _admit_exchange(trust: str, agent: str) -> None:
-    """Count a verified exchange against its trust and, if any, its agent;
-    refuse it with 429 over a limit, 503 when this process is saturated."""
+async def _admit_exchange(trust: str, agent: str, *, org: str) -> None:
+    """Count a verified exchange against its trust and, if any, its agent, in a check
+    slot that counts under `org`, the org of the trust; refuse it with 429 over a limit,
+    503 when this process hands that org no check slot."""
     per_trust = Attempts(
         "oauth.exchange", settings.workload_exchanges_per_trust, _EXCHANGE_WINDOW_S
     )
@@ -2956,7 +2957,7 @@ async def _admit_exchange(trust: str, agent: str) -> None:
     # refused at its recount (renewals of one agent racing) is released under
     # every gate it was counted under, so it spends none of the trust's room.
     try:
-        async with slot():
+        async with slot(org):
             admitted = await admit(gates) is not None
     except Busy:
         _warn_once_a_minute(

@@ -72,12 +72,12 @@ _LABELS = ("agent", "user_id", "session_id")
 _UNSET = dict.fromkeys(("org", "namespace", *_LABELS), "-")
 
 
-def _token(org: str = "o", **claims: Any) -> AuthInfo:
+def _token(org: str = "o", *, role: Role = Role.WRITER, **claims: Any) -> AuthInfo:
     return AuthInfo(
         subject="caller",
         org=org,
         namespaces=("*",),
-        roles=(Role.WRITER,),
+        roles=(role,),
         is_service_account=True,
         **claims,
     )
@@ -777,7 +777,7 @@ def _is_under_no_org(op: str, body: dict[str, Any], failed: bool, **named: str) 
 @pytest.mark.parametrize("failed", [False, True])
 @pytest.mark.parametrize("op", [_DECLARES_ALL, _DECLARES_NONE])
 def test_a_row_under_no_org_names_only_what_the_token_pins(op: str, failed: bool) -> None:
-    """Fails when a row whose org stays unset (no org named, by a token of every org or
+    """Fails when a row whose org stays unset (no org named, by a plain `*` token or
     with no token) holds an `agent`, a `user_id` or a `session_id` the call sent, or is
     built from one of its arguments: the erasure of a user selects a row by its org. The
     user a token is pinned to is the token's, and the row names it."""
@@ -816,8 +816,9 @@ def test_a_row_filed_before_admission_names_no_org_the_token_may_not_act_in(
 ) -> None:
     """Fails when a row filed before the gate admitted its call names an org the token
     may not act in, or the namespace sent with it: the row is in the token's own org
-    with no namespace and keeps the call's labels and arguments. A token of every org
-    (`*`) acts in the host's org alone on an org host, and has no org of its own."""
+    with no namespace and keeps the call's labels and arguments. A platform admin acts
+    in every org, but its `*` token acts in none on an org host, where the role counts as
+    an org admin's. A plain `*` token acts in none and has no org of its own."""
     body = {**IDENT, "org": "other", "user_id": "u", "memory_key": "k"}
     own = {"org": "o", "namespace": "-", "agent": "a", "user_id": "u", "session_id": "-"}
 
@@ -831,9 +832,11 @@ def test_a_row_filed_before_admission_names_no_org_the_token_may_not_act_in(
         assert ledger_arguments(_DECLARES_ALL, body, failed=failed) == body
 
     _as(_token(), another_org)
-    _as(_token("*"), an_org_it_acts_in)
-    _as(_token("*"), an_org_it_acts_in, host="other")
-    _as(_token("*"), lambda: _is_under_no_org(_DECLARES_ALL, body, failed), host="o")
+    operator = _token("*", role=Role.PLATFORM_ADMIN)
+    _as(operator, an_org_it_acts_in)
+    for host in ("other", "o"):
+        _as(operator, lambda: _is_under_no_org(_DECLARES_ALL, body, failed), host=host)
+    _as(_token("*"), lambda: _is_under_no_org(_DECLARES_ALL, body, failed))
 
     # A scope the gate admitted is the row's, whatever the token may act in.
     def admitted() -> None:

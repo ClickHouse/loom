@@ -1007,6 +1007,12 @@ and a deployment has two stores to back up: Postgres and ClickHouse.
 | Postgres   | every memory head and revision, knowledge heads, ingestion jobs, the dataset catalog, idempotency answers                                                                                                     | 0 for acknowledged writes across a failover to the synchronous standby; a point-in-time restore loses what followed its point                                                                                                                                                                                                                                                                                                                                   | the HA manager's or the service's base backups and WAL archive |
 | ClickHouse | search documents and vectors, the chunks of knowledge documents and of long memory values, history past what Postgres keeps, analytics, traces, audit rows, the marks of document sections whose code changed | the time since its last backup, for what only it holds; memory revisions and knowledge documents Postgres holds are published again, but not their chunks nor their datasets' rows: `loom reconcile` names each knowledge source to re-chunk, or past 20 its namespace (`loom rechunk`), and each source to ingest again: a dataset's, and an uploaded file, which `loom rechunk` skips; a long memory value is searchable by its excerpt until it is set again | the methods above                                              |
 
+A deployment with content shards backs each shard up with its warehouse's services: a
+ClickHouse Cloud warehouse by its service's own backups, whose configuration the start
+checks, any other by the `content_backups` worker to `LOOM_CONTENT_BACKUP_DESTINATION`, an
+S3 API bucket prefix without which the deployment refuses to start
+([backups](../architecture/content-shards.md#backups)).
+
 The legal holds are in both stores: ClickHouse `loom.legal_holds` serves every read, and
 each hold write also records its row in Postgres `loom.legal_holds`. After a restore of
 either store, `loom reconcile` writes into it the holds the other store holds at a newer

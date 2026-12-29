@@ -1096,9 +1096,8 @@ def test_a_hosted_rung_runs_one_server_an_authority_and_no_disk_guard(
     checked: list[str] = []
     service = {"replicas": 3, "cpus": 16.0, "memory_gb": 64.0}
     monkeypatch.setattr(ladder, "remote_stores", remote)
-    monkeypatch.setattr(ladder, "server_settings", lambda stores: {})
+    monkeypatch.setattr(ladder, "server_settings", lambda stores, **kw: {})
     monkeypatch.setattr(ladder, "service_size", lambda ch: service)
-    monkeypatch.setattr(ladder, "check_vectors_in_copy", lambda stores: None)
     monkeypatch.setattr(ladder, "check_stop_wait", lambda stores: checked.append(stores.base_url))
     monkeypatch.setattr(ladder, "run_on", run_on)
     monkeypatch.setattr(ladder, "conclude", lambda *a: 0)
@@ -1125,7 +1124,7 @@ def test_stores_whose_database_has_not_applied_the_vectors_in_copy_migration_are
     # The load stores each chunk as a server that applied the migration does, its vector
     # in its copy row alone, and a server of another build serves `--env` stores.
     monkeypatch.setattr(ladder.Guard, "start", lambda self, points: None)
-    ledger = {"loom_bench._migrations": [(0,)]}
+    ledger = {"loom_bench._migrations": [(0, 1)]}
     ch = _CH(ledger)
     ran: list[str] = []
     monkeypatch.setattr(
@@ -1133,7 +1132,20 @@ def test_stores_whose_database_has_not_applied_the_vectors_in_copy_migration_are
         "remote_stores",
         lambda path, authority: ladder.Stores(ch, "", f"http://{path}", authority, "loom_bench"),
     )
-    monkeypatch.setattr(ladder, "server_settings", lambda stores: {})
+    monkeypatch.setattr(
+        ladder.httpx,
+        "get",
+        lambda url, **kw: httpx.Response(
+            200,
+            json={
+                "build_commit": "test-build",
+                "storage_authority": "clickhouse",
+                "embedding_model": ladder.EMBED_MODEL,
+                "embedding_dim_configured": ladder.EMBED_DIM,
+                "schema": {"ledger_only": [], "applied": 2, "superseded": 0},
+            },
+        ),
+    )
     monkeypatch.setattr(ladder, "service_size", lambda ch: {"cpus": 16.0})
     monkeypatch.setattr(ladder, "check_stop_wait", lambda stores: None)
     monkeypatch.setattr(ladder, "run_on", lambda stores, *_: ran.append(stores.authority))
@@ -1147,12 +1159,126 @@ def test_stores_whose_database_has_not_applied_the_vectors_in_copy_migration_are
     # refused before any load, on the ledger of the database the env file names
     assert ran == []
     assert [sql for sql, _ in ch.sent if "_migrations" in sql] == [
-        "SELECT count() AS n FROM loom_bench._migrations FINAL "
-        "WHERE endsWith(filename, '_chunk_vectors_in_copy.sql')"
+        "SELECT countIf(endsWith(filename, '_chunk_vectors_in_copy.sql')), "
+        "uniqExact(filename) FROM loom_bench._migrations FINAL"
     ]
-    ledger["loom_bench._migrations"] = [(1,)]
+    ledger["loom_bench._migrations"] = [(1, 2)]
     assert ladder.main(argv) == 0
     assert ran == ["clickhouse"]
+
+
+async def test_cached_schema_before_vector_copy_migration_refuses_old_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import ch
+    from server.core.schema import status
+
+    files = ["440_documents_source_link_index.sql"]
+    ledger = files.copy()
+
+    class Client:
+        async def query_all(self, sql: str) -> list[dict[str, str]]:
+            return [{"filename": name} for name in ledger]
+
+    monkeypatch.setattr(ch, "get_client", Client)
+    monkeypatch.setattr(status, "repo_migrations", lambda: files)
+    monkeypatch.setattr(status, "repo_baselines", lambda: {})
+    monkeypatch.setattr(status, "_cache", {"at": 0.0, "value": None})
+    before = await status.schema_status(ttl_s=60, now=100)
+    ledger.append("441_chunk_vectors_in_copy.sql")
+    stores = ladder.Stores(_CH({"loom._migrations": [(1, 2)]}), "", "http://server", "clickhouse")
+    cached = await status.schema_status(ttl_s=60, now=101)
+    assert cached == before and cached["ledger_only"] == []
+    with pytest.raises(SystemExit, match="migration 441"):
+        ladder.check_vectors_in_copy(stores, {"schema": cached})
+    refreshed = await status.schema_status(ttl_s=60, now=161)
+    assert refreshed["ledger_only"] == [ledger[-1]]
+    with pytest.raises(SystemExit, match="migration 441"):
+        ladder.check_vectors_in_copy(stores, {"schema": refreshed})
+    files.append(ledger[-1])
+    current = await status.schema_status(ttl_s=60, now=222)
+    ladder.check_vectors_in_copy(stores, {"schema": current})
+
+
+@pytest.mark.parametrize(
+    ("schema", "compatible"),
+    [
+        pytest.param({"ledger_only": [], "applied": 1, "superseded": 1}, True, id="current-build"),
+        pytest.param({"ledger_only": []}, False, id="missing-counts"),
+        pytest.param(
+            {"ledger_only": ["999_unrelated.sql"], "applied": 1, "superseded": 0},
+            True,
+            id="unrelated-migration",
+        ),
+        pytest.param(
+            {"ledger_only": ["441_chunk_vectors_in_copy.sql"], "applied": 1, "superseded": 0},
+            False,
+            id="older-build",
+        ),
+        pytest.param(None, False, id="missing-schema"),
+        pytest.param([], False, id="invalid-schema"),
+        pytest.param({}, False, id="missing-ledger-only"),
+        pytest.param({"ledger_only": None}, False, id="unknown-ledger"),
+        pytest.param({"ledger_only": "not-a-list"}, False, id="invalid-ledger"),
+        pytest.param(
+            {"ledger_only": [1], "applied": 1, "superseded": 0}, False, id="invalid-filename"
+        ),
+        pytest.param(
+            {"ledger_only": [], "applied": 2, "superseded": 0, "error": "unavailable"},
+            False,
+            id="schema-error",
+        ),
+    ],
+)
+@pytest.mark.parametrize("switch_build", [False, True], ids=["preflight", "before-load"])
+def test_the_server_build_must_carry_the_vectors_in_copy_migration(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    schema: Any,
+    compatible: bool,
+    switch_build: bool,
+) -> None:
+    ch = _CH({"loom_bench._migrations": [(1, 2)]})
+    ran: list[str] = []
+    monkeypatch.setattr(
+        ladder,
+        "remote_stores",
+        lambda path, authority: ladder.Stores(ch, "", "http://server", authority, "loom_bench"),
+    )
+    health: dict[str, Any] = {
+        "build_commit": "test-build",
+        "storage_authority": "clickhouse",
+        "embedding_model": ladder.EMBED_MODEL,
+        "embedding_dim_configured": ladder.EMBED_DIM,
+    }
+    if schema is not None:
+        health["schema"] = schema
+    asked: list[str] = []
+
+    def get(url: str, **kwargs: Any) -> httpx.Response:
+        assert url == "http://server/v1/health"
+        asked.append(url)
+        if switch_build and len(asked) == 1:
+            current = {"ledger_only": [], "applied": 2, "superseded": 0}
+            return httpx.Response(200, json={**health, "schema": current})
+        return httpx.Response(200, json=health)
+
+    monkeypatch.setattr(ladder.httpx, "get", get)
+    monkeypatch.setattr(ladder, "service_size", lambda ch: {"cpus": 16.0})
+    monkeypatch.setattr(ladder, "check_stop_wait", lambda stores: None)
+    monkeypatch.setattr(ladder, "run_rung", lambda lad, legs: ran.append(lad.stores.authority))
+    monkeypatch.setattr(ladder, "conclude", lambda *a: 0)
+    argv = ["--rung", "H1", "--spend-approved", "--authority", "clickhouse", "--env", "ch.env"]
+    argv += ["--out", str(tmp_path / "out.json")]
+
+    if compatible:
+        assert ladder.main(argv) == 0
+        assert ran == ["clickhouse"]
+    else:
+        with pytest.raises(SystemExit, match="test-build.*migration 441"):
+            ladder.main(argv)
+        assert ran == []
+    assert len(asked) == (2 if compatible or switch_build else 1)
 
 
 def _workers_status(monkeypatch: pytest.MonkeyPatch, enabled: dict[str, bool]) -> list[Any]:
