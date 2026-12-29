@@ -1187,3 +1187,15 @@ def test_the_import_must_identify_the_standard_formatter(proxy):
     lazy = catalog.defer_sources(lambda commit, paths: texts, expected_commit=_HEAD)
     for local in (eager, lazy):
         assert local and not local.shortlist(_OBSERVED + _REJECTED, expected_commit=_HEAD)
+
+
+def test_an_unrelated_module_can_import_itself() -> None:
+    writer = _PREFIX[_WRITE].replace(
+        "use std::fmt::{self, Display};",
+        "use std::fmt; use std::fmt::Display; use std::io::{self, Write};",
+    )
+    assert "use std::io" in writer
+    writer += """
+        pub fn log(out: &mut impl Write) -> io::Result<()> { out.write_all(b"logged") }
+    """
+    _assert_paths({**_PREFIX, _WRITE: writer}, _OBSERVED + _REJECTED, False)

@@ -367,16 +367,19 @@ def _diagnostic_method(
     plain = set(_items(mod.root))
     display = mod.imports.get("Display", "")
     namespace = display.partition("::")[0]
+    bindings = {namespace, "Display", "Debug", "fmt", owner}
+    # A self import binds the last component of the path.
+    imported = mod.imports.get("self", "")
+    local_name = imported.removesuffix("::").rpartition("::")[2]
     if (
         not display
         or namespace in mod.imports
-        # A self import binds the last component of the path.
-        or mod.imports.get("self", display) != display
+        or (imported != display and local_name in bindings)
         or namespace in root.imports
         or root.imports.get("self", "").endswith(f"::{namespace}::")
         or _shadowed(root.root, {namespace}, imports=set(_items(root.root)))
         or mod.imports.get("fmt", namespace + "::") != namespace + "::"
-        or _shadowed(mod.root, {namespace, "Display", "Debug", "fmt", owner}, imports=plain)
+        or _shadowed(mod.root, bindings, imports=plain)
     ):
         return None
     methods: dict[str, Node] = {}
