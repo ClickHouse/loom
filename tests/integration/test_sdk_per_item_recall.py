@@ -4,8 +4,8 @@ mark: at `"own"`, the default, and at `False` a knowledge search serves no mirro
 and counts the one the reader's list admits, which a knowledge reader warns of once; at
 `True` it serves the copy to that reader alone. A previous release's SDK, which sends
 neither, is still served the copy, and a search hit's `next` it replays as given reads the
-copy whole, as an MCP client's read of a hit does, by the hit's `next` or, where the hit
-names none, by its address; the reader the copy's list leaves out is answered as for a
+copy whole. So does an MCP client's read of a hit, by the hit's `next` or, where the hit
+names none, by its address. The reader the copy's list leaves out is answered as for a
 missing document. LangChain's knowledge retriever, which needs the `langchain` extra,
 reads the same way when an application or a model's tool calls it.
 

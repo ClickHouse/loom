@@ -23,7 +23,7 @@ import { LoomMemoryService } from "../../src/integrations/google-adk.js";
 import { LoomMemoryRetriever } from "../../src/integrations/langchain.js";
 import { LoomMemoryStore } from "../../src/integrations/strands.js";
 import type { AutomaticPerItem } from "../../src/per-item.js";
-import { apiKey, baseUrl, protection, recorded } from "./recorded.js";
+import { apiKey, baseUrl, protection, recordedAgent } from "./recorded.js";
 
 // A row: its key, its text, the memory type and user it is stored under, and whether the token's
 // agent wrote it.
@@ -79,7 +79,7 @@ describe.skipIf(!baseUrl || !apiKey || !world)("memory recalls over rows drawn f
   const w = world as World;
 
   it.for(RECALLS)("$name serves the rows its setting admits", async (recall) => {
-    const { agent, sent } = recorded(org, namespace, "recaller", w.setting, protection());
+    const { agent, sent } = recordedAgent(org, namespace, "recaller", w.setting, protection());
     const found = new Set<string>();
     for (const row of w.rows) {
       for (const key of await recall.keys(agent, row.text, w)) found.add(key);
