@@ -10,7 +10,7 @@ namespace of the set, the audience when one narrows it, consumer `loom-assistant
 with the caller's token, subject or sign-in session), presented to Loom on every native
 tool call (docs/architecture/assistant.md). The candidates, named or from the default
 set, that the caller reads and the audience does not are the answer's cut
-(`_audience_cut`): never read for it, counted apart by its tool calls, so only the
+(`_audience_cut`): never served to it, counted apart by its tool calls, so only the
 answer's coverage says the audience withheld something. Spend, slots and the ledger row
 stay on the home namespace.
 """
@@ -582,6 +582,12 @@ def _destination(answer_reach: reach.Reach | None) -> reach.Audience:
     return reach.parse_audience(answer_reach.audience.wire())
 
 
+def answer_jti() -> str:
+    """A fresh id for an answer's token: its prefix marks the token, and every token
+    delegated from it, as an answer's (`is_answer_token`)."""
+    return f"{ANSWER_JTI_PREFIX}{new_jti()}"
+
+
 async def answer_token(
     auth: AuthInfo,
     org: str,
@@ -590,7 +596,7 @@ async def answer_token(
     *,
     mirrored: bool = False,
     answer_reach: reach.Reach | None = None,
-    jti: str = "",
+    jti: str,
 ) -> tuple[str, AnswerSet]:
     """The token one answer's tool calls read under, and the set it holds: delegated from
     the caller's, `viewer` on each `readable` candidate the delegation carries and on
@@ -608,9 +614,8 @@ async def answer_token(
     where the caller's token does and the answer reads as that token's person. A trusted
     bot's call for a person (`agents.bot_is_bearer`) keeps the bot as `impersonated_by`,
     so each tool call reads for that bot and that person as the call did. `jti`: the
-    token's id, a fresh one when ''."""
+    token's id (`answer_jti`), which the answer's cut is counted for."""
     audience = answer_reach.audience.wire() if _narrowed(answer_reach) else ""
-    jti = jti or f"{ANSWER_JTI_PREFIX}{new_jti()}"
     claimed = current_traffic_class() or None
     # The asking credential's kind: an answer's writes follow its asker's label rules.
     kind = run_reads.credential_kind(auth)
@@ -762,7 +767,7 @@ async def _admitted(
         await _afford(org, namespace)  # spend stays on the home namespace's share
         slot = _take_slot(org, namespace)
         # The token's id: only requests made with it count the answer's cut.
-        jti = f"{ANSWER_JTI_PREFIX}{new_jti()}"
+        jti = answer_jti()
         try:
             token, answer_set = await answer_token(
                 auth,
@@ -1616,6 +1621,7 @@ __all__ = [
     "refuse_org_wide",
     "refuse_self_call",
     "admitted_messages",
+    "answer_jti",
     "answer_token",
     "ask",
     "error_event",

@@ -13,8 +13,8 @@ nothing in the request's vector report, so the op's coverage names the vector me
 the namespaces the audience reads alone, and a cut namespace ranked by its scan in place
 of its graph is counted as any other. Under an assistant answer's token the answer's cut
 is read the same way and counted into the answer alone, never into the search's tally; a
-count of it that is not sent, fails or runs past the wait counts and marks nothing. That
-count runs apart from the request: a cut whose label set carries items leaves the op's
+count of it that is not sent, fails or runs past the wait counts and marks nothing, and
+a search under `entity_type` reads none of it. That count runs apart from the request: a cut whose label set carries items leaves the op's
 reply, its coverage block and per-item entry, and what the request noted as they were
 without it, and one whose check could not verify counts nothing and leaves the answer
 verified.
@@ -62,6 +62,7 @@ from server.memory.domain.search_types import SearchHit, SearchQuery
 from server.memory.store import embeddings
 from server.observability import degradations
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, run
+from tests.unit.memory_search_fakes import install_search_fakes
 from tests.unit.test_knowledge_audience_count import ANSWER_TOKEN, CUT_SHADOW, GROUP, ItemSets
 from tests.unit.test_memory_vector_leg_plan import _CH as _FactLegCH
 from tests.unit.test_memory_vector_leg_plan import NS as GRAPH_NS
@@ -1098,36 +1099,50 @@ async def test_a_count_of_the_answers_cut_not_sent_or_not_finished_counts_and_ma
     assert stopped.is_set() is (broken == "slow")
 
 
+async def test_a_search_under_entity_type_reads_none_of_the_answers_cut(
+    legs: dict[str, list[str]], user_rows: list[list[str]], answer_cut: coverage_tally.AnswerCut
+) -> None:
+    """`entity_type` leaves the namespaces of an answer's cut unread, as it leaves the
+    search's own cut: their types are not resolved, so an unfiltered count would
+    overstate. The search's own cut marks the tally; the answer's cut, which no reply
+    names, counts and marks nothing. Fails when the answer's cut is read under
+    `entity_type`, or marks the search's tally or notes."""
+    degradations.begin()
+    ctx = _ctx(top_k=2)
+    ctx.input = ctx.input.model_copy(update={"entity_type": "person"})
+    with coverage_tally.carrying(answer_cut), coverage_tally.collect() as tally:
+        assert audience_count.launch(ctx, ["k"], None) == []
+        await audience_count.count(ctx)
+    assert legs == {} and user_rows == [] and ctx.audience_count is None
+    assert answer_cut.found == set() and tally.withheld == {}
+    assert not tally.audience_uncounted and degradations.current() == []
+
+
 async def _replied(
     monkeypatch: pytest.MonkeyPatch, cut: coverage_tally.AnswerCut | None
 ) -> tuple[Any, ...]:
     """memory.search's reply to the answer's token for the group, which reads `k`, sent
     `include_per_item: true`, with `cut` held around it as the answer's tool call holds it:
-    a pass that launches the count, runs the main legs and joins the count, in the order of
-    `_search_pass`, each read loading its namespace's label scope as `retrieval.label`
-    does. The reply whole, coverage block included, the per-item entry the transport adds
-    to it, and what the request noted beside: whether its answer is verified, the label
-    sets its reads let in, the namespaces its audience cut, the item rows its memo loaded,
-    and whether it read a mirror."""
-    from server.memory.app.search.request import _settle_scope
-
+    the op and the search it runs (`handle_memory_search`), over the store, embedder and
+    model fakes of `install_search_fakes`, each vector read loading its namespace's label
+    scope as `retrieval.label` does. The reply whole but for its timings, coverage block
+    included, the per-item entry the transport adds to it, and what the request noted
+    beside: whether its answer is verified, the label sets its reads let in, the namespaces
+    its audience cut, the item rows its memo loaded, and whether it read a mirror."""
     asked = MemorySearchInput(
-        org="acme", namespace="k", agent="a", query="renewal", top_k=2, coverage="full"
+        org="acme",
+        namespace="k",
+        agent="a",
+        query="renewal",
+        top_k=2,
+        coverage="full",
+        namespace_scope="this",
+        auto_touch=False,
     )
 
-    async def vector_search(q: SearchQuery) -> list[SearchHit]:
+    async def vector_search(q: SearchQuery, *, ch: Any = None) -> list[SearchHit]:
         await label_scope.scope(q.org, [q.namespace])
         return list(HITS[q.namespace])
-
-    async def search(input: MemorySearchInput) -> MemorySearchOutput:
-        ctx = _ctx()
-        ctx.input = input
-        audience_count.launch(ctx, ctx.namespaces, None)
-        await vector_legs._run_vector_legs(ctx, None)
-        await audience_count.count(ctx)
-        out = MemorySearchOutput(results=ctx.all_hits[: input.top_k], embedding_model="m")
-        out._settled_input = _settle_scope(input)
-        return out
 
     async def no_visibility(org: str, namespaces: list[str]) -> dict[str, str]:
         return {}
@@ -1138,9 +1153,9 @@ async def _replied(
     async def group_reads(org: str, audience: reach.Audience) -> frozenset[str]:
         return frozenset({"k"})
 
+    install_search_fakes(monkeypatch)
     monkeypatch.setattr(retrieval, "vector_search", vector_search)
     monkeypatch.setattr(vector_legs.namespace_visibility, "visibility_map", no_visibility)
-    monkeypatch.setattr(handler, "_memory_search", search)
     monkeypatch.setattr(handler.scan_ceiling, "refuse_search", lambda *_a: None)
     monkeypatch.setattr(handler.serve_line, "mark_ended", not_ended)
     monkeypatch.setattr(reach, "_namespaces", group_reads)
@@ -1155,8 +1170,13 @@ async def _replied(
     ):
         out = await handler.handle_memory_search_op(asked)
         noted = (reach.withheld_namespaces(), served.admitted)
+    reply = out.model_dump(mode="json")
+    # Its timings, which differ from run to run.
+    reply.pop("fallback_elapsed_ms")
+    for timing in ("stage_ms", "loop_lag_ms"):
+        reply["retrieval_work"].pop(timing)
     return (
-        out.model_dump(mode="json"),
+        reply,
         per_item_scope.applied_entry(),
         fail_closed.answered_unverified(),
         noted,

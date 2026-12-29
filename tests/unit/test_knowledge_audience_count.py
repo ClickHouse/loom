@@ -14,7 +14,8 @@ observed source in the namespaces a search reads for an audience, whose copies n
 covers, mark the tally. Under an assistant answer's token the answer's cut is ranked the
 same way beside the page and counted into the answer alone, by a request of the answer's
 org and token alone; a count of it that is not sent, fails or runs past the wait counts
-and marks nothing. That count runs apart from the request: a cut whose label set carries
+and marks nothing, and a search with no vector leg reads none of it. That count runs
+apart from the request: a cut whose label set carries
 items leaves the op's reply, its coverage block and per-item entry, and what the request
 noted as they were without it, and one whose check could not verify counts nothing and
 leaves the answer verified.
@@ -1373,14 +1374,16 @@ async def _replied(
     cut: coverage_tally.AnswerCut | None,
     *,
     read: list[list[str]] | None = None,
+    bound: list[Any] | None = None,
+    **sent: Any,
 ) -> tuple[Any, ...]:
     """knowledge.search's reply to the answer's token for the group, which reads `k`, sent
-    `include_per_item: true`, with `cut` held around it as the answer's tool call holds
-    it: the reply whole, coverage block included, the per-item entry the transport adds
-    to it, and what the request noted beside: whether its answer is verified, the label
-    sets its reads let in, the namespaces its audience cut, and the item rows its memo
-    loaded, and whether it read a mirror. `read`: the namespaces each vector statement
-    binds, appended."""
+    `include_per_item: true` and `sent`, with `cut` held around it as the answer's tool
+    call holds it: the reply whole, coverage block included, the per-item entry the
+    transport adds to it, and what the request noted beside: whether its answer is
+    verified, the label sets its reads let in, the namespaces its audience cut, and the
+    item rows its memo loaded, and whether it read a mirror. `read`: the namespaces each
+    vector statement binds, appended; `bound`: the parameters of every statement."""
     from server.core import ch as ch_mod
 
     class Embedder:
@@ -1397,6 +1400,8 @@ async def _replied(
 
     class Store(_Scans):
         async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+            if bound is not None:
+                bound.append(params)
             if params and "nss" in params and ("n" in params or "keys" in params):
                 if read is not None:
                     read.append(sorted(params["nss"]))
@@ -1433,12 +1438,15 @@ async def _replied(
     ):
         out = await knowledge_search.handle_knowledge_search(
             KnowledgeSearchInput(
-                org="acme",
-                namespace="k",
-                query="renewal",
-                search_mode="semantic",
-                coverage="full",
-                include_per_item=True,
+                **{
+                    "org": "acme",
+                    "namespace": "k",
+                    "query": "renewal",
+                    "search_mode": "semantic",
+                    "coverage": "full",
+                    "include_per_item": True,
+                    **sent,
+                }
             )
         )
         noted = (reach.withheld_namespaces(), served.admitted)
@@ -1475,6 +1483,33 @@ async def test_a_count_of_the_answers_cut_leaves_the_knowledge_search_reply_as_i
     assert withheld == frozenset() and CUT_SHADOW not in admitted and loaded == 0
     assert not mirrored
     assert item_sets.loaded_before and set(item_sets.loaded_before) == {0}
+
+
+def _binds(params: Any, name: str) -> bool:
+    """Whether a statement's parameters bind the namespace `name`, alone or in a list."""
+    values = params.values() if isinstance(params, dict) else ()
+    return any(
+        v == name or (isinstance(v, (list, tuple, set, frozenset)) and name in v) for v in values
+    )
+
+
+@pytest.mark.parametrize(
+    "sent", [{"search_mode": "lexical"}, {"order": "recent"}], ids=["lexical", "recent"]
+)
+async def test_a_document_search_with_no_vector_leg_reads_none_of_the_answers_cut(
+    monkeypatch: pytest.MonkeyPatch, item_sets: ItemSets, sent: dict[str, str]
+) -> None:
+    """Only the vector leg counts an answer's cut: a search by words alone
+    (`search_mode: lexical`, or `order: recent`, which serves it as lexical) sends no
+    statement that binds a namespace of the cut, counts nothing into it, and replies as
+    it does with no cut. Fails when a lexical or recent read ranks the cut."""
+    plain = await _replied(monkeypatch, None, **sent)
+    cut = coverage_tally.AnswerCut("acme", "ans-1", ("s",))
+    bound: list[Any] = []
+    held = await _replied(monkeypatch, cut, bound=bound, **sent)
+    assert any(_binds(params, "k") for params in bound), "the search read its namespace"
+    assert not any(_binds(params, "s") for params in bound)
+    assert cut.found == set() and held == plain
 
 
 @pytest.mark.parametrize(
