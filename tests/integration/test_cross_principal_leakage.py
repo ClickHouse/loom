@@ -2800,7 +2800,13 @@ async def test_a_decision_stated_in_two_scopes_shows_a_reader_of_one_neither_the
     ns_a, ns_b = f"col-a-{tag}", f"b-{tag}"
     _mined_decisions(monkeypatch, linked=(ns_a, ns_b))
     # A scoped token reads the namespaces it names alone, whatever everyone reads.
-    b_only = {"org": org, "namespaces": [], "roles": [], "ns_roles": {ns_b: "viewer"}, "ttl_seconds": 600}
+    b_only = {
+        "org": org,
+        "namespaces": [],
+        "roles": [],
+        "ns_roles": {ns_b: "viewer"},
+        "ttl_seconds": 600,
+    }
     b_viewer = mint_token(subject="bea", **b_only)
     b_user = mint_token(subject="ugo", read_user_id="u1", **b_only)
     both = mint_test_token(org=org, namespaces=[ns_a, ns_b], roles=["viewer"], subject="erin")
