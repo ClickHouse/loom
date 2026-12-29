@@ -591,7 +591,7 @@ def test_an_insert_under_a_lease_starts_by_its_end_carried_or_not(
     carried one in its fenced statement, any other in one with the start guard alone, not
     buffered, and each runs no longer than the write limit an erasure waits out."""
     client, driver = _fenced_client(monkeypatch, lambda: None)
-    monkeypatch.setattr(rmt_carry, "_skew_at", rmt_carry.time.monotonic())
+    monkeypatch.setattr(rmt_carry, "_skew_due", math.inf)
     ended = rmt_carry.time.monotonic() - 10
 
     async def _publish() -> None:
@@ -625,7 +625,7 @@ def test_an_insert_carries_the_dedup_switch_of_the_mode_it_is_sent_in(
     caller's does: with `async_insert_deduplicate` alone, a server where the two
     switches decide lands a retried attempt twice."""
     client, driver = _fenced_client(monkeypatch, lambda: None)
-    monkeypatch.setattr(rmt_carry, "_skew_at", rmt_carry.time.monotonic())
+    monkeypatch.setattr(rmt_carry, "_skew_due", math.inf)
     queued = {"async_insert": 1, "wait_for_async_insert": 1}
 
     async def _sends() -> None:
@@ -838,10 +838,10 @@ async def test_of_a_slow_clock_reading_and_the_last_one_the_later_clock_stays(
         return server + clock.t - now
 
     monkeypatch.setattr(rmt_carry, "_server_anchor", None)
-    monkeypatch.setattr(rmt_carry, "_skew_at", -math.inf)
+    monkeypatch.setattr(rmt_carry, "_skew_due", -math.inf)
     await rmt_carry.measure_server_clock(_Clock())
     assert (behind(), asked) == (60.0, 1)
-    # Seconds since the last reading, how late the next one is read, whether it is due, and how
+    # Seconds since the row before, how late the next one is read, whether it is due, and how
     # far behind the clock is then.
     for wait, stall, due, left in (
         (1.0, 0.0, False, 60.0),
