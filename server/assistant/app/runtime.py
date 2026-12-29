@@ -8,8 +8,11 @@ under the request's reach and its audience (docs/architecture/answer-sets.md). I
 under a token delegated from the caller's for that answer alone (`viewer` on each
 namespace of the set, the audience when one narrows it, consumer `loom-assistant`, ended
 with the caller's token, subject or sign-in session), presented to Loom on every native
-tool call (docs/architecture/assistant.md). Spend, slots and the ledger row stay on the
-home namespace.
+tool call (docs/architecture/assistant.md). The candidates, named or from the default
+set, that the caller reads and the audience does not are the answer's cut
+(`_audience_cut`): never served to it, counted apart by its tool calls, so only the
+answer's coverage says the audience withheld something. Spend, slots and the ledger row
+stay on the home namespace.
 """
 
 from __future__ import annotations
@@ -20,7 +23,14 @@ import itertools
 import json
 import logging
 import time
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Iterator, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Collection,
+    Iterator,
+    Sequence,
+)
 from dataclasses import asdict, dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final, TypeGuard
 
@@ -70,6 +80,7 @@ from server.assistant.domain.answer_set import (
 from server.assistant.domain.citations import QUOTED_KINDS
 from server.assistant.domain.limits import MAX_CHAT_MESSAGES, MAX_MESSAGE_CHARS
 from server.assistant.domain.live_cites import LIVE_OP
+from server.assistant.domain.recoverable import LIVE_LEG
 from server.assistant.domain.searched import coverage_union, searched
 from server.assistant.domain.steps import host_step, step_of, unnamed
 from server.assistant.domain.support import NONE, UNCHECKED, is_abstention
@@ -103,9 +114,10 @@ from server.core.errors import (
 from server.core.listed_names import quoted_name
 from server.core.read_envelope import Coverage
 from server.identity.domain.read_scope import token_read_narrowed
-from server.knowledge.app import source_access
+from server.knowledge.app import coverage_tally, source_access
 from server.knowledge.app.readable import readable_subset
 from server.live.app import proven as live_proven
+from server.live.app import registrations
 from server.live.domain.proven import cited_statements, read_addresses
 from server.llm.customer import refuse_switched_off
 from server.memory.app import run_reads
@@ -186,6 +198,13 @@ class Ticket:
     asker_labeler: Labeler | None = field(default=None, repr=False, kw_only=True)
     # Its in-flight entry until the slot is given back; None for a mirrored answer.
     inflight: InflightEntry | None = field(default=None, repr=False, compare=False, kw_only=True)
+    # The answer's cut (`_audience_cut`), held around each tool call, with what those
+    # calls counted of it; None when the audience cut nothing the asker reads.
+    audience_cut: coverage_tally.AnswerCut | None = field(
+        default=None, repr=False, compare=False, kw_only=True
+    )
+    # Whether the cut holds a ready live source with an approved spec (`_cut_live`).
+    cut_live: bool = field(default=False, kw_only=True)
 
     @property
     def members(self) -> tuple[str, ...]:
@@ -563,6 +582,12 @@ def _destination(answer_reach: reach.Reach | None) -> reach.Audience:
     return reach.parse_audience(answer_reach.audience.wire())
 
 
+def answer_jti() -> str:
+    """A fresh id for an answer's token: its prefix marks the token, and every token
+    delegated from it, as an answer's (`is_answer_token`)."""
+    return f"{ANSWER_JTI_PREFIX}{new_jti()}"
+
+
 async def answer_token(
     auth: AuthInfo,
     org: str,
@@ -571,6 +596,7 @@ async def answer_token(
     *,
     mirrored: bool = False,
     answer_reach: reach.Reach | None = None,
+    jti: str,
 ) -> tuple[str, AnswerSet]:
     """The token one answer's tool calls read under, and the set it holds: delegated from
     the caller's, `viewer` on each `readable` candidate the delegation carries and on
@@ -587,9 +613,9 @@ async def answer_token(
     declares (`reads_as_bot`). It reads its creator's live accounts (`live_accounts`) only
     where the caller's token does and the answer reads as that token's person. A trusted
     bot's call for a person (`agents.bot_is_bearer`) keeps the bot as `impersonated_by`,
-    so each tool call reads for that bot and that person as the call did."""
+    so each tool call reads for that bot and that person as the call did. `jti`: the
+    token's id (`answer_jti`), which the answer's cut is counted for."""
     audience = answer_reach.audience.wire() if _narrowed(answer_reach) else ""
-    jti = f"{ANSWER_JTI_PREFIX}{new_jti()}"
     claimed = current_traffic_class() or None
     # The asking credential's kind: an answer's writes follow its asker's label rules.
     kind = run_reads.credential_kind(auth)
@@ -727,6 +753,7 @@ async def _admitted(
     # The single user's names are gated as its answer token is, as `authorize` gates home.
     gate = _answer_claims(auth, org, (namespace, *names)) if single_user(auth) else auth
     readable = await readable_subset(org, namespace, names, auth=gate)
+    cut = await _audience_cut(org, namespace, names, readable, gate, answer_reach)
     # Its memory scans come from tool calls after model calls: admitted now or refused
     # before any spend, never partway through the answer.
     tenant_slots.admit_vector_scans(org)
@@ -739,6 +766,8 @@ async def _admitted(
     with private_work() if mirrored else contextlib.nullcontext():
         await _afford(org, namespace)  # spend stays on the home namespace's share
         slot = _take_slot(org, namespace)
+        # The token's id: only requests made with it count the answer's cut.
+        jti = answer_jti()
         try:
             token, answer_set = await answer_token(
                 auth,
@@ -747,10 +776,12 @@ async def _admitted(
                 readable,
                 mirrored=reads_mirrors,
                 answer_reach=answer_reach,
+                jti=jti,
             )
             asker = await asker_line(auth, org, namespace)
             # A mirrored answer is never recorded, so its asker is not folded.
             labeler = None if mirrored else await feedback.asker_of(auth, org)
+            cut_live = await _cut_live(org, cut)
         except BaseException:
             _give_back(org, namespace, slot)
             raise
@@ -782,7 +813,55 @@ async def _admitted(
         answer_reach=answer_reach,
         asker_labeler=labeler,
         inflight=entry,
+        audience_cut=coverage_tally.AnswerCut(org, jti, cut) if cut else None,
+        cut_live=cut_live,
     )
+
+
+async def _audience_cut(
+    org: str,
+    namespace: str,
+    names: Sequence[str],
+    readable: Collection[str],
+    gate: AuthInfo,
+    answer_reach: reach.Reach | None,
+) -> tuple[str, ...]:
+    """Of `names`, in order, those the asker reads and the request's narrowed audience does
+    not, which the answer's tool calls count apart: each one the gate left out because the
+    audience cut it (`reach.withheld_namespaces`) that the whole gate admits for `gate`
+    alone (`reach.caller_only`). The gate notes a cut after the caller's grants and before
+    its label step, so a name whose default label the caller cannot read is noted too: the
+    second check, its label step included, leaves it out. A name refused there, or whose
+    check failed or could not run, is left out: the answer counts nothing it could not
+    tell the caller reads. () under no narrowed audience. `names` holds at most
+    `assistant_max_namespaces` (`answer_set_app.candidates`), so that bounds the checks."""
+    if not _narrowed(answer_reach):
+        return ()
+    withheld, kept = reach.withheld_namespaces(), set(readable)
+    noted = [n for n in dict.fromkeys(names) if n in withheld and n not in kept]
+    if not noted:
+        return ()
+    with reach.caller_only(answer_reach):
+        reads = set(await readable_subset(org, namespace, noted, auth=gate))
+    return tuple(n for n in noted if n in reads)
+
+
+async def _cut_live(org: str, cut: Sequence[str]) -> bool:
+    """Whether a namespace of the answer's `cut` holds a ready live source with an
+    approved spec, one a live read reaches (`sources.ready_heads`): a live read for the
+    caller alone reads it, and one for the audience skips it
+    (`LiveReach.cut_for_audience`). It tells that the source exists, not that it holds
+    an answer to the question. False for no cut, and when the registrations cannot be
+    read, which tells the caller nothing."""
+    if not cut:
+        return False
+    try:
+        with query_tag("assistant.audience_cut"):
+            found = await registrations.rows(org, cut)
+        return any(row.check_state == "ready" and row.active_spec for row in found)
+    except Exception as e:  # noqa: BLE001 — an unread cut leaves the answer as it is, never refuses it
+        log.debug("assistant: the live sources of the answer's cut were not read: %r", e)
+        return False
 
 
 async def _mirror_admission(org: str, namespaces: Sequence[str]) -> bool:
@@ -910,6 +989,20 @@ def _begin(ticket: Ticket, messages: list[dict[str, Any]], answer: Answer) -> ag
     return state
 
 
+def _cut_found(ticket: Ticket) -> int:
+    """How many candidates of the answer's cut its tool calls ranked onto their pages
+    (`coverage_tally.rank_withheld` with `carried`): counted under the coverage's
+    `audience`, which the summary of an answer for an audience never names."""
+    return len(ticket.audience_cut.found) if ticket.audience_cut is not None else 0
+
+
+def _cut_legs(ticket: Ticket, options: AskOptions) -> tuple[str, ...]:
+    """The live leg when the answer's cut holds a live source (`Ticket.cut_live`) and the
+    request did not leave live reads out (`live: false`), so its coverage reads it skipped
+    or partly searched for the audience; () otherwise."""
+    return (LIVE_LEG,) if ticket.cut_live and options.live is not False else ()
+
+
 async def _stream(
     ticket: Ticket,
     messages: list[dict[str, Any]],
@@ -944,6 +1037,7 @@ async def _stream(
         options=options,
         members=ticket.members,
         destination=_destination(ticket.answer_reach),
+        audience_cut=ticket.audience_cut,
         check=check,
     )
     # An answer for an audience wider than its asker is held whole for the outbound screen.
@@ -973,7 +1067,8 @@ async def _stream(
                 ran_coverage = coverage_union(
                     state.receipts,
                     state.extra_legs,
-                    audience_withheld=sum(r.withheld for r in state.receipts),
+                    audience_withheld=sum(r.withheld for r in state.receipts) + _cut_found(ticket),
+                    audience_legs=_cut_legs(ticket, options),
                     narrowed=_narrowed(ticket.answer_reach),
                 )
                 answer.searched, answer.coverage = ran_searched, ran_coverage
@@ -1526,6 +1621,7 @@ __all__ = [
     "refuse_org_wide",
     "refuse_self_call",
     "admitted_messages",
+    "answer_jti",
     "answer_token",
     "ask",
     "error_event",

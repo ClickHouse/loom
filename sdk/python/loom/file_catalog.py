@@ -12,8 +12,11 @@ from typing import Any
 from loom import (
     file_class_handlers,
     file_class_operands,
+    file_composition,
+    file_dispatch,
     file_encoders,
     file_factory_defaults,
+    file_field_writes,
     file_path_builders,
 )
 from loom.file_annotations import names_annotation
@@ -549,8 +552,11 @@ class FileCatalog:
         original = query
         query = join_locations(query)
         if (
-            response_header(query, self)
+            file_dispatch.needs_order(query)
+            or response_header(query, self)
             or needs_recovery(query, self)
+            or file_composition.requested(self, query)
+            or file_field_writes.requested(self, query)
             or reports_tie(query, self._owners)
             or names_boundary(query)
             or needs_condition(self, query)

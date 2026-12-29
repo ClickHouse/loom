@@ -24,7 +24,12 @@ from server.memory.domain import prompt_fence
 from server.observability import degradations, genai
 from server.operations.reply_shape import ReplyShape
 from server.transport import mcp_tools, reply_budget, result_labels
-from server.transport._common import http_exception_note, ledger_identity, log_server_refusal
+from server.transport._common import (
+    http_exception_note,
+    ledger_identity,
+    log_server_refusal,
+    op_audit_actor,
+)
 from server.transport.arg_check import _note, attach, ignored_block, search_ignored_block, served
 from server.transport.code_answers import with_source
 from server.transport.lean_results import (
@@ -482,7 +487,6 @@ async def _success_response(
     # Budget violation, audit and idempotency rows in one concurrent round,
     # not three awaited writes in a row.
     from server.transport import post_rows
-    from server.transport._common import op_audit_actor
 
     await post_rows.post_handler_rows(
         op,
@@ -498,7 +502,7 @@ async def _success_response(
         # the connection's agent, whatever the op; on a connection with no defaults it
         # writes "-".
         agent=ledger_identity(op.name, arguments)["agent"] or "-",
-        actor=op_audit_actor(auth),
+        actor=op_audit_actor(auth, rl_org or "-"),
         input_obj=input_obj,
         elapsed_ms=elapsed_ms,
         response_body=result_dict,
@@ -802,19 +806,18 @@ def _span_identity(
     names no session, and for the bound token (`current_auth()`, one object with
     `auth` in a call) pinned to a user that user, whatever they name. A session the
     ledger row does not name either is the MCP connection's id.
-    A user the ledger row leaves empty or "-" too falls back to `auth.subject`, as
-    in transport/http.py — that fallback exists so federated tokens still tag
-    traces with the real user; without it every MCP request from a federated-JWT
-    agent would carry no `enduser.id`, and per-user trace filtering would cover
-    HTTP traffic only.
+    A user the ledger row leaves empty or "-" too is the token's subject as it is in
+    the org (`op_audit_actor`), as in transport/http.py: a federated token's traces
+    carry the real user, and the request's read receipts and model calls read it.
     """
     # Only the ledger identity's agent, user and session are read: the tenant is the gate's.
     filed = ledger_identity(getattr(op, "name", "") or "", arguments)
+    org = str(org or getattr(input_obj, "org", "") or "-")
     uid = str(getattr(input_obj, "user_id", None) or "")
     if not uid or uid == "-":
         uid = filed["user_id"]
     if (not uid or uid == "-") and auth is not None:
-        uid = str(getattr(auth, "subject", "") or "")
+        uid = op_audit_actor(auth, org)
     # The conversation is what an operator means by a session: the input's `session_id`,
     # which scopes memory, else the ledger row's, which is the conversation the client
     # declared when the call names none. `Mcp-Session-Id`, the transport connection, comes
@@ -826,7 +829,7 @@ def _span_identity(
     )
     return {
         "op_name": getattr(op, "name", "") or "",
-        "org": str(org or getattr(input_obj, "org", "") or "-"),
+        "org": org,
         "namespace": str(namespace or getattr(input_obj, "namespace", "") or "-"),
         "agent": str(getattr(input_obj, "agent", filed["agent"]) or "-"),
         "user_id": uid or None,

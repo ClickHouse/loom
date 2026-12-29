@@ -80,7 +80,7 @@ def restore(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     ch = SimpleNamespace(query_one=AsyncMock(return_value=None))
     monkeypatch.setattr(namespace_snapshot, "account_change", lock)
     monkeypatch.setattr(namespace_snapshot, "get_client", lambda: ch)
-    monkeypatch.setattr(namespace, "resolve_subject", lambda: "owner")
+    monkeypatch.setattr(namespace, "resolve_subject", lambda _org: "owner")
     monkeypatch.setattr(namespace, "refuse_taken_name", AsyncMock())
     monkeypatch.setattr(namespaces_store, "fetch_row", AsyncMock(return_value=None))
     monkeypatch.setattr(namespace_snapshot, "_restore_payload", writes.payload)

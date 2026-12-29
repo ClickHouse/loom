@@ -190,6 +190,18 @@ async def in_key_step(org: str, namespace: str) -> bool:
     )
 
 
+async def active_namespaces(conn: Any, org: str, namespaces: Sequence[str]) -> set[str]:
+    """Those of `namespaces` of `org` the record holds an active hold on, read on `conn`:
+    the content passes' hold read."""
+    rows = await conn.fetch(
+        "SELECT DISTINCT namespace FROM loom.legal_holds "
+        "WHERE org = $1 AND namespace = ANY($2::text[]) AND state = 'active'",
+        org,
+        list(namespaces),
+    )
+    return {str(r["namespace"]) for r in rows}
+
+
 async def page(after: tuple[str, str, int], limit: int) -> list[dict[str, Any]]:
     """Up to `limit` recorded rows past the key `after` (`FIRST` at the start), in key
     order, each as its ClickHouse row."""

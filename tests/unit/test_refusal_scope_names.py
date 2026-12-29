@@ -9,7 +9,9 @@ refusal of a collection to a token its own claim caps. The index refusal's
 refused call shows a placeholder where the scope stood. A refusal logs no name, and the
 warning of a grants read that failed names the scope as the refusal does. A namespace
 longer than a call may send never reaches these texts: the call is refused for the
-length, by a sentence that holds two sizes and nothing of the name."""
+length, by a sentence that holds two sizes and nothing of the name. A log line that
+lists quoted names holds the leading ones within the bound on listed names and counts
+the rest."""
 
 from __future__ import annotations
 
@@ -34,6 +36,7 @@ from server.core.errors import IdentityIncompleteError, register_exception_handl
 from server.core.invisible_chars import export_ranges, strip_invisible
 from server.core.listed_names import (
     NAME_NOT_SHOWN,
+    leading_names,
     names_fit,
     quoted_name,
     quoted_scope,
@@ -319,6 +322,30 @@ def test_a_quoted_name_is_within_the_bound_as_it_is_written() -> None:
     assert quoted_name(fillers) == "'" + r"\u3164" * 227 + "abc'"
     assert quoted_name(selectors) == "'" + r"\U000e0100" * 170 + "abcd'"
     assert quoted_name(fillers + "d") == quoted_name(selectors + "e") == NAME_NOT_SHOWN
+
+
+def test_a_log_line_lists_the_leading_names_within_the_bound_and_counts_the_rest() -> None:
+    """Fails when a log line's list of quoted names is past the longest list an answer
+    holds (2,046 bytes as written), ends inside a name, leaves out a name that fits, or
+    miscounts the names after the last it lists: the list is the leading names, whole,
+    with `, ` between them, and ends before the first that does not fit."""
+    assert leading_names([]) == ("", 0)
+    assert leading_names(iter(["'a'", "'b'/'c'"])) == ("'a', 'b'/'c'", 0)
+    # Two names and the `, ` between them at the bound are the whole list.
+    first, second = quoted_name("a" * 1_020), quoted_name("b" * 1_020)
+    assert leading_names([first, second]) == (f"{first}, {second}", 0)
+    assert len(f"{first}, {second}".encode()) == 2_046
+    # One byte past the bound, the list ends between the two.
+    longer = quoted_name("b" * 1_021)
+    assert leading_names([first, longer]) == (first, 1)
+    # Every name after the first that does not fit is counted, one that would fit too.
+    assert leading_names([first, longer, "'c'", "'d'"]) == (first, 3)
+    # The bound counts bytes: a letter of two bytes takes two of them.
+    accented = quoted_name("\u00e9" * 100)
+    assert len(accented) == 102 and len(accented.encode()) == 202
+    listed, rest = leading_names([accented] * 25)
+    assert listed == ", ".join([accented] * 10) and rest == 15
+    assert len(listed.encode()) == 2_038
 
 
 # ------------------------------------------------------------------ the role gate

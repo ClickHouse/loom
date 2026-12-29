@@ -474,6 +474,8 @@ NOT_A_JUDGE: Final[Mapping[str, str]] = {
     "against human labels; calls no model",
     "bench.docparse.downstream": "judges retrieval hits by the answer's words; calls no model",
     "bench.documents_scale": "judges measured rates against fixed bars; calls no model",
+    "bench.documents_scale_admission:judge_admission": "judges the admission arm's calls, added "
+    "latency and served items against fixed bars; calls no model",
     "bench.documents_scale_governance:judge_window": "judges the load mix's reads beside a part "
     "against their targets; calls no model",
     "bench.documents_scale_governance:judged_again": "whether the threshold watch passed again; "

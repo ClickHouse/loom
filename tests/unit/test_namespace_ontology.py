@@ -308,7 +308,9 @@ def ref_rows(monkeypatch: pytest.MonkeyPatch) -> RefRows:
 @pytest.fixture(autouse=True)
 def admin(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
-        auth_ctx, "current_auth", lambda: SimpleNamespace(subject="admin@example.com")
+        auth_ctx,
+        "current_auth",
+        lambda: SimpleNamespace(subject="admin@example.com", wields_platform_admin=False),
     )
 
 
@@ -3704,7 +3706,11 @@ async def test_the_list_says_which_entries_agents_are_told(
 
 def _as(monkeypatch: pytest.MonkeyPatch, subject: str) -> None:
     """Make the following calls `subject`'s."""
-    monkeypatch.setattr(auth_ctx, "current_auth", lambda: SimpleNamespace(subject=subject))
+    monkeypatch.setattr(
+        auth_ctx,
+        "current_auth",
+        lambda: SimpleNamespace(subject=subject, wields_platform_admin=False),
+    )
 
 
 async def _read_term(kind: str, name: str) -> Any:

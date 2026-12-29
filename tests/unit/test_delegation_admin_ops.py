@@ -32,6 +32,8 @@ from server.settings import settings
 from tests.unit.principals import acting_as
 
 CID = "b" * 32
+# The org-wide admin check, which the `world` fixture replaces.
+ORG_WIDE_ADMIN = authz.org_wide_admin
 
 
 def _admin(subject: str = "lead@example.com", **over: Any) -> AuthInfo:
@@ -196,6 +198,22 @@ async def test_an_admin_of_another_org_is_refused(world: World) -> None:
     with pytest.raises(AuthInsufficientError):
         await _set(_admin(org="other"))
     assert world.set == []
+
+
+async def test_an_operator_from_another_org_manages_group_consents_as_itself(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an operator's group consent in acme is set or revoked in the name of
+    acme's member who shares its handle: as every platform admin is, it is acme's org-wide
+    admin (the real `org_wide_admin`), recorded there as `platform:<subject>`, and in its
+    own org as itself."""
+    monkeypatch.setattr(authz, "org_wide_admin", ORG_WIDE_ADMIN)
+    operator = _admin(org="ops", roles=(authz.Role.PLATFORM_ADMIN,), first_party=True)
+    await _set(operator)
+    await _revoke(operator)
+    assert world.set[0]["by"] == world.revoked[0][2] == "platform:lead@example.com"
+    await _set(replace(operator, org="acme"))
+    assert world.set[1]["by"] == "lead@example.com"
 
 
 async def test_a_set_with_delegation_off_is_refused(

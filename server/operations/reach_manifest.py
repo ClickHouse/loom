@@ -1956,6 +1956,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "org.platform_grants": (
+        "sdk_method",
+        "dashboard",
+    ),
     "org.register_ontology": (
         "sdk_method",
         "sdk_example",

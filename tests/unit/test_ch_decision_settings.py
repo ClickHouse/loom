@@ -233,6 +233,7 @@ from server.knowledge.store import (
     vector_recentre,
 )
 from server.knowledge.store import catalog as catalog_store
+from server.knowledge.store import chunks as chunk_store
 from server.knowledge.store import composites as composite_store
 from server.knowledge.store import decision_strata as decision_strata_store
 from server.knowledge.store import facet_query as facet_query_store
@@ -2274,7 +2275,11 @@ async def _repo_add_registry_read(client: _SettingsRecorder) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(repo_admin, "account_change", claim)
         patch.setattr(repo_admin, "_namespace_taken", taken)
-        patch.setattr(repo_admin, "current_caller", lambda: ("ada", None))
+        patch.setattr(
+            repo_admin,
+            "current_auth",
+            lambda: SimpleNamespace(subject="ada", org="acme", wields_platform_admin=False),
+        )
         patch.setattr(repo_admin.reg, "read_registry", lambda: read(client))
         patch.setattr(repo_registry, "set_registry_repos", lambda *_: None)
         patch.setattr(repo_registry, "_LOADED_AT", repo_registry._LOADED_AT)
@@ -2968,7 +2973,7 @@ async def _assignment_bound_under_lease(client: _SettingsRecorder) -> None:
     """The handler's read, under the sources lease, of the digest the source holds: the
     recording client holds no source, so the call is refused."""
     with pytest.MonkeyPatch.context() as patch, invocation.bind({"transport": "mcp"}):
-        patch.setattr(assigned_sources, "current_caller", lambda: ("ada", None))
+        patch.setattr(assigned_sources, "caller_in", lambda _org: "ada")
         request = assigned_sources._request(_ASSIGNMENT)
         with pytest.raises(AuthInsufficientError):
             await assigned_sources._require_bound_over_mcp(request)
@@ -3388,6 +3393,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ),
     ),
     "retired version purge candidates": _retired_purge_candidates,
+    # An embedding rebuild's snapshot and publication: the retirements written under its label.
+    "retirements carried to a label": lambda c: chunk_store.carry_retirements("m2", ch=c),  # type: ignore[arg-type]
     "old tombstone purge page": _tombstone_purge_page,
     "document purge hold check": _purge_hold_check,
     "hold release free records": _sequential(

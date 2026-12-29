@@ -785,6 +785,39 @@ async def test_a_restore_writes_a_live_head_and_indexes_its_version_again(fakes:
     order = _tables(fakes)
     assert {"postings", "term_df", "chunk_terms"} <= set(order) and "segments" not in order
     assert _inserted(fakes)["heads"][0]["state"] == "live"
+    # Its marker, naming the deleted head it read, is answered before any row of it goes,
+    # so a masking delete that could take those rows reads it.
+    names = [n for n, _ in fakes.calls]
+    assert names.index("pass_sets") < min(names.index(t) for t in ("postings", "chunk_terms"))
+    assert dict(fakes.calls)["pass_sets"] == [
+        {
+            **b.ids(),
+            **b.names(),
+            "run": cb.RESTORES_RUN,
+            "kind": cb.RESTORING,
+            "doc_key": KEY,
+            "content_version": 100,
+            "head_version": cb.head_version(1, 1),
+        }
+    ]
+
+
+async def test_a_restore_whose_marker_fails_sends_none_of_its_rows(fakes: _Fakes) -> None:
+    fakes.heads = [_head(100, cb.head_version(1, 1), "deleted")]
+    fakes.stored = [_stored()]
+    fakes.fail = "pass_sets"
+    restore = Entry(
+        URI,
+        Op.RESTORE,
+        over=Read(100, cb.head_version(1, 1)),
+        content_version=100,
+        segments=(_segment(),),
+        contexts=("",),
+        group=GROUP,
+    )
+    with pytest.raises(RuntimeError, match="pass_sets insert failed"):
+        await cw.run(_bucket(VECTORS), [restore])
+    assert _tables(fakes) == ["log"]
 
 
 async def test_a_write_supersedes_the_live_version_and_marks_the_recount(fakes: _Fakes) -> None:
@@ -808,6 +841,7 @@ async def test_a_take_back_writes_a_taken_back_head_and_marks_the_recount(
     take_back = Entry(URI, Op.TAKE_BACK, over=Read(200, cb.head_version(1, 2)), content_version=200)
     assert await cw.run(b, [take_back]) == [None]
     assert _tables(fakes) == ["log", "heads", "pass_marks"]
+    assert "pass_sets" not in dict(fakes.calls)
     [head] = _inserted(fakes)["heads"]
     assert (head["content_version"], head["state"], head["head_version"]) == (
         200,

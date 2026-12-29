@@ -16,7 +16,7 @@ from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.store.base import Store
 
-from core.catalogs import At, answer, card, replies, waiting
+from core.catalogs import At, answer, card, catalogue, replies, waiting
 from core.turns import both_passes, put
 
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
@@ -30,10 +30,10 @@ def days_ago(days: float) -> Any:
 
 
 async def sources(store: Store, platform: MemoryPlatform, runner: Runner, key: str) -> str:
-    """Send the sources command, run its passes, and read the reply."""
+    """Send the sources command, run its passes, and read the catalogue it replies with."""
     await put(store, platform, key, text="sources")
     await both_passes(store, runner)
-    return replies(platform)[-1]
+    return catalogue(platform)[-1]
 
 
 async def test_a_public_channel_the_asker_is_in_is_listed_with_its_age(

@@ -191,7 +191,7 @@ async def test_a_persons_copy_into_a_target_that_labels_peoples_writes_names_the
         return "carol"
 
     mine = f"{PERSONAL_PREFIX}carol"
-    monkeypatch.setattr(labels.own_namespace, "person_behind", lambda auth: "carol")
+    monkeypatch.setattr(labels.own_namespace, "person_behind", lambda auth, org: "carol")
     monkeypatch.setattr(personal_namespace, "namespace_owner", owner)
     monkeypatch.setattr(ch, "get_client", lambda: None)
     label = await labels.label_for_copy(ORG, _row(namespace=mine), "u", _caller(_PERSON))

@@ -24,8 +24,8 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core.principals import actor_for
 from server.memory.domain import fact_scope
-from server.memory.domain.trust import actor_for
 from tests.integration._eventually import eventually
 from tests.integration._resources import minted_identity, unique_org
 

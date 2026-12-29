@@ -624,6 +624,9 @@ class MemorySearchHit:
     # server that labels no memory hit. `loom.audience.within` says whether an audience
     # may see it.
     audience_label: str = field(default="unknown", kw_only=True)
+    # `per_item` on a decision mined from a per-item source, which only the people its
+    # item's list admits read; `namespace` then names the collection it was mined in.
+    access: str = field(default="", kw_only=True)
     use_guidance: UseGuidance | None = field(default=None, kw_only=True)
     # The merged or closed PR, issue or branch that makes the served revision out of
     # date; None when none does.
@@ -1003,6 +1006,7 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         source_resource_id=str(r.get("source_resource_id") or ""),
         verified=bool(r.get("verified") or False),
         audience_label=str(r.get("audience_label") or "unknown"),
+        access=str(r.get("access") or ""),
         use_guidance=r.get("use_guidance"),
         event=r.get("event"),
         upstream_changed=r.get("upstream_changed"),
