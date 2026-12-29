@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -27,6 +28,7 @@ from server.memory.store import names_replaced as store
 from server.memory.store import operator_edges
 from server.memory.store.past_time import KeyId
 from server.memory.store.rows import MemoryRow
+from tests.unit.clock_fake import ManualClock, idle_time
 
 pytestmark = [pytest.mark.names_replaced, pytest.mark.upstream_edges]
 
@@ -166,7 +168,24 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
 
 
 @pytest.fixture
-def team(monkeypatch: pytest.MonkeyPatch, clock: Clock) -> Team:
+async def idle_loop(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ManualClock]:
+    """The loop of the test on a clock that moves only while every task waits
+    (`clock_fake.idle_time`), with the comparison a build hands to a thread run on the
+    loop: a wait for a thread is a wait of every task, which moves that clock. The wait
+    for a first list (`COLD_WAIT_S`) and the slice of a confirmation (`SLICE_S`) then
+    pass only where a case holds a read back (`Team.delay`), whatever the host's load."""
+
+    async def on_the_loop(work: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+        return work(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", on_the_loop)
+    loop = asyncio.get_running_loop()
+    with idle_time(loop, ManualClock(t=loop.time())) as waited:
+        yield waited
+
+
+@pytest.fixture
+def team(monkeypatch: pytest.MonkeyPatch, clock: Clock, idle_loop: ManualClock) -> Team:
     t = Team()
     monkeypatch.setattr(store, "replaced_rows", t.replaced_rows)
     monkeypatch.setattr(store, "rows_naming", t.rows_naming)
