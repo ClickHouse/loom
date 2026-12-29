@@ -16,6 +16,7 @@ from typing import Final
 from server.core.ch import decision_reads
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import served_content_sha256
+from server.memory.app import decision_mirror
 from server.memory.app.decision_trust import row_facts
 from server.memory.app.decisions import parse_record_json
 from server.memory.domain.decision_people import People, read_people
@@ -105,29 +106,40 @@ async def people_stated(org: str, refs: Iterable[_Ref]) -> dict[_Ref, dict[str, 
 
 
 async def mined_on_items(
-    org: str, namespaces: Sequence[str], items: Sequence[tuple[str, str, int]]
+    org: str, namespace: str, items: Sequence[tuple[str, str, int]]
 ) -> list[MinedOn]:
-    """The extractor's decisions of `namespaces` with a live edge on one of `items`
-    (doc_namespace, source_uri, revision) at that revision, each with those edges' located
-    quotes and the people fields its active record states under a stated basis. A quote
-    with no offsets is left out, and so is a decision with no located quote, or with no
-    active record the request's label condition keeps: as a draw leaves it out of its
-    sample, a report counts no decision its caller's read hides."""
+    """The extractor's decisions of `namespace` and its per-item decisions with a live edge
+    on one of `items` (doc_namespace, source_uri, revision) at that revision, each with
+    those edges' located quotes and the people fields its active record states under a
+    stated basis. A quote with no offsets is left out, and so is a decision with no located
+    quote, or with no active record the request's label condition keeps: as a draw leaves
+    it out of its sample, a report counts no decision its caller's read hides. So a
+    per-item decision is read in the mirror a read of `namespace` folds in
+    (`decision_mirror.item_mirror`), and left out unless the list of the item it governs
+    from admits the caller now (`decision_mirror.admitted_keys`, counting): no role reads
+    one past that list, an admin's included."""
+    mirror = await decision_mirror.item_mirror(org, namespace)
     quotes: dict[_Ref, list[tuple[str, str, int, int]]] = defaultdict(list)
-    for r in await edges_on_items(org, namespaces, items):
+    for r in await edges_on_items(org, [namespace, mirror] if mirror else [namespace], items):
         for q in quotes_from_json(str(r["quotes"])):
             if q.char_start is not None and q.char_end is not None:
                 quotes[(str(r["namespace"]), str(r["memory_key"]))].append(
                     (str(r["doc_namespace"]), str(r["source_uri"]), q.char_start, q.char_end)
                 )
     people = await _people(org, quotes)
+    per_item = [key for held, key in people if held == mirror]
+    admitted = (
+        await decision_mirror.admitted_keys(org, namespace, mirror, per_item, counting=True)
+        if per_item
+        else set()
+    )
     out: list[MinedOn] = []
-    for (namespace, key), located in quotes.items():
-        if (p := people.get((namespace, key))) is None:
+    for (held, key), located in quotes.items():
+        if (p := people.get((held, key))) is None or (held == mirror and key not in admitted):
             continue
         out.append(
             MinedOn(
-                namespace,
+                held,
                 key,
                 tuple(located),
                 maker=p.decision_maker.name

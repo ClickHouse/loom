@@ -270,9 +270,12 @@ pinned revision, are first made relative to the turn that holds their start. Gol
 documents within one set only, so a mined decision that quotes documents of several sets
 is matched in each set apart. A mined decision whose record the caller's reads do not
 return pairs with no gold and counts in no figure, as the draw leaves it out of the
-precision sample. A person a gold span marks, such as the owner `owner_recall` compares,
-is read from the item's text as two labels' names are, so none is read from a hidden
-passage.
+precision sample. That includes a per-item decision, which the namespace's mirror holds,
+while the list of the item it governs from leaves the caller out, an admin included: a
+report counts one only while a read would serve it to the caller
+([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)). A
+person a gold span marks, such as the owner `owner_recall` compares, is read from the
+item's text as two labels' names are, so none is read from a hidden passage.
 
 A figure is `pass`, `fail` (below the gate) or `too_few`. A figure over fewer than 30
 items, none included, reads `too_few` and never fails, so a fresh task, or an origin with

@@ -48,6 +48,8 @@ T0 = datetime(2027, 4, 1, tzinfo=UTC)
 ANA, BO, CY = "ana@example.com", "bo@example.com", "cy@example.com"
 # The review read itself, which the `world` fixture replaces with its own stub.
 READ_REVIEWS = decision_sample.reviews
+# The read of the mined decisions on the labelled documents, which `world` replaces too.
+MINED_ON_ITEMS = decision_sample.mined_on_items
 
 
 def _reviewed(
@@ -424,7 +426,7 @@ class World:
     heads_read: list[str] = field(default_factory=list)
     mined: list[MinedOn] = field(default_factory=list)
     inserted: list[dict[str, Any]] = field(default_factory=list)
-    mined_asked: list[tuple[list[str], list[tuple[str, str, int]]]] = field(default_factory=list)
+    mined_asked: list[tuple[str, list[tuple[str, str, int]]]] = field(default_factory=list)
     texts_read: list[list[str]] = field(default_factory=list)
     texts: dict[tuple[str, str], str] = field(default_factory=dict)  # address -> stored text
     hidden: dict[tuple[str, str], str] = field(default_factory=dict)  # address -> hidden_json
@@ -512,10 +514,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         }
 
     async def mined_on_items(
-        org: str, namespaces: Sequence[str], items: Sequence[tuple[str, str, int]]
+        org: str, namespace: str, items: Sequence[tuple[str, str, int]]
     ) -> list[MinedOn]:
-        w.mined_asked.append((list(namespaces), sorted(items)))
-        return [d for d in w.mined if d.namespace in namespaces]
+        w.mined_asked.append((namespace, sorted(items)))
+        return list(w.mined)
 
     monkeypatch.setattr(app, "require_fleet", require_fleet)
     monkeypatch.setattr(app, "naive_utc_now_ms", lambda: T0.replace(tzinfo=None))
@@ -757,7 +759,7 @@ async def test_recall_scores_quotes_placed_in_turns_against_the_settled_gold(
 
     out = await app.handle_decision_sample(_input("report"))
     assert sorted(world.maps_read) == [(NS, "doc://f1", 3), (NS, "doc://m1", 3)]
-    assert world.mined_asked == [([NS], [(NS, "doc://f1", 3), (NS, "doc://m1", 3)])]
+    assert world.mined_asked == [(NS, [(NS, "doc://f1", 3), (NS, "doc://m1", 3)])]
     meeting, document = out.figures["meeting"], out.figures["document"]
     assert (meeting.decision_recall.hits, meeting.decision_recall.n) == (1, 2)
     assert (document.decision_recall.hits, document.decision_recall.n) == (1, 1)
@@ -812,7 +814,7 @@ async def test_a_labelled_document_with_a_hidden_passage_counts_in_no_recall_fig
     files = out.by_source["files"].decision_recall
     assert (recall.hits, recall.n) == (files.hits, files.n) == (1, 1)
     assert world.hidden_read == [["doc://f1", "doc://f2"]]
-    assert world.mined_asked == [([NS], [(NS, "doc://f1", 3)])]
+    assert world.mined_asked == [(NS, [(NS, "doc://f1", 3)])]
     assert world.texts_read == [], "the labels agree on every span: no text is read"
 
 
@@ -907,7 +909,7 @@ async def test_an_item_left_out_still_joins_the_items_its_gold_relates(
         assert (figs.lineage_recall.hits, figs.lineage_recall.n) == (1, 1), origin
     document = out.figures["document"]
     assert document.decision_recall.n == document.lineage_recall.n == 0
-    assert world.mined_asked == [([NS], [(NS, "doc://b1", 3), (NS, "doc://c1", 3)])]
+    assert world.mined_asked == [(NS, [(NS, "doc://b1", 3), (NS, "doc://c1", 3)])]
 
 
 @pytest.mark.parametrize("owner", ["", "Bo"], ids=["no owner", "an owner"])
@@ -1087,11 +1089,77 @@ async def test_a_per_item_document_counts_the_decision_mined_in_its_mirror(world
     world.mined = [MinedOn(mirror, "decision:k1", ((mirror, uri, 2, 6),))]
 
     out = await app.handle_decision_sample(_input("report"))
-    assert world.mined_asked == [([NS, mirror], [(mirror, uri, 3)])]
+    assert world.mined_asked == [(NS, [(mirror, uri, 3)])]
     recall = out.figures["document"].decision_recall
     assert (recall.hits, recall.n) == (1, 1)
     answer = out.model_dump_json()
     assert mirror not in answer and uri not in answer
+
+
+@pytest.mark.parametrize("admitted", [False, True], ids=["refused", "admitted"])
+async def test_a_per_item_decision_counts_in_a_figure_only_while_its_items_list_admits_the_caller(
+    world: World, monkeypatch: pytest.MonkeyPatch, admitted: bool
+) -> None:
+    """Fails when a report counts a decision of the namespace's mirror whose item's list
+    refuses the caller, an admin included, since the mirror's label scope keeps every row;
+    when it leaves out one the list admits; or when it checks one as a read that serves it,
+    which admits none outside a marked request."""
+    from server.memory.app import decision_mirror
+
+    mirror, uri, key = "policies-mirror", "doc://c1#src", "decision:k1"
+    item = _row(
+        "item", "c1", origin="document", source_name="mirrored",
+        item_namespace=mirror, source_uri=uri, per_item=1,
+    )  # fmt: skip
+    world.add(item)
+    golds = [ds.GoldDecision("d1", "c1", (ds.Span(0, 0, 9),))]
+    world.rows += _labelled(item, {ANA: golds, BO: golds})
+    read: list[list[str]] = []
+    planned: list[tuple[str, bool]] = []
+
+    async def item_mirror(org: str, collection: str) -> str:
+        return mirror if collection == NS else ""
+
+    async def edges_on_items(
+        org: str, namespaces: Sequence[str], items: Sequence[Any]
+    ) -> list[dict[str, Any]]:
+        read.append(list(namespaces))
+        quotes = json.dumps([{"text": "ship", "char_start": 2, "char_end": 6}])
+        return [
+            {"namespace": mirror, "memory_key": key, "doc_namespace": mirror,
+             "source_uri": uri, "quotes": quotes},
+        ]  # fmt: skip
+
+    async def people_records(org: str, ns: str, keys: list[str]) -> list[Any]:
+        return [
+            SimpleNamespace(memory_key=k, record_json="{}", identity=(EXTRACTOR_AGENT, "-", "-"))
+            for k in keys
+        ]
+
+    async def records(org: str, ns: str, keys: Sequence[str]) -> dict[str, dict[str, str]]:
+        return {k: {"scope": "C0456", "origin_item": uri} for k in keys}
+
+    async def plan(org: str, collection: str, *, counting: bool) -> Any:
+        planned.append((collection, counting))
+        return SimpleNamespace(sources={("s1", mirror): NS}, failed=False, unread=False)
+
+    async def open_keys(plan: Any, collection: str, ns: str, items: Mapping[str, str]) -> set[str]:
+        return set(items) if admitted else set()
+
+    monkeypatch.setattr(decision_sample, "mined_on_items", MINED_ON_ITEMS)
+    monkeypatch.setattr(decision_sample, "edges_on_items", edges_on_items)
+    monkeypatch.setattr(decision_sample.records, "active_decision_records", people_records)
+    monkeypatch.setattr(decision_mirror, "item_mirror", item_mirror)
+    monkeypatch.setattr(decision_mirror, "_records", records)
+    monkeypatch.setattr(decision_mirror, "_plan", plan)
+    monkeypatch.setattr(decision_mirror, "_open_keys", open_keys)
+
+    out = await app.handle_decision_sample(_input("report"))
+    recall = out.figures["document"].decision_recall
+    assert (recall.hits, recall.n) == ((1, 1) if admitted else (0, 1))
+    by_source = out.by_source["mirrored"].decision_recall
+    assert (by_source.hits, by_source.n) == (recall.hits, recall.n)
+    assert read == [[NS, mirror]] and planned == [(NS, True)]
 
 
 async def test_the_head_and_text_reads_bind_a_form_field_of_addresses_at_a_time(
@@ -1338,9 +1406,13 @@ async def test_mined_decisions_on_items_keep_located_quotes_and_stated_people(
             for k in keys
         ]
 
+    async def no_mirror(org: str, collection: str) -> str:
+        return ""
+
     monkeypatch.setattr(decision_sample, "edges_on_items", edges_on_items)
     monkeypatch.setattr(decision_sample.records, "active_decision_records", active_decision_records)
-    found = await decision_sample.mined_on_items(ORG, [NS], [(NS, "doc://m1", 3)])
+    monkeypatch.setattr(decision_sample.decision_mirror, "item_mirror", no_mirror)
+    found = await decision_sample.mined_on_items(ORG, NS, [(NS, "doc://m1", 3)])
     assert asked == [([NS], [(NS, "doc://m1", 3)])]
     [k1] = found
     assert (k1.namespace, k1.memory_key, k1.quotes) == (

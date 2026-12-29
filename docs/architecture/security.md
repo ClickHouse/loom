@@ -2815,9 +2815,12 @@ entity item before it reads any item of the call. In `enforce`:
   allows a read.
 
 A `breadth_within` rule, over `loom.memory_exposures`, caps how much of a namespace one
-credential is shown per window. A call files its exposure rows under the agent of its
-validated input, whatever read its handler makes, and under the user and session of that
-read. Where the call names no agent, that agent is the op's own default or the one the
+credential is shown per window. No exposure row records a per-item decision, which the
+namespace's admins may not read; a call that serves one is marked, and the leaf reads it
+as it reads every marked call, below
+([per-item decisions](decision-lineage.md#per-item-decisions)). A call files its exposure
+rows under the agent of its validated input, whatever read its handler makes, and under
+the user and session of that read. Where the call names no agent, that agent is the op's own default or the one the
 transport fills in ([history policies](../features/tasks-and-decisions.md#history-policies)
 lists them). A leaf keyed by agent, user or session is therefore bound, before the handler,
 to the three of the judged call's validated input and to the user a token is pinned to, and

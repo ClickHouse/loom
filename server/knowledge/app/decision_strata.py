@@ -26,9 +26,10 @@ namespace with `access: per_item`, never as its mirror.
 
 A report scores the task against the decision quality gate, per origin and per source:
 precision from the people's reviews of the precision sample, recall from the labelled
-documents' settled gold, each figure with its interval. Its latest is stored with the task
-and read back by `get`. It writes nothing else: whether mining stays on is the admin's
-call.
+documents' settled gold, each figure with its interval. A per-item decision counts in a
+figure only while the list of the item it governs from admits the caller, as a read serves
+it only then. The latest report is stored with the task and read back by `get`, and a
+report writes nothing else: whether mining stays on is the admin's call.
 
 Every write waits until every live process runs `DECISION_STRATA_MIGRATION`: an older
 process's erasure and privacy purge have no step for the table.
@@ -1085,14 +1086,13 @@ async def _mined(
     items: Mapping[str, ds.Item],
     names: _Names,
 ) -> list[ds.MinedDecision]:
-    """The mined decisions of the namespace and of the items' namespaces that quote
-    `items` (of `rows`) at their pinned revisions, each quote placed in its item's turns;
-    a quote no turn holds is left out, and so is a decision with none left."""
+    """The mined decisions of the namespace that quote `items` (of `rows`) at their pinned
+    revisions, its per-item decisions only while the caller is admitted to them
+    (`decision_sample.mined_on_items`), each quote placed in its item's turns; a quote no
+    turn holds is left out, and so is a decision with none left."""
     at = {ds.item_address(rows[i]): i for i in items}
     found = await decision_sample.mined_on_items(
-        org,
-        sorted({namespace, *(ns for ns, _ in at)}),
-        [(*ds.item_address(rows[i]), int(rows[i]["revision"])) for i in items],
+        org, namespace, [(*ds.item_address(rows[i]), int(rows[i]["revision"])) for i in items]
     )
     out: list[ds.MinedDecision] = []
     for d in found:

@@ -163,10 +163,11 @@ def _decode_value(raw: Any) -> Any:
 async def handle_memory_list(
     input: MemoryListInput, *, code_states: bool = False
 ) -> MemoryListOutput:
-    """memory.list, then one exposure-ledger row for the keys it returned: the list op is the
-    widest read a token can make. With `code_states` each entry of today's list carries the
-    state of the code it is linked to. Under Postgres it reads once ClickHouse holds every memory
-    row the namespace committed (503 PROJECTION_BEHIND past the wait): a write answers at
+    """memory.list, then one exposure-ledger row for the keys it returned but its per-item
+    decisions (`_ledger_keys`): the list op is the widest read a token can make. With
+    `code_states` each entry of today's list carries the state of the code it is linked
+    to. Under Postgres it reads once ClickHouse holds every memory row the namespace
+    committed (503 PROJECTION_BEHIND past the wait): a write answers at
     its commit, and the caller's own write is listed. With a time field the list is read
     from the version history (`past_time_list`), which waits there as every read of
     another time does (`past_time.read_scope`). A decision filter lists decisions only
@@ -194,8 +195,14 @@ async def handle_memory_list(
             out = await _handle_memory_list(input, decision_filter, code_states=code_states)
     if narrowed is not None:
         out.applied.append(narrowed)
-    _record_read_exposure("memory.list", input, [e.memory_key for e in out.entries])
+    _record_read_exposure("memory.list", input, _ledger_keys(out.entries))
     return out
+
+
+def _ledger_keys(entries: Sequence[_MemoryListEntry]) -> list[str]:
+    """The keys of `entries` an exposure row records: none of a per-item decision, since the
+    namespace's admins read the ledger's counts, and its item's list may leave them out."""
+    return [e.memory_key for e in entries if e.access != decision_mirror.PER_ITEM]
 
 
 def _caller_is_below_writer(org: str, namespace: str) -> bool:

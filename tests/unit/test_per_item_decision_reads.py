@@ -944,6 +944,57 @@ async def test_a_per_item_get_reads_in_the_mirror_and_audits_under_the_collectio
     assert MIRROR not in out.model_dump_json()
 
 
+@pytest.mark.parametrize("op", ["memory.get", "memory.list"])
+async def test_a_served_per_item_decision_is_recorded_in_no_exposure_row(
+    monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """Fails when memory.get or memory.list records a per-item decision it serves in the
+    collection's exposure ledger, whose counts `memory.exposure_summary` gives the
+    collection's admins, whom the decision's item list may leave out; or when it stops
+    recording the collection's own rows."""
+    from server.memory.api.models_crud import (
+        MemoryGetInput,
+        MemoryGetOutput,
+        MemoryListInput,
+        MemoryListOutput,
+        _MemoryListEntry,
+    )
+    from server.memory.app import exposure_ledger, handlers, query
+
+    exposed: list[tuple[str, str, list[str]]] = []
+    monkeypatch.setattr(
+        exposure_ledger,
+        "record_exposure",
+        lambda **row: exposed.append((row["operation"], row["namespace"], row["keys"])),
+    )
+
+    async def get(input: Any, **_: Any) -> MemoryGetOutput:
+        per_item = input.memory_key == KEY
+        return MemoryGetOutput(found=True, access=decision_mirror.PER_ITEM if per_item else "")
+
+    def entry(key: str, access: str) -> _MemoryListEntry:
+        return _MemoryListEntry(
+            memory_key=key, access=access, memory_type="decision", confidence=1.0, version=1,
+            created_at=AT,
+        )  # fmt: skip
+
+    async def listed(input: Any, decision_filter: Any, *, code_states: bool) -> MemoryListOutput:
+        entries = [entry("decision:own", ""), entry(KEY, decision_mirror.PER_ITEM)]
+        return MemoryListOutput(entries=entries, truncated=False)
+
+    monkeypatch.setattr(handlers, "_handle_memory_get", get)
+    monkeypatch.setattr(query, "_handle_memory_list", listed)
+    monkeypatch.setattr(query, "_cap_viewer_list_limit", lambda i: i)
+    if op == "memory.get":
+        for key in (KEY, "decision:own"):
+            await handlers.handle_memory_get(
+                MemoryGetInput(org=ORG, namespace=COLLECTION, memory_key=key)
+            )
+    else:
+        await query.handle_memory_list(MemoryListInput(org=ORG, namespace=COLLECTION, agent="a"))
+    assert exposed == [(op, COLLECTION, ["decision:own"])]
+
+
 # Record times a minute apart, as epoch nanoseconds, oldest first.
 _STAMPS = [int(AT.replace(tzinfo=UTC).timestamp()) * 10**9 + i * 60 * 10**9 for i in range(3)]
 

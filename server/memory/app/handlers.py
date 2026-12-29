@@ -866,7 +866,9 @@ async def handle_memory_get(
     with own_write_reads():  # the value a set/update just wrote
         out = await _handle_memory_get(input, fallback_at_once=fallback_at_once)
     out._projection = keep
-    if out.found and not out.unchanged:  # an unchanged poll exposes no body
+    # An unchanged poll exposes no body, and a per-item decision is recorded in no exposure
+    # row, as a list leaves it out of its row (`query._ledger_keys`).
+    if out.found and not out.unchanged and out.access != decision_mirror.PER_ITEM:
         from server.memory.app.query import _record_read_exposure
 
         _record_read_exposure("memory.get", input, [input.memory_key])

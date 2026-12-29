@@ -1727,7 +1727,7 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   per-item check; and it names no `memory.get` call, which reads no mirror. The mirror's
   search runs merged into the read, so it writes no trace or exposure row of its own,
   which would name the decisions it ranked that the caller may not read; the decisions
-  served are recorded as exposed under the namespace, and credited no recall. The
+  served are credited no recall and recorded in no exposure row (see Counts below). The
   `search.query` fold runs beside the home search and reads the addressed namespace's
   mirror alone, on a first page. It takes the mirror's decisions whatever that search's
   own verdict, which weighs refused decisions too, and admitted decisions answer a
@@ -1856,6 +1856,17 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   there (`decision:<collection>/<key>`) with `access: per_item`, never the mirror's; a
   walk reads the decision's own links at its stored address. A chain does not walk past
   such a decision, and serves no outcome of its versions.
+- **Counts.** No figure counts a per-item decision for a reader of the namespace its
+  item's list leaves out, an admin included. No read records one it serves in the exposure
+  ledger (`memory.get`, `memory.list`, `decision.precedents`, `search.query`), so
+  `memory.exposure_summary` and a `breadth_within` leaf, `policy.check`'s included, count
+  none. A call that serves one is marked as one that read a mirror, so a breadth rule
+  reads it as it reads every marked call: as history it cannot count. A decision stratum
+  report reads the decisions of the mirror a read of the namespace folds in, and counts
+  one only while its item's list admits the caller now (`decision_sample.mined_on_items`,
+  through `decision_mirror.admitted_keys` with `counting`, which serves and marks
+  nothing); a refused one pairs with no gold and counts in no figure
+  ([decision strata](../features/memory/decision-strata.md#the-report)).
 - **Item gone.** When the item a decision governs from leaves every read (its head in the
   mirror is deleted, a worker's copy included), the cascade hands the decision to the
   newest live item of its lineage with the same list origin, by said time, and rewrites
