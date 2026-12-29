@@ -28555,6 +28555,39 @@ export interface OrgPlanOntologyOutput {
   reach?: Reach | null;
 }
 
+export interface OrgPlatformGrantsInput {
+  /** The org whose platform grants are listed: the caller's own. */
+  org: string;
+  /** The most grants answered, soonest expiry first; 1 to 500. */
+  limit?: number;
+}
+
+export interface PlatformGrantEntry {
+  /** The namespace the grant admits the operator to. */
+  namespace: string;
+  /** The operator, spelled `platform:<subject>`. */
+  subject: string;
+  /** `viewer` or `writer`. */
+  role: "viewer" | "writer" | "admin";
+  /** The org admin who gave the grant. */
+  granted_by: string;
+  /** When the grant was written (UTC). */
+  granted_at: string; // date-time
+  /** When the grant ends (UTC), at most 30 days after it began. */
+  expires_at?: string | null;
+  /** Why the grant was given. */
+  reason?: string;
+}
+
+export interface OrgPlatformGrantsOutput {
+  /** The org. */
+  org: string;
+  /** The live platform grants; `grants.revoke` ends one at once. */
+  grants?: PlatformGrantEntry[];
+  /** Whether more live grants exist than `limit` answered. */
+  truncated?: boolean;
+}
+
 export interface OrgRegisterOntologyInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -33614,6 +33647,7 @@ export type OpName =
   | "org.list_ontology"
   | "org.model_calls"
   | "org.plan_ontology"
+  | "org.platform_grants"
   | "org.register_ontology"
   | "org.retention"
   | "org.scim.issue"
@@ -34258,6 +34292,7 @@ export interface OpMap {
   "org.list_ontology": { input: OrgListOntologyInput; output: OrgListOntologyOutput };
   "org.model_calls": { input: OrgModelCallsInput; output: OrgModelCallsOutput };
   "org.plan_ontology": { input: OrgPlanOntologyInput; output: OrgPlanOntologyOutput };
+  "org.platform_grants": { input: OrgPlatformGrantsInput; output: OrgPlatformGrantsOutput };
   "org.register_ontology": { input: OrgRegisterOntologyInput; output: OrgRegisterOntologyOutput };
   "org.retention": { input: OrgRetentionInput; output: OrgRetentionOutput };
   "org.scim.issue": { input: OrgScimIssueInput; output: OrgScimIssueOutput };
@@ -34902,6 +34937,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.list_ontology", group: "org", method: "listOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "org.model_calls", group: "org", method: "modelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.plan_ontology", group: "org", method: "planOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "org.platform_grants", group: "org", method: "platformGrants", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.register_ontology", group: "org", method: "registerOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.retention", group: "org", method: "retention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.scim.issue", group: "org", method: "scimIssue", idempotent: false, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },

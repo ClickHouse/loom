@@ -152,7 +152,7 @@ def _a_brief_with_anns_note(monkeypatch: pytest.MonkeyPatch, base: sb.BriefSecti
     async def session_notes(org: str, team: str, whose: str) -> Any:
         return notes.get(whose, private_echo.NO_NOTES)
 
-    monkeypatch.setattr(private_echo, "session_person", lambda: person[0])
+    monkeypatch.setattr(private_echo, "session_person", lambda _org: person[0])
     monkeypatch.setattr(private_echo, "session_notes", session_notes)
     _claim(monkeypatch)
     _save(sections=base)

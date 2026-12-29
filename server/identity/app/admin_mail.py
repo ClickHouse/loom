@@ -38,7 +38,7 @@ async def tell_source_admins(
     read or send email nobody and raise nothing."""
     if documents <= 0:
         return
-    maker = invites.mail_maker()
+    maker = invites.mail_maker(org)
     if not maker or not mail.can_send():
         return
     try:

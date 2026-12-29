@@ -27,6 +27,7 @@ from loom import (
     file_class_choices,
     file_class_handlers,
     file_class_operands,
+    file_composition,
     file_converters,
     file_decoder_pairs,
     file_encoders,
@@ -64,7 +65,7 @@ from loom.file_behaviors import (
 )
 from loom.file_bindings import binding_paths, binding_request, binding_sites
 from loom.file_branches import copy_setting, returned_copies
-from loom.file_callback_recovery import needs_recovery, recovery_call, recovery_sites
+from loom.file_callback_recovery import Recovery, needs_recovery, recovery_call, recovery_sites
 from loom.file_class_questions import request as class_question
 from loom.file_construction import (
     Construction,
@@ -895,6 +896,12 @@ def _report_question(query: str) -> str:
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     if file_passages.restricted_report(query):
         return False
+    if file_composition.requested(catalog, query):
+        return bool(
+            file_composition.request(query, _digest)
+            and file_composition.calls(catalog)
+            and _available(catalog)
+        )
     if (decode := file_decoder_pairs.paths(catalog, query)) is not None:
         return bool(decode)
     if values := file_call_values.request(query):
@@ -975,8 +982,15 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
 
 
 def can_use_sources(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if needs_recovery(query, catalog):
+        return _can_use_local(query, paths, catalog)
     # A live pair can use source even when a single-file hint cannot.
-    if len(paths) >= 2 and _stage_terms(query, allow_report=True) and _locations(query, paths[:2]):
+    if (
+        len(paths) >= 2
+        and not file_composition.requested(catalog, query)
+        and _stage_terms(query, allow_report=True)
+        and _locations(query, paths[:2])
+    ):
         return not file_passages.restricted_report(query)
     return _can_use_local(query, paths, catalog)
 
@@ -1691,6 +1705,8 @@ def _preview_request(
         or namespace != catalog.namespace
         or file_passages.restricted_report(query)
         or comparing_runs(query)
+        or needs_recovery(query, catalog)
+        or file_composition.requested(catalog, query)
     ):
         return None
     files = _checked_files(namespace, preview)
@@ -1897,7 +1913,7 @@ class SourceCatalog:
     _operators: Mapping[bytes, OperatorSite | None] = field(repr=False)
     _delegated: Mapping[Link, Evidence] = field(repr=False)
     _walks: Mapping[bytes, str] = field(repr=False)
-    _recoveries: frozenset[Link] = field(repr=False)
+    _recoveries: frozenset[Recovery] = field(repr=False)
     _operations: tuple[Operation, ...] = field(repr=False)
     _field_writes: Mapping[bytes, file_field_writes.Site | None] = field(repr=False)
     _options: Mapping[bytes, OptionProof] = field(repr=False)
@@ -2352,6 +2368,8 @@ class SourceCatalog:
 
     def _specific_paths(self, query: str) -> tuple[str, ...] | None:
         """A recognized condition, writer flag or string request requires source evidence."""
+        if file_composition.requested(self.catalog, query):
+            return file_composition.paths(query, self._branches.composition, _digest)
         if (decode := file_decoder_pairs.paths(self.catalog, query, self._decoders)) is not None:
             return decode
         if values := file_call_values.request(query):
@@ -2422,10 +2440,8 @@ class SourceCatalog:
         if (specific := self._specific_paths(query)) is not None:
             return specific
         if needs_recovery(query, self.catalog):
-            link = recovery_call(query, self.catalog)
-            return (
-                _locations(query, (link.target.path,)) if link and link in self._recoveries else ()
-            )
+            recovery = recovery_call(query, self.catalog)
+            return recovery.paths(query) if recovery and recovery in self._recoveries else ()
         if response_header(query, self.catalog):
             return header_paths(query, self._headers, _digest)
         if needs_copy(query, self.catalog):

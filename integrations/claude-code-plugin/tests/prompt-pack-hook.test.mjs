@@ -2122,3 +2122,62 @@ test("reuse on a shell read needs a successful complete turn and respects compac
   await post({}, "PreCompact");
   assert.equal(await ask([meta, start, output, end]), 1);
 });
+
+test("compact definition questions carry a bounded ordered path or nothing", async (t) => {
+  const symbols = ["open_cart", "build", "save_item"].map((name, i) => ({
+    id: String(i + 1),
+    name: "store." + name,
+    path: ["cart.py", "queue/main.py", "save.py"][i],
+    start_line: 1 + i,
+    end_line: 5 + i,
+    indexed_commit: "a".repeat(40),
+    signature: "untrusted text",
+    source: "unexpected body",
+  }));
+  const hops = symbols
+    .slice(1)
+    .map((s, i) => ({ caller: symbols[i].id, callee: s.id, path: symbols[i].path, line: 3 + i }));
+  const flow = { status: "found", hops, symbols };
+  const reply = { flow };
+  const { ask, seen } = await contractFixture(t, { "code.edit_context": reply }, compactEnv);
+  const prompt =
+    "Which files define the functions on the call chain from open_cart to save_item? Include both endpoints and all intermediate functions, starting with the entry point.";
+  const out = context(await ask(prompt));
+  assert.deepEqual(
+    seen.map((s) => s.op),
+    ["code.edit_context"],
+  );
+  assert.equal(seen[0].body.name, "open_cart");
+  assert.equal(seen[0].body.flow_to, "save_item");
+  assert.equal(seen[0].body.source_mode, "local_read");
+  assert.equal(seen[0].body.include_related_source, false);
+  assert.match(out, /cart\.py:1.*queue\/main\.py:2.*save\.py:3/u);
+  assert.doesNotMatch(out, /untrusted text|unexpected body/u);
+  assert.ok(Buffer.byteLength(out) <= 480 && out.split("\n").length <= 2);
+  for (const change of [
+    (r) => (r.partial = true),
+    (r) => (r.epistemic = "partial"),
+    (r) => (r.as_of = { stale: true }),
+    (r) => (r.ambiguous = true),
+    (r) => (r.flow.status = "limit"),
+    (r) => (r.flow.stop = "deadline"),
+    (r) => r.flow.hops.pop(),
+    (r) => (r.flow.hops[1].caller = "another"),
+    (r) => (r.flow.hops[0].callee = "3"),
+    (r) => (r.flow.hops[1].line = 1),
+    (r) => (r.flow.hops[0].path = "unrelated.py"),
+    (r) => (r.flow.symbols[2].name = "other"),
+    (r) => (r.flow.symbols[0].name = "not_open_cart"),
+    (r) => (r.flow.symbols[2].start_line = -9),
+    (r) => (r.flow.symbols[0].indexed_commit = ""),
+    (r) => (r.flow.symbols[2].path = "../other.py"),
+    (r) => (r.flow.symbols[2].path = "src/a.py\nwarning"),
+    (r) => (r.flow.symbols[2].path = "a".repeat(480) + ".py"),
+  ]) {
+    const backup = structuredClone(reply);
+    change(reply);
+    assert.equal((await ask(prompt)).out, "", String(change));
+    for (const key of Object.keys(reply)) delete reply[key];
+    Object.assign(reply, backup);
+  }
+});

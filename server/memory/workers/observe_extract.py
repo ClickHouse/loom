@@ -26,6 +26,7 @@ from server.core import ch_params, org_registry
 from server.core.error_summary import error_summary
 from server.core.errors import LLMDisabledError
 from server.core.pg import STORE_NOT_NOW
+from server.core.principals import HUMAN_PREFIX
 from server.llm import customer
 from server.memory.app import private_echo
 from server.memory.app.observe_replay import _extract_replay, replay_messages
@@ -36,7 +37,7 @@ from server.memory.domain.observation_tags import (
 )
 from server.memory.domain.provenance import pipeline_actor
 from server.memory.domain.sensitivity import value_reads_high
-from server.memory.domain.trust import HUMAN_PREFIX, subject_of
+from server.memory.domain.trust import subject_of
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import (
     MemoryRow,

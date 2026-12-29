@@ -43,6 +43,23 @@ _NON_SOURCE = frozenset(
 )
 
 
+_FIELD = r"[A-Za-z0-9._%+~-]+=[A-Za-z0-9._%+~-]*"
+_FORM = re.compile(rf"{_FIELD}(?:&{_FIELD})+")
+
+
+def _assignment(query: str) -> bool:
+    # Splitting on punctuation loses the setting and its assigned value.
+    # A single question can still describe the bytes of an encoded form.
+    if "=" not in query:
+        return False
+    values = [word for word in query.split() if "=" in word]
+    return not (
+        len(values) == 1
+        and _FORM.fullmatch(values[0])
+        and re.search(r"\b(?:encoded|submitted|sent) form(?: data| body)?\b", query, re.I)
+    )
+
+
 def question(query: str) -> str:
     """Require an observation and a single question about it."""
     if not 1 <= len(query) <= 256 or len(query.split()) < 16 or not query.endswith("?"):
@@ -54,6 +71,7 @@ def question(query: str) -> str:
         or any(mark in query for mark in ("/", "\\", "`"))
         or re.search(r"\b\w+\.[A-Za-z]\w*\b", query)
         or re.search(r"\bno\b|n['’]t\b", query, re.I)
+        or _assignment(query)
         or _UNSUPPORTED.search(query)
         or _EXCLUSION.search(query)
         or _OTHER_OWNER.search(query)
@@ -161,6 +179,10 @@ def actions(query: str) -> tuple[str, str, str] | None:
         query.count("?") > 2
         or not query.isprintable()
         or any(c in query for c in ("/", "\\", "`"))
+        # The encoder check owns two-stage questions about form values.
+        or "=" in query
+        # Identifying a specific callee needs the verified handoff.
+        or re.search(r"\bwhich (?:helper|lookup|method|function|module)\b", query, re.I)
         or _DIFFERENT_REQUEST.search(query)
         or _OTHER_OWNER.search(query)
         or _context_only(query)

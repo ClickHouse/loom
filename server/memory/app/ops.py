@@ -706,18 +706,6 @@ async def link_edge(*rows: dict[str, Any]) -> None:
     await get_client().insert("loom.operator_edges", list(rows), settings=batched_insert_settings())
 
 
-def edge_author() -> str:
-    """The calling token's subject, which an edge it writes names as its author; "" for
-    a caller with no auth context."""
-    from server.auth.context import current_auth
-
-    try:
-        auth = current_auth()
-    except Exception:  # noqa: BLE001 — background callers (workers, CLI) have no auth context
-        return ""
-    return (auth.subject if auth else "") or ""
-
-
 def edge_row(
     input: MemoryLinkInput, from_key: str, to_key: str, relation: str, author: str
 ) -> dict[str, Any]:
@@ -763,6 +751,7 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
     hypothesis it points at (`kind_status.recompute`), once every replica keeps it, and a
     re-link of a live one keeps its `declared_at`; an outcome edge from an experiment
     whose readable rows are all planned is refused."""
+    from server.auth.context import caller_in
     from server.memory.app import kind_status, upstream_settle
     from server.memory.app.kind_records import kinds_open
     from server.memory.domain.edge_relations import canonical_edge
@@ -809,7 +798,7 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
             raise ValidationError(
                 PLANNED_HAS_OUTCOME, reason="planned_has_outcome", field="relation"
             )
-    row = edge_row(input, from_key, to_key, relation, edge_author())
+    row = edge_row(input, from_key, to_key, relation, caller_in(input.org))
     out = MemoryLinkOutput(
         linked=not input.tombstone,
         from_key=from_key,
