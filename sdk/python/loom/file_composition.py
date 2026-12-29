@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, NamedTuple
 from loom.file_callbacks import _steps
 from loom.file_options import _child, _items, _nodes, _text
 from loom.file_passages import _eligible, actions
-from loom.file_selection import _locations, _root
+from loom.file_selection import _ADDED_WRAPPERS, _locations, _root, needs_wrapper_order
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -18,15 +18,15 @@ if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog, _Declaration
     from loom.file_links import Link
 
-_ADDED = r"(?:i|we) (?:added|installed|registered|supplied|attached|configured)"
 _COLLECTION = re.compile(
-    rf"{_ADDED} (?:(?:several|multiple|some|two|three) )?"
+    rf"{_ADDED_WRAPPERS} (?:(?:several|multiple|some|two|three) )?"
     r"(?:(?:a chain|layers|a list|a set) of )?([a-z]+)(?: layers)?"
     r"(?: (?:to|in) (?:the|a|our|my) (?:pipeline|chain|stack))?"
 )
 _WRAP = re.compile(
     r"where do they (?:wrap|chain|decorate) (?:the )?(?:original )?([a-z]+)"
-    r"(?: function| method)?"
+    r"(?: function| method)?",
+    re.I,
 )
 _ORDER = re.compile(
     r"where (?:is (?:the |their )?(?:(?:nesting|wrapping|composition)(?: order)?|order) "
@@ -51,27 +51,17 @@ class Site(NamedTuple):
 
 
 def requested(catalog: FileCatalog, query: str) -> bool:
-    """Terms in comments cannot settle the order when the report asks about both ends."""
-    return (
-        len(query) <= 256
-        and re.match(_ADDED + " ", query, re.I) is not None
-        and len(re.findall(r"\bwhere\b", query, re.I)) == 2
-        and re.search(r"\b(?:wrap|chain|decorate|nesting|wrapping|composition)\b", query, re.I)
-        is not None
-        and re.search(r"\b(?:first|last)\b", query, re.I) is not None
-        and re.search(r"\b(?:outermost|innermost|outside|inside)\b", query, re.I) is not None
-        and all(m.path.endswith(".ts") for m in catalog._modules)
-    )
+    return needs_wrapper_order(query, (m.path for m in catalog._modules))
 
 
 def request(query: str, digest: _Digest) -> Order | None:
     if not (parts := actions(query)):
         return None
-    context, left, right = (part.lower() for part in parts)
+    context, left, right = parts
     if (
-        not (collection := _COLLECTION.fullmatch(context))
+        not (collection := _COLLECTION.fullmatch(context.lower()))
         or not (field := _WRAP.fullmatch(left))
-        or not (order := _ORDER.fullmatch(right))
+        or not (order := _ORDER.fullmatch(right.lower()))
         or (
             order[2]
             and order[2] not in ("layer", "wrapper", "step")
@@ -416,5 +406,5 @@ def site(candidates: tuple[Link, ...], roots: Mapping[str, Node], digest: _Diges
             if found:
                 return None
             collection, field = roles
-            found = Site(edge, Order(digest(_root(collection)), digest(field.lower()), outside))
+            found = Site(edge, Order(digest(_root(collection)), digest(field), outside))
     return found

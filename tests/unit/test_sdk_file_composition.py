@@ -313,6 +313,20 @@ def test_a_pronoun_matching_a_declaration_does_not_establish_order() -> None:
     }
     assert not _check(texts, _ASK.replace("first", "last"), names=names)
     assert _check(texts, names=names) == (_SETUP, _FOLD)
+    texts["src/types.tsx"] = "export type Message = any\n"
+    assert not _check(texts, _ASK.replace("first", "last"), names=names, read=False)
+
+
+def test_mixed_sources_cannot_bypass_the_link_or_the_read_budget() -> None:
+    texts = {**_SOURCE, "extra.py": "#" + "x" * 132_000}
+    assert not _check(texts, links=False, read=False)
+
+
+def test_the_property_name_is_case_sensitive() -> None:
+    setup = _SOURCE[_SETUP].replace("send", "Send").replace("channel.receive", "channel.send")
+    texts = {**_SOURCE, _SETUP: setup}
+    assert not _check(texts)
+    assert _check(texts, _ASK.replace("send", "Send")) == (_SETUP, _FOLD)
 
 
 @pytest.mark.parametrize("links,misleading", [(False, False), (False, True), (True, True)])
@@ -330,6 +344,25 @@ async def test_a_preview_cannot_bypass_the_link_or_nesting_order(
             _FOLD
         ].replace("steps.reduce", "steps.reduceRight")
         texts = {p: text.replace("combine", names[1]) for p, text in texts.items()}
+    await _check_preview(texts, names, _ASK, links=links)
+
+
+async def test_preview_names_alone_cannot_prove_the_order() -> None:
+    names = ("requestInterceptors", "sendMessage")
+    texts = {
+        path: text.replace("attach", names[0]).replace("combine", names[1])
+        for path, text in _SOURCE.items()
+    }
+    query = (
+        "We added several requestInterceptors. Where do they wrap the sendMessage method, "
+        "and where is the wrapping order set so the last wrapper is outermost?"
+    )
+    await _check_preview(texts, names, query, links=False)
+
+
+async def _check_preview(
+    texts: dict[str, str], names: tuple[str, str], query: str, *, links: bool
+) -> None:
     catalog = _catalog(texts, names=names, links=links)
     preview = {
         "as_of": {"status": "fresh", "commit": _REV},
@@ -358,13 +391,14 @@ async def test_a_preview_cannot_bypass_the_link_or_nesting_order(
     eager = catalog.with_sources(texts, expected_commit=_REV)
     deferred = catalog.defer_sources(read, expected_commit=_REV)
     assert eager and deferred
-    assert not eager.shortlist(_ASK, expected_commit=_REV)
+    assert not catalog.shortlist(query, expected_commit=_REV)
+    assert not eager.shortlist(query, expected_commit=_REV)
     if links:
         assert eager.shortlist(_ASK.replace("first", "last"), expected_commit=_REV) == (
             _SETUP,
             _FOLD,
         )
-    for local in (eager, deferred):
-        result = await client.file_selection(_ASK, namespace="source", sources=local)
+    for local in (None, eager, deferred):
+        result = await client.file_selection(query, namespace="source", sources=local)
         assert result.preview is preview and not result.shortlist
     read.assert_not_called()
