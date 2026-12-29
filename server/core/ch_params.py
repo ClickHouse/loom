@@ -8,8 +8,9 @@ does it); an `execute` keeps them in the URL, which holds 1 MiB at most
 statement that binds a list whole (keys to read, groups to order last) takes it in chunks
 that each fit, measured as the driver renders them. A list one statement must carry whole
 (the names a listing leaves out before its `LIMIT`) is bound in as many parameters as it
-needs, one term each (`none_of`, `one_of`, `has_one_of`, `any_one_of`), and so is a string
-longer than one field (`text`) and a tuple of such strings (`text_tuple`).
+needs, one term each (`none_of`, `one_of`, `has_one_of`, `any_one_of`) or one array joined
+from them (`array`), and so is a string longer than one field (`text`) and a tuple of such
+strings (`text_tuple`).
 
 A parameter is sent only when UTF-8 can encode every string it holds (`encodes`), and
 measuring one never raises on a string it cannot (`_utf8_len`), so the client is the one
@@ -218,6 +219,15 @@ def any_one_of[T](
     granule anyway."""
     terms, params = _terms(values, name, of, "arrayExists(v -> v IN ", f", {array})")
     return _joined(terms, "OR"), params
+
+
+def array[T](values: Sequence[T], name: str, *, of: str) -> tuple[str, dict[str, list[T]]]:
+    """SQL for `values` as one array, and its parameters, for a list one statement carries
+    whole: `{name:Array(of)}` when it fits one form field, the empty list included, else
+    `arrayConcat({name:Array(of)}, {name_1:Array(of)}, ...)` over the same parameters as
+    `none_of`, which hold the list in its order."""
+    terms, params = _terms(values, name, of, "")
+    return (terms[0] if len(terms) == 1 else f"arrayConcat({', '.join(terms)})"), params
 
 
 def text(value: str, name: str, *, limit: int = FIELD_BYTES) -> tuple[str, dict[str, str]]:
