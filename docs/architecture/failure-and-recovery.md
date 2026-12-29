@@ -1777,15 +1777,16 @@ share namespace names, user ids, session ids and memory keys, so a leak has some
 find, and every written text carries a sentinel naming its org and its write.
 
 The preload writes each org's memories, documents and turns, and a write of each kind in
-every scope erased while a fault holds; one the server refuses for its content, or for load
-for two minutes, fails the run. Then the writers and the readers send a request a second each over
-the four orgs, which the four CPUs of the runner answer while the workers run: past what
-they answer, the servers refuse most writes and the checks below have fewer acknowledged
-ones to judge. Before each kill of a store the gate sends twelve bulk writes over six
-seconds, so the kill cuts some, or on ClickHouse-only, where no server writes to replica 2,
-leaves parts it has yet to copy. Half of the reads of a key ask for one of its org's latest
-acknowledged writes, since a key drawn at random has seldom been written; the report counts,
-for each fault, the reads whose version the first check below judged (`key_reads_judged`).
+every scope erased while a fault holds; one the server refuses for its content, or for
+load for two minutes, fails the run. Then the writers and the readers send a request a
+second each over the four orgs, which the four CPUs of the runner answer while the workers
+run: past what they answer, the servers refuse most writes and the checks below have fewer
+acknowledged ones to judge. Before each kill of a store the gate sends twelve bulk writes
+over six seconds, so the kill cuts some, or on ClickHouse-only, where no server writes to
+replica 2, leaves parts it has yet to copy. Half of the reads of a key ask for one of its
+org's latest acknowledged writes, since a key drawn at random has seldom been written; the
+report counts, for each fault, the reads whose version the first check below judged
+(`key_reads_judged`).
 
 Each profile runs one fixed timeline with one seed, both recorded in its artifact with the
 build. The timelines and each phase's budget are in
@@ -1817,14 +1818,16 @@ The gate passes on zero violations of these checks:
   `committed: true`, reads back after the writers stop, unless a later acknowledged write, a
   covering erasure or the org's deletion removed it. A later version of the same text that
   the entity extractor wrote over it counts as that write, as its version history shows. A
-  write of unknown outcome is wholly present or wholly absent. During a fault a read of a
-  key returns the version acknowledged before it began or a later one, or reports the
-  shortfall in its `coverage` or `degraded`.
-  After the writers stop a keyed `memory.search` finds each of a sample of the keys, and of
-  the writes answered within 60 s of a fault, within 60 s of the first search answered;
-  searches refused for 120 s on end fail the check too. A write answered `pending` has
-  120 s more: a fault can lose the step that stores its search document
-  ([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)),
+  write of unknown outcome is wholly present or wholly absent, and one whose client or proxy stopped waiting may land after a
+  later one for as long as a server may still start it (600 s) and its insert's bound; the
+  last of a document's revisions is not told apart from such a one. During a fault a read of
+  a key returns the version acknowledged before it began or a later one, or reports the
+  shortfall in its `coverage` or `degraded`. After the writers stop a keyed `memory.search`
+  finds each of a sample of the keys, and of the writes answered within 60 s of a fault,
+  within 60 s of the first search answered; searches refused for 120 s on end fail the check
+  too. A write answered `pending` has 120 s more: a fault can lose the step that stores its
+  search document ([a verdict reached after the
+  answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)),
   and the embedding worker takes its row (by its orphan scan, or by filling a revision's
   stub once its hold ends) once it is 90 s old, the grace the gate's servers run with, on a
   pass at most 30 s later.
@@ -1885,10 +1888,13 @@ for it that a server took only after its heal or never, each contended erasure's
 status at the kill and the writes that saga met, the failover rebuild and reconcile times,
 and the copies of an erased write found outside the erasure's scope.
 
-A run that tested too little fails too (`unproven` in the report): a fault during which no
-write was acknowledged or left with an unknown outcome, or a run in which no read of a key
-owed an acknowledged version. F2's dropped answer is judged by its drop instead. A fault can
-refuse every read, so the reads judged during each fault are reported, not gated.
+A run that tested too little fails too (`unproven` in the report): a fault during which
+the deployment neither served nor lost a write, or a run in which no read of a key owed an
+acknowledged version. A write counts when it was open as the fault began and failed with a
+5xx, or was sent before the outage ended and was acknowledged or left with an unknown
+outcome, whichever server took it; one that was only refused does not. F2's dropped answer
+is judged by whether an insert met it instead. A fault can refuse every read, so the reads
+judged during each fault are reported, not gated.
 
 `census.py` holds one row per mechanism: what it protects, its code anchors, the tests that
 already cover it and the gate's cases in each profile that covers it.
@@ -1959,7 +1965,8 @@ rung without them. Each run names its orgs from its run id, since a cell keeps a
 run's; the org that creates them has no registry row, so setup stops with 404
 `ORG_NOT_FOUND` on a cell whose org registry is required. Setup reads the cell's
 workers-lease term, which F1b, F5 and F6 time against, and its documents, and refuses a cell
-holding less than 90% of the row's, or running fewer than the two web pods F4 needs. It
+holding less than 90% of the row's, or running, or able to
+scale down to, fewer than the two web pods F4 needs. It
 waits until the deliveries owed stop growing at the rung's load, and the run fails when
 that steady phase offered less than 95% of the row's rate of writes, searches or gets, or
 left more than 1% of its requests unanswered; the report gives each phase's rate per op.

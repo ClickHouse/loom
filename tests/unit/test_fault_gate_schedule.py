@@ -256,14 +256,17 @@ def test_clickhouse_only_runs_the_faults_its_mode_has_and_the_leakage_file_after
 def test_lite_kills_its_one_process_mid_write_and_restarts_it() -> None:
     names = [p.name for p in schedule.timeline(7, "lite")]
     assert names == ["setup", "preload", "F5", "quiesce", "oracle", "teardown"]
-    steps = [s.name for s in _phase("lite", "F5").steps]
-    assert steps.index("bulk_burst") < steps.index("kill_server")
+    phase = _phase("lite", "F5").steps
+    steps = [s.name for s in phase]
     assert steps.index("erase_during") < steps.index("kill_server")
     (kill,) = [s for s in _phase("lite", "F5").steps if s.name == "kill_server"]
     (restart,) = [s for s in _phase("lite", "F5").steps if s.name == "restart_killed"]
     assert kill.opens == restart.closes == "F5.lite"
-    # The kill waits for the erasures' saga rows, so it cuts a saga, not a request.
-    assert kill.after == "sagas_registered"
+    # A burst starts once the erasures have saga rows and ends at the kill, which then cuts
+    # a saga, not a request, and writes in flight.
+    before = phase[phase.index(kill) - 1]
+    assert (before.name, before.after) == ("bulk_burst", "sagas_registered")
+    assert before.at_s + before.args["spread_s"] == kill.at_s
 
 
 def test_each_profile_names_its_storage_and_no_other_modes_settings() -> None:
@@ -452,6 +455,30 @@ def test_the_hosted_timeline_fits_its_budgets_and_rebuilds_the_standby_first() -
     # Org deletion, compaction and the leakage file are the local rung's.
     steps = {s.name for p in phases for s in p.steps}
     assert not {"leakage", "suspend_and_delete_d", "restart_bc_reclaim"} & steps
+
+
+@pytest.mark.parametrize("profile", [*schedule.PROFILES, "hosted"])
+def test_an_outage_that_ends_before_its_heal_says_where(profile: str) -> None:
+    """A write acknowledged in between is served by a deployment that works again."""
+    ends = {
+        "wait_resumed",
+        "stop_loom",
+        "pass_holder",
+        "ch_pass",
+        "start_replica",
+        "start_both_replicas",
+        "rebuild_standby",
+    }
+    open_fault, restored = "", ""
+    for phase, step in _steps(profile):
+        open_fault = step.opens or open_fault
+        if step.restores:
+            assert step.restores == open_fault != restored, f"{phase}: {step}"
+            restored = step.restores
+        elif step.name in ends and open_fault:
+            assert restored == open_fault, f"{phase}: {step.name} ends {open_fault}'s outage"
+        if step.closes:
+            open_fault = ""
 
 
 @pytest.mark.parametrize("profile", ["postgres", "clickhouse"])

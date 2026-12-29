@@ -366,6 +366,14 @@ def test_a_document_holds_any_revision_still_open_when_the_last_was_sent() -> No
     _passes(world)
     world.writes.append(doc(32, 80.0, 80.3))
     _fails(world, "I1", "request 32")
+    # One whose client gave up may commit until a server's deadline; one a kill cut may not.
+    cut = doc(33, 70.0, 70.5)
+    cut.status = 0
+    world.writes.append(cut)
+    world.docs[(A, NS, uri)] = ReadBack(True, sentinels=(cut.sentinel,))
+    _fails(world, "I1", "request 32")
+    cut.given_up = True
+    _passes(world)
 
 
 def test_a_turn_that_stored_nothing_is_no_write() -> None:
@@ -393,6 +401,17 @@ def test_a_merge_whose_content_is_not_at_its_key_fails_and_one_found_there_passe
     world.readback[_ident("k-2")] = replace(
         world.readback[_ident("k-2")], sentinels=("fg:fg-a:2", merge.sentinel)
     )
+    _passes(world)
+
+
+def test_a_write_given_up_on_may_land_over_a_merge() -> None:
+    world = _world()
+    merge = _set(4, "k-9", at=80.0, verdict="merge", merged_into="k-3", version=0, memory_id="")
+    slow = _set(3, "k-3", at=0.0, answered=60.0, status=0, version=0, memory_id="")
+    world.writes += [slow, merge]
+    world.stored(slow, version=90_000_000_000)
+    _fails(world, "I1", "request 4")
+    slow.given_up = True
     _passes(world)
 
 
@@ -567,23 +586,6 @@ def test_a_covered_sentinel_served_from_a_row_outside_the_scope_is_a_copy() -> N
     doc = Hit(A, NS, "https://docs.example.com/fg-a/ns-1/k-9", 0, ("fg:fg-a:1",))
     world.reads.append(Read(60, "knowledge.search", A, 130.0, 130.5, hits=(doc,)))
     _passes(world)
-
-
-def test_residue_of_a_write_open_at_the_cut_is_noted() -> None:
-    """No erasure refuses a write a server admitted before it, so one whose client gave up
-    first may land once the saga is done. The rest of the scopes still count zero."""
-    world = _world()
-    e = _erased(world)
-    world.snapshot.residue[str(e.id)] = {"loom.memory": 1}
-    _fails(world, "I2", str(e.id))
-    late = _set(9, "k-9", at=e.t_send - 70.0, status=0, version=0, memory_id="")
-    late.user_id = e.value
-    late.answered, late.given_up = e.t_send - 10.0, True
-    world.writes.append(late)
-    _passes(world)
-    late.answered = e.t_send - 10_000.0
-    late.sent = late.answered - 60.0
-    _fails(world, "I2", str(e.id))
 
 
 def test_residue_in_a_quiet_scope_fails() -> None:

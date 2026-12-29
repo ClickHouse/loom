@@ -9,6 +9,7 @@ the embedder while no server runs."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import itertools
 import json
 import sys
@@ -33,6 +34,7 @@ from scripts.gates.testsupport.fault_gate.deployment import (
 )
 from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times, unproven, write_artifact
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Write
+from scripts.gates.testsupport.fault_gate.schedule import Phase, Step
 from scripts.gates.testsupport.fault_gate.workload import TIMEOUT_S, Workload
 from server.cli.journal_replay import PG_JOURNAL_RESTORED, REISSUE
 from server.cli.restore_report import text_path
@@ -195,41 +197,76 @@ def test_a_replica_short_of_the_only_entry_of_a_log_is_behind() -> None:
 
 
 def test_a_run_fails_on_a_fault_no_write_met_and_on_no_judged_read() -> None:
-    marks = [
-        ("F1a", "open", 10.0),
-        ("F1a", "heal", 20.0),
-        ("F3", "open", 30.0),
-        ("F3", "heal", 40.0),
-    ]
-    marks += [("F2.drop", "open", 50.0), ("F2.drop", "heal", 50.1)]
-    # An answer of unknown outcome is a write the fault met; a refusal is none, nor is a
-    # request no server received.
+    marks = [("F1a", "open", 10.0), ("F1a", "heal", 20.0), ("F3", "open", 30.0)]
+    marks += [("F3", "heal", 40.0), ("F2.drop", "open", 50.0), ("F2.drop", "heal", 50.1)]
+    # An answer that never came is a write the fault met; a refusal is none, nor is a request
+    # no server received.
     writes = [_write(1, 12.0, 0), _write(2, 32.0, 429), _write(4, 33.0, 503)]
     writes.append(_write(5, 34.0, 0, lost=False))
-    met = stop_times(marks, writes, [], [])
-    assert (met["F3"]["unknown_outcome"], met["F3"]["refused"]) == (0, 3)
-    unmet = "F3: no write was acknowledged or left unknown while it held"
-    assert unproven(met, 1) == [unmet]
-    assert unproven(met, 0) == [unmet, "no read of a key owed an acknowledged version"]
+    met = stop_times(marks, writes, [], [])["F3"]
+    assert (met["unknown_outcome"], met["refused"]) == (0, 3)
+    unmet = "F3: no write was served or lost while it held"
+    unread = "no read of a key owed an acknowledged version"
+    assert unproven(marks, {}, writes, [1.0]) == [unmet]
+    assert unproven(marks, {}, writes, []) == [unmet, unread]
+    served = [*writes, _write(3, 38.0, 200)]
+    assert unproven(marks, {}, served, [1.0]) == []
+    # One acknowledged after the outage, while the fault's heal waits for the recovery.
+    assert unproven(marks, {"F3": 35.0}, served, [1.0]) == [unmet]
+    # One the fault cut: open as it began, then failed.
+    cut = _write(6, 29.8, 503)
+    assert unproven(marks, {"F3": 35.0}, [*writes, cut], [1.0]) == []
+    # A server refuses for load without a fault too.
+    busy = dataclasses.replace(cut, code="OVERLOADED")
+    assert unproven(marks, {"F3": 35.0}, [*writes, busy], [1.0]) == [unmet]
 
-    def code(writes: list[Write], **report: Any) -> int:
-        ledger = SimpleNamespace(writes=writes, erasures=[])
-        runner = Runner(cast(Any, None), cast(Any, SimpleNamespace(ledger=ledger, judged=[1.0])), 1)
-        runner.marks = marks
-        runner.report |= report
-        return runner.exit_code()
 
-    served = [*writes, _write(3, 33.0, 200)]
-    assert code(writes) == 1 and code(served) == 0
-    assert code(served, overruns=["F3"]) == 1
-    assert code(served, oracles=[{"violations": ["I1"]}]) == 1
+async def test_a_write_after_the_step_that_ends_an_outage_does_not_prove_the_fault() -> None:
+    ledger = SimpleNamespace(writes=[], erasures=[])
+    workload = SimpleNamespace(phase="", churn=False, ledger=ledger, judged=[1.0])
+
+    class _Runner(Runner):
+        async def kill(self) -> None: ...
+
+        async def restore(self) -> None:
+            now = time.time()
+            ledger.writes.append(_write(1, now, 200, answered=now))
+
+        async def recover(self) -> None: ...
+
+    for restores, found in (("F8b", 1), ("", 0)):
+        ledger.writes.clear()
+        runner = _Runner(cast(Any, None), cast(Any, workload), 1)
+        steps = (
+            Step("kill", opens="F8b"),
+            Step("restore", restores=restores),
+            Step("recover", closes="F8b"),
+        )
+        await runner.run_phase(Phase("F8", 1, steps))
+        runner.judge_faults()
+        assert len(runner.report["unproven"]) == found
 
 
-async def test_a_drop_that_met_no_insert_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("report", "code"),
+    [
+        ({}, 0),
+        ({"overruns": ["F3"]}, 1),
+        ({"oracles": [{"violations": ["I1"]}]}, 1),
+        ({"unproven": ["F3"]}, 1),
+    ],
+)
+def test_the_exit_code_is_read_from_the_report(report: dict[str, Any], code: int) -> None:
+    runner = Runner(cast(Any, None), cast(Any, None), 1)
+    runner.report |= report
+    assert runner.exit_code() == code == runner.exit_code()
+
+
+async def test_a_drop_that_met_no_insert_is_unproven(monkeypatch: pytest.MonkeyPatch) -> None:
     async def no_sleep(_: float) -> None:
         return None
 
-    healed: list[bool] = []
+    healed: list[int] = []
     proxy = SimpleNamespace(drops=3)
 
     class _Runner(Runner):
@@ -237,16 +274,18 @@ async def test_a_drop_that_met_no_insert_fails(monkeypatch: pytest.MonkeyPatch) 
             return [proxy]
 
         async def ch_pass(self) -> None:
-            healed.append(True)
+            healed.append(proxy.drops)
 
     monkeypatch.setattr(asyncio, "sleep", no_sleep)
     runner = _Runner(cast(Any, None), cast(Any, None), 1)
     runner.drops = 3
-    with pytest.raises(GateError, match="F2.drop"):
-        await runner.wait_dropped()
+    await runner.wait_dropped()
+    missed = runner.report["unproven"][:]
     proxy.drops = 4
     await runner.wait_dropped()
-    assert healed == [True]
+    # The run goes on either way, so the proxies pass again.
+    assert healed == [3, 4] and len(missed) == 1
+    assert runner.report["unproven"] == missed
 
 
 def test_the_report_names_an_erasure_request_the_server_failed(tmp_path: Path) -> None:

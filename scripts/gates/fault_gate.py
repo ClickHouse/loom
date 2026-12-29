@@ -16,7 +16,8 @@ changes the gate. A full run takes up to an hour on Lite and two to four on the 
 phase has its budget (schedule.py), and their sum is within the job's timeout
 (schedule.JOB_TIMEOUT_MIN). The artifact directory holds the ledger, the timeline, the phase
 times, the logs and the report (report.json); the exit code is 0 on a pass, 1 on a violation,
-an overrun or a fault that tested nothing, 2 when setup or the harness failed.
+an overrun, a fault that tested nothing or no read of a key judged, 2 when setup or the
+harness failed.
 
 `--target hosted` runs the fault timeline against a Postgres-authority cell on hosted
 services at a rung of the validation ladder, at the load of its row in rungs.py, from a Job
@@ -103,6 +104,7 @@ async def _hosted(out: Path, run_id: str, seed: int, rung: rungs.Rung) -> int:
             if not limit.expired():
                 raise
             runner.report["overruns"].append(f"the run passed its {rung.job_timeout_min.value} min")
+        runner.judge_faults()
         code = runner.exit_code()
         runner.report["elapsed_min"] = round((time.monotonic() - start) / 60, 1)
     except (GateError, subprocess.TimeoutExpired) as e:
@@ -317,6 +319,7 @@ async def _main(
             code = 1 if problems else 0
         else:
             await _run(runner, phases)
+            runner.judge_faults()
             code = runner.exit_code()
         runner.report["elapsed_min"] = round((time.monotonic() - start) / 60, 1)
     except (GateError, subprocess.TimeoutExpired) as e:

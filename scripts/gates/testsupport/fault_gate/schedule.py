@@ -188,12 +188,15 @@ def gate_env(profile: str) -> dict[str, str]:
 class Step:
     """One step of a phase, run in order at `at_s` seconds from the phase's start or later
     (0: as soon as the step before it ends). `opens` names the fault it starts, `closes` the
-    fault it heals; `after` names an event the step waits for first."""
+    fault it heals. `restores` names the fault whose outage this step ends, where its heal
+    is a later step that waits for the recovery; `after` names an event the step waits for
+    first."""
 
     name: str
     at_s: float = 0.0
     opens: str = ""
     closes: str = ""
+    restores: str = ""
     after: str = ""
     args: Mapping[str, Any] = field(default_factory=dict)
 
@@ -243,7 +246,7 @@ def _postgres(victim: int) -> tuple[Phase, ...]:
                 Step("kill_primary", 16, opens="F1a"),
                 Step("promote"),
                 Step("switch_pg"),
-                Step("rebuild_standby", closes="F1a"),
+                Step("rebuild_standby", restores="F1a", closes="F1a"),
             ),
         ),
         Phase(
@@ -254,7 +257,7 @@ def _postgres(victim: int) -> tuple[Phase, ...]:
                 Step("kill_primary", 15, opens="F1b"),
                 Step("promote"),
                 Step("switch_pg"),
-                Step("stop_loom"),
+                Step("stop_loom", restores="F1b"),
                 Step("wait_two_terms"),
                 Step("read_replay_point"),
                 Step("rebuild_standby"),
@@ -286,7 +289,7 @@ def _postgres(victim: int) -> tuple[Phase, ...]:
                 ),
                 Step("stop_holder", 2),
                 Step("wait_new_term"),
-                Step("pass_holder"),
+                Step("pass_holder", restores="F6"),
                 Step("cont_holder", closes="F6"),
                 Step("check_stale_term_writes"),
             ),
@@ -308,11 +311,11 @@ def _postgres(victim: int) -> tuple[Phase, ...]:
                 Step("kill_replica", BURST_S, opens="F8a", args={"replica": 2}),
                 Step("switch_b_to_ch1"),
                 _erase(BURST_S + 5, "F8a"),
-                Step("start_replica", BURST_S + 60, args={"replica": 2}),
+                Step("start_replica", BURST_S + 60, restores="F8a", args={"replica": 2}),
                 Step("switch_b_back", after="replica_answers", closes="F8a"),
                 _burst(150),
                 Step("kill_both_replicas", 150, opens="F8b"),
-                Step("start_both_replicas", 180, closes="F8b"),
+                Step("start_both_replicas", 180, restores="F8b", closes="F8b"),
             ),
         ),
         Phase("quiesce 1", 10, (Step("quiesce"),)),
@@ -348,7 +351,7 @@ def _clickhouse(victim: int) -> tuple[Phase, ...]:
                 ),
                 Step("stop_holder", 2),
                 Step("wait_new_term"),
-                Step("pass_holder"),
+                Step("pass_holder", restores="F6"),
                 Step("cont_holder", closes="F6"),
             ),
         ),
@@ -363,11 +366,11 @@ def _clickhouse(victim: int) -> tuple[Phase, ...]:
                 _burst(BURST_S),  # leaves parts replica 2 has yet to copy
                 Step("kill_replica", BURST_S, opens="F8a", args={"replica": 2}),
                 _erase(BURST_S + 5, "F8a"),
-                Step("start_replica", BURST_S + 60, args={"replica": 2}),
+                Step("start_replica", BURST_S + 60, restores="F8a", args={"replica": 2}),
                 Step("wait_caught_up", closes="F8a", args={"fault": "F8a"}),
                 _burst(150),
                 Step("kill_both_replicas", 150, opens="F8b"),
-                Step("start_both_replicas", 180),
+                Step("start_both_replicas", 180, restores="F8b"),
                 Step("wait_caught_up", closes="F8b", args={"fault": "F8b"}),
             ),
         ),
@@ -420,13 +423,15 @@ def _lite(_: int) -> tuple[Phase, ...]:
             (
                 Step("bulk_burst", 0),
                 _erase(2, "F5"),
+                # Writes in flight for the kill: the first burst can end while the sagas
+                # register. Half a second, so the kill still finds the sagas running.
                 Step(
-                    "kill_server",
+                    "bulk_burst",
                     5,
-                    opens="F5.lite",
                     after="sagas_registered",
-                    args={"name": "A"},
+                    args={"calls": 2, "entries": 10, "spread_s": 0.5},
                 ),
+                Step("kill_server", 5.5, opens="F5.lite", args={"name": "A"}),
                 Step("restart_killed", closes="F5.lite"),
             ),
         ),
@@ -442,11 +447,11 @@ def _f2() -> Phase:
         5,
         (
             Step("ch_delay", 0, opens="F2.outage", args={"match": "INSERT", "delay_s": 60.0}),
-            Step("ch_pass", 60),
+            Step("ch_pass", 60, restores="F2.outage"),
             Step("wait_holds_released", 60, closes="F2.outage", args={"delay_s": 60.0}),
             Step("ch_delay", 125, opens="F2.late", args={"match": "INSERT", "delay_s": 8.0}),
             _erase(135, "F2"),
-            Step("ch_pass", 185),
+            Step("ch_pass", 185, restores="F2.late"),
             Step("wait_holds_released", 185, closes="F2.late", args={"delay_s": 8.0}),
             Step("drop_guarded_insert", 200, opens="F2.drop"),
             Step("wait_dropped", closes="F2.drop"),
@@ -487,9 +492,9 @@ def _f4(*, registry: bool) -> Phase:
             *first,
             Step("wait_holder"),
             Step("suspend_and_delete_d"),
-            Step("erase_f4", opens="F4.kill"),
+            Step("erase_f4"),
             Step("cut_erasure_statement"),
-            Step("kill_holder", 20),
+            Step("kill_holder", 20, opens="F4.kill"),
             Step("restart_killed", closes="F4.kill"),
             Step("restart_bc_reclaim", after="org_d_left_wait"),
             Step("wait_f4_done"),
@@ -543,7 +548,7 @@ def hosted(seed: int, oracle_min: float, lease_ttl_s: int) -> tuple[Phase, ...]:
             (
                 _erase(10, "F1a"),
                 Step("failover", 15, opens="F1a"),
-                Step("wait_resumed"),
+                Step("wait_resumed", restores="F1a"),
                 Step("wait_sync_standby", closes="F1a"),
             ),
         ),
@@ -552,7 +557,7 @@ def hosted(seed: int, oracle_min: float, lease_ttl_s: int) -> tuple[Phase, ...]:
             20,
             (
                 Step("failover", 15, opens="F1b"),
-                Step("stop_loom"),
+                Step("stop_loom", restores="F1b"),
                 Step("wait_two_terms"),
                 Step("read_replay_point"),
                 Step("wait_sync_standby"),
@@ -600,7 +605,7 @@ def hosted(seed: int, oracle_min: float, lease_ttl_s: int) -> tuple[Phase, ...]:
                     args={"store": "pg", "delay_s": 2.0 * lease_ttl_s},
                 ),
                 Step("wait_new_term"),
-                Step("pass_holder"),
+                Step("pass_holder", restores="F6"),
                 Step("wait_released", closes="F6", args={"delay_s": 2.0 * lease_ttl_s}),
             ),
         ),
@@ -619,7 +624,7 @@ def hosted(seed: int, oracle_min: float, lease_ttl_s: int) -> tuple[Phase, ...]:
             (
                 Step("cut_clickhouse", 0, opens="F8"),
                 _erase(5, "F8a"),
-                Step("ch_pass", 30, closes="F8"),
+                Step("ch_pass", 30, restores="F8", closes="F8"),
             ),
         ),
         Phase("quiesce 1", 0, (Step("quiesce"),)),
@@ -629,9 +634,9 @@ def hosted(seed: int, oracle_min: float, lease_ttl_s: int) -> tuple[Phase, ...]:
             30,
             (
                 Step("workload_start"),
-                Step("erase_f4", opens="F4.kill"),
+                Step("erase_f4"),
                 Step("cut_erasure_statement"),
-                Step("delete_eraser_pod", 20),
+                Step("delete_eraser_pod", 20, opens="F4.kill"),
                 Step("wait_pods_ready", closes="F4.kill"),
                 Step("wait_f4_done"),
             ),

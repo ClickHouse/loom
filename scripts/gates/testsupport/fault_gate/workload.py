@@ -35,9 +35,8 @@ AGENT = "fg"
 PERSON = ("Ana Ruiz", "ana.ruiz@example.com")
 OTHER = ("Ben Ortiz", "ben.ortiz@example.com")
 REQUESTER = "fault-gate"
-# Over every org. At 20 of each a runner's four CPUs were overloaded: the servers refused
-# nearly every request, so the run acknowledged fewer writes, not more. One of each leaves
-# room for a fault's catch-up and the searches `Workload._probe` adds once erasures complete.
+# Over every org: what a runner's four CPUs answer with room for a fault's catch-up and the
+# searches `Workload._probe` adds once erasures complete. Past it the servers refuse writes.
 WRITES_PER_S = 1.0
 READS_PER_S = 1.0
 # Requests one org may have in flight, so a stalled store does not pile up thousands.
@@ -53,6 +52,8 @@ TAKEN_S = 1800.0
 # How long after its answer was lost an erasure request may still get its row: a live server
 # waits 5 s for a saga's session (LOOM_PG_ACQUIRE_WAIT_MS), then writes it.
 LOST_S = 10.0
+# The client's errors for a request that never left it.
+_NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 # Documents in one of the preload's knowledge.bulk_add calls.
 DOCS_PER_CALL = 25
 # The chunks the server cuts one of those documents into.
@@ -89,8 +90,10 @@ class Answer:
     unknown: bool = False
     # The client's exception when no answer came (status 0), else what a refusal said.
     error: str = ""
-    # No connection was made, so no server has the request.
+    # The request never left the client, so no server has it.
     unsent: bool = False
+    # The client stopped waiting for an answer to a request it had sent.
+    timed_out: bool = False
     # The server says the same request can succeed later, whatever the status.
     retryable: bool = False
 
@@ -101,8 +104,10 @@ class Answer:
 
     @property
     def given_up(self) -> bool:
-        """Whether the client or a proxy stopped waiting, so a server may still run the call."""
-        return self.status in (0, 504) and not self.unsent
+        """Whether the client or a proxy stopped waiting, so a server may still run the call. A
+        504 of Loom's own has a code: its handler has ended. So has the process behind a cut
+        connection, which the gate's kills are."""
+        return self.timed_out or (self.status == 504 and not self.code)
 
     @property
     def lost(self) -> bool:
@@ -197,7 +202,8 @@ class Client:
                 "CONNECTION",
                 unknown=True,
                 error=f"{type(e).__name__}: {e}",
-                unsent=isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)),
+                unsent=isinstance(e, _NEVER_SENT),
+                timed_out=isinstance(e, httpx.TimeoutException) and not isinstance(e, _NEVER_SENT),
             )
         try:
             data = r.json()
@@ -713,8 +719,7 @@ class Workload:
         if e.accepted is None:
             return {"acknowledged": 0, "not_acknowledged": 0, "open": 0}
         stop = e.t_stop if e.t_stop is not None else float("inf")
-        # `accepted` is a whole second, rounded down.
-        since = e.accepted + 1.0
+        since = e.accepted_by()
         met = [w for w in self.ledger.writes if w.answered >= since and w.sent < stop]
         held = [w for w in met if e.holds(w)]
         acknowledged = sum(w.acknowledged() for w in held)
@@ -828,8 +833,7 @@ class Workload:
         """The saga can be an earlier send's, whose answer was lost: a write answered after its
         delete and before the last send is not the saga's to remove."""
         if e.accepted is not None:
-            # `accepted` is a whole second, rounded down.
-            e.t_send = max((t for t in sent if t < e.accepted + 1.0), default=sent[0])
+            e.t_send = max((t for t in sent if t < e.accepted_by()), default=sent[0])
 
     async def _speaker_body(self, org: str, e: Erasure) -> dict[str, Any]:
         namespace = schedule.NAMESPACES[0]

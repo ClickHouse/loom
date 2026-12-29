@@ -394,6 +394,17 @@ def test_setup_refuses_a_cell_with_one_web_pod(
         cell.setup()
 
 
+def test_setup_refuses_a_cell_that_can_scale_down_to_one_web_pod(
+    cell: hosted.HostedDeployment, kube: _Kube, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The writers stop before F4, so an idle cell can lose its second pod by then."""
+    monkeypatch.setattr(cell, "pg", lambda *_: 30)
+    hpa = {"metadata": {"name": "loom", "labels": _LABELS}, "spec": {"minReplicas": 1}}
+    kube.objects["horizontalpodautoscalers"] = [hpa]
+    with pytest.raises(hosted.GateError, match="raise its floor"):
+        cell.setup()
+
+
 async def test_f4_sends_its_erasures_alone_to_named_pods(
     cell: hosted.HostedDeployment, kube: _Kube, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -402,6 +413,15 @@ async def test_f4_sends_its_erasures_alone_to_named_pods(
     both contended sagas are registered."""
     runner = _runner(cell, tmp_path)
     sent: list[tuple[str, str, str | None]] = []
+    order, pods_of = [], cell.eraser_pods
+
+    def choose() -> Any:
+        order.append("choose")
+        return pods_of()
+
+    # The floors go up first, so no named pod is scaled away before its kill.
+    monkeypatch.setattr(cell, "pin_hpa", lambda: order.append("pin"))
+    monkeypatch.setattr(cell, "eraser_pods", choose)
 
     def erase(scope_type: str, org: str, value: str, **kw: Any) -> None:
         sent.append((scope_type, org, kw.get("server")))
@@ -420,7 +440,7 @@ async def test_f4_sends_its_erasures_alone_to_named_pods(
     monkeypatch.setattr(runner, "_contend", contend)
     try:
         await runner.erase_f4()
-        assert runner.eraser == "loom-web-a"
+        assert runner.eraser == "loom-web-a" and order == ["pin", "choose"]
         pods = {"eraser": "http://10.0.0.1:7777", "eraser 2": "http://10.0.0.2:7777"}
         assert runner.wl.named == pods
         assert runner.wl.urls == {"A": cell.url}
