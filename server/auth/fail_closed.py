@@ -15,9 +15,11 @@ from typing import Any
 
 from server.core import request_work
 from server.core.background import bounded_gather, close_unstarted
+from server.core.request_work import note_unreadable as note_unreadable
 
-# Kept in `request_work`, so a read below the auth layer notes a failure too
-# (`request_work.note_unreadable`, which `public_grants.serves` calls).
+# One note for every layer: `note_unreadable` and its flag live in `request_work`, so a read
+# below the auth layer notes a failure too (`public_grants.serves`); the auth layer's checks
+# call it from here.
 _unreadable = request_work.unreadable_read
 
 
@@ -80,12 +82,6 @@ def reset() -> None:
     """Forget any failed read noted so far: at a request's start (a batch's
     earlier entry may have left one set) and before one access decision."""
     _unreadable.set(False)
-
-
-def note_unreadable() -> None:
-    """A read the current check needs failed, and it carries on as if the
-    read found nothing."""
-    _unreadable.set(True)
 
 
 def unreadable() -> bool:

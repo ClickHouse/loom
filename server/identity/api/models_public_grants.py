@@ -1,8 +1,10 @@
 """org.set_public_grants / org.public_grants — wire models.
 
 An org admin turns the org's grants to `public` on (or back off): while off, which is
-the default, no collection is granted to `public` and no repository's audience grants
-name it, and the public grants already stored open nothing until the switch is on again.
+the default, an op that adds a grant to `public` is refused (`grants.create`,
+`code.repo.set_access` adding it), a repository list that keeps a stored `public` is
+accepted, an operator entry's `public` is stored, and every public grant stored opens
+nothing until the switch is on again.
 """
 
 from __future__ import annotations

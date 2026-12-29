@@ -581,8 +581,9 @@ too: no removal entry is decided on a guess.
 `updated_at`) and counts the grants to `public` as stored, whether the switch serves them
 or not: `collections`, the collections that hold a live grant to `public`, and
 `repositories`, the repositories whose stored audience grants name it, a restricted
-repository's too though it serves none; either is null when it could not be counted. An org admin reads and turns off the switch; turning it on takes an org admin on a
-token their principal uses themselves, or a platform admin, as a public grant does.
+repository's too though it serves none; either is null when it could not be counted. An
+org admin reads and turns off the switch; turning it on takes an org admin on a token
+their principal uses themselves, or a platform admin, as a public grant does.
 
 ```bash
 loom call org.public_grants org=acme

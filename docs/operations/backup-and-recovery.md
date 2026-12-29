@@ -245,8 +245,8 @@ content backup takes hours.
 
 A backup layout names which group's backups hold each table. Layout 0 is every path with
 no `-g`, as each build before the first move wrote; from layout 1 the governance backups
-hold `loom.namespace_label_settings` too, and from layout 2 `loom.org_public_grants`, and the
-content backups keep holding both.
+hold `loom.namespace_label_settings` too, and from layout 2 `loom.org_public_grants`, and
+the content backups keep holding both.
 `loom backup restore` reads the layout from each path and takes every table from one path:
 the label settings from the governance path where its layout holds them, else from the
 content path. Any set of paths of one head restores the label settings, whichever build

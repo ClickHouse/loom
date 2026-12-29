@@ -69,6 +69,8 @@ def switches(monkeypatch: pytest.MonkeyPatch) -> _Switches:
     table = _Switches()
     monkeypatch.setattr(repo, "_default_client", lambda: table)
     monkeypatch.setattr(ch, "get_client", lambda: table)
+    # the orgs whose unread switch was logged, as a fresh process holds them
+    monkeypatch.setattr(public_grants, "_unread_logged", set())
     return table
 
 
@@ -540,22 +542,27 @@ async def test_a_repository_granted_to_public_serves_no_one_while_off(
 ) -> None:
     """Fails when a repository whose audience grants name `public` is served to an audience
     while the org's public grants are off, when the other grants asked with it stop
-    serving, or when the switch's answer does not count it."""
+    serving, when the switch's answer does not count it, or when an audience read loads
+    the org's stored rows more than once."""
     asked: list[frozenset[str]] = []
+    loads: list[str] = []
 
-    async def granted(org: str, wanted: frozenset[str]) -> frozenset[str]:
+    async def granted(org: str, wanted: frozenset[str], rows: Any) -> frozenset[str]:
+        assert rows is stored
         asked.append(wanted)
         return frozenset({"repo-" + g.split(":")[-1] for g in wanted})
 
     stored = {"repo-public": Stored((PUBLIC,), "op", 1, "")}
 
     async def stored_rows(org: str) -> dict[str, Stored]:
+        loads.append(org)
         return stored
 
     monkeypatch.setattr(repo_audience, "_granted", granted)
     monkeypatch.setattr(repo_audience, "stored_rows", stored_rows)
     assert await repo_audience.granted_namespaces(ORG, [PUBLIC]) == frozenset()
     assert await repo_audience.granted_namespaces(ORG, ["group:eng", PUBLIC]) == {"repo-eng"}
+    assert loads == [ORG, ORG]
     assert (await _read()).repositories == 1
     await _set(True)
     assert await repo_audience.granted_namespaces(ORG, ["group:eng", PUBLIC]) == {
@@ -575,7 +582,7 @@ async def test_an_org_whose_repositories_grant_no_public_never_reads_the_switch(
     async def stored_rows(org: str) -> dict[str, Stored]:
         return {"repo-eng": Stored(("group:eng",), "op", 1, "")}
 
-    async def granted(org: str, wanted: frozenset[str]) -> frozenset[str]:
+    async def granted(org: str, wanted: frozenset[str], rows: Any) -> frozenset[str]:
         return frozenset({"repo-eng"}) if "group:eng" in wanted else frozenset()
 
     monkeypatch.setattr(repo_audience, "stored_rows", stored_rows)
