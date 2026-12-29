@@ -1046,8 +1046,9 @@ open, when a turn or a passage is among its candidates; and the consistency chec
 The premise check (`LOOM_MEMORY_ASK_PREMISE_CHECK`) reads no passage and no raw turn: it
 leaves out a pinned or verified fact the window shows as its source passage, since the
 pin or the attestation is on the fact's own text, and a turn that joined the window as a
-hit, since its key names no stored row. The other model calls of the ask, the premise
-check among them, are cached under the request's `llm_cache` and the rules of the
+hit, since its key is made for the hit and a pin on a memory row stored under the same
+key is no pin on the turn. The other model calls of the ask, the premise check among
+them, are cached under the request's `llm_cache` and the rules of the
 [response cache](../../architecture/llm-architecture.md#response-cache).
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per

@@ -170,12 +170,12 @@ class MemoryAskInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     precedents: bool | None = None
     # Exact-prompt LLM response cache for the synthesis-path calls, except a
     # call whose prompt holds a raw session turn, a source passage (`bodies:
-    # "source"`), `recent_messages` or a run's notes, and the judge of an ask
-    # that sent one. A cached call is read from loom.llm_response_cache by the
-    # sha256 of its full prompt before the provider is called; the evidence is
-    # in the key, so a changed memory misses by construction. A raw session
-    # turn here is one that joined the pool as a hit or is read beside the
-    # window. None = the deployment default
+    # "source"`), `recent_messages` or a run's notes, and the consistency
+    # judge of an ask that sent one. A cached call is read from
+    # loom.llm_response_cache by the sha256 of its full prompt before the
+    # provider is called; the evidence is in the key, so a changed memory
+    # misses by construction. A raw session turn here is one that joined the
+    # pool as a hit or is read beside the window. None = the deployment default
     # (LOOM_MEMORY_ASK_LLM_CACHE_DEFAULT, scoped by
     # LOOM_MEMORY_ASK_LLM_CACHE_NAMESPACES); False forces provider calls (a
     # bench measuring synthesis itself), True opts in for this call.

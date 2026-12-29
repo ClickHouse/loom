@@ -119,8 +119,9 @@ async def _check_premise(run: _AskRun, *, llm: Any, llm_cheap: Any) -> tuple[Any
     shows as its source passage (`bodies: "source"`) is left out: the pin or the
     attestation is on the fact's own text, which such a hit does not hold, and none binds
     the passage. A raw session turn that joined the window as a hit is left out too: its
-    key names no stored row, so a pin on a memory row stored under that key is no pin on
-    the turn (`synthesis._unkeyed_hit`). So the check's prompts hold memory rows alone."""
+    key is made for the hit and is not the key of a row the turn is stored in, so a pin on
+    a memory row a writer stored under the same key is no pin on the turn
+    (`synthesis._unkeyed_hit`). So the check's prompts hold memory rows alone."""
     search_input, _settings = run.search_input, run.settings
     premise = _ac_premise_default()
     premise_rows: list[Any] = []

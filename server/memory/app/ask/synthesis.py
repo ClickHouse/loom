@@ -783,16 +783,12 @@ def _window_keys_scope(memories: list[Any]) -> Any:
 _TURN_HIT_SOURCES: Final = frozenset({"pending", "evidence"})
 
 
-def _shown_as_passage(m: Any) -> bool:
-    """Whether the hit shows its source passage in place of its own text (`bodies:
-    "source"`): the mark `payload._expand_source_bodies` leaves on it."""
-    return bool((getattr(m, "score_components", None) or {}).get("source_body"))
-
-
 def _unkeyed_hit(m: Any) -> bool:
     """Whether a pool hit prints text its key does not name: a raw session turn
-    (`_TURN_HIT_SOURCES`) or a fact shown as its source passage (`_shown_as_passage`)."""
-    return str(getattr(m, "source", "") or "") in _TURN_HIT_SOURCES or _shown_as_passage(m)
+    (`_TURN_HIT_SOURCES`), or a fact shown as its source passage in place of its own text
+    (`bodies: "source"`), by the mark `payload._expand_source_bodies` leaves on it."""
+    shows_passage = bool((getattr(m, "score_components", None) or {}).get("source_body"))
+    return shows_passage or str(getattr(m, "source", "") or "") in _TURN_HIT_SOURCES
 
 
 def _holds_unkeyed_text(memories: list[Any], *blocks: str) -> bool:

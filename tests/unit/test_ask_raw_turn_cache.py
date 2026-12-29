@@ -9,8 +9,9 @@ not-recorded second reading, the source turns of the deep pass, the request's re
 turns, the run's notes) under none. The deep pass's selector and the answer's judge are
 calls of the same ask: the selector is uncached when a candidate is a turn or a fact shown
 as its passage, the judge once a synthesis of its ask sent such a prompt. The premise
-check leaves out a trusted row shown as its passage, so its prompt holds memory rows
-alone. It and any other call read and write the cache."""
+check leaves out a trusted row shown as its passage and a turn that joined the window as
+a hit, so its prompt holds memory rows alone. It and any other call read and write the
+cache."""
 
 from __future__ import annotations
 
@@ -43,6 +44,8 @@ ANSWER = "Your favorite color is blue [m1]."
 NOT_RECORDED = "The memories do not record the hallway's color [m1]."
 VERDICT = '{"label": "entailed", "p_entail": 0.9, "p_contradict": 0.0}'
 NO_CONFLICT = '{"conflict": false}'
+# The turn of a batch still waiting for extraction that `_a_waiting_batch` serves.
+WAITING_TURN = PendingTurn("q1", "s1", 0, "user", TURN, 2.0)
 
 
 @pytest.fixture
@@ -78,8 +81,7 @@ def _a_waiting_batch(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """A turn of a batch still waiting for extraction joins the pool as a hit."""
 
     async def stage(*_a: Any, **_k: Any) -> list[Any]:
-        turn = PendingTurn("q1", "s1", 0, "user", TURN, 2.0)
-        return pending_hits([turn], namespace="ns")
+        return pending_hits([WAITING_TURN], namespace="ns")
 
     monkeypatch.setattr(pool, "_pending_evidence_stage", stage)
     return {}
@@ -404,8 +406,7 @@ async def test_the_premise_check_reads_no_turn_hit_and_is_cached(
     beside it is checked by its own text, in a call that is cached. Fails when the check
     reads the turn hit's key, which prints the turn under its trusted heading."""
     monkeypatch.setattr(settings, "memory_ask_premise_check", True)
-    turn = PendingTurn("q1", "s1", 0, "user", TURN, 2.0)
-    turn_key = pending_hits([turn], namespace="ns")[0].memory_key
+    turn_key = pending_hits([WAITING_TURN], namespace="ns")[0].memory_key
     trust_reads = _pinned(cache, monkeypatch, turn_key, *pinned_rows)
     _replies(prec_env, *[NO_CONFLICT] * checked, ANSWER)
     out = await _ask(precedents=False, **_a_waiting_batch(monkeypatch))

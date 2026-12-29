@@ -26588,14 +26588,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       where stored answers are on); N-1 stores one under a key that hashes the turns and
       serves it to an ask that sends the same ones, so the same ask can be answered from
       the store on an N-1 replica and by a model call on N, and N serves none of the rows
-      N-1 stored for such asks: each stays until the table's TTL, 30 days after it was
-      written, or until a delete of one of the memory keys it lists. Every other model
-      call of an ask is cached by both builds under one key. Once every replica runs N, a
-      call N keeps out of the cache reads none of the rows N-1 stored for these calls:
-      each row expires by the table's TTL, at a merge once 7 days have passed since it was
-      written, and an erasure of the asking request's namespace deletes it before that on
-      either build. No operator step is needed. After a rollback N-1 caches these calls
-      and serves the rows it stored that have not expired; a rollback needs no step.
+      N-1 stored for such asks: each stays until a merge once 30 days have passed since it
+      was written, or until a user erasure or `memory.redact` of one of the memory keys it
+      lists, or an erasure of its namespace. Every other model call of an ask is cached by
+      both builds under one key. Once every replica runs N, a call N keeps out of the
+      cache reads none of the rows N-1 stored for these calls: each row expires by the
+      table's TTL, at a merge once 7 days have passed since it was written, and an erasure
+      of the asking request's namespace deletes it before that on either build. No
+      operator step is needed. After a rollback N-1 caches these calls and serves the rows
+      it stored that have not expired; a rollback needs no step.
       `tests/unit/test_ask_raw_turn_cache.py` and
       `tests/unit/test_memory_ask_precedents.py` check N's side, and the mixed-version
       gate does not check this rule.
