@@ -2517,10 +2517,18 @@ Read one in full with loom_memory_get (namespace and key are in the brackets).
   plan, including those from a server without `local_read` support.
   It never includes the source in this pointer. `Trace the call path from checkout to persist`
   asks for a static path and points at its first call site if the server returns one.
+  For a Python dispatcher, try “Which files define the direct caller of
+  `choose_job`, `choose_job` itself, and the handler it selects?” The hook
+  asks `code.callers` once and lists the three files in call order only when
+  one direct caller and one literal key lead to a handler at the indexed
+  revision. The caller line marks the call site. This static evidence cannot
+  establish which handler ran.
   To see definitions in call order, ask “Which functions are on the call path
   from open_cart to save_item?” The hook asks for a path without source text.
   It gives names, definition lines and call sites only if both endpoints and every
   call site agree with the returned path and all locations fit the same budget.
+  Short paths label each definition with `line` and each call with `calls_at`.
+  Longer ones use a line of text to keep all the steps together.
   A static path is a candidate to verify in the checkout. Runtime dispatch
   can differ.
   For a Python traceback, try “A traceback says line 7 raised

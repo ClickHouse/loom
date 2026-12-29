@@ -51,6 +51,10 @@ class World:
         self.store_down = False
         self.keys_down = False
         self.marks_down = False
+        # The orgs where more pairs name the email than the directory read takes.
+        self.over_bound: set[str] = set()
+        # The orgs whose revocations cannot be written.
+        self.store_down_in: set[str] = set()
         self.revoked: list[tuple[str, str, str, datetime | None]] = []
         # The sign-in state's single-use marks: key -> when it expires.
         self.marks: dict[str, int] = {}
@@ -85,9 +89,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def revoke_in_org(
         org: str, subject: str, *, by: str, reason: str = "", at: datetime | None = None
     ) -> list[Any]:
-        if w.store_down:
+        if w.store_down or org in w.store_down_in:
             raise BackendUnavailableError("down", operation="revocation")
         w.revoked.append((org, subject, by, at))
+        if org in w.over_bound:
+            raise aliases.TooManySpellings
         return []
 
     def counted(*, outcome: str) -> None:
@@ -380,6 +386,34 @@ def test_keys_or_stores_that_cannot_be_read_answer_a_retryable_503(world: World,
     setattr(world, down, True)
     r = _push(_event(world))
     assert (r.status_code, r.headers["Retry-After"]) == (503, "30")
+    assert world.outcomes == ["unavailable"] and world.marks == {}
+
+
+def test_an_email_past_the_directory_reads_bound_is_revoked_in_every_org_and_retried(
+    world: World,
+) -> None:
+    world.held = {"acme", "globex"}
+    world.over_bound = {"acme"}
+    r = _push(_event(world))
+    # An hour, not an outage's half minute: each delivery repeats the revocation.
+    assert (r.status_code, r.headers["Retry-After"]) == (503, "3600")
+    # The org past the bound is revoked in, and the org after it still is.
+    assert [org for org, *_ in world.revoked] == ["acme", "globex"]
+    assert world.outcomes == ["unavailable"] and world.marks == {}
+
+
+def test_a_store_that_fails_after_an_org_past_the_bound_answers_as_an_outage(
+    world: World,
+) -> None:
+    """Fails when a listed org whose revocations cannot be written, after an org past the
+    directory read's bound, is answered with the bound's retry hint or marks the event:
+    the outage is the answer, and the delivery after it revokes in both orgs."""
+    world.held = {"acme", "globex"}
+    world.over_bound = {"acme"}
+    world.store_down_in = {"globex"}
+    r = _push(_event(world))
+    assert (r.status_code, r.headers["Retry-After"]) == (503, "30")
+    assert [org for org, *_ in world.revoked] == ["acme"]
     assert world.outcomes == ["unavailable"] and world.marks == {}
 
 

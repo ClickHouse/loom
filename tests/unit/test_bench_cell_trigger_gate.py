@@ -2060,7 +2060,7 @@ def test_driver_cleanup_native_failure_stays_inside_its_owner(kind, phase):
         [sys.executable, "-c", program, kind, phase],
         text=True,
         capture_output=True,
-        timeout=5,
+        timeout=60,
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr

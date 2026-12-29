@@ -488,6 +488,38 @@ def test_unread_holds_refuse_the_request(gate: dict[str, Any]) -> None:
         asyncio.run(hold_waits.require_holds_rollout("o", "namespace", "legal"))
 
 
+def test_a_user_id_past_the_spellings_read_refuses_the_request_with_nothing_recorded(
+    gate: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`erasure.request` of a user id that more pairs of handle and address name than the
+    spellings read takes answers 409 `too_many_spellings` with what to do next, before the
+    saga begins: no ledger row, journal entry or audit row is written."""
+    from server.auth.aliases import TooManySpellings
+    from server.auth.context import set_current_auth
+    from server.core.errors import PreconditionFailedError
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app import handlers
+
+    async def past_the_read(_org: str, _user: str) -> list[str]:
+        raise TooManySpellings
+
+    begun: list[Any] = []
+
+    async def begin(*a: Any, **_k: Any) -> Any:
+        begun.append(a)
+        raise AssertionError("the saga began")
+
+    monkeypatch.setattr(saga_steps, "folded_spellings", past_the_read)
+    monkeypatch.setattr(handlers, "begin_erasure", begin)
+    set_current_auth(None)
+    request = ErasureRequestInput(org="o", scope_type="user_id", scope_value="u", requester="a")
+    with pytest.raises(PreconditionFailedError) as e:
+        asyncio.run(handlers.handle_erasure_request(request))
+    assert e.value.extra["reason"] == "too_many_spellings"
+    assert "`loom claim-release`" in e.value.message and "nothing is recorded" in e.value.message
+    assert begun == []
+
+
 # ---- the people of documents, under each filter ----
 
 

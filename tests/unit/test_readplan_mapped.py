@@ -381,7 +381,7 @@ async def test_an_answer_reads_through_the_mapping_only_for_the_bots_own_token(
     caller_auth = _bot_auth(token_id="t1", **caller)
     with request_declaration({"headers": [(b"x-loom-session-protection", b"v1")]}):
         token, _ = await runtime.answer_token(
-            caller_auth, "acme", ("docs",), ["docs"], mirrored=True
+            caller_auth, "acme", ("docs",), ["docs"], mirrored=True, jti=runtime.answer_jti()
         )
     world.auth = verify_token(token)
     assert world.auth.reads_as_bot is as_bot

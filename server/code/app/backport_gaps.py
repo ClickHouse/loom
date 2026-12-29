@@ -10,7 +10,9 @@ range read on the key prefix) or every branch's, gaps first, the fixes a
 per verdict and per branch, the pass's stamps, and `stale` when no pass has written the
 trunk or the last one is older than two intervals. Every branch namespace is authorized
 first, fail closed (the same read gate the other fan-outs share); rows of a branch the
-configuration no longer names are not served.
+configuration no longer names are not served. Over a trunk whose tracker reads Loom's
+store, which the pass skips, the handler reads no row of the table and answers no row, zero
+counts, empty stamps and `stale`.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ from server.code.api.models_history import CodeBackportGapsOutput
 from server.code.app.backport import resolve_branches
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.app.spans import code_span, set_code_span_attributes
-from server.code.store.backport_gaps import CodeBackportGapsRepo, GapRow
+from server.code.store.backport_gaps import CodeBackportGapsRepo, GapRow, GapStats
 from server.core.datetimes import naive_utc_now
 from server.settings import settings
 from server.tracker.domain import backport as bp
@@ -100,6 +102,7 @@ def is_stale(last: datetime | None, *, now: datetime) -> bool:
 
 async def handle_code_backport_gaps(input: Any) -> Any:
     from server.code.app import search_fanout as fanout
+    from server.code.app.index.packs import stored_tracker_rows_unread
 
     require_code_intel()
     started = time.monotonic()
@@ -113,11 +116,15 @@ async def handle_code_backport_gaps(input: Any) -> Any:
     branch_ns = [b for b, _ in branches]
     if branch_ns:
         await fanout.authorize(org, branch_ns, op="code.backport_gaps")
+    # the nightly pass writes no row of a trunk whose tracker reads Loom's store
+    unread = await stored_tracker_rows_unread(org, ns)
     now = naive_utc_now()
     since = now - timedelta(days=int(input.days))
     repo = CodeBackportGapsRepo()
     with code_span("backport_gaps.read", seeds=len(branch_ns)):
-        if wanted and branch_ns:
+        if unread or not branch_ns:
+            raw = []
+        elif wanted:
             raw = await repo.rows_for_branch(
                 org,
                 ns,
@@ -126,7 +133,7 @@ async def handle_code_backport_gaps(input: Any) -> Any:
                 wanted_only=bool(input.wanted_only),
                 limit=int(input.limit),
             )
-        elif branch_ns:
+        else:
             raw = await repo.rows_for_namespace(
                 org,
                 ns,
@@ -135,9 +142,7 @@ async def handle_code_backport_gaps(input: Any) -> Any:
                 limit=int(input.limit),
                 branches=branch_ns,
             )
-        else:
-            raw = []
-        stats = await repo.namespace_stats(org, ns)
+        stats = GapStats(0, 0, None, None) if unread else await repo.namespace_stats(org, ns)
     allowed = set(branch_ns)
     rows = rank_rows([wire_row(r) for r in raw if str(r.get("branch_namespace") or "") in allowed])
     rows = rows[: int(input.limit)]

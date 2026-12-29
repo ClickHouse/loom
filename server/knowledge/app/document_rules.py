@@ -72,6 +72,10 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
+# The content leases this module takes (the fault gate's census reads it): none. Its rules
+# lease guards a namespace's rules row, which no content shard holds.
+LEASE_KINDS: tuple[str, ...] = ()
+
 RULES_LEASE_TTL_S = 30  # not a setting: one read and one insert
 RULES_LEASE_WAIT_S = 5  # not a setting: another setter of the same namespace
 RULES_UNREAD_RETRY_S = 5  # not a setting: the wait an unread rules row answers

@@ -30,9 +30,12 @@ async def rewrite(
     turn_map: TurnMap | None = None,
 ) -> bool:
     """Write `row` again with `content`, `description` and `metadata` over the version
-    read, as the sync writes it: its title, tags and access list kept, its source class
-    and review route the sync's, a discussion's copy embedded on the discussion path,
-    its stored vectors reused. `hidden` and `turn_map` are on `content`; None carries
+    read, as the sync writes it: its title, tags and access list kept, its review route
+    the sync's, a discussion's copy embedded on the discussion path, its stored vectors
+    reused. It is stamped `imported`, as the sync's writes declare, and is an internal
+    rewrite: one that changes the copy's text, or is over a copy that stores no class
+    Loom knows, stores `imported`, and one that keeps the text keeps the class the copy
+    stores (`writes._stored_class`). `hidden` and `turn_map` are on `content`; None carries
     the head's when the text is the same. A write whose publication waits is committed:
     the publication worker publishes it. Whether it landed: False when another write
     moved the head since the read, which derived the copy. Raises as the write path
