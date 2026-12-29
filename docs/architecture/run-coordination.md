@@ -690,7 +690,9 @@ left out and counted in `hidden`.
 any link read: a run's goal and decisions are not filtered by user, so a narrowed token
 reads no link and lists no run. It then requires the repository registry to have been
 read, takes the namespace's repository id and calls `linked_runs`; a failure, an unread
-registry included, is noted `<op>: runs_unread` and the answer serves without runs.
+registry included, is noted `<op>: runs_unread` and the answer serves without runs. A
+`code.review_brief` call does not reach it with the registry unread: it answers the
+registry's 503 before it holds a brief to list runs for.
 `code.history` (`server/code/app/symbol/history.py`) reads the runs of a page's pull
 requests once, at most five a pull request, with no checks or decisions: beside the
 review read for a path or symbol lookup, and after the number reads for `numbers`.

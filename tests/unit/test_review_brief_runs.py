@@ -3,8 +3,9 @@ summaries, requirement coverage, checks and decisions, on merged and open briefs
 The rationale cites their decisions as `run_rows`, deduplicated against its path rows and
 among themselves, and neither its verdict nor a token budget reads them; the reading
 order's steps carry path rows only. The runs are read beside the rationale and the reading
-order; a narrowed token, an unreadable run, an unread repository registry and a failed
-read add nothing. A narrowed token's rationale reads no decision row either."""
+order; a narrowed token, an unreadable run and a failed read add nothing, and an unread
+repository registry answers the registry's refusal with no stored brief read. A narrowed
+token's rationale reads no decision row either."""
 
 from __future__ import annotations
 

@@ -138,7 +138,7 @@ async def refresh_overrides(*, force: bool = False) -> bool:
     except Exception as e:  # noqa: BLE001 — keep the last snapshot
         degradations.partial("tracker", "binding_overrides_unread", e)
         log.warning("qa bindings: override refresh failed, keeping %d: %s", len(_OVERRIDES), e)
-    # a read that failed, or one `forget_links` discarded: held only if an earlier one is
+    # a failed read answers by an earlier one; a read `forget_links` discarded leaves none held
     return _OVERRIDES_AT > -math.inf
 
 
