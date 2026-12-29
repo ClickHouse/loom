@@ -156,12 +156,15 @@ class Warehouse:
     shards, and `search`, a read-only service that takes every search statement and merges
     nothing, and the least and the most replicas its autoscaling is set to, a record no
     process reads. A single-service warehouse names one endpoint in both: that service
-    merges and takes every search."""
+    merges and takes every search. `cloud_service` is the ClickHouse Cloud service whose
+    backups hold the warehouse's storage, '' for a warehouse whose shards Loom backs up
+    (docs/architecture/content-shards.md#backups)."""
 
     name: str
     writer: str
     search: str
     search_replicas: tuple[int, int] = (1, 1)
+    cloud_service: str = ""
 
 
 @dataclass(frozen=True)
@@ -349,11 +352,14 @@ async def register_warehouse(
     search: str,
     *,
     search_replicas: tuple[int, int] = (1, 1),
+    cloud_service: str = "",
 ) -> Warehouse:
     """Register warehouse `name` with the endpoints (`host:port`) of its writer service,
     `writer`, and its read-only search service, `search`, and records the least and the
     most replicas the search service's autoscaling is set to. A single-service warehouse
-    names its one endpoint in both, and its one service's replicas."""
+    names its one endpoint in both, and its one service's replicas. `cloud_service` names
+    the ClickHouse Cloud service whose backups hold the warehouse; without one, Loom backs
+    up its shards."""
     if not name:
         raise ShardRefused("a warehouse needs a name")
     if not (_endpoint(writer) and _endpoint(search)):
@@ -363,15 +369,16 @@ async def register_warehouse(
         raise ShardRefused("a search service's replicas are at least 1, the most no fewer")
     await w.conn.execute(
         "INSERT INTO loom.content_warehouses "
-        "(warehouse, services, search_replicas_min, search_replicas_max) "
-        "VALUES ($1, $2, $3, $4)",
+        "(warehouse, services, search_replicas_min, search_replicas_max, cloud_service) "
+        "VALUES ($1, $2, $3, $4, $5)",
         name,
         [writer, search],
         least,
         most,
+        cloud_service,
     )
     await w.bump("", REGISTRY_KIND)
-    return Warehouse(name, writer, search, (least, most))
+    return Warehouse(name, writer, search, (least, most), cloud_service)
 
 
 async def register_shard(
@@ -415,7 +422,7 @@ async def register_shard(
 
 
 _SHARD_COLUMNS = "shard, kind, org, warehouse, database, state, target_bytes"
-_WAREHOUSE_COLUMNS = "warehouse, services, search_replicas_min, search_replicas_max"
+_WAREHOUSE_COLUMNS = "warehouse, services, search_replicas_min, search_replicas_max, cloud_service"
 
 
 def _shard(row: Mapping[str, Any]) -> Shard:
@@ -1042,7 +1049,9 @@ def _warehouse(row: Mapping[str, Any]) -> Warehouse:
     # length raises, as only `register_warehouse` writes one.
     writer, search = row["services"]
     replicas = (int(row["search_replicas_min"]), int(row["search_replicas_max"]))
-    return Warehouse(str(row["warehouse"]), str(writer), str(search), replicas)
+    return Warehouse(
+        str(row["warehouse"]), str(writer), str(search), replicas, str(row["cloud_service"])
+    )
 
 
 async def registry() -> _Registry:

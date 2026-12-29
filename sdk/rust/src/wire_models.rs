@@ -1688,6 +1688,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     ("decision.pr_block", true, true, &["namespace", "org"], &[]),
+    (
+        "decision.purge_orphaned",
+        false,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
     ("hypothesis.record", true, false, &["namespace", "org"], &[]),
     (
         "requirement.record",
@@ -9095,6 +9102,8 @@ pub struct GraphNode {
     pub cut: Option<NodeCut>,
     #[serde(default = "default_graph_node_live")]
     pub live: Option<EntityLive>,
+    #[serde(default = "default_graph_node_access")]
+    pub access: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -12795,6 +12804,12 @@ pub struct MemoryGetOutput {
         deserialize_with = "present_value"
     )]
     pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub access: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -49911,6 +49926,73 @@ impl DecisionPrecedentsInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<DecisionPrecedentsOutput>, crate::CallFailure> {
         client.call("decision.precedents", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DecisionPurgeOrphanedOutput {
+    pub count: Integer,
+    #[serde(default = "default_decision_purge_orphaned_output_capped")]
+    pub capped: bool,
+    pub preview_sha256: String,
+    #[serde(default = "default_decision_purge_orphaned_output_queued")]
+    pub queued: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DecisionPurgeOrphanedInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub preview_sha256: Option<String>,
+}
+impl Default for DecisionPurgeOrphanedInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl DecisionPurgeOrphanedInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            preview_sha256: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
+        self.preview_sha256 = Some(preview_sha256.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<DecisionPurgeOrphanedOutput>, crate::CallFailure> {
+        client.call("decision.purge_orphaned", &self, options).await
     }
 }
 
@@ -106450,6 +106532,12 @@ pub struct MemoryBulkGetOutputMemoryGetOutput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub access: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub coverage: Option<Option<Coverage>>,
@@ -113739,6 +113827,8 @@ pub struct MemoryGetByIdOutput {
     pub memory_id: String,
     #[serde(default = "default_memory_get_by_id_output_namespace")]
     pub namespace: String,
+    #[serde(default = "default_memory_get_by_id_output_access")]
+    pub access: String,
     #[serde(default = "default_memory_get_by_id_output_agent")]
     pub agent: String,
     #[serde(default = "default_memory_get_by_id_output_user_id")]
@@ -114582,6 +114672,8 @@ pub struct MemoryHistoryOutput {
     pub coverage: Option<Coverage>,
     #[serde(default = "default_memory_history_output_decision_versions")]
     pub decision_versions: Vec<DecisionVersionOut>,
+    #[serde(default = "default_memory_history_output_access")]
+    pub access: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -117734,6 +117826,12 @@ pub struct MemoryListEntry {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub access: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub memory_id: Option<String>,
     #[serde(
         default,
@@ -117992,6 +118090,8 @@ pub struct MemoryListOutput {
     pub truncated: bool,
     #[serde(default = "default_memory_list_output_rows_read")]
     pub rows_read: Integer,
+    #[serde(default = "default_memory_list_output_next_mirror_cursor")]
+    pub next_mirror_cursor: Option<String>,
     #[serde(default = "default_memory_list_output_total")]
     pub total: Integer,
     #[serde(default = "default_memory_list_output_today")]
@@ -118226,6 +118326,12 @@ pub struct MemoryListInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub mirror_cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub count_only: Option<bool>,
@@ -118415,6 +118521,7 @@ impl MemoryListInput {
             source_trace: None,
             limit: None,
             offset: None,
+            mirror_cursor: None,
             count_only: None,
             preview_chars: None,
             sort_by: None,
@@ -118578,6 +118685,14 @@ impl MemoryListInput {
     }
     pub fn offset(mut self, offset: impl Into<Integer>) -> Self {
         self.offset = Some(offset.into());
+        self
+    }
+    pub fn mirror_cursor(mut self, mirror_cursor: impl Into<String>) -> Self {
+        self.mirror_cursor = Some(Some(mirror_cursor.into()));
+        self
+    }
+    pub fn mirror_cursor_null(mut self) -> Self {
+        self.mirror_cursor = Some(None);
         self
     }
     pub fn count_only(mut self, count_only: bool) -> Self {
@@ -128030,6 +128145,8 @@ pub struct MemoryTimelineEntry {
     pub namespace: String,
     #[serde(default = "default_memory_timeline_entry_source_class")]
     pub source_class: String,
+    #[serde(default = "default_memory_timeline_entry_access")]
+    pub access: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

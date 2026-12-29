@@ -147,6 +147,66 @@ def test_ast_boundaries_keep_literals_and_ignore_comments_strings_and_nested_own
     assert facts.calls == {(17, "choose"), (19, "regular")}
 
 
+@pytest.mark.parametrize(
+    ("path", "source", "form", "key"),
+    [
+        ("a.py", 'def run():\n    getattr(obj, # property\n        "send")', "reflection", "send"),
+        ("a.py", 'def run():\n    getattr( # receiver\n        "obj", name)', "reflection", ""),
+        ("a.py", 'def run():\n    __import__( # pkg\n        "jobs")', "dynamic_import", "jobs"),
+        ("a.py", 'def run():\n    table[ # key\n        "send"]()', "keyed_dispatch", "send"),
+        ("a.ts", 'function run() { Reflect.get(obj, /* name */ "send"); }', "reflection", "send"),
+        ("a.js", 'function run() { Reflect.get(/* obj */ "obj", key); }', "reflection", ""),
+        ("a.js", 'function run() { Reflect.get(...args, "fallback"); }', "reflection", ""),
+        ("a.js", 'function run() { import(/* chunk */ "jobs"); }', "dynamic_import", "jobs"),
+        ("A.java", 'void run() { Foo.class.getMethod(/* name */ "send"); }', "reflection", "send"),
+        (
+            "a.cpp",
+            'template<typename... Args> auto run(Args... args) { return py::getattr(/* params */ args..., "fallback"); }',
+            "reflection",
+            "",
+        ),
+        (
+            "a.cpp",
+            'auto run() { return py::getattr(obj, /* property */ "send"); }',
+            "reflection",
+            "send",
+        ),
+    ],
+)
+def test_boundary_keys_require_the_right_argument_or_subscript(
+    path: str, source: str, form: str, key: str
+) -> None:
+    lines = source.splitlines()
+    facts = inspect_body(edit_row("id", "run", path, end_line=9 + len(lines)), source)
+    (site,) = facts.boundaries
+    assert (site["form"], site["key"]) == (form, key)
+    offset = 1 if path.endswith(".py") else 0
+    assert (site["line"], site["snippet"]) == (10 + offset, lines[offset])
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        'table["send",]()',
+        'table["send", name]()',
+        'table["send", # extra\n        name]()',
+        'table["""send"""]()',
+        r'table["s\x65nd"]()',
+        r'getattr(obj, "s\x65nd")',
+        r'__import__("j\x6fbs")',
+        'getattr(*args, "fallback")',
+    ],
+)
+def test_unsupported_literal_keeps_the_boundary_without_a_key(call: str) -> None:
+    source = f"def run():\n    {call}"
+    facts = inspect_body(
+        edit_row("id", "run", "a.py", end_line=9 + len(source.splitlines())), source
+    )
+    (site,) = facts.boundaries
+    assert site["line"] == 11 and site["snippet"] == "    " + call.splitlines()[0]
+    assert site["key"] == "" and "selection" not in site
+
+
 async def test_path_keeps_direction_and_prefers_compiler_at_the_call(graph):
     graph.node("start", "    log()\n    return middle()")
     graph.node("middle", "    return sink()")

@@ -170,7 +170,12 @@ def _choose(pages: list[_Excerpt]) -> tuple[tuple[str, tuple[int, ...]], ...]:
 
 
 def _display_files(
-    namespace: str, preview: Mapping[str, Any], commit: str, *, org: str = ""
+    namespace: str,
+    preview: Mapping[str, Any],
+    commit: str,
+    *,
+    org: str = "",
+    test_hits: bool = False,
 ) -> dict[str, str]:
     """Validate the preview and scope before asking for caller-owned text."""
     if (
@@ -183,7 +188,7 @@ def _display_files(
         or preview.get("has_more")
     ):
         return {}
-    files = _checked_files(namespace, preview)
+    files = _checked_files(namespace, preview, test_hits=test_hits)
     if not files or preview["as_of"]["commit"] != commit:
         return {}
     rows = preview["results"]

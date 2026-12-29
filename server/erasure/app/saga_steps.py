@@ -29,9 +29,15 @@ from typing import Any, Final
 from server.auth import alias_rows, aliases, namespace_labels, namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
 from server.code.app.index import erasing
+from server.code.app.index.entry_lock import check_held
 from server.code.app.index.retire import code_tables_keyed_by_namespace, refresh_code_views
 from server.core import grant_cache, keyed_hash, leases, pg, pg_groups
-from server.core.ch import decision_reads, own_write_reads, sequential_reads
+from server.core.ch import (
+    checked_attempts,
+    decision_reads,
+    own_write_reads,
+    sequential_reads,
+)
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BackendUnavailableError, caller_text
@@ -628,15 +634,19 @@ async def _step_recompute_kinds_of_user(org: str, user_id: str) -> int:
 
 async def _step_delete_code_links_by_user(org: str, user_id: str) -> int:
     """The user's code links, erased under the link worker's queue lease, which every
-    cursor write is under: no pass then publishes a cursor it read before the erasure."""
+    cursor write is under: no pass then publishes a cursor it read before the erasure.
+    Nor does the step send a write once it lost the lease: under Postgres it deletes the
+    other versions of a cursor, one a worker wrote since among them."""
     async with queue_lease(wait_s=_LINK_PASS_WAIT_S):
-        return await memory_steps.delete_code_links_by_user(org, user_id)
+        with checked_attempts(check_held):
+            return await memory_steps.delete_code_links_by_user(org, user_id)
 
 
 async def _step_delete_code_links_by_ns(org: str, namespace: _NS) -> int:
     """The namespace's code links, as `_step_delete_code_links_by_user`."""
     async with queue_lease(wait_s=_LINK_PASS_WAIT_S):
-        return await memory_steps.delete_code_links_by_namespace(org, namespace)
+        with checked_attempts(check_held):
+            return await memory_steps.delete_code_links_by_namespace(org, namespace)
 
 
 async def _step_delete_living_documents_by_user(org: str, user_id: str) -> int:

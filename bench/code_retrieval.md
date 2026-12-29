@@ -111,17 +111,20 @@ first-hit rank, with zero for a miss. The summaries include every task. They giv
 mean estimated response tokens and nearest-rank p50 and p95 cumulative request latency.
 Group prediction rows by repository and language to compare the same cohorts.
 
-The prediction's `first_gold` records how many tool calls, milliseconds and
-estimated reply tokens it took to reach any expected file. A single reply
-can name several files. A file at rank three can therefore be a first-call
-hit. A miss has no first-hit values. Revision drift invalidates an earlier hit.
-The full trace still includes later requests, even on failure.
+The prediction records two milestones. `first_gold` measures calls, elapsed
+milliseconds and estimated reply tokens through the first expected file.
+`all_gold` measures the same costs through the last distinct expected file.
+A single reply can reach both milestones, even if another file ranks first.
+For a task that needs a handler and a helper, finding just the handler
+earns a first hit and leaves `all_gold` null. Later revision drift clears
+both milestones. The full trace still includes later requests and failures.
 
-The summary reports hit and miss counts. Its first-hit percentiles cover hits
-only. For `calls_per_hit` and `estimated_tokens_per_hit`, count through the
-first hit on each successful trace, add the attempted work on every miss and
-divide by the number of hits. No hits leaves these ratios null. Compare the
-same tasks at equal coverage and check partial replies separately. These
+The summary gives hit and miss counts for each milestone. Percentiles cover
+hits only. For `calls_per_hit`, `ms_per_hit` and `estimated_tokens_per_hit`,
+count work through the milestone on successful traces, add the attempted
+work on every miss and divide by the number of hits. No hits leaves these
+ratios null. Compare the same tasks at equal coverage and check partial
+replies separately. File coverage alone cannot verify an answer. These
 estimates cover tool replies. Use [paired cost](code_cost.md) and
 [service charges](code_service.md) for the bill.
 

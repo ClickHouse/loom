@@ -281,7 +281,9 @@ from server.memory.app import (
     decision_gates,
     decision_lineage_links,
     decision_lineage_write,
+    decision_mirror,
     decision_moves,
+    decision_orphans,
     decision_people_read,
     decision_purge,
     decision_sample,
@@ -2541,6 +2543,31 @@ async def _decision_move_reads(client: _SettingsRecorder) -> None:
     assert any("toString(status) AS state FROM loom.memory_records" in sql for sql in sent), sent
 
 
+async def _orphaned_decisions(client: _SettingsRecorder) -> None:
+    """A collection's orphaned decisions, counted for its admins' worklist entry, read to
+    the first one for a count-only read, listed by id for the purge, and the purge's read
+    of its keys again under the same predicate, then its two reads of their edges, which
+    choose the edges it marks and what it answers queued. The predicate answers one
+    orphaned decision, so the edge reads run."""
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        await _SettingsRecorder.query_all(client, sql, params, settings)
+        orphaned = "AS r INNER JOIN" in " ".join(sql.split())
+        return [{"memory_id": "m1", "memory_key": "decision:a"}] if orphaned else []
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        patch.setattr(decision_mirror, "item_mirror", AsyncMock(return_value="acl-m"))
+        patch.setattr(decision_orphans.namespace_write_marks, "touch", lambda *_, **__: None)
+        await decision_orphans.count("acme", "team")
+        await decision_orphans.any_orphaned("acme", "team")
+        await decision_orphans.ids("acme", "team")
+        await decision_orphans.mark("acme", "acl-m", ["decision:a"])
+    assert len(client.sent) == 6, client.sent
+
+
 async def _decision_sample_rows(client: _SettingsRecorder) -> None:
     """Whether a decision sample lists a precision item, or releases a claim on it: the
     read of the sampled rows by id, which locates their keys and reads those keys' heads."""
@@ -3093,6 +3120,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "duplicate preview": _duplicate_preview,
     "decision purge reads": _decision_purge_reads,
     "decision move reads": _decision_move_reads,
+    "orphaned decisions": _orphaned_decisions,
     "decision sample rows": _decision_sample_rows,
     "decision sample admitted documents": _decision_sample_admitted_documents,
     "derived purge reads": _derived_purge_reads,

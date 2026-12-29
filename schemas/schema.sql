@@ -2265,7 +2265,7 @@ CREATE TABLE IF NOT EXISTS loom.content_batch_logs
 ENGINE = MergeTree
 PARTITION BY toDate(written_at)
 ORDER BY (org_id, ns_id, writer_bucket, head_version, kind)
-TTL toDateTime(written_at) + toIntervalDay(8)
+TTL toDateTime(written_at) + toIntervalDay(9)
 SETTINGS non_replicated_deduplication_window = 1000, ttl_only_drop_parts = 1, index_granularity = 8192;
 
 -- loom.content_screen_terms

@@ -463,18 +463,22 @@ async def _deactivate_over_scim(email: str, monkeypatch: pytest.MonkeyPatch) -> 
 
 async def _forget_scim_user(w: World, uid: str, email: str) -> None:
     """Remove the SCIM user and its revocations: neither names the org the run purges."""
+    from server.auth import pg_revocation
     from server.auth.revocation import SCIM_PREFIX
     from server.core import governance_journal, pg
 
     with governance_journal.ungoverned("the test's own SCIM user removed"):
         if pg.enabled():
             await pg.execute("DELETE FROM loom.scim_users WHERE id = $1", uid)
-        else:
-            await w.ch.execute(
-                "ALTER TABLE loom.scim_users DELETE WHERE id = {id:String} "
-                "SETTINGS mutations_sync = 2",
-                params={"id": uid},
+            await pg.execute(
+                "DELETE FROM loom.revoked_tokens WHERE kind = $1 AND key = $2",
+                *pg_revocation.split(SCIM_PREFIX + email),
             )
+            return
+        await w.ch.execute(
+            "ALTER TABLE loom.scim_users DELETE WHERE id = {id:String} SETTINGS mutations_sync = 2",
+            params={"id": uid},
+        )
         await w.ch.execute(
             "ALTER TABLE loom.revoked_tokens DELETE WHERE jti = {jti:String} "
             "SETTINGS mutations_sync = 2",
