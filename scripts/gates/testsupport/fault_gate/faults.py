@@ -192,9 +192,10 @@ class Runner:
 
     async def _registered_sagas(self) -> dict[str, str]:
         """The status of each saga this phase asked for, by scope type, once all have one, or
-        until a request that no server took is `refused` (`Workload._request`): its last send
-        and its last list read may each take TIMEOUT_S."""
-        bound = TAKEN_S + RESEND_S + 2 * TIMEOUT_S
+        until a request that no server took is `refused` (`Workload.erase`): the wait for the
+        writes in flight before it, its last send and its last list read may each take
+        TIMEOUT_S."""
+        bound = TAKEN_S + RESEND_S + 3 * TIMEOUT_S + 10
         end = time.monotonic() + bound
         while True:
             erasures = self.wl.ledger.erasures[self.erasures_from :]

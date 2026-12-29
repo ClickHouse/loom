@@ -1864,7 +1864,8 @@ acknowledged version. A write counts when it was open as the fault began and fai
 5xx other than a refusal for capacity (such as `OVERLOADED`), or was sent before the outage
 ended and was acknowledged or left with an unknown outcome, whichever server took it; one
 that was only refused does not. F2's dropped answer is judged by whether an insert met it
-instead. A fault can refuse every read, so the reads judged during each fault are reported,
+instead. F4's kill is listed too when the server that ran the erasures no longer held the
+workers lease. A fault can refuse every read, so the reads judged during each fault are reported,
 not gated.
 
 `census.py` holds one row per mechanism: what it protects, its code anchors, the tests that

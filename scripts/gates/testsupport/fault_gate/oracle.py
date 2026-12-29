@@ -433,7 +433,7 @@ def invariant_1(
     heads = snapshot.pg_heads if two_stores else snapshot.ch_heads[0]
     for ident, ws in by_ident.items():
         _memory_key(ident, ws, readback, heads.get(ident), erasures, deleted, report)
-    _elsewhere(writes, readback, by_ident, erasures, deleted, report)
+    _elsewhere(writes, readback, heads, by_ident, erasures, deleted, report)
     _unknown_requests(writes, readback, by_ident, erasures, deleted, report)
     _documents(writes, docs, erasures, deleted, report)
     for w in writes:
@@ -459,17 +459,7 @@ def _memory_key(
     if _shielded(last, erasures, deleted):
         return
     rb = readback.get(ident, ReadBack(found=False))
-    # A write still open when `last` was sent may have landed after it, above `since`;
-    # below it, the open write landed first and `last` is lost.
-    opened = open_after(ws, last)
-    # A pending write's version is drawn after its send; open_after allows 1 s of slack.
-    since = last.version or (last.sent - 1.0) * 1e9
-    later = rb.found and rb.version > since
-    if later and set(rb.sentinels) & {u.sentinel for u in opened}:
-        return
-    # bulk_get reports a deleted key as missing; its head gives the tombstone's version.
-    tombstoned_later = head is not None and head[2] and head[1] > since
-    if not rb.found and tombstoned_later and any(u.op == "memory.delete" for u in opened):
+    if _landed_over(rb, head, open_after(ws, last), last):
         return
     if last.op == "memory.delete":
         if rb.found:
@@ -486,6 +476,20 @@ def _memory_key(
         report.add("I1", request_ref(last), "the stored version does not hold its text")
     elif last.row_status in FLAGGED and rb.status != last.row_status:
         report.add("I1", request_ref(last), f"stored {last.row_status}, read back as {rb.status!r}")
+
+
+def _landed_over(
+    rb: ReadBack, head: tuple[str, int, bool] | None, opened: Sequence[Write], w: Write
+) -> bool:
+    """Whether the key holds one of `opened`, the writes still open when `w` was sent, above
+    `w`; below it, the open write landed first and `w` is lost."""
+    # A pending write's version is drawn after its send; open_after allows 1 s of slack.
+    since = w.version or (w.sent - 1.0) * 1e9
+    if rb.found:
+        return rb.version > since and bool(set(rb.sentinels) & {u.sentinel for u in opened})
+    # bulk_get reports a deleted key as missing; its head gives the tombstone's version.
+    tombstoned_later = head is not None and head[2] and head[1] > since
+    return tombstoned_later and any(u.op == "memory.delete" for u in opened)
 
 
 def order(w: Write) -> float:
@@ -506,6 +510,7 @@ def _overwritten(ident: Ident, w: Write, writes: Sequence[Write]) -> bool:
 def _elsewhere(
     writes: Sequence[Write],
     readback: Mapping[Ident, ReadBack],
+    heads: Mapping[Ident, tuple[str, int, bool]],
     by_ident: Mapping[Ident, list[Write]],
     erasures: Sequence[Erasure],
     deleted: set[str],
@@ -530,13 +535,10 @@ def _elsewhere(
         if any(_overwritten(i, w, writes) for i in idents):
             continue
         found = {i: readback.get(i, ReadBack(False)) for i in idents}
-        # A write to that key still open when `w` was sent may have landed on it since, as in
-        # `_memory_key`.
-        since = w.version or (w.sent - 1.0) * 1e9
+        # A write to that key still open when `w` was sent may have landed on it since.
         if any(
-            rb.version > since and u.sentinel in rb.sentinels
+            _landed_over(rb, heads.get(i), open_after(by_ident.get(i, ()), w), w)
             for i, rb in found.items()
-            for u in open_after(by_ident.get(i, ()), w)
         ):
             continue
         if not any(w.sentinel in rb.sentinels for rb in found.values()):
