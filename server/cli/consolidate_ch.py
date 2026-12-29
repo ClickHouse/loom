@@ -50,6 +50,9 @@ NOT_CARRIED: Mapping[str, str] = {
     # holds the values in clear: a copied record would join none written here, and a person
     # erasure here would not match its person keys.
     "entity_records": "keyed under the source's entity hash key: each comes back when rewritten",
+    # Keyed by the numeric org ids of the source's content directory, which stays behind
+    # (`consolidate_pg.LEFT_BEHIND`): the same id can be another org's here.
+    "content_term_stats": "the term statistics of the source's content shards, under its org ids",
     # `entity_pairs` is copied: keyed by org and address, it holds admins' decisions, and
     # no erasure step reads a decided pair's person keys, which stay under the source's key.
 }

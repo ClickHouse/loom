@@ -1,18 +1,21 @@
 """A new source's decision mining default: the origin of each kind and declared shape,
 the switch an add or a first assignment stores with none sent (on only for an origin
-`knowledge_mine_decisions_default_origins` lists) or with that default sent, the
-answer's `applied` entry naming the setting, the reason stored with the source's mining
-options, a later assignment with none sent keeping the stored switch, one that sends
-another storing it as an admin's and one that sends the stored switch keeping its
-reason, and the mining options an add sends: stored beside the reason once every process
-mines within them, and refused before any probe for a source never mined, a field both
-sent and reset or a selection field the kind does not record."""
+`knowledge_mine_decisions_default_origins` lists, and never for a rolling source) or with
+that default sent, the answer's `applied` entry naming the setting or the rolling reason,
+the reason stored with the source's mining options, a later assignment with none sent
+keeping the stored switch, one that sends another storing it as an admin's and one that
+sends the stored switch keeping its reason, a mirrored assignment's default and switch
+waiting for every process to mine a per-item document, and the mining options an add
+sends: stored beside the reason once every process mines within them, and refused before
+any probe for a source never mined, a field both sent and reset or a selection field the
+kind does not record."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError
@@ -20,13 +23,17 @@ from pydantic import ValidationError
 from server.auth import machines
 from server.core.decision_origins import RELEASED_DEFAULT_ORIGINS, STRATUM_ORIGINS
 from server.core.errors import BadConfigError, LoomServerError, OverloadedError
+from server.core.read_envelope import Applied
 from server.knowledge.app import assigned_sources as assigned
+from server.knowledge.app import collection_wide_ack
 from server.knowledge.app import sources as app
 from server.knowledge.domain import mining
+from server.knowledge.domain.kinds import Exposure
 from server.knowledge.domain.mail_guard import SHAPE as EMAIL_SHAPE
 from server.knowledge.domain.mining_defaults import (
     ORIGIN_LISTED,
     ORIGIN_NOT_LISTED,
+    ROLLING,
     SET_BY_ADMIN,
     Choice,
     applied,
@@ -38,16 +45,25 @@ from server.knowledge.domain.mining_defaults import (
     stored_reason,
 )
 from server.knowledge.domain.source_controls import Controls, StoredControls, defaults
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
+from server.memory.domain.decision_scope import DECISION_SCOPE_MIGRATION
 from server.settings import Settings, settings
 from server.settings._live import coerce, is_live
 from tests.unit.test_assigned_source import _assign, _preview, _refusal
 from tests.unit.test_assigned_source import registry as registry  # the fixture
-from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
+from tests.unit.test_knowledge_sources import ACK, ATTESTED, NS, ORG, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 
 SETTING = "knowledge_mine_decisions_default_origins"
 PAGES = {"page_ids": ["01234567-89ab-cdef-0123-456789abcdef"]}
+# What a page store add's dry run finds the source exposes, read from no upstream.
+NOTHING = Exposure((), more_roots=0, other=0, counted=0, complete=True, roots_digest="")
+
+
+def _mining(out: Any) -> list[Applied]:
+    """The `applied` entries of an add's answer `out` that name the mining switch: a page
+    store add no person acknowledges names its due acknowledgement beside them."""
+    return [a for a in out.applied if a.field == "mine_decisions"]
 
 
 @pytest.mark.parametrize(
@@ -101,16 +117,36 @@ def test_a_sent_switch_equal_to_the_origin_s_default_holds_by_it() -> None:
     assert applied(choose("chat", True, refused=False, listed=())) == []
 
 
+def test_a_rolling_source_defaults_off_even_for_a_listed_origin_and_an_admin_turns_it_on() -> None:
+    listed = ("document",)
+    assert choose("document", None, refused=False, listed=listed, rolling=True) == Choice(
+        False, ROLLING
+    )
+    # Sent off, the default, it holds by being rolling, as a default sent back does.
+    assert choose("document", False, refused=False, listed=listed, rolling=True) == Choice(
+        False, ROLLING, False
+    )
+    assert choose("document", True, refused=False, listed=(), rolling=True) == Choice(
+        True, SET_BY_ADMIN, True
+    )
+    assert shown_reason(ROLLING, False, rolling=True) == ROLLING
+    assert shown_reason(ROLLING, True, rolling=True) == SET_BY_ADMIN
+    assert stored_reason({"default_reason": ROLLING}) == ROLLING
+    # Attested since its add: no longer rolling, the default it took holds no reason.
+    assert shown_reason(ROLLING, False, rolling=False) == ""
+    assert shown_reason(ROLLING, True, rolling=False) == SET_BY_ADMIN
+
+
 def test_a_default_reason_the_switch_no_longer_has_reads_as_set_by_an_admin() -> None:
     assert stored_reason({"default_reason": ORIGIN_LISTED}) == ORIGIN_LISTED
     assert stored_reason({"default_reason": "later"}) == ""
     assert stored_reason({}) == "" and stored_reason({"default_reason": ["x"]}) == ""
-    assert shown_reason(ORIGIN_LISTED, True) == ORIGIN_LISTED
-    assert shown_reason(ORIGIN_LISTED, False) == SET_BY_ADMIN
-    assert shown_reason(ORIGIN_NOT_LISTED, False) == ORIGIN_NOT_LISTED
-    assert shown_reason(ORIGIN_NOT_LISTED, True) == SET_BY_ADMIN
-    assert shown_reason(SET_BY_ADMIN, False) == SET_BY_ADMIN
-    assert shown_reason("", True) == ""
+    assert shown_reason(ORIGIN_LISTED, True, rolling=False) == ORIGIN_LISTED
+    assert shown_reason(ORIGIN_LISTED, False, rolling=False) == SET_BY_ADMIN
+    assert shown_reason(ORIGIN_NOT_LISTED, False, rolling=False) == ORIGIN_NOT_LISTED
+    assert shown_reason(ORIGIN_NOT_LISTED, True, rolling=False) == SET_BY_ADMIN
+    assert shown_reason(SET_BY_ADMIN, False, rolling=False) == SET_BY_ADMIN
+    assert shown_reason("", True, rolling=False) == ""
 
 
 def test_an_admin_s_switch_the_source_holds_keeps_the_stored_reason() -> None:
@@ -161,9 +197,11 @@ def test_an_add_without_the_switch_takes_its_origin_s_default_and_says_why(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     written = _controls_written(monkeypatch)
-    out = asyncio.run(app.handle_knowledge_source_add(_add(kind="notion", config=PAGES)))
+    out = asyncio.run(
+        app.handle_knowledge_source_add(_add(kind="notion", config=PAGES, collection_wide_ack=ACK))
+    )
     assert fake.rows[(ORG, NS, "design-decks")].mine_decisions is False
-    [taken] = out.applied
+    [taken] = _mining(out)
     assert (taken.field, taken.requested, taken.served) == ("mine_decisions", None, False)
     assert (taken.setting, taken.reason) == (SETTING, "default")
     assert out.mining_origin == "document"
@@ -180,12 +218,16 @@ def test_an_add_of_a_listed_origin_mines_and_a_sent_switch_is_no_default(
 ) -> None:
     written = _controls_written(monkeypatch)
     monkeypatch.setattr(settings, SETTING, "document")
-    out = asyncio.run(app.handle_knowledge_source_add(_add(kind="notion", config=PAGES)))
+    out = asyncio.run(
+        app.handle_knowledge_source_add(_add(kind="notion", config=PAGES, collection_wide_ack=ACK))
+    )
     assert fake.rows[(ORG, NS, "design-decks")].mine_decisions is True
-    assert [a.served for a in out.applied] == [True]
-    added = _add(name="wiki", kind="notion", config=PAGES, mine_decisions=False)
+    assert [a.served for a in _mining(out)] == [True]
+    added = _add(
+        name="wiki", kind="notion", config=PAGES, mine_decisions=False, collection_wide_ack=ACK
+    )
     out = asyncio.run(app.handle_knowledge_source_add(added))
-    assert fake.rows[(ORG, NS, "wiki")].mine_decisions is False and out.applied == []
+    assert fake.rows[(ORG, NS, "wiki")].mine_decisions is False and _mining(out) == []
     assert [json.loads(c.mining_json) for c in written] == [
         {"default_reason": ORIGIN_LISTED},
         {"default_reason": SET_BY_ADMIN},
@@ -202,8 +244,10 @@ def test_an_add_before_the_fleet_keeps_the_reason_stores_the_switch_without_it(
         return False
 
     monkeypatch.setattr(app.instances, "fleet_at_cached", behind)
-    out = asyncio.run(app.handle_knowledge_source_add(_add(kind="notion", config=PAGES)))
-    assert [a.served for a in out.applied] == [False] and written == []
+    out = asyncio.run(
+        app.handle_knowledge_source_add(_add(kind="notion", config=PAGES, collection_wide_ack=ACK))
+    )
+    assert [a.served for a in _mining(out)] == [False] and written == []
     assert fake.rows[(ORG, NS, "design-decks")].mine_decisions is False
 
 
@@ -223,9 +267,9 @@ def test_an_add_stores_its_mining_options_beside_the_reason(
     written = _controls_written(monkeypatch)
     _fleet_runs(monkeypatch)
     options = {"daily_budget_usd": 5, "quiet_period_s": 600, "reset": ["exclude"]}
-    added = _add(kind="notion", config=PAGES, mining=options)
+    added = _add(kind="notion", config=PAGES, mining=options, collection_wide_ack=ACK)
     out = asyncio.run(app.handle_knowledge_source_add(added))
-    assert [a.served for a in out.applied] == [False]
+    assert [a.served for a in _mining(out)] == [False]
     [controls] = written
     assert json.loads(controls.mining_json) == {
         "daily_budget_usd": 5,
@@ -242,7 +286,10 @@ def test_an_add_s_options_wait_for_every_process_to_mine_within_them_before_any_
     stores nothing, waits."""
     written = _controls_written(monkeypatch)
     _fleet_runs(monkeypatch, spend=False)
-    added = _add(kind="notion", config=PAGES, mining={"daily_budget_usd": 5})
+    monkeypatch.setattr(collection_wide_ack, "exposure_of", AsyncMock(return_value=NOTHING))
+    added = _add(
+        kind="notion", config=PAGES, mining={"daily_budget_usd": 5}, collection_wide_ack=ACK
+    )
     with pytest.raises(OverloadedError) as refused:
         asyncio.run(app.handle_knowledge_source_add(added))
     assert refused.value.status_code == 503
@@ -268,7 +315,9 @@ def test_options_the_source_cannot_take_are_refused_before_any_probe(
 ) -> None:
     """Fails when an add spends an upstream probe, a dry run's included, before refusing
     an option both sent and reset or a selection field its kind does not record."""
-    added = _add(kind="notion", config=PAGES, mining=options, dry_run=dry_run)
+    added = _add(
+        kind="notion", config=PAGES, mining=options, dry_run=dry_run, collection_wide_ack=ACK
+    )
     with pytest.raises(LoomServerError) as refused:
         asyncio.run(app.handle_knowledge_source_add(added))
     assert refused.value.to_detail()["reason"] == reason
@@ -278,12 +327,11 @@ def test_options_the_source_cannot_take_are_refused_before_any_probe(
 @pytest.mark.parametrize(
     ("changes", "why"),
     [
-        ({"credential_mode": "connected", "credential": ""}, mining.NOT_SHOWN_TO_ALL),
-        ({"credential_mode": "crawl", "credential": ""}, mining.NOT_SHOWN_TO_ALL),
-        # A Drive source with no terms attestation is rolling.
-        ({}, mining.ROLLING_NOT_MINED),
+        ({"credential_mode": "connected", "credential": ""}, mining.CONNECTED_NOT_MINED),
+        # A crawl source is a per-item Drive source that takes no kind options, so rolling.
+        ({"credential_mode": "crawl", "credential": ""}, mining.ROLLING_NOT_MINED),
     ],
-    ids=["connected", "crawl", "rolling"],
+    ids=["connected", "crawl"],
 )
 @pytest.mark.parametrize(
     "sent", [{"mining": {"daily_budget_usd": 5}}, {"mine_decisions": True}], ids=["options", "on"]
@@ -302,14 +350,23 @@ def test_mining_for_a_source_never_mined_is_refused_before_any_probe(
     assert fake.probes == [] and fake.rows == {}
 
 
-def test_a_rolling_source_takes_no_default_and_no_reason(
+def test_a_rolling_source_s_add_defaults_off_despite_its_listed_origin_and_says_why(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     written = _controls_written(monkeypatch)
     monkeypatch.setattr(settings, SETTING, "document")
     out = asyncio.run(app.handle_knowledge_source_add(_add()))
-    assert fake.rows[(ORG, NS, "design-decks")].mine_decisions is False
-    assert out.applied == [] and out.mining_origin == "" and written == []
+    row = fake.rows[(ORG, NS, "design-decks")]
+    assert (row.mine_decisions, row.mining_enabled_at) == (False, "")
+    [taken] = _mining(out)
+    assert (taken.field, taken.requested, taken.served) == ("mine_decisions", None, False)
+    assert (taken.setting, taken.reason) == (None, ROLLING)
+    assert out.mining_origin == "document"
+    [controls] = written
+    assert json.loads(controls.mining_json) == {"default_reason": ROLLING}
+    # A Drive source an org admin attested the terms of is not rolling: its origin decides.
+    attested = asyncio.run(app._add_mining(_add(), "gdrive", ATTESTED, access=NAMESPACE_ACCESS))
+    assert attested == (Choice(True, ORIGIN_LISTED), "", "")
 
 
 def _assigned_controls(monkeypatch: pytest.MonkeyPatch, registry: Any) -> dict[str, Any]:
@@ -345,7 +402,7 @@ def test_a_first_assignment_takes_its_shape_s_default_and_a_later_one_keeps_it(
     kept = _assigned_controls(monkeypatch, registry)
     out = _assign()
     assert out.created is True and out.mining_origin == "document"
-    [taken] = out.applied
+    [taken] = _mining(out)
     assert (taken.field, taken.served, taken.setting) == ("mine_decisions", False, SETTING)
     [row] = kept["inserted"]
     assert json.loads(row.mining_json) == {
@@ -354,7 +411,7 @@ def test_a_first_assignment_takes_its_shape_s_default_and_a_later_one_keeps_it(
     }
     # A later call with none sent keeps the switch, and answers no default.
     out = _assign(generation=2)
-    assert out.applied == [] and kept["written"] == []
+    assert _mining(out) == [] and kept["written"] == []
     # One that sends it sets it, with the reason that an admin did: turned back off, the
     # card never reads the admin's choice as the default.
     _assign(generation=3, mine_decisions=True)
@@ -402,7 +459,7 @@ def test_a_first_assignment_of_a_listed_origin_mines(
     kept = _assigned_controls(monkeypatch, registry)
     monkeypatch.setattr(settings, SETTING, "document")
     out = _assign()
-    assert [a.served for a in out.applied] == [True]
+    assert [a.served for a in _mining(out)] == [True]
     assert json.loads(kept["inserted"][0].mining_json)["mine_decisions"] is True
 
 
@@ -418,9 +475,38 @@ def test_a_first_assignment_before_the_fleet_stores_no_switch(
     )
     registry.fleet_behind.add(mining.DECISION_MINING_MIGRATION)
     out = _assign()
-    assert out.created is True and out.applied == [] and kept["inserted"] == []
+    assert out.created is True and _mining(out) == [] and kept["inserted"] == []
     assert noted == [("knowledge.source.worker_assign", "mining_default_unset")]
     # A sent switch waits for the fleet instead.
     registry.rows.clear()
     assert _refusal(mine_decisions=True)[0] == 503
     assert registry.rows == {}
+
+
+def test_a_mirrored_assignment_s_mining_waits_for_the_fleet_to_mine_per_item(
+    registry: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mirrored assignment stores a default or a sent switch before every live
+    process mines a per-item document into the mirror, which an older build refuses on such
+    a source: the default must be skipped and named `mining_default_unset`, a sent switch
+    refused 503 with nothing written; or when that wait holds back an assignment of its
+    namespace."""
+    kept = _assigned_controls(monkeypatch, registry)
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        assigned.degradations, "partial", lambda op, effect, *_: noted.append((op, effect))
+    )
+    registry.fleet_behind.add(DECISION_SCOPE_MIGRATION)
+    out = _assign(access="mirrored")
+    assert out.created is True and kept["inserted"] == []
+    assert "mine_decisions" not in [a.field for a in out.applied]
+    assert noted == [("knowledge.source.worker_assign", "mining_default_unset")]
+    # A later call that sends the switch waits too, and so does a first one.
+    assert _refusal(generation=2, mine_decisions=True) == (503, "OVERLOADED")
+    assert kept["written"] == []
+    registry.rows.clear()
+    assert _refusal(access="mirrored", mine_decisions=True)[0] == 503
+    assert registry.rows == {}
+    # An assignment of its namespace mines no per-item document, and takes its default.
+    assert "mine_decisions" in [a.field for a in _assign().applied]
+    assert len(kept["inserted"]) == 1

@@ -2338,6 +2338,9 @@ fn default_memory_search_hit_source_class() -> String {
 fn default_memory_search_hit_audience_label() -> String {
     serde_json::from_str("\"unknown\"").expect("schema default")
 }
+fn default_memory_search_hit_access() -> MemorySearchHitAccess {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_search_hit_verified() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -4220,6 +4223,9 @@ fn default_decision_row_lineage_folded() -> Integer {
 }
 fn default_decision_row_rederiving() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_decision_row_access() -> DecisionRowAccess {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_linked_run_decisions() -> Option<Vec<DecisionRow>> {
     serde_json::from_str("null").expect("schema default")
@@ -9931,8 +9937,35 @@ fn default_governance_labelled_list_output_requests() -> Vec<PublicationRequestR
 fn default_governance_labelled_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_grant_renewal_preview_renewals() -> Vec<AckRenewal> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_grant_renewal_preview_renewals_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_grant_renewal_preview_preview_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_grants_approve_output_renewal() -> Option<GrantRenewalPreview> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_grants_approve_output_renewed() -> Vec<AckRenewal> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_grants_approve_output_renewed_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_grants_approve_output_role() -> Option<GrantsApproveOutputRole> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_grants_create_output_renewal() -> Option<GrantRenewalPreview> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_grants_create_output_renewed() -> Vec<AckRenewal> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_grants_create_output_renewed_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_grants_create_output_granted() -> bool {
     serde_json::from_str("true").expect("schema default")
@@ -9987,6 +10020,15 @@ fn default_public_grant_counts_lapsed_withheld_truncated() -> bool {
 }
 fn default_grants_create_output_applied() -> Option<PublicGrantCounts> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_grants_invite_output_renewal() -> Option<GrantRenewalPreview> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_grants_invite_output_renewed() -> Vec<AckRenewal> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_grants_invite_output_renewed_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_grants_invite_output_subject() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -12705,6 +12747,32 @@ fn default_knowledge_source_access_rule_capped() -> bool {
 fn default_knowledge_source_access_rule_recheck_after_s() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_access_rule_acknowledged_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_access_rule_reader_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_access_rule_acknowledgement(
+) -> Option<KnowledgeSourceAccessRuleAcknowledgement> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_access_rule_acknowledgement_due_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_access_rule_upstream_rights(
+) -> Option<KnowledgeSourceAccessRuleUpstreamRights> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_access_rule_upstream_rights_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_access_rule_upstream_rights_by() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_access_rule_public_grant() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_source_add_output_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -12741,6 +12809,12 @@ fn default_knowledge_source_kind_options_board_rules() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_kind_options_unshare_bound_s() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_kind_options_listing_cadence_s() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_kind_options_single_presenter_offer() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_kind_options_archived() -> Option<KnowledgeSourceKindOptionsArchived> {
@@ -12839,6 +12913,48 @@ fn default_knowledge_source_warning_hidden() -> Integer {
 fn default_knowledge_source_add_output_warnings() -> Vec<KnowledgeSourceWarning> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_source_path_offer_word() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_add_output_paths() -> Option<Vec<KnowledgeSourcePathOffer>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_exposure_root_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_exposure_root_items() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_exposure_roots() -> Vec<KnowledgeSourceExposureRoot> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_exposure_more_roots() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_exposure_other() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_exposure_counted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_exposure_complete() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_knowledge_source_exposure_narrower() -> String {
+    serde_json::from_str("\"not_reported\"").expect("schema default")
+}
+fn default_knowledge_source_exposure_flagged() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_add_output_exposure() -> Option<KnowledgeSourceExposure> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_add_output_reader_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_add_output_ack_hash() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_check_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -12895,6 +13011,79 @@ fn default_knowledge_source_check_output_transcription() -> Option<KnowledgeSour
 }
 fn default_knowledge_source_check_output_transcription_unread() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_consolidate_retiring_items() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_consolidate_retiring_shared() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_consolidate_retiring_only_here() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_consolidate_retiring_only_here_named() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_consolidate_retiring_only_here_named_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_consolidate_retiring_labelled_rows() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_consolidate_retiring_labelled_rows_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_consolidate_retiring_decisions() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_consolidate_retiring_decisions_kept() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_consolidate_retiring_extendable() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_consolidate_retiring_outcome() -> ConsolidateRetiringOutcome {
+    serde_json::from_str("\"retire\"").expect("schema default")
+}
+fn default_consolidate_retiring_done() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_consolidate_output_retiring() -> Vec<ConsolidateRetiring> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_consolidate_output_losing_reach() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_consolidate_output_losing_reach_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_consolidate_output_losing_reach_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_consolidate_grant_offer_role() -> ConsolidateGrantOfferRole {
+    serde_json::from_str("\"viewer\"").expect("schema default")
+}
+fn default_consolidate_grant_offer_keeps() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_consolidate_opened_items() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_consolidate_grant_offer_opens() -> Vec<ConsolidateOpened> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_consolidate_grant_offer_opens_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_consolidate_grant_offer_renewal() -> GrantRenewalPreview {
+    serde_json::from_str("{\"renewals\":[],\"renewals_truncated\":false,\"preview_sha256\":\"\"}")
+        .expect("schema default")
+}
+fn default_knowledge_source_consolidate_output_offers() -> Vec<ConsolidateGrantOffer> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_consolidate_output_preview_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_exclude_output_excluded() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -13730,6 +13919,9 @@ fn default_knowledge_source_inspect_output_overlaps() -> Option<Vec<KnowledgeSou
 fn default_knowledge_source_inspect_output_duplicate_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_observed() -> Option<KnowledgeSourceObserved> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_permission_evidence() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -13812,6 +14004,9 @@ fn default_knowledge_source_mining_view_pending_notice() -> Option<KnowledgeSour
 fn default_knowledge_source_mining_view_not_mined() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_mining_view_rolling() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_mining() -> Option<KnowledgeSourceMiningView> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -13839,6 +14034,10 @@ fn default_knowledge_source_group_evidence_shown_identity_read_at() -> String {
 }
 fn default_knowledge_source_inspect_output_group_evidence(
 ) -> Option<KnowledgeSourceGroupEvidenceShown> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_audience_admission(
+) -> Option<Vec<KnowledgeSourceAudienceEnrolmentStored>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_identity_stream() -> bool {
@@ -14959,6 +15158,25 @@ fn default_knowledge_source_entry_tier_check() -> Option<TierCheckView> {
 fn default_knowledge_source_list_output_sources() -> Vec<KnowledgeSourceEntry> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_source_presentable_first_listing_state(
+) -> KnowledgeSourcePresentableFirstListingState {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_presentable_readable_from() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_presentable_readable_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_presentable_held_back_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_presentable_single_presenter_opt_in() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_presentable_single_presenter_offered() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
 fn default_knowledge_source_list_output_presentable() -> Option<Vec<KnowledgeSourcePresentable>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -15099,6 +15317,21 @@ fn default_org_live_row_org_cap() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_source_list_org_output_live() -> Vec<OrgLiveRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_duplicate_row_duplicate_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_duplicate_other_duplicate_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_duplicate_row_others() -> Vec<OrgDuplicateOther> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_duplicate_row_hidden() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_source_list_org_output_duplicates() -> Vec<OrgDuplicateRow> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_source_list_org_output_next() -> Option<NextCall> {
@@ -15383,6 +15616,15 @@ fn default_knowledge_source_update_output_audience() -> Option<String> {
 fn default_knowledge_source_update_output_crawl_proof() -> Option<KnowledgeSourceCrawlProof> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_update_output_exposure() -> Option<KnowledgeSourceExposure> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_update_output_reader_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_update_output_ack_hash() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_update_output_items() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -15597,6 +15839,59 @@ fn default_knowledge_source_group_evidence_preview_groups_matched() -> Integer {
 }
 fn default_knowledge_source_update_output_group_evidence(
 ) -> Option<KnowledgeSourceGroupEvidencePreview> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_audience_admission_enrolments(
+) -> Vec<KnowledgeSourceAudienceEnrolmentStored> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_audience_binding_preview_conversation_state(
+) -> KnowledgeSourceAudienceBindingPreviewConversationState {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_audience_binding_preview_members() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_audience_binding_preview_members_within_bounds() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_audience_binding_preview_members_presenting() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_audience_binding_preview_accountable_presenting() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_audience_binding_preview_items() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_audience_binding_preview_items_admitted() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_audience_binding_preview_items_members() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_audience_binding_preview_items_accountable() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_audience_binding_preview_warnings(
+) -> Vec<KnowledgeSourceAudienceBindingPreviewWarningsItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_audience_admission_bindings(
+) -> Vec<KnowledgeSourceAudienceBindingPreview> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_audience_bot_preview_remedy() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_audience_admission_bots() -> Vec<KnowledgeSourceAudienceBotPreview> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_audience_admission_preview_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_update_output_audience_admission(
+) -> Option<KnowledgeSourceAudienceAdmission> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_update_output_derivation() -> Option<KnowledgeSourceDerivation> {
@@ -15878,6 +16173,9 @@ fn default_knowledge_source_worker_assign_output_applied() -> Vec<Applied> {
 fn default_knowledge_source_worker_assign_output_mining_origin() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_worker_assign_preview_output_audience() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_worker_assign_preview_output_source_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -15904,11 +16202,40 @@ fn default_knowledge_source_worker_assign_preview_output_access_stale() -> Integ
 fn default_knowledge_source_worker_assign_preview_output_readers() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_knowledge_source_worker_assign_preview_output_losing_reach() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_preview_output_losing_reach_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_decision_switch_preview_move() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_decision_switch_preview_retire() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_preview_output_decisions() -> Option<DecisionSwitchPreview>
+{
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_worker_assign_preview_output_mailboxes(
 ) -> Option<Vec<KnowledgeSourceMailbox>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_worker_assign_preview_output_preview_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_preview_output_paths() -> Vec<KnowledgeSourcePathOffer> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_preview_output_exposure(
+) -> Option<KnowledgeSourceExposure> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_preview_output_reader_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_preview_output_ack_hash() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_worker_spec_summary_api_version() -> String {
@@ -23705,6 +24032,18 @@ fn default_org_plan_ontology_output_version() -> Option<String> {
 }
 fn default_org_plan_ontology_output_reach() -> Option<Reach> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_platform_grant_entry_expires_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_platform_grant_entry_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_platform_grants_output_grants() -> Vec<PlatformGrantEntry> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_org_platform_grants_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_org_register_ontology_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

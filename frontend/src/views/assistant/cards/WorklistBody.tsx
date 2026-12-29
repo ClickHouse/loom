@@ -164,7 +164,29 @@ export function auditRef(ref: string): { source: string; extractor: string } | n
 /** The address of one correction's record: the Review queue's Corrections tab at it. */
 const correctionQuery = (id: string) => ({ tab: "corrections", correction: id });
 
+/** A due source's state in words: due before its deadline, withheld from it. */
+const ACK_STATE: Record<string, string> = {
+  ack_due: "Acknowledgement due",
+  declaration_due: "Declaration due",
+  withheld: "Withheld",
+};
+
+/** A source due an acknowledgement or a declaration: the Library's document sources, where
+ *  an admin renews the acknowledgement on the source's card or declares in its Edit
+ *  assignment. Its label names the deadline. */
+const dueSource = (label: string, act: string): KindSpec => ({
+  label,
+  link: (e) => ({
+    view: "knowledge",
+    query: { sources: "open" },
+    name: `Open Document sources to ${act} ${e.target_key}`,
+  }),
+  stateWords: (state) => ACK_STATE[state] ?? state,
+  fact: (e) => `source ${e.target_key}`,
+});
+
 const KINDS: Record<string, KindSpec> = {
+  acknowledgement_due: dueSource("Sources due an acknowledgement", "acknowledge"),
   // A chat channel a source's follow item found that waits for its notice, or a read one
   // that waits for the notice that names decision mining: the Library's document sources,
   // where an admin confirms it in the source's details.
@@ -242,6 +264,7 @@ const KINDS: Record<string, KindSpec> = {
     }),
     stateWords: decisionState,
   },
+  declaration_due: dueSource("Sources due a declaration", "declare the upstream rights of"),
   // A person who left with open decisions they own, named by the entry's label: the
   // Decisions tab filtered to every decision whose owner left.
   decision_owner_inactive: {
@@ -347,6 +370,18 @@ const KINDS: Record<string, KindSpec> = {
       arriveFocus: `clean-up:misleading:${e.ref}`,
     }),
     stateWords: () => WAITING_FOR_REVIEW,
+  },
+  // An observed source whose rate cannot list everyone who presented to it at its cadence:
+  // the Library's document sources, where an admin raises the source's listing cadence.
+  observed_waiting: {
+    label: "People waiting on observed sources",
+    link: (e) => ({
+      view: "knowledge",
+      query: { sources: "open" },
+      name: `Open Document sources to change the listing cadence of ${e.target_key}`,
+    }),
+    stateWords: () => "Waiting to be listed",
+    fact: (e) => `source ${e.target_key}`,
   },
   proposal: { label: "Proposals", opens: "proposal" },
   // A person's request to publish a memory kept for them, naming the caller: the Review
@@ -581,25 +616,19 @@ function rowsOf(answer: NamespaceWorklist, kind: string): KindRow[] {
 /** The window an answer's served counts cover, in words. */
 const periodOf = (answer: NamespaceWorklist) => `the last ${answer.window_days} days`;
 
-/** Who looks after a row, in the Stewardship tab's words; null for an answer without the
- *  field. An empty steward is "none", and a null one was not read. */
-function stewardLine(
-  row: Pick<WorklistItem, "steward" | "responsible" | "steward_problem">,
-  answer: NamespaceWorklist,
-): string | null {
+/** Match Owners & review dates. A missing field, an unread owner and an unassigned
+ *  item are three different answers. */
+function stewardLine(row: Pick<WorklistItem, "steward" | "responsible" | "steward_problem">): string | null {
   const { steward, responsible, steward_problem: problem } = row;
   if (steward === undefined) return null;
-  if (steward === null) return "Steward: not available";
+  if (steward === null) return "Review owner unavailable";
   if (steward === "") {
-    const fallback = answer.fallback_steward;
-    return fallback && !answer.fallback_problem
-      ? `No steward; the namespace's fallback is ${stewardName(fallback)}`
-      : "No steward";
+    return responsible ? `No review owner · Backup owner ${stewardName(responsible)}` : "No review owner";
   }
-  const said = [`Steward ${stewardName(steward)}`];
+  const said = [`Review owner ${stewardName(steward)}`];
   if (problem) said.push(problemLabel(problem));
-  if (!responsible) said.push("nobody can act");
-  else if (responsible !== steward) said.push(`falls to ${stewardName(responsible)}`);
+  if (!responsible) said.push("No available owner");
+  else if (responsible !== steward) said.push(`Backup owner ${stewardName(responsible)}`);
   return said.join(" · ");
 }
 
@@ -763,7 +792,9 @@ function NotListedLine({ kind: k }: { kind: WorklistNotListed }) {
 /** What stands beside a kind's heading: its count, or its floor in words when the kind's
  *  read stopped at a scan cap. How many of it show is the line under its rows. */
 function countOf(k: WorklistKind): { count?: number; caption?: string } {
-  return k.capped ? { caption: totalWords(k) } : { count: k.total };
+  if (k.capped) return { caption: totalWords(k) };
+  if (k.total === 1) return { caption: "1 item" };
+  return { count: k.total };
 }
 
 /** The text of the questions `asked` names (an inbox and a task id each), by task id: one
@@ -846,7 +877,7 @@ export function KindSection({
 }: {
   kind: WorklistKind;
   namespace: string;
-  /** The card's answer: a row reads the fallback steward and the run evidence from it. */
+  /** The card's answer includes evidence from runs. */
   answer: NamespaceWorklist;
   /** The notes the card already shows above its sections. */
   shownNotes: string[];
@@ -945,7 +976,6 @@ export function KindSection({
               entry={row.entry}
               spec={spec}
               namespace={namespace}
-              answer={answer}
               title={spec?.questionText ? texts.get(row.entry.ref) : undefined}
             />
           ),
@@ -1025,7 +1055,7 @@ function Row({
   }
   const runs = runsPart(item, answer.runs_evidence);
   if (runs !== null) windowed.push(runs);
-  const steward = stewardLine(item, answer);
+  const steward = stewardLine(item);
   // What the kind found on the row: it starts the line that holds the row's own facts.
   const state = itemState(item.state);
   const found: ReactNode[] = state === null ? [] : [state];
@@ -1139,21 +1169,18 @@ function EntryRow({
   entry,
   spec,
   namespace,
-  answer,
   title,
 }: {
   rowKey: string;
   entry: WorklistEntry;
   spec: KindSpec | null;
   namespace: string;
-  answer: NamespaceWorklist;
   /** The text of the task the entry names, once its section read it. */
   title?: string;
 }) {
   const linked = useCardLinked();
   // Stewardship addresses a memory or a document: an entry of another target has no line.
-  const steward =
-    entry.target_kind === "memory" || entry.target_kind === "document" ? stewardLine(entry, answer) : null;
+  const steward = entry.target_kind === "memory" || entry.target_kind === "document" ? stewardLine(entry) : null;
   const link = spec?.link?.(entry, namespace) ?? null;
   const fact = spec?.fact?.(entry) ?? null;
   const named = title ?? spec?.name?.(entry);

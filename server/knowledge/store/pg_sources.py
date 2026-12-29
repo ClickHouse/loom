@@ -32,6 +32,8 @@ from server.knowledge.domain.source_bindings import (
     WORKER_HISTORY,
 )
 from server.knowledge.domain.sources import (
+    ACK_DUE_AT,
+    COLLECTION_WIDE_ACK,
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
     NO_ACCESS_KEY,
@@ -163,6 +165,73 @@ async def in_namespaces(
         return []
     live = " AND active" if active else ""
     return await rows(f"org = $1 AND namespace = ANY($2::text[]){live}", org, names, order=order)
+
+
+async def acknowledged_in(org: str, namespaces: Sequence[str]) -> list[dict[str, Any]]:
+    """The active rows of `namespaces` read collection-wide whose options hold a
+    collection-wide acknowledgement, by namespace and name, with the columns
+    `sources.acknowledged_in` reads."""
+    names = _names(namespaces)
+    if not names or not _held(org):
+        return []
+    found = await pg.fetch(
+        f"SELECT {_ACKNOWLEDGED} FROM {TABLE} WHERE org = $1 AND namespace = ANY($2::text[]) "
+        f"AND active AND access = '{NAMESPACE_ACCESS}' AND {_HOLDS_ACK} ORDER BY namespace, name",
+        org,
+        names,
+    )
+    return [_row(r) for r in found]
+
+
+async def collection_wide_page(
+    *, stamped: bool, after: tuple[str, str, str], limit: int
+) -> list[dict[str, Any]]:
+    """Every org's active rows read collection-wide whose options hold a due stamp
+    (`stamped`) or hold none, by (org, namespace, name) after `after`, at most `limit`,
+    with the columns `sources.collection_wide_page` reads."""
+    held = _HOLDS_DUE if stamped else f"NOT {_HOLDS_DUE}"
+    found = await pg.fetch(
+        f"SELECT {_ACKNOWLEDGED} FROM {TABLE} WHERE active AND access = '{NAMESPACE_ACCESS}' "
+        f"AND {held} AND (org, namespace, name) > ($1, $2, $3) "
+        "ORDER BY org, namespace, name LIMIT $4",
+        *after,
+        limit,
+    )
+    return [_row(r) for r in found]
+
+
+async def ack_due_in(org: str, namespaces: Sequence[str], *, limit: int) -> list[dict[str, Any]]:
+    """The active rows of `namespaces` read collection-wide whose options hold a due
+    stamp, by namespace and name, at most `limit`, with the columns `sources.ack_due_in`
+    reads."""
+    names = _names(namespaces)
+    if not names or not _held(org):
+        return []
+    found = await pg.fetch(
+        f"SELECT {_ACKNOWLEDGED} FROM {TABLE} WHERE org = $1 AND namespace = ANY($2::text[]) "
+        f"AND active AND access = '{NAMESPACE_ACCESS}' AND {_HOLDS_DUE} "
+        "ORDER BY namespace, name LIMIT $3",
+        org,
+        names,
+        limit,
+    )
+    return [_row(r) for r in found]
+
+
+# What a grant's check reads of an acknowledged source (`sources._ACKNOWLEDGED_COLUMNS`):
+# its address, kind, mode, worker and options; no secret, config or item.
+_ACKNOWLEDGED = (
+    "org, namespace, name, source_id::text AS source_id, kind, source_kind, access, "
+    "credential_mode, worker_subject, options_json, active"
+)
+# The rows whose options can hold an acknowledgement; the caller reads each one's.
+_HOLDS_ACK = f"strpos(options_json, '\"{COLLECTION_WIDE_ACK}\"') > 0"
+# The rows whose options hold a due stamp, read exactly: a stamp pass reads the rows that
+# hold none, so a near match would leave a source unstamped.
+_HOLDS_DUE = (
+    "COALESCE(CASE WHEN pg_input_is_valid(options_json, 'jsonb') "
+    f"THEN options_json::jsonb ? '{ACK_DUE_AT}' END, false)"
+)
 
 
 # The columns a list of sources reads (`sources._INDEX_COLUMNS`): no secret, config, item
@@ -474,6 +543,23 @@ async def by_ids(org: str, source_ids: Sequence[str]) -> list[dict[str, Any]]:
     return await rows("org = $1 AND source_id::text = ANY($2::text[])", org, ids)
 
 
+# A row whose options hold an audience admission. CASE, not AND, guards the cast: Postgres
+# does not promise the order AND evaluates in.
+_HOLDS_ADMISSION = (
+    "COALESCE(CASE WHEN pg_input_is_valid(options_json, 'jsonb') "
+    "THEN jsonb_typeof(options_json::jsonb) = 'object' "
+    "AND options_json::jsonb ? 'audience_admission' END, false)"
+)
+
+
+async def admission_rows(org: str) -> list[dict[str, Any]]:
+    """Every column of the org's rows, active or not, whose options hold an audience
+    admission, by namespace and name."""
+    if not _held(org):
+        return []
+    return await rows(f"org = $1 AND {_HOLDS_ADMISSION}", org)
+
+
 async def reads_through(org: str, namespace: str, connection_ids: Sequence[str]) -> bool:
     ids = _names(connection_ids)
     if not ids or not _held(org, namespace):
@@ -638,8 +724,9 @@ async def assigned_in(org: str, namespaces: Sequence[str], *, limit: int) -> lis
     if not names or not _held(org):
         return []
     found = await pg.fetch(
-        f"SELECT namespace, name, source_id::text AS source_id, created_at FROM {TABLE} "
-        f"WHERE org = $1 AND namespace = ANY($2::text[]) AND {ASSIGNED} "
+        "SELECT namespace, name, source_id::text AS source_id, created_at, "
+        f"CASE WHEN {_HOLDS_DUE} THEN options_json ELSE '' END AS options_json "
+        f"FROM {TABLE} WHERE org = $1 AND namespace = ANY($2::text[]) AND {ASSIGNED} "
         f"AND access = '{NAMESPACE_ACCESS}' ORDER BY namespace, name LIMIT $3",
         org,
         names,
@@ -885,21 +972,22 @@ _EVIDENCE = (
 
 
 async def mirrored_registrations(
-    org: str, namespaces: Sequence[str], *, mappings: bool = False
+    org: str, namespaces: Sequence[str], *, mappings: bool = False, observed: bool = False
 ) -> list[dict[str, Any]]:
-    """The active mirrored rows of `namespaces`: the native ones and every worker row, with
-    its kinds, config, worker subject, `discover_org_wide`, `recheck_after_s` and
-    `group_evidence`, which the caller filters (`source_access`), and with `mappings` its
-    stored options."""
+    """The active mirrored rows of `namespaces`, and with `observed` the observed ones: the
+    native ones and every worker row, with its access, kinds, config, worker subject,
+    `discover_org_wide`, `recheck_after_s` and `group_evidence`, which the caller filters
+    (`source_access`), and with `mappings` its stored options."""
     names = _names(namespaces)
     if not names or not _held(org):
         return []
+    access = "access IN ('mirrored', 'observed')" if observed else "access = 'mirrored'"
     found = await pg.fetch(
-        "SELECT namespace, name, kind, source_kind, credential_mode, source_id::text AS "
-        "source_id, owner_subject, worker_subject, config_json, "
+        "SELECT namespace, name, kind, source_kind, credential_mode, access, source_id::text "
+        "AS source_id, owner_subject, worker_subject, config_json, "
         f"{'options_json, ' if mappings else ''}{_DISCOVERS}, "
         f"{_RECHECK_AFTER}, {_EVIDENCE} FROM {TABLE} WHERE org = $1 "
-        "AND namespace = ANY($2::text[]) AND active AND access = 'mirrored' "
+        f"AND namespace = ANY($2::text[]) AND active AND {access} "
         f"AND (NOT {WORKER_HISTORY} OR credential_mode = 'worker') ORDER BY namespace, name",
         org,
         sorted(set(names)),
@@ -1210,6 +1298,7 @@ __all__ = [
     "ASSIGNED",
     "COLUMNS",
     "TABLE",
+    "admission_rows",
     "copy",
     "org_cursor",
     "refuse",

@@ -404,6 +404,13 @@ def _join_island_symbols(pf: ParsedFile, symbols: list[Any]) -> None:
 CODE_ISLAND_LANGS: frozenset[str] = frozenset({"go", "java", "ruby"})
 
 
+def runs_sql_islands(pf: ParsedFile) -> bool:
+    """Whether a Python (islands on), Go, Java or Ruby file runs SQL: its parse joined the
+    statements it runs to its symbols (`_parse_python`, `_join_island_symbols`)."""
+    lane = (pf.lang == "python" and _py_islands_on()) or pf.lang in CODE_ISLAND_LANGS
+    return lane and any(s.kind == "statement" for s in pf.symbols)
+
+
 def _code_sql_units(pf: ParsedFile) -> Any:
     if pf.lang == "go":
         from server.code.domain.extract.lang_go import go_sql_units
@@ -581,11 +588,11 @@ def _facets_ride_symbols(
         if may_have_routes(pf):
             # A file whose routes the reader gives up still rides, so the key-diff tombstones them
             return True
-    if (pf.lang == "python" and _py_islands_on()) or (pf.lang in CODE_ISLAND_LANGS):
+    if pf.lang == "python" or pf.lang in CODE_ISLAND_LANGS:
         # Only a file that runs SQL carries facet rows — the live-facets read per file
         # is spent on the files that do, not on every Python / Go / Java file of the
         # tree
-        return any(s.kind == "statement" for s in pf.symbols)
+        return runs_sql_islands(pf)
     if pf.lang == "prisma":
         return True
     if pf.lang in ("tla_config", "flatbuffers", "cmake", "k8s"):

@@ -6,7 +6,9 @@ no statement rewrites the rows' saved state (docs/architecture/storage-layout.md
 from __future__ import annotations
 
 import ast
+import io
 import re
+import tokenize
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -539,15 +541,20 @@ async def test_list_thread_shows_each_messages_saver(monkeypatch) -> None:
 
 # --- the Postgres-mode mutation inventory --------------------------------------------------
 
-# A ClickHouse UPDATE whose table is a conversation table or a variable.
+# An `ALTER TABLE … UPDATE` or an `UPDATE … SET` whose table is a conversation table or
+# the variable `table`, or a text handed over as `mutation=`.
 _UPDATE = re.compile(
     r"ALTER\s+TABLE\s+(?:loom\.conversation(?:s|_embeddings)\b|\{+table\}+)\s+UPDATE\b"
     r"|\bUPDATE\s+(?:loom\.conversation(?:s|_embeddings)\b|\{+table\}+)\s+SET\b"
     r"|mutation=f?\"UPDATE\b"
 )
-# Each function that sends one, and why under the Postgres authority it rewrites no state
-# column of a loom.conversations row (tombstoned_at, is_saved, saved_at, user_id) and no
-# loom.conversation_embeddings row.
+# A mutation's text with no table, `UPDATE <column> = …`, which its sender hands over
+# beside the table: by keyword or by position, inline, as a member of a tuple, or as a
+# module-level constant.
+_MUTATION_TEXT = re.compile(r"f?\"UPDATE\s+\w+\s*=")
+# Each function that sends either, and why under the Postgres authority it rewrites no
+# state column of a loom.conversations row (tombstoned_at, is_saved, saved_at, user_id) and
+# no loom.conversation_embeddings row.
 UPDATES = {
     "server/knowledge/store/conversations.py:mark_message_saved": (
         "an embedding row takes a version row; a turn's rows are refused"
@@ -570,6 +577,26 @@ UPDATES = {
     "server/erasure/store/mutations.py:tombstone_scoped": "loom.memory",
     "server/erasure/store/steps_ledgers.py:scrub_kept_lines": "the task and run line tables",
     "server/erasure/store/steps_ledgers.py:blank_kept_answers": "loom.tasks",
+    "server/erasure/store/steps_ledgers.py:scrub_usage_labels_by_user": (
+        "loom.memory_usage_events"
+    ),
+    "server/erasure/store/steps_ledgers.py:delete_knowledge_reports_by_user": (
+        "loom.knowledge_reports"
+    ),
+    "server/erasure/store/steps_ledgers.py:delete_corrections_by_user": "loom.corrections",
+    "server/erasure/store/steps_ledgers.py:scrub_stewardship_by_user": "loom.stewardship_events",
+    "server/erasure/store/steps_ledgers.py:scrub_decision_reviews_by_user": (
+        "loom.decision_reviews"
+    ),
+    "server/erasure/store/steps_ledgers.py:scrub_schema_checks_by_user": (
+        "loom.knowledge_schema_checks"
+    ),
+    "server/erasure/store/steps_ledgers.py:scrub_entity_decisions_by_user": (
+        "loom.entity_decisions"
+    ),
+    "server/erasure/store/steps_ledgers.py:blank_source_requester_by_user": (
+        "the source rule and change tables"
+    ),
     "server/erasure/store/steps_living_documents.py:scrub_document_people": "loom.documents",
     "server/erasure/store/steps_memory.py:supersede_replaced_by_user": "loom.documents",
     "server/erasure/store/steps_memory.py:erase_blobs_by_user": "loom.documents",
@@ -578,27 +605,166 @@ UPDATES = {
         "loom.memory_change_requests"
     ),
     "server/erasure/store/steps_memory.py:scrub_principals_by_user": "the memory tables",
+    "server/erasure/store/steps_memory.py:scrub_events_by_user": "the agent event tables",
+    "server/erasure/store/steps_memory.py:scrub_speaker_events": "the agent event tables",
+    "server/erasure/store/steps_principals.py:delete_person_aliases_by_user": (
+        "loom.person_aliases"
+    ),
+    "server/erasure/store/steps_principals.py:remove_from_frozen_groups": "loom.principal_groups",
+    "server/erasure/store/steps_principals.py:forget_frozen_owner": "loom.collections",
     "server/memory/store/lifecycle.py:_tombstone_where": "the memory tables",
     "server/cli/secrets.py:_reseal_pg_table": "Postgres tables",
     "server/knowledge/store/pg_heads.py:<module>": "Postgres tables: the report and correction heads",
     "server/core/governance_replay.py:pg_update": "Postgres tables: the governance heads",
 }
 
+# A string literal's prefix and opening quote. An f-string's start token is all of it, and
+# its end token is the quote alone.
+_OPENING = re.compile(r"[A-Za-z]*('''|\"\"\"|'|\")")
+# The end of a literal that names a mutation's table and stops before its command.
+_TABLE_END = re.compile(r"ALTER\s+TABLE\s+loom\.(\w+)\s*('''|\"\"\"|'|\")$")
+_CONVERSATION_TABLES = frozenset({"conversations", "conversation_embeddings"})
+
+
+def _other_tables_joined(source: str) -> str:
+    """`source` with a string literal joined to the literal before it where that one ends
+    with `ALTER TABLE` and a table of `loom` that is no conversation table: the closing
+    quote of the first and the prefix and opening quote of the second are cut, so the
+    second reads as that table's command and as no mutation's text of its own. Every
+    other literal stays as it is written, a literal after a conversation table or after
+    a table in a replacement field included, and every line keeps its number."""
+    lines = io.StringIO(source).readlines()
+    cuts: list[tuple[int, int, int]] = []
+    last: tokenize.TokenInfo | None = None  # the token that ends the literal before
+    tail = middle = ""  # how that literal ends; the text piece just read in an f-string
+    for token in tokenize.generate_tokens(io.StringIO(source).readline):
+        if token.type in (tokenize.NL, tokenize.COMMENT):
+            continue
+        if last is not None and token.type in (tokenize.STRING, tokenize.FSTRING_START):
+            named = _TABLE_END.search(tail)
+            if named and named.group(1) not in _CONVERSATION_TABLES:
+                closing = len(named.group(2))
+                opening = _OPENING.match(token.string).end()
+                cuts.append((last.end[0], last.end[1] - closing, last.end[1]))
+                cuts.append((token.start[0], token.start[1], token.start[1] + opening))
+        if token.type == tokenize.STRING:
+            last, tail = token, token.string
+        elif token.type == tokenize.FSTRING_END:
+            last, tail = token, middle + token.string
+        else:
+            last = None
+        middle = token.string if token.type == tokenize.FSTRING_MIDDLE else ""
+    for row, start, end in sorted(cuts, reverse=True):
+        lines[row - 1] = lines[row - 1][:start] + lines[row - 1][end:]
+    return "".join(lines)
+
+
+def test_a_literal_after_another_tables_alter_is_that_tables_command() -> None:
+    """A literal that follows `ALTER TABLE` and another table of `loom`, over a line end
+    or a comment, is no mutation's text of its own. One that follows either conversation
+    table, a table in a replacement field, a table whose name ends in a replacement
+    field, or a comma stays a mutation's text."""
+    # No space ends the `loom.conversation{rest}` literal, on purpose: the piece before
+    # the field is then the last text the literal holds, and a walker that kept it past
+    # the field would read `loom.conversation` as the table and join the next literal.
+    source = (
+        "run(\n"
+        '    "ALTER TABLE loom.blacklist "  # the table\n'
+        '    f"UPDATE hit_count = {n} "\n'
+        "    'WHERE a = 1',\n"
+        '    "ALTER TABLE loom.conversations "  # the turns\n'
+        '    "UPDATE is_saved = 0",\n'
+        '    "ALTER TABLE loom.conversation_embeddings "\n'
+        '    "UPDATE vector = 0",\n'
+        '    f"ALTER TABLE {name} " \\\n'
+        '    "UPDATE saved_at = 0",\n'
+        '    f"ALTER TABLE loom.{name} "\n'
+        '    "UPDATE user_id = 0",\n'
+        '    f"ALTER TABLE loom.conversation{rest}"\n'
+        '    "UPDATE kind = 0",\n'
+        "    f'''ALTER TABLE loom.tasks''' 'UPDATE answer = 0',\n"
+        '    "UPDATE b = 2",\n'
+        ")\n"
+    )
+    text = _other_tables_joined(source)
+    assert text == (
+        "run(\n"
+        '    "ALTER TABLE loom.blacklist   # the table\n'
+        '    UPDATE hit_count = {n} "\n'
+        "    'WHERE a = 1',\n"
+        '    "ALTER TABLE loom.conversations "  # the turns\n'
+        '    "UPDATE is_saved = 0",\n'
+        '    "ALTER TABLE loom.conversation_embeddings "\n'
+        '    "UPDATE vector = 0",\n'
+        '    f"ALTER TABLE {name} " \\\n'
+        '    "UPDATE saved_at = 0",\n'
+        '    f"ALTER TABLE loom.{name} "\n'
+        '    "UPDATE user_id = 0",\n'
+        '    f"ALTER TABLE loom.conversation{rest}"\n'
+        '    "UPDATE kind = 0",\n'
+        "    f'''ALTER TABLE loom.tasks UPDATE answer = 0',\n"
+        '    "UPDATE b = 2",\n'
+        ")\n"
+    )
+    assert len(text.splitlines()) == len(source.splitlines())
+    assert _MUTATION_TEXT.findall(text) == [
+        '"UPDATE is_saved =',
+        '"UPDATE vector =',
+        '"UPDATE saved_at =',
+        '"UPDATE user_id =',
+        '"UPDATE kind =',
+        '"UPDATE b =',
+    ]
+    assert not _UPDATE.search(text)
+
 
 def _update_senders() -> set[str]:
+    """Each function whose body holds such an UPDATE or a mutation's text, or names a
+    module-level constant of its file that holds a mutation's text, and each module that
+    holds such an UPDATE outside its functions. A mutation's text written after a literal
+    that ends with `ALTER TABLE` and another table of `loom` is that table's command
+    (`_other_tables_joined`); any other mutation's text is listed, whatever its table.
+
+    The scan reads a literal that holds such an UPDATE's head whole, from `ALTER TABLE`
+    or `UPDATE` to the `UPDATE` or `SET` after the table, and a double-quoted text that
+    opens with `UPDATE` right after `mutation=`, or with `UPDATE <column> =`, which is
+    how it reads a statement split right before the `UPDATE` of an `ALTER`. Among what it
+    does not read: a text a helper builds (`_acts_scrub` in
+    server/erasure/store/steps_memory.py); a constant imported from another module; in a
+    class method, a constant's name, or a mutation's text that no `mutation=` precedes; a
+    mutation's text whose first column is interpolated, unless `mutation=` precedes it; a
+    statement written as one text whose table is a variable not named `table`; a
+    conversation statement whose head is split anywhere but right before the `UPDATE` of
+    an `ALTER` (after `ALTER TABLE`, inside the table's name, between the `UPDATE` of an
+    `UPDATE … SET` and its table, or between that table and `SET`); and a mutation's text
+    in single quotes, or one whose `UPDATE` does not follow its quote at once."""
     found = set()
     for path in sorted((ROOT / "server").rglob("*.py")):
-        text = path.read_text()
-        if not _UPDATE.search(text):
+        source = path.read_text()
+        if "UPDATE" not in source:
+            continue
+        text = _other_tables_joined(source)
+        if not _UPDATE.search(text) and not _MUTATION_TEXT.search(text):
             continue
         name = str(path.relative_to(ROOT))
         lines = text.splitlines(keepends=True)
+        tree = ast.parse(source)
+        constants = [
+            target.id
+            for node in tree.body
+            if isinstance(node, (ast.Assign, ast.AnnAssign))
+            and _MUTATION_TEXT.search("".join(lines[node.lineno - 1 : node.end_lineno]))
+            for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
+            if isinstance(target, ast.Name)
+        ]
+        named = [rf"\b{constant}\b" for constant in constants]
+        sends = re.compile("|".join([_UPDATE.pattern, _MUTATION_TEXT.pattern, *named]))
         rest = set(range(len(lines)))
-        for node in ast.parse(text).body:
+        for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 body = range(node.lineno - 1, node.end_lineno or node.lineno)
                 rest -= set(body)
-                if _UPDATE.search("".join(lines[i] for i in body)):
+                if sends.search("".join(lines[i] for i in body)):
                     found.add(f"{name}:{node.name}")
         if _UPDATE.search("".join(lines[i] for i in sorted(rest))):
             found.add(f"{name}:<module>")

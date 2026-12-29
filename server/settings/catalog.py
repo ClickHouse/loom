@@ -18,6 +18,7 @@ import ipaddress
 import itertools
 import json
 import logging
+import math
 import os
 import re
 from collections.abc import Mapping
@@ -1085,8 +1086,9 @@ class AuthSettings(BaseModel):
     # by a token that wields platform_admin (docs/architecture/security.md, who
     # wields platform_admin). False refuses every restricted read while ingest continues.
     restricted_serve: bool = True
-    # Wait for the `namespace.restricted_access` audit row of each admitted restricted read
-    # before answering; false writes it beside the answer, lost if the process dies first.
+    # Wait for the `namespace.restricted_access` audit row of each admitted restricted read,
+    # and the `namespace.platform_access` row of each namespace a platform grant admitted,
+    # before answering; false writes them beside the answer, lost if the process dies first.
     restricted_audit_inline: bool = True
     # Comma-separated origin list. "*" allows all (acceptable when
     # auth_required=True). Empty disables CORS entirely.
@@ -1254,11 +1256,13 @@ class ClickHouseSettings(BaseModel):
     ch_telemetry_database: Annotated[str, Field(pattern=_DATABASE_NAME)] = "loom_telemetry"
     # The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse
     # Cloud): a stopped Loom process's queries, and the replicas that must each hold a
-    # document vector index's graphs before a search reads them. A server without it
-    # answers for itself; '' reads only the connected server. A ClickHouse of more than
-    # one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name
-    # the server does not know the gate checks only the server each read reaches, and a
-    # cluster with a replica that does not answer leaves every graph cold.
+    # document vector index's graphs before a search reads them. A content search kills a
+    # hedge's losing statement on every replica of its content warehouse's cluster of this
+    # name. A server without it answers for itself; '' reads only the connected server. A
+    # ClickHouse of more than one replica sets it to the cluster that holds
+    # `loom.chunk_vectors`: under a name the server does not know the gate checks only the
+    # server each read reaches, and a cluster with a replica that does not answer leaves
+    # every graph cold.
     ch_cluster: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]*$")] = "default"
     # Connect over HTTPS. Unset infers TLS from the port (8443 on, anything else off).
     ch_secure: bool | None = None
@@ -3484,6 +3488,85 @@ COMPOSITE_PARTS_CEILING: Final = 64
 DERIVED_PATH_CEILING: Final = 4
 
 
+@dataclass(frozen=True)
+class ProbeTable:
+    """`content_probe_table` as read: the lists a lone slice probes by its list count, the
+    slope its probes grow at past those counts, the factor on them by the caller's readable
+    share and by the slices in scope, and the coarse lists each slice probes
+    (docs/architecture/content-shards.md#the-vector-leg)."""
+
+    lists: tuple[tuple[float, float], ...]
+    slope: float
+    shares: tuple[tuple[float, float], ...]
+    slices: tuple[tuple[float, float], ...]
+    coarse: int
+
+
+_PROBE_KEYS: Final = frozenset({"lists", "slope", "shares", "slices", "coarse"})
+# The most coarse lists a search probes in a slice: the lists one centre generation holds
+# (vector_lists.LISTS_PER_GENERATION), and within the UInt32 the leg binds it as.
+PROBE_COARSE_CEILING: Final = 1 << 24
+
+
+def _positive(value: Any) -> bool:
+    """Whether a JSON value is a number above 0 that a float holds: `json.loads` reads
+    `NaN`, `Infinity` and an exponent past a float's range as floats, which a comparison
+    alone lets through."""
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value) and value > 0
+    except OverflowError:  # an integer past a float's range
+        return False
+
+
+def _points(named: Any, key: str, *, rising: bool) -> tuple[tuple[float, float], ...]:
+    """A table's [x, y] points of `key`: positive numbers, x in order, rising or falling."""
+    found = named.get(key)
+    if not isinstance(found, list) or not found:
+        raise ValueError(f"{key} is a list of [x, y] points")
+    out: list[tuple[float, float]] = []
+    for point in found:
+        numbers = isinstance(point, list) and len(point) == 2 and all(map(_positive, point))
+        if not numbers:
+            raise ValueError(f"each point of {key} is [x, y] of two positive numbers")
+        out.append((float(point[0]), float(point[1])))
+    xs = [x for x, _ in out]
+    if any((b <= a) if rising else (b >= a) for a, b in itertools.pairwise(xs)):
+        raise ValueError(f"the points of {key} go {'up' if rising else 'down'} in x")
+    return tuple(out)
+
+
+def parse_probe_table(raw: str) -> ProbeTable:
+    """`content_probe_table`, a JSON object, as a `ProbeTable`; ValueError names what is
+    missing or out of shape."""
+    named = json.loads(raw)
+    if not isinstance(named, dict) or set(named) != _PROBE_KEYS:
+        raise ValueError(f"the probe table names exactly {', '.join(sorted(_PROBE_KEYS))}")
+    shares = _points(named, "shares", rising=False)
+    if shares[0][0] > 1:
+        raise ValueError("a readable share of shares is at most 1")
+    slices = _points(named, "slices", rising=True)
+    if slices[0][0] < 1:
+        raise ValueError("a slice count of slices is at least 1")
+    slope, coarse = named["slope"], named["coarse"]
+    if not _positive(slope):
+        raise ValueError("slope is a positive number")
+    whole = isinstance(coarse, int) and not isinstance(coarse, bool)
+    if not whole or not 1 <= coarse <= PROBE_COARSE_CEILING:
+        raise ValueError(f"coarse is a whole number from 1 to {PROBE_COARSE_CEILING:,}")
+    return ProbeTable(_points(named, "lists", rising=True), float(slope), shares, slices, coarse)
+
+
+def _probe_table(raw: str) -> str:
+    parse_probe_table(raw)
+    return raw
+
+
+# Startup, the settings file and `loom settings set` refuse a table out of shape.
+ProbeTableMap = AfterValidator(_probe_table)
+
+
 class KnowledgeSettings(BaseModel):
     """Knowledge documents and conversations: chunking, search floor, thread titles."""
 
@@ -3986,6 +4069,163 @@ class KnowledgeSettings(BaseModel):
     # forwarded write and handover request; a request without it is refused. Required with
     # content_writer_port.
     content_writer_secret: str = ""
+    # Document versions a user erasure reads from a content shard at a time
+    # (docs/architecture/content-shards.md#erasure): each namespace's part of a page goes
+    # to its writers as one batch per writer bucket, with a head row per version. Read at
+    # each page; the default is an estimate.
+    content_erasure_page_versions: Annotated[int, LIVE] = Field(default=1000, ge=1, le=100_000)
+    # Seconds between masking passes, each of which deletes from every content shard the
+    # rows of the versions whose heads ended them since its last run and every row of a
+    # dropped namespace (docs/architecture/content-shards.md#the-masking-pass).
+    content_masking_interval_seconds: int = Field(default=3600, ge=60, le=86_400)
+    # Seconds one masking pass may run over every shard; a shard it does not reach, or
+    # leaves midway, is masked again by the next pass.
+    content_masking_pass_seconds: int = Field(default=3000, ge=60, le=86_400)
+    # Seconds one compaction pass of content shards may run
+    # (docs/architecture/content-shards.md#the-compaction-pass); a shard it leaves midway is
+    # compacted again by the next pass.
+    content_compaction_pass_seconds: int = Field(default=7200, ge=600, le=86_400)
+    # Parts of a table one compaction statement rewrites without the rows its patch parts
+    # mask, each statement applied before the next, since a rewrite of a whole table runs at
+    # the merge pool's pace. Read at each table; the default is an estimate.
+    content_compaction_part_batch: Annotated[int, LIVE] = Field(default=64, ge=1, le=10_000)
+    # Access groups of a namespace one compaction run records as unreferenced, and deletes
+    # with their members once a run a day later finds them unreferenced still
+    # (docs/architecture/content-shards.md#access-groups). Read at each run; the default is
+    # an estimate.
+    content_compaction_group_page: Annotated[int, LIVE] = Field(default=10_000, ge=1, le=1_000_000)
+    # Code rows a namespace's slice of a shard holds under a model before it is trained into
+    # IVF lists, read at each batch; a search scans every code row of a slice at or below it
+    # and probes the lists of a larger one, read at each search
+    # (docs/architecture/content-shards.md#training). Its rule: the largest count whose
+    # exhaustive scan answers within the vector leg's scoped p99 with recall@10 of at least
+    # 0.995. The default is an estimate of it.
+    content_exhaustive_rows: Annotated[int, LIVE] = Field(default=1_100_000, ge=0)
+    # JSON: the IVF lists a search probes in a slice
+    # (docs/architecture/content-shards.md#the-vector-leg). `lists`: [lists, probes] for a
+    # lone slice read whole, interpolated in log space and grown at `slope` past its ends;
+    # `shares` and `slices`: [x, factor] on them by the caller's readable share and by the
+    # slices in scope, held at their ends; `coarse`: the coarse lists probed. Measured at
+    # shares down to 0.1; the factors below it are estimates.
+    content_probe_table: Annotated[str, ProbeTableMap, LIVE] = (
+        '{"lists": [[64, 21], [128, 31], [256, 53], [512, 85], [1023, 123]], "slope": 0.75, '
+        '"shares": [[1, 1.0], [0.3, 1.08], [0.1, 1.26], [0.01, 1.7], [0.001, 4.0]], '
+        '"slices": [[1, 1.0], [3, 0.89], [6, 0.85], [12, 0.81]], "coarse": 64}'
+    )
+    # Vector candidates a search rescores by their int8 vectors at a time, after the union of
+    # the shards' candidates.
+    content_rescore_round: Annotated[int, LIVE] = Field(default=200, ge=1)
+    # Most vector candidates a search rescores; a shard returns at most this many.
+    content_rescore_limit: Annotated[int, LIVE] = Field(default=2000, ge=1)
+    # Residual standard deviations of the code score's fit to the int8 score that the best
+    # unrescored candidate is given: rescoring stops once that estimate is less than the
+    # 10th rescored score. A calibration of the codes' error against int8.
+    content_rescore_margin: Annotated[float, LIVE] = Field(default=4.0, ge=0)
+    # Threads a content search's candidate statement runs on, half a 62-vCPU search
+    # replica's (docs/architecture/content-shards.md#a-content-search). An estimate until
+    # the candidate statement's wall time is measured by thread count.
+    content_candidate_threads: Annotated[int, LIVE] = Field(default=32, ge=1, le=256)
+    # Candidates past the page a content search's head check reads in the same round, which
+    # replace in order the page's candidates it refuses; also the glossary-only candidates
+    # past the page's quarter that completion and fusion keep, to replace those the page
+    # drops (docs/architecture/content-shards.md#a-content-search).
+    content_page_margin: Annotated[int, LIVE] = Field(default=20, ge=0, le=1000)
+    # Candidates of the fused list a refill round's head check reads, once the margin's
+    # passing candidates run out.
+    content_refill_heads: Annotated[int, LIVE] = Field(default=40, ge=1, le=1000)
+    # Most refill rounds a content search runs; a page still short after them is served
+    # short and says so in its coverage.
+    content_refill_rounds: Annotated[int, LIVE] = Field(default=3, ge=0, le=10)
+    # Answers of one shard and statement kind a process must have timed before it hedges
+    # that kind on that shard, and times of one stage of a content search's class before an
+    # earlier stage sets aside its p99: below it the process has no percentile to go by
+    # (docs/architecture/content-shards.md#hedging).
+    content_hedge_min_samples: Annotated[int, LIVE] = Field(default=20, ge=1, le=10_000)
+    # The recent answers of one shard and statement kind a process keeps for their
+    # percentiles, and the recent times of one stage of a content search's class: a hedge
+    # waits out the answers' p95, and a stage's cut-off sets aside each later stage's p99.
+    content_hedge_window: Annotated[int, LIVE] = Field(default=200, ge=1, le=100_000)
+    # The least share of the time left that a content search's stage keeps once it starts,
+    # whatever the later stages' p99s set aside: those come only from stages that ran,
+    # so without it a slow spell would leave a stage no time and its times would never fall
+    # (docs/architecture/content-shards.md#a-content-search). A stage keeps this share alone
+    # while a later stage is not timed yet, so it is above 0. An estimate until each stage's
+    # share of the deadline is measured.
+    content_stage_floor_share: Annotated[float, LIVE] = Field(default=0.5, gt=0, le=1)
+    # How many of its class's budgets old a plan or term statistics read another content
+    # search started may be for a search to join it; an older one may have stalled, so the
+    # search sends its own (docs/architecture/content-shards.md#a-content-search).
+    content_shared_read_budgets: Annotated[float, LIVE] = Field(default=4.0, ge=1, le=100)
+    # Whether a content search runs the glossary leg when its request sends no `glossary`
+    # (docs/architecture/content-shards.md#the-glossary-leg): on, each one scores a matched
+    # governed definition's other names as its term's words in its lexical leg; off, only a
+    # request that sends `glossary: true` does. On: on a measured corpus the leg raised alias
+    # recall@10 from 0.15 to 0.39 and kept canonical recall@10 (0.79 to 0.82).
+    content_search_glossary: Annotated[bool, LIVE] = True
+    # The most of a matched definition's other names a content search's lexical leg looks
+    # for, the first in the definition's order: each reads its words' postings ranges on
+    # every shard in scope.
+    content_glossary_names_max: Annotated[int, LIVE] = Field(default=8, ge=1, le=64)
+    # Share of content searches a process samples for the recall check, chosen by request id
+    # (docs/architecture/content-shards.md#the-recall-check). The default samples about 10
+    # searches a shard a day at the design's search rate, about 2x10^5 shard statements a
+    # shard a day. A sampled search samples each slice it probed, so a slice gathers samples
+    # in proportion to its share of its shard's searches that probe.
+    content_recall_sample_share: Annotated[float, LIVE] = Field(default=5e-05, ge=0, le=1)
+    # Most samples a process holds in memory for the recall check while their exact top 10
+    # waits; a slice sampled past it is not checked.
+    content_recall_pending: Annotated[int, LIVE] = Field(default=32, ge=0)
+    # Rows of a slice the recall check ranks for a sample's exact top 10. Its statement holds
+    # that many rows at once: this bounds its memory, not its scan, which reads the whole
+    # slice. A sample with fewer than 10 readable rows among them is not counted: at the
+    # default, one whose caller reads under about 5x10^-5 of the slice.
+    content_recall_truth_rows: Annotated[int, LIVE] = Field(default=200_000, ge=1)
+    # Threads the recall check's exact top 10 runs on, a few of a search replica's cores, so
+    # the searches beside it keep the rest.
+    content_recall_truth_threads: Annotated[int, LIVE] = Field(default=4, ge=1)
+    # Seconds the recall check's exact top 10 may run, its scan of the slice. The default
+    # covers a slice of about 10^9 rows of 1,024 dimensions read from the cache on 4
+    # threads, about 2.5 s a million rows; reads from object storage are slower. A sample
+    # past it is not counted.
+    content_recall_truth_seconds: Annotated[float, LIVE] = Field(default=3600.0, gt=0)
+    # Recall@10 below which the daily recall check raises a slice's probes.
+    content_recall_floor: Annotated[float, LIVE] = Field(default=0.95, gt=0, le=1)
+    # Fewest samples a slice's window holds before the recall check judges it: 20 samples of
+    # 10 results put a recall of 0.95 within about 0.015 at one standard error. At about 10
+    # samples a shard a day, a window of content_recall_window_days holds about 300 a shard,
+    # so a slice with under about 1/15 of its shard's sampled probing searches is not judged
+    # and keeps the probe table's probes; the daily pass counts those slices as `unjudged`.
+    content_recall_min_samples: Annotated[int, LIVE] = Field(default=20, ge=1)
+    # How many times its samples' mean probes a slice below content_recall_floor is raised
+    # to; an estimate until the recall measurements set it.
+    content_recall_probe_growth: Annotated[float, LIVE] = Field(default=1.5, gt=1)
+    # Days of samples the daily recall check reads a slice's recall from, those since the
+    # slice's last training or raise.
+    content_recall_window_days: Annotated[int, LIVE] = Field(default=30, ge=1)
+    # Share of a `vector_codes` partition's rows outside its largest part past which the
+    # forced merge merges the partition into one part.
+    content_codes_merge_share: Annotated[float, LIVE] = Field(default=0.0025, gt=0, lt=1)
+    # Code rows a slice's IVF list holds at its training: a training gives the slice its rows
+    # over this many lists, fewer when its sample cannot hold them.
+    content_list_rows: Annotated[int, LIVE] = Field(default=355, ge=1)
+    # Fewest sample vectors a trained list keeps: a training merges a smaller list into its
+    # nearest, so no centre is one chunk's vector.
+    content_list_min_rows: Annotated[int, LIVE] = Field(default=32, ge=1)
+    # How many times its rows at training a trained slice holds before it is trained again,
+    # which bounds the rows a search scans to that many times the trained size.
+    content_retrain_growth: Annotated[float, LIVE] = Field(default=2.0, gt=1)
+    # Seconds between a slice's training checks, each started by a batch of its namespace's
+    # lowest writer bucket on the shard, or at the end of this window for a batch inside it:
+    # a check counts the slice's code rows.
+    content_training_check_seconds: Annotated[float, LIVE] = Field(default=600.0, gt=0)
+    # Most vectors a training's sample holds, as int8 values in memory: 1 GiB at 1,024
+    # dimensions. A training gives a slice at most one list per 76 of them. A server's
+    # processes run one sample and k-means at a time, which hold the sample and about half
+    # as much again: keep that within the memory a pod spares beside its web processes.
+    content_training_sample_rows: Annotated[int, LIVE] = Field(default=1_048_576, ge=1)
+    # Code rows a training's re-list, a centre recompute and a coverage check read at a time,
+    # with their int8 vectors.
+    content_relist_page_rows: Annotated[int, LIVE] = Field(default=10_000, ge=1)
 
     # ---- outbound screen (answers bound for an audience wider than the asker) ----
     # Screen assistant answers bound for an audience wider than the asker, with the email,
@@ -4094,34 +4334,76 @@ class KnowledgeSettings(BaseModel):
     knowledge_bm25_capped_blocks_max: Annotated[int, LIVE] = Field(
         default=10_000, ge=1, le=1_000_000
     )
-    # Postings the lexical leg over content shards reads of a query term across the whole
-    # search scope, before the read margin: the planner sets one level and key cut-off a
-    # term from the scope's term statistics, and every shard reads its part of them
+    # Postings the lexical leg over content shards reads of a query term in each namespace
+    # of the search scope, before the read margin: the planner sets each namespace's level
+    # and key cut-off of the term from that namespace's term statistics alone, and every
+    # shard that holds the namespace reads its part of them; a list of at most the read
+    # margin times this many is read whole
     # (docs/architecture/content-shards.md#the-lexical-leg).
     knowledge_content_lexical_postings_per_term: Annotated[int, LIVE] = Field(
         default=16_384, ge=1, le=1_000_000
     )
     # The times LOOM_KNOWLEDGE_CONTENT_LEXICAL_POSTINGS_PER_TERM the lexical leg's planner
-    # aims a term's read at, so the read covers the scope's best postings of the term
-    # though the counts between two kept levels are estimated
+    # aims a term's read in a namespace at, so the read covers the namespace's best
+    # postings of the term though the counts between two kept levels are estimated
     # (docs/architecture/content-shards.md#the-lexical-leg).
     knowledge_content_lexical_read_margin: Annotated[float, LIVE] = Field(default=2.0, ge=1, le=16)
     # The share of a search scope's chunks above which a query term draws no lexical
     # candidates on content shards: the leg reads none of its postings, and its IDF stays
     # in the scope's statistics (docs/architecture/content-shards.md#the-lexical-leg).
     knowledge_content_lexical_df_share_cap: Annotated[float, LIVE] = Field(default=0.1, gt=0, le=1)
-    # Chunk versions the lexical leg on a content shard keeps, its best by BM25
+    # Key ranges of reads cut at a level one shard's candidate statement holds, whose
+    # planning time grows with them: past them, cut reads of one term on the shard share a
+    # range, read to their deepest cut-off, with the same candidates and more rows read; a
+    # query of more cut terms than this keeps a range a term. 64 keep eight namespaces of
+    # eight cut terms a range each; up to 128, a statement of both legs and five query
+    # terms over 240 namespaces holds the server's default parse limits
     # (docs/architecture/content-shards.md#the-lexical-leg).
-    knowledge_content_lexical_candidates: Annotated[int, LIVE] = Field(default=200, ge=1, le=10_000)
-    # The share of a search scope a caller can read below which the lexical leg reads more
-    # postings a term: this share over the caller's times as many, at most
-    # LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times
+    knowledge_content_lexical_cut_ranges: Annotated[int, LIVE] = Field(default=64, ge=1, le=128)
+    # C for a search of one content namespace: the lexical candidates each shard's
+    # candidate statement returns, its best by BM25 over the postings it read, and those
+    # the search completes from `chunk_terms`
+    # (docs/architecture/content-shards.md#a-content-search). An estimate until its
+    # lexical recall is measured on labelled retrieval sets.
+    knowledge_content_lexical_completion_one_namespace: Annotated[int, LIVE] = Field(
+        default=800, ge=1, le=10_000
+    )
+    # C for a search that spans more than one content namespace
+    # (docs/architecture/content-shards.md#a-content-search). An estimate until its
+    # lexical recall is measured across five namespaces.
+    knowledge_content_lexical_completion_more_namespaces: Annotated[int, LIVE] = Field(
+        default=1600, ge=1, le=10_000
+    )
+    # How many of each leg's best a content search fuses by reciprocal rank, whatever the
+    # number of rescoring rounds (docs/architecture/content-shards.md#a-content-search).
+    knowledge_content_fusion_depth: Annotated[int, LIVE] = Field(default=100, ge=1, le=10_000)
+    # Heads one `knowledge.list` statement reads on a content shard, in key order from its
+    # cursor, before it answers: a page whose heads the caller cannot read answers short,
+    # with a cursor (docs/architecture/content-shards.md#get-list-and-grep). Not measured.
+    knowledge_content_list_scan_heads: Annotated[int, LIVE] = Field(default=5000, ge=1, le=100_000)
+    # Documents grep's narrowing statement finds on one content shard before the pages read
+    # their text; a grep that reads past them narrows again from the last
+    # (docs/architecture/content-shards.md#get-list-and-grep). Not measured.
+    knowledge_content_grep_candidates: Annotated[int, LIVE] = Field(default=1000, ge=1, le=100_000)
+    # Documents one page of a content grep sizes on each shard, or candidates of its
+    # narrowing, before it reads the text of those that fit the page
+    # (docs/architecture/content-shards.md#get-list-and-grep). Not measured.
+    knowledge_content_grep_page_documents: Annotated[int, LIVE] = Field(default=64, ge=1, le=1000)
+    # Characters of text one page of a content grep holds, all shards together: a page keeps
+    # its documents in key order while their text, sized before any is read, fits, and at
+    # least its first (docs/architecture/content-shards.md#get-list-and-grep). Not measured.
+    knowledge_content_grep_page_chars: Annotated[int, LIVE] = Field(
+        default=16 * 1024 * 1024, ge=1024, le=1024 * 1024 * 1024
+    )
+    # The share of a namespace a caller can read below which the lexical leg reads more
+    # postings of a term in that namespace: this share over the caller's times as many, at
+    # most LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times
     # (docs/architecture/content-shards.md#the-lexical-leg).
     knowledge_content_lexical_widen_below_share: Annotated[float, LIVE] = Field(
         default=0.3, gt=0, le=1
     )
-    # The largest factor by which the lexical leg widens its read of a term for a caller who
-    # can read little of the search scope
+    # The largest factor by which the lexical leg widens its read of a term in a namespace
+    # for a caller who can read little of the namespace
     # (docs/architecture/content-shards.md#the-lexical-leg).
     knowledge_content_lexical_widen_max: Annotated[float, LIVE] = Field(default=8.0, ge=1, le=64)
     # Seconds between passes of the refresh that copies the term counts content shards
@@ -4166,7 +4448,9 @@ class KnowledgeSettings(BaseModel):
     # Seconds one recount pass may run. A step's statements get half of what is left after
     # the settle wait, and a term read in slices is read within one step: at about 2M
     # postings a second, the default's 1,650 s read the corpus postings of a namespace of
-    # some 3 billion chunks (docs/architecture/content-shards.md#the-daily-recount).
+    # some 3 billion chunks. A pass with less than twice LOOM_CH_TIMEOUT_READ_S left after
+    # the settle wait reads nothing and notes a failure
+    # (docs/architecture/content-shards.md#the-daily-recount).
     knowledge_content_recount_pass_seconds: int = Field(default=3600, ge=900, le=86_400)
     # Seconds a repository's document list is cached for the docs section of a brief.
     knowledge_repo_docs_list_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
@@ -4329,12 +4613,18 @@ class KnowledgeSettings(BaseModel):
     knowledge_mode_advice_window_days: Annotated[int, LIVE] = Field(default=30, ge=7, le=90)
     # The knowledge_source_sync worker: pulls each registered document source's changed
     # files into its namespace's documents. Off by default: it needs each source's
-    # credential, spends embedding calls on every changed document and model calls
-    # mining it for decisions.
+    # credential and spends embedding calls on every changed document. The setting also
+    # switches on the decision_mining worker, which spends model calls mining the synced
+    # documents, and the uploads of each namespace whose mine_uploads is on, for decisions.
     knowledge_source_sync_enabled: bool = False
     # Off refuses knowledge.source.add and rotate (SELF_SERVICE_OFF). Connected-account OAuth
     # is separate: it stays on for each provider whose connect_*_client_id is set.
     knowledge_source_self_service_enabled: Annotated[bool, LIVE] = True
+    # Days a source due an acknowledgement or a declaration serves after the retirement pass
+    # stamps its deadline; past it the source is withheld. A change applies to later stamps.
+    knowledge_collection_wide_ack_grace_days: Annotated[int, LIVE] = Field(default=14, ge=0, le=90)
+    # Days before a source's acknowledgement deadline that LoomCollectionWideAckDue fires.
+    knowledge_collection_wide_ack_alert_days: Annotated[int, LIVE] = Field(default=3, ge=1, le=30)
     # Require protected automatic session capture and persist deployment privacy state.
     # Off does not lift protection while the deployment latch remains set. Mirrored
     # sources serve while it is on and mirror readiness is green (`loom doctor`).
@@ -4396,6 +4686,14 @@ class KnowledgeSettings(BaseModel):
     knowledge_observed_presenters_max: Annotated[int, LIVE] = Field(
         default=10_000, ge=1, le=100_000
     )
+    # Fewest members a group audience bound to a bot enrolled on a source may resolve to
+    # (`audience_admission` on knowledge.source.update): under a smaller group the bot reads
+    # no per-item item of the source. A runtime override is journalled: lowering it widens.
+    knowledge_audience_admission_min_members: Annotated[int, LIVE] = Field(default=2, ge=2, le=500)
+    # Most members such a group may resolve to; under a larger one, or one whose members
+    # cannot all be read, the bot reads no per-item item of the source. Below the fewest,
+    # no group qualifies. A runtime override is journalled: raising it widens.
+    knowledge_audience_admission_max_members: Annotated[int, LIVE] = Field(default=50, ge=2, le=500)
     # Most levels of groups held by groups that the org identity source's flattening walks
     # from each group: a member reached only through a deeper path is not a member of that
     # group, and each edge between groups the bound cuts is counted once per turn. 1 reads
@@ -4431,7 +4729,10 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_push_max_pass_seconds: float = Field(default=120.0, gt=0)
     # Seconds between sync passes while there are sources. Also the hold: a turn a sync
     # request started that wrote and retired nothing keeps a change notification from
-    # starting the source's next turn for this long.
+    # starting the source's next turn for this long. A github source lists each selected
+    # board at every turn of a pass, and at a turn a hint or a sync request starts once the
+    # board's last listing is this old; board listings share the installation's GraphQL
+    # budget with its comment and pull request reads.
     knowledge_source_sync_interval_seconds: int = Field(default=900, ge=60)
     # A source is behind once its last sync is older than its sync interval times this
     # factor: a read's coverage, the catalogue card's state and its content clock all read
@@ -4448,9 +4749,10 @@ class KnowledgeSettings(BaseModel):
     # pass's scans may take half of it, which leaves 60 of read time for one document's
     # extraction and 30 for its writes before the deadline.
     knowledge_source_sync_max_pass_seconds: int = Field(default=600, ge=180)
-    # The smallest page a source's listing asks for after a page failed with a server error
-    # or no answer, or, in a source worker's mapped listing, an answer too large to read; at
-    # this size a failing page is asked again at the same size.
+    # The smallest page a source's listing asks for after a page failed (a server error or
+    # no answer; in a GitHub listing also a body that is not JSON; in a source worker's
+    # mapped listing also an answer too large to read); at this size a failing page is
+    # asked again at the same size.
     knowledge_page_size_floor: Annotated[int, LIVE] = Field(default=1, ge=1, le=100)
     # Times one failing listing page is asked again, each at half the size before and never
     # below knowledge_page_size_floor, before the listing is stuck there, a source worker's
@@ -4587,8 +4889,9 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_pending_notice_incident_days: Annotated[int, LIVE] = Field(
         default=3, ge=1, le=30
     )
-    # Rows of loom.documents one reads_as dry run may read to count a mirror's copies; past
-    # it that mirror's counts answer null and the dry run's hash still confirms.
+    # Rows of loom.documents one reads_as or audience admission dry run may read to count a
+    # mirror's copies; past it that mirror's counts, or each binding's, answer null and the
+    # dry run's hash still confirms.
     knowledge_source_reads_as_count_max_rows_to_read: Annotated[int, LIVE] = Field(
         default=5_000_000, ge=1
     )
@@ -6202,7 +6505,9 @@ class MemoryAskSettings(BaseModel):
     # When the window holds a pinned or human-verified memory, one judge call asks whether
     # the question presupposes something it contradicts; if so the synthesizer holds the
     # trusted fact and corrects the premise (premise_conflict / premise_note on the wire).
-    # One read per ask; an LLM call only with trusted rows in the window.
+    # One read per ask; an LLM call only with trusted rows in the window. A trusted row the
+    # window shows as its source passage (`bodies: "source"`) is not checked, and neither
+    # is a raw session turn that joined the window as a hit.
     memory_ask_premise_check: Annotated[bool, LIVE] = False
     # Synthesis window for a set question ("what books has she read"), like a count's, since
     # its items sit one per session. 0 = off. MemoryAskInput.set_window overrides.
@@ -6224,17 +6529,18 @@ class MemoryAskSettings(BaseModel):
     # memory.ask keeps declared-external, unattested rows out of the synthesis pool and the
     # derived aggregate its searches compute (they still surface as hits), the chunks,
     # session digests, observations and shared-scope lifted facts that repeat one out of the
-    # pool, and the raw conversation turns stored or queued as external, with the chunks of
-    # no live memory row that copy one, out of synthesis.
+    # pool, and the raw conversation turns stored or queued as external, with the chunks
+    # of a conversation whose row stores external or stores no class and copies one, out
+    # of synthesis.
     # Off = they are synthesized and counted like any other row.
     memory_ask_exclude_unverified_external: Annotated[bool, LIVE] = True
 
     # Serve the earlier synthesized answer to the same question and shape, with no LLM call,
     # when the synthesis window is byte-identical (same keys, same content_sha256 per key);
     # otherwise synthesize and store. An ask whose prompt holds its run's working-memory
-    # blocks neither reuses nor stores one, nor does an ask that shows source passages or
-    # one for an audience that narrows the read, and an ask that read a raw session turn
-    # stores none. A per-request precedents field overrides.
+    # blocks or the request's recent turns neither reuses nor stores one, nor does an ask
+    # that shows source passages or one for an audience that narrows the read, and an ask
+    # that read a raw session turn stores none. A per-request precedents field overrides.
     memory_ask_precedents: Annotated[bool, LIVE] = False
     # Hours a stored precedent stays servable; 0 = no age bound, the evidence alone decides.
     memory_ask_precedents_max_age_hours: Annotated[int, LIVE] = 0
@@ -6249,11 +6555,14 @@ class MemoryAskSettings(BaseModel):
     # servable on that fast path (a bound on rank drift, not staleness); 0 = no bound.
     memory_ask_precedents_fast_max_age_hours: Annotated[int, LIVE] = 1
 
-    # Exact-prompt LLM response cache for every memory.ask synthesis-path call, keyed by
+    # Exact-prompt LLM response cache for the memory.ask synthesis-path calls, keyed by
     # sha256(org, system, user, max_tokens, response_format) per model in
-    # loom.llm_response_cache; a miss writes fire-and-forget. The evidence is in the key, so
-    # a changed memory misses. `memory_ask_llm_cache_namespaces` scopes the default; a
-    # per-request llm_cache wins (benches measuring synthesis send false).
+    # loom.llm_response_cache; a miss writes fire-and-forget. A call whose prompt holds text
+    # no memory key names (a session turn that joined the pool as a hit or is read beside
+    # the window, a source passage, the request's recent turns, a run's notes), and the
+    # consistency judge of an ask that sent such a prompt, skip the cache. The evidence is
+    # in the key, so a changed memory misses. `memory_ask_llm_cache_namespaces` scopes the
+    # default; a per-request llm_cache wins (benches measuring synthesis send false).
     memory_ask_llm_cache_default: Annotated[bool, LIVE] = True
     # Comma-separated fnmatch namespace globs the LLM cache default applies to; '' = all.
     memory_ask_llm_cache_namespaces: Annotated[str, LIVE] = ""
@@ -6280,7 +6589,8 @@ class MemoryAskSettings(BaseModel):
     # Characters of one turn in memory.ask's recent-turns block; longer ones are cut and
     # marked.
     memory_ask_recent_turn_max_chars: Annotated[int, LIVE] = Field(default=1500, ge=100)
-    # Characters of the whole recent-turns block; the oldest turns go first.
+    # Characters of the turns in the recent-turns block, each turn counted with its head and
+    # fence markers; the oldest turns go first.
     memory_ask_recent_block_max_chars: Annotated[int, LIVE] = Field(default=12000, ge=100)
 
 
@@ -8950,8 +9260,10 @@ class RateLimitSettings(BaseModel):
     # gets 429 (RATE_LIMITED, or JSON-RPC -32000 on a listen stream). 0 = no cap.
     tenant_max_concurrent_held: Annotated[int, LIVE] = Field(default=256, ge=0)
     # Share of each per-process pool (request and held slots, body bytes, uploads,
-    # ClickHouse slots) that only orgs holding at most an eighth of that share may take;
-    # a Postgres web process adds 2 such connections beside pg_pool_max_size. 0 = none.
+    # ClickHouse and document bucket slots, and the pools listed with them in
+    # docs/architecture/failure-and-recovery.md) that only orgs holding at most an eighth
+    # of that share may take; a Postgres web process adds 2 such connections beside
+    # pg_pool_max_size. 0 = none.
     tenant_pool_reserve: Annotated[float, LIVE] = Field(default=0.0, ge=0.0, le=0.5)
     # The rate of an upstream budget with no declared, header or learned limit, requests
     # a second, shared by every process (docs/architecture/upstream-budgets.md).
@@ -11023,6 +11335,19 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # person's standing and their own row, then under the lease the source again
     # (sequential), their row again, and one insert. Not measured.
     "knowledge.source.presenter_set": 6000,
+    # A dry run: the registrations and the mirrors they read; the survivor's readiness: one
+    # count per other registration of the tenant kept without a reason, every one, eight at
+    # a time until the ratio passes the bound, and its newest clocks row; per retiring
+    # registration two counts over its copies and the survivor's, the first 2,000 of its
+    # copies split by whether the survivor holds them, the item check of those only it
+    # holds and the label sets carrying them (or, into a collection-wide survivor, the
+    # shared ones), and its decision tally; the readers of every namespace named in one
+    # read, the lineage grants and the group members; where it offers a grant, the active
+    # sources at and under the survivor's namespace in one read, one reach check per
+    # namespace holding one that every reader of it reads, and one count for each of at
+    # most 20 of those in a namespace the caller reads, eight at a time; and per offered
+    # grant (at most 50) its renewal's dry run. Not measured.
+    "knowledge.source.consolidate": 10000,
     # Two reads of the state, the plan of the items past the new cut-off (at most 200,000
     # addresses), the decision counts of at most 5,000 of them and the preview hash in a
     # thread; a confirm adds up to 10 keyed statements under the sources lease, the
@@ -11546,6 +11871,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "org.register_ontology": 1000,
     "org.set_inherited_ontology": 1000,
     "org.retention": 50,
+    "org.platform_grants": 50,
     "org.set_model_calls": 100,
     # The backfill markers, the live builds, a claim on the org's row, its read and
     # insert, and on a change the hold lists and the restamp estimate's reads.
@@ -11966,6 +12292,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "knowledge.corrections.close": {"plan": 800},
     "knowledge.corrections.get": {"plan": 800},
     "knowledge.corrections.open": {"plan": 800},
+    # "content": a document of a content namespace read from its shard: one keyed statement
+    # for its head check and its served version's segments, and one Postgres statement for
+    # its source key (docs/architecture/content-shards.md#get-list-and-grep). The warm p99
+    # target with its segments cached, not measured.
     # "discussion": a meeting or chat document read without `include_turns`. Once its row
     # is read, it reads its turn map's header (one row of under 1 KB) with the row read's
     # sequential consistency, so on a replicated store a second Keeper round trip (about
@@ -12030,6 +12360,7 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # paged read, and a read of an item no link can name, walk nothing and are priced as
     # the links read they are. Not measured.
     "knowledge.get": {
+        "content": 80,
         "discussion": 50,
         "turns": 60,
         "persons": 700,
@@ -12051,6 +12382,12 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # memory.restore's 80 ms each plus the edge, head and writer-record reads. Not
     # measured.
     "knowledge.restore": {"decisions": 3000},
+    # A search of content namespaces on content shards, by the class of its scope: one
+    # namespace ("content_one"), more ("content_some") or the whole org ("content_org"),
+    # each at its warm p99 target with the org's codes warm. The budget is the search's
+    # deadline: a search still waiting on a shard then answers marked incomplete
+    # (docs/architecture/content-shards.md#a-content-search). Targets, not measured.
+    "knowledge.search": {"content_one": 600, "content_some": 700, "content_org": 900},
     # "unresolved": a list with each source's unresolved-reference report: one admin
     # check, the namespace's holder namespaces (cached a minute) and a reach check per
     # holder beside a keyed read of the check worker's cursor, then one aggregate over the
@@ -12069,6 +12406,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # copies for good before it answers: up to 20 s of pages of privacy removals, then the
     # page in hand, one count and the namespace administrators' notice. Not measured.
     "knowledge.source.remove": {"assigned": 25000, "for_good": 26000},
+    # "confirm": a dry run's reads under the tenant's lease, then per retiring registration
+    # (at most 10) its re-point in pages of 1,000 shared items (their edges, document
+    # heads and label sets) and a removal with its documents, each up to the 26 s of
+    # knowledge.source.remove's "for_good". Not measured.
+    "knowledge.source.consolidate": {"confirm": 300000},
     # "revoked": a last commit that reports revoked access, which retires the source's
     # copies before it answers: the commit itself, one count more, up to 10 s of pages
     # of knowledge.bulk_delete, then the page in hand and one count. Not measured.

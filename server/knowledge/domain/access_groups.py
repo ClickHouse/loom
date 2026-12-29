@@ -70,6 +70,16 @@ class BitmapEntry(NamedTuple):
     group_index: int
 
 
+class BitmapRow(NamedTuple):
+    """One `access_principal_groups` row of a batch: a (principal, source) key's indexes,
+    and the code rows the batch inserts under them."""
+
+    principal: bytes
+    source: UUID
+    indexes: tuple[int, ...]
+    row_count: int
+
+
 @dataclass(frozen=True)
 class Interned:
     """A batch's groups, each once, with the writer bucket's index for each, and the
@@ -240,6 +250,21 @@ def bitmap_entries(group: Group, index: int) -> list[BitmapEntry]:
     return [*found, BitmapEntry(PRINCIPAL_ALL, group.source_id, index)]
 
 
+def bitmap_rows(entries: Iterable[BitmapEntry], coded: Mapping[int, int]) -> list[BitmapRow]:
+    """A batch's bitmap rows from its groups' `entries`, one a (principal, source), each
+    with the code rows the batch inserts under its indexes (`coded`, by index), so a group
+    the batch inserts again only to keep it adds none. A bitmap only grows and a count only
+    adds: a row inserted twice ORs its indexes again and counts its rows twice, which keeps
+    the counts an upper bound."""
+    found: dict[tuple[bytes, UUID], set[int]] = {}
+    for e in entries:
+        found.setdefault((e.principal, e.source), set()).add(e.group_index)
+    return [
+        BitmapRow(principal, source, tuple(sorted(indexes)), sum(coded.get(i, 0) for i in indexes))
+        for (principal, source), indexes in sorted(found.items())
+    ]
+
+
 @dataclass(frozen=True)
 class StoredList:
     """A group as `access_groups` stores it: what a mirrored copy's admission reads. Never
@@ -302,6 +327,7 @@ __all__ = [
     "PRINCIPAL_NAMESPACE",
     "AccessScope",
     "BitmapEntry",
+    "BitmapRow",
     "Group",
     "HeadTerms",
     "IndexesExhausted",
@@ -310,6 +336,7 @@ __all__ = [
     "MirroredCopy",
     "StoredList",
     "bitmap_entries",
+    "bitmap_rows",
     "copy_list",
     "group_id",
     "group_key",

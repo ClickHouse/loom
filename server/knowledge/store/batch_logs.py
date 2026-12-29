@@ -20,7 +20,7 @@ from datetime import datetime
 from typing import Any, Final
 
 from server.core import ch
-from server.core.ch_writes import quorum_async_insert_settings
+from server.core.ch_writes import quorum_async_insert_settings, read_acknowledged
 from server.settings import settings
 
 TABLE: Final = "loom.content_batch_logs"
@@ -33,11 +33,10 @@ _KEY = "org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND writer_bucket = 
 
 # The newest row below a head version: a batch row, or a closing row, which sorts after
 # the batch row of the same head version.
-def _newest_below(table: str) -> str:
-    return (
-        f"/* content:batch_log_newest */ SELECT {_COLUMNS} FROM {table} WHERE {_KEY} "
-        "AND head_version < {below:UInt64} ORDER BY head_version DESC, kind DESC LIMIT 1"
-    )
+_NEWEST_BELOW = (
+    f"/* content:batch_log_newest */ SELECT {_COLUMNS} FROM {TABLE} WHERE {_KEY} "
+    "AND head_version < {below:UInt64} ORDER BY head_version DESC, kind DESC LIMIT 1"
+)
 
 
 # A restore's replay: a (namespace, writer bucket)'s rows since a time, in head order.
@@ -117,43 +116,36 @@ class LogNotReplicated(RuntimeError):
     """The batch log's table is on a service that could lose an acknowledged row."""
 
 
-async def engine(client: ch.CHClient, table: str = TABLE) -> tuple[str, int]:
+async def engine(client: ch.CHClient) -> tuple[str, int]:
     """The table's engine and its active replicas (0 when not replicated)."""
-    db, name = table.split(".", 1)
+    db, name = TABLE.split(".", 1)
     rows = await client.query_all(_ENGINE, {"db": db, "table": name})
     if not rows:
-        raise LogNotReplicated(f"{table} does not exist: run the migrations")
+        raise LogNotReplicated(f"{TABLE} does not exist: run the migrations")
     return str(rows[0]["engine"]), int(rows[0]["replicas"] or 0)
 
 
-async def check_replicated(client: ch.CHClient, table: str = TABLE) -> str:
+async def check_replicated(client: ch.CHClient) -> str:
     """The table's engine, which a writer starts only on: SharedMergeTree, or
     ReplicatedMergeTree with two or more active replicas. LogNotReplicated otherwise."""
-    found, replicas = await engine(client, table)
+    found, replicas = await engine(client)
     if found.startswith("Shared") or (found.startswith("Replicated") and replicas >= 2):
         return found
     raise LogNotReplicated(
-        f"{table} is {found} with {replicas} active replica(s): a content writer needs it "
+        f"{TABLE} is {found} with {replicas} active replica(s): a content writer needs it "
         "on SharedMergeTree or on two or more ClickHouse replicas, so an acknowledged batch "
         "log outlives a server"
     )
 
 
 async def newest_below(
-    client: ch.CHClient, org_id: int, ns_id: int, bucket: int, below: int, *, table: str = TABLE
+    client: ch.CHClient, org_id: int, ns_id: int, bucket: int, below: int
 ) -> Log | None:
     """The bucket's newest row below head version `below`, read so it sees every row a
-    writer was acknowledged: under sequential consistency on SharedMergeTree, after the
-    replica read fetched every part on ReplicatedMergeTree, where quorum inserts made in
-    parallel give no sequentially consistent read."""
-    found, _ = await engine(client, table)
-    extra: dict[str, Any] = {}
-    if found.startswith("Replicated"):
-        await client.execute(f"SYSTEM SYNC REPLICA {table} LIGHTWEIGHT")
-    else:
-        extra = {"select_sequential_consistency": 1}
+    writer was acknowledged (`ch_writes.read_acknowledged`)."""
+    extra = await read_acknowledged(client, TABLE)
     rows = await client.query_all(
-        _newest_below(table),
+        _NEWEST_BELOW,
         {"org_id": org_id, "ns_id": ns_id, "bucket": bucket, "below": below},
         settings=extra or None,
     )

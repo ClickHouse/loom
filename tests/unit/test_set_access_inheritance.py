@@ -320,7 +320,11 @@ def _signed_in(monkeypatch: pytest.MonkeyPatch, refused: Exception | None = None
     async def restricted_refusal(*_a: Any, **_k: Any) -> Exception | None:
         return refused
 
-    monkeypatch.setattr(h, "current_auth", lambda: SimpleNamespace(subject="alice", org=ORG))
+    monkeypatch.setattr(
+        h,
+        "current_auth",
+        lambda: SimpleNamespace(subject="alice", org=ORG, wields_platform_admin=False),
+    )
     monkeypatch.setattr(authz, "restricted_refusal", restricted_refusal)
 
 
@@ -1359,7 +1363,7 @@ async def test_the_listing_asks_the_ops_rule_without_marking_the_request(
         return gate[0]
 
     monkeypatch.setattr(authz, "restricted_refusal", restricted_refusal)
-    auth: Any = SimpleNamespace(subject="alice", org=ORG)
+    auth: Any = SimpleNamespace(subject="alice", org=ORG, wields_platform_admin=False)
     may = h.may_turn_on_inheritance
     assert await may(auth, ORG, B1) is True
     assert asked == [{"hides_answer": False}]

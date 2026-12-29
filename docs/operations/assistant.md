@@ -220,8 +220,8 @@ conversation again at every model turn, so its last request is its largest, and 
 tokens grow with the square of its rounds of reads. Size the bounds for the answers you
 expect from what one request holds:
 
-- P, the prefix: the instructions and corpus block (about 7 KB), the tool definitions
-  (about 26 KB with SQL, facet counting and charts offered), the catalogue and the
+- P, the prefix: the instructions and corpus block (about 9 KB), the tool definitions
+  (about 25 KB with SQL, facet counting and charts offered), the catalogue and the
   guides, within `LOOM_ASSISTANT_CATALOG_CHARS` and `LOOM_ASSISTANT_GUIDE_CHARS`. About
   54 KB of ASCII text at the defaults.
 - H, the caller's thread, at most `LOOM_ASSISTANT_HISTORY_SHARE` (0.3) of the context
@@ -271,8 +271,8 @@ reports. Priced at `claude-haiku-4-5` ($1 and $5 per million input and output to
 the `anthropic` route at the defaults, a first turn is asked to wrap up past about 55,800
 request bytes and refused as `cost_ceiling` past about 71,800 with `5m`, and past about
 34,900 and 44,900 with `1h`. An answer's first request holds P, H, Q and the planned
-search's results. Before any result it is about 32 KB for a question with no thread outside
-corpus mode, and about 55 KB in a namespace whose catalogue and guides fill their default
+search's results. Before any result it is about 31 KB for a question with no thread outside
+corpus mode, and about 54 KB in a namespace whose catalogue and guides fill their default
 bounds. For a first turn to fit under the share whenever its request fits under the
 context bound's, set the ceiling to at least (0.8 × `LOOM_ASSISTANT_MAX_CONTEXT_BYTES` ×
 the input rate × the write multiple + `LOOM_ASSISTANT_MAX_OUTPUT_TOKENS` × the output

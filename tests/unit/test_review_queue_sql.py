@@ -1,13 +1,14 @@
 """decision.review_queue's waiting page (S-Q1, `review_queue.queue_keys_sql`) on
 clickhouse-local against the real `loom.decision_sources`, `loom.decision_proposals`,
-`loom.memory` and `loom.discussion_turns`: a decision whose newest live edge supports a
-pending proposed revision is selected, filtered and counted by its own source, the one
-that speaks for it, under the unconfirmed and the proposed revision kinds alike; one with
-no other live edge is still listed by the proposal's.
+`loom.decision_rederivations`, `loom.memory` and `loom.discussion_turns`: a decision
+whose newest live edge supports a pending proposed revision is selected, filtered and
+counted by its own source, the one that speaks for it, under the unconfirmed and the
+proposed revision kinds alike; one with no other live edge is still listed by the
+proposal's.
 
-A defect these fail on: a page that keeps or drops such a decision by the proposal's edge,
-so `has_check_flags` and `participant_mine` judge a source the served row never shows.
-Skips without the `clickhouse` binary."""
+A defect these fail on: a page that keeps or drops such a decision by the proposal's
+edge, so `has_check_flags` and `participant_mine` judge a source the served row never
+shows. Skips without the `clickhouse` binary."""
 
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ NAMES = "(namespace = {ls_t0:String})"
 TABLES = (
     ddl("decision_sources"),
     ddl("decision_proposals"),
+    ddl("decision_rederivations"),
     ddl("memory"),
     ddl("discussion_turns"),
 )

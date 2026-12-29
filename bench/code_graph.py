@@ -7,10 +7,11 @@ from dataclasses import dataclass, field
 from time import perf_counter
 from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, PositiveInt
+from pydantic import BaseModel, ConfigDict, Field, PositiveInt, field_validator
 
 from server.code.api.models_symbol import CodeEdgeWire
-from server.code.domain.connectivity import Neighborhood, directed_bridges
+from server.code.domain.connectivity import Neighborhood, connections
+from server.code.domain.index.compiler_tiers import WATERMARK_KEYS
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CodeUnit, estimate_json_tokens
 
@@ -89,6 +90,8 @@ class Capture(BaseModel, strict=True, extra="forbid", allow_inf_nan=False):
     edges: list[Site] = Field(max_length=2048)
     ranked: list[Name] = Field(max_length=512)
     gold: list[tuple[Name, PositiveInt]] = Field(min_length=1)
+    query: str = ""
+    compiler_watermarks: dict[str, Name] | None = None
     route: tuple[Name, Name] | None = None
     session: str = ""
     epoch: int = 0
@@ -100,6 +103,13 @@ class Capture(BaseModel, strict=True, extra="forbid", allow_inf_nan=False):
     latency_ms: float = Field(gt=0)
     graph_partial: bool = False
     abstain: bool = False
+
+    @field_validator("compiler_watermarks")
+    @classmethod
+    def known_watermarks(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+        if value and any(key not in WATERMARK_KEYS for key in value):
+            raise ValueError("unknown compiler watermark")
+        return value
 
     def visible(self) -> dict[str, Definition]:
         nodes: dict[str, Definition] = {}
@@ -153,14 +163,6 @@ class Graph:
         # Keep one witness per pair. Repeated sites cannot increase transition mass.
         self.forward[u].setdefault(v, site)
         self.reverse[v].setdefault(u, site)
-
-    def neighbors(self, u: str) -> dict[str, float]:
-        return {
-            v: 1.0
-            if "scip" in {s.tier for s in (self.forward[u].get(v), self.reverse[u].get(v)) if s}
-            else 0.65
-            for v in self.forward[u].keys() | self.reverse[u].keys()
-        }
 
 
 def project(capture: Capture) -> Graph:
@@ -288,31 +290,18 @@ def neighborhood(g: Graph, ranked: list[str]) -> Neighborhood:
         if term := g.nodes[u].concept:
             roots.setdefault(term, u)
     seeds = list(roots.values())[:8]
-    adjacent: dict[str, dict[str, float]] = {u: {} for u in seeds}
-    partial = g.partial or len(roots) > len(seeds)
-    count = 0
-    frontier = seeds
-    degree = {u: len(g.neighbors(u)) for u in g.nodes}
-    for _ in range(2):
-        following = []
-        for u in frontier:
-            neighbors = g.neighbors(u)
-            order = sorted(neighbors, key=lambda v: (-neighbors[v], degree[v], v))
-            for v in order:
-                if v in adjacent[u]:
-                    continue
-                if len(adjacent[u]) == 32 or count == 1024:
-                    partial = True
-                    break
-                if len(adjacent.get(v, {})) == 32 or (v not in adjacent and len(adjacent) == 256):
-                    partial = True
-                    continue
-                if v not in adjacent:
-                    adjacent[v] = {}
-                    following.append(v)
-                adjacent[u][v] = adjacent[v][u] = neighbors[v]
-                count += 1
-        frontier = following
-    calls = {(u, v) for u in adjacent for v in adjacent[u] if v in g.forward[u]}
-    bridges = directed_bridges(seeds, adjacent, calls)
-    return Neighborhood(adjacent, seeds, degree, bridges, partial)
+    # Both the initial sample and the extension must prioritize the same
+    # bridges. The replay truncates reads separately, before projecting pairs.
+    frontier = set(seeds)
+    for u in seeds:
+        frontier.update(g.forward[u])
+        frontier.update(g.reverse[u])
+    calls = {
+        (u, v): site.tier
+        for u, edges in g.forward.items()
+        for v, site in edges.items()
+        if u in frontier or v in frontier
+    }
+    graph = connections(seeds, calls, limit=32)
+    graph.partial |= g.partial or len(roots) > len(seeds)
+    return graph

@@ -723,6 +723,16 @@ async def _guidance_states(
     return {}, {}, {}, await marking
 
 
+def _apply_hit_trust(hit: _MemorySearchHit, trust: TrustFields | None) -> None:
+    """Set a fact hit's trust fields (`apply_trust`). A hit whose people come from a copied
+    record is served under that record's class and keeps its row's in process
+    (`_served_class`)."""
+    own = hit.source_class
+    apply_trust(hit, trust)
+    if hit.source_class != own:
+        hit._served_class, hit.source_class = hit.source_class, own
+
+
 async def attach_search_guidance(
     input: MemorySearchInput,
     hits: list[_MemorySearchHit],
@@ -838,7 +848,7 @@ async def attach_search_guidance(
             continue
         if _fact_row(hit):
             hit_trust = trust.get(i)
-            apply_trust(hit, hit_trust)
+            _apply_hit_trust(hit, hit_trust)
             row = usable.get(i, {"status": hit.status, "source_class": hit.source_class})
             # The stage is the row's, whatever passage of it the hit shows.
             attach_stage(hit, evidence.get(i, row))

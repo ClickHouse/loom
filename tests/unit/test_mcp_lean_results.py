@@ -1211,13 +1211,6 @@ def test_lean_keeps_a_list_entrys_code_state(state: str) -> None:
     assert not code.keys() & second.keys()
 
 
-def _kinds_with_text(answer: dict[str, Any]) -> list[str]:
-    """The kinds of a worklist answer whose row carries any of the kind's text: why it
-    waits, the op and role that settle it, the role that lists it."""
-    text = ("reason", "settle_op", "settle_role", "listing_role")
-    return [k["kind"] for k in answer["kinds"] if any(name in k for name in text)]
-
-
 def test_an_assistant_worklist_result_is_cut_to_the_tool_result_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1229,7 +1222,7 @@ def test_an_assistant_worklist_result_is_cut_to_the_tool_result_bound(
 
     from server.observability.assistant_call import set_assistant_call
     from server.settings import settings
-    from tests.unit.test_native_assistant import _widest_worklist_answer
+    from tests.unit.test_native_assistant import _kinds_with_text, _widest_worklist_answer
 
     bound = settings.assistant_max_tool_result_chars
     arguments = {"org": "acme", "namespace": "team", "kinds": ["upstream_changed"], "limit": 5}
@@ -1292,52 +1285,6 @@ def test_an_assistant_worklist_result_that_lists_no_rows_fits_the_tool_result_bo
     assert structured["items"] == [] and structured["entries"] == []
     assert [k["kind"] for k in structured["kinds"]] == [k.kind for k in worklist.KINDS]
     assert not [k["kind"] for k in structured["kinds"] if None in k.values()]
-
-
-def test_an_assistant_worklist_replay_is_cut_as_the_served_answer_was(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when an idempotent replay of an assistant connection's `namespace.worklist`
-    call returns the stored answer whole, over the bound its first answer was cut to, or
-    with the text of a kind it lists no row of, which its first answer left out; or when
-    another connection's replay loses a row or a kind's text."""
-    import contextvars
-    from types import SimpleNamespace
-
-    from server.observability.assistant_call import set_assistant_call
-    from server.operations.registry import OPERATIONS_BY_NAME
-    from server.settings import settings
-    from server.transport import gates
-    from tests.unit.test_native_assistant import _widest_worklist_answer
-
-    stored = _widest_worklist_answer("upstream_changed", 5)
-
-    async def hit(*args: Any, **kwargs: Any) -> Any:
-        return SimpleNamespace(
-            conflict=False, hit=SimpleNamespace(body=stored), scope=None, body_hash=None
-        )
-
-    monkeypatch.setattr(gates, "idempotency_check", hit)
-    op = OPERATIONS_BY_NAME["namespace.worklist"]
-    arguments = {"org": "acme", "namespace": "team", "kinds": ["upstream_changed"], "limit": 5}
-    target = gates.authz_target(op, org="acme", namespace="team", auth=None)
-    call = mcp_call._AdmittedCall(
-        1, op, op.input_model(**arguments), arguments, None, "req-1", "", "team", "acme", target
-    )
-
-    def replayed(on_assistant: bool) -> dict[str, Any]:
-        set_assistant_call(on_assistant)
-        reply, _scope, _hash = asyncio.run(mcp_call._idempotency_gate(call, "k", "k"))
-        assert reply is not None and reply["result"]["_meta"]["idempotentReplay"] is True
-        return reply["result"]["structuredContent"]  # type: ignore[no-any-return]
-
-    cut = contextvars.copy_context().run(replayed, True)
-    assert len(json.dumps(cut, ensure_ascii=False)) <= settings.assistant_max_tool_result_chars
-    assert 0 < len(cut["entries"]) < 5
-    assert _kinds_with_text(cut) == ["upstream_changed"]
-    whole = contextvars.copy_context().run(replayed, False)
-    assert len(whole["entries"]) == 5
-    assert _kinds_with_text(whole) == [k["kind"] for k in stored["kinds"]]
 
 
 @pytest.mark.parametrize("op_name", ["memory.search", "knowledge.search"])

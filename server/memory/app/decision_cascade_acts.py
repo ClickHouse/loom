@@ -48,10 +48,12 @@ from server.memory.domain.decision_removal import (
     decide_versions,
     marks_restore,
 )
+from server.memory.domain.decision_schema import windowed
 from server.memory.domain.decision_versions import VersionRead, tagged
 from server.memory.domain.delete_marks import (
     cascade_privacy_trace,
     cascade_trace,
+    is_cascade,
     is_cascade_privacy,
 )
 from server.memory.domain.lineage import (
@@ -98,6 +100,9 @@ log = logging.getLogger(__name__)
 # of one writer, so at most this many times `GROUP_KEYS` rows; the rows past it keep their
 # decisions for the next pass
 DERIVED_GROUPS_PER_PASS: Final = 50
+# The audit reason of R4w's retire: another hand deleted a row resting on a rolling copy,
+# and its edges are kept for the copy's window.
+WINDOW_DELETE: Final = "deleted_in_window"
 
 
 @dataclass(slots=True)
@@ -205,6 +210,7 @@ def verdict_of(
             version=int(head.version),
             memory_id=str(head.memory_id),
             other_writer=memory_key in others,
+            windowed=windowed(head.tags or ()),
         )
         if view.served:
             author = authors.get(memory_key)
@@ -250,22 +256,27 @@ async def _tombstone(head: MemoryRow, trace: str, *, keep_runs: bool = False) ->
 
 
 async def _retire(batch: Batch, memory_key: str, verdict: Verdict) -> bool:
+    """R5, R10: the row's own edges written `retired`, after its tombstone unless that is
+    in already. R4w: another hand's tombstone is in, and the edges wait for the rolling
+    leg's stamp, whether or not a source of the row is gone, so its audit names the delete
+    (`WINDOW_DELETE`), not a source removal."""
     head = batch.heads[memory_key]
     own = batch.own(memory_key)
     if verdict.memory_write:
         judged = await _tombstone(head, cascade_trace(verdict.cause))
     else:
-        judged = int(head.version)  # R5: the tombstone is in; only the edges are left
+        judged = int(head.version)  # R5, R4w: the tombstone is in; only the edges are left
     written = await store.set_edge_state(
         own, state="retired", cause=verdict.cause, pass_id=batch.pass_id, judged_version=judged
     )
     if written < len(own):
         return False
     batch.counts["retired"] += 1
+    r4w = not verdict.memory_write and not is_cascade(head.source_trace)
     batch.audit(
         memory_key,
         "retired",
-        f"source_removed:{verdict.cause}",
+        WINDOW_DELETE if r4w else f"source_removed:{verdict.cause}",
         verdict.cause,
         batch.first_gone(memory_key),
     )

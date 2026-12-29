@@ -5,7 +5,9 @@ token; an org adds its missing rows before it reads the pool and claims the pool
 own rows; a first claim past the pool answers 429, while a later one, or one outside a
 request, polls until no statement waits for it; each statement waits for one of its
 request's permits, carries the slot's `max_threads`, ends inside the hold and is sent
-read-only. Under the ClickHouse authority nothing of it runs.
+read-only. A centroid load, which every caller of its key takes, counts on no request's
+account, and a memory filter count is shared only by the reads of one account. Under the
+ClickHouse authority nothing of it runs.
 
 Postgres is an in-memory stand-in for the table that answers the module's four statements
 as the table would (tests/integration/test_org_scan_slots_pg.py runs them on Postgres);
@@ -20,6 +22,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
 import pytest
 
 import server.core.ch as ch_mod
@@ -27,6 +30,8 @@ from server.core import background, pg, request_work, scan_slots, tenant_slots
 from server.core.diagnostics import private_work
 from server.core.errors import RateLimitedError
 from server.core.pg import PostgresUnavailableError
+from server.core.vectors.index import copy_routers, ivf
+from server.memory.app.retrieval import memory_vector_leg as leg
 from server.settings import settings
 from tests.unit._search_plan import NO_DEADLINE, search_plan
 
@@ -689,6 +694,117 @@ async def test_a_searchs_child_tasks_count_on_its_account_and_a_shared_load_on_n
     }
 
 
+# A centroid key: (class, org, namespace, scope, model, the generation row's value).
+CENTROIDS = ("memory", "acme", "team", "ivf:private", "m", "1:a1")
+
+
+def _centroids() -> ivf.Centroids:
+    return ivf.Centroids(
+        generation=1,
+        matrix=np.eye(2, dtype=np.float32),
+        ids=np.asarray([1, 2], dtype=np.uint32),
+        sizes={1: 1, 2: 1, 0: 0},
+        band=0,
+    )
+
+
+async def test_a_router_load_counts_on_no_requests_account(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Every caller of the key takes the load's centroids from the process's cache, so a
+    # refused request's load still loads them rather than leave every caller with none.
+    monkeypatch.setattr(settings, "memory_search_org_vector_slots", 1)
+    monkeypatch.setattr(settings, "memory_search_scan_max_threads", 2)
+    table.seed("acme", 1, 0)
+    table.hold("acme", 0)
+    client, driver = _client()
+    loaded: list[ivf.Centroids] = []
+
+    async def _load() -> ivf.Centroids:
+        await client.query_all("SELECT 'centroids'")
+        loaded.append(_centroids())
+        return loaded[-1]
+
+    copy_routers.reset_cache()
+    try:
+        # A request of a full org that was not admitted: its own first claim answers 429.
+        with tenant_slots.hold("acme"), scan_slots.counting("acme"):
+            got = await copy_routers.routed(CENTROIDS, _load)
+        assert got is not None and got is loaded[0]
+        assert table.sent == []
+        assert driver.settings and not any(
+            scan_slots.MARK in str(s.get("log_comment")) or "max_threads" in s
+            for s in driver.settings
+        )
+        assert await copy_routers.routed(CENTROIDS, _load) is got
+        assert len(loaded) == 1
+    finally:
+        copy_routers.reset_cache()
+
+
+async def test_callers_of_two_orgs_share_one_router_load_on_no_account(table: _Table) -> None:
+    # The code.ask shape: two asking orgs' searches of one bound namespace, each counted on
+    # its own org, read one key.
+    gate = asyncio.Event()
+    seen: list[Any] = []
+    centroids = _centroids()
+
+    async def _load() -> ivf.Centroids:
+        seen.append(scan_slots.current_account())
+        await gate.wait()
+        return centroids
+
+    async def _caller(org: str) -> ivf.Centroids | None:
+        with scan_slots.counting(org):
+            return await copy_routers.routed(CENTROIDS, _load)
+
+    copy_routers.reset_cache()
+    try:
+        callers = [asyncio.create_task(_caller(org)) for org in ("y1", "y2")]
+        for _ in range(3):
+            await asyncio.sleep(0)
+        gate.set()
+        assert await asyncio.gather(*callers) == [centroids] * 2
+    finally:
+        copy_routers.reset_cache()
+    assert seen == [None]
+
+
+async def test_a_writes_count_is_never_a_searchs_refusal(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A search of a full org and a write's conflict read miss one count together: the
+    # search's count is refused on its own account, and the write's is sent on none.
+    monkeypatch.setattr(settings, "memory_search_org_vector_slots", 1)
+    table.seed("acme", 1, 0)
+    table.hold("acme", 0)
+    client, driver = _client()
+    of = ("acme", "team", leg.PEER_SCOPE, "m")
+
+    async def _count(_bound: dict[str, Any]) -> int:
+        await client.query_all("SELECT count()")
+        return 7
+
+    async def _search() -> int | None:
+        with tenant_slots.hold("acme"), scan_slots.counting("acme"):
+            return await leg._counted(leg._rows, of, [], {}, _count)
+
+    leg.reset_caches()
+    try:
+        search = asyncio.create_task(_search())
+        write = asyncio.create_task(leg._counted(leg._rows, of, [], {}, _count))
+        with pytest.raises(leg.CountFailed):
+            await search
+        assert await write == 7
+        # The write's answer is kept for every later caller.
+        assert await leg._counted(leg._rows, of, [], {}, _count) == 7
+    finally:
+        leg.reset_caches()
+    assert table.sent == ["claim", "seed", "claim"]
+    assert len(driver.settings) == 1
+    assert scan_slots.MARK not in str(driver.settings[0].get("log_comment"))
+
+
 async def test_a_child_that_reads_after_its_search_counts_once_and_lets_go(
     table: _Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -740,7 +856,7 @@ async def test_a_deferred_tasks_claim_waits_as_its_search_does_until_the_search_
     monkeypatch.setattr(settings, "pg_statement_timeout_ms", 5000)
     table.seed("acme", 2, 0)
     client, _ = _client()
-    sent = pg.fetchrow
+    fetchrow = pg.fetchrow
     waits: list[tuple[str, float]] = []
     child_waits: list[float] = []
     lingering, released = asyncio.Event(), asyncio.Event()
@@ -748,7 +864,7 @@ async def test_a_deferred_tasks_claim_waits_as_its_search_does_until_the_search_
     async def _fetchrow(sql: str, *args: Any) -> Any:
         kind = "claim" if sql == scan_slots.CLAIM_SQL else "renew"
         waits.append((kind, pg.acquire_wait_s()))
-        return await sent(sql, *args)
+        return await fetchrow(sql, *args)
 
     async def _child(sql: str, go: asyncio.Event | None = None) -> None:
         if go is not None:
@@ -801,14 +917,14 @@ async def test_the_closer_read_claims_as_a_request_does_after_its_search_answere
     monkeypatch.setattr(settings, "pg_statement_timeout_ms", 5000)
     table.seed("acme", 2, 0)
     client, _ = _client()
-    sent = pg.fetchrow
+    fetchrow = pg.fetchrow
     waits: list[tuple[str, float]] = []
     claimed, renewed = asyncio.Event(), asyncio.Event()
 
     async def _fetchrow(sql: str, *args: Any) -> Any:
         kind = "claim" if sql == scan_slots.CLAIM_SQL else "renew"
         waits.append((kind, pg.acquire_wait_s()))
-        return await sent(sql, *args)
+        return await fetchrow(sql, *args)
 
     class _Gated:
         """The client, once `go` is set: the read's statement starts after the search."""
@@ -858,6 +974,57 @@ async def test_the_closer_read_claims_as_a_request_does_after_its_search_answere
         recall_credit._reset_for_tests()
     assert waits == [("claim", 0.25), ("claim", 0.25), ("renew", 0.25)]
     assert table.sent == ["claim", "release", "claim", "renew"]
+
+
+async def test_a_statement_that_joins_a_claim_waits_with_the_claims_bound(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # After the search answered, a deferred task's claim waits as background work does. A
+    # statement that answers a request and starts while that claim is in flight sends no
+    # claim of its own: it waits with the claim's bound, not its own.
+    monkeypatch.setattr(settings, "pg_acquire_wait_ms", 250)
+    monkeypatch.setattr(settings, "pg_statement_timeout_ms", 5000)
+    table.seed("acme", 2, 0)
+    client, _ = _client()
+    fetchrow = pg.fetchrow
+    gate = asyncio.Event()
+    waits: list[float] = []
+    own_waits: list[float] = []
+    deferred_go, answering_go = asyncio.Event(), asyncio.Event()
+
+    async def _fetchrow(sql: str, *args: Any) -> Any:
+        waits.append(pg.acquire_wait_s())
+        await gate.wait()
+        return await fetchrow(sql, *args)
+
+    async def _deferred() -> None:
+        await deferred_go.wait()
+        await client.query_all("SELECT 'deferred'")
+
+    async def _answering() -> None:
+        await answering_go.wait()
+        pg.answer_request()
+        own_waits.append(pg.acquire_wait_s())
+        await client.query_all("SELECT 'answers'")
+
+    with scan_slots.counting("acme"):
+        account = scan_slots.ACCOUNT.get()
+        deferred = background.create_deferred_task(_deferred())
+        answering = background.create_deferred_task(_answering())
+    assert account is not None
+    monkeypatch.setattr(pg, "fetchrow", _fetchrow)
+    deferred_go.set()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert waits == [5.0] and account.pending is not None
+    answering_go.set()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    gate.set()
+    await asyncio.gather(deferred, answering)
+    assert own_waits == [0.25]
+    assert waits == [5.0]
+    assert table.sent == ["claim"]
 
 
 async def test_an_insert_counts_on_no_slot_nor_do_its_own_reads(table: _Table) -> None:

@@ -115,7 +115,10 @@ _COMMIT_KINDS: Mapping[str, Callable[[Mapping[str, Any]], bool]] = {
 # What --seen-revision takes: the source, then its revision after the last `@`.
 _SEEN_REVISION = re.compile(r"(.+)@([1-9][0-9]*)(:deleted)?")
 # What --seen-decision takes: the decision's namespace and key, then the version read.
-_SEEN_DECISION = re.compile(r"(?P<ns>[^\s/]+)/(?P<key>decision:[0-9a-f]{16})@(?P<v>[0-9]+)")
+_SEEN_DECISION = re.compile(
+    r"(?P<ns>[^\s/]+)/(?P<key>decision:[0-9a-f]{16}(?:~[0-9a-f]{16})?(?:~s[0-9a-f]{8})?)"
+    r"@(?P<v>[0-9]+)"
+)
 
 
 class SeenSourceRow(TypedDict):

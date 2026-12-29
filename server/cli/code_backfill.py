@@ -531,7 +531,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
             )
             return 2
     # Before the head is resolved: the run indexes the head it finds once it holds the entry.
-    if not await _held_refresh_lease(stack, org, ns):
+    if not await _held_refresh_lease(stack, org, ns, "loom code backfill"):
         return 1
 
     head = await _backfill_head(git_dir, cfg, args)
@@ -1285,18 +1285,17 @@ async def _backfill_batch_rounds(
     reuse_from: str = "",
     edges_only: bool = False,
 ) -> None:
-    """One cursor batch of the CLI backfill in rounds of
-    `code_ingest_round_files`: the round's sources
-    are read first, `RoundReads.prefetch` parses them and answers every
-    file's live-edge / live-symbol / declined-site / caller-guard / name reads
-    from one statement each, and `ingest_file` runs against the wrapper with
-    the parse it already holds. A per-file `live_symbols_for_path` read is one
-    whole-namespace-slice scan per file (~1 s, growing with the branch), which
-    caps a 50k-file release branch at ~2 files/s whatever `--concurrency`.
-    With `embedding_model` the round also reads its chunk index, a refused path's
-    rows and, from `reuse_from`, the vectors its new files copy, once each; the
-    edge pass (`edges_only`) reads no chunk but a refused path's.
-    Round size 0 keeps the per-file reads (the wrapper then only delegates).
+    """One cursor batch of the CLI backfill in rounds of `code_ingest_round_files`: the
+    round's sources are read first, `RoundReads.prefetch` parses them and answers every
+    file's live-edge / live-symbol / declined-site / caller-guard / name reads from one
+    statement each, and `ingest_file` runs against the wrapper with the parse it already
+    holds. A per-file `live_symbols_for_path` read is one whole-namespace-slice scan per
+    file (~1 s, growing with the branch), which caps a 50k-file release branch at ~2 files/s
+    whatever `--concurrency`. The round also reads, once, the contract facts, registration
+    facts and file row of a refused path and, outside the edge pass, of a path no parser
+    reads; with `embedding_model`, the round's chunk index and, from `reuse_from`, the
+    vectors its new files copy. The edge pass (`edges_only`) reads no chunk but a refused
+    path's. Round size 0 keeps the per-file reads (the wrapper then only delegates).
 
     The rows a round's failed writes left out are added to `counters` as the round
     ends, however it ends, and the batch ends with that round: the run stops there

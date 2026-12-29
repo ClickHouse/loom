@@ -1,0 +1,22 @@
+{
+  "op": "search.query",
+  "answer": {
+    "knowledge": {
+      "results": [
+        {
+          "source_uri": "drive://platform-team/launch-plan",
+          "title": "Launch plan draft",
+          "text": "The launch moves to June.",
+          "namespace": "handbook"
+        }
+      ]
+    },
+    "memory": {
+      "results": []
+    },
+    "coverage": {
+      "complete": true,
+      "summary": "Every source was searched."
+    }
+  }
+}

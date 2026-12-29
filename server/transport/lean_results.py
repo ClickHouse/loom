@@ -567,7 +567,7 @@ def _kinds_within(
 
 
 def fit_worklist(
-    answer: dict[str, Any], bound: int, fits: Callable[[dict[str, Any]], bool] | None = None
+    answer: dict[str, Any], bound: int, fits: Callable[[dict[str, Any]], bool]
 ) -> dict[str, Any]:
     """A worklist answer an assistant connection returns, cut toward `bound` characters as
     `Tools._request` measures a result: its listed rows dropped from the end until it fits
@@ -576,8 +576,7 @@ def fit_worklist(
     change, or the open drafts of a stale section's document. A cut is noted as the span of
     the rows the reply carries, which the fit narrows and the ledger row counts
     (`request_work.note_reply_carried`). An answer with no row left carries kinds as their
-    counts until it fits (`_kinds_within`): `fits` when given, else `bound` by the same
-    measure."""
+    counts until `fits` says it fits (`_kinds_within`)."""
     rows_key = "entries" if answer.get("entries") else "items"
     rows = list(answer.get(rows_key) or [])
     held = len(rows)
@@ -592,14 +591,11 @@ def fit_worklist(
     if len(rows) < held:
         request_work.note_reply_carried("namespace.worklist", {rows_key: (0, len(rows), held)})
     if not rows:
-        within = fits or (lambda a: len(json.dumps(a, ensure_ascii=False)) <= bound)
-        out["kinds"] = _kinds_within(out, within)
+        out["kinds"] = _kinds_within(out, fits)
     return out
 
 
-def fit_for_assistant(
-    op_name: str, answer: Any, sent_size: Callable[[Any], int] | None = None
-) -> Any:
+def fit_for_assistant(op_name: str, answer: Any, sent_size: Callable[[Any], int]) -> Any:
     """`answer` as the connection returns it: on an assistant connection a
     `namespace.worklist` answer with the kinds it lists no row of as counts, or with no
     null count where it lists no rows (`lean_worklist_kinds`), then cut to
@@ -607,9 +603,9 @@ def fit_for_assistant(
     (`fit_worklist`); any other as given. With no row left the kinds' text is cut to the
     request's reply budget too, as the reply fit measures a reply (`sent_size`, with the
     clamp the fit names): the built-in assistant sends each call with a budget under the
-    bound, and the reply fit cuts an answer over it in its `kinds`, a page of them where
-    one reply carries every kind's total. A served answer and its idempotent replay both
-    pass through it."""
+    bound, and the reply fit cuts an answer left over it in its `kinds`, to a page of them,
+    where one reply can carry every kind's total. It still cuts an answer that is over the
+    budget with every kind as its counts, and pages `kinds` in that shape."""
     if op_name != "namespace.worklist" or not assistant_call() or not isinstance(answer, dict):
         return answer
     from server.settings import settings
@@ -620,7 +616,7 @@ def fit_for_assistant(
     def fits(out: dict[str, Any]) -> bool:
         if len(json.dumps(out, ensure_ascii=False)) > bound:
             return False
-        if sent_size is None or budget.chars is None:
+        if budget.chars is None:
             return True
         sent = out if budget.clamped_from is None else with_clamp(out, budget)
         return sent_size(sent) <= budget.chars

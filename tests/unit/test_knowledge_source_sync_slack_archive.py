@@ -976,7 +976,7 @@ def test_a_request_worker_pass_bounds_its_legs_and_serves_every_marker(
         src = world.store.rows[(marker.org, marker.namespace, marker.name)]
         served.append((src.name, run))
         read = dict(world.store.states.get(src.name) or {})
-        end = source_sync._pass_end(run)
+        end = source_sync.pass_end(run)
         gate = _gate(world, src)
         policy = screening.policy_for(gate.controls, source_name=src.name)
         with (

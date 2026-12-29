@@ -9,18 +9,23 @@ from __future__ import annotations
 import ast
 import asyncio
 import random
+import threading
+import time
 import weakref
-from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager, nullcontext
+from collections.abc import AsyncGenerator, Callable, Iterable, Iterator
+from contextlib import AsyncExitStack, ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from server.core import admission, ch, pg, retirement, tenant_pool, tenant_slots
+from server.code.app import index_status
+from server.core import admission, ch, object_store, pg, retirement, tenant_pool, tenant_slots
 from server.core.admission import Admission, PayloadTooLargeError, ServerBusyError
 from server.core.errors import OverloadedError, RateLimitedError
 from server.core.tenant_pool import TenantPool
+from server.memory.api.models_curator import CuratorStatusInput
+from server.memory.app import curator_status
 from server.settings import settings
 from tests.unit.pg_pool_fake import FakePool
 
@@ -48,6 +53,8 @@ def _pools(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(tenant_slots, "_inflight_overrides", {})
     monkeypatch.setattr(pg, "_pool_places_by_loop", weakref.WeakKeyDictionary())
     monkeypatch.setattr(pg, "_class_places_by_loop", weakref.WeakKeyDictionary())
+    for registry in ("_TRANSFERS", "_STREAMS", "_LISTINGS"):
+        monkeypatch.setattr(object_store, registry, weakref.WeakKeyDictionary())
     yield
     # Every request gave back what it held, however it ended.
     assert admission.reading()["in_use"] == dict.fromkeys(admission.POOLS, 0)
@@ -576,15 +583,530 @@ async def test_without_a_reserve_the_noisy_org_fills_the_postgres_pool(
     await asyncio.gather(*noisy)
 
 
+# ---------------------------------------------------------------- the document bucket's slots
+
+DOC = object_store.Location("made-up", "one")
+
+
+def _busy(what: str) -> dict[str, Any]:
+    """What a transfer or a stream that finds no slot answers, whichever org asks."""
+    return {
+        "code": "OVERLOADED",
+        "message": f"every document bucket {what} of this process is busy; retry shortly",
+        "retry_after_s": 1,
+    }
+
+
+class _OneChunk:
+    def __init__(self) -> None:
+        self.left = [b"x"]
+
+    def read(self, n: int = -1) -> bytes:
+        return self.left.pop() if self.left else b""
+
+    def close(self) -> None:
+        return None
+
+
+class _Bucket:
+    """A bucket client. `get_object` counts its calls and answers a body of one chunk once
+    `served` is set, as it is unless a case clears it; `list_objects_v2` blocks its bucket
+    thread until `answer` is set."""
+
+    def __init__(self) -> None:
+        self.served = threading.Event()  # a case clears it to hold the gets
+        self.served.set()
+        self.answer = threading.Event()
+        self.lock = threading.Lock()
+        self.gets = self.getting = self.peak = self.listing = 0
+
+    def get_object(self, **kwargs: object) -> dict[str, object]:
+        with self.lock:
+            self.gets += 1
+            self.getting += 1
+            self.peak = max(self.peak, self.getting)
+        self.served.wait(10)
+        with self.lock:
+            self.getting -= 1
+        return {"Body": _OneChunk()}
+
+    def list_objects_v2(self, **kwargs: object) -> dict[str, object]:
+        with self.lock:
+            self.listing += 1
+        self.answer.wait(10)
+        with self.lock:
+            self.listing -= 1
+        return {}
+
+
+@pytest.fixture
+def bucket(monkeypatch: pytest.MonkeyPatch) -> _Bucket:
+    client = _Bucket()
+    monkeypatch.setattr(object_store, "_client", lambda: client)
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 100)
+    return client
+
+
+async def _until(check: Callable[[], bool]) -> None:
+    for _ in range(500):
+        if check():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("condition never held")
+
+
+async def _open(org: str) -> AsyncGenerator[bytes, None]:
+    """A bucket stream of `org` read to its first chunk: it holds a stream slot until it
+    is closed."""
+    with _as(org):
+        chunks = object_store.stream(DOC)
+        await chunks.__anext__()
+    return chunks
+
+
+async def _transfers(held: AsyncExitStack, org: str, n: int) -> None:
+    """`n` transfer slots of `org`, held until `held` closes."""
+    with _as(org):
+        for _ in range(n):
+            await held.enter_async_context(object_store.transfer())
+
+
+async def _bucket_read(org: str) -> bytes | None:
+    with _as(org):
+        return await object_store.read(DOC)
+
+
+async def _count(org: str) -> int:
+    with _as(org):
+        return await object_store.count_under("made-up", "one/")
+
+
+@pytest.mark.usefixtures("reserve")
+async def test_a_quiet_org_opens_the_bucket_stream_the_reserve_keeps(bucket: _Bucket) -> None:
+    """A quarter keeps one of the four stream slots. Fails when an org opens a fourth
+    stream, when the refusal is not the 503 of a busy bucket or comes after a bucket call,
+    when an org that holds no stream cannot open the fourth, or when a closed stream leaves
+    its slot counted."""
+    opened = [await _open("org-a") for _ in range(3)]
+    t0 = time.perf_counter()
+    with pytest.raises(OverloadedError) as refused:
+        await _open("org-a")
+    assert time.perf_counter() - t0 >= 0.05  # after its wait
+    assert refused.value.status_code == 503 and refused.value.to_detail() == _busy("stream")
+    assert bucket.gets == 3  # refused before its bucket call
+    opened.append(await _open("org-b"))  # no stream closed meanwhile: its slot was free
+    with pytest.raises(OverloadedError):
+        await _open("org-b")
+    for chunks in opened:
+        await chunks.aclose()
+    streams = object_store._slots(object_store._STREAMS, object_store.STREAM_SLOTS)
+    assert streams.in_use == 0 and streams.held == {}
+
+
+@pytest.mark.usefixtures("reserve")
+async def test_a_quiet_org_takes_the_bucket_transfers_the_reserve_keeps(bucket: _Bucket) -> None:
+    """A quarter keeps two of the eight transfer slots. Fails when an org holding six
+    takes a seventh, when an org that holds none is refused one of the two, or when a
+    fourth org gets a slot of the full pool."""
+    async with AsyncExitStack() as held:
+        await _transfers(held, "org-a", 6)
+        with pytest.raises(OverloadedError) as refused:
+            await _bucket_read("org-a")
+        assert refused.value.status_code == 503
+        assert refused.value.to_detail() == _busy("transfer")
+        assert bucket.gets == 0  # refused before its bucket call
+        assert await _bucket_read("org-b") == b"x"
+        await _transfers(held, "org-b", 1)
+        await _transfers(held, "org-c", 1)
+        with pytest.raises(OverloadedError):
+            await _bucket_read("org-d")
+        transfers = object_store._slots(object_store._TRANSFERS, object_store._TRANSFER_SLOTS)
+        assert transfers.held == {"org-a": 6, "org-b": 1, "org-c": 1}
+    assert transfers.in_use == 0 and transfers.held == {}
+
+
+@pytest.mark.usefixtures("reserve")
+async def test_a_freed_bucket_transfer_goes_to_the_waiting_org_that_holds_none(
+    bucket: _Bucket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a freed transfer slot goes to the oldest waiter, an org that holds six,
+    and not to the waiting org that holds none."""
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 300)
+    took: list[str] = []
+    leave = {org: asyncio.Event() for org in ("org-a", "org-b", "org-c", "org-d")}
+
+    async def hold(org: str) -> None:
+        with _as(org):
+            async with object_store.transfer():
+                took.append(org)
+                await leave[org].wait()
+
+    holders = [asyncio.create_task(hold(org)) for org in ["org-a"] * 6 + ["org-b", "org-c"]]
+    await _until(lambda: len(took) == 8)
+    waiting = asyncio.create_task(hold("org-a"))  # the older waiter
+    late = asyncio.create_task(hold("org-d"))
+    await asyncio.sleep(0.01)
+    leave["org-c"].set()
+    await _until(lambda: len(took) == 9)
+    assert took[-1] == "org-d"
+    with pytest.raises(OverloadedError):
+        await asyncio.wait_for(waiting, 2)
+    for left in leave.values():
+        left.set()
+    await asyncio.gather(*holders, late)
+
+
+@pytest.mark.usefixtures("reserve")
+async def test_the_listings_of_one_org_run_three_at_a_time_and_another_orgs_starts(
+    bucket: _Bucket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A quarter keeps one of the four listing and delete slots. Fails when the listings
+    one org asks at once take all four, when another org's listing does not start beside
+    them, or when a listing is refused where it waits."""
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 10)
+    asked = [asyncio.create_task(_count("org-a")) for _ in range(6)]
+    await _until(lambda: bucket.listing >= 3)
+    await asyncio.sleep(0.05)  # a fourth, were it let through, would have started
+    assert bucket.listing == 3
+    asked.append(asyncio.create_task(_count("org-b")))
+    await _until(lambda: bucket.listing == 4)
+    await asyncio.sleep(0.2)  # twenty times the wait a transfer is refused at
+    assert bucket.listing == 4 and not any(task.done() for task in asked)
+    bucket.answer.set()
+    assert await asyncio.wait_for(asyncio.gather(*asked), 5) == [0] * 7
+
+
+@pytest.mark.parametrize(("share", "at_once"), [(0.25, 6), (0.5, 4)])
+async def test_nine_bucket_reads_of_one_org_run_under_its_share(
+    bucket: _Bucket, monkeypatch: pytest.MonkeyPatch, share: float, at_once: int
+) -> None:
+    """Fails when one org's reads run more at once than the transfer slots outside the
+    reserve, or when a read that waits for one of its org's own to end is refused."""
+    monkeypatch.setattr(tenant_pool, "serving", lambda: True)
+    monkeypatch.setattr(settings, "tenant_pool_reserve", share)
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 5000)
+    bucket.served.clear()
+    reads = [asyncio.create_task(_bucket_read("org-a")) for _ in range(9)]
+    await _until(lambda: bucket.getting >= at_once)
+    await asyncio.sleep(0.05)  # one more, were it let through, would have started
+    assert bucket.getting == at_once
+    bucket.served.set()
+    assert await asyncio.wait_for(asyncio.gather(*reads), 5) == [b"x"] * 9
+    assert bucket.peak == at_once
+
+
+@pytest.mark.parametrize(("share", "serves"), [(0.0, True), (0.25, False)])
+async def test_without_a_reserve_the_bucket_slots_admit_on_room_alone(
+    bucket: _Bucket, monkeypatch: pytest.MonkeyPatch, share: float, serves: bool
+) -> None:
+    """At a reserve of 0, and in a process that serves no request, one org takes every
+    stream and transfer slot. Fails when a pool keeps a slot back there."""
+    monkeypatch.setattr(tenant_pool, "serving", lambda: serves)
+    monkeypatch.setattr(settings, "tenant_pool_reserve", share)
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 60)
+    opened = [await _open("org-a") for _ in range(4)]
+    async with AsyncExitStack() as held:
+        await _transfers(held, "org-a", 8)
+        streams = object_store._slots(object_store._STREAMS, object_store.STREAM_SLOTS)
+        transfers = object_store._slots(object_store._TRANSFERS, object_store._TRANSFER_SLOTS)
+        assert streams.held == {"org-a": 4} and transfers.held == {"org-a": 8}
+        with pytest.raises(OverloadedError):
+            await _open("org-b")
+        with pytest.raises(OverloadedError):
+            await _bucket_read("org-b")
+    for chunks in opened:
+        await chunks.aclose()
+    assert bucket.gets == 4
+
+
+async def test_a_bucket_call_outside_a_request_counts_under_the_key_of_such_work(
+    bucket: _Bucket,
+) -> None:
+    """Fails when a slot taken with no tenant key set counts under no key, which the pool
+    could not give back by name."""
+    async with object_store.transfer():
+        transfers = object_store._slots(object_store._TRANSFERS, object_store._TRANSFER_SLOTS)
+        assert transfers.held == {"-": 1}
+    assert transfers.in_use == 0 and transfers.held == {}
+
+
+async def test_a_listing_waits_past_the_wait_a_transfer_is_refused_at(
+    bucket: _Bucket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a listing that finds no slot is refused after `ch_pool_wait_ms`: an
+    erasure step or the sweep waits for its slot."""
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 10)
+    stalled = [asyncio.create_task(_count("org-a")) for _ in range(4)]
+    await _until(lambda: bucket.listing == 4)
+    fifth = asyncio.create_task(_count("org-a"))
+    await asyncio.sleep(0.2)
+    assert bucket.listing == 4 and not fifth.done()
+    bucket.answer.set()
+    assert await asyncio.wait_for(asyncio.gather(*stalled, fifth), 5) == [0] * 5
+
+
+# ---------------------------------------------------------------- status computations
+
+STATUS_BUSY = "every code index status slot of this process is busy; retry shortly"
+
+
+async def _statuses(held: AsyncExitStack, org: str, n: int) -> None:
+    """A status slot for each of `org`'s namespaces `code-0` to `code-<n - 1>`, held until
+    `held` closes. Each status has a key of its own: two of one key wait on the key's turn."""
+    for i in range(n):
+        key = (org, f"code-{i}")
+        await held.enter_async_context(index_status._status_slot(key, time.monotonic()))
+
+
+async def _computed(key: tuple[str, str], wait_s: float) -> None:
+    """The slot of a status of `key` that would be a TTL old in `wait_s` seconds, taken
+    and given back."""
+    began = time.monotonic() - settings.code_status_ttl_s + wait_s
+    async with index_status._status_slot(key, began):
+        pass
+
+
+async def _status_refused(key: tuple[str, str]) -> OverloadedError:
+    """The refusal of a status of `key` that waits a tenth of a second for its slot."""
+    t0 = time.perf_counter()
+    with pytest.raises(OverloadedError) as refused:
+        await _computed(key, 0.1)
+    assert time.perf_counter() - t0 >= 0.05  # after its wait
+    return refused.value
+
+
+def _held_calls(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], asyncio.Event]:
+    """`curator.status` computed by a stand-in that waits for the event: the org of each
+    call that computes, in the order they took their turns."""
+    computing: list[str] = []
+    leave = asyncio.Event()
+
+    async def computed(input: CuratorStatusInput) -> str:
+        computing.append(input.org)
+        await leave.wait()
+        return input.org
+
+    monkeypatch.setattr(curator_status, "_status", computed)
+    return computing, leave
+
+
+async def _curator_status(org: str) -> Any:
+    with _as(org):
+        return await curator_status.handle_curator_status(
+            CuratorStatusInput(org=org, namespace="a")
+        )
+
+
+@pytest.mark.usefixtures("reserve")
+async def test_an_org_computes_six_code_statuses_at_once_and_a_quiet_org_the_next() -> None:
+    """A quarter keeps two of the eight status slots. Fails when an org computing six
+    statuses takes a seventh slot, when the refusal is not the 503 of busy status slots
+    after the status's wait, when an org that holds none is refused the next slot or takes
+    a second, or when a status that ended leaves its slot counted."""
+    async with AsyncExitStack() as held:
+        await _statuses(held, "org-a", 6)
+        refused = await _status_refused(("org-a", "code-6"))
+        assert refused.status_code == 503 and refused.message == STATUS_BUSY
+        assert refused.extra == {"retry_after_s": 1, "reason": "status_busy"}
+        await _statuses(held, "org-b", 1)  # no status ended meanwhile: its slot was free
+        assert (await _status_refused(("org-b", "code-1"))).message == STATUS_BUSY
+        slots = index_status._status_slots
+        assert slots.held == {"org-a": 6, "org-b": 1}
+    assert slots.in_use == 0 and slots.held == {}
+
+
+@pytest.mark.usefixtures("reserve")
+async def test_a_freed_status_slot_goes_to_the_waiting_org_that_holds_none() -> None:
+    """Fails when a freed status slot goes to the oldest waiter, a status of an org that
+    holds six, and not to the waiting status of an org that holds none."""
+    computing: list[str] = []
+    leave = {org: asyncio.Event() for org in ("org-a", "org-b", "org-c", "org-d")}
+
+    async def compute(org: str, i: int, wait_s: float = settings.code_status_ttl_s) -> None:
+        began = time.monotonic() - settings.code_status_ttl_s + wait_s
+        async with index_status._status_slot((org, f"code-{i}"), began):
+            computing.append(org)
+            await leave[org].wait()
+
+    holders = [asyncio.create_task(compute("org-a", i)) for i in range(6)]
+    holders += [asyncio.create_task(compute(org, 0)) for org in ("org-b", "org-c")]
+    await _until(lambda: len(computing) == 8)
+    waiting = asyncio.create_task(compute("org-a", 6, 0.4))  # the older waiter
+    late = asyncio.create_task(compute("org-d", 0, 2.0))
+    await _until(lambda: index_status._status_slots.waiters == 2)
+    assert not waiting.done()
+    leave["org-c"].set()
+    await _until(lambda: len(computing) == 9)
+    assert computing[-1] == "org-d"
+    with pytest.raises(OverloadedError) as refused:
+        await asyncio.wait_for(waiting, 2)
+    assert refused.value.message == STATUS_BUSY
+    for left in leave.values():
+        left.set()
+    await asyncio.gather(*holders, late)
+    assert index_status._status_slots.held == {}
+
+
+async def test_a_status_counts_under_the_org_of_its_key_whatever_key_the_caller_holds() -> None:
+    """Fails when a status slot counts under the tenant key of the call that started the
+    computation: the callers of one computation share it, and it runs in a copy of its
+    first caller's context."""
+    with _as("org-b"):
+        async with index_status._status_slot(("org-a", "code-0"), time.monotonic()):
+            assert index_status._status_slots.held == {"org-a": 1}
+    assert index_status._status_slots.held == {}
+
+
+@pytest.mark.parametrize(("share", "serves"), [(0.0, True), (0.25, False)])
+async def test_without_a_reserve_eight_statuses_and_two_calls_run_at_once(
+    monkeypatch: pytest.MonkeyPatch, share: float, serves: bool
+) -> None:
+    """At a reserve of 0, and in a process that serves no request, one org takes every
+    status slot and both `curator.status` turns. Fails when a pool keeps a slot or a turn
+    back there."""
+    monkeypatch.setattr(tenant_pool, "serving", lambda: serves)
+    monkeypatch.setattr(settings, "tenant_pool_reserve", share)
+    async with AsyncExitStack() as held:
+        await _statuses(held, "org-a", 8)
+        assert index_status._status_slots.held == {"org-a": 8}
+        assert (await _status_refused(("org-b", "code-0"))).message == STATUS_BUSY
+    computing, leave = _held_calls(monkeypatch)
+    calls = [asyncio.create_task(_curator_status("org-a")) for _ in range(2)]
+    await _until(lambda: len(computing) == 2)
+    assert curator_status._computing.held == {"org-a": 2}
+    leave.set()
+    assert await asyncio.wait_for(asyncio.gather(*calls), 5) == ["org-a", "org-a"]
+    assert curator_status._computing.held == {}
+
+
+async def test_a_curator_status_call_counts_under_its_tenant_key_whatever_org_it_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a `curator.status` turn counts under the org the call names and not
+    under the tenant key of the request that makes it."""
+    computing, leave = _held_calls(monkeypatch)
+    with _as("org-b"):
+        call = asyncio.create_task(
+            curator_status.handle_curator_status(CuratorStatusInput(org="org-a", namespace="a"))
+        )
+    await _until(lambda: computing == ["org-a"])
+    assert curator_status._computing.held == {"org-b": 1}
+    leave.set()
+    assert await asyncio.wait_for(call, 5) == "org-a"
+    assert curator_status._computing.held == {}
+
+
+@pytest.mark.usefixtures("reserve")
+async def test_a_cancelled_wait_for_a_status_slot_holds_nothing() -> None:
+    """Fails when a status cancelled in its wait for a slot stays queued for one, or is
+    counted as holding one."""
+    slots = index_status._status_slots
+    async with AsyncExitStack() as held:
+        await _statuses(held, "org-a", 6)
+        waiting = asyncio.create_task(_computed(("org-a", "code-6"), settings.code_status_ttl_s))
+        await _until(lambda: slots.waiters == 1)
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        assert slots.in_use == 6 and slots.waiters == 0
+    assert slots.in_use == 0 and slots.held == {}
+
+
+@pytest.mark.usefixtures("reserve")
+async def test_a_status_a_ttl_old_takes_a_free_slot_and_is_refused_where_its_org_may_take_none() -> (
+    None
+):
+    """Fails when a status already a TTL old is refused a free slot its org may take, or
+    when it waits for a slot, or takes one, where its org may take none."""
+    slots = index_status._status_slots
+    await _computed(("org-a", "code-0"), 0)
+    assert slots.in_use == 0 and slots.held == {}
+    async with AsyncExitStack() as held:
+        await _statuses(held, "org-a", 6)
+        with pytest.raises(OverloadedError) as refused:
+            await asyncio.wait_for(_computed(("org-a", "code-6"), 0), 2)
+        assert refused.value.message == STATUS_BUSY
+        assert slots.held == {"org-a": 6} and slots.waiters == 0
+    assert slots.in_use == 0 and slots.held == {}
+
+
 # ---------------------------------------------------------------- census
 
-# The per-process gates outside the reserve, and why each stays outside it.
+# The per-process gates outside the reserve, and why each stays outside it: a file and
+# words that stand on that semaphore's line alone among the kept lines of the file, then
+# what the gate bounds and why it keeps no reserve.
 OUTSIDE_RESERVE = {
+    ("server/code/app/index_status.py", "_status_turns"): "one key's turn to compute its "
+    "status: a permit a key, shared by no org",
     ("server/core/ch.py", "_heartbeat_slots"): "the process's own liveness statements: no org's",
     ("server/core/ch.py", "_proof_slots"): "a coordination proof is shared by every request "
     "waiting on it",
     ("server/core/pg.py", "self.connections"): "the places of a connection a server process "
     "opens beside its pool (`pg._OwnConnection`), each named in OWN_CONNECTIONS",
+    # One request's, job's, pass's or command's own gate.
+    ("server/auth/namespace_labels.py", "_GATE_CHECKS_AT_ONCE"): "the gate checks one "
+    "request's label scopes share (`GateChecks`): one request's own gate",
+    ("server/core/scan_slots.py", "self.permits"): "the statements of one request's claim on "
+    "its org's scan slots (`Account`): one request's own gate",
+    ("server/knowledge/app/composite_run.py", "_SLOTS[reach]"): "the parts one live.query "
+    "request runs at once, kept under the request's reach: one request's own gate",
+    ("server/memory/app/handlers.py", "width="): "the width of one request's best-effort "
+    "claim: one request's own gate",
+    ("server/code/app/index/egress.py", "self._slots"): "the tunnels of one repository job's "
+    "proxy (`EgressProxy`): one job's own gate",
+    ("server/code/app/index/egress_relay.py", "MAX_BRIDGES"): "the bridges of the relay "
+    "process inside one job's sandbox: one job's own gate, in a process of its own",
+    ("server/knowledge/app/decision_mining.py", "gate = gate or"): "the places of a "
+    "`mine_batch` call handed no gate; the pass hands its own, a local of `_mine_orgs`, and "
+    "no request waits on either",
+    ("server/memory/workers/conflict_resolver.py", "self.slots"): "the rows one resolver "
+    "pass judges at once (`_Pass`): one worker pass's own gate",
+    ("server/cli/code_backfill.py", "args.concurrency"): "the files one process of a "
+    "backfill command ingests at once: one command's own gate",
+    # Taken with or without a verified org, for one check.
+    ("server/auth/attempts.py", "_sem = (loop,"): "the attempt checks a process runs at once "
+    "(`auth_attempts_concurrency`): a sign-up or sign-in route takes one before a token is "
+    "verified, with no org to count under; a token exchange, once its bot or workload is "
+    "proved (`oauth._admit_exchange`), and an op's mail limits (`invites._may_mail`) take "
+    "the same slots, one for each check; its own limits are a key's attempts",
+    # Taken before an org is verified.
+    ("server/router/directory.py", "_lookups"): "the directory lookups a router replica runs "
+    "at once (LOOKUP_SLOTS): a lookup carries no verified org",
+    # Held to a part by an org's own cap.
+    ("server/knowledge/app/grep.py", "GREP_SLOTS"): "the knowledge.grep calls a process runs "
+    "at once: an org's own cap holds it to GREP_ORG_SLOTS of them (`org_shared_slot`)",
+    ("server/insights/app/cost.py", "_GROUP_READS"): "the group reads of cost.summary a "
+    "process runs at once (`cost_group_reads_max_concurrent`): an org's own cap holds it "
+    "to half of them, at least one (`org_shared_slot`)",
+    ("server/memory/app/blacklist_guard.py", "_thread_slots"): "the blacklist matcher "
+    "threads: an org's own turns hold it to MATCHERS_PER_ORG of them",
+    ("server/memory/app/blacklist_guard.py", "_org_slots[org]"): "one org's turns on the "
+    "matcher threads: one org's own gate",
+    # A pool of one.
+    ("server/identity/app/ontology_plan_apply.py", "PARSE_SLOT"): "one YAML parse a process: "
+    "a pool of one has no share to keep",
+    ("server/knowledge/app/archive_leg.py", "_LEG_SLOT"): "one archive leg a process, taken "
+    "without waiting: a pool of one has no share to keep, and nothing waits on it",
+    ("server/embedding/local_rerank.py", "self.slot"): "one local rerank inference a "
+    "process: a pool of one, with its own rule for the next org's turn (`_Turns.seat`)",
+    # Never waited on, or held for one step.
+    ("server/knowledge/app/catalog_sets.py", "SETS_AT_ONCE"): "the set counts a replica runs "
+    "at once: never waited on; a refresh that finds no slot is dropped, and its "
+    "namespace's next read starts it again",
+    ("server/live/app/cards.py", "_STEPS"): "the cards steps a process makes at once: a "
+    "cards run is a task of its own that no request waits on; it takes a slot for one step "
+    "and gives it back between steps",
+    ("server/code/app/index/cpu_gate.py", "held = (size,"): "the extractor walks of the code "
+    "ingest that run in threads at once (`code_ingest_cpu_threads`): a turn at the "
+    "interpreter for one walk, given back when its thread ends; the walks of every pass "
+    "take turns in arrival order",
+    # Behind its client's slots.
+    ("server/core/chdb.py", "self._gate"): "the statements the embedded engine runs at once: "
+    "as many as the slots of the client that owns it, which admit a statement first, while "
+    "the pool gate is on (`LOOM_CH_POOL_MAXSIZE` and `LOOM_CH_POOL_WAIT_MS` above 0)",
+    # The builder of the semaphores a loop keeps.
+    ("server/core/slots.py", "loop_value(registry"): "nothing by itself: the builder "
+    "`loop_semaphore`, each call of which is named at its own line",
 }
 # Each connection a server process opens beside its pool, and why it stays outside the
 # reserve.
@@ -592,22 +1114,93 @@ OWN_CONNECTIONS = {
     "_LATCH_PROOF": "a Postgres session-protection proof is shared by every request waiting on it",
     "_HEARTBEAT": "the process's own liveness statements: no org's",
 }
-FILES = (
-    "server/core/admission.py",
-    "server/core/ch.py",
-    "server/core/pg.py",
-    "server/core/tenant_slots.py",
-)
+_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 
 
-def _semaphore_lines(path: str) -> list[tuple[int, str]]:
-    text = (ROOT / path).read_text()
-    lines = text.splitlines()
+def _builder(call: ast.Call) -> str:
+    """The name `call` calls when it builds a semaphore ('' when it builds none): one that
+    ends in `Semaphore`, or `slots.loop_semaphore`, which builds one for each event loop."""
+    func = call.func
+    name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+    return name if name.endswith("Semaphore") or name == "loop_semaphore" else ""
+
+
+def _kept(call: ast.Call, parents: dict[ast.AST, ast.AST]) -> bool:
+    """False for a semaphore that is the whole value of a function's plain local: a gate
+    that belongs to one call of its function."""
+    if _builder(call) == "loop_semaphore":
+        return True  # it reads a registry kept for the loop
+    parent = parents[call]
+    scope: ast.AST | None = parent
+    while scope is not None and not isinstance(scope, _SCOPES):
+        scope = parents.get(scope)
+    if not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef):
+        return True  # bound by a module, a class body or a lambda
+    if isinstance(parent, ast.Assign) and parent.value is call:
+        targets = parent.targets
+    elif isinstance(parent, ast.AnnAssign) and parent.value is call:
+        targets = [parent.target]
+    else:
+        return True  # an argument, an entry, a part of a larger value
+    names = [target.id for target in targets if isinstance(target, ast.Name)]
+    if len(names) != len(targets):
+        return True  # an attribute or a subscript
+    shared = {
+        name
+        for node in ast.walk(scope)
+        if isinstance(node, ast.Global | ast.Nonlocal)
+        for name in node.names
+    }
+    return not shared.isdisjoint(names)
+
+
+def _kept_semaphores(root: Path = ROOT / "server") -> list[tuple[str, int, str]]:
+    """Each semaphore under `root` that is kept past one call, in file and line order: its
+    file from `root`'s parent, its line number and the line's text."""
     found = []
-    for node in ast.walk(ast.parse(text)):
-        if isinstance(node, ast.Call) and ast.unparse(node.func).endswith("Semaphore"):
-            found.append((node.lineno, lines[node.lineno - 1]))
+    for path in sorted(root.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if "emaphore" not in text:
+            continue  # only a file that holds the word is parsed
+        tree = ast.parse(text, filename=str(path))
+        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+        calls = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and _builder(node) and _kept(node, parents)
+        ]
+        file, lines = path.relative_to(root.parent).as_posix(), text.splitlines()
+        found += [
+            (file, call.lineno, lines[call.lineno - 1])
+            for call in sorted(calls, key=lambda call: (call.lineno, call.col_offset))
+        ]
     return found
+
+
+def _misnamed(found: list[tuple[str, int, str]], entries: Iterable[tuple[str, str]]) -> list[str]:
+    """What is wrong between the kept lines `found` and the `entries` that name them, one
+    message each: a line no entry names or more than one names, the entries that name no
+    line, and an entry that names more than one. Empty when they pair one to one."""
+    wrong, lines = [], {entry: [] for entry in entries}
+    for path, lineno, line in found:
+        named = [entry for entry in lines if entry[0] == path and entry[1] in line]
+        for entry in named:
+            lines[entry].append(f"{path}:{lineno}")
+        if not named:
+            wrong.append(
+                f"{path}:{lineno} keeps a semaphore past one call: make it a TenantPool, or name "
+                f"it in OUTSIDE_RESERVE with what it bounds and why it keeps no reserve: {line}"
+            )
+        elif len(named) > 1:
+            wrong.append(f"{path}:{lineno} is named by more than one entry, {named}: {line}")
+    if stale := {entry for entry, at in lines.items() if not at}:
+        wrong.append(f"stale entries: {stale}")
+    wrong += [
+        f"{entry} names more than one kept line: give each line words of its own: {at}"
+        for entry, at in lines.items()
+        if len(at) > 1
+    ]
+    return wrong
 
 
 def _own_connections() -> list[str]:
@@ -627,35 +1220,135 @@ def _own_connections() -> list[str]:
 
 def test_every_per_process_pool_keeps_the_reserve(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails on a pool a request takes from that bypasses `TenantPool`: an admission pool,
-    the ClickHouse slots, their share or the stream slots, or the Postgres places, or a new
-    semaphore in the files that hold them, or a new connection beside the Postgres pool,
-    that OUTSIDE_RESERVE or OWN_CONNECTIONS does not name with its reason."""
+    the ClickHouse slots, their share or the stream slots, the Postgres places, the
+    document bucket's transfer, stream or listing slots, the code index status slots or
+    the turns of `curator.status`; on a semaphore kept past one call anywhere under
+    `server/` that OUTSIDE_RESERVE does not name with its reason, on an entry that names
+    no such line or more than one, and on a line two entries name; and on a connection
+    beside the Postgres pool that OWN_CONNECTIONS does not name with its reason. The
+    finder does not see a semaphore built as a function's plain local and stored or
+    returned afterwards, one built from the class handed uncalled as a factory
+    (`defaultdict(asyncio.Semaphore)`) or called under another name, nor a bound that is
+    not a semaphore (a counter, a lock, a queue, a thread pool)."""
     monkeypatch.setattr(settings, "ch_pool_maxsize", 8)
     client = ch.CHClient()
     pools: dict[str, Any] = {name: admission._POOLS[name] for name in admission.POOLS}
     pools["clickhouse slots"] = client._slots
     pools["clickhouse share"] = client._share_slots
     pools["clickhouse streams"] = client._stream_slots
+    pools["code status slots"] = index_status._status_slots
+    pools["curator.status turns"] = curator_status._computing
 
-    async def postgres() -> None:
+    async def of_a_loop() -> None:
         pools["postgres pool"] = pg._pool_places()
         for name in pg._class_caps():
             pools[f"postgres {name} sessions"] = pg._class_places(name)
+        for name, registry, size in (
+            ("transfers", object_store._TRANSFERS, object_store._TRANSFER_SLOTS),
+            ("streams", object_store._STREAMS, object_store.STREAM_SLOTS),
+            ("listings", object_store._LISTINGS, object_store.LISTING_SLOTS),
+        ):
+            pools[f"bucket {name}"] = object_store._slots(registry, size)
 
-    asyncio.run(postgres())
+    asyncio.run(of_a_loop())
     for name, pool in pools.items():
         assert isinstance(pool, TenantPool), name
-    seen = set()
-    for path in FILES:
-        for lineno, line in _semaphore_lines(path):
-            named = [key for key in OUTSIDE_RESERVE if key[0] == path and key[1] in line]
-            assert named, f"{path}:{lineno} builds a pool outside the tenant reserve: {line}"
-            seen.update(named)
-    assert seen == set(OUTSIDE_RESERVE), f"stale entries: {set(OUTSIDE_RESERVE) - seen}"
+    wrong = _misnamed(_kept_semaphores(), OUTSIDE_RESERVE)
+    assert not wrong, "\n".join(wrong)
     owned = _own_connections()
     assert sorted(owned) == sorted(OWN_CONNECTIONS), f"connections beside the pool: {owned}"
     # `_acquire` takes no request place only for those in `pg._OWN_CONNECTIONS`.
     assert set(pg._OWN_CONNECTIONS) == {getattr(pg, name) for name in OWN_CONNECTIONS}
+
+
+# A module that builds a semaphore in each form the finder reads as kept past one call,
+# and in the two it leaves out.
+FORMS = """\
+import asyncio
+import threading
+from asyncio import Semaphore
+from dataclasses import dataclass, field
+
+from server.core.slots import loop_semaphore
+
+SLOTS = asyncio.Semaphore(2)  # kept: at module level
+_by_key, _registry, _pair, _gate = {}, {}, None, None
+
+
+@dataclass
+class Checks:
+    slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(2))  # kept
+
+
+class Pass:
+    def __init__(self, gate=None):
+        self.slots = asyncio.Semaphore(2)  # kept: an attribute
+        _by_key["pass"] = asyncio.Semaphore(2)  # kept: a dict entry
+        self.claim = dict(width=asyncio.Semaphore(1))  # kept: a keyword argument
+        self.relay = run(threading.BoundedSemaphore(2))  # kept: an argument
+        gate = gate or asyncio.Semaphore(2)  # kept: not the whole value
+
+
+def of_the_loop():
+    global _pair, _gate
+    _pair = (asyncio.get_running_loop(), asyncio.Semaphore(2))  # kept: in a tuple
+    _gate = Semaphore(2)  # kept: a name declared global
+    slots = loop_semaphore(_registry, 2)  # kept: the loop's registry
+    turn = None
+
+    class Turns:
+        slot = asyncio.Semaphore(1)  # kept: a class attribute
+
+    def later():
+        nonlocal turn
+        turn = asyncio.Semaphore(2)  # kept: a name declared nonlocal
+
+    return slots, Turns, later
+
+
+async def fan_out(work):
+    gate = asyncio.Semaphore(2)  # local
+    turns: threading.Semaphore = threading.Semaphore(2)  # local
+    async with gate:
+        with turns:
+            await work()
+"""
+
+
+def test_the_census_finds_a_semaphore_kept_past_one_call(tmp_path: Path) -> None:
+    """Fails when the finder misses a semaphore kept past one call in a form of FORMS,
+    lists a function's plain local, skips a file in a subfolder, or lists a line of a
+    file that builds no semaphore."""
+    root = tmp_path / "pkg"
+    (root / "sub").mkdir(parents=True)
+    (root / "sub" / "forms.py").write_text(FORMS)
+    (root / "none.py").write_text("import asyncio\n\nLOCK = asyncio.Lock()\n")
+    (root / "word.py").write_text("# A Semaphore would bound this.\nSLOTS = 2\n")
+    lines = FORMS.splitlines()
+    kept = [(n, line) for n, line in enumerate(lines, 1) if "# kept" in line]
+    assert len(kept) == 12 and sum("# local" in line for line in lines) == 2
+    assert _kept_semaphores(root) == [("pkg/sub/forms.py", n, line) for n, line in kept]
+
+
+def test_an_entry_of_the_census_names_one_kept_line() -> None:
+    """`_misnamed` answers nothing when each kept line has one entry and each entry one
+    line, and one message for a line no entry names, a line two entries name, an entry
+    that names no line and an entry that names two lines."""
+    slots, gate = ("pkg/a.py", "SLOTS"), ("pkg/a.py", "_gate")
+    first = ("pkg/a.py", 3, "SLOTS = asyncio.Semaphore(2)")
+    second = ("pkg/a.py", 7, "_gate = asyncio.Semaphore(2)")
+    assert _misnamed([first, second], [slots, gate]) == []
+    [unnamed] = _misnamed([first, second], [slots])
+    assert unnamed.startswith("pkg/a.py:7 keeps a semaphore past one call")
+    assert unnamed.endswith(second[2])
+    both = ("pkg/a.py", 9, "_gate = SLOTS.setdefault(key, asyncio.Semaphore(2))")
+    [twice] = _misnamed([both], [slots, gate])
+    assert twice == f"pkg/a.py:9 is named by more than one entry, {[slots, gate]}: {both[2]}"
+    assert _misnamed([first], [slots, gate]) == ["stale entries: " + str({gate})]
+    more = ("pkg/a.py", 5, "MORE_SLOTS = asyncio.Semaphore(2)")
+    [wide] = _misnamed([first, more], [slots])
+    assert wide.startswith(f"{slots} names more than one kept line: give each line words")
+    assert wide.endswith(str(["pkg/a.py:3", "pkg/a.py:5"]))
 
 
 @pytest.mark.usefixtures("reserve")

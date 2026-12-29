@@ -167,7 +167,7 @@ async def test_the_membership_list_names_only_the_namespaces_of_the_consent(
             return None
 
     _as_bot(monkeypatch, {"support": "viewer"})
-    monkeypatch.setattr(registry, "resolve_subject", lambda s: s or "ada")
+    monkeypatch.setattr(registry, "resolve_subject", lambda _org, s=None: s or "ada")
     monkeypatch.setattr(registry, "owners_complete", _completes)
     monkeypatch.setattr(membership, "get_client", lambda: _CH())
     out = await membership.handle_namespace_list_mine(

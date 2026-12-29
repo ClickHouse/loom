@@ -57,6 +57,7 @@ from server.settings import settings
 from tests.integration import _in_process
 from tests.integration._resources import grant_rows, register_rows, unique_org
 from tests.integration.label_world import boot_label_loader
+from tests.unit._fleet import lowest_live
 
 pytestmark = pytest.mark.asyncio
 
@@ -262,9 +263,6 @@ async def label_server(
     from server.transport import mcp as mcp_transport
     from server.transport.request_scope import HTTPApplication
 
-    async def every_replica_current(ch: Any, migration: int) -> bool | None:
-        return True  # this process sends no heartbeat
-
     # Open, as for a current fleet, without storing the real gate's deployment-wide key, which
     # later refuses a bot 503 `fleet_unread` in a process with no heartbeat.
     async def gate() -> str:
@@ -273,7 +271,7 @@ async def label_server(
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(settings, "trusted_callers", GATEWAY)
-    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
     monkeypatch.setattr(run_reads, "gate", gate)
     instances._fleet.clear()
     run_reads._families.clear()
@@ -297,8 +295,8 @@ async def label_server(
 
 @pytest_asyncio.fixture
 async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, httpx.AsyncClient]]:
-    """`label_server`: a module that reuses the fixture imports no second one for the label
-    scope loader."""
+    """`label_server`, which installs the label scope loader itself, so a module that reuses
+    the fixture needs no other fixture in its namespace."""
     async with label_server(monkeypatch) as pair:
         yield pair
 

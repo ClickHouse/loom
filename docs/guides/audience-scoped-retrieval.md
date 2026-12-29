@@ -270,9 +270,12 @@ the op's `audience` field, the chat route's `loom.audience`, the `X-Loom-Audienc
 header or the token's claim. The answer reads only the namespaces of its set that the
 audience reads too. A namespace the request names outside the audience is left out,
 counted in `namespaces_unread_count` with every other name left out, and never named.
-Under an audience that narrows the read, the answer reads no mirrored document, no
-personal collection and no one user's rows, and offers its model no tool the audience's
-gate refuses. Each answer echoes `audience`, `namespaces_read` and
+Under an audience that narrows the read, the answer reads no personal collection and no
+one user's rows, reads a mirrored document only where an
+[audience admission](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)
+admits it for the bot that asks, and offers its model no tool the audience's gate refuses.
+An answer whose set holds a namespace with an active mirrored source carries
+`mirrored: true` under an audience too. Each answer echoes `audience`, `namespaces_read` and
 `namespaces_unread_count` ([answer sets](../architecture/answer-sets.md#audiences)).
 
 With `outbound_screen_enabled`, an answer whose audience reaches past its asker is

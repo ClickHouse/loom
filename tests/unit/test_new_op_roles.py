@@ -98,6 +98,7 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "knowledge.ingest_retry",
             "knowledge.links.audit",
             "knowledge.links.confirm",
+            "knowledge.source.consolidate",
             "knowledge.source.held",
             "knowledge.source.import_archive",
             "knowledge.source.list_org",

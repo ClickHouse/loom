@@ -15,16 +15,19 @@ namespace, the save is stored labelled, under the user the store names, and read
 same way. A row z saved after reading the copy is read by none of x's stores at `"own"` or
 `False` (the LangGraph store's get, list, bulk get and ranked search, Agno) and by each at
 `True`. A read at `True` checks those rows' items against the mirror, so its answer carries
-`mirrored` and sets the stores' session protection; no answer to a read at `"own"` or
-`False` carries it, and a session of x's that read no copy records no per-item read from
-them, so its next save is stored plain. A store's delete reaches a row kept for x.
+`mirrored` and sets the stores' session protection, and so does a save or a delete there,
+which checks them, and the copy a save is drawn from, as a read at `True` does; no answer
+to a read at `"own"` or `False` carries it, and a session of x's that read no copy records
+no per-item read from them, so its next save is stored plain. A store's delete reaches a
+row kept for x. Each save holds a note of its own: a save that says what another key holds
+is merged into that key and stores no row.
 
 With `bulk_per_item: off` on the copy's collection the stores read x's saves back the same;
 with `recall_per_item: off` as well, a read at `True` reads back x's kept and labelled saves
 and none of z's, and names the recall limit, while x's own search, which the client did not
 make on its own, serves z's row. A previous release's stores, which send neither the setting
 nor the mark, read x's kept and labelled saves and none of z's, unmarked, and go on saving
-and reading back kept rows.
+and reading back kept rows, each save's answer marked as the current release's is.
 
 The TypeScript stores run the first cases in `sdk/typescript/test/integ/store-per-item.test.ts`,
 and the LangGraph.js store's and the Mastra storage's kept saves there too, driven from here
@@ -32,13 +35,15 @@ and the LangGraph.js store's and the Mastra storage's kept saves there too, driv
 The Java chat memories and the n8n chat memory run against a recorded server in their own
 suites. The OpenAI Agents session appends through `memory.append_batch`, which only the
 Postgres memory authority serves, so its case runs in the Postgres job: after x read the
-copy, its append is kept for x as a whole and read back as the other stores' saves are.
-Its reads are checked over the wire in `sdk/python/tests/test_openai_agents.py` and
+copy, its append is kept for x as a whole and read back as the other stores' saves are,
+and its marked answer stops the session's callback once the batch is stored. Its reads
+are checked over the wire in `sdk/python/tests/test_openai_agents.py` and
 `sdk/typescript/src/store-own-scope-reads.test.ts`."""
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -57,7 +62,7 @@ import pytest
 from loom import Agent, per_item
 from loom.integrations.langgraph import LoomStore
 from loom.integrations.strands import LoomMemoryStore
-from loom.session_protection import SessionProtection
+from loom.session_protection import AutomaticCaptureSuppressed, SessionProtection
 
 from tests.integration._eventually import acl_change_adopted_async, eventually
 from tests.integration._per_item_entry import per_item_entry
@@ -151,6 +156,14 @@ def _agent(name: str, *, base_url: str, **identity: Any) -> Agent:
     return Agent(agent=name, base_url=base_url, mentor_brief=False, auto_run=False, **identity)
 
 
+def _found_as(fact: str) -> str:
+    """What the Strands store's search answers for `fact`: its hit's excerpt as Loom stores
+    it, the fact as a JSON string and then the key the store added it under, which the
+    fact's digest names."""
+    key = f"strands/{hashlib.sha256(fact.encode()).hexdigest()[:20]}"
+    return f"{json.dumps(fact)} (#{key})"
+
+
 @pytest.mark.parametrize("setting", SETTINGS)
 async def test_the_langgraph_store_reads_back_its_items(
     setting: per_item.AutomaticPerItem, sent: list[_Sent], identity: Identity
@@ -184,7 +197,7 @@ async def test_the_strands_store_finds_what_it_added(
         async def found() -> list[str]:
             return [entry.content for entry in await store.search("Alice aisle seats flight")]
 
-        assert fact in await eventually(found, description="the fact found")
+        assert _found_as(fact) in await eventually(found, description="the fact found")
     _marked(sent, setting, {"memory.search"})
 
 
@@ -270,8 +283,14 @@ def test_the_haystack_store_reads_back_its_documents(
 # which x and z read and r does not.
 KEPT, LABELLED, COPY_COLLECTION = "stores-kept", "stores-labelled", "col-stores-copy"
 STORE_NS = ("trips",)
-# What every save here holds, and the query a store's ranked search finds it by.
+# What every save here names, and the query a store's ranked search finds it by.
 NOTE = "partner discount"
+
+
+def _note() -> dict[str, str]:
+    """The value of one save: `NOTE` and a token of its own, so no save is merged into
+    another key's row."""
+    return {"note": f"{NOTE} {uuid.uuid4().hex[:16]}"}
 
 
 @dataclass(frozen=True)
@@ -410,12 +429,17 @@ async def _store_agent(
     setting: per_item.AutomaticPerItem,
     family: Path,
     name: str,
+    *,
+    writes: bool = False,
 ) -> AsyncIterator[Agent]:
     """`who`'s client of a store, at `setting`, with the session protection of `family`,
     which the copy's read did not share. A read at `True` checks the per-item rows of the
-    namespace's derived shadow against the mirror, which marks its answer, so the store's
-    reads set the protection there and at no other setting; each store here reads at `True`
-    only once such a row exists."""
+    namespace's derived shadow against the mirror, which marks its answer, and so does a
+    save or a delete (`writes`), which checks them, and the copy a save is drawn from, as
+    a read at `True` does. So the store's reads set the protection at `True` and at no
+    other setting, and its saves and deletes at every setting; each store here reads at
+    `True`, saves or deletes only where such a row exists or its save is drawn from the
+    copy."""
     protection = SessionProtection.create(base=family)
     async with Agent(
         org=world.org,
@@ -429,7 +453,7 @@ async def _store_agent(
         auto_run=False,
     ) as agent:
         yield agent
-    assert protection.protected is (setting is True), (name, namespace, setting)
+    assert protection.protected is (setting is True or writes), (name, namespace, setting)
 
 
 def _saved(sent: list[_Sent], op: str) -> Mapping[str, Any]:
@@ -528,10 +552,10 @@ async def _put(world: _World, who: str, namespace: str, key: str, tmp_path: Path
     """`who`'s LangGraph store at `"own"` puts `key` in `namespace`, drawn from what `who`
     read, and warns of no save it reads back."""
     family = tmp_path / f"put-{who}-{namespace}-{key}"
-    async with _store_agent(world, who, namespace, "own", family, "langgraph") as a:
+    async with _store_agent(world, who, namespace, "own", family, "langgraph", writes=True) as a:
         with warnings.catch_warnings():
             warnings.simplefilter("error", per_item.LoomKeptWriteWarning)
-            await LoomStore(a).aput(STORE_NS, key, {"note": NOTE})
+            await LoomStore(a).aput(STORE_NS, key, _note())
 
 
 async def test_the_langgraph_store_reads_back_a_save_kept_or_labelled_for_its_person(
@@ -551,12 +575,13 @@ async def test_the_langgraph_store_reads_back_a_save_kept_or_labelled_for_its_pe
         # At False the store reads no kept save, so it warns of one.
         family = tmp_path / "kept-false"
         with pytest.warns(per_item.LoomKeptWriteWarning, match="under user 'x'"):
-            async with _store_agent(world, "x", KEPT, False, family, "langgraph") as a:
-                await LoomStore(a).aput(STORE_NS, "kept-false", {"note": NOTE})
+            async with _store_agent(world, "x", KEPT, False, family, "langgraph", writes=True) as a:
+                await LoomStore(a).aput(STORE_NS, "kept-false", _note())
         assert _kept_in(_saved(sent, "memory.set")) == {"namespace": KEPT, "user_id": "x"}
         await _reads_none(world, "r", KEPT)
         # Deleted at "own", the kept row is gone: the delete reaches it under x's user.
-        async with _store_agent(world, "x", KEPT, "own", tmp_path / "d", "langgraph") as a:
+        family = tmp_path / "d"
+        async with _store_agent(world, "x", KEPT, "own", family, "langgraph", writes=True) as a:
             await LoomStore(a).adelete(STORE_NS, "kept-plan")
         assert not await holds(KEPT, True, "kept-plan")
 
@@ -601,7 +626,8 @@ async def test_the_strands_store_finds_a_save_kept_for_its_person(
     async with _world("stores-kept-strands", mint_test_token) as world:
         await _read_copy(world, "x")
         fact = f"The partner discount applies to the {uuid.uuid4().hex[:8]} route"
-        async with _store_agent(world, "x", KEPT, "own", tmp_path / "w", "strands") as agent:
+        family = tmp_path / "w"
+        async with _store_agent(world, "x", KEPT, "own", family, "strands", writes=True) as agent:
             await LoomMemoryStore(agent, honour_abstain=False).add(fact)
         assert _kept_in(_saved(sent, "memory.set")) == {"namespace": KEPT, "user_id": "x"}
         # Its search reads every user's rows under no user: at True the kept row is found.
@@ -611,21 +637,34 @@ async def test_the_strands_store_finds_a_save_kept_for_its_person(
             async def found() -> list[str]:
                 return [e.content for e in await store.search("partner discount route")]
 
-            assert fact in await eventually(found, description="the kept fact found")
+            assert _found_as(fact) in await eventually(found, description="the kept fact found")
         await _reads_none(world, "r", KEPT)
     _unmarked_below_true(sent)
 
 
 async def test_the_openai_agents_session_reads_back_an_item_kept_for_its_person(
-    sent: list[_Sent], tmp_path: Path, mint_test_token: Callable[..., str]
+    sent: list[_Sent],
+    tmp_path: Path,
+    mint_test_token: Callable[..., str],
+    control_plane_url: str,
 ) -> None:
     """Fails when the session's append after x read the copy is stored for every reader of
     the namespace, refused, or kept where the session does not read it back: the batch is
-    kept for x, under x's user, its answer names x's scope, the session reads the item
-    back at `"own"` and `True` and not at `False`, and r reads it not at all."""
+    kept for x, under x's user, its answer names x's scope and is marked, which stops the
+    session's callback once the batch is stored, the session reads the item back at
+    `"own"` and `True` and not at `False`, and r reads it not at all."""
     pytest.importorskip("agents")
     from loom.integrations.openai_agents import LoomSession
 
+    # Every server lists memory.append_batch among its ops; under ClickHouse alone it
+    # refuses each call of it.
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as client:
+        health = (await client.get("/v1/health")).json()
+    if health.get("storage_authority") != "postgres":
+        pytest.skip(
+            "the session appends through memory.append_batch, which only the Postgres memory"
+            " authority serves"
+        )
     item = {"role": "user", "content": "Apply the partner discount"}
     async with _world("stores-kept-openai", mint_test_token) as world:
         await _read_copy(world, "x")
@@ -635,13 +674,12 @@ async def test_the_openai_agents_session_reads_back_an_item_kept_for_its_person(
             async with _store_agent(world, "x", KEPT, setting, family, "openai-agents") as a:
                 return await LoomSession(a, "trip-42").get_items()
 
-        async with _store_agent(world, "x", KEPT, "own", tmp_path / "w", "openai-agents") as a:
-            if not (await a.capabilities()).has("memory.append_batch"):
-                pytest.skip(
-                    "the session appends through memory.append_batch, which this server"
-                    " does not serve"
-                )
-            await LoomSession(a, "trip-42").add_items([item])
+        # The append's answer is marked as a save's is, once the batch is stored: the
+        # session's callback raises on it and the batch stays.
+        family = tmp_path / "w"
+        async with _store_agent(world, "x", KEPT, "own", family, "openai-agents", writes=True) as a:
+            with pytest.raises(AutomaticCaptureSuppressed):
+                await LoomSession(a, "trip-42").add_items([item])
         assert _kept_in(_saved(sent, "memory.append_batch")) == {"namespace": KEPT, "user_id": "x"}
         assert [await items(s) for s in SETTINGS] == [[item], [], [item]]
         await _reads_none(world, "r", KEPT)
@@ -834,11 +872,11 @@ async def test_a_previous_release_s_store_reads_its_own_saves_and_none_of_anothe
     `memory.bulk_get` bulk reads that send no setting, each served the caller's own kept
     and labelled rows, the kept ones under any user, and none another writer drew from the
     copy, unmarked; two more turns of reads and saves on one session protection then save
-    and read back kept rows the same way, and set nothing. The server reads every earlier
-    build the same way, and a request with none (`tests/unit/test_per_item_scope.py`). The
-    sessions' and the Java chat memories' transcripts are conversation turns, which carry no
-    label, and a session's pack, a recall read that sends no setting, serves no per-item
-    row."""
+    and read back kept rows the same way, and the marked answers are the saves', each of
+    them. The server reads every earlier build the same way, and a request with none
+    (`tests/unit/test_per_item_scope.py`). The sessions' and the Java chat memories'
+    transcripts are conversation turns, which carry no label, and a session's pack, a recall
+    read that sends no setting, serves no per-item row."""
     async with _world("stores-previous", mint_test_token) as world:
         await _saves(world, tmp_path)
         _sent_as_previous_release(monkeypatch)
@@ -848,11 +886,12 @@ async def test_a_previous_release_s_store_reads_its_own_saves_and_none_of_anothe
         assert await holds(KEPT, "own", "kept-plan")
         assert await holds(LABELLED, "own", "labelled-plan")
         assert not await holds(LABELLED, "own", "z-plan")
-        async with _store_agent(world, "x", KEPT, "own", tmp_path / "turns", "langgraph") as a:
+        family = tmp_path / "turns"
+        async with _store_agent(world, "x", KEPT, "own", family, "langgraph", writes=True) as a:
             store = LoomStore(a)
             for turn in ("turn-1", "turn-2"):
                 assert await store.aget(STORE_NS, "kept-plan") is not None
-                await store.aput(STORE_NS, turn, {"note": NOTE})
+                await store.aput(STORE_NS, turn, _note())
                 assert _kept_in(_saved(sent, "memory.set")) == {"namespace": KEPT, "user_id": "x"}
             listed = {i.key for i in await store.asearch(STORE_NS)}
             assert {"kept-plan", "turn-1", "turn-2"} <= listed, listed
@@ -860,7 +899,9 @@ async def test_a_previous_release_s_store_reads_its_own_saves_and_none_of_anothe
         ops = {"memory.get", "memory.list", "memory.bulk_get", "memory.search", "memory.set"}
         assert {s.op for s in requests} >= ops, requests
         assert all((s.mark, s.per_item) == (None, UNSENT) for s in requests), requests
-        assert not [s.op for s in requests if s.answer.get("mirrored")], requests
+        # The marked requests are the saves, each of them: one left unmarked fails here.
+        saves = [s for s in requests if s.op == "memory.set"]
+        assert [s for s in requests if s.answer.get("mirrored")] == saves, requests
 
 
 # The TypeScript SDK, whose stores run from here with npm once its dependencies are installed.

@@ -14,14 +14,17 @@ a query also with the previous endpoint model, at its own endpoint
 that is down is, until the namespace's switch to the configured model flips. A search over
 memories and documents embeds its query for both (`query_vectors`): with a prefix, one
 embed whose full vector reads memories and whose prefix reads documents; with an endpoint,
-one embed for each, sent at once.
+one embed for each, sent at once. A search of content shards alone embeds its query for
+documents only (`documents_vector`).
 """
 
 from __future__ import annotations
 
 import asyncio
 
-from server.core.errors import ProviderUnavailableError
+import httpx
+
+from server.core.errors import ModelCallRefused, ProviderUnavailableError
 from server.core.provider_keys import content_embedding_key
 from server.core.vectors.prefix import CONTENT_DIMS
 from server.embedding.compatible import CompatibleEmbedder
@@ -34,9 +37,8 @@ def content_embedder(model: str) -> PrefixEmbedder | CompatibleEmbedder:
     """The embedder of a content namespace's chunks or queries under `model`: the endpoint
     when `model` is its model under `content_embedding_provider` compatible, which must
     answer as that model, else the served embedder cut to `model`, a prefix label of the
-    served model. ProviderUnavailableError for a model this process cannot embed with;
-    ValueError for content settings `settings.content_model` refuses, or for an endpoint
-    URL that is not an HTTP(S) root without credentials."""
+    served model. ProviderUnavailableError for a model this process cannot embed with; under
+    compatible, ValueError for content settings `settings.content_model` refuses."""
     if settings.content_embedding_provider == "compatible" and model == settings.content_model():
         return CompatibleEmbedder(
             model=model,
@@ -69,12 +71,34 @@ def _query_embedder(model: str) -> PrefixEmbedder | CompatibleEmbedder:
     return content_embedder(model)
 
 
-async def _documents_vector(embedder: CompatibleEmbedder, text: str) -> list[float] | None:
-    """The endpoint's vector of `text`, or None while the endpoint is unavailable."""
+async def _documents_vector(
+    embedder: PrefixEmbedder | CompatibleEmbedder, text: str
+) -> list[float] | None:
+    """The vector of `text` for documents, or None when the call fails the way a call the
+    answer can do without falls back (server/llm/endpoint_posture.py): its provider did not
+    answer, the endpoint was refused before a byte left (a restricted scope's insecure
+    endpoint), or it answered a 4xx that is not retried (a query past a non-truncating
+    endpoint's input limit, a refused key). The documents' vector leg is then lost, and
+    the lexical leg still answers."""
     try:
         return await embedder.embed(text)
+    except (ProviderUnavailableError, ModelCallRefused):
+        return None
+    except httpx.HTTPStatusError as e:
+        if 400 <= e.response.status_code < 500:
+            return None
+        raise
+
+
+async def documents_vector(text: str, model: str) -> list[float] | None:
+    """A query's vector for documents whose namespace serves `model`, alone: a content
+    search embeds no memories vector. None when this process cannot embed with `model` or
+    the call fails as `_documents_vector` falls back."""
+    try:
+        embedder = _query_embedder(model)
     except ProviderUnavailableError:
         return None
+    return await _documents_vector(embedder, text)
 
 
 async def query_vectors(text: str, model: str) -> tuple[list[float], list[float] | None]:

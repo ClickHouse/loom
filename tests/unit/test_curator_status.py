@@ -31,8 +31,10 @@ import pytest
 from pydantic import ValidationError
 
 from server.auth.directory import ClassificationUnavailable
+from server.core import tenant_pool
 from server.core.errors import BackendUnavailableError
 from server.core.hashing import served_content_sha256
+from server.core.tenant_pool import TenantPool
 from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.api.models_citations import CitationAnswer
@@ -263,7 +265,7 @@ def _gates(
     monkeypatch.setattr(settings, "knowledge_gaps_enabled", gaps)
     monkeypatch.setattr(gates.capture_consent, "level_uncached", answering(capture))
     monkeypatch.setattr(gates.document_reads, "has_shared_document", answering(shared))
-    monkeypatch.setattr(gates.source_access, "has_active_mirrored_sources", answering(mirrored))
+    monkeypatch.setattr(gates.source_access, "has_active_per_item_sources", answering(mirrored))
 
     async def waiting_drafts(org: str, ns: str, kind: str, *, limit: int) -> int:
         # One more than the cap: the read stops where the answer is known.
@@ -1642,7 +1644,7 @@ async def test_the_calls_of_a_process_hold_the_statements_of_two_at_once(
     _store(monkeypatch, pinned=[(1, 40)], rows=[_row(1, "team/sla")])
     _stewardship_reads(monkeypatch, attention=WAITS, inbox="desk")
     monkeypatch.setattr(
-        curator_status, "_computing", asyncio.Semaphore(curator_status.CALLS_AT_ONCE)
+        curator_status, "_computing", TenantPool(lambda: curator_status.CALLS_AT_ONCE)
     )
     held = _InFlight(monkeypatch)
     await _status()
@@ -1665,7 +1667,7 @@ async def test_a_call_that_fails_or_is_cancelled_gives_its_turn_back(
     waited its turn, keeps a turn: the calls after it would wait for ever."""
     _store(monkeypatch)
     monkeypatch.setattr(
-        curator_status, "_computing", asyncio.Semaphore(curator_status.CALLS_AT_ONCE)
+        curator_status, "_computing", TenantPool(lambda: curator_status.CALLS_AT_ONCE)
     )
     reading: list[str] = []
     every_turn_taken, leave = asyncio.Event(), asyncio.Event()
@@ -1683,7 +1685,7 @@ async def test_a_call_that_fails_or_is_cancelled_gives_its_turn_back(
     monkeypatch.setattr(run, "pass_rows", pass_rows)
     computing = [asyncio.create_task(_status()) for _ in range(curator_status.CALLS_AT_ONCE)]
     await asyncio.wait_for(every_turn_taken.wait(), timeout=5)
-    assert curator_status._computing.locked()
+    assert not curator_status._computing.has_room()
     waiting = asyncio.create_task(_status())
     for _ in range(3):  # the call reaches the wait for its turn
         await asyncio.sleep(0)
@@ -1699,6 +1701,47 @@ async def test_a_call_that_fails_or_is_cancelled_gives_its_turn_back(
     monkeypatch.setattr(run, "pass_rows", answered)
     answers = await asyncio.wait_for(asyncio.gather(*(_status() for _ in range(4))), timeout=5)
     assert all(out.proposals is not None for out in answers)
+
+
+async def test_one_org_computes_one_curator_status_at_a_time_and_another_org_the_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Any tenant reserve keeps one of the two turns for an org that holds none. Fails
+    when two calls of one org compute at once, when another org's call waits behind
+    them, when a call is refused for its turn or its wait for a turn has a bound, or
+    when a call that waited its turn is not answered."""
+    monkeypatch.setattr(tenant_pool, "serving", lambda: True)
+    monkeypatch.setattr(settings, "tenant_pool_reserve", 0.25)
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 10)
+    computing: list[str] = []
+    leave = asyncio.Event()
+
+    async def computed(input: CuratorStatusInput) -> str:
+        computing.append(input.org)
+        await leave.wait()
+        return input.org
+
+    async def call(org: str) -> Any:
+        tenant_pool.set_key(org)  # in the call's own task, as a request's tenant slot sets it
+        return await curator_status.handle_curator_status(CuratorStatusInput(org=org, namespace=NS))
+
+    async def settled() -> None:
+        for _ in range(5):  # every call reaches its computation or the wait for its turn
+            await asyncio.sleep(0)
+
+    monkeypatch.setattr(curator_status, "_status", computed)
+    calls = [asyncio.create_task(call("org-a")) for _ in range(2)]
+    await settled()
+    assert computing == ["org-a"]
+    calls.append(asyncio.create_task(call("org-b")))
+    await settled()
+    assert computing == ["org-a", "org-b"] and not any(task.done() for task in calls)
+    await asyncio.sleep(0.2)  # real time, twenty times `ch_pool_wait_ms`
+    assert computing == ["org-a", "org-b"] and not any(task.done() for task in calls)
+    leave.set()
+    answers = await asyncio.wait_for(asyncio.gather(*calls), timeout=5)
+    assert answers == ["org-a", "org-a", "org-b"] and computing == ["org-a", "org-b", "org-a"]
+    assert curator_status._computing.in_use == 0 and curator_status._computing.held == {}
 
 
 # ---------------------------------------------------------------- whether the pass runs

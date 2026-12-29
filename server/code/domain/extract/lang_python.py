@@ -10,7 +10,7 @@ specific decisions, both load-bearing:
    and pytest fixtures with identical names AND identical ``()`` signatures
    hundreds of times, so path-free names would clobber each other under
    FINAL. The module scope is the repo-relative path with ``/``→``.`` and
-   the extension dropped (``tests/integration/test_x/test.py`` →
+   the extension dropped except at the root (``tests/integration/test_x/test.py`` →
    ``tests.integration.test_x.test``), joined with the index's universal
    ``::`` separator: ``tests.integration.test_x.test::TestFoo::test_bar``.
    Bare-name lookup (``symbols_by_name("test_bar")``) and suffix matching
@@ -30,6 +30,7 @@ from functools import lru_cache
 from typing import Any
 
 from server.code.domain.extract import bounded_parse
+from server.code.domain.extract.name_scope import TOP_LEVEL_SCOPE, root_python_path
 from server.code.domain.extract.py_members import (
     class_members,
     fold_declarations,
@@ -65,9 +66,15 @@ def module_scope(path: str) -> str:
     (`nb.ipynb`) `nb.__notebook__`: both parse with the
     Python grammar, and a stub beside its implementation (`foo.pyi` next to
     `foo.py`) would otherwise define the same qualified names under the
-    same symbol ids from another path."""
+    same symbol ids from another path. A top-level `m.py` uses
+    `/m.py` to distinguish it from native `m` and package `/.m`."""
     name = path.rsplit("/", 1)[-1]
     p = path[: path.rfind(".")] if "." in name else path
+    if path == name and name.endswith(".py"):
+        # An undotted scope is also the spelling of a native namespace.
+        scope = f"{TOP_LEVEL_SCOPE}{path}"
+        if root_python_path(scope):
+            return scope
     scope = p.replace("/", ".")
     if name.endswith(".pyi"):
         return f"{scope}.{STUB_SCOPE}"
@@ -586,19 +593,19 @@ def roots_for(from_path: str, extra: tuple[str, ...] | list[str] = ()) -> list[s
 
 
 def module_files(stem: str) -> tuple[str, ...]:
-    """The files a module stem may be, in the interpreter's order, then the
+    """A package takes precedence over the sibling module, then try the
     stubs (a stub-only module — a C extension's `.pyi` — is the one
     definition the index has)."""
-    return (f"{stem}.py", f"{stem}/__init__.py", f"{stem}.pyi", f"{stem}/__init__.pyi")
+    return (f"{stem}/__init__.py", f"{stem}.py", f"{stem}/__init__.pyi", f"{stem}.pyi")
 
 
 def import_candidates(
     from_path: str, spec: str, roots: tuple[str, ...] | list[str] = (),
 ) -> list[str]:
     """The repository paths a specifier may name, in the order the
-    interpreter would try them: for `a.b` under each root `<root>/a/b.py`
-    then `<root>/a/b/__init__.py` (then the stubs); for `..p.q` from
-    `pkg/sub/m.py` `pkg/p/q.py` then `pkg/p/q/__init__.py`. A bare `.` names
+    interpreter would try them: for `a.b` under each root `<root>/a/b/__init__.py`
+    then `<root>/a/b.py` (then the stubs); for `..p.q` from
+    `pkg/sub/m.py` `pkg/p/q/__init__.py` then `pkg/p/q.py`. A bare `.` names
     the importer's own package `__init__.py`. Never the importer itself.
     `roots`: the manifest-declared roots for this importer
     (`py_layouts.Layout.roots_for`), tried after the ancestors."""
@@ -674,7 +681,7 @@ def first_present_candidate(
             # vendored tree is one by convention
             continue
         stem = f"{root}/{rel}" if root else rel
-        for c in (f"{stem}.py", f"{stem}/__init__.py", f"{stem}.pyi"):
+        for c in module_files(stem):
             if c in present and c != from_path:
                 return c
     return ""
@@ -736,6 +743,8 @@ def def_paths_of_scope(scope: str) -> tuple[str, str]:
     same); a stub scope `a.b.__stub__` → the `.pyi` forms; a notebook scope
     `n.__notebook__` → (`n.ipynb`, same). Tells a Python definition apart
     from another script language's under the shared qualified-name scheme."""
+    if root := root_python_path(scope):
+        return root, root
     ext = ".py"
     if scope.endswith(f".{STUB_SCOPE}"):
         scope, ext = scope[: -len(STUB_SCOPE) - 1], ".pyi"

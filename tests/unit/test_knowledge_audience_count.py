@@ -9,9 +9,9 @@ where the request may read it, and counts those at or nearer than its page's las
 a search of several passes counts them once, against the page its passes serve
 together; a statement that does not rank (`search._where`) never reads them; and a count
 that fails, runs past the wait once the page is read or is not sent for want of a free
-pool slot, cut namespaces past the cap or in a named set, or an active mirrored source in
-the namespaces a search reads for an audience, whose copies no count covers, mark the
-tally.
+pool slot, cut namespaces past the cap or in a named set, or an active mirrored or
+observed source in the namespaces a search reads for an audience, whose copies no count
+covers, mark the tally.
 
 A defect these fail on: a row of a cut namespace served, a cut namespace bound in an
 unranked read or a postings ranking, a postings ranking that takes a key set for them, a
@@ -362,15 +362,18 @@ def test_a_per_item_scope_that_serves_no_mirrored_copy_asks_about_none(
 
 
 @pytest.mark.parametrize("held", [True, False])
-async def test_an_active_mirrored_source_an_audience_cost_marks_the_tally(
+async def test_an_active_per_item_source_an_audience_cost_marks_the_tally(
     monkeypatch: pytest.MonkeyPatch, held: bool
 ) -> None:
     """A read for an audience reads no mirrored copy, and no count covers them: an active
-    mirrored source in the namespaces asked marks the tally, with no note, since nothing
-    failed. The read asks only whether one exists."""
+    mirrored or observed source in the namespaces asked marks the tally, with no note,
+    since nothing failed. The read asks only whether one exists."""
     read: list[list[str]] = []
 
-    async def holds_active_sources(org: str, namespaces: list[str], *, workers: bool) -> bool:
+    async def holds_active_sources(
+        org: str, namespaces: list[str], *, workers: bool, observed: bool
+    ) -> bool:
+        assert observed  # an observed source's copies are lost to an audience too
         read.append(namespaces)
         return held
 

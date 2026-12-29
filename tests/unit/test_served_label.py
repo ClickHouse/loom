@@ -524,25 +524,25 @@ def test_upstream_label_prints_set_aside_as_words() -> None:
 # ------------------------------------------------------------------ unconfirmed leads
 
 
-def test_an_unconfirmed_meeting_or_chat_decision_is_labelled_a_lead() -> None:
-    """Fails when a meeting or chat decision no person confirmed prints no label, or a
-    label the plugin's lead and the legend do not read."""
+@pytest.mark.parametrize("origin", DISCUSSION_ORIGINS)
+def test_an_unconfirmed_discussion_decision_is_labelled_a_lead(origin: str) -> None:
+    """Fails when a decision from a meeting or a chat, email or issue thread that no
+    person confirmed prints no label, or a label the plugin's lead and the legend do not
+    read."""
     label = served_label.label
-    assert label("decided", "", not_current="", unconfirmed="meeting") == "(unconfirmed meeting)"
-    assert label("", "", not_current="", unconfirmed="chat") == "(unconfirmed chat)"
-    assert (
-        label("undecided", "", not_current="", unconfirmed="meeting")
-        == "(undecided, unconfirmed meeting)"
-    )
-    assert label("undecided", "assistant", not_current="", unconfirmed="chat") == (
-        "(undecided, said=assistant, unconfirmed chat)"
+    lead = f"unconfirmed {origin}"
+    assert label("decided", "", not_current="", unconfirmed=origin) == f"({lead})"
+    assert label("", "", not_current="", unconfirmed=origin) == f"({lead})"
+    assert label("undecided", "", not_current="", unconfirmed=origin) == f"(undecided, {lead})"
+    assert label("undecided", "assistant", not_current="", unconfirmed=origin) == (
+        f"(undecided, said=assistant, {lead})"
     )
     here = served_label.scope_label("session", here=True)
-    assert label("decided", "", not_current="", unconfirmed="meeting", scope=here) == (
-        "(unconfirmed meeting, this session only)"
+    assert label("decided", "", not_current="", unconfirmed=origin, scope=here) == (
+        f"({lead}, this session only)"
     )
-    assert served_label.legend(["(unconfirmed meeting)"]) == f"{served_label.UNCONFIRMED_PART}."
-    assert served_label.legend(["(unconfirmed chat, this session only)"]) == (
+    assert served_label.legend([f"({lead})"]) == f"{served_label.UNCONFIRMED_PART}."
+    assert served_label.legend([f"({lead}, this session only)"]) == (
         f"{served_label.UNCONFIRMED_PART}."
     )
 

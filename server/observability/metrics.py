@@ -118,6 +118,7 @@ _stt_jobs: Any = None
 _stt_audio_seconds: Any = None
 _document_purge: Any = None
 _rolling_documents: Any = None
+_rolling_decisions_stamped: Any = None
 _unshare_bound_missed: Any = None
 _ontology_refs_owed: Any = None
 _ontology_lease_wait: Any = None
@@ -136,12 +137,14 @@ _access_stale_sources: Any = None
 _access_group_cap: Any = None
 _identity_turns: Any = None
 _org_identity_stale: Any = None
+_collection_wide_ack_due: Any = None
 _catalog_lint_findings: Any = None
 _catalog_requests: Any = None
 _source_pass_records: Any = None
 _source_hint_events: Any = None
 _source_hint_turns: Any = None
 _source_unread_items: Any = None
+_observed_listing_requests: Any = None
 _source_qualification: Any = None
 _source_clock_lag: Any = None
 _mode_advice: Any = None
@@ -510,7 +513,7 @@ def _init_memory_instruments(meter: Any) -> None:
         description=(
             "Memory write outcomes (created/updated/merged/duplicate/"
             "conflicted/rejected/blacklisted/too_large/precondition_failed/"
-            "protected/error/unchanged)"
+            "protected/error/unchanged/deduplicated)"
         ),
         unit="1",
     )
@@ -847,7 +850,7 @@ def _init_access_instruments(meter: Any) -> None:
     """The instruments of the uploads an access list kept from their readers, and of the
     mirrored sources the copy age scan finds with stale lists."""
     global _access_withheld, _access_stale_sources, _access_group_cap, _identity_turns
-    global _org_identity_stale
+    global _org_identity_stale, _collection_wide_ack_due
     _access_withheld = meter.create_counter(
         name="loom.knowledge.access.withheld",
         description="Uploads to a mirrored source not stored because their access list was "
@@ -887,6 +890,14 @@ def _init_access_instruments(meter: Any) -> None:
         "retirement worker adds those it found",
         unit="{source}",
     )
+    _collection_wide_ack_due = meter.create_counter(
+        name="loom.knowledge.collection_wide_ack.due",
+        description="Sources read by every reader of their namespace that are due an "
+        "acknowledgement or an upstream_rights declaration, by state: due_soon within "
+        "knowledge_collection_wide_ack_alert_days of their deadline, withheld past it, so "
+        "they serve nothing; each pass of the retirement worker adds those it found",
+        unit="{source}",
+    )
 
 
 def _init_catalog_instruments(meter: Any) -> None:
@@ -894,7 +905,7 @@ def _init_catalog_instruments(meter: Any) -> None:
     mode advice."""
     global _catalog_lint_findings, _catalog_requests, _source_clock_lag, _source_qualification
     global _mode_advice, _source_pass_records, _source_hint_events, _source_hint_turns
-    global _source_unread_items
+    global _source_unread_items, _observed_listing_requests
     _catalog_lint_findings = meter.create_counter(
         name="loom.catalog.lint.findings",
         description="Findings the source card lint made of a card write, by rule and action "
@@ -933,6 +944,13 @@ def _init_catalog_instruments(meter: Any) -> None:
         description="Items the complete full listings of document sources saw and did not "
         "read, by reason, added once a listing is recorded",
         unit="1",
+    )
+    _observed_listing_requests = meter.create_counter(
+        name="loom.knowledge.observed_listing_requests",
+        description="Requests observed sources' listing passes sent through their presenters' "
+        "own accounts, by kind: each listing's pages and the lookups an incomplete one took, "
+        "added once the sync pass publishes",
+        unit="{request}",
     )
     _source_qualification = meter.create_counter(
         name="loom.source.qualification",
@@ -1047,9 +1065,9 @@ def _init_document_purge_instruments(meter: Any) -> None:
 
 
 def _init_rolling_instruments(meter: Any) -> None:
-    """The instrument of the copies a rolling source's turns derive again and its
-    governance leg removes."""
-    global _rolling_documents
+    """The instruments of the copies a rolling source's turns derive again and its
+    governance leg removes, and of the decision edges the leg stamps."""
+    global _rolling_documents, _rolling_decisions_stamped
     _rolling_documents = meter.create_counter(
         name="loom.knowledge.rolling.documents",
         description="Copies of rolling sources by outcome: rederived (a sync turn fetched, "
@@ -1058,6 +1076,14 @@ def _init_rolling_instruments(meter: Any) -> None:
         "purged_unrederived (the governance pass removed a live copy at its window less a "
         "day, none derived again), expired_retired (it removed a retired copy at that age), "
         "versions_purged (it purged the older versions below a newer copy)",
+        unit="1",
+    )
+    _rolling_decisions_stamped = meter.create_counter(
+        name="loom.knowledge.rolling.decisions_stamped",
+        description="Decision edges citing a rolling source that the governance pass stamped "
+        "with the removal cause rolling_expired, for the decision cascade to purge their "
+        "decisions before the copy's window ends: each once the copy revision it cites is due, "
+        "or, while a process of an older build may still write, every edge once a window",
         unit="1",
     )
 
@@ -3440,10 +3466,11 @@ def record_security_canary_check(check: str, result: str) -> None:
         pass
 
 
+@public_only
 def record_outbound_screen_verdict(verdict: str, kinds: Sequence[str]) -> None:
     """One outbound screen's verdict: one tick of `loom.outbound_screen.verdicts` per
     span kind it found, `kinds` each named once (`none` for a pass). No org, never a term.
-    Never raises."""
+    A screen of a mirrored answer's text is not counted (`public_only`). Never raises."""
     try:
         if _outbound_screen_verdicts is not None:
             for kind in kinds:
@@ -3452,9 +3479,11 @@ def record_outbound_screen_verdict(verdict: str, kinds: Sequence[str]) -> None:
         pass
 
 
+@public_only
 def record_outbound_screen_unavailable(reason: str) -> None:
     """One outbound screen that could not run: `loom.outbound_screen.unavailable`, by its
-    reason. Never raises."""
+    reason, which can follow the text's length. A screen of a mirrored answer's text is not
+    counted (`public_only`). Never raises."""
     try:
         if _outbound_screen_unavailable is not None:
             _outbound_screen_unavailable.add(1, attributes={"reason": reason})
@@ -4064,6 +4093,21 @@ def record_org_identity_stale(n: int) -> None:
 
 
 @public_only
+def record_collection_wide_ack_due(*, due_soon: int, withheld: int) -> None:
+    """Add the sources a pass found due an acknowledgement or a declaration: `due_soon`
+    within the alert window of their deadline, `withheld` past it. No org, namespace or
+    source. Never raises."""
+    try:
+        if _collection_wide_ack_due is None:
+            return
+        for state, n in (("due_soon", due_soon), ("withheld", withheld)):
+            if n > 0:
+                _collection_wide_ack_due.add(n, attributes={"state": state})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_catalog_lint(rule: str, action: str) -> None:
     """Add one finding of the source card lint on a card write. `rule`: the lint rule;
     `action`: refuse or advise. No org, source or text. Never raises."""
@@ -4177,6 +4221,17 @@ def record_mode_advice(event: str, n: int = 1) -> None:
     try:
         if _mode_advice is not None and n > 0:
             _mode_advice.add(n, attributes={"event": event})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_observed_listing_requests(kind: str, count: int) -> None:
+    """Add `count` requests observed sources of `kind` sent through their presenters' own
+    accounts. No org, namespace, source or person. Never raises."""
+    try:
+        if _observed_listing_requests is not None and count > 0:
+            _observed_listing_requests.add(count, attributes={"kind": kind})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -4318,6 +4373,16 @@ def record_rolling(
         ):
             if n:
                 _rolling_documents.add(n, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_rolling_decisions_stamped(n: int) -> None:
+    """`n` ticks of `loom.knowledge.rolling.decisions_stamped`. Never raises."""
+    if _rolling_decisions_stamped is None or n <= 0:
+        return
+    try:
+        _rolling_decisions_stamped.add(n)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

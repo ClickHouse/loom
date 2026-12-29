@@ -83,6 +83,22 @@ def bot_of(auth: AuthInfo | None) -> str:
     return ""
 
 
+def root_bot(auth: AuthInfo | None) -> str:
+    """The bot whose own token `auth` is, else '': no token a person or another bot minted
+    from it, no agent of a workload trust, no call acting for anyone."""
+    if (
+        auth is None
+        or not auth.is_service_account
+        or not auth.subject.startswith(SERVICE_ACCOUNT)
+        or auth.creator
+        or auth.parents
+        or auth.impersonated_by
+        or parse(auth.subject) is not None
+    ):
+        return ""
+    return auth.subject.removeprefix(SERVICE_ACCOUNT)
+
+
 def bot_is_bearer(auth: AuthInfo) -> bool:
     """Whether the bot `bot_of` names is the bearer's, `impersonated_by`: an `sa:<bot>`
     bearer acting for a subject that is no service account."""

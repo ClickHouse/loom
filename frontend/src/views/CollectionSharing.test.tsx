@@ -68,7 +68,7 @@ describe("who can see a collection, in words", () => {
 
   it("says no one is named, without repeating it, when no grant names anyone", () => {
     expect(words([{ namespace: "col-a", rows: [] }])).toEqual({
-      who: "No one is named on it",
+      who: "No members listed",
       how: "",
       onlyYou: false,
     });
@@ -702,7 +702,15 @@ describe("the collection header", () => {
         "approval",
         async (dialog) => {
           fireEvent.click(within(dialog).getByRole("button", { name: /^Approve as/ }));
-          await waitFor(() => expect(api.approveGrant).toHaveBeenCalledWith(expect.anything(), "carol", "approve"));
+          await waitFor(() =>
+            expect(api.approveGrant).toHaveBeenCalledWith(
+              { org: "acme", namespace: "col-a" },
+              "carol",
+              "approve",
+              undefined,
+              {},
+            ),
+          );
         },
       ],
       [
@@ -781,7 +789,7 @@ describe("ShareButton", () => {
     vi.unstubAllGlobals();
   });
 
-  it("is its icon alone with the label as its tooltip on a phone", async () => {
+  it("names the Share action visibly beside the audience on a phone", () => {
     vi.stubGlobal("matchMedia", (q: string) => ({
       matches: q === PHONE_QUERY,
       addEventListener: () => {},
@@ -789,9 +797,7 @@ describe("ShareButton", () => {
     }));
     render(<ShareButton collection={entry("col-a")} onOpen={() => {}} />);
     const button = screen.getByRole("button", { name: "Share" });
-    expect(button).not.toHaveTextContent("Share");
-    fireEvent.focus(button);
-    expect(await screen.findByRole("tooltip")).toHaveTextContent("Share");
+    expect(button).toHaveTextContent("Share");
   });
 
   it("is Share for an admin and See who for anyone else, each opening the dialog", () => {

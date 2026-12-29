@@ -45,6 +45,9 @@ STAMPED_SITES = {
 # Statements whose target table is computed, by (file, function): what they reach.
 COMPUTED_TARGETS = {
     ("server/cli/authority_mover.py", "_scope_insert"): "the Postgres knowledge heads and datasets",
+    ("server/cli/cell_move_remove.py", "_insert_row"): (
+        "the audit log of a cell an org moved out of, outside namespace retention"
+    ),
     ("server/cli/cell_prepare.py", "write_nonces"): "the lease table",
     ("server/core/control_state.py", "<module>"): "a KeeperMap key: a value and its revision",
     ("server/cli/consolidate_pg.py", "_copy_over"): (
@@ -55,6 +58,9 @@ COMPUTED_TARGETS = {
         "a code index table: a twin's own rows, copied within one (org, namespace)"
     ),
     ("server/core/ch.py", "_fenced_statement"): "ch.insert's own statement, rows stamped",
+    ("server/core/ch.py", "insert_native"): (
+        "a move's copy of an org's rows from another cell, each with the stamps that cell gave it"
+    ),
     ("server/core/chdb.py", "_with_tables"): "a statement's external data, a temporary table",
     ("server/core/vectors/index/class_store.py", "fill_sql"): (
         "a class index's fill into its graph table or its staging table, neither under "

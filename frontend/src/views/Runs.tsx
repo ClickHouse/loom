@@ -129,11 +129,9 @@ export const RUNS_FIELDS = [
  *
  * The run is the primary object; a SESSION is not a separate tab but a
  * grouping of the runs that shared one connection (1 session → N runs).
- * "Group by session" puts the page's runs under a heading per session. Runs loom
- * only inferred from a connection that did no memory work (implicit MCP
- * runs, idle-closed, nothing served or written) are "connection-only": hidden by
- * default so empty shells don't masquerade as real agent work, revealable with one
- * toggle.
+ * "Group by session" puts the page's runs under a heading per session. History
+ * initially hides closed runs with neither reported memory use nor writes,
+ * except those marked off the record. The filter ignores read receipts.
  *
  * Each row's goal is a `<button>` that opens the replay — reachable by
  * Tab, activated by Enter or Space, with the focus ring. Clicking anywhere else on
@@ -279,11 +277,8 @@ function OffRecordBadge() {
   );
 }
 
-/** A run with no memory activity: nothing used, nothing written under
- * its run_id. This holds for an implicit MCP run AND for a run a program opened and
- * closed with nothing threaded in between — thousands of such rows a week can read as
- * green "completed" work. Once closed, both are folded by default and revealed with one
- * toggle; the implicit ones keep their own "auto" / "idle-closed" wording. */
+/** A closed run can have read receipts even when both of these lists are empty.
+ *  History still shows runs marked off the record. */
 export function hasNoMemoryActivity(r: RunRow): boolean {
   // An open run is not judged until its close writes its lists. A projected
   // row carries only the fields the page asked for; a list field the request forgot reads
@@ -568,7 +563,11 @@ function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
               {offRecord(r) && <OffRecordBadge />}
             </div>
             <div className="text-xs font-mono text-text-muted truncate">
-              {dim ? (inferred ? "connection only — no memory activity" : "no memory activity") : r.run_id}
+              {dim
+                ? inferred
+                  ? "inferred run · no reported memory use or writes"
+                  : "no reported memory use or writes"
+                : r.run_id}
             </div>
           </div>
         ),
@@ -1068,7 +1067,7 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
     !unanswered &&
     rows.length === 0 &&
     (localRows ? page : shown.page) === 0;
-  // The fold hides runs with no memory activity on the server, so an empty folded first
+  // The fold hides runs with no reported memory use or writes on the server, so an empty folded first
   // page cannot tell an empty namespace from one whose runs are all hidden: one read of a
   // single run, unfolded, says which. Until it answers the page says nothing more; a failed
   // read leaves the folded state, which claims no runs either way.
@@ -1189,7 +1188,7 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
         <IconButton
           icon="eye"
           label="View"
-          tooltip="Sort, grade, group by session, show runs with no memory activity"
+          tooltip="Sort, grade, group by session, show runs with no reported memory use or writes"
           className="shrink-0"
         />
       </MenuTrigger>
@@ -1213,7 +1212,7 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
             Group by session
           </MenuChoice>
           <MenuChoice checked={!hideConn} onSelect={() => refilter(setHideConn)(!hideConn)}>
-            Show runs with no memory activity
+            Show hidden runs
           </MenuChoice>
         </MenuChoiceGroup>
       </Dropdown.Content>
@@ -1265,7 +1264,7 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
           )}
           <Checkbox
             id={UNFOLD_ID}
-            label="Show runs with no memory activity"
+            label="Show runs with no reported memory use or writes"
             checked={!hideConn}
             onCheckedChange={(c) => refilter(setHideConn)(c !== true)}
           />
@@ -1321,7 +1320,7 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
       {nothingShown && searching && (
         <ListState
           kind="filtered"
-          things={hideConn ? "runs with memory activity" : "runs"}
+          things={hideConn ? "runs with reported memory use or writes" : "runs"}
           // The typed words alone; with a status, grade or agent picked too, "the filters in force".
           filter={(!filter && !grade && !agent && !servedKey && q) || undefined}
           onClear={clearFilters}
@@ -1338,11 +1337,11 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
           icon="list-numbered"
           {...(hideConn && runsExist !== false
             ? {
-                title: "No runs with memory activity",
+                title: "No runs with reported memory use or writes",
                 description:
-                  "No run with memory activity yet. Runs without any are hidden. A run has memory activity when its agent saves memories under it, or names the memories it used when it finishes.",
+                  "A hidden run saved no memories and reported none as used. It may still have read a memory. Runs marked Off the record stay visible.",
                 action: {
-                  label: "Show runs with no memory activity",
+                  label: "Show hidden runs",
                   // The button leaves with this state: focus goes to the toolbar's toggle, else
                   // (a phone, where it is in the View menu) to the page's heading.
                   onClick: () => {
@@ -1777,11 +1776,11 @@ export function Runs() {
             <Alert
               state="neutral"
               size="small"
-              text={`This run reported no memory activity: the agent started it and ${
+              text={`This run has no reported memory use or writes. The agent started it and ${
                 closedBy(liveRow.metadata)
                   ? "never completed it"
                   : `completed it${liveRow.duration_ms > 0 ? ` ${fmtDuration(liveRow.duration_ms)} later` : ""}`
-              }, naming nothing it used, and no write was tagged with this run. The fields below say what each one would have needed.`}
+              }. A read alone does not count as use.`}
             />
           )}
           {open && detailLoading && <Loading layout="inline" label={DETAILS_LOADING} />}

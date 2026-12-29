@@ -9,8 +9,18 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
-from loom import file_class_operands, file_encoders, file_path_builders
+from loom import (
+    file_class_handlers,
+    file_class_operands,
+    file_composition,
+    file_dispatch,
+    file_encoders,
+    file_factory_defaults,
+    file_field_writes,
+    file_path_builders,
+)
 from loom.file_annotations import names_annotation
+from loom.file_behaviors import _available
 from loom.file_callback_recovery import needs_recovery
 from loom.file_class_questions import request as class_question
 from loom.file_conflicts import diagnostic_names
@@ -342,16 +352,19 @@ class FileCatalog:
         return source_paths(self._modules) if len(self._modules) <= _FILES else ()
 
     def _before_source(self, query: str) -> tuple[str, ...]:
-        # Names alone cannot verify a path operand or a constructor's actions.
+        # A name match cannot verify the requested operations.
         if file_encoders.paths(self, query) is not None:
             return ()
         if file_path_builders.needs_join(self, query):
             return ()
         paths = self.shortlist(query, expected_commit=self.commit)
-        if paths and file_class_operands.needs_verification(
-            self, source_command(query, self._owners)
-        ):
-            return ()
+        if paths:
+            command = source_command(query, self._owners)
+            if file_class_operands.needs_verification(self, command) or (
+                file_class_handlers.needs_verification(self, command)
+                and _available(self) is not None
+            ):
+                return ()
         return paths
 
     def source_paths_for(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
@@ -539,11 +552,15 @@ class FileCatalog:
         original = query
         query = join_locations(query)
         if (
-            response_header(query, self)
+            file_dispatch.needs_order(query)
+            or response_header(query, self)
             or needs_recovery(query, self)
+            or file_composition.requested(self, query)
+            or file_field_writes.requested(self, query)
             or reports_tie(query, self._owners)
             or names_boundary(query)
             or needs_condition(self, query)
+            or file_factory_defaults.paths(self, query) is not None
         ):
             return ()
         anchors = _ordered_anchors(query)

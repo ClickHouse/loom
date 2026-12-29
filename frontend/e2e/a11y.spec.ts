@@ -1706,6 +1706,39 @@ for (const width of [1400, 375]) {
       expect(await violations(page)).toEqual([]);
     });
 
+    test("a rolling source's question before its decision mining turns on", async ({ page }) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources });
+      const mining = {
+        mine_decisions: false,
+        origin: "document",
+        default_reason: "rolling",
+        select: [],
+        exclude: [],
+        daily_budget_usd: 25,
+        daily_budget_default: true,
+        spent_today_usd: 0,
+        queued: 0,
+        pending: 0,
+        discovering: false,
+        quiet_period_s: 0,
+        quiet_period_default: true,
+        rolling: true,
+      };
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({ json: { ...sources[0], documents: [], mining } }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "design-docs", exact: true }).click();
+      const details = page.getByRole("dialog", { name: "design-docs" });
+      await details.getByRole("switch", { name: "Mine decisions from these documents" }).click();
+      const question = page.getByRole("dialog", { name: "Turn on decision mining?" });
+      await settled(question);
+      await expect(question.getByRole("button", { name: "Cancel" })).toBeFocused();
+      expect(await violations(page)).toEqual([]);
+      await question.getByRole("button", { name: "Cancel" }).click();
+      await expect(question).toBeHidden();
+    });
+
     test("a source's Edit card dialog", async ({ page }) => {
       await installApi(page, { knowledgeRows: 4, knowledgeSources: sources, catalog: [catalogPages().admin] });
       await page.route("**/v1/knowledge.source.inspect", (route) =>

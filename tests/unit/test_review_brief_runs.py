@@ -3,8 +3,9 @@ summaries, requirement coverage, checks and decisions, on merged and open briefs
 The rationale cites their decisions as `run_rows`, deduplicated against its path rows and
 among themselves, and neither its verdict nor a token budget reads them; the reading
 order's steps carry path rows only. The runs are read beside the rationale and the reading
-order; a narrowed token, an unreadable run, an unread repository registry and a failed
-read add nothing. A narrowed token's rationale reads no decision row either."""
+order; a narrowed token, an unreadable run and a failed read add nothing, and an unread
+repository registry answers the registry's refusal with no stored brief read. A narrowed
+token's rationale reads no decision row either."""
 
 from __future__ import annotations
 
@@ -70,8 +71,10 @@ def _payload(**over: Any) -> dict[str, Any]:
 class _Repo:
     def __init__(self, payload: dict[str, Any]) -> None:
         self.payload = payload
+        self.reads: list[dict[str, Any]] = []  # each point read of the stored brief
 
     async def review_brief(self, org: str, ns: str, **kw: Any) -> dict[str, Any]:
+        self.reads.append(kw)
         return {"payload": json.dumps(self.payload)}
 
     # the reading order's call graph: no definition read, so the steps go in file order
@@ -519,15 +522,15 @@ async def test_a_failed_link_read_serves_the_brief_without_runs(wired: dict[str,
 
 
 @pytest.mark.asyncio
-async def test_an_unread_repository_registry_is_a_failed_read(
+async def test_an_unread_repository_registry_answers_the_registrys_refusal_and_reads_no_stored_brief(
     wired: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # `namespace_repo_tag` answers '' while the registry is unread, as for no repository
+    # which tracker the namespace is bound to is not known while the registry is unread:
+    # the stored brief stays unread, and the build asks the registry, which refuses
     monkeypatch.setattr(repos, "_registry_loaded", False)
-    out, body = await _brief()
-    assert body["runs"] == [] and wired["link_reads"] == []
-    assert "code.review_brief: runs_unread" in " ".join(degradations.current())
-    assert out.complete is False
+    with pytest.raises(repos.RegistryUnread):
+        await _brief()
+    assert wired["repo"].reads == [] and wired["link_reads"] == []
 
 
 @pytest.mark.asyncio

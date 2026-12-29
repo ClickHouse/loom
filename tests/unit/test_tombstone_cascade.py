@@ -339,7 +339,7 @@ async def test_a_contract_tombstones_and_activates_in_one_exact_insert(
         "o",
         namespace="ns",
         retire=["m1"],
-        activate=["m2"],
+        survivors={"m2": ("active", ["m1"])},
         audit_note="conflicts.resolve:contract by bob",
         when=when,
         ch=object(),
@@ -347,6 +347,7 @@ async def test_a_contract_tombstones_and_activates_in_one_exact_insert(
     assert [t["memory_id"] for t in tombstoned or []] == ["m1"]
     assert cascade_spy["versions"] == ["m1", "m2"]  # one insert, both sides
     lost, kept = cascade_spy["overrides"]
+    assert kept["conflict_with"] == ["m1"]
     assert lost["source_trace"].endswith("| conflicts.resolve:contract by bob")
     assert (lost["status"], kept["status"], kept["tombstoned_at"]) == ("tombstoned", "active", None)
     assert len(cascade_spy["mirrored"]) == 1  # the tombstone; an active flip is not mirrored
@@ -367,7 +368,7 @@ async def test_a_revise_supersedes_the_loser_behind_the_winner_in_one_exact_inse
         "o",
         namespace="ns",
         retire=["m1"],
-        activate=["m2"],
+        survivors={"m2": ("active", ["m1"])},
         audit_note="resolve:revise:reason:bob",
         when=when,
         superseded_by="m2",
@@ -375,6 +376,7 @@ async def test_a_revise_supersedes_the_loser_behind_the_winner_in_one_exact_inse
     )
     assert cascade_spy["versions"] == ["m1", "m2"]  # one insert, both sides
     lost, kept = cascade_spy["overrides"]
+    assert kept["conflict_with"] == ["m1"]
     # The change the webhook event names carries the version that retired the row.
     assert [(r["memory_id"], r["version"]) for r in retired or []] == [("m1", lost["version"])]
     assert (lost["status"], lost["superseded_by"], lost["invalid_at"]) == ("superseded", "m2", when)
@@ -404,7 +406,7 @@ async def test_conflicts_settle_is_whole_or_not_made(
         "o",
         namespace="ns",
         retire=retire,
-        activate=activate,
+        survivors={mid: ("active", []) for mid in activate},
         audit_note="note",
         when=datetime(2026, 9, 12),
         superseded_by=superseded_by,
@@ -430,7 +432,7 @@ async def test_conflicts_settle_refuses_a_row_whose_side_it_cannot_tell(
             "o",
             namespace="ns",
             retire=retire,
-            activate=activate,
+            survivors={mid: ("active", []) for mid in activate},
             audit_note="note",
             when=datetime(2026, 9, 12),
             superseded_by=superseded_by,
@@ -450,7 +452,7 @@ async def test_conflicts_settle_leaves_the_write_unmade_when_a_head_is_skipped(
         "o",
         namespace="ns",
         retire=["m1"],
-        activate=["m2"],
+        survivors={"m2": ("active", ["m1"])},
         audit_note="note",
         when=datetime(2026, 9, 12),
         superseded_by=superseded_by,

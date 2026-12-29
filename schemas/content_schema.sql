@@ -49,9 +49,10 @@ CREATE TABLE access_principal_groups
     `ns_id` UInt64,
     `principal` FixedString(16),
     `source` UUID,
-    `groups` AggregateFunction(groupBitmap, UInt32),
+    `groups` AggregateFunction(groupBitmap, UInt32) DEFAULT arrayReduce('groupBitmapState', indexes),
     `row_count` SimpleAggregateFunction(sum, UInt64),
-    `ins_time` SimpleAggregateFunction(max, DateTime64(3)) DEFAULT now64(3)
+    `ins_time` SimpleAggregateFunction(max, DateTime64(3)) DEFAULT now64(3),
+    `indexes` Array(UInt32) EPHEMERAL
 )
 ENGINE = AggregatingMergeTree
 PARTITION BY ns_id % 64
@@ -747,7 +748,7 @@ CREATE TABLE heads
     `doc_key` FixedString(16),
     `content_version` UInt64,
     `head_version` UInt64,
-    `state` Enum8('live' = 1, 'superseded' = 2, 'deleted' = 3, 'withdrawn' = 4, 'erased' = 5),
+    `state` Enum8('live' = 1, 'superseded' = 2, 'deleted' = 3, 'withdrawn' = 4, 'erased' = 5, 'taken_back' = 6),
     `org` LowCardinality(String),
     `namespace` LowCardinality(String),
     `agent` LowCardinality(String) DEFAULT '-',
@@ -1055,7 +1056,8 @@ CREATE TABLE pass_marks
     `agent` LowCardinality(String) DEFAULT '-',
     `user_id` String DEFAULT '-',
     `session_id` String DEFAULT '-',
-    `ins_time` DateTime64(3) DEFAULT now64(3)
+    `ins_time` DateTime64(3) DEFAULT now64(3),
+    `nonce` UUID DEFAULT toUUID('00000000-0000-0000-0000-000000000000')
 )
 ENGINE = ReplacingMergeTree(ins_time)
 ORDER BY (org_id, ns_id, pass)
@@ -1082,7 +1084,7 @@ CREATE TABLE pass_sets
 ENGINE = MergeTree
 PARTITION BY run
 ORDER BY (org_id, ns_id, run, kind, doc_key, content_version, head_version)
-TTL toDateTime(ins_time) + toIntervalDay(30)
+TTL toDateTime(ins_time) + toIntervalDay(30) DELETE WHERE run != 0
 SETTINGS non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
 CREATE TABLE placement
@@ -1142,7 +1144,8 @@ CREATE TABLE segments
     `ins_time` DateTime64(3) DEFAULT now64(3),
     `window_start` UInt32,
     `window_end` UInt32,
-    `chunk_count` UInt32
+    `chunk_count` UInt32,
+    `text_end` UInt32
 )
 ENGINE = MergeTree
 PARTITION BY ns_id % 64
@@ -1206,7 +1209,9 @@ CREATE TABLE vector_centres
     `centre` Array(Int8),
     `scale` Float32,
     `complete` UInt8 DEFAULT 0,
-    `ins_time` DateTime64(3) DEFAULT now64(3)
+    `ins_time` DateTime64(3) DEFAULT now64(3),
+    `parent` UInt32 DEFAULT 0,
+    `rows` UInt64 DEFAULT 0
 )
 ENGINE = MergeTree
 ORDER BY (org_id, ns_id, model, generation, level, list)

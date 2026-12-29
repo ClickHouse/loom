@@ -1,0 +1,8 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- mines a per-item source's documents into its namespace's mirror, each decision keyed by
+-- its document's list origin and read only by the people that list admits
+-- (`DECISION_SCOPE_MIGRATION` in server/memory/domain/decision_scope.py). The mining
+-- worker mines a per-item document, and knowledge.source.add and knowledge.source.update
+-- turn a per-item source's mining on, only once every live process runs this version
+-- (`machines.fleet_at`): an older build reads no decision in a mirror, refuses mining on a
+-- mirrored source, and reads a mirrored source's switch from its row.

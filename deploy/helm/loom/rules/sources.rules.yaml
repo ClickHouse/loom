@@ -69,7 +69,7 @@ groups:
           job: __JOB__
         annotations:
           summary: "{{ $value }} {{ $labels.kind }} source(s) have not synced within their freshness bound"
-          description: "Their last successful turn, or the read of one of their channels, projects or repositories, is older than the sync interval times knowledge_source_age_objective_factor. Health → Sources names each late source with its state, status, error, admin action and the container it lags in; knowledge.source.list shows the same within one namespace."
+          description: "Their last successful turn, or the read of one of their channels, projects, repositories or boards, is older than the sync interval times knowledge_source_age_objective_factor. Health → Sources names each late source with its state, status, error, admin action and the container it lags in; knowledge.source.list shows the same within one namespace."
           runbook_url: __RUNBOOK_URL__#loomsourcesyncbehind
       # Tombstones pile up in a derived table: a merge keeps the newest version of each key,
       # a tombstone included, so every scan and FINAL read of the table reads them. `[10m]`
@@ -89,3 +89,15 @@ groups:
           summary: "Tombstones make up {{ $value | humanizePercentage }} of {{ $labels.table }}"
           description: "More than knowledge_derived_deleted_share_alert of the table's rows, and more than 100,000 rows, are tombstones, for two hours: every scan and FINAL read of the table reads them."
           runbook_url: __RUNBOOK_URL__#loomderivedtabledeletedshare
+      # An observed source whose presenters' listings go stale: those presenters read
+      # nothing from it until their next complete listing.
+      - alert: LoomObservedListingStale
+        expr: max by (kind) (loom_knowledge_observed_stale_ratio{job="__JOB__"}) > 0.2
+        for: 1h
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "An observed {{ $labels.kind }} source's presenters read nothing from it"
+          description: "For an hour more than a fifth of one observed source's presenters held no complete listing within knowledge_source_acl_stale_seconds, so they read none of its items. knowledge.source.inspect answers each observed source's stale and waiting counts to the administrators of its namespace; the runbook lists the causes."
+          runbook_url: __RUNBOOK_URL__#loomobservedlistingstale

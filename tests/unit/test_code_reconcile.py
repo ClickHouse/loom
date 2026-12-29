@@ -15,6 +15,7 @@ import pytest
 from server.code.app.index.gitrepo import DiffEntry
 from server.code.app.index.reconcile import HealResult, find_stale_paths, heal
 from server.code.store.index.repair_evidence import RetiredRow, capture_written_rows
+from tests.unit.claims_fake import held_leases
 from tests.unit.code_fixtures import repo_config
 
 
@@ -321,6 +322,7 @@ def test_a_cli_heal_moves_the_state_generation(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(code_maintenance, "_repo_cfg", _heal_cfg)
     monkeypatch.setattr(code_maintenance, "connect_declared", nothing)
     monkeypatch.setattr("server.core.ch.get_client", lambda: None)
+    held_leases(monkeypatch)  # the heal holds the entry's refresh lease
     monkeypatch.setattr(code_index, "CodeRepo", lambda: repo)
     monkeypatch.setattr(gitrepo, "head_sha", head_sha)
     monkeypatch.setattr(gitrepo, "show_file", show_file)
@@ -1052,23 +1054,29 @@ def _owed_paths(repo: _Repo) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_a_heal_hands_each_round_the_paths_ingest_will_index_before_it_writes():
-    """`before_write` runs once a round, after the round's files are read and parsed and
-    before the first of them is ingested. A binary the denylist refuses and a file of no
-    language are left out; a file the entry refuses as generated, whose declarations ingest
-    still writes, is handed over, and so is every path of a round with neither."""
+async def test_a_heal_owes_each_round_its_paths_before_it_reads_one(monkeypatch):
+    """`before_write` takes each round's paths before the round's first blob read, so an
+    oversize binary, whose refusal retires its rows as the blob is read, is owed first
+    too."""
     import types
 
-    sources = {
-        **_BACKFILL_SOURCES,
-        "b.py": b"def g():\n    return 2\n",
-        "gen.ts": b"// @generated\nexport function h(): number {\n  return 3;\n}\n",
-        "c.py": b"def k():\n    return 4\n",
-    }
+    from server.code.app.index import ingest
+    from server.code.app.index.gitrepo import BlobTooLarge
+    from server.code.app.index.ingest_stats import FileIngestStats
+
     events: list[tuple[str, Any]] = []
 
     async def show_file(git_dir: str, head: str, path: str, max_bytes: int = 0) -> Any:
-        return sources.get(path)
+        if path == ".loomignore":
+            return None  # the ignore file the denylist reads first
+        events.append(("read", path))
+        if path == "big.bin":
+            raise BlobTooLarge(path, 10**9, "b" * 40, max_bytes, b"\x00\x01\x02")
+        return _BACKFILL_SOURCES.get(path)
+
+    async def tombstone_file(repo: Any, org: str, ns: str, *, path: str, **_k: Any) -> Any:
+        events.append(("retire", path))
+        return FileIngestStats(path=path)
 
     async def ingest_file(reads: Any, org: str, ns: str, *, path: str, **_k: Any) -> Any:
         events.append(("ingest", path))
@@ -1077,71 +1085,35 @@ async def test_a_heal_hands_each_round_the_paths_ingest_will_index_before_it_wri
     async def before_write(paths: list[str]) -> None:
         events.append(("owe", paths))
 
-    cfg = repo_config(
-        org="o", namespace="n", git_dir="/git", embed_reuse_from="", exclude_generated=True
-    )
+    monkeypatch.setattr(ingest, "tombstone_file", tombstone_file)
     out = await heal(
         _BackfillRepo(),
-        cfg,
+        repo_config(org="o", namespace="n", git_dir="/git", embed_reuse_from=""),
         HEAD,
-        ["a.py", "logo.bin", "notes.zzq", "b.py", "gen.ts", "c.py"],
+        ["a.py", "logo.bin", "big.bin", "notes.zzq"],
         embedder=types.SimpleNamespace(model_name="m"),
         ingest_file=ingest_file,
         show_file=show_file,
         round_files=2,
         before_write=before_write,
     )
-    assert out.rounds == 3
-    assert events == [
-        ("owe", ["a.py"]),
-        ("ingest", "a.py"),
-        ("ingest", "logo.bin"),
-        ("owe", ["b.py"]),
-        ("ingest", "notes.zzq"),
-        ("ingest", "b.py"),
-        ("owe", ["gen.ts", "c.py"]),
-        ("ingest", "gen.ts"),
-        ("ingest", "c.py"),
+    assert out.rounds == 2
+    owes = [i for i, (kind, _) in enumerate(events) if kind == "owe"]
+    assert [events[i] for i in owes] == [
+        ("owe", ["a.py", "logo.bin"]),
+        ("owe", ["big.bin", "notes.zzq"]),
     ]
-
-
-@pytest.mark.asyncio
-async def test_a_heal_with_no_round_parse_owes_every_file_the_denylist_keeps():
-    """With `round_files` 0 the heal runs one round and parses nothing ahead, so a file of
-    no language is handed to `before_write` too: the hook owes more than ingest writes,
-    never less. A binary the denylist refuses is still left out."""
-    import types
-
-    events: list[tuple[str, Any]] = []
-
-    async def show_file(git_dir: str, head: str, path: str, max_bytes: int = 0) -> Any:
-        return _BACKFILL_SOURCES.get(path)
-
-    async def ingest_file(reads: Any, org: str, ns: str, *, path: str, **_k: Any) -> Any:
-        events.append(("ingest", path))
-        return types.SimpleNamespace(chunks_new=0, chunks_moved=0, symbols_moved=0)
-
-    async def before_write(paths: list[str]) -> None:
-        events.append(("owe", paths))
-
-    cfg = repo_config(org="o", namespace="n", git_dir="/git", embed_reuse_from="")
-    out = await heal(
-        _BackfillRepo(),
-        cfg,
-        HEAD,
-        ["a.py", "logo.bin", "notes.zzq"],
-        embedder=types.SimpleNamespace(model_name="m"),
-        ingest_file=ingest_file,
-        show_file=show_file,
-        round_files=0,
-        before_write=before_write,
-    )
-    assert out.rounds == 1
-    assert events[0] == ("owe", ["a.py", "notes.zzq"])
-    assert sorted(events[1:]) == [
+    assert sorted(events[owes[0] + 1 : owes[1]]) == [
         ("ingest", "a.py"),
         ("ingest", "logo.bin"),
+        ("read", "a.py"),
+        ("read", "logo.bin"),
+    ]
+    assert sorted(events[owes[1] + 1 :]) == [
         ("ingest", "notes.zzq"),
+        ("read", "big.bin"),
+        ("read", "notes.zzq"),
+        ("retire", "big.bin"),
     ]
 
 
@@ -1200,11 +1172,10 @@ def _ingest_writing(repo: _BackfillRepo, events: list[tuple[str, Any]]) -> Any:
 
 
 @pytest.mark.asyncio
-async def test_a_reconcile_backfill_owes_the_files_it_indexes_and_none_it_refuses(monkeypatch):
-    """A missing file ingest refuses (a binary, a file of no language) has no rows, so no
-    dependent's answer changes: the reconcile owes nothing for it. A file the backfill
-    indexes is owed before its rows are written, and its dependents step runs from that
-    record."""
+async def test_a_reconcile_backfill_owes_every_path_of_its_round(monkeypatch):
+    """A backfill owes each path of a round before the round's rows are written: the file it
+    indexes, and the binary and the file of no language whose earlier symbols, if any were
+    left, ingest retires. The dependents step runs from that record."""
     repo = _BackfillRepo()
     events: list[tuple[str, Any]] = []
     stepped: list[tuple[list[str], bool]] = []
@@ -1215,12 +1186,11 @@ async def test_a_reconcile_backfill_owes_the_files_it_indexes_and_none_it_refuse
 
     monkeypatch.setattr("server.code.app.index.reconcile.resolve_owed_dependents", resolve)
     await _backfill_reconcile(monkeypatch, repo, _ingest_writing(repo, events))
-    assert sorted(events) == [
-        ("a.py", ["a.py"]),
-        ("logo.bin", ["a.py"]),
-        ("notes.zzq", ["a.py"]),
-    ], "a.py is owed before any file of its round is ingested, the refusals never"
-    assert stepped == [(["a.py"], True)]
+    owed = ["a.py", "logo.bin", "notes.zzq"]
+    assert sorted(events) == [("a.py", owed), ("logo.bin", owed), ("notes.zzq", owed)], (
+        "owed before any file of its round is ingested"
+    )
+    assert stepped == [(owed, True)]
     detail = json.loads(repo.state["reconcile"]["detail"])
     assert detail["backfilled"] == 1 and detail["missing"] == 0
     assert repo.refused == {"logo.bin": "b2", "notes.zzq": "b3"}
@@ -1231,10 +1201,11 @@ async def test_a_reconcile_backfill_owes_the_files_it_indexes_and_none_it_refuse
 async def test_a_pass_killed_after_a_backfilled_file_is_owed_leaves_its_step_owed(
     monkeypatch, dies
 ):
-    """The pass dies after the backfill owed `a.py`: before its rows are written, or after
-    them and before the dependents step. Either way the owed record holds `a.py` with the
-    symbols it had (none), so the next reconcile runs the step from that record before
-    anything else, and the step's delta holds what the write added."""
+    """The pass dies after the backfill owed `a.py` with the rest of its round: before its
+    rows are written, or after them and before the dependents step. Either way the owed
+    record holds `a.py` with the symbols it had (none), so the next reconcile runs the step
+    from that record before anything else, and the step's delta holds what the write
+    added."""
     from server.code.app.index import ingest_pass as w
     from server.code.app.index.reconcile import changes_since, symbol_keys
 
@@ -1253,7 +1224,7 @@ async def test_a_pass_killed_after_a_backfilled_file_is_owed_leaves_its_step_owe
     monkeypatch.setattr("server.code.app.index.reconcile.resolve_owed_dependents", resolve)
     with pytest.raises(_Killed):
         await _backfill_reconcile(monkeypatch, repo, ingest_file)
-    assert _owed_paths(repo) == {"a.py": []}
+    assert _owed_paths(repo) == {"a.py": [], "logo.bin": [], "notes.zzq": []}
     assert "reconcile" not in repo.state, "the pass died before the reconcile recorded"
 
     retried: list[dict[str, Any]] = []
@@ -1263,7 +1234,7 @@ async def test_a_pass_killed_after_a_backfilled_file_is_owed_leaves_its_step_owe
 
     monkeypatch.setattr(w, "_retry_owed", retry)
     await _backfill_reconcile(monkeypatch, repo, ingest_file)
-    assert retried == [{"a.py": []}], "the next reconcile runs the step from the record"
+    assert retried == [{"a.py": [], "logo.bin": [], "notes.zzq": []}], "the step runs again"
     delta = changes_since(retried[0], await symbol_keys(repo, "o", "n", ["a.py"]))
     added = {n for s in delta for n in s.symbol_names_added}
     assert added == (set() if dies == "before_its_rows" else {"f"})
@@ -1567,6 +1538,7 @@ def test_the_cli_heal_re_resolves_the_dependents_of_what_it_healed(
     monkeypatch.setattr(code_maintenance, "_repo_cfg", lambda _a: cfg)
     monkeypatch.setattr(code_maintenance, "connect_declared", AsyncMock())
     monkeypatch.setattr(ch_mod, "get_client", lambda: object())
+    held_leases(monkeypatch)
     repo = _Repo([])
     events: list[str] = []
     write = repo.set_state
@@ -1631,6 +1603,7 @@ def test_a_cli_heal_runs_an_earlier_record_at_its_revision_and_its_own_at_the_he
     monkeypatch.setattr(code_maintenance, "_repo_cfg", lambda _a: cfg)
     monkeypatch.setattr(code_maintenance, "connect_declared", AsyncMock())
     monkeypatch.setattr(ch_mod, "get_client", lambda: object())
+    held_leases(monkeypatch)
     repo = _Repo([])
     asyncio.run(dependents.owe(repo, "o", "n", {"src/z.py": []}, sha=older))
     monkeypatch.setattr(code_index, "CodeRepo", lambda: repo)
@@ -1692,6 +1665,7 @@ def test_a_cli_heal_whose_step_queues_failed_paths_heals_its_next_batch(
     monkeypatch.setattr(code_maintenance, "_repo_cfg", lambda _a: cfg)
     monkeypatch.setattr(code_maintenance, "connect_declared", AsyncMock())
     monkeypatch.setattr(ch_mod, "get_client", lambda: object())
+    held_leases(monkeypatch)
     repo = _Repo([])
     monkeypatch.setattr(code_index, "CodeRepo", lambda: repo)
     monkeypatch.setattr(gitrepo, "head_sha", AsyncMock(return_value=head))
@@ -1995,3 +1969,36 @@ def test_a_heal_attests_only_to_the_tombstones_it_flushed(unwritten):
     assert out.errors == int(unwritten)
     expected = set() if unwritten else {RetiredRow("a.py", "code_files", "", "", "", 7)}
     assert repo.repair_done == expected
+
+
+@pytest.mark.parametrize("dropped", ["", "c.bin"])
+def test_a_round_whose_writes_were_dropped_records_no_refusal(dropped):
+    """A refused file's retire may be among the writes its round dropped, so the backfill
+    records none of that round's paths as refused and the next measure sends them again; the
+    other rounds' refusals stand."""
+    from server.code.app.index.reconcile import backfill_missing
+
+    async def show_file(_git_dir, _sha, path, max_bytes=0):
+        return b"\x00\x01"
+
+    async def ingest_file(reads, org, ns, *, path, **_kw):
+        if path == dropped:
+            reads.unwritten["code_chunks"] = 1
+        return SimpleNamespace(skipped=True, chunks_new=0, chunks_moved=0, symbols_moved=0)
+
+    async def heal_fn(*args, **kw):
+        return await heal(*args, **kw, ingest_file=ingest_file, show_file=show_file, round_files=1)
+
+    healed, refused = asyncio.run(
+        backfill_missing(
+            _Repo([]),
+            _heal_cfg(),
+            HEAD,
+            {"b.bin": "b1", "c.bin": "b2"},
+            limit=2,
+            embedder=_Emb(),
+            heal_fn=heal_fn,
+        )
+    )
+    assert healed is not None and (healed.rounds, healed.errors) == (2, int(bool(dropped)))
+    assert refused == ({"b.bin": "b1"} if dropped else {"b.bin": "b1", "c.bin": "b2"})

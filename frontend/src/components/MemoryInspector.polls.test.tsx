@@ -5,9 +5,8 @@ import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { MemoryInspector } from "./MemoryInspector";
 
-// The drawer's conflicts.list read (the "needs review" badge) fires only when the role
-// here is known to allow it. An unknown role sends nothing and the badge is simply
-// absent.
+// A key can belong to several sessions. The warning follows the opened
+// memory's status without a separate read of the namespace's keys.
 
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
@@ -93,18 +92,18 @@ describe("MemoryInspector conflicts read", () => {
     expect(conflictKeys).not.toHaveBeenCalled();
   });
 
-  it("a known viewer on the namespace reads conflicts once", async () => {
+  it("a viewer with a known role needs no separate read of the conflict keys", async () => {
     seed(viewer, [row("reporter-public", "viewer")]);
     open();
     await settled();
-    await waitFor(() => expect(conflictKeys).toHaveBeenCalledTimes(1));
+    expect(conflictKeys).not.toHaveBeenCalled();
   });
 
-  it("an admin claim that reaches every namespace reads conflicts even when list_mine failed", async () => {
+  it("an admin needs no separate read of conflict keys when list_mine fails", async () => {
     vi.mocked(listMine).mockRejectedValue(new Error("403"));
     seed({ ...viewer, roles: ["ADMIN"], namespaces: ["*"], reads_org: true }, null);
     open();
     await settled();
-    await waitFor(() => expect(conflictKeys).toHaveBeenCalledTimes(1));
+    expect(conflictKeys).not.toHaveBeenCalled();
   });
 });
