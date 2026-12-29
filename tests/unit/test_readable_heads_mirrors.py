@@ -1,7 +1,8 @@
 """`document_reads.readable_heads`, which a write's label reads the documents it cites
-through: an address the namespace does not hold is answered from the newest admitted copy
-of a mirror the namespace marks, every copy checked from metadata together and each
-mirror's heads read once, with no text read and no mirror noted as served."""
+through: the newest head under the namespace or its derived shadow that the request's
+label scope admits, else the newest admitted copy of a mirror the namespace marks, every
+copy checked from metadata together and each mirror's heads read once, with no text read
+and no mirror noted as served."""
 
 from __future__ import annotations
 
@@ -12,17 +13,19 @@ from typing import Any
 import pytest
 
 from server.auth.namespace_labels import LabelStateUnavailable
-from server.core import label_scope
+from server.core import label_scope, naming
+from server.core.label_scope import LabelScope
 from server.knowledge.app import copy_freshness, document_reads, source_access, source_documents
 from server.knowledge.app.source_access import Admitted
 from server.knowledge.store import documents as documents_repo
 
 ORG, NS = "acme", "docs"
+SHADOW = naming.shadow_of(NS)
 MIRROR_A, MIRROR_B = "acl-a", "acl-b"
 OWN, ONE, TWO = "guide.md", "plan.md", "notes.md"
 
 
-def _head(namespace: str, uri: str) -> dict[str, Any]:
+def _head(namespace: str, uri: str, **label: Any) -> dict[str, Any]:
     return {
         "source_uri": uri,
         "namespace": namespace,
@@ -32,6 +35,7 @@ def _head(namespace: str, uri: str) -> dict[str, Any]:
         "label_set_id": 0,
         "input_namespaces": [],
         "reach_removed": [],
+        **label,
     }
 
 
@@ -47,6 +51,9 @@ def _copy(mirror: str, uri: str, at: int) -> Admitted:
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     state: dict[str, Any] = {
         "heads": {NS: {OWN}},
+        # A head's columns other than `_head`'s, by (namespace, address).
+        "labelled": {},
+        "scope": LabelScope(targets=(NS,)),
         "admitted": [],
         "checks": [],
         "head_reads": [],
@@ -67,10 +74,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def head_reach(org: str, namespace: str, uris: list[str]) -> dict[str, Any]:
         state["head_reads"].append((namespace, sorted(uris)))
         held = state["heads"].get(namespace, set())
-        return {u: _head(namespace, u) for u in uris if u in held}
+        return {
+            u: _head(namespace, u, **state["labelled"].get((namespace, u), {}))
+            for u in uris
+            if u in held
+        }
 
-    async def scope(org: str, names: Any) -> Any:
-        return None
+    async def scope(org: str, names: Any) -> LabelScope:
+        assert list(names) == [NS]
+        return state["scope"]
 
     async def prepare(org: str, names: Any) -> Any:
         return plan
@@ -86,7 +98,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(copy_freshness, "served", served)
     monkeypatch.setattr(documents_repo, "head_reach", head_reach)
     monkeypatch.setattr(label_scope, "scope", scope)
-    monkeypatch.setattr(label_scope, "admits", lambda row, scope: True)
     monkeypatch.setattr(source_access, "prepare", prepare)
     monkeypatch.setattr(source_documents, "admitted_copies", admitted_copies)
     monkeypatch.setattr(source_documents, "get", no_get)
@@ -136,3 +147,63 @@ async def test_an_unread_mirror_check_refuses(world: dict[str, Any]) -> None:
     world["failed"] = True
     with pytest.raises(LabelStateUnavailable):
         await document_reads.readable_heads(ORG, NS, [OWN, ONE])
+
+
+LABELLED = {"label_set_id": 7, "input_namespaces": ["hr#0"], "version": 2}
+
+
+async def test_a_document_stored_in_the_derived_shadow_is_read_with_its_label(
+    world: dict[str, Any],
+) -> None:
+    """Fails when the read leaves out the namespace's derived shadow, where a document
+    stored under a label lives: a write that cites it would carry none of its label, and a
+    reader without that label would read what was drawn from it. Found there, the address
+    reads no mirror."""
+    world["scope"] = LabelScope(targets=(NS,), shadows={SHADOW: (7,)})
+    world["heads"][SHADOW] = {ONE}
+    world["labelled"][(SHADOW, ONE)] = LABELLED
+    got = await document_reads.readable_heads(ORG, NS, [OWN, ONE])
+    assert sorted(got, key=lambda h: h["source_uri"]) == [
+        _head(NS, OWN),
+        _head(SHADOW, ONE, **LABELLED),
+    ]
+    assert world["head_reads"] == [(NS, sorted([OWN, ONE])), (SHADOW, sorted([OWN, ONE]))]
+    assert world["checks"] == []
+
+
+async def test_the_newer_head_under_either_name_is_read(world: dict[str, Any]) -> None:
+    """Fails when the read answers an address held under both names by another head than
+    the newer one the scope admits, which `knowledge.get` serves."""
+    world["scope"] = LabelScope(targets=(NS,), shadows={SHADOW: (7,)})
+    world["heads"][SHADOW] = {OWN}
+    world["labelled"][(SHADOW, OWN)] = LABELLED
+    assert await document_reads.readable_heads(ORG, NS, [OWN]) == [_head(SHADOW, OWN, **LABELLED)]
+    world["labelled"][(NS, OWN)] = {"version": 3}
+    assert await document_reads.readable_heads(ORG, NS, [OWN]) == [_head(NS, OWN, version=3)]
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        pytest.param(LabelScope(targets=(NS,)), id="no set of the shadow"),
+        pytest.param(LabelScope(targets=(NS,), shadows={SHADOW: (8,)}), id="another set"),
+    ],
+)
+async def test_a_shadow_head_the_scope_does_not_admit_reads_as_a_missing_one(
+    world: dict[str, Any], scope: LabelScope
+) -> None:
+    """Fails when a shadow head the request's label scope leaves out is answered, or
+    changes what the read does: the address then reads its mirrors' copies, the same
+    statements in the same order as for an address the shadow does not hold, so nothing
+    the caller sees depends on a document its labels hide."""
+    world["scope"] = scope
+    world["heads"][SHADOW] = set()
+    missing = await document_reads.readable_heads(ORG, NS, [OWN, ONE])
+    calls = (list(world["head_reads"]), list(world["checks"]))
+    world["head_reads"].clear()
+    world["checks"].clear()
+    world["heads"][SHADOW] = {ONE}
+    world["labelled"][(SHADOW, ONE)] = LABELLED
+    hidden = await document_reads.readable_heads(ORG, NS, [OWN, ONE])
+    assert hidden == missing == [_head(NS, OWN)]
+    assert (world["head_reads"], world["checks"]) == calls

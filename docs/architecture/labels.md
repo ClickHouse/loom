@@ -1251,9 +1251,13 @@ The label is gathered from:
   `knowledge.upsert` refuses a list longer than `knowledge_derived_from_max` before reading
   any of it. A document is read at its live head, whatever revision the write names:
   documents keep no label per revision, so the head's is the one label Loom holds for the
-  address, and a deleted source, which `knowledge.get` no longer serves, adds nothing. An
-  address left out only because what its namespace withholds could not be read refuses
-  the write, as an item that cannot be read does;
+  address, and a deleted source, which `knowledge.get` no longer serves, adds nothing. The
+  head is the one `knowledge.get` serves the writer: the newest under the namespace or its
+  derived shadow that the writer's label scope admits, else a copy a mirror the namespace
+  marks holds (`document_reads.readable_heads`). So a document stored under a label passes
+  that label on, and one whose label the scope does not admit adds what a missing one
+  does. An address left out only because what its namespace withholds could not be read
+  refuses the write, as an item that cannot be read does;
 - the namespaces `labels` names, with those their default labels name when the writer
   reads the namespace. One it does not read adds only itself, and no removal drops it, so
   neither a refusal nor the width says what its settings or grants hold. `labels: []`

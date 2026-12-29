@@ -25,7 +25,7 @@ from server.auth.namespace_labels import LabelStateUnavailable, NamespaceLabelFa
 from server.cli import evaluate
 from server.cli import okf as cli_okf
 from server.cli.access import _add_mint_token_parser
-from server.core import request_work
+from server.core import label_scope, request_work
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     DerivationPendingError,
@@ -36,11 +36,12 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
-from server.core.label_scope import ItemRef, TargetGrants
+from server.core.label_scope import ItemRef, LabelScope, TargetGrants
 from server.core.principals import personal_name
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerPutInput
-from server.knowledge.app import copy_freshness, document_reads
+from server.knowledge.app import copy_freshness, document_reads, source_access
+from server.knowledge.store import documents as documents_repo
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.api.models_working_memory import WorkingMemoryAppendInput
@@ -733,6 +734,98 @@ async def test_a_readable_item_adds_its_namespace_label_and_removals(world: Worl
     world.documents[("c", "a.md")] = _row("c")
     got = await _label(refs=("memory:r1/k", "knowledge:c/a.md"))
     assert got.entries == ("r1#0", "r2#0", "r3#4")
+
+
+def _cite_stored_documents(
+    monkeypatch: pytest.MonkeyPatch, heads: dict[tuple[str, str], Any], scope: LabelScope
+) -> list[tuple[str, tuple[str, ...]]]:
+    """The real read of a cited document's head (`readable_heads`) over the stored `heads`
+    of each name, under the request's label scope `scope`, with no mirror marked: the
+    names and addresses each head read asks for."""
+    asked: list[tuple[str, tuple[str, ...]]] = []
+
+    async def served(org: str, namespace: str, uris: Any, **_: Any) -> list[str]:
+        return list(uris)
+
+    async def head_reach(org: str, namespace: str, uris: list[str]) -> dict[str, Any]:
+        asked.append((namespace, tuple(uris)))
+        return {u: heads[(namespace, u)] for u in uris if (namespace, u) in heads}
+
+    async def current(org: str, names: Any) -> LabelScope:
+        return scope
+
+    async def prepare(org: str, names: Any) -> Any:
+        return SimpleNamespace(marked=False)
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, Any]:
+        held = (SimpleNamespace(label_set_id=7, item_set_id=0, item_count=0),)
+        return {s: SimpleNamespace(sets=held, capped=False) for s in shadows}
+
+    async def item_sets(org: str, ids: Any) -> dict[int, Any]:
+        return {}
+
+    monkeypatch.setattr(document_reads, "readable_heads", READABLE_HEADS)
+    monkeypatch.setattr(copy_freshness, "served", served)
+    monkeypatch.setattr(documents_repo, "head_reach", head_reach)
+    monkeypatch.setattr(label_scope, "scope", current)
+    monkeypatch.setattr(source_access, "prepare", prepare)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(namespace_labels, "item_sets", item_sets)
+    return asked
+
+
+_SHADOW_HEAD = {
+    "source_uri": "a.md",
+    "namespace": "r1~derived",
+    "version": 2,
+    "superseded_at": None,
+    "revision": 1,
+    "label_set_id": 7,
+    "input_namespaces": ["hr#0"],
+    "reach_removed": [],
+}
+
+
+async def test_a_cited_document_stored_under_a_label_labels_the_write(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a write that cites a document stored under a label, which lives in its
+    namespace's derived shadow, takes none of that label: a reader without `hr` would read
+    a memory drawn from an `hr` document."""
+    _cite_stored_documents(
+        monkeypatch,
+        {("r1~derived", "a.md"): _SHADOW_HEAD},
+        LabelScope(targets=("r1",), shadows={"r1~derived": (7,)}),
+    )
+    got = await _label(refs=("knowledge:r1/a.md",))
+    assert got.entries == ("hr#0", "r1#0")
+    assert labels.store_namespace("c", got) == "c~derived"
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        pytest.param(LabelScope(targets=("r1",)), id="no set of the shadow"),
+        pytest.param(LabelScope(targets=("r1",), shadows={"r1~derived": (8,)}), id="another set"),
+    ],
+)
+async def test_a_cited_document_whose_label_the_writer_lacks_adds_what_a_missing_one_does(
+    world: World, monkeypatch: pytest.MonkeyPatch, scope: LabelScope
+) -> None:
+    """Fails when a document stored under a label the writer's scope does not admit adds
+    to the label, or changes anything a missing document would not: the writer could tell
+    a document its labels hide exists."""
+    world.records["tok:jti-x::"] = _reads("c")
+    heads: dict[tuple[str, str], Any] = {}
+    asked = _cite_stored_documents(monkeypatch, heads, scope)
+    missing = await _label(refs=("knowledge:r1/a.md",))
+    reads = (list(asked), list(world.state_reads), list(world.reach_asked))
+    for log in (asked, world.state_reads, world.reach_asked):
+        log.clear()
+    heads[("r1~derived", "a.md")] = _SHADOW_HEAD
+    hidden = await _label(refs=("knowledge:r1/a.md",))
+    assert hidden == missing and hidden.entries == ()
+    assert (asked, world.state_reads, world.reach_asked) == reads
 
 
 async def test_an_unverifiable_item_reach_is_derivation_pending(

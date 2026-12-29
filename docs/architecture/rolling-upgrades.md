@@ -27683,6 +27683,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_composite_run.py` check N's side; the mixed-version gate does not
       check this rule.
 
+1087. **A write that cites a document stored under a label takes that label** (no
+      migration, no setting, no wire field; `document_reads.readable_heads`). A write's
+      label reads each `knowledge:` document its `derived_from` cites. N reads it under
+      the cited namespace and the namespace's derived shadow, where a document stored
+      under a label is kept, and takes the newest head the writer's label scope admits.
+      N-1 reads the namespace's own documents and its mirrors' copies alone. So a write
+      that cites such a document carries its label and is stored in the target's derived
+      shadow on N, while on N-1 it carries none of it and is stored in the target, read
+      by every reader of the target, until N-1 stops serving. A writer whose scope does
+      not admit the document is labelled alike on both builds, as for a missing document.
+      Both builds store and read labelled rows, so a rollback leaves N's rows readable as
+      stored and needs no step. No pass labels again a row written before the rollout or
+      by N-1. `tests/unit/test_readable_heads_mirrors.py` and
+      `tests/unit/test_label_for_write.py` check N's side; the mixed-version gate does not
+      check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

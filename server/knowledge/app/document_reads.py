@@ -2190,8 +2190,12 @@ async def readable_heads(
     """The address, namespace and label columns (`documents.head_reach`) of the live
     documents `knowledge.get` serves the caller at `source_uris`, read together and without
     noting them as served (a write's label reads them, `server.memory.app.labels`): the
-    namespace's own, else the admitted copy of a mirror the namespace marks
-    (`_admitted_copy_heads`); an address that holds neither is left out. Raises
+    namespace's own, which is the newest head under the namespace or its derived shadow
+    that the request's label scope admits, as `source_claims.served_document` picks it,
+    else the admitted copy of a mirror the namespace marks (`_admitted_copy_heads`); an
+    address that holds neither is left out. So a document stored under a label passes that
+    label on, and one the scope leaves out reads as a missing one. The shadow is read only
+    when the scope may read a row there (`label_scope.reads_shadows`). Raises
     `StampsUnread` when what the namespace withholds could not be read
     (`copy_freshness.served` with `strict`), and `LabelStateUnavailable` when a mirror's
     check could not be read, so a document the caller may read is never answered as
@@ -2201,9 +2205,16 @@ async def readable_heads(
     from server.knowledge.store import documents as documents_repo
 
     served = await copy_freshness.served(org, namespace, source_uris, strict=True)
-    heads = await documents_repo.head_reach(org, namespace, served)
     scope = await label_scope.scope(org, [namespace])
-    found = {u: r for u, r in heads.items() if label_scope.admits(r, scope)}
+    names = (namespace, *label_scope.reads_shadows(scope, [namespace]))
+    found: dict[str, dict[str, Any]] = {}
+    for heads in await asyncio.gather(
+        *(documents_repo.head_reach(org, name, served) for name in names)
+    ):
+        for uri, row in heads.items():
+            newer = uri not in found or int(row["version"]) > int(found[uri]["version"])
+            if newer and label_scope.admits(row, scope):
+                found[uri] = row
     missing = [u for u in source_uris if u not in found]
     if missing:
         plan = await source_access.prepare(org, [namespace])
