@@ -478,10 +478,12 @@ class ReportsOptions(Protocol):
 
 @runtime_checkable
 class ReportsContract(Protocol):
-    """A reader that declares the table contract it reads under and what the turn's
-    contract checks found: every last commit of the turn reports `contract_summary()`,
-    the commit's `table_contract`, so a refused grant reaches the source's row. A
-    check's text names a column, a type or a grant, never a value."""
+    """A reader that declares the table contract it reads under, what it does with the
+    table's access columns and what the turn's contract checks found: every commit of the
+    turn reports `contract_summary()`, the commit's `table_contract`, so a refused grant
+    reaches the source's row and ignored access columns withhold a source no person
+    acknowledged, from a commit the turn sends before its first upload. A check's text
+    names a column, a type or a grant, never a value."""
 
     def contract_summary(self) -> dict[str, Any]: ...
 

@@ -9405,6 +9405,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "supersedes": "",
         "audience": "audience",
     },
+    "decision.review": {"dry_run": "dry_run", "audience": "audience"},
     "delegation.consent_link": {
         "audiences": "audiences",
         "client_state": "",
@@ -10055,7 +10056,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "curator.status": {"audience": "audience"},
     "decision.outcome": {"audience": "audience"},
     "decision.pr_block": {"reply_offset": "", "audience": "audience"},
-    "decision.review": {"audience": "audience"},
     "decision.review_queue": {"reply_offset": "", "audience": "audience"},
     "delegation.list": {
         "reply_offset": "",
@@ -20774,6 +20774,7 @@ class DecisionReviewInput(TypedDict, total=False):
     reason: NotRequired[str]
     note: NotRequired[str]
     proposed_revision_id: NotRequired[str]
+    dry_run: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -20799,6 +20800,7 @@ class DecisionReviewBody(TypedDict, total=False):
     reason: NotRequired[str]
     note: NotRequired[str]
     proposed_revision_id: NotRequired[str]
+    dry_run: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -20821,6 +20823,7 @@ class DecisionReviewOutput(TypedDict, total=False):
     as_admin: NotRequired[bool]
     review_rule: NotRequired[Literal["", "writer", "participant"]]
     stored_people: NotRequired[Optional["DecisionPeopleOut"]]
+    dry_run: NotRequired[bool]
 
 
 class DecisionReviewQueueInput(TypedDict, total=False):
@@ -30506,6 +30509,7 @@ class KnowledgeSourceAccessRule(TypedDict, total=False):
     reader_count: NotRequired[Optional[int]]
     acknowledgement: NotRequired[Optional[Literal["ok", "ack_due", "declaration_due", "withheld"]]]
     acknowledgement_due_at: NotRequired[Optional[str]]
+    acknowledgement_needed: NotRequired[Optional[bool]]
     upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
     upstream_rights_at: NotRequired[Optional[str]]
     upstream_rights_by: NotRequired[Optional[str]]
@@ -33378,6 +33382,7 @@ class KnowledgeSourceWorkerTableContract(TypedDict, total=False):
     access: Required[Literal["namespace", "per_document"]]
     deletion_mode: Required[Literal["column", "snapshot", "listing"]]
     permission_lag_s: NotRequired[Optional[int]]
+    acl_columns: NotRequired[Optional[str]]
     kit: NotRequired[Optional["KnowledgeSourceWorkerTableKit"]]
 
 
