@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from loom import (
     file_call_defaults,
+    file_call_values,
     file_conflicts,
     file_encoded_fields,
     file_flow_roles,
@@ -274,6 +275,7 @@ class Calls(NamedTuple):
     handoffs: tuple[Handoff, ...] = ()
     verified: tuple[_Result, ...] = ()
     defaults: tuple[tuple[file_call_defaults.Default, tuple[str, str]], ...] = ()
+    routes: tuple[file_call_values.Route, ...] = ()
 
 
 def handoffs(
@@ -339,6 +341,7 @@ def handoffs(
     result = []
     verified = []
     defaults = []
+    routes = tuple(r for link in links if catalog._links and (r := returns.value_route(link)))
     for link in links:
         a, b = link.caller, link.target
         if _default_candidate(catalog, link) and (default := returns.default(link)):
@@ -353,7 +356,7 @@ def handoffs(
                 result.append(
                     Handoff(origin[0], target[0], tails.field(a, b), conflicts.keys(a, b))
                 )
-    return Calls(tuple(result), tuple(verified), tuple(defaults))
+    return Calls(tuple(result), tuple(verified), tuple(defaults), routes)
 
 
 def _supports(a: _Span, b: _Span, req: _Request) -> bool:

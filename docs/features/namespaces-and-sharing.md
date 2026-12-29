@@ -1624,7 +1624,10 @@ the `observed_waiting` kind the observed sources where people wait to be listed
 ([below](#people-waiting-on-an-observed-source-in-the-worklist)),
 the `accountable_person_needed` kind the bots' audience bindings whose accountable person
 is no longer an active person of the org
-([below](#bindings-that-need-an-accountable-person-in-the-worklist)),
+([below](#bindings-that-need-an-accountable-person-in-the-worklist)), the
+`acknowledgement_due` and `declaration_due` kinds the sources read by every reader of
+the namespace that are due an acknowledgement or a declaration
+([below](#sources-due-an-acknowledgement-in-the-worklist)),
 the `question` kind the questions agents asked
 a person that wait for the answer ([below](#questions-in-the-worklist)), and the
 `correction` kind the
@@ -1710,7 +1713,8 @@ whether anything of it waits. Every kind above is listed to every viewer, except
 listed to a writer, and `entity_suggestion`, `stale_term`, `report`, `answer_report`,
 `duplicate`, `curator_draft`, `live_operation`, `suite_draft`, `extractor_audit_due`,
 `channel_pending_notice`, `channel_proposed`, `observed_waiting`,
-`accountable_person_needed` and `kept_person_inactive`, which are listed to an admin.
+`accountable_person_needed`, `kept_person_inactive`, `acknowledgement_due` and
+`declaration_due`, which are listed to an admin.
 
 A server process runs one read of a kind of entries at a time for one namespace, limit,
 read scope and label scope (two under the Postgres memory authority, where a call that
@@ -2505,6 +2509,29 @@ person. A binding leaves the kind when an admin names a new accountable person f
 removes it (`settle_op: knowledge.source.update` with `audience_admission`, after its dry
 run; `settle_role: admin`).
 
+#### Sources due an acknowledgement in the worklist
+
+The `acknowledgement_due` kind lists the namespace's sources that every reader of it
+reads and that need a person's acknowledgement of what they expose, holding none that
+covers them now; the `declaration_due` kind lists its sources assigned to a worker that
+have not declared whether their upstream restricts items per reader (`upstream_rights`).
+Both are listed to an admin of the namespace (`listing_role: admin`); a writer or a viewer
+gets them in `not_listed` with `cause: role`.
+
+Each source is one entry, the earliest deadline first, with `target_kind` `source`,
+`target_key` the source's name, `state` `ack_due` or `declaration_due` before its
+deadline and `withheld` from it, `waiting_since` when the source was added, and a `label`
+that names the deadline. A source stored before every live process kept
+acknowledgements is due with no deadline until the first `knowledge_source_retire` pass
+after that stamps one, `knowledge_collection_wide_ack_grace_days` ahead. Past it the
+source is withheld: it serves nothing, its sync stores nothing new and no decision is
+mined from it, while its deletions still apply, and a search of the namespace names it
+in a `source_withheld` coverage note. A person admin settles it over HTTP
+(`settle_op: knowledge.source.update`, `settle_role: admin`): Renew on the source's card,
+or `knowledge.source.update` with `dry_run` and then `collection_wide_ack`, acknowledges
+it; a declaration in the source's Edit assignment, or `upstream_rights` on the update,
+declares it. The source serves again within 30 seconds.
+
 #### Questions in the worklist
 
 The `question` kind lists the namespace's open
@@ -2661,6 +2688,8 @@ loom worklist --namespace <ns> --kind channel_pending_notice  # the followed cha
 loom worklist --namespace <ns> --kind channel_proposed     # the channels a propose item offered, for an admin
 loom worklist --namespace <ns> --kind observed_waiting     # the observed sources where people wait to be listed, for an admin
 loom worklist --namespace <ns> --kind accountable_person_needed  # the audience bindings whose accountable person left, for an admin
+loom worklist --namespace <ns> --kind acknowledgement_due  # the sources due an acknowledgement, for an admin
+loom worklist --namespace <ns> --kind declaration_due      # the worker sources due a declaration, for an admin
 loom worklist --namespace <ns> --kind link_suggestion      # the pending link and kind suggestions
 loom worklist --namespace <ns> --kind change_request       # the memories agents ask a person to change
 loom call namespace.worklist namespace=<ns> kinds:='["report"]'  # the open reports, for an admin

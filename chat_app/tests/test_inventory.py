@@ -396,6 +396,104 @@ def test_the_command_lines_read_as_written(entry: str, vars: dict[str, str], tex
     assert inventory.text(entry, vars) == text
 
 
+# The page of Loom where a person revokes a bot's reading as them.
+REVOKE_PLACE = "Settings → Connected accounts → Bots that read as you"
+CONSENT = "https://loom.example.com/consent?request=1"
+
+
+@pytest.mark.parametrize(
+    ("entry", "text"),
+    [
+        (
+            "consent_line",
+            "To include documents only you can open, let the app read as you here: "
+            f'{CONSENT}. The link works for a short time; send "sources" here for a new '
+            "one. The app reads as you only in this conversation, and you can revoke this "
+            f"in Loom under {REVOKE_PLACE}.",
+        ),
+        (
+            "renewal_line",
+            f"Your permission for the app to read as you ends soon. Renew it: {CONSENT}",
+        ),
+    ],
+)
+def test_the_consent_and_renewal_lines_read_as_written(entry: str, text: str) -> None:
+    assert inventory.text(entry, {"link": CONSENT, "sources_word": "sources"}) == text
+
+
+def test_the_consent_line_names_the_sources_word_the_operator_set() -> None:
+    shown = inventory.preview("testing", "consent_line", {"sources_word": "fuentes"})
+    assert 'send "fuentes" here for a new one' in shown["text"]
+
+
+CONNECT = "https://loom.example.com/settings/connected-accounts?kind=wiki"
+TEAM_SPACES = {"name": "Team spaces", "kind": "wiki"}
+CONNECT_TO = "Open Settings → Connected accounts in Loom."
+
+
+@pytest.mark.parametrize(
+    ("entry", "vars", "text"),
+    [
+        (
+            "connect_line",
+            {"source": "Team spaces", "link": CONNECT},
+            "You can let Loom read Team spaces as you, so answers here include what you can "
+            f"open there: {CONNECT}",
+        ),
+        (
+            "connect_line_nolink",
+            {"source": "Team spaces"},
+            "You can let Loom read Team spaces as you, so answers here include what you can "
+            f"open there. {CONNECT_TO}",
+        ),
+        (
+            "sources_observed_heading",
+            {"sources": "Team spaces (wiki): connected", "consent": "The app can read."},
+            "Sources you can connect\nTeam spaces (wiki): connected\nThe app can read.",
+        ),
+        ("sources_observed_connected", TEAM_SPACES, "Team spaces (wiki): connected"),
+        (
+            "sources_observed_unconnected",
+            TEAM_SPACES | {"link": CONNECT},
+            f"Team spaces (wiki): not connected — {CONNECT}",
+        ),
+        (
+            "sources_observed_unconnected_nolink",
+            TEAM_SPACES,
+            f"Team spaces (wiki): not connected. {CONNECT_TO}",
+        ),
+        (
+            "sources_observed_unknown",
+            TEAM_SPACES | {"link": CONNECT},
+            f"Team spaces (wiki) — {CONNECT}",
+        ),
+        ("sources_observed_unknown_nolink", TEAM_SPACES, f"Team spaces (wiki). {CONNECT_TO}"),
+        ("sources_observed_none", {}, "No sources to connect."),
+        (
+            "sources_consent_live",
+            {"date": "2026-12-31"},
+            "The app can read as you here until 2026-12-31.",
+        ),
+        ("sources_consent_none", {"link": CONSENT}, f"The app cannot read as you yet: {CONSENT}"),
+        ("sources_consent_unavailable", {}, "The app cannot read as you in this deployment."),
+        (
+            "sources_consent_unreachable",
+            {},
+            "Your permission could not be checked right now; try again in a minute.",
+        ),
+        (
+            "sources_unavailable_line",
+            {},
+            "Sources you can connect could not be listed right now; try again in a minute.",
+        ),
+    ],
+)
+def test_the_observed_source_lines_read_as_written(
+    entry: str, vars: dict[str, str], text: str
+) -> None:
+    assert inventory.text(entry, vars) == text
+
+
 IMAGE = """
 - id: drawn
   trigger: a test

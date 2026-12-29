@@ -116,6 +116,28 @@ def test_a_source_held_for_its_tier_is_left_out(monkeypatch: pytest.MonkeyPatch)
     assert _behind() == {"gdrive": 1}
 
 
+def test_a_source_withheld_for_an_acknowledgement_is_left_out() -> None:
+    """Fails when a source withheld past the deadline of an acknowledgement it lacks, whose
+    turns fetch nothing new, raises the behind alert: `loom.knowledge.collection_wide_ack.due`
+    counts it."""
+    held = dataclasses.replace(
+        _src("held"),
+        items=[{"type": "folder", "id": "f1"}],
+        credential_mode="shared",
+        ack_due_at=_ago(60).isoformat(),
+    )
+    assert source_freshness.collection_wide_ack.withheld(held)
+    late = _src("late")
+    states = {
+        held.name: _state(status="failed", last_synced_at=_ago(10), last_ok_at=_ago(2 * BOUND)),
+        late.name: _state(status="failed", last_synced_at=_ago(10), last_ok_at=_ago(BOUND + 60)),
+    }
+    snapshot = _publish([held, late], states)
+    assert snapshot.oldest_by_kind == {"gdrive": _ago(BOUND + 60).timestamp()}
+    assert len(snapshot.deadlines_by_kind["gdrive"]) == 1
+    assert _behind() == {"gdrive": 1}
+
+
 def test_publish_reads_no_store_and_counts_a_budget_pause(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when publishing reads the states or the budgets again, or leaves out a source
     a budget pause keeps past its bound."""

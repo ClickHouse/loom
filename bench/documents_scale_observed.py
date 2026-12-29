@@ -114,7 +114,9 @@ ITEMS: Final = 1_000_000
 CADENCE_S: Final = 1_800  # the kind's default listing cadence (`LISTING_CADENCE.default`)
 CADENCE_OPTION: Final = "listing_cadence_s"  # the kind option that sets it
 OBSERVED_CADENCES: Final = 4  # the wait for T0, the pass, the second pass, the changed pass
-OBS_NS: Final = "obs"
+# A shared collection: a group audience reads collections alone, so the admission arm's
+# bot reads the source's items under one only there (`documents_scale_admission`).
+OBS_NS: Final = "col-obs"
 SOURCE_NAME: Final = "obs-src"
 ADMIN_EMAIL: Final = "obs-admin@example.com"
 CREDENTIAL_PREFIX: Final = "bench-presenter-"
@@ -1064,9 +1066,17 @@ async def _preflight(run: ArmRun, args: argparse.Namespace) -> str | None:
 
 
 async def _register(run: ArmRun, http: httpx.AsyncClient) -> str | None:
-    made = {"org": run.org, "namespace": OBS_NS, "owner_email": ""}
-    r = await http.post("/v1/namespace.register", json=made)
-    return None if r.status_code in (200, 409) else f"namespace.register {OBS_NS}: {refusal(r)}"
+    """The source's collection, made by the admin token and owned by its subject: a later
+    run's create answers the same collection (`created: false`) only for that subject,
+    and refuses any other's with COLLECTION_NAME_TAKEN, so every run of a bench org sends
+    an admin token of one subject."""
+    r = await http.post("/v1/collection.create", json={"org": run.org, "namespace": OBS_NS})
+    if r.is_success:
+        return None
+    why = f"collection.create {OBS_NS}: {refusal(r)}"
+    if refusal_code(r) == "COLLECTION_NAME_TAKEN":
+        why += "; send the admin token of the subject that made it, or use a new bench org"
+    return why
 
 
 def presenting(w: ObservedWorkload) -> set[int]:

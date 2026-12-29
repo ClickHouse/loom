@@ -9,14 +9,15 @@ drafts leave a withheld copy out of both the count and the page. Its lister of t
 channels waiting for their notice: one entry a channel, the longest waiting first, a
 channel a confirmation settled left out before the next turn. Its lister of the observed
 sources where people wait to be listed: one entry a source, the longest waiting first,
-naming the cadence that lists everyone and no person. The statements run against
-ClickHouse in tests/integration/test_namespace_worklist.py."""
+naming the cadence that lists everyone and no person. Its listers of the sources due an
+acknowledgement or a declaration: one entry a source, the earliest deadline first. The
+statements run against ClickHouse in tests/integration/test_namespace_worklist.py."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -30,7 +31,7 @@ from server.knowledge.domain import sections
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.drafts import OpenCounts, OpenRow
 from server.knowledge.domain.reports import OPEN_STATES, ReportPage
-from server.knowledge.domain.sources import OBSERVED_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import OBSERVED_ACCESS, KnowledgeSource, WorkerSourceHistory
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import reports as reports_store
 from server.memory.app import worklist as worklist_app
@@ -1052,3 +1053,79 @@ def test_a_count_of_observed_sources_waiting_answers_the_whole_count_and_lists_n
     waiting = {s.name: observed_cadence.Waiting(since, 1800) for s in sources}
     assert _observed_waiting(monkeypatch, sources, waiting, limit=0)[0] == (3, False, [])
     assert _observed_waiting(monkeypatch, [], {})[0] == (0, False, [])
+
+
+# -- the sources due an acknowledgement or a declaration ---------------------------------
+
+
+def _due(name: str, kind: str = "gdrive", **over: Any) -> KnowledgeSource:
+    """A source read by every reader of the namespace, as the list read answers it."""
+    return KnowledgeSource(
+        org="o",
+        namespace="n",
+        name=name,
+        kind=kind,
+        source_id=f"id-{name}",
+        config={},
+        created_at=datetime.fromisoformat(WAITED),
+        **{"items": [{"type": "folder", "id": "f1"}], "credential_mode": "shared", **over},
+    )
+
+
+def test_due_sources_are_the_earliest_deadline_first_by_what_they_lack(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the sources due an acknowledgement are not the earliest deadline first
+    with those holding none last, when a worker source due a declaration is listed among
+    them or one due an acknowledgement among the declarations, when a label does not name
+    the deadline as the entry's state reads it, or when the limit cuts the count."""
+    now = datetime(2026, 6, 1, tzinfo=UTC)
+    monkeypatch.setattr(knowledge_worklist.collection_wide_ack, "utc_now", lambda: now)
+
+    def at(days: int) -> str:
+        return (now + timedelta(days=days)).isoformat()
+
+    worker = {
+        "credential_mode": "worker",
+        "worker_subject": "sa:o:reader",
+        "worker_history": WorkerSourceHistory("", "mcp", "{}", "[]", "{}"),
+    }
+    sources = [
+        _due("late", ack_due_at=at(20)),
+        _due("none"),
+        _due("early", ack_due_at=at(2)),
+        _due("past", ack_due_at=at(-3)),
+        _due("done", collection_wide_ack={"at": WAITED, "reader_count": 2}),
+        _due("notes", kind="mcp", ack_due_at=at(9), **worker),
+    ]
+
+    async def listed(org: str, namespace: str) -> list[KnowledgeSource]:
+        return sources
+
+    monkeypatch.setattr(knowledge_worklist.sources_store, "list_sources", listed)
+    total, capped, acks = asyncio.run(knowledge_worklist.acknowledgements_due("o", "n", 10, ADMIN))
+    assert (total, capped) == (4, False)
+    assert [(e.target_key, e.kind, e.state, e.label) for e in acks] == [
+        ("past", "acknowledgement_due", "withheld", "withheld since 2026-05-29 00:00 UTC"),
+        ("early", "acknowledgement_due", "ack_due", "due by 2026-06-03 00:00 UTC, then withheld"),
+        ("late", "acknowledgement_due", "ack_due", "due by 2026-06-21 00:00 UTC, then withheld"),
+        (
+            "none",
+            "acknowledgement_due",
+            "ack_due",
+            "due; a later retirement pass sets its deadline",
+        ),
+    ]
+    assert {e.waiting_since for e in acks} == {datetime.fromisoformat(WAITED).replace(tzinfo=None)}
+    total, _, declarations = asyncio.run(knowledge_worklist.declarations_due("o", "n", 10, ADMIN))
+    assert total == 1
+    assert [(e.target_key, e.kind, e.state, e.label) for e in declarations] == [
+        (
+            "notes",
+            "declaration_due",
+            "declaration_due",
+            "due by 2026-06-10 00:00 UTC, then withheld",
+        )
+    ]
+    total, _, page = asyncio.run(knowledge_worklist.acknowledgements_due("o", "n", 2, ADMIN))
+    assert total == 4 and [e.target_key for e in page] == ["past", "early"]

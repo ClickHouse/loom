@@ -76356,6 +76356,17 @@ pub enum KnowledgeSourceAccessRuleAcknowledgement {
     AckDue,
     #[serde(rename = "declaration_due")]
     DeclarationDue,
+    #[serde(rename = "withheld")]
+    Withheld,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceAccessRuleUpstreamRights {
+    #[serde(rename = "per_item")]
+    PerItem,
+    #[serde(rename = "none")]
+    None,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76382,6 +76393,14 @@ pub struct KnowledgeSourceAccessRule {
     pub reader_count: Option<Integer>,
     #[serde(default = "default_knowledge_source_access_rule_acknowledgement")]
     pub acknowledgement: Option<KnowledgeSourceAccessRuleAcknowledgement>,
+    #[serde(default = "default_knowledge_source_access_rule_acknowledgement_due_at")]
+    pub acknowledgement_due_at: Option<String>,
+    #[serde(default = "default_knowledge_source_access_rule_upstream_rights")]
+    pub upstream_rights: Option<KnowledgeSourceAccessRuleUpstreamRights>,
+    #[serde(default = "default_knowledge_source_access_rule_upstream_rights_at")]
+    pub upstream_rights_at: Option<String>,
+    #[serde(default = "default_knowledge_source_access_rule_upstream_rights_by")]
+    pub upstream_rights_by: Option<String>,
     #[serde(default = "default_knowledge_source_access_rule_public_grant")]
     pub public_grant: bool,
 }

@@ -4845,8 +4845,9 @@ settings:
   # Seconds one recount pass may run. A step's statements get half of what is left after
   # the settle wait, and a term read in slices is read within one step: at about 2M
   # postings a second, the default's 1,650 s read the corpus postings of a namespace of
-  # some 3 billion chunks (docs/architecture/content-shards.md#the-daily-recount).
-  # [restart]
+  # some 3 billion chunks. A pass with less than twice LOOM_CH_TIMEOUT_READ_S left after
+  # the settle wait reads nothing and notes a failure
+  # (docs/architecture/content-shards.md#the-daily-recount). [restart]
   # knowledge_content_recount_pass_seconds: 3600
 
   # Seconds a repository's document list is cached for the docs section of a brief.
@@ -5051,6 +5052,15 @@ settings:
   # OAuth is separate: it stays on for each provider whose connect_*_client_id is set.
   # [live]
   # knowledge_source_self_service_enabled: true
+
+  # Days a source due an acknowledgement or a declaration serves after the retirement
+  # pass stamps its deadline; past it the source is withheld. A change applies to later
+  # stamps. [live]
+  # knowledge_collection_wide_ack_grace_days: 14
+
+  # Days before a source's acknowledgement deadline that LoomCollectionWideAckDue fires.
+  # [live]
+  # knowledge_collection_wide_ack_alert_days: 3
 
   # Require protected automatic session capture and persist deployment privacy state.
   # Off does not lift protection while the deployment latch remains set. Mirrored
@@ -7133,8 +7143,9 @@ settings:
   # the derived aggregate its searches compute (they still surface as hits), the chunks,
   # session digests, observations and shared-scope lifted facts that repeat one out of
   # the pool, and the raw conversation turns stored or queued as external, with the
-  # chunks of no live memory row that copy one, out of synthesis. Off = they are
-  # synthesized and counted like any other row. [live]
+  # chunks of a conversation whose row stores external or stores no class and copies
+  # one, out of synthesis. Off = they are synthesized and counted like any other row.
+  # [live]
   # memory_ask_exclude_unverified_external: true
 
   # Serve the earlier synthesized answer to the same question and shape, with no LLM

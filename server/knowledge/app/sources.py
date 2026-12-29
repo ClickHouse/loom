@@ -75,7 +75,9 @@ from server.core import (
     pg,
     request_work,
     rmt_carry,
+    write_deadline,
 )
+from server.core.background import gather_or_cancel
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import decision_reads, sequential_reads
 from server.core.ch_errors import retry_may_pass
@@ -223,6 +225,7 @@ from server.knowledge.domain import audience_admission as admission_domain
 from server.knowledge.domain import (
     catalog_card,
     contract_choice,
+    exposure,
     failures,
     kinds,
     mining,
@@ -1443,8 +1446,9 @@ def _access_rule(
     A mirrored assignment also answers the bound every read applies to a copy's list, and
     whether its own is above the deployment's cap, which applies instead. A source that
     takes a recheck age (`domain.takes_recheck`) answers it, and any other None. A
-    collection-wide source answers its acknowledgement state (`collection_wide_ack.
-    card_state`), a source assigned to a worker's counting the `mail` its card names."""
+    collection-wide source answers its acknowledgement state (`collection_wide_ack.state`),
+    a source assigned to a worker's counting the `mail` its card names, the deadline it is
+    withheld from while due, and a source assigned to a worker's declaration."""
     rule = domain.access_rule(
         src,
         auth_on=settings.auth_actually_required(),
@@ -1468,6 +1472,12 @@ def _access_rule(
         bound = assigned_bound_s(assignment)
         # The bound read is the cap exactly when the source's own is above it.
         capped = (assignment.permission_lag_bound_s or 0) > bound
+    state = None
+    declared: dict[str, Any] = {}
+    if rule.reader_policy == domain.POLICY_COLLECTION_WIDE:
+        state = collection_wide_ack.state(src, mail=mail)
+        if domain.is_assigned(src) and src.upstream_rights.get("value") in exposure.RIGHTS:
+            declared = src.upstream_rights
     return KnowledgeSourceAccessRule(
         reader_policy=rule.reader_policy,
         reason=rule.reason,
@@ -1479,11 +1489,12 @@ def _access_rule(
         recheck_after_s=src.recheck_after_s if domain.takes_recheck(src) else None,
         acknowledged_at=parse_iso_aware(rule.acknowledged_at),
         reader_count=rule.reader_count,
-        acknowledgement=(
-            collection_wide_ack.card_state(src, mail=mail)
-            if rule.reader_policy == domain.POLICY_COLLECTION_WIDE
-            else None
+        acknowledgement=state,
+        acknowledgement_due_at=(
+            exposure.due_at(src.ack_due_at) if state and state != "ok" else None
         ),
+        upstream_rights=declared.get("value"),
+        upstream_rights_at=parse_iso_aware(declared.get("at")),
     )
 
 
@@ -1502,6 +1513,60 @@ async def _fill_public_grant(
     if acked and await collection_readers.opened_publicly(org, namespace):
         for rule in acked:
             rule.public_grant = True
+
+
+# The calls that store a declaration of a source's upstream rights, whose audit rows name
+# who made it (`source_update_audit_subject`, `worker_assign_audit_subject`).
+_DECLARING_OPS = ("knowledge.source.update", "knowledge.source.worker_assign")
+# A declaration's audit row is written once its call answers, before the call's write
+# deadline: read from a moment before the stored time, so a clock step never misses it, to
+# that deadline after it, so a later call that sent the value again never stands in for a
+# row the audit log's retention dropped.
+_DECLARED_SLACK = timedelta(seconds=1)
+_DECLARED_WITHIN = timedelta(seconds=write_deadline.DEADLINE_S) + _DECLARED_SLACK
+
+
+async def _fill_declared_by(
+    org: str, namespace: str, named: Iterable[tuple[str, KnowledgeSourceAccessRule | None]]
+) -> None:
+    """Set `upstream_rights_by` on each rule of `named`, (source name, rule) of sources of
+    `namespace`, that states a declaration: who made it, the actor of the first audit row
+    of a call that declared that value for the source within the call's write deadline of
+    the declaration's stored time (`_DECLARING_OPS`), so a call that sent the value again
+    names no one new. One read of the namespace's audit rows, a row per source
+    (`store.declarers`), none when no rule states one. A row the audit log never got or
+    dropped, or a read that fails, leaves it None: who declared is shown when it can be
+    read, and list and inspect answer without it."""
+    declared: dict[str, KnowledgeSourceAccessRule] = {}
+    wanted: list[store.Declaration] = []
+    for name, rule in named:
+        if rule is not None and rule.upstream_rights and (at := rule.upstream_rights_at):
+            declared[name] = rule
+            span = (at - _DECLARED_SLACK, at + _DECLARED_WITHIN)
+            wanted.append(store.Declaration(name, rule.upstream_rights, *span))
+    if not declared:
+        return
+    try:
+        found = await store.declarers(org, namespace, wanted, events=_DECLARING_OPS)
+    except Exception as e:  # noqa: BLE001 — who declared is shown when read; the answer stands
+        log.warning("source declarations' audit rows not read: %s", type(e).__name__)
+        return
+    for name, rule in declared.items():
+        rule.upstream_rights_by = found.get(name)
+
+
+async def _fill_rules(
+    org: str, namespace: str, named: Sequence[tuple[str, KnowledgeSourceAccessRule | None]]
+) -> None:
+    """Fill the access rules of `named`, (source name, rule) of sources of `namespace`,
+    with what the registry row they were computed from does not hold: the `public` grant
+    that opens an acknowledged source (`_fill_public_grant`) and who made each declaration
+    of upstream rights (`_fill_declared_by`). Their reads run at once, since each sets
+    fields the other leaves."""
+    await gather_or_cancel(
+        _fill_public_grant(org, namespace, (rule for _, rule in named)),
+        _fill_declared_by(org, namespace, named),
+    )
 
 
 def _assignment(
@@ -2385,9 +2450,10 @@ async def _list_answer(
     now: datetime,
 ) -> KnowledgeSourceListOutput:
     """The list's answer around its filled `entries`: the `public` grant that opens an
-    acknowledged source, the revocations of sources it does not hold, its copy counts, and
-    what the namespace accepts and offers the caller."""
-    await _fill_public_grant(input.org, input.namespace, (e.access_rule for e in entries))
+    acknowledged source, who made each declaration of upstream rights, the revocations of
+    sources it does not hold, its copy counts, and what the namespace accepts and offers
+    the caller."""
+    await _fill_rules(input.org, input.namespace, [(e.name, e.access_rule) for e in entries])
     revoked = await _unlisted_revocations(input.org, input.namespace, found, viewer)
     accepts = await place_refusal(input.org, input.namespace) is None
     self_service = bool(settings.knowledge_source_self_service_enabled)
@@ -3030,7 +3096,7 @@ async def handle_knowledge_source_inspect(
             **await _boards_shown(src, details=details),
             **shown,
         )
-        await _fill_public_grant(src.org, src.namespace, [output.access_rule])
+        await _fill_rules(src.org, src.namespace, [(src.name, output.access_rule)])
         if output.sync.copies_withheld is not None:
             output.sync.copies_withheld = await store.count_assigned_copies(
                 src.org, src.namespace, src.source_id
@@ -5411,6 +5477,11 @@ DISCLOSURE_NAMESPACE_TEXT: Final = (
     "source {name!r} is read by every reader of its namespace, so no item's list leaves a "
     "reader out: disclosure is set on a mirrored source"
 )
+DISCLOSURE_UNREADABLE_TEXT: Final = (
+    "Loom couldn't read this source's controls, or they store a value this server does not "
+    "write, so its disclosure option is unchanged. Send the change again in a minute, or "
+    "after the upgrade if they store such a value."
+)
 
 
 async def _set_disclosure(
@@ -5425,7 +5496,10 @@ async def _set_disclosure(
     `off` as a restrictive change before the write (a refused record refuses the call with
     nothing changed), `declassify_role` as a widening one after it (a refused record leaves
     the option stored, named in `degraded`). A value the source already holds writes
-    nothing."""
+    nothing. Controls this build cannot read (a failed read, a row that does not decode, a
+    stored option it does not write) refuse the change 409 `retention_unreadable` with
+    nothing written or journalled: the write would replace values this build cannot carry,
+    and a stored option it does not write, which reads as `off`, is another build's."""
     from server.knowledge.app import source_controls  # it imports this module
 
     if other := sorted(domain.changed_fields(input) - {"disclosure"}):
@@ -5439,7 +5513,12 @@ async def _set_disclosure(
     await machines.require_fleet(ch.get_client(), controls_domain.DISCLOSURE_MIGRATION)
     async with sources_lease(input.org, input.namespace):
         fresh = await fresh_under_lease(src, "knowledge.source.update")
-        stored = await source_controls.stored_controls(fresh)
+        try:
+            stored = await source_controls.stored_controls(fresh)
+        except controls_domain.ControlsUnreadable:
+            raise PreconditionFailedError(
+                DISCLOSURE_UNREADABLE_TEXT, reason=controls_domain.RETENTION_UNREADABLE
+            ) from None
         if stored.controls.disclosure != option:
             change = governance_journal.Change(
                 kind=DISCLOSURE_JOURNAL_KIND,
@@ -5852,12 +5931,17 @@ async def _audience_admission_shown(
     src: KnowledgeSource, viewer: _WorkerViewer
 ) -> list[KnowledgeSourceAudienceEnrolmentStored] | None:
     """The source's enrolments, to the namespace's admin, of a source that takes one or
-    holds some: who answers for each binding is theirs to see; None to anyone else."""
+    holds some: who answers for each binding is theirs to see. As `reads_as`, only on a
+    deployment that requires sign-in and a call that carries a principal, since with
+    sign-in off the grant check passes any role, and, as the owner, only on a request that
+    can be marked. None to anyone else."""
     from server.knowledge.app import audience_admission  # it imports this module
 
     if not src.audience_admission and not audience_admission.admits(src):
         return None
-    if not await viewer.admin(src):
+    if not settings.auth_actually_required() or current_auth() is None:
+        return None
+    if not request_work.mark_mirrored() or not await viewer.admin(src):
         return None
     return audience_admission.stored_shown(src.audience_admission)
 
@@ -6190,7 +6274,7 @@ async def _commit_update(
         if config is not None:
             updated = dataclasses.replace(updated, config=config)
         # An item added to an acknowledged source widens what every reader reads.
-        updated = collection_wide_ack.regrown(fresh, updated)
+        updated = await collection_wide_ack.regrown(fresh, updated)
         if updated.mining_enabled_at:
             window = rolling.window_of(updated.kind, updated.kind_options)
             if window is None:
@@ -8025,6 +8109,20 @@ async def request_full_turn(src: KnowledgeSource, *, state: dict[str, str] | Non
     await _write_detail(src, state, detail)
 
 
+async def request_turn_after(src: KnowledgeSource) -> None:
+    """Record a full sync request for `src` that only a turn started after now answers,
+    on its sync state read under the sources lease the caller holds: an assigned
+    source's as `request_full_turn` records it, any other's stamped now whatever request
+    waits (`request_for_change`), since a turn's end clears the request it read at its
+    start."""
+    if domain.is_assigned(src):
+        await request_full_turn(src)
+        return
+    state = await _read_state(src)
+    detail = domain.json_object(state.get("detail", ""))
+    await _update_state(src, state, request_for_change(detail, full=True))
+
+
 async def _read_state(src: KnowledgeSource, *, at: tuple[str, str] | None = None) -> dict[str, str]:
     """The source's stored sync state, {} when it has none, with its maps: every caller
     writes it back. `at` is where it is, (namespace, key) (`update_sync_state`); its
@@ -8553,6 +8651,9 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
     # request's row names them too.
     paused: dict[str, Any] = {} if input.paused is None else {"paused": input.paused}
     paused |= _option_audit(input) | _update_tier_audit(input, response)
+    if input.upstream_rights is not None and not input.dry_run:
+        # The declaration stored, a value: the source card names who made it from this row.
+        paused["upstream_rights"] = input.upstream_rights
     if input.unfurl is not None:  # how many hosts, never which or the key patterns
         paused["unfurl_hosts"] = len(input.unfurl.hosts)
     if input.recheck_after_s is not None:

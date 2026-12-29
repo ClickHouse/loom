@@ -25,13 +25,11 @@ import pytest
 
 from tests.integration._consolidation import (
     AGENT,
-    VALUES,
     Call,
     caller,
     consolidated,
     merge_answer,
     run_rows,
-    written,
 )
 from tests.integration._eventually import eventually
 from tests.integration._skills import folder
@@ -87,7 +85,7 @@ async def test_get_marks_a_deleted_entry_gone_and_a_consolidated_one_available(
     run. Fails if the merged memory is answered gone or the deleted one available, an
     entry loses its stored position, a plain read answers a field, or a reviewer with
     no grant on the cited namespace is answered an entry, its namespace or an id."""
-    ids = await written(bench.author, bench.cited, VALUES)
+    ids = await bench.seasons()
     lone = await bench.memory("lone", "the loading dock closes at six on fridays")
     run_id = await bench.run()
     entries = [bench.memory_entry(ids["k1"]), bench.memory_entry(lone), bench.run_entry(run_id)]

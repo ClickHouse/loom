@@ -30325,7 +30325,11 @@ class KnowledgeSourceAccessRule(TypedDict, total=False):
     recheck_after_s: NotRequired[Optional[int]]
     acknowledged_at: NotRequired[Optional[str]]
     reader_count: NotRequired[Optional[int]]
-    acknowledgement: NotRequired[Optional[Literal["ok", "ack_due", "declaration_due"]]]
+    acknowledgement: NotRequired[Optional[Literal["ok", "ack_due", "declaration_due", "withheld"]]]
+    acknowledgement_due_at: NotRequired[Optional[str]]
+    upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
+    upstream_rights_at: NotRequired[Optional[str]]
+    upstream_rights_by: NotRequired[Optional[str]]
     public_grant: NotRequired[bool]
 
 

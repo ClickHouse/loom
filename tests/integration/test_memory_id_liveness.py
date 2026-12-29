@@ -19,6 +19,7 @@ from tests.integration._consolidation import (
     caller,
     consolidated,
     merge_answer,
+    merge_namespace,
     process_stores,
     run_rows,
     written,
@@ -90,6 +91,7 @@ async def test_a_merged_memory_exists_and_a_deleted_one_is_gone(
     not the run's."""
     from server.memory.app.id_liveness import live_or_merged
 
+    await merge_namespace(call, namespace)
     ids = await written(call, namespace, VALUES)
     out = await consolidated(
         monkeypatch, stores, org, namespace, rows=3, answer=merge_answer("summary")

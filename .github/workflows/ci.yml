@@ -2514,6 +2514,7 @@ jobs:
           tests/integration/test_cell_move_fence_ch.py
           tests/integration/test_cell_move_apply_pg.py
           tests/integration/test_cell_move_apply_cells.py
+          tests/integration/test_cell_retire_census.py
           tests/integration/test_router_moves_pg.py
           tests/integration/test_cell_move_abort.py
           tests/integration/test_org_registry_pg.py
