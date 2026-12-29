@@ -419,10 +419,20 @@ export function docsRows(branches: readonly CodeRepoSummary[]): CodeRepoSummary[
   return branches.filter((b) => hosts.has(b.namespace));
 }
 
-/** The PR decision switches the rows carry, those of one namespace once. */
-export function prDecisionSwitches(branches: readonly CodeRepoSummary[]): CodeRepoPrDecisions[] {
-  const byNamespace = new Map<string, CodeRepoPrDecisions>();
-  for (const { pr_decisions: s } of branches) if (s && !byNamespace.has(s.namespace)) byNamespace.set(s.namespace, s);
+/** One namespace of one organization: a card can list the same name in two. */
+export function orgKey({ org, namespace }: { org: string; namespace: string }): string {
+  return JSON.stringify([org, namespace]);
+}
+
+/** The PR decision switches the rows carry, each with its row's organization, those of one
+ *  namespace of an organization once. */
+export function prDecisionSwitches(branches: readonly CodeRepoSummary[]): (CodeRepoPrDecisions & { org: string })[] {
+  const byNamespace = new Map<string, CodeRepoPrDecisions & { org: string }>();
+  for (const { org, pr_decisions: s } of branches) {
+    if (!s) continue;
+    const entry = { ...s, org };
+    if (!byNamespace.has(orgKey(entry))) byNamespace.set(orgKey(entry), entry);
+  }
   return [...byNamespace.values()];
 }
 

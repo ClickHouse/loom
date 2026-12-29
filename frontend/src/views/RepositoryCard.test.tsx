@@ -1697,6 +1697,43 @@ describe("RepositoryCard — two remotes under one name", () => {
     expect(screen.getAllByRole("group", { name: /^Docs/ })).toHaveLength(2);
   });
 
+  it.each([
+    ["code-fork", "dev first", ["dev", "other"]],
+    ["code-fork", "other first", ["other", "dev"]],
+    ["code-shop", "dev first", ["dev", "other"]],
+    ["code-shop", "other first", ["other", "dev"]],
+  ])("each switch saves in its own row's organization: other's %s, %s", async (second, _order, orgs) => {
+    const user = userEvent.setup();
+    const namespaceOf = (org: string) => (org === "dev" ? "code-shop" : second);
+    mount(
+      orgs.flatMap((org) => remote(namespaceOf(org)).map((b) => ({ ...b, org }))),
+      [],
+    );
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    const toggles = () => screen.getAllByRole("switch", { name: "Decisions blocks in PR descriptions" });
+    expect(toggles()).toHaveLength(2);
+    for (const [i, org] of orgs.entries()) {
+      const namespace = namespaceOf(org);
+      vi.mocked(setCodePrDecisions).mockResolvedValueOnce({
+        org,
+        namespace,
+        offers: true,
+        previous_offers: false,
+        effects: { offers: "" },
+        set_at: "2026-09-16T17:27:00.000Z",
+      });
+      expect(toggles()[i]).not.toBeChecked();
+      await user.click(must(toggles()[i], `the switch of ${org}`));
+      await waitFor(() => expect(toggles()[i]).toBeChecked());
+      expect(setCodePrDecisions).toHaveBeenLastCalledWith(org, namespace, { offers: true });
+    }
+  });
+
+  it("a namespace named like an object's own property draws the card", () => {
+    mount(remote("constructor"), []);
+    expect(screen.getByRole("group", { name: "Docs" })).toBeInTheDocument();
+  });
+
   it("the switches of the one remote a person maintains say whose they are", async () => {
     const user = userEvent.setup();
     const read = ROWS.original.map((b) => ({ ...b, my_role: "viewer" as const, pr_decisions: undefined }));
