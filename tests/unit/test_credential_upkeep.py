@@ -128,6 +128,21 @@ async def test_no_limit_counts_nothing_and_reads_nothing(
     assert result.overdue == 0 and world["calls"] == []
 
 
+@pytest.mark.parametrize(
+    "configured, ready, due", [(False, False, False), (True, False, True), (True, True, False)]
+)
+async def test_only_a_sealed_deployment_missing_its_signer_skips_the_boot_stagger(
+    monkeypatch: pytest.MonkeyPatch, configured: bool, ready: bool, due: bool
+) -> None:
+    async def key_ready() -> bool:
+        assert configured
+        return ready
+
+    monkeypatch.setattr(upkeep.secrets_at_rest, "configured", lambda: configured)
+    monkeypatch.setattr(upkeep.audit_keys, "ready", key_ready)
+    assert await upkeep.first_pass_due() is due
+
+
 async def test_each_pass_keeps_the_audit_key_first_and_counts_when_that_fails(
     monkeypatch: pytest.MonkeyPatch, world: dict[str, Any]
 ) -> None:

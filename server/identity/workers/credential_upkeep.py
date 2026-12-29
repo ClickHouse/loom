@@ -46,6 +46,11 @@ class PassResult:
     overdue: int
 
 
+async def first_pass_due() -> bool:
+    """The journal needs its first signer before the hourly upkeep pass."""
+    return secrets_at_rest.configured() and not await audit_keys.ready()
+
+
 async def _journal_signer() -> tuple[str, ...] | None:
     """The kid the governance journal signs under, which `ensure` keeps; None when the
     journal could not be read, so no key is blanked."""
