@@ -621,7 +621,7 @@ class Runner:
 
     async def restart_after_leakage(self) -> None:
         """The servers as they were, for the steps after: each with the workers it had, and the
-        stub."""
+        stub, which alone embeds a sentinel as the stored rows' vectors have it."""
         for name in schedule.LEAKAGE_ENV:
             del self.d.plan_env[name]
         await self._restart_all(self.workers_before)

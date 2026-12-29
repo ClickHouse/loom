@@ -28,10 +28,10 @@ CASES = (
 )
 
 # Each profile's job timeout in .github/workflows/fault-gate.yml, past its budget.
-JOB_TIMEOUT_MIN = {"postgres": 350, "clickhouse": 315, "lite": 80, "content": 265}
+JOB_TIMEOUT_MIN = {"postgres": 360, "clickhouse": 325, "lite": 80, "content": 280}
 # The leakage file, serial, and the servers stopped and started before and after it. On
-# the gate's runner, beside the workload and on two ClickHouse replicas, the phase took 102
-# minutes, 98 of them the file.
+# the gate's runner the file took 98 minutes under ClickHouse alone and 86 against a cell, and
+# the restarts 4.
 LEAKAGE_MIN = 115
 # The cases whose seed writes rows only ClickHouse's own authority reads. They skip under
 # Postgres, and a skip fails the phase, so the profiles on Postgres leave them out; the
@@ -103,8 +103,7 @@ JWT_SECRET = "ci-only-fault-gate-jwt-secret-0123456789abcdef"
 
 # The settings the servers take for the leakage file alone: its cases on mirrored sources, on
 # a page a loopback host serves and on a delegated read skip or fail without theirs, and the
-# assistant's cost budget refuses a call to the stub embedder, a provider with no price. The
-# fake embeds as the stub does (fake_server.py).
+# assistant's cost budget refuses a call to the stub embedder, a provider with no price.
 LEAKAGE_ENV = {
     "LOOM_EMBEDDING_PROVIDER": "fake",
     "LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED": "true",

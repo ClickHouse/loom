@@ -7352,7 +7352,7 @@ def test_reliance_names_no_item_of_an_unreadable_namespace(
         lambda: "own-key" in _post(control_plane_url, ann, "run.reliance", reliance).text,
         description="the run's own read is listed",
     )
-    before = _no_instant(ok("run.reliance", reliance))
+    before = _without_timing(ok("run.reliance", reliance))
     refused_before = _post(
         control_plane_url, ann, "run.reliance", {**reliance, "namespaces": [secret]}
     )
@@ -7369,7 +7369,7 @@ def test_reliance_names_no_item_of_an_unreadable_namespace(
     ).result_rows
     assert stored == [(2,)]
 
-    assert _no_instant(ok("run.reliance", reliance)) == before
+    assert _without_timing(ok("run.reliance", reliance)) == before
     refused = _post(control_plane_url, ann, "run.reliance", {**reliance, "namespaces": [secret]})
     assert refused.status_code == refused_before.status_code == 403
     assert refused.json()["detail"] == refused_before.json()["detail"]
@@ -8020,7 +8020,7 @@ def test_two_principals_under_one_label_each_see_only_their_runs_window(
     # bob knows the label, which is ann's run, and both reads are filed under it: asked
     # for it, bob is answered as for a label no run holds.
     def unheld(run_id: str) -> dict[str, Any]:
-        return _no_instant(ok("bob", "run.reliance", {"run_id": run_id, "namespaces": [team]}))
+        return _without_timing(ok("bob", "run.reliance", {"run_id": run_id, "namespaces": [team]}))
 
     crossed = unheld(label)
     assert crossed == unheld(f"shared-label-{uuid.uuid4().hex[:6]}"), crossed
@@ -15885,9 +15885,9 @@ def _as_unwritten(t: _PrivateThread, who: str, op: str, body: Any) -> None:
     assert held.status_code < 500 and t.secret not in held.text, (who, op, held.text[:300])
     assert held.status_code == never.status_code, (who, op, held.text[:300], never.text[:300])
     if held.status_code == 200:
-        assert _no_instant(json.loads(held.text.replace(t.uri, t.unwritten))) == _no_instant(
-            never.json()
-        ), (who, op)
+        assert _without_timing(
+            json.loads(held.text.replace(t.uri, t.unwritten))
+        ) == _without_timing(never.json()), (who, op)
 
 
 async def test_private_channel_thread_reaches_only_its_members(
@@ -16521,7 +16521,7 @@ async def test_a_member_finds_a_private_thread_over_mcp_and_a_colleague_gets_not
     # The member found the thread; the colleague got nothing and no count.
 
 
-def _no_instant(answer: dict[str, Any]) -> dict[str, Any]:
+def _without_timing(answer: dict[str, Any]) -> dict[str, Any]:
     """`answer` without what differs between two calls that found the same: the instant its
     coverage names, and each leg's `tier`, which tells how long the leg's statements took."""
     coverage = answer.get("coverage")
@@ -16541,7 +16541,7 @@ def _as_tenant_b(control_plane_url: str, seed: _Seed, tokens: dict[str, str]) ->
         )
         assert r.status_code == 200, r.text[:300]
         assert not seed.leaked(r.text) and seed.read_key not in r.text, r.text[:300]
-        return _no_instant(dict(r.json()))
+        return _without_timing(dict(r.json()))
 
     return ask
 
@@ -16635,7 +16635,7 @@ def test_run_reliance_request_id_other_member(
             never = answer(token, f"never-{_canary()}", **more)
             assert held.status_code == never.status_code == 200, (role, held.text[:300])
             assert not seed.leaked(held.text) and seed.read_key not in held.text, role
-            assert _no_instant(dict(held.json())) == _no_instant(dict(never.json())), role
+            assert _without_timing(dict(held.json())) == _without_timing(dict(never.json())), role
             assert held.json()["found"] is False and held.json()["items"] == [], role
 
 
@@ -16687,7 +16687,9 @@ def _same_as_an_id_that_never_existed(
     assert held.status_code in {200, 401, 403, 404}, held.text[:300]
     for secret in (_RUN_TEXT, *secrets):
         assert secret not in held.text, held.text[:300]
-    assert _no_instant(dict(held.json())) == _no_instant(dict(never.json())), held.text[:300]
+    assert _without_timing(dict(held.json())) == _without_timing(dict(never.json())), held.text[
+        :300
+    ]
     return held
 
 
@@ -23999,7 +24001,7 @@ def _link_search(
     payload = {"org": org, "namespace": ns, "query": word, "top_k": 10, **body}
     r = _past_own_pace(base, token, "knowledge.search", payload)
     assert r.status_code == 200, r.text[:300]
-    return _no_instant(dict(r.json()))
+    return _without_timing(dict(r.json()))
 
 
 def _hits(answer: dict[str, Any]) -> set[tuple[str, str]]:
@@ -28000,7 +28002,7 @@ async def test_knowledge_get_links_derived(
         assert address not in held.text, held.text[:300]
 
     def answered(r: httpx.Response) -> dict[str, Any]:
-        return _no_instant({k: v for k, v in r.json().items() if k != "source_uri"})
+        return _without_timing({k: v for k, v in r.json().items() if k != "source_uri"})
 
     assert answered(held) == answered(never), (held.text[:300], never.text[:300])
 
