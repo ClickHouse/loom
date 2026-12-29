@@ -979,9 +979,9 @@ A card edit, a channel rename or a changed `repo` or `author_tags` reaches the c
 already stored through the catalogue leg (`server/knowledge/app/catalog_leg.py`). It takes
 each card owner whose copies are in its namespace: an active source shown to every reader
 of the namespace, and a repository set with a card, of an org that takes work. The active
-sources and the inactive namespaces are read once per pass for the sources leg and this
-one. It reads the cards and the states of every owner across orgs, one statement each for
-as many keys as a parameter carries, and a chat source's channel names in one read of the
+sources and the inactive namespaces are read once per pass for the legs that use them. It
+reads the cards and the states of every owner across orgs, one statement each for as many
+keys as a parameter carries, and a chat source's channel names in one read of the
 sync states per org, eight reads at a time. An owner is due when the digest of its wanted
 tags or its card's version differs from the one it last applied, when its last scan did
 not finish, or when its last full check is older than

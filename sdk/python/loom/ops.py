@@ -9607,7 +9607,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "stale": "",
         "audience": "audience",
     },
-    "knowledge.ingest": {"recheck_hidden": "", "transcription": ""},
+    "knowledge.ingest": {
+        "mail_source": "",
+        "mailbox": "",
+        "own_mail": "",
+        "recheck_hidden": "",
+        "transcription": "",
+    },
     "knowledge.outline": {"include_hidden": "", "reply_offset": "", "audience": "audience"},
     "knowledge.search": {
         "citation_prior": "",
@@ -27077,6 +27083,9 @@ class KnowledgeIngestInput(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    mailbox: NotRequired[str]
+    mail_source: NotRequired[str]
+    own_mail: NotRequired[bool]
     recheck_hidden: NotRequired[bool]
 
 
@@ -27120,6 +27129,9 @@ class KnowledgeIngestBody(TypedDict, total=False):
     agent: NotRequired[str]
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
+    mailbox: NotRequired[str]
+    mail_source: NotRequired[str]
+    own_mail: NotRequired[bool]
     recheck_hidden: NotRequired[bool]
 
 

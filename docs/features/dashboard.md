@@ -2373,7 +2373,10 @@ On the Documents page a person can:
   runs; an audio or video file also takes its transcription options, the spoken language,
   speaker labels and words to recognise, which a server of the earlier build does not
   apply: the dialog then cancels the upload and says so ([audio and video
-  uploads](knowledge.md#audio-and-video-uploads));
+  uploads](knowledge.md#audio-and-video-uploads)); a mail file asks **Who the threads are
+  for**, a mailbox or the person's own, and no title, description or partial box, as each
+  thread takes its subject ([uploading
+  mail](../guides/mail-sources.md#uploading-mail));
 - add several files at once, picked or dropped, each its own document followed in a list
   with **Retry failed** and **Stop** ([many
   files](knowledge.md#many-files-from-the-dashboard));

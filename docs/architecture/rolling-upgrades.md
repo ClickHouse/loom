@@ -27266,6 +27266,49 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       again. `tests/unit/test_audit_label.py` checks both readings of the entry; the
       mixed-version gate does not check this rule.
 
+1077. **A `.eml` or `.mbox` upload is threaded into one document a thread**
+      (`526_mail_upload_gate.sql`, no statement; `mail_ingest.MAIL_UPLOAD_MIGRATION`). N's
+      `knowledge.ingest` reads such a file as the server format `mail` and queues its job,
+      with `format: mail` and the mailbox it is written for in its options, only once
+      `machines.fleet_at` says every live process runs the gate; below it the ingest is
+      refused 503 `OVERLOADED` (`reason: "rollout_incomplete"`) with no job written, and
+      `knowledge.formats` lists mail as not available. N-1 ingests a `.eml` or `.mbox`
+      upload sent to it as one text document every reader of the namespace reads: one a
+      client retries there after N's 503, and one sent during the roll or after a
+      rollback. N refuses a mail file sent without `mailbox` and `mail_source` or
+      `own_mail` (422 `mail_owner_needed`), so every mail upload a client sends names one
+      of them, which N-1 names in its answer's `ignored_args`; the applied-fields table
+      lists all three for `knowledge.ingest`, so each SDK raises its not-applied error and
+      the dashboard cancels the job, the job already queued. Such a job declares no
+      format and holds no mail options, and N's worker reads it as N-1 queued it, as text
+      (`job_routes.job_declared_format`), so it ends as one text document whichever
+      build's worker takes it. N-1 fails a job whose options declare `mail`, a format it
+      does not know, `unsupported_format`, so no N-1 worker runs N's job as anything else;
+      N fails one declared `mail` with no mail options, which only N-1 queues, the same
+      way. A mail upload for a mailbox writes the source's copies under the source's turn
+      lease, as a worker original's media write does; each holds `mail_upload_mailbox` in its
+      metadata, which N's `knowledge.source.worker.stored` reads to leave the copy out of
+      the worker's listing, and the job names the mailbox in the source's sync state
+      (`mail_uploaded_mailboxes`) with the hash of the members its copies' lists name and
+      the time the oldest of those lists was read. N's turn end skips a mailbox whose
+      member report has that hash while that time is within half the source's bound, and
+      otherwise renews the list of a page of its uploaded copies, those off the members
+      first, then the oldest; it drops a mailbox the card no longer names, whose copies
+      keep their lists until they are past the bound, and one with no uploaded copy
+      left. A turn N-1 commits keeps that key, as it keeps every key of the state it does
+      not write. N-1 lists such a copy, so a worker's complete listing served by N-1 reports it absent
+      and N-1 retires it, and N-1 renews no uploaded copy's list, which is then withheld
+      once it is past the source's bound: the same file uploaded again under the same
+      `source_uri` writes it again. A person's own thread is a labelled document in the
+      namespace's derived shadow, which N-1 serves by its label as it serves any labelled
+      document. A rollback leaves the labelled threads and the jobs as they are, and N-1
+      runs no mail job left pending, which ends `unsupported_format`. It does not keep the
+      uploaded copies: the first complete listing of the source it serves retires them,
+      and it withholds each one left once its list is past the source's bound, until the
+      file is uploaded again under the same `source_uri` on N.
+      `tests/unit/test_mail_ingest.py` checks the gate and N's worker taking N-1's job,
+      and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

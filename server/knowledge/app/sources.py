@@ -2341,11 +2341,7 @@ async def _sources_and_states(
 async def handle_knowledge_source_list(
     input: KnowledgeSourceListInput,
 ) -> KnowledgeSourceListOutput:
-    from server.knowledge.app import (  # they import this module
-        presenters,
-        slack_sources,
-        tracker_sources,
-    )
+    from server.knowledge.app import presenters  # it imports this module
 
     ch.set_query_tag("knowledge.source.list")
     if input.presentable:
@@ -2399,14 +2395,9 @@ async def handle_knowledge_source_list(
         assigned, assignment = _assignment(s, detail)
         registration = await _worker_registration(s, viewer, states.get(s.name))
         excluded = _exclusions(s, lists.get(s.name))
-        # A slack or tracker source answers the items its viewer is shown.
-        shown = (
-            await slack_sources.listed(s, states.get(s.name), titles, views.get(s.name), seen)
-            | await tracker_sources.listed(s, states.get(s.name), seen)
-            if details
-            else {}
+        shown, items = await _items_listed(
+            s, details, states.get(s.name), titles, views.get(s.name), seen
         )
-        items = shown.pop("items", s.items) if details else []
         entries.append(
             KnowledgeSourceEntry(
                 name=s.name,
@@ -2505,6 +2496,26 @@ async def handle_knowledge_source_list(
         admin=lambda: viewer.admin(found[0]),
     )
     return await _list_answer(input, found, entries, applied, viewer, now)
+
+
+async def _items_listed(
+    s: KnowledgeSource,
+    details: bool,
+    state: dict[str, str] | None,
+    titles: dict[str, str | None],
+    view: GovernanceView | None,
+    seen: source_items_view.Seen,
+) -> tuple[dict[str, Any], list[Any]]:
+    """What a slack or tracker source answers of the items its viewer is shown, and the
+    items the entry lists; nothing for a viewer not shown the source's details."""
+    from server.knowledge.app import slack_sources, tracker_sources  # they import this module
+
+    if not details:
+        return {}, []
+    shown = await slack_sources.listed(s, state, titles, view, seen) | await tracker_sources.listed(
+        s, state, seen
+    )
+    return shown, shown.pop("items", s.items)
 
 
 async def _list_answer(
@@ -4000,29 +4011,31 @@ async def _add_shared(
             input.org, input.namespace, config["team_id"], private=bool(private), name=name
         )
     tenant = await _added_tenant(kind, input.credential, config, op="knowledge.source.add")
-    src = KnowledgeSource(
-        org=input.org,
-        namespace=input.namespace,
-        name=name,
-        kind=kind,
-        source_id=source_id,
-        config=config,
-        items=items,
-        mine_decisions=choice.on,
-        mining_enabled_at=mining_at,
-        repo=repo,
-        kind_options=_options_probed(input, kind, options, probe),
-        rate_budget=budget,
-        discover_org_wide=bool(input.discover_org_wide),
-        created_by=acting_subject(input.org),
-        # Observed access keeps each item's copy for the presenters whose own listing held it.
-        access=access,
-        tier=tier,
-        tier_override=tier_override,
-        tenant_key=tenant,
-        duplicate_reason=input.duplicate_reason or "",
+    src = _with_credential(
+        KnowledgeSource(
+            org=input.org,
+            namespace=input.namespace,
+            name=name,
+            kind=kind,
+            source_id=source_id,
+            config=config,
+            items=items,
+            mine_decisions=choice.on,
+            mining_enabled_at=mining_at,
+            repo=repo,
+            kind_options=_options_probed(input, kind, options, probe),
+            rate_budget=budget,
+            discover_org_wide=bool(input.discover_org_wide),
+            created_by=acting_subject(input.org),
+            # Observed access keeps each item's copy for the presenters whose own listing held it.
+            access=access,
+            tier=tier,
+            tier_override=tier_override,
+            tenant_key=tenant,
+            duplicate_reason=input.duplicate_reason or "",
+        ),
+        input.credential,
     )
-    src = _with_credential(src, input.credential)
     _require_governable_add(src, controls, rules)
     if kind == "github":
         mode = _mode_check(src, CardContract())

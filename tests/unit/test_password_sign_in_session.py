@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -456,7 +457,7 @@ async def _unread(*_a: Any, **_k: Any) -> bool:
 def test_a_busy_process_asks_a_sign_in_to_wait_a_second(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(oauth, "admit_all", _busy)
+    monkeypatch.setattr(oauth, "allow_all_or_busy", _busy)
     detail = _throttled(_sign_in(_client()), retry_after="1")
     assert detail["message"] == "Too many sign-ins at once; try again in a second."
     assert world["store"].refresh == {} and world["events"] == []
@@ -465,7 +466,7 @@ def test_a_busy_process_asks_a_sign_in_to_wait_a_second(
 def test_a_sign_up_a_busy_process_cannot_count_keeps_its_account_and_signs_in_later(
     world: dict[str, Any], signups: _NoAccountsYet, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(oauth, "admit_all", _busy)
+    monkeypatch.setattr(oauth, "allow_all_or_busy", _busy)
     detail = _throttled(_sign_up(_client()), retry_after="1")
     assert (detail["message"], detail["retryable"]) == (_SIGN_UP_LATER, False)
     assert "loom.namespaces" in signups.inserts
@@ -488,7 +489,7 @@ def test_a_refused_password_or_sign_up_spends_no_session(
 def test_unread_session_limits_issue_no_session(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(oauth, "admit_all", _unread)
+    monkeypatch.setattr(oauth, "allow_all_or_busy", _unread)
     r = _sign_in(_client())
     assert r.status_code == 503 and r.json()["detail"]["code"] == "AUTH_UNAVAILABLE"
     assert world["store"].refresh == {} and world["events"] == []
@@ -497,7 +498,7 @@ def test_unread_session_limits_issue_no_session(
 def test_a_sign_up_whose_session_limits_are_unread_keeps_its_account_and_gets_no_session(
     world: dict[str, Any], signups: _NoAccountsYet, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(oauth, "admit_all", _unread)
+    monkeypatch.setattr(oauth, "allow_all_or_busy", _unread)
     r = _sign_up(_client())
     assert r.status_code == 503 and "retry-after" not in r.headers
     detail = r.json()["detail"]
@@ -512,8 +513,8 @@ def test_a_sign_up_whose_session_limits_are_unread_keeps_its_account_and_gets_no
 _REDIRECT = "http://127.0.0.1:9999/cb"
 
 
-def _authorize(c: TestClient) -> httpx.Response:
-    """The authorize form's password sign-in of ana for a client registered just now."""
+def _authorize(c: TestClient, who: str = "ana@example.com", password: str = "pw") -> httpx.Response:
+    """The authorize form's password sign-in of `who` for a client registered just now."""
     client_id = c.post("/oauth/register", json={"redirect_uris": [_REDIRECT]}).json()["client_id"]
     return c.post(
         "/oauth/authorize",
@@ -522,8 +523,8 @@ def _authorize(c: TestClient) -> httpx.Response:
             "redirect_uri": _REDIRECT,
             "code_challenge": "c" * 43,
             "code_challenge_method": "S256",
-            "identifier": "ana@example.com",
-            "password": "pw",
+            "identifier": who,
+            "password": password,
         },
         follow_redirects=False,
     )
@@ -547,19 +548,22 @@ def test_the_authorize_form_starts_a_bounded_number_of_sessions_an_hour(
 def test_the_authorize_form_with_its_session_limits_unread_issues_no_code(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(oauth, "admit_all", _unread)
+    monkeypatch.setattr(oauth, "allow_all_or_busy", _unread)
     r = _authorize(_client())
     assert (r.status_code, r.json()["error"]) == (503, "temporarily_unavailable")
     assert world["store"].records("code") == {}
 
 
-def _device_sign_in(c: TestClient) -> httpx.Response:
-    """The device page's password sign-in of ana on a device grant started just now."""
+def _device_sign_in(
+    c: TestClient, who: str = "ana@example.com", password: str = "pw"
+) -> httpx.Response:
+    """The device page's password sign-in of `who` on a device grant started just now, as
+    `loom login` has the person sign in."""
     grant = c.post("/oauth/device_authorization", data={"client_id": device.DEVICE_CLIENT_ID})
     user_code = grant.json()["user_code"]
     return c.post(
         "/oauth/device",
-        data={"user_code": user_code, "identifier": "ana@example.com", "password": "pw"},
+        data={"user_code": user_code, "identifier": who, "password": password},
     )
 
 
@@ -585,11 +589,70 @@ def test_the_device_page_starts_a_bounded_number_of_sessions_an_hour(
 def test_the_device_page_with_its_session_limits_unread_signs_no_grant_in(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(oauth, "admit_all", _unread)
+    monkeypatch.setattr(oauth, "allow_all_or_busy", _unread)
     r = _device_sign_in(_client())
     assert (r.status_code, r.headers["retry-after"]) == (503, "5")
     assert "Sign-in is unavailable right now" in r.text
     assert _signed_in_devices(world) == 0
+
+
+def test_every_path_spends_the_one_hourly_session_count_of_its_account(
+    world: dict[str, Any], signups: _NoAccountsYet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a path counts its sessions apart from the others, so that one account starts
+    the limit's number of sessions an hour on each: a sign-up, the dashboard's sign-ins, the
+    authorize form's and the device page's spend one allowance, past it every path refuses,
+    and another account from the same address still signs in."""
+    eve = ("eve", "dev", ["eve"], ["writer"])
+
+    async def credentials(identifier: str, password: str, **_kw: Any) -> Any:
+        if password != "pw":
+            return None
+        return eve if identifier == "eve@example.com" else _PEOPLE.get(identifier)
+
+    monkeypatch.setattr(login, "resolve_user_credentials", credentials)
+    c = _client()
+    assert _sign_up(c).status_code == 200
+    paths: list[Callable[[], bool]] = [
+        lambda: _sign_in(c, "eve@example.com").status_code == 200,
+        lambda: _authorize(c, "eve@example.com").status_code == 302,
+        lambda: "Approve sign-in?" in _device_sign_in(c, "eve@example.com").text,
+    ]
+    started = [0, 0, 0]
+    for i in range(oauth._password_sessions_by_account.limit - 1):
+        assert paths[i % 3](), f"sign-in {i} on path {i % 3} was refused"
+        started[i % 3] += 1
+    message = _throttled(_sign_in(c, "eve@example.com"))["message"]
+    assert message == "Too many sign-ins for this account or from this address; try again later."
+    for r in (_authorize(c, "eve@example.com"), _device_sign_in(c, "eve@example.com")):
+        assert (r.status_code, r.headers["retry-after"]) == (429, "3600")
+    # The sign-up's and the sign-ins' sessions, the form's codes and the grants signed in.
+    assert len(world["store"].refresh) == 1 + started[0]
+    assert len(world["store"].records("code")) == started[1]
+    assert _signed_in_devices(world) == started[2]
+    assert _sign_in(c).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("path", "started"),
+    [(_authorize, 302), (_device_sign_in, 200)],
+    ids=["authorize_form", "device_page"],
+)
+def test_a_wrong_password_on_the_authorize_form_or_the_device_page_spends_no_session(
+    world: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    path: Callable[..., httpx.Response],
+    started: int,
+) -> None:
+    """Fails when the form counts a password it refuses against the session limits: the
+    sign-in limits count those (`login.throttled`), the session limits only the sessions
+    about to start."""
+    _limits(monkeypatch, account=1, address=1)
+    c = _client()
+    for _ in range(3):
+        assert path(c, password="wrong").status_code == 401
+    assert path(c).status_code == started
+    assert path(c).status_code == 429
 
 
 async def _suspended(org: str) -> None:

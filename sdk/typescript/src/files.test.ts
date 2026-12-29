@@ -264,6 +264,14 @@ describe("knowledge.ingestFile", () => {
     expect(body("knowledge.ingest").map((b) => b.title)).toEqual(["", "Q4 pricing", "standup"]);
   });
 
+  it("sends no title for a mail file, each of whose threads takes its subject", async () => {
+    const { loom, body } = server();
+    const input = { ...scope, data: new Uint8Array([1]), source_uri: "mail/help", wait: false } as const;
+    await loom.knowledge.ingestFile({ ...input, filename: "export/help.mbox" });
+    await loom.knowledge.ingestFile({ ...input, filename: "Note.EML" });
+    expect(body("knowledge.ingest").map((b) => b.title)).toEqual(["", ""]);
+  });
+
   it("types its answer by wait: the status, the job, or either when wait is not a literal", () => {
     const { loom } = server();
     const input = { ...scope, data: new Uint8Array([1]), filename: "a.md", source_uri: "repo://a" };

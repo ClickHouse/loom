@@ -293,9 +293,12 @@ When several candidates call the same leading helper, a single call must
 connect the strongest code passages for both actions. An indexed call
 whose name matches an action can also distinguish the caller. At least
 one file must be in the preview. The other may come from the catalog.
-When only the target appears in the preview, the two questions need
-separate support in code near the caller and target. Repeating the
-called name alone cannot identify a caller. An exact Python helper can
+If the caller only repeats the report or the helper name, check where
+the target matches both actions. An action found only in distant code
+cannot support the pair. When only the target appears in the preview,
+the two questions need separate support in code near the caller and
+target. Repeating the called name alone cannot identify a caller.
+An exact Python helper can
 also identify one calling file when the caller names a shared operand,
 its body calls the helper and its code supports both questions.
 
@@ -334,6 +337,13 @@ unchanged. The reader must import the registration key and check the
 option while iterating over entries for that key. This compares source
 lines. Check the registration and the reader before inferring which
 handlers run.
+
+With the optional parser grammars in the `scip` extra, a Go or JavaScript
+preview can compare a field assignment in a caller with the read and a
+guarded action in the target. This requires two related questions and one
+matching indexed call between files. A conflicting assignment can rule
+out the comparison. Inspect both excerpts before deciding whether the
+field has that value at runtime.
 
 A quoted message can score higher than the code that produces it. When
 that happens, the comparison can reserve a slot for the strongest match

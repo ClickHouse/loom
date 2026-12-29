@@ -3204,9 +3204,9 @@ class KnowledgeIngestOptions(BaseModel):
 class KnowledgeIngestInput(BaseModel):
     """Extract an uploaded file (the extractor service parses it, the server
     checks what it returns; the server converts a transcript upload, `.vtt` or
-    `.transcript.json`, itself) and publish it as a document revision,
-    asynchronously: the answer names the job, and `knowledge.ingest_status`
-    follows it."""
+    `.transcript.json`, itself, and threads a `.eml` or `.mbox` upload into one
+    document a thread) and publish it as a document revision, asynchronously: the
+    answer names the job, and `knowledge.ingest_status` follows it."""
 
     org: str
     namespace: str
@@ -3216,17 +3216,22 @@ class KnowledgeIngestInput(BaseModel):
     # The document's stable identifier in the namespace; a later ingest of the same
     # source_uri publishes its next revision. A new document is not stored at a
     # `catalog://` address, a catalogue card's, or at an `entity:<kind>/<key>` address, an
-    # entity record's.
+    # entity record's. For a `.eml` or `.mbox` upload, the prefix of each thread
+    # document's address, so the same file ingested again under it rewrites the same
+    # threads.
     source_uri: str
     # Document title; empty takes the upload's file name, or for a `.transcript.json`
     # upload the file's own `title` when it has one. The secret screen masks it and the
-    # description.
+    # description. A `.eml` or `.mbox` upload's threads each take their subject: there it
+    # has no effect and is named in ignored_args, as the description is.
     title: Annotated[str, LEDGER_WITHHELD] = ""
     # Prepended with the title to each chunk before embedding.
     description: Annotated[str, LEDGER_WITHHELD] = ""
     # Labels stored on the document and every chunk.
     tags: list[str] = Field(default_factory=list, fail_fast=True)
-    # Free-form JSON stored with the document and every chunk.
+    # Free-form JSON stored with the document and every chunk. An upload for a `mailbox`
+    # writes its mail source's threads, which carry none of it, nor `source_link` or
+    # `source_modified_at`: each is named in ignored_args.
     metadata: dict[str, Any] = Field(default_factory=dict)
     # As `knowledge.add`'s: an https link to where the document came from, stored in
     # `metadata` as `source_link` and never fetched.
@@ -3235,11 +3240,14 @@ class KnowledgeIngestInput(BaseModel):
     # offset, stored in UTC in `metadata` as `source_modified_at`.
     source_modified_at: str | None = Field(default=None, max_length=MAX_DATE_CHARS)
     # Publish only if the source's live revision is this one (0: no live document);
-    # unset publishes over whatever is live.
+    # unset publishes over whatever is live. A `.eml` or `.mbox` upload writes each
+    # thread over the revision it holds: there it has no effect and is named in
+    # ignored_args.
     expected_revision: int | None = Field(default=None, ge=0)
     # Publish an extraction that lost part of the source (coverage incomplete),
     # marked `partial`; off fails it instead. An audio or video transcript is published
-    # either way, `partial` when it lacks something (its coverage's `lost`).
+    # either way, `partial` when it lacks something (its coverage's `lost`), and so is a
+    # `.eml` or `.mbox` upload's threads, where it is named in ignored_args.
     allow_partial: bool = False
     # Overrides for what the file cannot say about itself.
     options: KnowledgeIngestOptions = Field(default_factory=KnowledgeIngestOptions)
@@ -3252,6 +3260,17 @@ class KnowledgeIngestInput(BaseModel):
     session_id: str = Field(default="", max_length=256)
     # `derived`, `external` or `imported` when the content is not the writer's own.
     source_class: str | None = None
+    # For a `.eml` or `.mbox` upload by a namespace admin: the mailbox the mail came from,
+    # written as the threads of the mail source `mail_source`, which must name it. A mail
+    # file takes this or `own_mail`.
+    mailbox: str = Field(default="", max_length=320)
+    # The name of the mail source that names `mailbox`; required with `mailbox`.
+    mail_source: str = Field(default="", max_length=200)
+    # For a `.eml` or `.mbox` upload, in place of `mailbox`: true writes each thread one of
+    # the caller's verified addresses sent or received as the caller's own, which only the
+    # caller reads. A server that does not thread mail names it in ignored_args, as it
+    # stores the file as one text document every reader of the namespace reads.
+    own_mail: bool = False
     # Re-extract this live document from its stored original to check it for hidden text, in
     # place of an upload: nothing is published when the extracted text differs from the live
     # revision (the job fails `text_changed`). Writer role; for loom docs recheck-hidden.
@@ -3268,7 +3287,8 @@ class KnowledgeIngestOutput(BaseModel):
     source_uri: str
     namespace: str = ""
     # Arguments sent that have no effect on this upload (`transcription` on a file that
-    # is not audio or video).
+    # is not audio or video, `mailbox`, `mail_source` and `own_mail` on a file that is not
+    # mail, and on a mail file those its job reads nothing of).
     ignored_args: list[str] = Field(default_factory=list)
 
 
@@ -3312,7 +3332,12 @@ class KnowledgeIngestStatusOutput(AudienceEcho):
     error_message: str = ""
     # The format the file was extracted as, empty before extraction.
     format: str = ""
-    # What the extraction covered (unit, total, extracted, failed, lost).
+    # What the extraction covered (unit, total, extracted, failed, lost). A `.eml` or
+    # `.mbox` upload's counts threads, and also `threads` (written or already held),
+    # `not_own` (other people's threads an upload of your own left out),
+    # `skipped_automated` (threads left with no message: automated mail alone or, for a
+    # mailbox, mail its source's sender rules leave out) and `html_unread` (messages sent
+    # only as HTML that no extractor read, kept with no body).
     coverage: dict[str, Any] | None = None
     # The extractor's warnings about the file.
     warnings: list[str] = Field(default_factory=list)
