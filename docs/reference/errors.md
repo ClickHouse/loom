@@ -41,7 +41,7 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   fields for each typed code and each code listed with its own class; the HTTP status
   decides them for the rest (401 and 403 `auth`, 408 and 429 `capacity` and retryable,
   502, 503 and 504 `dependency` and retryable, other 5xx `internal`, other 4xx `input`).
-  Three cases set their own:
+  Four cases set their own:
   - A 5xx from the handler of an op that is not idempotent is not retryable, since the
     call may have written, unless the error says itself that the call stored nothing, as
     these do: a working-memory write that waited too long for another write of its block
@@ -67,6 +67,12 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
     `revocation_list_unready` or `signing_keyring_unready` is `dependency` and
     retryable, with a `Retry-After` of 5 seconds ([Retrying](#retrying)), from the
     `assistant.ask` op too: the error says itself that nothing ran.
+  - A change of one control of a knowledge source that is refused because the source's
+    stored controls could not be read (409 `PRECONDITION_FAILED` whose `detail.reason` is
+    `retention_unreadable`) is `dependency` and retryable: the read failed before
+    anything was written, and the same call can pass once the store answers. The same
+    refusal over a controls row that holds a value this build does not read keeps the
+    code's class.
 
   `retryable: false` on `INTERNAL_ERROR` says the same request is not expected to
   succeed; [Retrying](#retrying) says when one resend of an idempotent op is still
