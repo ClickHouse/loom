@@ -1005,9 +1005,8 @@ STAMP_TAG: Final = "knowledge.collection_wide_ack.stamp"
 class StampPass:
     """What one stamp pass did: the sources it stamped, the stamps and reads that failed
     (one source's stamp, a namespace's cards, the page read that stops the stamps, or the
-    count), whether
-    it stopped short of the registry's end (`cut`: its budget, or a read that failed), of
-    the sources holding a deadline those due within
+    count), whether it stopped short of the registry's end (`cut`: its budget, or a read
+    that failed), of the sources holding a deadline those due within
     `knowledge_collection_wide_ack_alert_days` of it (`due_soon`) and those past it
     (`withheld`), in the orgs it takes, and where the next pass reads on among the sources
     holding no deadline (`after`), the start once a page ended them."""

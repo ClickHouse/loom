@@ -336,8 +336,8 @@ def test_a_failed_page_read_stops_the_stamps_where_they_got_to_and_still_counts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a page read that fails loses the place the stamps reached, is not
-    reported cut and counted failed, or skips the count, so a read that fails every pass silences the
-    alert."""
+    reported cut and counted failed, or skips the count, so a read that fails every pass
+    silences the alert."""
     registry = _Registry(
         monkeypatch,
         [

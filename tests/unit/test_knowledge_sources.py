@@ -1107,6 +1107,27 @@ def test_a_declaration_names_who_made_it_from_its_calls_audit_row(
     assert any(n.startswith("knowledge.source.inspect: declarers_unread") for n in notes_after)
 
 
+def test_list_and_inspect_read_declarers_under_their_own_op(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when list or inspect hands the declarer read another op's name, so a failed
+    read would be noted under the wrong op."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    ops: list[str] = []
+
+    async def spy(op: str, *_a: Any) -> None:
+        ops.append(op)
+
+    monkeypatch.setattr(app, "_fill_declared_by", spy)
+    asyncio.run(app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS)))
+    asyncio.run(
+        app.handle_knowledge_source_inspect(
+            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+        )
+    )
+    assert ops == ["knowledge.source.list", "knowledge.source.inspect"]
+
+
 def test_the_audit_row_of_an_update_that_stores_a_declaration_names_it() -> None:
     """Fails when the audit row of an update that stores a declaration leaves out its
     value, from which the source card names who made it, or when that of a dry run, which
