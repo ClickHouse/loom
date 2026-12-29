@@ -4722,14 +4722,6 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "source card mail fields": lambda c: catalog.read_mail("acme", "docs", [("notes", "s1")], ch=c),  # type: ignore[arg-type]
-    # The list a mail source's upload is stored with: its mailbox's newest thread's.
-    "newest thread list of a mailbox": lambda c: source_store.mailbox_access(
-        "acme",
-        "docs",
-        "s1",
-        "help@example.com",
-        ch=c,  # type: ignore[arg-type]
-    ),
     # A worker-fed source's terms in force, which decide its rolling window: a purge, a
     # release, a refused pin, a draw and whether a put derives its copy again. Read at
     # sequential consistency, so a card or a declared contract written moments ago bounds it.

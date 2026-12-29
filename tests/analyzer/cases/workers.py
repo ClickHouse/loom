@@ -1164,8 +1164,6 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     # The copy at one address, as a put reads it: whether its chunks are live.
     await sources.document_at(ORG, NS, f"source-doc:{item.source_id}:" + "a" * 64, ch=ch)
-    # The list of a mail source's newest thread from one mailbox: one row.
-    await sources.mailbox_access(ORG, item.home, item.source_id, "help@example.com", ch=ch)
     # The threads a mail source holds, by mailbox, as its acknowledgement shows them: one
     # statement over the source's key range, grouped by the mailbox each thread names.
     await sources.count_mailbox_threads(ORG, NS, item.source_id, ch=ch)

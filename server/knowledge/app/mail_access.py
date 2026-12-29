@@ -7,10 +7,13 @@ of a thread, from its own listing of the mailbox, and reports in its last commit
 list's hash, its size and whether the listing was complete (`mail_guard.reported`), so the
 server keeps no member list of its own: the list lives in each thread copy's
 `access_json`, where the person erasure reaches it. A put is written only when its list
-hashes to the mailbox's latest complete report (`check_access`), so every thread of a
-mailbox carries the same list; a put checked against the report of the pass before a
-member change is refused and sent again at the next pass, since a mirrored source's turns
-list every document.
+hashes to the mailbox's latest complete report (`check_access`), so every thread written
+since that report carries the same list. The worker sends a thread only when it changed
+upstream or its list is due, half the source's `permission_lag_bound_s` after the list was
+read, so after a member change a thread that did neither keeps the list it was written
+with until then. A put checked against the report of the pass before a member change is
+refused and sent again at the next pass, since the refused put left its held copy as it
+was: its revision still differs, or its list is still due.
 
 A message from a sender outside the org's verified domains is kept as the source's
 `external_senders` says, and its body only when the terms in force say
@@ -38,7 +41,6 @@ from server.core.errors import BackendUnavailableError
 from server.core.hashing import sha256_text
 from server.core.ttl_cache import MISS, TtlCache
 from server.knowledge.app import conformance
-from server.knowledge.domain import access_list
 from server.knowledge.domain import exposure as exposure_rules
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.email_thread import SenderRules
@@ -144,24 +146,6 @@ def check_access(entries: Mapping[str, Mapping[str, Any]], mailbox: str, access:
     return "" if _matches(access, reported) else MISMATCH
 
 
-async def list_for(
-    src: KnowledgeSource, home: str, entries: Mapping[str, Mapping[str, Any]], mailbox: str
-) -> AccessList | None:
-    """The list a thread of `mailbox` uploaded to `src` is stored with: that of the newest
-    live thread of the mailbox the source holds at `home` (one read), when its addresses
-    hash to the mailbox's latest complete report. None with no such report, no thread of
-    the mailbox stored, or a newest thread whose list hashes otherwise: a member change
-    the worker has not sent again yet."""
-    reported = _report(entries, mailbox)
-    if not reported:
-        return None
-    raw = await store.mailbox_access(src.org, home, src.source_id, mailbox)
-    if raw is None:
-        return None
-    access = access_list.from_json(raw)
-    return access if _matches(access, reported) else None
-
-
 async def exposure(src: KnowledgeSource, mailboxes: Sequence[str], *, adding: bool) -> Exposure:
     """What the mail source `src` naming `mailboxes` exposes read collection-wide, as its
     acknowledgement shows and hashes it (`exposure.mailbox_exposure`): each mailbox, with
@@ -180,12 +164,15 @@ async def exposure(src: KnowledgeSource, mailboxes: Sequence[str], *, adding: bo
     return exposure_rules.mailbox_exposure(mailboxes, stored_entries(detail), threads)
 
 
-def terms_answer(config: MailConfig, declared: Terms | None, admin: Terms | None) -> dict[str, Any]:
+def terms_answer(
+    config: MailConfig, declared: Terms | None, admin: Terms | None, *, mirrored: bool
+) -> dict[str, Any]:
     """What a mail source's answers carry of its terms, so no client computes them: the
-    Terms line (`mail_guard.terms_line`) and the rule its outside senders are kept under,
-    under its declared terms and the admin's."""
+    Terms line (`mail_guard.terms_line`, `mirrored` for a source a window keeps from being
+    mined, `mining.window_refuses`) and the rule its outside senders are kept under, under
+    its declared terms and the admin's."""
     return {
-        "mail_terms_line": terms_line(declared, admin),
+        "mail_terms_line": terms_line(declared, admin, mirrored=mirrored),
         "external_senders_effective": external_senders_effective(
             config, conformance.terms_in_force(declared, admin)
         ),
@@ -249,7 +236,6 @@ __all__ = [
     "exposure",
     "fleet_unread",
     "inside_domains",
-    "list_for",
     "mail_terms_open",
     "mail_terms_state",
     "members_sha256",

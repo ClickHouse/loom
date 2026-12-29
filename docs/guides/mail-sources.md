@@ -226,8 +226,11 @@ list. The pass's last commit reports, for each mailbox, only the list's SHA-256 
 addresses lower-cased, distinct and sorted, joined by newlines), its size and whether the
 listing was complete (`mailbox_members`); the source's sync state keeps those and the time,
 never an address. The server writes a thread only when its list hashes to its mailbox's
-latest complete report, so every thread of a mailbox carries the same list. A put is
-otherwise answered, in this order, and writes nothing:
+latest complete report, so every thread written since that report carries the same list.
+The worker sends a thread only when it changed upstream or its list is due, at its first
+pass once the list is older than half the source's `permission_lag_bound_s`, so a thread
+that did not change keeps the list it was written with until then. A put is otherwise
+answered, in this order, and writes nothing:
 
 | Put status                | When                                                                                                                   |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
@@ -250,11 +253,15 @@ profile reads neither a mailbox's evidence nor its members, so each of its mailb
 ([Evidence from the worker](#evidence-from-the-worker)).
 
 Nothing is truncated. When a delegate is removed upstream, the next pass reports the new
-list and sends each changed thread with it; a thread checked against the report before the
-change answers `access_mismatch`, keeps its stored list and is sent again at the pass
-after, since a mirrored source's turns list every thread. These checks hold once every
-live process runs the release that added them: until then the claim does not list
-`mail_terms` among its `server_features`, and the worker sends no member report.
+list and sends each thread that changed or whose list is due with it; a thread that did
+neither keeps the old list until its list comes due, half the source's
+`permission_lag_bound_s` after the list was read, and is sent with the new one at the
+first pass after that. A thread checked against the report before the change answers
+`access_mismatch`, keeps its stored list and is sent again at the pass after, since the
+refused put left its held copy as it was: its revision still differs, or its list is
+still due. These checks hold once every live process runs the release that added them:
+until then the claim does not list `mail_terms` among its `server_features`, and the
+worker sends no member report.
 
 ## Senders
 
@@ -326,16 +333,19 @@ too, and one that changes only the thread's revision or list keeps when its copy
 derived and its vectors, so no vector outlives the copy it was derived from.
 
 `knowledge.source.list`, `knowledge.source.inspect`, the assignment and its preview answer
-the line the card shows for the terms, `mail_terms_line`; the dashboard, the card and
-`loom knowledge source inspect` print it unchanged:
+the line the card shows for the terms, `mail_terms_line`, of the source's `access` as the
+call leaves it; the dashboard, the card and `loom knowledge source inspect` print it
+unchanged:
 
-| Declared terms | The admin's terms | Line                                                                                      |
-| -------------- | ----------------- | ----------------------------------------------------------------------------------------- |
-| not yet stored | none              | Terms: known after the worker's first pass                                                |
-| not yet stored | 7 days            | At most 7 days (your limit); the provider's terms are known after the worker's first pass |
-| 7 days         | none              | Copies kept 7 days under the provider's terms; mined decisions purge with them            |
-| 30 days        | 7 days            | Copies kept 7 days (your limit); mined decisions purge with them                          |
-| copies allowed | none              | No terms limit                                                                            |
+| Access    | Declared terms | The admin's terms | Line                                                                                      |
+| --------- | -------------- | ----------------- | ----------------------------------------------------------------------------------------- |
+| either    | not yet stored | none              | Terms: known after the worker's first pass                                                |
+| either    | not yet stored | 7 days            | At most 7 days (your limit); the provider's terms are known after the worker's first pass |
+| namespace | 7 days         | none              | Copies kept 7 days under the provider's terms; mined decisions purge with them            |
+| namespace | 30 days        | 7 days            | Copies kept 7 days (your limit); mined decisions purge with them                          |
+| mirrored  | 7 days         | none              | Copies kept 7 days under the provider's terms; no decisions are mined from them           |
+| mirrored  | 30 days        | 7 days            | Copies kept 7 days (your limit); no decisions are mined from them                         |
+| either    | copies allowed | none              | No terms limit                                                                            |
 
 Terms that allow no copy read "No copies kept under the provider's terms", or "No copies
 kept (your limit)". Once declared terms are stored, a second sentence follows unless the

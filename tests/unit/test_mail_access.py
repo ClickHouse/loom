@@ -1,9 +1,8 @@
 """A mail source is read per thread by its mailbox's delegates or members, every reader of
 its namespace reads it only once its preview confirms that, and it keeps of each message
-what its provider's terms allow: the member check a thread's list is held to, the list a
-later upload is stored with, the sender rules, the terms' `outside_bodies`, the Terms line
-and the gate each new field waits for. The registry, the turns and the documents are the
-worker ops' in memory."""
+what its provider's terms allow: the member check a thread's list is held to, the sender
+rules, the terms' `outside_bodies`, the Terms line and the gate each new field waits for.
+The registry, the turns and the documents are the worker ops' in memory."""
 
 from __future__ import annotations
 
@@ -40,7 +39,6 @@ from server.knowledge.domain.mail_guard import MailConfig
 from server.knowledge.domain.source_contract import Terms, looser_terms, tighter_terms
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, mirror_uri_suffix
 from server.knowledge.store import catalog as catalog_store
-from server.knowledge.store import sources as source_store
 from server.settings import settings
 from tests.unit import test_source_worker_ops as ops
 from tests.unit._fleet import lowest_live
@@ -144,48 +142,6 @@ async def test_a_source_every_reader_reads_holds_no_list_to_a_report(
 
 async def _answer(value: Any) -> Any:
     return value
-
-
-async def test_the_list_for_an_upload_is_the_newest_threads_while_the_report_holds(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when an upload is stored with a list its mailbox's report no longer names,
-    or when the list is read with more than one row."""
-    reads: list[tuple[str, ...]] = []
-    held = {"access_json": access_list.to_json(AccessList(emails=(A, B)))}
-
-    async def mailbox_access(org: str, home: str, source_id: str, mailbox: str) -> Any:
-        reads.append((home, source_id, mailbox))
-        return held["access_json"]
-
-    monkeypatch.setattr(mail_access.store, "mailbox_access", mailbox_access)
-    src = cast(Any, SimpleNamespace(org=ops.ORG, source_id="s-1", access=MIRRORED_ACCESS))
-    found = await mail_access.list_for(src, "mirror", _entries(A, B), HELP)
-    assert found is not None and found.emails == (A, B)
-    assert reads == [("mirror", "s-1", HELP)]
-    # The report changed: none until a thread with the new list is stored.
-    assert await mail_access.list_for(src, "mirror", _entries(A), HELP) is None
-    held["access_json"] = access_list.to_json(AccessList(emails=(A,)))
-    assert (await mail_access.list_for(src, "mirror", _entries(A), HELP)) is not None
-    # No report: none, and nothing is read.
-    reads.clear()
-    assert await mail_access.list_for(src, "mirror", {}, HELP) is None
-    assert reads == []
-
-
-async def test_the_newest_threads_list_is_one_row() -> None:
-    seen: dict[str, Any] = {}
-
-    class _Client:
-        async def query_one(self, sql: str, *, params: Any) -> Any:
-            seen.update(sql=sql, params=params)
-            return None
-
-    found = await source_store.mailbox_access(ops.ORG, "mirror", "s-1", HELP, ch=_Client())
-    assert found is None
-    assert seen["sql"].endswith("ORDER BY ingested_at DESC, version DESC LIMIT 1")
-    assert "sha256" not in seen["sql"].lower()
-    assert seen["params"]["mailbox"] == HELP
 
 
 # ---- what a thread keeps of each message ----
@@ -366,7 +322,7 @@ async def test_include_keeps_outside_bodies_only_where_the_terms_allow_them(
     assert senders.external == effective
     thread = _composed(senders, _message(0, OUTSIDER, "Our quote is attached."))
     assert ("Our quote is attached." in thread.parts[0].composed.text) is (effective == "include")
-    answer = mail_access.terms_answer(config, declared, admin)
+    answer = mail_access.terms_answer(config, declared, admin, mirrored=False)
     assert answer["external_senders_effective"] == effective
 
 
@@ -592,7 +548,44 @@ def test_terms_that_bound_copies_make_a_worker_fed_source_roll(world: ops._World
 def test_the_terms_line_names_whose_limit_it_is(
     declared: Terms | None, admin: Terms | None, line: str
 ) -> None:
-    assert rules.terms_line(declared, admin) == line
+    assert rules.terms_line(declared, admin, mirrored=False) == line
+
+
+@pytest.mark.parametrize(
+    ("declared", "admin", "line"),
+    [
+        (
+            Terms("bounded", 7, outside_bodies="allow"),
+            None,
+            "Copies kept 7 days under the provider's terms; no decisions are mined from them",
+        ),
+        (
+            Terms("bounded", 30, outside_bodies="allow"),
+            Terms("bounded", 7),
+            "Copies kept 7 days (your limit); no decisions are mined from them",
+        ),
+        (
+            Terms("bounded", 7, outside_bodies="deny"),
+            None,
+            "Copies kept 7 days under the provider's terms; no decisions are mined from them. "
+            "Outside senders' bodies are not stored under the provider's terms",
+        ),
+        (Terms("allowed", outside_bodies="allow"), None, "No terms limit"),
+        (
+            None,
+            Terms("bounded", 7),
+            "At most 7 days (your limit); the provider's terms are known after the worker's "
+            "first pass",
+        ),
+    ],
+)
+def test_a_mirrored_sources_rolling_line_says_no_decisions_are_mined(
+    declared: Terms | None, admin: Terms | None, line: str
+) -> None:
+    """Fails when a mirrored source's rolling line says mined decisions purge with its
+    copies: under a window it mines nothing (`mining.window_refuses`), and decisions it
+    mined into the mirror before stay there."""
+    assert rules.terms_line(declared, admin, mirrored=True) == line
 
 
 def _readers(monkeypatch: pytest.MonkeyPatch, *people: str) -> list[str]:
@@ -657,6 +650,30 @@ async def test_an_approval_answers_the_terms_line_of_the_revision_it_approves(
         assert answer.mail_terms_line == "No terms limit"
         assert answer.external_senders_effective == "include"
     assert saved.contract is not None and saved.contract.terms.outside_bodies == "allow"
+
+
+async def test_a_mirrored_assignment_under_bounded_terms_answers_that_it_mines_nothing(
+    registry: _Registry, writes: _Writes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an assignment of a mirrored mail source, or its preview, answers that
+    mined decisions purge with its copies under terms that bound them: a window keeps it
+    from being mined."""
+    _person_facts(monkeypatch)
+    _readers(monkeypatch, "ada@example.com")
+    bounded = {"storage": "bounded", "bounded_days": 7, "outside_bodies": "allow"}
+    approving = _mail_body(mailboxes=[HELP], profile_digest=REVISION)
+    with _caller(person=False):
+        assert (
+            await assigned.handle_knowledge_source_worker_assign(_mail_body(mailboxes=[HELP]))
+        ).created
+        _seed(registry, _recorded(contract={**CONTRACT, "terms": bounded}))
+        preview = await assigned.handle_knowledge_source_worker_assign_preview(
+            KnowledgeSourceWorkerAssignPreviewInput(**approving.model_dump(exclude_unset=True))
+        )
+        saved = await assigned.handle_knowledge_source_worker_assign(approving)
+    assert registry.rows["notes"].access == MIRRORED_ACCESS
+    for answer in (preview, saved):
+        assert answer.mail_terms_line == rules.TERMS_ROLLING_MIRRORED_PROVIDER.format(days=7)
 
 
 async def test_every_reader_reads_a_new_mail_source_only_once_its_preview_confirms_it(
@@ -826,6 +843,36 @@ async def test_the_entry_carries_the_terms_line_and_the_stored_sender_fields_to_
     }
     assert {f: getattr(entry, f) for f in stored} == stored
     assert set(stored) <= set(KnowledgeSourceInspectOutput.model_fields)
+
+
+@pytest.mark.parametrize(
+    ("access", "line"),
+    [
+        (NAMESPACE_ACCESS, rules.TERMS_ROLLING_PROVIDER.format(days=7)),
+        (MIRRORED_ACCESS, rules.TERMS_ROLLING_MIRRORED_PROVIDER.format(days=7)),
+    ],
+)
+async def test_the_entrys_rolling_line_says_what_becomes_of_the_mined_decisions(
+    world: ops._World, monkeypatch: pytest.MonkeyPatch, access: str, line: str
+) -> None:
+    """Fails when list or inspect words a rolling mail source's Terms line by another
+    access than the source's: the decisions a namespace source mines purge with its
+    copies, and a mirrored one mines none under a window, so none purge with them."""
+    src = replace(world.assign(), access=access)
+    _Mail(monkeypatch, HELP)
+
+    class _Admin:
+        async def admin(self, _src: Any) -> bool:
+            return True
+
+    bounded = {"storage": "bounded", "bounded_days": 7, "outside_bodies": "allow"}
+    declared = {"digest": conformance.spec_digest(src), "contract": {"terms": bounded}}
+    states = {src.name: {"detail": json.dumps({conformance.CONTRACT_KEY: declared})}}
+    entry = KnowledgeSourceEntry.model_construct()
+    admin: Any = _Admin()
+    cards = await source_ops._mail_cards([src], admin, set(), op="knowledge.source.list")
+    await source_ops._fill_mailboxes([src], [entry], states, admin, cards, {})
+    assert entry.mail_terms_line == line
 
 
 # ---- the gate ----

@@ -26810,7 +26810,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       it from every reader at once until a person renews the acknowledgement, and before
       the mark it drops the acknowledgement and stores no deadline. N-1's card edit stamps
       nothing, so its acknowledgement stands for a mailbox N-1 added during the roll. A
-      mirrored mail source writes no thread until the gate, since its puts carry no list.
+      mirrored mail source writes no thread until the gate, since its puts carry no list,
+      unless its mapping's fetch names access paths, whose list is then written unchecked,
+      as N-1 writes it.
       N's rolling leg sweeps a worker-fed source whose terms in force bound its copies,
       purging each copy past its expire age with no fetch, and N writes a put of such a
       copy past its re-derive age anew; N-1's leg skips worker-fed sources and N-1 answers

@@ -817,6 +817,37 @@ async def test_a_connected_sources_decisions_are_stamped_too(
     assert world.failures == []
 
 
+async def test_a_worker_fed_namespace_sources_decisions_are_stamped_under_bounded_terms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the step skips a source a worker feeds in the namespace every reader of
+    it reads, whose terms bound its copies: the extractor mines its copies there, and a
+    decision citing one would outlive the window."""
+    src = _fed()
+    world = World(monkeypatch, src)
+    card = (src.namespace, src.name, src.source_id)
+    terms = {"terms_override": json.dumps({"storage": "bounded", "bounded_days": 7})}
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {card: terms} if card in [tuple(k) for k in keys] else {}
+
+    monkeypatch.setattr(rolling_sweep.source_windows.catalog_store, "read_cards", read_cards)
+    world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
+    cited = assigned_uri(src.source_id, "conv-1")
+    world.edges = [
+        _edge("decision:a", cited, source_name=src.name),
+        _edge("decision:other", source_name="drive"),  # another source's: not read
+    ]
+    tally = await world.sweep()
+    assert world.calls["edges_of_source"] == [("", "")]
+    assert [keys for keys, _ in world.calls["set_edge_state"]] == [["decision:a"]]
+    for _, kw in world.calls["set_edge_state"]:
+        assert kw["cause"] == "rolling_expired"
+    assert tally.decisions_marked == 1
+    assert world.state(src)[rolling.DECISIONS_DONE_KEY] is True
+    assert world.failures == []
+
+
 async def test_a_mirrored_sources_step_stamps_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the step stamps the edges citing a mirrored source's name in its
     namespace under the mirror's holds: no extractor mines a mirrored source, so they are

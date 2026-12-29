@@ -335,14 +335,21 @@ later pass reads more than its state.
 **What a rolling copy feeds.** A decision would outlive the copy it was mined from, so a
 rolling source is mined only once an admin turns mining on for it, and its decisions,
 confirmed or not, and the rows derived from them are purged with its window (below). A
-stored `mine_decisions` never turns mining on for one: an add that does not send it stores
-it off with reason `rolling`, whatever origin default the deployment lists, and only an
-explicit `mine_decisions: true` on add or update mines it, which the server records as
-`mining_enabled_at`; `false` drops that time, and so does an update that leaves the source
-with no window (a terms attestation), so a later withdrawal leaves it unmined until an
-admin turns mining on again. The window must then be at least 4 days (`BAD_CONFIG`, reason
-`mine_decisions`, otherwise), so each decision's stamp falls well after its copy was
-derived. `loom decisions extract` still refuses a copy of a rolling source before any
+stored `mine_decisions` never turns mining on for a native one: an add that does not send
+it stores it off with reason `rolling`, whatever origin default the deployment lists, and
+only an explicit `mine_decisions: true` on add or update mines it, which the server records
+as `mining_enabled_at`; `false` drops that time, and so does an update that leaves the
+source with no window (a terms attestation), so a later withdrawal leaves it unmined until
+an admin turns mining on again. The window must then be at least 4 days (`BAD_CONFIG`,
+reason `mine_decisions`, otherwise), so each decision's stamp falls well after its copy was
+derived. A source a worker feeds keeps its switch in its controls: under a window, a switch
+no admin set, its origin's default included, mines nothing and reads off with reason
+`rolling`; a mirrored one mines nothing whatever its switch, and turning it on is refused
+(`BAD_CONFIG`), since its decisions would live in the namespace's mirror, where the
+window's purge removes none of them. Decisions it mined into the mirror before its terms
+bound its copies stay there
+([a new source's mining default](../features/knowledge.md#a-new-sources-mining-default)).
+`loom decisions extract` still refuses a copy of a rolling source before any
 model call: only the decision mining worker, which records each mined revision, mines one.
 Nothing else is kept apart from a copy:
 a `memory.ask` whose knowledge passages may be a rolling copy (any Drive copy, stamped

@@ -834,11 +834,15 @@ class _Mail(NamedTuple):
 
     def terms(self, src: KnowledgeSource, admin: Terms | None) -> dict[str, Any]:
         """The Terms line and the outside senders' rule a mail source's answer carries,
-        under the admin's terms `admin`; {} for a call that sends no mail field."""
+        under the admin's terms `admin`, of `src` as the call stores it (its access after
+        a switch); {} for a call that sends no mail field."""
         if self.after is None:
             return {}
         return mail_access.terms_answer(
-            self.after, conformance.declared_terms(src, self.detail), admin
+            self.after,
+            conformance.declared_terms(src, self.detail),
+            admin,
+            mirrored=mining.window_refuses(src),
         )
 
 

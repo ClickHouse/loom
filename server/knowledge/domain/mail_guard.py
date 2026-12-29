@@ -597,6 +597,13 @@ TERMS_ROLLING_PROVIDER: Final = (
     "Copies kept {days} days under the provider's terms; mined decisions purge with them"
 )
 TERMS_ROLLING_ADMIN: Final = "Copies kept {days} days (your limit); mined decisions purge with them"
+# Of a mirrored source, which mines nothing under a window (`mining.window_refuses`).
+TERMS_ROLLING_MIRRORED_PROVIDER: Final = (
+    "Copies kept {days} days under the provider's terms; no decisions are mined from them"
+)
+TERMS_ROLLING_MIRRORED_ADMIN: Final = (
+    "Copies kept {days} days (your limit); no decisions are mined from them"
+)
 TERMS_LIVE_PROVIDER: Final = "No copies kept under the provider's terms"
 TERMS_LIVE_ADMIN: Final = "No copies kept (your limit)"
 TERMS_NO_LIMIT: Final = "No terms limit"
@@ -608,14 +615,17 @@ OUTSIDE_UNSTATED: Final = (
 OUTSIDE_ADMIN: Final = "Outside senders' bodies are not stored (your limit)"
 
 
-def terms_line(declared: Terms | None, admin: Terms | None) -> str:
+def terms_line(declared: Terms | None, admin: Terms | None, *, mirrored: bool) -> str:
     """The line a mail source's Add dialog, its card and `inspect` show for its terms:
     `declared`, the terms its spec's contract declares under the assigned digest (None
     before the worker's first done commit, and under another digest), tightened by
     `admin`, the card's terms or a preview's. A limit is named the provider's only when
-    the declared terms set it. Once declared terms exist, a second sentence says when
-    outside senders' bodies are not stored, and why; before then, only when the admin's
-    terms deny them, as nothing else is known of them."""
+    the declared terms set it. A rolling line says what becomes of the decisions mined
+    from the copies: they purge with them, or, for a `mirrored` source, which mines
+    nothing under a window (`mining.window_refuses`), none are mined. Once declared terms
+    exist, a second sentence says when outside senders' bodies are not stored, and why;
+    before then, only when the admin's terms deny them, as nothing else is known of
+    them."""
     if declared is None:
         if admin is not None and admin.storage == "bounded":
             line = TERMS_ADMIN_ONLY.format(days=admin.bounded_days)
@@ -629,9 +639,11 @@ def terms_line(declared: Terms | None, admin: Terms | None) -> str:
     ceiling = terms_ceiling(effective)
     if ceiling.name == "rolling":
         provider = declared.storage == "bounded" and declared.bounded_days == ceiling.days
-        line = (TERMS_ROLLING_PROVIDER if provider else TERMS_ROLLING_ADMIN).format(
-            days=ceiling.days
-        )
+        if mirrored:
+            sentence = TERMS_ROLLING_MIRRORED_PROVIDER if provider else TERMS_ROLLING_MIRRORED_ADMIN
+        else:
+            sentence = TERMS_ROLLING_PROVIDER if provider else TERMS_ROLLING_ADMIN
+        line = sentence.format(days=ceiling.days)
     elif ceiling.name == "live":
         line = TERMS_LIVE_PROVIDER if declared.storage == "forbidden" else TERMS_LIVE_ADMIN
     else:

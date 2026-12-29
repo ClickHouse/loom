@@ -2693,7 +2693,10 @@ async def _fill_mailboxes(
         entry.attachment_names = config.attachment_names
         card = contracts.get(src.name)
         terms = mail_access.terms_answer(
-            config, conformance.declared_terms(src, detail), card.terms if card else None
+            config,
+            conformance.declared_terms(src, detail),
+            card.terms if card else None,
+            mirrored=mining.window_refuses(src),
         )
         entry.mail_terms_line = terms["mail_terms_line"]
         entry.external_senders_effective = terms["external_senders_effective"]
