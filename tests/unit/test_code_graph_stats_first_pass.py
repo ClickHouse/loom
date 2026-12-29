@@ -1,6 +1,6 @@
 """A weekly pass runs first when its table is empty. The
 supervisor asks the worker whether its output is missing or stale before
-applying the boot stagger; code_graph_stats answers from its
+applying the boot wait; code_graph_stats answers from its
 three target tables; code.index_status says what the stats table holds."""
 
 from __future__ import annotations

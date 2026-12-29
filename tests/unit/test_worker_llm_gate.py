@@ -6,7 +6,7 @@
 - The supervisor runs none of their passes, and records none, while the setting holds,
   also when it takes effect while the worker waits at the model-work gate, and reads it
   again at least once a minute, so an LLM configured at runtime starts them
-  within a minute, and at most once a second. One held at boot skips its boot stagger:
+  within a minute, and at most once a second. One held at boot skips its boot wait:
   its first look comes within that wait, offset by its name. A held worker exports no
   failure streak, since it runs no pass that could end one, from the moment `none` takes
   effect: the process that applies it publishes the zero for the workers it supervises,

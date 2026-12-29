@@ -39,18 +39,19 @@ starts one asyncio task per enabled spec and owns its loop:
   when it has one, for a sharded worker on a workers pod) runs its first pass
   when that pass's interval ends, at once if it already has, plus a phase its
   name picks within 300 s, so the workers a boot finds due do not start in one
-  tick. A restart does not move the pass; the plain interval counts, not the
-  idle, behind or failed-leg wait the last pass chose. When a stop cut the last
-  pass short, the next one is due at once and resumes from its cursor (a
-  sharded worker on a workers pod with no cursor of its own starts over); when
-  a stop cut that rerun too, the worker waits its interval, so a pass that
-  keeps losing the workers lease does not stop them every few minutes. A pass
-  that did work in a private source scope records only `ok` or `failed`, at its
-  start, so a cut one waits its interval from that start. A pass an operator
-  ran (`trigger = 'manual'`) sets no due time. A worker with none waits
-  `crc32(name) % interval` seconds, a hash stable across processes and
-  restarts, so the workers do not all query ClickHouse in the same boot tick. A
-  worker with an interval under 2 s has no boot wait and starts at once.
+  tick. A restart does not move the pass; the plain interval counts, not a
+  shorter or longer wait the last pass chose (idle, behind, a failed leg's or a
+  failure's backoff). When a stop cut the last pass short, the next one is due
+  at once and resumes from its cursor (a sharded worker on a workers pod with
+  no cursor of its own starts over); when a stop cut that rerun too, the worker
+  waits its interval, so a pass that keeps losing the workers lease does not
+  stop them every few minutes. A pass that did work in a private source scope
+  records only `ok` or `failed`, at its start, so a cut one waits its interval
+  from that start. A pass an operator ran (`trigger = 'manual'`) sets no due
+  time. A worker with none waits `crc32(name) % interval` seconds, a hash
+  stable across processes and restarts, so the workers do not all query
+  ClickHouse in the same boot tick. A worker with an interval under 2 s has no
+  boot wait and starts at once.
 - **First pass due.** A worker whose output is missing runs at once instead.
   The check is the worker's own `first_pass_due` hook, or the generic rule
   derived from its `owned_tables`: due when an owned table holds no row for a
