@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 
 from scripts.gates.testsupport.fault_gate import directory_cases
-from server.core import ch, content_directory, content_load, embed_controls, org_quota, pg
+from server.core import ch, content_directory, embed_controls, org_quota, pg
 from server.knowledge.app import (
     content_capacity,
     content_metering,
@@ -264,9 +264,9 @@ async def test_the_worker_meters_stored_bytes_and_search_cpu_per_org_and_namespa
         (int(r["org_id"]), int(r["ns_id"])): int(r["n"]) for r in rows if r["metric"] == cm.CHUNKS
     } == {(a.org_id, a.ns_id): 6, (a.org_id, a2.ns_id): 2, (b.org_id, b.ns_id): 3}
     assert await store.org_chunks(c) == {a.org: 8, b.org: 3}
-    # The shard's totals: every table's bytes, the namespaces' among them, each rounded;
-    # the text written in the hour before; the hour's search CPU.
-    load = await content_load.read(c)
+    # The shard's totals on its row: every table's bytes, the namespaces' among them, each
+    # rounded; the text written in the hour before; the hour's search CPU.
+    load = (await content_directory.loads())[shard]
     assert sum(stored.values()) <= load.stored_bytes <= 1.01 * parts
     written = sum(len(f"text number {i} ".encode()) * 20 for n in (6, 2, 3) for i in range(n))
     assert (load.written_bytes, load.search_cpu_us) == (written, sum(cpu.values()))

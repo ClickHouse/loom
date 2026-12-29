@@ -271,7 +271,7 @@ def _cmd_status(_args: argparse.Namespace) -> int:
     async def _run(_ch: Any) -> int:
         from server.knowledge.app import content_capacity
 
-        print(json.dumps((await content_capacity.status()).as_dict(), indent=2))
+        print(json.dumps((await content_capacity.status()).as_dict(), indent=2, default=str))
         return 0
 
     return run_connected(_run, org_free=reads("reads the content shards' load"))

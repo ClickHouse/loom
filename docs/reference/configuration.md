@@ -1304,14 +1304,12 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_ORPHAN_CHUNK_MIN_AGE_SECONDS` | `int` | `3600` |  | Seconds a no-row source's chunks must have aged before a delete retires them (a first write's are younger); never less than an ingest pass plus 5 minutes of clock skew. |
 | `LOOM_KNOWLEDGE_SECRET_POLICY_DEFAULT` | `'redact' \| 'hold' \| 'refuse'` | `'redact'` | live | What a document write does with a credential-shaped value in its text when its source sets no secret policy: redact masks it, hold seals it apart and leaves a placeholder that agent reads never serve, refuse stores no such document. |
 
-### Target-bytes: placement counts its free bytes against them
-
-Bytes a content shard is registered to hold when `loom content shard add` names no
+### Content shards (Postgres authority)
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_CONTENT_SHARD_TARGET_BYTES` | `int` | `3675000000000` | live | (docs/architecture/content-directory.md#placement-at-creation). The default, 10^9 chunks at 3,675 B a chunk, is an estimate, not yet measured on a shard. |
-| `LOOM_CONTENT_SHARD_CHUNKS` | `int` | `1000000000` | live | Chunks a content shard holds: an org whose chunks pass a tenth of them while it has chunks on pooled shards is reported for dedicated shards by `loom doctor` and `loom content status` (docs/architecture/content-directory.md#dedicated-shards). The default is an estimate, not yet measured on a shard. |
+| `LOOM_CONTENT_SHARD_TARGET_BYTES` | `int` | `3675000000000` | live | Bytes a content shard is registered to hold when `loom content shard add` names no `--target-bytes`: placement weighs the bytes it stores against them (docs/architecture/content-directory.md#placement-at-creation). The default, 10^9 chunks at 3,675 B a chunk, is an estimate, not yet measured on a shard. |
+| `LOOM_CONTENT_SHARD_CHUNKS` | `int` | `1000000000` | live | Chunks a content shard holds: an org whose chunks pass a tenth of them while it has chunks on pooled shards is reported for dedicated shards by `loom content status`, and by `loom doctor` while it has none (docs/architecture/content-directory.md#dedicated-shards). The default is an estimate, not yet measured on a shard. |
 | `LOOM_CONTENT_MODEL_SWITCHES` | `int` | `4` |  | Content namespaces of the cell that change embedding model at once (docs/architecture/content-shards.md#a-change-of-model): each holds both models' vectors and codes on its shards until its switch ends. |
 | `LOOM_CONTENT_WRITER_LEASE_TTL_SECONDS` | `int` | `30` |  | Seconds a content writer's lease lives past its last renewal (docs/architecture/content-writers.md#leases): a holder renews every sixth of it, counts itself lost past half of it, and a take after a holder's loss waits it plus the send bound before its first insert. |
 | `LOOM_CONTENT_WRITER_BATCH_SECONDS` | `float` | `10.0` | live | Seconds from a content writer's first queued change to the batch that writes it; a synchronous write is a batch of its own at once (docs/architecture/content-writers.md#where-writers-run). |

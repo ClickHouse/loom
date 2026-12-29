@@ -36,7 +36,6 @@ so no namespace gets a row until a deployment's switch to content shards registe
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import math
 import re
@@ -393,6 +392,20 @@ async def writing() -> AsyncIterator[Writing]:
     await pg_generations.notify(w.notices)
 
 
+def check_warehouse(
+    name: str, writer: str, search: str, search_replicas: tuple[int, int] = (1, 1)
+) -> None:
+    """Refuse a warehouse `register_warehouse` refuses: no name, a service endpoint not
+    `host:port`, or search replicas not at least 1 with the most no fewer."""
+    if not name:
+        raise ShardRefused("a warehouse needs a name")
+    if not (_endpoint(writer) and _endpoint(search)):
+        raise ShardRefused("a warehouse service's endpoint is host:port")
+    least, most = search_replicas
+    if not 1 <= least <= most:
+        raise ShardRefused("a search service's replicas are at least 1, the most no fewer")
+
+
 async def register_warehouse(
     w: Writing,
     name: str,
@@ -408,13 +421,8 @@ async def register_warehouse(
     names its one endpoint in both, and its one service's replicas. `cloud_service` names
     the ClickHouse Cloud service whose backups hold the warehouse; without one, Loom backs
     up its shards."""
-    if not name:
-        raise ShardRefused("a warehouse needs a name")
-    if not (_endpoint(writer) and _endpoint(search)):
-        raise ShardRefused("a warehouse service's endpoint is host:port")
+    check_warehouse(name, writer, search, search_replicas)
     least, most = search_replicas
-    if not 1 <= least <= most:
-        raise ShardRefused("a search service's replicas are at least 1, the most no fewer")
     await w.conn.execute(
         "INSERT INTO loom.content_warehouses "
         "(warehouse, services, search_replicas_min, search_replicas_max, cloud_service) "
@@ -427,10 +435,6 @@ async def register_warehouse(
     )
     await w.bump("", REGISTRY_KIND)
     return Warehouse(name, writer, search, (least, most), cloud_service)
-
-
-def _shard_place(row: Mapping[str, Any]) -> tuple[str, str, str]:
-    return str(row["kind"]), str(row["org"]), str(row["database"])
 
 
 def check_shard(
@@ -475,7 +479,8 @@ async def register_shard(
     others = await w.conn.fetch(
         "SELECT kind, org, database FROM loom.content_shards WHERE warehouse = $1", warehouse
     )
-    check_shard(kind, org, database, target_bytes, [_shard_place(r) for r in others])
+    places = [(r["kind"], r["org"], r["database"]) for r in others]
+    check_shard(kind, org, database, target_bytes, places)
     shard_id = await w.conn.fetchval(
         "INSERT INTO loom.content_shards (org, shard, kind, warehouse, database, target_bytes) "
         "VALUES ($1, nextval('loom.content_shard_ids'), $2, $3, $4, $5) RETURNING shard",
@@ -525,63 +530,58 @@ def check_shard_for(shard: Shard, org: str) -> None:
 
 async def _pick(conn: Any, org: str, named: int | None) -> Shard:
     """The shard a new namespace of `org` goes to: `named` when given, else of the org's
-    dedicated shards, or of the pooled ones when it has none, the one with the most free
-    capacity (`content_load.by_free_capacity`). Never another org's dedicated shard."""
+    dedicated shards, or of the pooled ones when it has none, one with free capacity
+    (`content_load.by_free_capacity`), by the totals the metering worker recorded on their
+    rows. Never another org's dedicated shard."""
     if named is not None:
         shard = await _registered_shard(conn, named)
         check_shard_for(shard, org)
         return shard
     rows = await conn.fetch(
-        f"SELECT {_SHARD_COLUMNS} FROM loom.content_shards "
+        f"SELECT {_SHARD_COLUMNS}, {_LOAD_COLUMNS} FROM loom.content_shards "
         "WHERE state = 'active' AND (org = $1 OR kind = 'pooled') ORDER BY shard",
         org,
     )
-    shards = [_shard(r) for r in rows]
-    candidates = [s for s in shards if s.kind == "dedicated"] or shards
+    shards = [(_shard(r), _load(r)) for r in rows]
+    candidates = [c for c in shards if c[0].kind == "dedicated"] or shards
     if not candidates:
         raise ShardRefused("no active content shard is registered")
-    if len(candidates) == 1:
-        return candidates[0]
-    loads = await _loads(conn, candidates)
-    ranked = content_load.by_free_capacity([(s.shard, s.target_bytes, load) for s, load in loads])
-    return next(s for s in candidates if s.shard == ranked[0])
+    return content_load.by_free_capacity([(s, s.target_bytes, load) for s, load in candidates])
 
 
-async def _load(shard: Shard, warehouse: Warehouse | None) -> content_load.Load:
-    """`shard`'s newest totals, on the writer service of its `warehouse`, which takes the
-    reads a placement decides by."""
-    if warehouse is None:
-        raise NamespaceNotPlaced("a content shard names a warehouse not registered")
-    return await content_load.read(await ch.content_shard_client(*writer_route(shard, warehouse)))
+_LOAD_COLUMNS = "metered_hour, stored_bytes, written_bytes, search_cpu_us"
 
 
-async def _loads(conn: Any, shards: Sequence[Shard]) -> list[tuple[Shard, content_load.Load]]:
-    """The newest totals of each of `shards`, read side by side (`_load`), their warehouses'
-    rows read in the caller's transaction `conn`, as the held-id check reads them. A shard
-    that does not answer is passed over, since the held-id check would refuse it; when none
-    answers, the first one's failure raises."""
-    rows = await conn.fetch(
-        f"SELECT {_WAREHOUSE_COLUMNS} FROM loom.content_warehouses "
-        "WHERE warehouse = ANY($1::text[])",
-        sorted({s.warehouse for s in shards}),
+def _load(row: Mapping[str, Any]) -> content_load.Load | None:
+    if row["metered_hour"] is None:
+        return None
+    return content_load.Load(
+        row["metered_hour"],
+        int(row["stored_bytes"]),
+        int(row["written_bytes"]),
+        int(row["search_cpu_us"]),
     )
-    warehouses = {w.name: w for w in map(_warehouse, rows)}
-    found = await asyncio.gather(
-        *(_load(s, warehouses.get(s.warehouse)) for s in shards), return_exceptions=True
+
+
+async def record_load(shard_id: int, load: content_load.Load) -> None:
+    """Record `load` as shard `shard_id`'s totals, which placement reads; an older hour's
+    never replaces a newer one's. The registry carries no totals, so its generation stays."""
+    await pg.execute_in_transaction(
+        "UPDATE loom.content_shards SET metered_hour = $2, stored_bytes = $3, "
+        "written_bytes = $4, search_cpu_us = $5 "
+        "WHERE shard = $1 AND (metered_hour IS NULL OR metered_hour <= $2)",
+        shard_id,
+        load.hour,
+        load.stored_bytes,
+        load.written_bytes,
+        load.search_cpu_us,
     )
-    loads: list[tuple[Shard, content_load.Load]] = []
-    for shard, load in zip(shards, found, strict=True):
-        if isinstance(load, BaseException):
-            log.warning(
-                "content placement: shard %d passed over, its load unread: %s",
-                shard.shard,
-                log_value(load),
-            )
-        else:
-            loads.append((shard, load))
-    if not loads:
-        raise next(e for e in found if isinstance(e, BaseException))
-    return loads
+
+
+async def loads() -> dict[int, content_load.Load]:
+    """Each metered shard's recorded totals, by shard."""
+    rows = await pg.fetch(f"SELECT shard, {_LOAD_COLUMNS} FROM loom.content_shards")
+    return {int(r["shard"]): load for r in rows if (load := _load(r)) is not None}
 
 
 async def _draw(conn: Any, sequence: str, count: int) -> list[int]:

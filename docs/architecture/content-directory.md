@@ -72,9 +72,9 @@ unregistered name (`pg_registry.autoregister`) or as a document source's mirror
 `content_placement.place_on_creation`, which calls `place`:
 
 1. It draws `ns_id`, and `org_id` for an org with none.
-2. It picks the shard: of the org's dedicated shards if it has any, else of the pooled
-   ones, the active shard with the most free capacity. It never picks another org's
-   dedicated shard, and a placement or a move that names one raises `ShardRefused`.
+2. It picks the shard: of the org's dedicated shards if it has any, else of the pooled ones,
+   the active shard with the most free capacity. It never picks another org's dedicated
+   shard, and a placement or a move that names one raises `ShardRefused`.
 3. It refuses ids the shard's `placement` already holds.
 4. It inserts the directory row, `active` at generation 1 under the content model
    (`settings.content_model()`), and a released row in
@@ -90,17 +90,19 @@ unregistered name (`pg_registry.autoregister`) or as a document source's mirror
    and a read finds the namespace empty meanwhile.
 
 Free capacity comes from the totals the [metering worker](content-shards.md#metering)
-writes once an hour on each shard, under `org_id` and `ns_id` 0
-(`server/core/content_load.py`): the bytes on disk of its tables' rows, the text bytes its
-writers wrote in the hour before, and the CPU of the newest hour of its search service's
-statements. With more than one candidate, step 2 reads each one's newest totals by key, side
-by side on the writer services. A shard's use is the largest of three fractions: its stored
-bytes over its target size (`target_bytes`), and its shares of the candidates' written
-bytes and of their search CPU. The least used shard takes the namespace, the lowest id on a
-tie, so while no shard is metered the first registered takes every new namespace, and a
-shard registered beside busy ones takes the new namespaces until it carries its share. A
-candidate that does not answer is passed over, since step 3 would refuse it; when none
-answers, the creation answers 503.
+records once an hour on each shard's `loom.content_shards` row
+(`content_directory.record_load`): the bytes on disk of its tables' rows, the text bytes its
+namespaces wrote in the hour before, and the CPU of the newest hour of its search service's
+statements. Step 2 reads them with the candidates' rows, in the creating transaction, so a
+creation reaches no shard but the one it picks. A shard's use is the largest of its shares
+of the metered candidates' stored bytes, written bytes and search CPU, each over its share
+of their target bytes (`target_bytes`), so 1 is its fair share of each; a shard not yet
+metered counts as 1 (`server/core/content_load.py`). Two candidates are drawn at random,
+from those under their target size while any is, and the less used takes the namespace. The
+totals change once an hour, so a choice by the least used alone would send every namespace
+created in that hour to one shard; two drawn spread them, and the more used of the two never
+takes it. While no candidate is metered, nothing tells them apart, and the first registered
+takes the namespace.
 
 Step 3 reads the chosen shard inside the creating transaction, while the registry row's lock
 is held. So a creation needs that shard to answer: while it does not, a registration, a
@@ -121,13 +123,14 @@ loom content shard add --dedicated --org acme --warehouse acme-1 --database acme
   --writer acme-1-writer:9440 --search acme-1-search:9440 --apply
 ```
 
-The command (`server/knowledge/app/content_shard_add.py`) checks the shard against the
-registry as `register_shard` would, registers the warehouse with `register_warehouse` when
-it is new (`--writer`, `--search`, `--cloud-service`), makes the shard's tables on the
-writer service and registers the shard last, `active`, at `--target-bytes` or else
-`content_shard_target_bytes`. No namespace is placed on the shard before its tables exist,
-and a run that stopped midway is run again as it was. Without `--dedicated` it registers a
-pooled shard. It is a dry run until `--apply`.
+The command (`server/knowledge/app/content_shard_add.py`) checks a new warehouse and the
+shard against the registry as `register_warehouse` and `register_shard` would, registers the
+warehouse when it is new (`--writer`, `--search`, `--cloud-service`), makes the shard's
+tables on the writer service and registers the shard last, `active`, at `--target-bytes` or
+else `content_shard_target_bytes`. No namespace is placed on the shard before its tables
+exist, and a run that stopped midway is run again as it was. Without `--dedicated` it
+registers a pooled shard. It is a dry run until `--apply`: the dry run prints what it would
+register, the warehouse's services included, and refuses what `--apply` would.
 
 From then on the org's new namespaces start on its dedicated shards, and no other org's
 namespace is placed on them or moved to them. Its namespaces placed before stay where they
@@ -135,12 +138,14 @@ are.
 
 The metering worker writes each namespace's chunks, its `segments` rows, beside its stored
 bytes. `loom content status` (`server/knowledge/app/content_capacity.py`) prints each shard
-no restore replaced with its kind, org, state, target size and newest totals, and the orgs
+no restore replaced with its kind, org, state, target size and recorded totals, and the orgs
 whose chunks over every shard that answered pass a tenth of a shard's while they hold chunks
-on pooled shards, the most first. `loom doctor` warns of each such org in its
-`content_capacity` line, and of a shard that did not answer, whose chunks it does not count.
-Both read what the worker last metered, so they lag a namespace's growth by at most an hour
-and a pass.
+on pooled shards, the most first, each with the active dedicated shards it has.
+`loom doctor` warns of each such org with no dedicated shard in its `content_capacity`
+line, and of a shard that did not answer, whose chunks it does not count. An org that has
+dedicated shards needs no more for its namespaces on pooled shards, so the doctor leaves it
+out. Both read what the worker last metered, so they lag a namespace's growth by at most an
+hour and a pass.
 
 ## The shards' `placement` rows
 

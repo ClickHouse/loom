@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import random
 import re
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -358,22 +360,26 @@ def test_a_namespaces_writer_leases_name_each_bucket() -> None:
 
 class _Conn:
     """A transaction's connection over registry rows: the statements `_pick` and
-    `register_shard` send. Every warehouse a statement names is registered with the writer
-    and search services."""
+    `register_shard` send. `loads` holds the totals recorded on a shard's row, by shard;
+    a shard with none was never metered."""
 
-    def __init__(self, shards: Sequence[Shard] = (), warehouses: Sequence[str] = ()) -> None:
+    def __init__(
+        self,
+        shards: Sequence[Shard] = (),
+        warehouses: Sequence[str] = (),
+        loads: Mapping[int, content_load.Load] | None = None,
+    ) -> None:
         self.shards = list(shards)
         self.warehouses = set(warehouses)
+        self.loads = loads or {}
         self.inserted: list[tuple[Any, ...]] = []
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
-        if "FROM loom.content_warehouses" in sql:
-            return [{**_warehouse_row([WRITER, SEARCH]), "warehouse": name} for name in args[0]]
         if "WHERE warehouse = $1" in sql:
             return [vars(s) for s in self.shards if s.warehouse == args[0]]
         assert "kind = 'pooled'" in sql
         return [
-            vars(s)
+            {**vars(s), **_load_row(self.loads.get(s.shard))}
             for s in self.shards
             if s.state == "active" and (s.org == args[0] or s.kind == "pooled")
         ]
@@ -422,89 +428,111 @@ async def test_a_pass_walks_every_shard_but_one_a_restore_replaced(
 
 
 Load = content_load.Load
+HOUR = datetime(2001, 2, 3, 4, tzinfo=UTC)
+
+
+def _load_row(load: Load | None) -> dict[str, Any]:
+    if load is None:
+        return {"metered_hour": None, "stored_bytes": 0, "written_bytes": 0, "search_cpu_us": 0}
+    return {"metered_hour": load.hour, **{k: v for k, v in vars(load).items() if k != "hour"}}
 
 
 @pytest.fixture
-def loads(monkeypatch: pytest.MonkeyPatch) -> dict[int, Load | Exception]:
-    """Each shard's newest totals as placement reads them, by shard (none read: 0), or the
-    error its read raises; the shards read are recorded under key 0."""
-    found: dict[int, Any] = {0: []}
+def no_shard_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shard choice reads Postgres alone: a candidate's ClickHouse is never reached."""
 
-    async def load(shard: Shard, warehouse: Warehouse | None) -> Load:
-        assert warehouse is not None and warehouse.name == shard.warehouse
-        found[0].append(shard.shard)
-        got = found.get(shard.shard, Load())
-        if isinstance(got, Exception):
-            raise got
-        return got
+    async def refused(*args: Any) -> Any:
+        raise AssertionError("the shard choice reached a content shard")
 
-    monkeypatch.setattr(content_directory, "_load", load)
-    return found
+    monkeypatch.setattr(content_directory.ch, "content_shard_client", refused)
 
 
-async def test_place_takes_the_orgs_dedicated_shard_first(loads: dict[int, Any]) -> None:
+async def _picks(conn: _Conn, org: str = "initech", times: int = 200) -> Counter[int]:
+    return Counter([(await content_directory._pick(conn, org, None)).shard for _ in range(times)])
+
+
+@pytest.mark.usefixtures("no_shard_reads")
+async def test_place_takes_the_orgs_dedicated_shard_first() -> None:
     conn = _Conn(SHARDS)
     assert (await content_directory._pick(conn, "acme", None)).shard == 3
-    # One candidate: no load is read.
-    assert loads[0] == []
-    # Never another org's dedicated shard: an org with none goes to a pooled one.
-    assert (await content_directory._pick(conn, "initech", None)).shard == 1
-    assert loads[0] == [1, 2]
-
-
-async def test_with_no_metering_place_takes_the_first_pooled_shard(loads: dict[int, Any]) -> None:
-    assert (await content_directory._pick(_Conn(SHARDS), "initech", None)).shard == 1
+    # Never another org's dedicated shard: an org with none goes to a pooled one, the
+    # first registered while none is metered.
+    assert await _picks(conn) == {1: 200}
     with pytest.raises(ShardRefused, match="no active content shard"):
         await content_directory._pick(_Conn(), "initech", None)
 
 
-async def test_place_takes_the_candidate_with_the_most_free_capacity(
-    loads: dict[int, Any],
-) -> None:
-    """Of the pooled shards, or of an org's dedicated shards, the least used takes the
-    namespace: by stored bytes against its target, or by its share of the writes or of the
-    search CPU."""
-    conn = _Conn(SHARDS)
-    loads[1] = Load(stored_bytes=1 << 29)
-    assert (await content_directory._pick(conn, "initech", None)).shard == 2
+@pytest.mark.usefixtures("no_shard_reads")
+async def test_place_reads_the_totals_recorded_on_the_candidates_rows() -> None:
+    """Of the pooled shards, or of an org's dedicated shards, the more used of two never
+    takes the namespace: by stored bytes, written bytes or search CPU."""
+    loads = {1: Load(HOUR, stored_bytes=1 << 29), 2: Load(HOUR, stored_bytes=1 << 28)}
+    assert await _picks(_Conn(SHARDS, loads=loads)) == {2: 200}
     # Shard 2 holds less, but takes nine tenths of the writes.
-    loads[2] = Load(stored_bytes=1 << 28, written_bytes=900)
-    loads[1] = Load(stored_bytes=1 << 29, written_bytes=100)
-    assert (await content_directory._pick(conn, "initech", None)).shard == 1
+    loads[2] = Load(HOUR, stored_bytes=1 << 28, written_bytes=900)
+    loads[1] = Load(HOUR, stored_bytes=1 << 29, written_bytes=100)
+    assert await _picks(_Conn(SHARDS, loads=loads)) == {1: 200}
     # And the search CPU counts as the writes do.
-    loads[2] = Load(stored_bytes=1 << 28, search_cpu_us=10)
-    loads[1] = Load(stored_bytes=1 << 28, search_cpu_us=90)
-    assert (await content_directory._pick(conn, "initech", None)).shard == 2
+    loads[2] = Load(HOUR, stored_bytes=1 << 28, search_cpu_us=10)
+    loads[1] = Load(HOUR, stored_bytes=1 << 28, search_cpu_us=90)
+    assert await _picks(_Conn(SHARDS, loads=loads)) == {2: 200}
     dedicated = (*SHARDS, _shard(5, "dedicated", "acme", "w2"))
-    loads[3] = Load(stored_bytes=1 << 29)
-    assert (await content_directory._pick(_Conn(dedicated), "acme", None)).shard == 5
+    loads[3] = Load(HOUR, stored_bytes=1 << 29)
+    loads[5] = Load(HOUR, stored_bytes=1 << 28)
+    assert await _picks(_Conn(dedicated, loads=loads), "acme") == {5: 200}
 
 
-async def test_a_shard_whose_load_is_unread_is_passed_over(loads: dict[int, Any]) -> None:
-    """A candidate that does not answer is passed over; with none answering, the first
-    one's failure refuses the placement."""
-    loads[1] = BackendUnavailableError("shard 1 did not answer")
-    loads[2] = Load(stored_bytes=1 << 29)
-    assert (await content_directory._pick(_Conn(SHARDS), "initech", None)).shard == 2
-    loads[2] = BackendUnavailableError("shard 2 did not answer")
-    with pytest.raises(BackendUnavailableError, match="shard 1 did not answer"):
-        await content_directory._pick(_Conn(SHARDS), "initech", None)
+def _choose(candidates: Sequence[tuple[int, int, Load | None]], seed: int = 0) -> Counter[int]:
+    rng = random.Random(seed)
+    return Counter([content_load.by_free_capacity(candidates, rng) for _ in range(1000)])
 
 
-def test_a_shards_use_is_the_largest_of_its_fractions() -> None:
-    rank = content_load.by_free_capacity
-    assert rank([(2, 100, Load()), (1, 100, Load())]) == [1, 2]
-    assert rank([(1, 100, Load(stored_bytes=60)), (2, 100, Load(stored_bytes=40))]) == [2, 1]
-    # 50 of 100 is fuller than 60 of 1,000.
-    assert rank([(1, 100, Load(stored_bytes=50)), (2, 1000, Load(stored_bytes=60))]) == [2, 1]
-    # Three quarters of the writes outweigh six tenths of the target.
-    busy = Load(stored_bytes=10, written_bytes=3)
-    assert rank([(1, 100, busy), (2, 100, Load(stored_bytes=60, written_bytes=1))]) == [2, 1]
-    cpu = Load(stored_bytes=10, search_cpu_us=3)
-    assert rank([(1, 100, cpu), (2, 100, Load(stored_bytes=60, search_cpu_us=1))]) == [2, 1]
-    # A shard past its target is the fullest whatever the others' shares.
-    full = Load(stored_bytes=120)
-    assert rank([(1, 100, full), (2, 100, Load(written_bytes=1, search_cpu_us=1))]) == [2, 1]
+def test_each_measure_counts_against_its_fair_share_however_many_candidates() -> None:
+    """Ten shards half full and a new one: the new one takes a share of the namespaces
+    while it carries less than its share of the writes, and none once it carries 40% of
+    them; with two, a shard's bytes and writes weigh alike, each over its fair share."""
+    half = Load(HOUR, stored_bytes=50, written_bytes=6)
+    old = [(n, 100, half) for n in range(1, 11)]
+    picks = _choose([*old, (11, 100, Load(HOUR, written_bytes=6))])
+    assert 0 < picks[11] < 1000
+    assert _choose([*old, (11, 100, Load(HOUR, written_bytes=40))])[11] == 0
+    # 50 of 100 is fuller than 60 of 1,000: each one's bytes over its target's share.
+    assert _choose([(1, 100, Load(HOUR, 50)), (2, 1000, Load(HOUR, 60))]) == {2: 1000}
+    # Nine tenths of the writes outweigh 60 of the 70 stored bytes.
+    busy = Load(HOUR, stored_bytes=10, written_bytes=9)
+    assert _choose([(1, 100, busy), (2, 100, Load(HOUR, 60, written_bytes=1))]) == {2: 1000}
+    cpu = Load(HOUR, stored_bytes=10, search_cpu_us=9)
+    assert _choose([(1, 100, cpu), (2, 100, Load(HOUR, 60, search_cpu_us=1))]) == {2: 1000}
+
+
+def test_a_shard_past_its_target_is_passed_over_while_another_has_room() -> None:
+    """Shard 1, full, is the less used by its shares, since the others take every write."""
+    full = Load(HOUR, stored_bytes=100)
+    busy = Load(HOUR, stored_bytes=90, written_bytes=99)
+    assert set(_choose([(1, 100, full), (2, 100, busy), (3, 100, busy)])) == {2, 3}
+    # With none under its target, the least used of the two drawn.
+    over = Load(HOUR, stored_bytes=150)
+    assert _choose([(1, 100, full), (2, 100, over)]) == {1: 1000}
+
+
+def test_an_hours_creations_spread_over_the_shards_and_never_reach_the_most_used() -> None:
+    """The same totals all hour: two drawn at random, so the least used takes most, not
+    all, and the most used none; ties go either way."""
+    loads = [(n, 100, Load(HOUR, stored_bytes=10 * n)) for n in range(1, 5)]
+    picks = _choose(loads)
+    assert picks[1] > picks[2] > picks[3] > 0 and picks[4] == 0
+    even = _choose([(n, 100, Load(HOUR)) for n in range(1, 4)])
+    assert set(even) == {1, 2, 3}
+
+
+def test_a_shard_never_metered_counts_as_its_fair_share() -> None:
+    """Neither empty nor full: a shard the worker has not yet metered wins against one
+    over its share and loses against one under it; with no shard metered, the first
+    registered takes every namespace."""
+    over, under = Load(HOUR, written_bytes=9), Load(HOUR, written_bytes=1)
+    picks = _choose([(1, 100, None), (2, 100, over), (3, 100, under)])
+    assert picks[2] == 0 and 0 < picks[1] < picks[3]
+    assert _choose([(n, 100, None) for n in range(1, 4)]) == {1: 1000}
 
 
 async def test_place_and_a_move_refuse_another_orgs_dedicated_shard() -> None:
@@ -1090,7 +1118,6 @@ def test_only_the_directory_module_writes_the_directory_tables() -> None:
 # until it is pinned here with the role its statements need.
 CALLER_ROLES = {
     ("server/core/content_directory.py", "_refuse_held"): "writer",
-    ("server/core/content_directory.py", "_load"): "writer",
     ("server/core/content_directory.py", "writer_client"): "writer",
     ("server/core/content_directory.py", "search_client"): "search",
     ("server/core/content_placement.py", "insert_placement"): "writer",
@@ -1103,7 +1130,7 @@ CALLER_ROLES = {
     ("server/erasure/app/org_delete_content.py", "_drop_dedicated"): "writer",
     ("server/erasure/app/org_delete_content.py", "_pooled_dropped"): "writer",
     ("server/knowledge/app/content_backups.py", "back_up"): "writer",
-    ("server/knowledge/app/content_capacity.py", "_read"): "writer",
+    ("server/knowledge/app/content_capacity.py", "_org_chunks"): "writer",
     ("server/knowledge/app/content_shard_add.py", "add"): "writer",
     ("server/knowledge/app/content_cutover.py", "_cutover_namespace"): "writer",
     ("server/erasure/app/content_masking.py", "mask_shard"): "writer",
@@ -1170,7 +1197,6 @@ _RAW = {"content_shard_client", "ContentShardClient", "apply_at"}
 RAW_CLIENTS = {
     ("server/core/ch.py", "content_shard_client"),
     ("server/core/content_directory.py", "_refuse_held"),
-    ("server/core/content_directory.py", "_load"),
     ("server/core/content_directory.py", "writer_client"),
     ("server/core/content_directory.py", "search_client"),
     # A warehouse's writer service, before a restore names a shard on it.

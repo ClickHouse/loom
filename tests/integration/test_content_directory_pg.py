@@ -25,7 +25,6 @@ import pytest
 from server.core import (
     ch,
     content_directory,
-    content_load,
     content_placement,
     leases,
     namespace_creation,
@@ -34,9 +33,9 @@ from server.core import (
     pg_registry,
 )
 from server.core.content_directory import NamespaceNotPlaced, ShardRefused
+from server.core.content_load import Load
 from server.core.errors import ErasureRunningError
 from server.knowledge.app import content_shard_add
-from server.knowledge.store import content_metering as store
 from server.knowledge.store import pg_knowledge_mirrors
 from server.settings import settings
 from tests.integration._content_shards import SEARCH_REPLICAS, Shards, own_shards
@@ -214,7 +213,7 @@ async def test_shard_add_registers_a_new_warehouse_the_shards_tables_and_the_sha
     shard = 0
     try:
         run = await content_shard_add.plan(warehouse, database, org=org, writer=shards.writer)
-        assert (run.kind, run.org, run.new_warehouse, run.shard, run.target_bytes) == (
+        assert (run.kind, run.org, run.registers_warehouse, run.shard, run.target_bytes) == (
             "dedicated",
             org,
             True,
@@ -236,7 +235,7 @@ async def test_shard_add_registers_a_new_warehouse_the_shards_tables_and_the_sha
         # Every table the fixture's shards have, which the content migrations made.
         assert await _tables(shard) == await _tables(shards.pooled[0])
         again = await content_shard_add.plan(warehouse, database, org=org)
-        assert (again.shard, again.new_warehouse) == (shard, False)
+        assert (again.shard, again.registers_warehouse) == (shard, False)
         assert await content_shard_add.add(again) == again
         assert (
             len(
@@ -259,35 +258,71 @@ async def test_shard_add_registers_a_new_warehouse_the_shards_tables_and_the_sha
         await _drop_database(shards, database)
 
 
-async def _totals(shard: int, hour: datetime, **metrics: int) -> None:
-    client = await content_directory.writer_client(shard)
-    rows = [store.row(0, 0, "", "", metric, n, hour=hour) for metric, n in metrics.items()]
-    await client.insert("metering", rows)
-
-
-async def test_a_new_namespace_goes_on_the_pooled_shard_with_the_most_free_capacity(
+async def test_a_new_namespace_goes_on_a_pooled_shard_with_free_capacity(
     shards: Shards,
 ) -> None:
-    """Each pooled shard's use is the largest of its stored bytes over its target and its
-    shares of the pooled shards' written bytes and search CPU, at the newest hour of its
-    totals; the least used takes the namespace."""
+    """Placement reads the totals the metering worker recorded on the shards' rows: of two
+    pooled shards the more used never takes the namespace, by stored bytes against its
+    target, its share of the written bytes or of the search CPU; a record of an older hour
+    never replaces a newer one's."""
     a, b = shards.pooled
     hour = datetime(2001, 2, 3, 4, tzinfo=UTC)
     target = (await content_directory.get_shard(a)).target_bytes
-    # An older hour, which would fill b, is not read.
-    await _totals(b, hour - timedelta(hours=1), **{content_load.STORED: target})
-    await _totals(a, hour, **{content_load.STORED: target // 2})
-    await _totals(b, hour, **{content_load.STORED: target // 4})
+    await content_directory.record_load(a, Load(hour, target // 2))
+    await content_directory.record_load(b, Load(hour, target // 4))
+    # An older hour's, which would fill b, is not recorded over the newer.
+    await content_directory.record_load(b, Load(hour - timedelta(hours=1), target))
+    assert await content_directory.loads() == {
+        a: Load(hour, target // 2),
+        b: Load(hour, target // 4),
+    }
     org = unique_org("cd-capacity")
     assert (await _place(org, "stored")).shard_ids() == (b,)
     # b writes nine tenths of the bytes written: a, half full, takes the next.
-    await _totals(a, hour, **{content_load.WRITTEN: 100})
-    await _totals(b, hour, **{content_load.WRITTEN: 900})
+    await content_directory.record_load(a, Load(hour, target // 2, written_bytes=100))
+    await content_directory.record_load(b, Load(hour, target // 4, written_bytes=900))
     assert (await _place(org, "written")).shard_ids() == (a,)
     # a runs 95% of the search CPU.
-    await _totals(a, hour, **{content_load.SEARCH_CPU: 950})
-    await _totals(b, hour, **{content_load.SEARCH_CPU: 50})
+    await content_directory.record_load(a, Load(hour, target // 2, search_cpu_us=950))
+    await content_directory.record_load(b, Load(hour, target // 4, search_cpu_us=50))
     assert (await _place(org, "searched")).shard_ids() == (b,)
+
+
+async def test_a_candidate_that_stalls_holds_no_creation_up(shards: Shards) -> None:
+    """A pooled shard whose writer service takes connections and never answers: creations
+    beside it finish at once, since the choice reads the candidates' rows in Postgres and
+    only the shard chosen is reached."""
+
+    async def stall(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await asyncio.Event().wait()
+
+    server = await asyncio.start_server(stall, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    prefix = shards.databases[0].rpartition("_")[0]
+    stalled = 0
+    try:
+        async with content_directory.writing() as w:
+            warehouse = f"{prefix}-stalled"
+            await content_directory.register_warehouse(
+                w, warehouse, f"127.0.0.1:{port}", f"127.0.0.1:{port}"
+            )
+            stalled = await content_directory.register_shard(
+                w, "pooled", "", warehouse, f"{prefix}_stalled", 1 << 40
+            )
+        hour = datetime(2001, 2, 3, 4, tzinfo=UTC)
+        for shard, stored in ((stalled, 1 << 39), *((s, 1 << 30) for s in shards.pooled)):
+            await content_directory.record_load(shard, Load(hour, stored))
+        org = unique_org("cd-stalled")
+        async with asyncio.timeout(10):
+            placed = [await _place(org, f"team-{n}") for n in range(6)]
+        assert {e.shard_ids() for e in placed} <= {(s,) for s in shards.pooled}
+    finally:
+        if stalled:
+            await shards.fetch(
+                "UPDATE loom.content_shards SET state = 'closed' WHERE shard = $1", stalled
+            )
+        server.close()
+        await server.wait_closed()
 
 
 async def test_ids_carry_the_cells_number_and_are_never_reused(

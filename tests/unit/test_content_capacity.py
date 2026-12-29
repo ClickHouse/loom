@@ -1,10 +1,12 @@
 """The operator's status of the content shards (server/knowledge/app/content_capacity.py) and
 its `loom doctor` line, with no stores: the orgs past a tenth of a shard's chunks while they
-hold chunks on pooled shards, each shard's newest totals, a shard that does not answer, and
-the doctor's grades. tests/integration/test_content_metering_pg.py reads a metered shard."""
+hold chunks on pooled shards, those with dedicated shards left out of the doctor's line,
+each shard's recorded totals, a shard that does not answer, and the doctor's grades.
+tests/integration/test_content_metering_pg.py reads a metered shard."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -18,6 +20,8 @@ from server.knowledge.app import content_capacity
 from server.knowledge.app.content_capacity import OrgChunks
 from server.settings import settings
 
+HOUR = datetime(2001, 2, 3, 4, tzinfo=UTC)
+
 
 @pytest.fixture(autouse=True)
 def tenth(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -25,32 +29,41 @@ def tenth(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "content_shard_chunks", 1000)
 
 
+def _shard(shard: int, kind: str = "pooled", org: str = "", state: str = "active") -> Shard:
+    return Shard(shard, kind, org, f"w{shard}", f"db{shard}", state, 1 << 30)
+
+
 def test_an_org_past_a_tenth_of_a_shard_with_chunks_on_pooled_shards_is_due() -> None:
     """Chunks sum over every shard, a dedicated one's too; an org at the tenth, or past it
-    with none on a pooled shard, is not due; the most chunks first."""
+    with none on a pooled shard, is not due; each names its active dedicated shards; the
+    most chunks first."""
     chunks = {
         1: {"acme": 60, "globex": 100, "initech": 30, "umbrella": 5},
         2: {"acme": 50, "initech": 200},
         3: {"hooli": 500},
         4: {"umbrella": 400},
     }
-    assert content_capacity.dedicated_chunks() == 100
-    assert content_capacity.due(chunks, pooled=[1, 2]) == [
-        OrgChunks("umbrella", 405, 5),
-        OrgChunks("initech", 230, 230),
-        OrgChunks("acme", 110, 110),
+    shards = [
+        _shard(1),
+        _shard(2),
+        _shard(3, "dedicated", "hooli"),
+        _shard(4, "dedicated", "umbrella"),
+        _shard(5, "dedicated", "acme", state="closed"),
     ]
-    assert content_capacity.due({}, pooled=[1]) == []
-
-
-def _shard(shard: int, kind: str = "pooled", org: str = "", state: str = "active") -> Shard:
-    return Shard(shard, kind, org, f"w{shard}", f"db{shard}", state, 1 << 30)
+    assert content_capacity.dedicated_chunks() == 100
+    assert content_capacity.due(chunks, shards) == [
+        OrgChunks("umbrella", 405, 5, 1),
+        OrgChunks("initech", 230, 230, 0),
+        OrgChunks("acme", 110, 110, 0),
+    ]
+    assert content_capacity.due({}, shards) == []
 
 
 @pytest.fixture
 def shards(monkeypatch: pytest.MonkeyPatch) -> dict[int, Any]:
-    """Shards 1 and 2 pooled, 3 dedicated to acme and 4 replaced; what each one's read
-    answers, by shard, or the error it raises."""
+    """Shards 1 and 2 pooled, 3 dedicated to acme and 4 replaced, with the totals recorded
+    on 1 and 3; each org's chunks a shard's read answers, by shard, or the error it
+    raises."""
     registered = {
         1: _shard(1),
         2: _shard(2),
@@ -58,22 +71,26 @@ def shards(monkeypatch: pytest.MonkeyPatch) -> dict[int, Any]:
         4: _shard(4, state=REPLACED),
     }
     answers: dict[int, Any] = {
-        1: (Load(10, 2, 3), {"acme": 80, "globex": 20}),
+        1: {"acme": 80, "globex": 20, "initech": 150},
         2: BackendUnavailableError("shard 2 did not answer"),
-        3: (Load(500), {"acme": 40}),
+        3: {"acme": 40},
     }
 
     async def registry() -> content_directory._Registry:
         return content_directory._Registry(0, 0.0, registered, {})
 
-    async def read(shard: Shard) -> Any:
+    async def loads() -> dict[int, Load]:
+        return {1: Load(HOUR, 10, 2, 3), 3: Load(HOUR, 500), 4: Load(HOUR, 9)}
+
+    async def org_chunks(shard: Shard) -> Any:
         found = answers[shard.shard]
         if isinstance(found, Exception):
             raise found
         return found
 
     monkeypatch.setattr(content_directory, "registry", registry)
-    monkeypatch.setattr(content_capacity, "_read", read)
+    monkeypatch.setattr(content_directory, "loads", loads)
+    monkeypatch.setattr(content_capacity, "_org_chunks", org_chunks)
     return answers
 
 
@@ -82,44 +99,52 @@ async def test_the_status_names_each_shard_its_load_and_the_orgs_due(
 ) -> None:
     found = await content_capacity.status()
     assert [(s.shard, s.kind, s.org, s.load) for s in found.shards] == [
-        (1, "pooled", "", Load(10, 2, 3)),
+        (1, "pooled", "", Load(HOUR, 10, 2, 3)),
         (2, "pooled", "", None),
-        (3, "dedicated", "acme", Load(500)),
+        (3, "dedicated", "acme", Load(HOUR, 500)),
     ]
     assert (found.dedicated_chunks, found.due, found.unread) == (
         100,
-        [OrgChunks("acme", 120, 80)],
+        [OrgChunks("initech", 150, 150, 0), OrgChunks("acme", 120, 80, 1)],
         [2],
     )
     as_dict: Any = found.as_dict()
     assert as_dict["shards"][0]["load"] == {
+        "hour": HOUR,
         "stored_bytes": 10,
         "written_bytes": 2,
         "search_cpu_us": 3,
     }
-    assert as_dict["due"] == [{"org": "acme", "chunks": 120, "pooled_chunks": 80}]
+    assert as_dict["due"][1] == {
+        "org": "acme",
+        "chunks": 120,
+        "pooled_chunks": 80,
+        "dedicated_shards": 1,
+    }
 
 
-async def test_the_findings_warn_of_each_org_due_and_each_shard_unread(
+async def test_the_findings_warn_of_each_org_due_with_no_dedicated_shard_and_each_unread(
     shards: dict[int, Any],
 ) -> None:
+    """acme, past the tenth with dedicated shard 3, is left out: its new namespaces start
+    there."""
     found = await content_capacity.findings()
-    assert [grade for grade, _ in found] == ["WARN", "WARN"]
-    assert "org acme holds 120 chunks" in found[0][1]
-    assert "80 of them on pooled shards" in found[0][1]
-    assert "loom content shard add --dedicated --org acme" in found[0][1]
-    assert found[1][1].startswith("content shards 2 did not answer")
-    shards[2] = (Load(), {})
-    shards[1] = (Load(), {"acme": 10})
+    assert len(found) == 2
+    assert "org initech holds 150 chunks" in found[0]
+    assert "150 of them on pooled shards" in found[0]
+    assert "loom content shard add --dedicated --org initech" in found[0]
+    assert found[1].startswith("content shards 2 did not answer")
+    shards[2] = {}
+    shards[1] = {"initech": 10}
     assert await content_capacity.findings() == []
 
 
 def _doctor_line(
-    monkeypatch: pytest.MonkeyPatch, found: list[tuple[str, str]] | Exception
+    monkeypatch: pytest.MonkeyPatch, found: list[str] | Exception
 ) -> list[tuple[str, str, str]]:
     closed: list[str] = []
 
-    async def findings() -> list[tuple[str, str]]:
+    async def findings() -> list[str]:
         if isinstance(found, Exception):
             raise found
         return found
@@ -143,9 +168,9 @@ def test_the_doctor_line_warns_of_each_finding_and_passes_with_none(
 ) -> None:
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     assert _doctor_line(monkeypatch, []) == [
-        ("content_capacity", "PASS", "no org on pooled shards is past 100 chunks")
+        ("content_capacity", "PASS", "every org past 100 chunks has dedicated shards")
     ]
-    lines = _doctor_line(monkeypatch, [("WARN", "org acme holds 120 chunks")])
+    lines = _doctor_line(monkeypatch, ["org acme holds 120 chunks"])
     assert lines == [("content_capacity", "WARN", "org acme holds 120 chunks")]
     [(name, grade, detail)] = _doctor_line(monkeypatch, RuntimeError("no answer"))
     assert (name, grade, detail.startswith("not checked:")) == ("content_capacity", "WARN", True)
@@ -153,4 +178,4 @@ def test_the_doctor_line_warns_of_each_finding_and_passes_with_none(
 
 def test_the_doctor_line_is_absent_under_clickhouse_only(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "storage_authority", "clickhouse")
-    assert _doctor_line(monkeypatch, [("WARN", "never read")]) == []
+    assert _doctor_line(monkeypatch, ["never read"]) == []

@@ -1,11 +1,11 @@
 """A content shard's `metering` rows (docs/architecture/content-shards.md#metering): one
 builder for each writer of them (the content writer, the embedding drain, a change of
 model, the recall check, the recount and the metering worker), the metering worker's reads
-of part sizes, of the search service's query log and of the shard's totals, its hour markers
-and inserts, the writer's quota read of an org's usage, and the operator status's read of
-each org's chunks. A usage row counts what happened in its hour, or in
-its minute for the queue rows the drain settled, which a backlog read sums from a given
-minute; a running count, such as a namespace's chunks without a vector or its live
+of part sizes, of the search service's query log and of the shard's written bytes and
+search CPU, its hour markers and inserts, the writer's quota read of an org's usage, and the
+operator status's read of each org's chunks. A usage row counts what happened in its hour,
+or in its minute for the queue rows the drain settled, which a backlog read sums from a
+given minute; a running count, such as a namespace's chunks without a vector or its live
 documents, keeps every delta under one fixed hour, so the shard sums it into one row a
 namespace and a read of it is a read by key, however long it has counted. ClickHouse-only
 and Lite have no content shard.
@@ -164,8 +164,8 @@ _USAGE = (
 
 
 # What the shard's namespaces wrote in the hour `written_hour`, and the search CPU of the
-# newest hour the worker metered: the shard's totals (`content_load`) beside its stored
-# bytes. Each measure is read at its one hour.
+# newest hour the worker metered: with its stored bytes, the shard's totals placement reads
+# (`content_directory.record_load`). Each measure is read at its one hour.
 _SHARD_USAGE = (
     "/* content:metering_shard_usage */ WITH (SELECT max(hour) FROM metering "
     "WHERE org_id = 0 AND ns_id = 0 AND metric = {cpu_marker:String}) AS cpu_hour "

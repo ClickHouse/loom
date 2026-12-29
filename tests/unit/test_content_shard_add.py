@@ -47,7 +47,7 @@ async def test_a_dedicated_shard_takes_the_target_size_setting_unless_one_is_nam
 ) -> None:
     monkeypatch.setattr(settings, "content_shard_target_bytes", 4096)
     run = await content_shard_add.plan("acme-1", "acme_b", org="acme")
-    assert (run.kind, run.org, run.target_bytes, run.new_warehouse, run.shard) == (
+    assert (run.kind, run.org, run.target_bytes, run.registers_warehouse, run.shard) == (
         "dedicated",
         "acme",
         4096,
@@ -69,6 +69,9 @@ async def test_a_dedicated_shard_takes_the_target_size_setting_unless_one_is_nam
         ("acme-1", "acme_b", "", {}, "never both"),
         ("pool", "pool_a", "acme", {}, "already holds a shard in that database"),
         ("pool", "Bad-Name", "", {}, "database name"),
+        # What `register_warehouse` refuses, refused before anything is written.
+        ("new-1", "x_a", "", {"writer": "writer-without-port"}, "endpoint is host:port"),
+        ("new-1", "x_a", "", {"writer": WRITER, "search": "s"}, "endpoint is host:port"),
     ],
 )
 async def test_a_run_refuses_what_the_registry_refuses(
@@ -82,9 +85,9 @@ async def test_a_run_may_name_a_registered_warehouses_own_services() -> None:
     run = await content_shard_add.plan(
         "acme-1", "acme_b", org="acme", writer=WRITER, cloud_service="svc-1"
     )
-    assert (run.new_warehouse, run.shard) == (False, 0)
+    assert (run.registers_warehouse, run.shard) == (False, 0)
     pooled = await content_shard_add.plan("pool", "pool_b", writer=WRITER, search=SEARCH)
-    assert pooled.new_warehouse is False
+    assert pooled.registers_warehouse is False
 
 
 async def test_a_run_that_names_a_registered_shard_registers_nothing(
@@ -130,7 +133,7 @@ async def test_a_new_warehouse_is_registered_then_the_tables_made_then_the_shard
         run = await content_shard_add.plan(
             "globex-1", "globex_a", org="globex", target_bytes=50, writer="g:9440"
         )
-        assert (run.new_warehouse, run.search) == (True, "g:9440")
+        assert (run.registers_warehouse, run.search) == (True, "g:9440")
         added = await content_shard_add.add(run)
     finally:
         WAREHOUSES.pop("globex-1", None)
@@ -139,7 +142,18 @@ async def test_a_new_warehouse_is_registered_then_the_tables_made_then_the_shard
         ("tables", "g", 9440, "globex_a"),
         ("shard", "dedicated", "globex", "globex-1", "globex_a", 50),
     ]
-    assert added.as_dict() == {**run.as_dict(), "shard": 9}
+    assert added.as_dict() == {
+        "warehouse": "globex-1",
+        "database": "globex_a",
+        "kind": "dedicated",
+        "org": "globex",
+        "target_bytes": 50,
+        "registers_warehouse": True,
+        "writer": "g:9440",
+        "search": "g:9440",
+        "cloud_service": "",
+        "shard": 9,
+    }
 
 
 def _args(*argv: str) -> argparse.Namespace:

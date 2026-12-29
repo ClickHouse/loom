@@ -2216,7 +2216,8 @@ def _sql_surface_checks() -> list[tuple[str, str, str]]:
         return [("sql_surface", WARN, f"not checked: {_read_failure(e, _SQL_SURFACE_READ_S)}")]
 
 
-_CONTENT_BACKUPS_READ_S = 60.0  # not a setting: a bound on one diagnostic read, not on serving
+# Not a setting: a bound on one content shard diagnostic's reads, not on serving.
+_CONTENT_READ_S = 60.0
 
 
 def _content_backups_checks() -> list[tuple[str, str, str]]:
@@ -2253,7 +2254,7 @@ def _findings_line(
     line: str, findings: Callable[[], Awaitable[list[tuple[str, str]]]], passed: str
 ) -> list[tuple[str, str, str]]:
     """Doctor line `line` from `findings`' (grade, text) pairs, read within
-    `_CONTENT_BACKUPS_READ_S`: a WARN when the read fails, `passed` when it finds nothing."""
+    `_CONTENT_READ_S`: a WARN when the read fails, `passed` when it finds nothing."""
     import asyncio
 
     from server.core import ch, pg
@@ -2267,9 +2268,9 @@ def _findings_line(
             await pg.close_pool()
 
     try:
-        found = asyncio.run(asyncio.wait_for(go(), timeout=_CONTENT_BACKUPS_READ_S))
+        found = asyncio.run(asyncio.wait_for(go(), timeout=_CONTENT_READ_S))
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
-        return [(line, WARN, f"not checked: {_read_failure(e, _CONTENT_BACKUPS_READ_S)}")]
+        return [(line, WARN, f"not checked: {_read_failure(e, _CONTENT_READ_S)}")]
     if not found:
         return [(line, PASS, passed)]
     return [(line, FAIL if grade == FAIL else WARN, text) for grade, text in found]
@@ -2277,9 +2278,9 @@ def _findings_line(
 
 def _content_capacity_checks() -> list[tuple[str, str, str]]:
     """Under the Postgres authority, the `content_capacity` line: each org whose chunks
-    pass a tenth of a content shard's while it holds chunks on pooled shards, which takes
-    dedicated shards, and the shards that did not answer (`content_capacity.findings`);
-    nothing under ClickHouse-only."""
+    pass a tenth of a content shard's while it holds chunks on pooled shards and has no
+    dedicated shard, which takes them, and the shards that did not answer
+    (`content_capacity.findings`); nothing under ClickHouse-only."""
     import asyncio
 
     from server.core import ch, pg
@@ -2288,7 +2289,7 @@ def _content_capacity_checks() -> list[tuple[str, str, str]]:
         return []
     from server.knowledge.app import content_capacity
 
-    async def go() -> list[tuple[str, str]]:
+    async def go() -> list[str]:
         try:
             return await content_capacity.findings()
         finally:
@@ -2297,14 +2298,14 @@ def _content_capacity_checks() -> list[tuple[str, str, str]]:
             await pg.close_pool()
 
     try:
-        found = asyncio.run(asyncio.wait_for(go(), timeout=_CONTENT_BACKUPS_READ_S))
+        found = asyncio.run(asyncio.wait_for(go(), timeout=_CONTENT_READ_S))
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
-        why = _read_failure(e, _CONTENT_BACKUPS_READ_S)
+        why = _read_failure(e, _CONTENT_READ_S)
         return [("content_capacity", WARN, f"not checked: {why}")]
     if not found:
         past = content_capacity.dedicated_chunks()
-        return [("content_capacity", PASS, f"no org on pooled shards is past {past} chunks")]
-    return [("content_capacity", WARN, text) for _, text in found]
+        return [("content_capacity", PASS, f"every org past {past} chunks has dedicated shards")]
+    return [("content_capacity", WARN, text) for text in found]
 
 
 def _stray_org_checks(budget_s: float) -> list[tuple[str, str, str]]:
