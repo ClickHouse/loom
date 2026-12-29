@@ -255,35 +255,6 @@ async def metadata(
     )
 
 
-async def hashed_addresses(
-    org: str, pairs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
-) -> list[tuple[str, str]]:
-    """The (namespace, source URI) of each document whose namespace and the hex SHA-256 of
-    whose address make one of the (namespace, hash) `pairs`, once each: the copies an
-    audit row names by hash (`audit_label.item_entry`). Decision statements, since a
-    reader is served the row only once the list of the copy found admits it; the pairs are
-    bound a part at a time, each fitting one form field (`ch_params.chunks`). No column
-    holds the hash, so a statement reads the addresses of every copy its part's mirrors
-    hold, and stops once it found one copy for each pair."""
-    rows: list[dict[str, Any]] = []
-    with decision_reads():
-        for part in ch_params.chunks(sorted({(ns, digest) for ns, digest in pairs})):
-            rows += await (ch or _default_client()).query_all(
-                "SELECT DISTINCT namespace, source_uri FROM loom.documents "
-                "WHERE org = {org:String} AND namespace IN {mirrors:Array(String)} "
-                "AND (namespace, lower(hex(SHA256(source_uri)))) "
-                "IN {pairs:Array(Tuple(String, String))} "
-                "LIMIT {limit:UInt32}",
-                params={
-                    "org": org,
-                    "mirrors": sorted({namespace for namespace, _ in part}),
-                    "pairs": part,
-                    "limit": len(part),
-                },
-            )
-    return [(str(r["namespace"]), str(r["source_uri"])) for r in rows]
-
-
 async def group_members(
     org: str,
     groups: list[tuple[str, str, str]],

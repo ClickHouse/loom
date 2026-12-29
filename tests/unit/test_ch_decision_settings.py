@@ -3376,13 +3376,6 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         most=50,
         ch=c,  # type: ignore[arg-type]
     ),
-    # The copies the audit row of a per-item decision's read names by the hash of their
-    # address: a reader is served the row only once each copy's list admits them.
-    "copies named by address hash": lambda c: knowledge_access_store.hashed_addresses(
-        "acme",
-        [("acl-mirror", "0" * 64)],
-        ch=c,  # type: ignore[arg-type]
-    ),
     # A binding's conversation's member list, as its chat source's copies hold it: a bot's
     # read under a group audience admits a copy only while it lies within the group.
     "conversation member lists": lambda c: knowledge_access_store.conversation_lists(

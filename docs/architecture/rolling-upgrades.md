@@ -27249,22 +27249,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `frontend/src/api.sessionRefresh.test.ts` check N's side; the mixed-version gate does
       not check this rule.
 
-1076. **The audit row of a per-item decision's read names the item it governs from** (no
-      migration; a stored form: a `row_labels` entry with `items`). N's
-      `memory.sensitive_read` row of a read of a per-item decision by key, by id or
-      through its history, filed under the collection, carries in `row_labels` an entry
-      of the collection's shadow with no label set and, under `items`, the mirror and the
-      SHA-256 of the address of the item the decision governs from
+1076. **The audit row of a per-item decision's read names the item it governs from, and
+      no audit row names a document a write cited** (no migration; a stored form: a
+      `row_labels` entry with `items`). N's `memory.sensitive_read` row of a read of a
+      per-item decision by key, by id or through its history, filed under the collection,
+      carries in `row_labels` an entry of the collection's shadow with no label set and,
+      under `items`, the mirror and `address_hmac`, a hash keyed by the root secret of the
+      address of the item the decision governs from
       ([labels](labels.md#audit-rows-of-labelled-rows)). N's `audit.list`,
       `erasure.export`, namespace snapshot audit tail and `memory.lineage` audit chain
-      serve that row only to a caller the item's current list admits, and never the
-      entry. N-1 writes the row with no entry, which both builds serve to every reader of
-      the collection, as N-1 serves its own rows. N-1 judges N's entry by its columns
-      alone, which no label scope admits: it serves N's row to nobody and never the entry,
-      so no reader reads on N-1 a row N refuses it, and a reader N admits finds the row on
-      N alone. A rollback leaves N's rows stored, which N-1 serves to nobody until N serves
-      again. `tests/unit/test_audit_label.py` checks both readings of the entry; the
-      mixed-version gate does not check this rule.
+      serve that row only to a caller the decision's own check admits while the decision
+      governs from that item, and never the entry. N-1 writes the row with no entry, which
+      both builds serve to every reader of the collection, as N-1 serves its own rows. N-1
+      judges N's entry by its columns alone, which no label scope admits: it serves N's row
+      to nobody and never the entry, so no reader reads on N-1 a row N refuses it, and a
+      reader N admits finds the row on N alone. N reads an entry that names its item by
+      anything but `address_hmac` as unreadable and serves its row to nobody. Both builds
+      share the root secret; a row written before a rotation of it is served to nobody.
+      N's audit row of a stored write keeps the `derived_from` references to memory keys
+      and none to a document (`knowledge:`), in every subject
+      (`audit_label.stored_subject`). N-1 keeps them all, and both builds serve its rows as
+      N-1 does: to a reader the row's labels admit, and from a namespace snapshot's audit
+      tail without the document references (`audit_label.without_items`); N-1 serves N's
+      rows as stored, with none to serve. A rollback leaves N's rows stored: N-1 serves its
+      read rows to nobody until N serves again, and its write rows without the references
+      N never stored. `tests/unit/test_audit_label.py` checks both readings of the entry
+      and the stored form of both rows; the mixed-version gate does not check this rule.
 
 1077. **A `.eml` or `.mbox` upload is threaded into one document a thread**
       (`526_mail_upload_gate.sql`, no statement; `mail_ingest.MAIL_UPLOAD_MIGRATION`). N's

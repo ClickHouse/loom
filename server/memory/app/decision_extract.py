@@ -184,6 +184,7 @@ from server.memory.domain.lineage import (
     item_time_of,
     item_type_of,
     origin_of,
+    parse_citation,
     quote_sha256,
 )
 from server.memory.domain.provenance import DeclaredSourceClass
@@ -4301,17 +4302,31 @@ async def _audit(op_name: str, inp: Any) -> None:
     `audit` with no `audit_subject` (decision.record, memory.delete_version), written here
     since an in-process call has no transport: the op's name, the writer actor
     (`process:cli:decisions`) and the input as `audit.input_subject` shapes it, its text
-    as lengths. Best effort, as there."""
+    as lengths, without a citation of a mirror's copy (`_cites_item`). Best effort, as
+    there."""
     from server.memory.app.provenance import writer_actor
     from server.observability import audit
 
+    subject = audit.input_subject(inp)
+    if _cites_item(subject.get("source_resource_id")):
+        del subject["source_resource_id"]
     await audit.emit(
         op_name,
         org=inp.org,
         namespace=inp.namespace,
         actor=writer_actor("-"),
-        subject=audit.input_subject(inp),
+        subject=subject,
     )
+
+
+def _cites_item(resource_id: Any) -> bool:
+    """Whether `resource_id` cites a section of a copy in a mirror, a per-item item, by its
+    address: a decision mined from a per-item document cites it so
+    (`knowledge:<mirror>/<address>#<section>`). An address can end in an upstream title's
+    words, a person's name among them, and the audit row outlives the item and every
+    erasure, so the row keeps no such citation."""
+    cited = parse_citation(resource_id) if isinstance(resource_id, str) else None
+    return cited is not None and is_mirror_name(cited[0])
 
 
 async def _retire(

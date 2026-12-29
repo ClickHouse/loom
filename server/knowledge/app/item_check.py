@@ -24,8 +24,7 @@ past its source's recheck age, which only a live recheck serves, is not admitted
 (`ReadPlan.past_age`). Either plan's first batch reads under the evidence it was just
 prepared from (`source_access.prepare`'s `read_at_once`). The check is installed by
 `server.wiring` and run by `namespace_labels.items_admitted`, once per distinct item per
-request. The audit row of a per-item decision's read names its item by the SHA-256 of its
-address, and `addresses` finds the copy that hash names before the row's reader is checked.
+request.
 
 A write drawn from per-item reads asks which of its target's readers every item's list
 admits (`check_for_readers`): the evidence that does not depend on the reader is read once
@@ -170,18 +169,6 @@ async def collections_of(
             named = await mirrors_repo.owners_of([(org, m) for m in missing], live_only=True)
         memo.update(((org, m), named.get((org, m), "")) for m in missing)
     return {m: memo[(org, m)] for m in wanted if memo[(org, m)]}
-
-
-async def addresses(org: str, named: Sequence[tuple[str, str]]) -> list[ItemRef]:
-    """The items of the copies `named` names, each by its mirror and the hex SHA-256 of its
-    address, as the audit row of a per-item decision's read names the item it governs
-    from (`audit_label.item_entry`): what that row's items are checked as. A pair no copy
-    of its mirror hashes to is left out, so a row that names it is served to nobody. A
-    decision statement with sequential consistency, as the check reads its mirrors'
-    collections. Installed by `server.wiring`."""
-    with _reads(True):
-        found = await store.hashed_addresses(org, named)
-    return [ItemRef(mirror, uri) for mirror, uri in found]
 
 
 @contextmanager

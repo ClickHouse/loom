@@ -3,7 +3,6 @@ fields, and that a store that fails fails the request with no partial answer."""
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -1783,7 +1782,7 @@ async def test_a_past_read_by_id_of_a_per_item_decision_never_names_its_mirror(
         "memory_id": str(row.memory_id),
         "version": version,
         # the item's entry: the collection's shadow, no label set, the item in the mirror
-        # by the SHA-256 of its address
+        # by the keyed hash of its address
         audit_label.FIELD: [
             {
                 "namespace": "ns~derived",
@@ -1791,7 +1790,10 @@ async def test_a_past_read_by_id_of_a_per_item_decision_never_names_its_mirror(
                 "label_set_id": 0,
                 "reach_removed": [],
                 "items": [
-                    {"mirror": _MIRROR, "address_sha256": hashlib.sha256(item.encode()).hexdigest()}
+                    {
+                        "mirror": _MIRROR,
+                        "address_hmac": decision_mirror.item_hmac("o", _MIRROR, item),
+                    }
                 ],
             }
         ],
