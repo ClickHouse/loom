@@ -7248,6 +7248,7 @@ export interface DecisionReviewOutput {
   participant?: boolean;
   reopened?: boolean;
   as_admin?: boolean;
+  review_rule?: "" | "writer" | "participant";
   stored_people?: DecisionPeopleOut | null;
 }
 
@@ -7261,7 +7262,7 @@ export interface DecisionReviewQueueInput {
   org: string;
   namespace: string;
   origin?: "meeting" | "chat" | "email" | "issue" | "document" | null;
-  kind?: "proposed_revision" | "returned" | "unconfirmed" | "people_lead" | "owner_inactive" | null;
+  kind?: "proposed_revision" | "returned" | "unconfirmed" | "people_lead" | "owner_inactive" | "owner_unadmitted" | null;
   source?: string;
   has_check_flags?: boolean | null;
   needs_evidence?: boolean | null;
@@ -7312,6 +7313,7 @@ export interface QueueRow {
   kinds?: string[];
   proposed_revision?: ProposedRevisionOut | null;
   returned?: ReturnedOut | null;
+  access?: "" | "per_item";
 }
 
 export interface QueueItem {
@@ -7377,6 +7379,8 @@ export interface DecisionReviewQueueOutput {
   total: number;
   participant_items: number;
   older_total?: number;
+  no_reviewer_count?: number;
+  no_reviewer_capped?: boolean;
   next_cursor?: string;
   degraded?: string[];
 }
@@ -14776,6 +14780,7 @@ export interface KnowledgeSourceAccessRule {
   reader_count?: number | null;
   acknowledgement?: "ok" | "ack_due" | "declaration_due" | "withheld" | null;
   acknowledgement_due_at?: string | null;
+  acknowledgement_needed?: boolean | null;
   upstream_rights?: "per_item" | "none" | null;
   upstream_rights_at?: string | null;
   upstream_rights_by?: string | null;
@@ -17758,7 +17763,7 @@ export interface KnowledgeSourceWorkerCounts {
   mailbox_refused?: number;
   /** Email threads of a mirrored source not stored because their access list names more than addresses, or hashes otherwise than the mailbox's latest member report… */
   access_mismatch?: number;
-  /** Email threads of a mirrored source not stored because no complete member report of their mailbox is stored yet: each is sent again at the next pass. */
+  /** Email threads of a mirrored source not stored because their mailbox's latest member report is missing or was of an incomplete listing, or not sent because the… */
   mailbox_members_unknown?: number;
   /** Email threads of a mirrored source not stored because their access list is past LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES, which is never truncated: to store them… */
   acl_too_large?: number;
@@ -17890,6 +17895,8 @@ export interface KnowledgeSourceWorkerTableContract {
   deletion_mode: "column" | "snapshot" | "listing";
   /** With per_document access: the seconds after a row's access list was read upstream that it is sent with it. */
   permission_lag_s?: number | null;
+  /** What the profile does with the access columns the table holds: `use` reads them, `ignore` reads none, so a source read by every reader of the namespace needs a… */
+  acl_columns?: string | null;
   /** What the turn's contract checks found; none before they ran. */
   kit?: KnowledgeSourceWorkerTableKit | null;
 }
@@ -17984,7 +17991,7 @@ export interface KnowledgeSourceWorkerCommitInput {
   link_pattern_check?: KnowledgeSourceWorkerLinkPatternCheck | null;
   /** With `done`, on a turn whose claim named `qualify.revision`: the contract the revision declares, sent in place of `contract`, which such a turn does not store. */
   revision_contract?: DeclaredContract | null;
-  /** With `done`, from a table or push reader: the contract it reads under and what its contract checks found, shown on the source while it is assigned on this… */
+  /** From a table or push reader: the contract it reads under and what its contract checks found, stored with `done` and shown on the source while it is assigned on… */
   table_contract?: KnowledgeSourceWorkerTableContract | null;
   /** With `done`: the turn kept its cursor on a page where a document failed with `upstream_unavailable` or `timeout`, spending one of the claim's… */
   held?: boolean;
@@ -17994,7 +18001,7 @@ export interface KnowledgeSourceWorkerCommitInput {
   dropped_elements?: Record<string, number>;
   /** With `done`, of a mail source, to a server that lists `mail_sources`: the evidence of every mailbox the worker's mapping names, those the claim withheld… */
   mailbox_evidence?: KnowledgeSourceWorkerMailboxEvidence[] | null;
-  /** With `done`, of a mail source, to a server that lists `mail_terms`: what the worker's listing of each mailbox's delegates or members found. A mirrored mail… */
+  /** With `done`, of a mail source, to a server that lists `mail_terms`: what the worker's listing of each mailbox's delegates or members found, in place of the… */
   mailbox_members?: KnowledgeSourceWorkerMailboxMembers[] | null;
   /** The upstream's estimate of the documents the turn's listing names, when it gives one; null keeps the turn's last. */
   total_estimate?: number | null;

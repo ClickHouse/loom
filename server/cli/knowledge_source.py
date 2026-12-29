@@ -5329,14 +5329,43 @@ def _tier_update(args: argparse.Namespace) -> int:
     return check.exit_code(_call(args, "knowledge.source.update", body, show=show, whole=True))
 
 
+def _ack_or_profile(args: argparse.Namespace) -> Callable[[argparse.Namespace], int] | None:
+    """The update an `update` call runs before any other: the acknowledgement's
+    (`_ack_update`) or a profile's (`_profile_update`), else None. A statement for a github
+    source's private repositories takes its acknowledgement in its own call: `--dry-run`
+    beside it prints the hash and `--collection-wide-ack` sends it, so neither routes it
+    here."""
+    attesting = bool(args.private_repositories_attested) and (
+        args.dry_run or args.collection_wide_ack is not None
+    )
+    acking = args.upstream_rights is not None or (
+        args.collection_wide_ack is not None and not attesting
+    )
+    dry = args.dry_run and not attesting
+    if acking or (dry and args.profile_file is None and not args.json):
+        return _ack_update
+    if args.profile_file is not None or dry or args.apply or args.json:
+        return _profile_update
+    return None
+
+
+def _attestation_fields(args: argparse.Namespace) -> dict[str, Any]:
+    """What a statement for a github source's private repositories sends beside it, in its
+    own call: `dry_run` to answer the acknowledgement's hash, `collection_wide_ack` to send
+    it."""
+    if not args.private_repositories_attested:
+        return {}
+    fields: dict[str, Any] = {"dry_run": True} if args.dry_run else {}
+    if args.collection_wide_ack is not None:
+        fields["collection_wide_ack"] = args.collection_wide_ack
+    return fields
+
+
 def _cmd_update(args: argparse.Namespace) -> int:
     if (alone := _routed_first(args)) is not None:
         return alone
-    acking = args.collection_wide_ack is not None or args.upstream_rights is not None
-    if acking or (args.dry_run and args.profile_file is None and not args.json):
-        return _ack_update(args)
-    if args.profile_file is not None or args.dry_run or args.apply or args.json:
-        return _profile_update(args)
+    if (first := _ack_or_profile(args)) is not None:
+        return first(args)
     if _card_asked(args):
         return _card_update(args)
     if args.tier is not None or args.tier_override_reason is not None:
@@ -5394,6 +5423,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
         return 2
     if options:
         body["kind_options"] = options
+    body |= _attestation_fields(args)
     if args.config is not None or args.participants_notified:
         config = _update_config(args)
         if config is None:

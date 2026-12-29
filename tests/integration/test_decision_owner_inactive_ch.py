@@ -199,9 +199,12 @@ async def test_an_owner_who_left_waits_on_the_worklist_until_reassigned(
     waiting = datetime.fromisoformat(entry["waiting_since"])
     assert waiting.replace(tzinfo=None) == said.replace(tzinfo=None), entry
 
+    # A viewer is listed the kind, for the private decisions they review, and shown none
+    # of the namespace's own decisions: no one who left.
     seen = await w.worklist("viewer")
     assert all(e["kind"] != KIND for e in seen["entries"]), seen["entries"]
-    assert (KIND, "role") in [(n["kind"], n["cause"]) for n in seen["not_listed"]], seen
+    assert KIND not in [n["kind"] for n in seen["not_listed"]], seen
+    assert [k["total"] for k in seen["kinds"] if k["kind"] == KIND] == [0], seen["kinds"]
 
     # The alert's gauge counts them once the owner has been gone the alert days.
     later = datetime.now(UTC) + timedelta(

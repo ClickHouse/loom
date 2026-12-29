@@ -13,6 +13,7 @@ import {
   type QueueRow,
   type ReturnedOut,
   type ReviewQueueFilters,
+  UNADMITTED_KIND,
 } from "../../api/reviewQueue";
 import type { ReviewWork } from "../../api/reviewWork";
 import {
@@ -116,8 +117,18 @@ export const MARKED_CAPTION =
  *  filter, each as its removable chip, and the empty line of its list. */
 const KIND_FILTERS: Record<FilteredKind, { chip: string; none: string }> = {
   owner_inactive: { chip: "Owner left: everyone", none: "No open decision's owner has left." },
+  owner_unadmitted: {
+    chip: "Owner can't read it: everyone",
+    none: "No private decision's owner has lost access to it.",
+  },
 };
+/** An empty page with a next one: the rows it read hold none to show, and more may follow. */
+export const NONE_IN_PART = "None in this part of the list. Load more to read on.";
 export const SHOW_OWNER_LEFT = "Show decisions whose owner left";
+export const SHOW_UNADMITTED = "Show decisions";
+/** The label of a decision no person its item's list admits may review: every review is
+ *  refused `no_reviewer`. */
+export const NO_REVIEWER_LABEL = "No reviewer";
 export const ACTIONS_UNREAD =
   "Couldn't check which reviews you may make on some of these decisions. Reload to try again.";
 const ACTIONS_UNREAD_NOTES = ["decision_trust: item_facts_unread", "decision_trust: roles_unread"];
@@ -141,6 +152,11 @@ interface Listed {
   olderTotal: number;
   total: number;
   degraded: string[];
+  /** The first page's count of private decisions no one their item admits may review, sent
+   *  to an admin of the collection only. */
+  noReviewer: number;
+  /** Whether that count is a floor. */
+  noReviewerCapped: boolean;
 }
 
 export const MEETINGS_UNAVAILABLE = "Available once every Loom replica runs this version.";
@@ -358,6 +374,8 @@ export function DiscussionReviewPanel({
             olderTotal: p.older_total,
             total: p.total,
             degraded: p.degraded ?? [],
+            noReviewer: p.no_reviewer_count ?? 0,
+            noReviewerCapped: p.no_reviewer_capped ?? false,
           });
         })
         .catch((e) => {
@@ -398,9 +416,14 @@ export function DiscussionReviewPanel({
     setReviews((n) => n + 1);
     onReviewed?.();
   };
-  // The collection's one orphaned entry, apart from the people who left.
+  // The collection's one orphaned entry and its one entry of private decisions whose owner
+  // can no longer read them, apart from the people who left.
   const orphaned = entries.entries.find((e) => e.kind === ORPHANED_KIND);
-  const ownersLeftListed = { ...entries, entries: entries.entries.filter((e) => e.kind !== ORPHANED_KIND) };
+  const unadmitted = entries.entries.find((e) => e.kind === UNADMITTED_KIND);
+  const ownersLeftListed = {
+    ...entries,
+    entries: entries.entries.filter((e) => e.kind !== ORPHANED_KIND && e.kind !== UNADMITTED_KIND),
+  };
   // A row opened by its key offers every decision of the item it came from, at every date.
   const showAll = memoryKey && !sourceUri && !marked ? (uri: string) => pin(uri, null) : null;
 
@@ -461,6 +484,14 @@ export function DiscussionReviewPanel({
       {entriesShow && ownersLeftListed.entries.length > 0 && (
         <OwnerLeftEntries listed={ownersLeftListed} onShow={() => filterKind("owner_inactive")} />
       )}
+      {entriesShow && unadmitted && (
+        <p className="m-0 flex flex-wrap items-center gap-2 text-sm">
+          <span>{unadmittedLine(unadmitted)}</span>
+          <Button type="secondary" htmlType="button" onClick={() => filterKind("owner_unadmitted")}>
+            {SHOW_UNADMITTED}
+          </Button>
+        </p>
+      )}
       {marked ? (
         <p className="m-0 text-sm text-text-muted">{MARKED_CAPTION}</p>
       ) : (
@@ -488,21 +519,26 @@ export function DiscussionReviewPanel({
           {listed.degraded.some((n) => ACTIONS_UNREAD_NOTES.some((note) => n.startsWith(note))) && (
             <p className="m-0 text-sm text-text-muted">{ACTIONS_UNREAD}</p>
           )}
+          {listed.noReviewer > 0 && (
+            <p className="m-0 text-sm text-text-muted">{noReviewerLine(listed.noReviewer, listed.noReviewerCapped)}</p>
+          )}
           {listed.rows.length === 0 ? (
             <EmptyLine
               text={
-                marked
-                  ? words.noneMarked
-                  : mine && !pinned
-                    ? words.noneMine
-                    : kind
-                      ? KIND_FILTERS[kind].none
-                      : listed.olderTotal > 0 && !older
-                        ? `None from the last ${WINDOW_DAYS} days. ${listed.olderTotal} older decision${listed.olderTotal === 1 ? " waits" : "s wait"}.`
-                        : words.none
+                listed.cursor
+                  ? NONE_IN_PART
+                  : marked
+                    ? words.noneMarked
+                    : mine && !pinned
+                      ? words.noneMine
+                      : kind
+                        ? KIND_FILTERS[kind].none
+                        : listed.olderTotal > 0 && !older
+                          ? `None from the last ${WINDOW_DAYS} days. ${listed.olderTotal} older decision${listed.olderTotal === 1 ? " waits" : "s wait"}.`
+                          : words.none
               }
               action={
-                marked
+                marked || listed.cursor
                   ? null
                   : mine && !pinned
                     ? others > 0
@@ -565,6 +601,28 @@ export function ownerLeftLine(e: WorklistEntry): string {
   return n === 1
     ? `${e.label} left. 1 open decision they own needs a new owner.`
     : `${e.label} left. ${n} open decisions they own need a new owner.`;
+}
+
+/** "2 private decisions have an owner who can no longer read them.", from the collection's
+ *  `decision_owner_unadmitted` entry; "At least 2 …" when its count is a floor (`capped`). */
+export function unadmittedLine(e: WorklistEntry): string {
+  const n = e.open_count;
+  if (n === undefined) return "Private decisions have an owner who can no longer read them.";
+  const floor = e.state === "capped" ? "At least " : "";
+  return n === 1
+    ? `${floor}1 private decision has an owner who can no longer read it.`
+    : `${floor}${n} private decisions have an owner who can no longer read them.`;
+}
+
+/** The admin's line counting the private decisions no person their item admits may review;
+ *  "At least 2 …" when the count is a floor (`capped`). */
+export function noReviewerLine(n: number, capped = false): string {
+  const floor = capped ? "At least " : "";
+  const lead =
+    n === 1
+      ? `${floor}1 private decision has no reviewer its item admits. It waits`
+      : `${floor}${n} private decisions have no reviewer their items admit. They wait`;
+  return `${lead} until a member of the item with writer access, or an admin who can read the item, reviews ${n === 1 ? "it" : "them"}.`;
 }
 
 /** "3 more people who left own open decisions.", for the entries past the list's limit. */
@@ -636,6 +694,9 @@ function QueueRowView({
   // A row is shown as its first kind: an unconfirmed decision whose owner left is listed
   // as unconfirmed, and still names the owner who left.
   const ownerLeft = !!row.kinds?.includes("owner_inactive");
+  // A private decision whose owner its item's list no longer admits names that owner too.
+  const ownerUnadmitted = !!row.kinds?.includes("owner_unadmitted");
+  const noReviewer = Object.values(row.review_refusals).includes("no_reviewer");
   return (
     <li className="rounded border border-border p-3">
       <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
@@ -681,6 +742,9 @@ function QueueRowView({
         <p className="m-0 mt-2 text-sm font-medium">{returnedLine(row.returned)}</p>
       )}
       {ownerLeft && row.owner && <p className="m-0 mt-2 text-sm font-medium">{`Owner left: ${row.owner}`}</p>}
+      {ownerUnadmitted && row.owner && (
+        <p className="m-0 mt-2 text-sm font-medium">{`Owner can't read this decision: ${row.owner}`}</p>
+      )}
       <DecisionPeople people={row} degraded={degraded} leads={!!row.kinds?.includes("people_lead")} />
       <div className="mt-2 flex flex-wrap gap-1">
         {/* A marked row's head line names its marker: its head is rejected. */}
@@ -690,6 +754,7 @@ function QueueRowView({
           status={marked ? "rejected" : null}
           degraded={degraded}
         />
+        {noReviewer && <span className="text-xs text-text-muted">{NO_REVIEWER_LABEL}</span>}
       </div>
       <DecisionReviewActions
         compact
@@ -703,7 +768,7 @@ function QueueRowView({
         fields={row}
         revision={row.proposed_revision ?? null}
         revisionMasked={row.sensitivity === "high"}
-        editFocus={ownerLeft ? "owner" : undefined}
+        editFocus={ownerLeft || ownerUnadmitted ? "owner" : undefined}
         onReviewed={onReviewed}
       />
     </li>

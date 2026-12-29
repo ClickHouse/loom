@@ -5487,13 +5487,20 @@ lets a person make it only knowingly, and keeps the count of readers they accept
 `server/knowledge/app/collection_wide_ack.py` decides it. `exposure.needs_ack` holds for
 a source stored collection-wide that holds its own credential and whose kind's
 `document_permissions` capability says the upstream can restrict items (a chat or
-tracker source with no private container excepted), and for a source assigned to a
-worker (its reader a worker, a push or a table) that declared `per_item` upstream rights
-or carries mail. A dry run answers what it exposes (read through the source's credential
-for a kind `_EXPOSURE_READERS` names, `notion_paths` for a page store; a mail source's
-mailboxes, each with the member count its worker last reported complete and the threads
-it holds, `mail_access.exposure`; else the roots its items name and the copies it
-stores, `exposure.stored_exposure`), its readers
+tracker source with no private container, and a code host source no person attested
+private repositories for, `github.attested`, excepted), and for a source assigned to a
+worker (its reader a worker, a push or a table) that runs a mapped spec
+(`assigned_source.runs_mapped_spec`), declared `per_item` upstream rights, or whose card
+says it carries mail or reads a table past its access columns
+(`exposure.card_needs_ack`). A mapped spec's source declares nothing
+(`needs_declaration`), since its spec, not the upstream, decides what each item exposes.
+A code host add's dry run is judged as the add stores it once its probe finds a private
+repository (`sources._as_attested`), attested, since that add must carry the statement.
+A dry run answers what it exposes (read through the source's credential for a kind
+`_EXPOSURE_READERS` names, `notion_paths` for a page store; a mail source's mailboxes,
+each with the member count its worker last reported complete and the threads it holds,
+`mail_access.exposure`; else the roots its items name and the copies it stores,
+`exposure.stored_exposure`), its readers
 (`server/identity/app/collection_readers.py`: the live grants of the collection and the
 collections above it as `sharing.reach_map` reads them, each group expanded through its
 members, a grant whose role ranks no read left out, a grant to `everyone` read as every
@@ -5586,13 +5593,19 @@ source's channels) stamps the source due in the same row (`regrown`), since an u
 takes no acknowledgement beside another change; a card edit that adds a mailbox stamps
 it under the same lease, before its card write (`stamp_mailboxes`), so a card write that
 fails after the stamp leaves the source stamped, and its answer's `applied` names the
-stamp. Removing roots keeps the acknowledgement. Every such stamp, a registration's and
-a grant's too, goes through `stored_due`: once every live process keeps acknowledgements
-it stores `ack_due_at` now, which withholds the source at once, so a card edit that adds
-a mailbox hides the source from every reader until a person renews the acknowledgement;
-before that it stores no deadline and drops the acknowledgement the source outgrew,
-since one held with no deadline reads `ok`, so no replica withholds a source an older
-one serves, and the first stamp pass after the mark gives it the grace deadline.
+stamp. Removing roots keeps the acknowledgement. An update that makes a source need an
+acknowledgement it did not (`sources._newly_needs`: an attestation of a code host
+source's private repositories) is the one exception: it runs the registration rule on
+the row it writes (`sources._acknowledged_update`, `register`), so a person's call
+carries its own dry run's hash beside the attestation and the items, and any other call
+stores the row due now, withheld with no grace period. Every such stamp, a
+registration's and a grant's too, goes through `stored_due`: once every live process
+keeps acknowledgements it stores `ack_due_at` now, which withholds the source at once,
+so a card edit that adds a mailbox hides the source from every reader until a person
+renews the acknowledgement; before that it stores no deadline and drops the
+acknowledgement the source outgrew, since one held with no deadline reads `ok`, so no
+replica withholds a source an older one serves, and the first stamp pass after the mark
+gives it the grace deadline.
 
 `access_rule.acknowledgement` (`collection_wide_ack.state`) states, from the stored row
 alone, whether a collection-wide source takes an acknowledgement and where it stands:
@@ -5607,6 +5620,55 @@ a root's title is the upstream's content and the person accepts the count.
 `tests/unit/test_grant_writes_ack.py` walks the server's code for every grant write,
 into ClickHouse or the Postgres authority's grant rows, and fails on one that is not
 listed with the class it takes.
+
+What the server cannot see in a worker source's row it reads from the source's card
+(`loom.knowledge_source_cards`): `mail`, which an assignment writes, and `acl_columns`,
+which a table reader's commits report in `table_contract` with every commit of a turn. A
+turn whose profile reads none of the access columns sends a commit before its first upload
+(`loom_source_worker.sync`), so the report lands before any copy.
+`collection_wide_ack.table_reported` runs under the commit's sources lease before the
+commit writes anything else: a report that the profile reads none of the access columns
+(`exposure.ignores_acl`, which counts any value but `use` or none as ignoring) of a
+collection-wide source that holds no acknowledgement and no deadline that has come stores
+it due (`stored_due`): withheld at once with no grace period once every live process keeps
+acknowledgements, and before that due with no deadline, said only by its card, from which
+the stamp pass gives it the grace deadline (`_carded`) until its worker's next such commit
+withholds it. Builds that cannot be read refuse the commit (`keeping`, 503 `fleet_unread`)
+with nothing written. The card records the value whenever what it decides changes; an
+empty one reports nothing, so a card that records `ignore` keeps it, where a declaration
+of `none` would otherwise clear the stamp. A source that declares `none` takes no
+acknowledgement before that first report (`update_answer` answers none, `acknowledge`
+refuses 422 `nothing_to_acknowledge`), so the report withholds it until a person renews
+it; one declared `per_item` holds the acknowledgement its assignment's review stored, and
+the report stamps nothing (`_unacknowledged`). The source row write ends the turn, as any
+does, so the turn uploads nothing after a commit that withheld its source. Every decision
+that counts the card reads both columns: a declaration and a Renew through
+`collection_wide_ack.stored_says`, an assignment through `_held_card` (the card the call
+read, else the stored one), each a `CardSays` with the mail fields, whose mailboxes are
+the roots the source exposes, and whether the access columns are ignored, and the stamp
+pass through `_carded` and, under the lease, `_card_needs` (`card_needs_ack`). A card that
+cannot be read raises there or fails the namespace's stamps, so no registration,
+declaration or stamp decides without it; the `access_rule` a list or an inspect answers
+reads them through `catalog_admin.cards_of`, which notes `cards_unread` in `degraded`
+instead, and its `acknowledgement_needed`, whether the source needs the acknowledgement as
+it stands (`collection_wide_ack.needs`, the card counted), so the source card names the
+declaration of `none` that ends a stamp nothing needs now only where it is false. It is
+false only for a source assigned to a worker that needs the acknowledgement for none of
+its declaration, a mapped spec or its card's mail or ignored access columns: one that
+lacks nothing but a declaration, or holds only an acknowledgement or a due stamp nothing
+needs now. Such a source whose card `cards_of` could not read (`Cards.read`) answers no
+`acknowledgement_needed`, since the unread card would count as saying nothing and the
+answer false where its mail or access columns make it true. An assignment drops the due
+stamp of a source that needs neither an acknowledgement nor a declaration only on a
+person's call over HTTP (`_unneeded_cleared`, `document_rules.person_over_http`): the
+same assignment sent again by a bot, a service account or an agent over MCP keeps it, so
+only a person ends a withhold. A switch to
+`mirrored` keeps it on those calls too: the stamp withholds nothing there
+(`exposure.takes_ack`), and a bot's later switch back to namespace access, which needs no
+acknowledgement, would otherwise store the source served with no person having acted.
+An older build (N-1) ignores the report (an extra key of the commit's model) and
+never reads the column, which `rmt_carry` keeps through its card writes; its assignment or
+declaration can clear a stamp, and N's next commit stores it again.
 
 ### Threat model
 

@@ -884,7 +884,7 @@ async def test_a_process_with_too_few_answers_of_a_shard_does_not_hedge_there(
         return str(client.name)
 
     for _ in range(3):
-        assert await app.hedged(1, app.CANDIDATES, run) == "pooled-1"
+        assert await app.hedged(1, app.CANDIDATES, run, [9]) == "pooled-1"
     assert sent == ["pooled-1"] * 3 and not hedging["fresh"]
     # Another kind, and another shard, keep their own times.
     assert _p(1, app.PAGE) is None and _p(2, app.CANDIDATES) is None
@@ -902,7 +902,7 @@ async def test_a_statement_past_the_shards_p95_is_sent_again_and_the_loser_is_ki
         await asyncio.sleep(5 if client.name.startswith("pooled") else 0.01)
         return str(client.name)
 
-    assert await app.hedged(1, app.CANDIDATES, run) == "fresh-1"
+    assert await app.hedged(1, app.CANDIDATES, run, [9]) == "fresh-1"
     await _drain()
     assert hedging["killed"] == [("pooled-1", ids["pooled-1"])]
     assert hedging["fresh"][0].disconnected
@@ -915,9 +915,30 @@ async def test_a_statement_past_the_shards_p95_is_sent_again_and_the_loser_is_ki
         await asyncio.sleep(0.05 if client.name.startswith("pooled") else 5)
         return str(client.name)
 
-    assert await app.hedged(1, app.CANDIDATES, slow_hedge) == "pooled-1"
+    assert await app.hedged(1, app.CANDIDATES, slow_hedge, [9]) == "pooled-1"
     await _drain()
     assert hedging["killed"] == [("fresh-1", ids["fresh-1"])]
+
+
+async def test_a_statement_and_its_hedge_name_the_namespaces_they_read(
+    hedging: dict[str, Any],
+) -> None:
+    """The metering worker splits a statement's CPU over the namespaces its `log_comment`
+    names (docs/architecture/content-shards.md#metering): the first statement and its hedge
+    both send them after the request's tag."""
+    _timed(1, app.CANDIDATES, 0.01, 0.01, 0.01)
+    comments: dict[str, str] = {}
+
+    async def run(client: Any, query_id: str) -> str:
+        comments[client.name] = ch.query_settings()["log_comment"]
+        await asyncio.sleep(5 if client.name.startswith("pooled") else 0.01)
+        return str(client.name)
+
+    with ch.query_tag("knowledge.search req_1"):
+        assert await app.hedged(1, app.CANDIDATES, run, [9, 4, 9]) == "fresh-1"
+    await _drain()
+    tag = "knowledge.search req_1 ns=4,9"
+    assert comments == {"pooled-1": tag, "fresh-1": tag}
 
 
 async def test_a_failed_statement_waits_for_its_hedge(hedging: dict[str, Any]) -> None:
@@ -930,7 +951,7 @@ async def test_a_failed_statement_waits_for_its_hedge(hedging: dict[str, Any]) -
         await asyncio.sleep(0.1)
         return str(client.name)
 
-    assert await app.hedged(1, app.PAGE, run) == "fresh-1"
+    assert await app.hedged(1, app.PAGE, run, [9]) == "fresh-1"
     await _drain()
 
 
@@ -947,7 +968,7 @@ async def test_a_hedges_statements_take_the_requests_query_ids(
         await asyncio.sleep(5 if client.name.startswith("pooled") else 0.01)
         return str(client.name)
 
-    assert await app.hedged(1, app.RESCORE, run) == "fresh-1"
+    assert await app.hedged(1, app.RESCORE, run, [9]) == "fresh-1"
     await _drain()
     assert ids == ["req-1:1:a", "req-1:2:b"]
     assert hedging["killed"] == [("pooled-1", "req-1:1:a")]
@@ -959,7 +980,7 @@ async def test_a_hedges_statements_take_the_requests_query_ids(
         ids.append(query_id)
         return query_id
 
-    assert len(await app.hedged(2, app.RESCORE, quick)) == 32
+    assert len(await app.hedged(2, app.RESCORE, quick, [9])) == 32
 
 
 async def test_the_segments_statement_is_timed_as_its_own_kind(
