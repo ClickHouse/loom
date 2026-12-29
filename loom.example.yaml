@@ -4970,8 +4970,9 @@ settings:
 
   # The knowledge_source_sync worker: pulls each registered document source's changed
   # files into its namespace's documents. Off by default: it needs each source's
-  # credential, spends embedding calls on every changed document and model calls mining
-  # it for decisions. [restart]
+  # credential and spends embedding calls on every changed document. It also switches on
+  # the decision_mining worker, which spends model calls mining those documents for
+  # decisions. [restart]
   # knowledge_source_sync_enabled: false
 
   # Off refuses knowledge.source.add and rotate (SELF_SERVICE_OFF). Connected-account

@@ -4356,8 +4356,9 @@ class KnowledgeSettings(BaseModel):
     knowledge_mode_advice_window_days: Annotated[int, LIVE] = Field(default=30, ge=7, le=90)
     # The knowledge_source_sync worker: pulls each registered document source's changed
     # files into its namespace's documents. Off by default: it needs each source's
-    # credential, spends embedding calls on every changed document and model calls
-    # mining it for decisions.
+    # credential and spends embedding calls on every changed document. It also switches
+    # on the decision_mining worker, which spends model calls mining those documents for
+    # decisions.
     knowledge_source_sync_enabled: bool = False
     # Off refuses knowledge.source.add and rotate (SELF_SERVICE_OFF). Connected-account OAuth
     # is separate: it stays on for each provider whose connect_*_client_id is set.
