@@ -878,8 +878,8 @@ async def test_a_row_legs_place_of_the_other_kind_reads_the_leg_from_its_first_k
 async def test_the_first_pass_is_due_at_start_until_this_build_started_a_full_sweep(
     monkeypatch: pytest.MonkeyPatch, stored: str, due: bool
 ) -> None:
-    # Fails when a build that has started no full sweep waits out the boot stagger for
-    # its first pass, or when every start of a build that started one runs a pass at once.
+    # Fails when a build that has started no full sweep holds its first pass for the boot
+    # wait, or when every start of a build that started one runs a pass at once.
     from server.memory.app import graph_relink
     from server.memory.workers import graph_relink as worker
 
