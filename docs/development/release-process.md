@@ -311,10 +311,12 @@ the server and extractor images, `release-check`'s signature check for every ima
 package's visibility to public in its settings, then re-run the failed jobs.
 
 On PyPI, register a pending publisher for each new project before pushing a final tag.
-Use the workflow and environment in the table. A pending publisher creates its
-project on the first upload. Two pending projects cannot share the same
-repository, workflow and environment. The server and Lite each use a separate
-environment and publish only their own wheel from the same tested artifact.
+Use the workflow and environment in the table. PyPI creates a pending publisher's
+project when the publisher first requests a token. The SDK and Pipecat share a
+publisher, so an SDK candidate can create the Pipecat project before a final
+uploads its first files. Two pending projects cannot share the same repository,
+workflow and environment. The server and Lite each use a separate environment
+and publish only their own wheel from the same tested artifact.
 
 npm requires a package to exist before it accepts a trusted publisher. For the
 first `@clickhouse/loom-lite` release, an npm organization administrator waits

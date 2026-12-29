@@ -50,6 +50,16 @@ def test_lite_publishes_nothing_on_its_own_events() -> None:
     assert "tags" not in lite[True]["push"] and "workflow_call" in lite[True]
 
 
+def test_smoke_installs_both_built_wheels_even_on_an_older_release_line() -> None:
+    (install,) = [
+        step["run"] for step in _jobs()["smoke"]["steps"] if "uv pip install" in step.get("run", "")
+    ]
+    assert "dist/clickhouse_loom_lite-*.whl" in install
+    assert "dist/clickhouse_loom_server-*.whl" in install
+    assert "--only-binary :all:" in install
+    assert '"${engine[@]}"' in install
+
+
 def test_windows_service_installs_only_hashed_wheels() -> None:
     (install,) = [
         line.split()

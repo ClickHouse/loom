@@ -410,7 +410,7 @@ jobs:
       # Wheels only, as a user's pipx or uvx install would take them: a package
       # that needs a compiler on a platform fails here. Python 3.12 takes the oldest
       # chdb-core Lite allows and 3.13 the newest, so both ends of the range run on
-      # each platform.
+      # each platform. Use the built files even when PyPI has a newer release.
       - name: Install clickhouse-loom-lite into a clean environment
         env:
           PYTHON: ${{ matrix.python }}
@@ -427,7 +427,7 @@ jobs:
             engine=("chdb-core==$(sed -n 's/^ *"chdb-core>=\([^"]*\)".*/\1/p' lite/pyproject.toml)")
           fi
           uv pip install --python "$interpreter" --only-binary :all: \
-            --find-links dist clickhouse-loom-lite "${engine[@]}"
+            dist/clickhouse_loom_lite-*.whl dist/clickhouse_loom_server-*.whl "${engine[@]}"
           "$interpreter" -c "import importlib.metadata as m; print('chdb-core', m.version('chdb-core'))"
           echo "$bin" >> "$GITHUB_PATH"
       - name: Manage the Windows login service through the wheel and npx
