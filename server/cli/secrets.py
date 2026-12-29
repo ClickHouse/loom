@@ -590,9 +590,62 @@ def _root_refusal() -> str:
     return "" if secrets_at_rest.sealing_state() == "ready" else NOT_UNWRAPPED
 
 
+async def _from_1_4(ch: Any, *, dry_run: bool) -> int:
+    """Import the stopped ClickHouse deployment's credentials before any server boots."""
+    from server.auth import keyring, sealing
+    from server.core import instances, pg, secrets_at_rest
+    from server.settings import settings
+
+    if pg.enabled() or settings.storage != "clickhouse":
+        raise ValueError("--from-1-4 requires the ClickHouse authority on a ClickHouse server")
+    if not secrets_at_rest.configured():
+        raise ValueError(SET_ROOT_FIRST)
+    if await instances.read_live(ch, all_deployments=True, cache=False):
+        raise ValueError("stop every Loom process before importing 1.4 credentials")
+    await sealing.refresh()
+    if refusal := _root_refusal():
+        raise ValueError(refusal)
+    source = str(settings.jwt_secret)
+    if not source or source == secrets_at_rest.sealing_root():
+        raise ValueError("keep the 1.4 LOOM_JWT_SECRET and set a distinct sealing root")
+    with secrets_at_rest.import_sealed_values(source):
+        root = keyring.status(await ch.query_all(keyring.READ_SQL))["root_row"]
+        if root == "other" or (root != "match" and settings.auth_actually_required()):
+            raise ValueError("cannot confirm the 1.4 signing root against this deployment")
+        # The preflight works on the 1.4 schema. A retry may find both kinds of rows.
+        missing, _ = await check_open(ch)
+        if missing:
+            raise ValueError("unreadable stored values in " + ", ".join(sorted(missing)))
+        if dry_run:
+            print("✓ the stopped deployment's stored values can be imported")
+            return 0
+        counts, _, lost = await reseal_all(ch, dry_run=False)
+        if lost:
+            raise ValueError("could not import " + ", ".join(sorted(lost)))
+    missing, _ = await check_open(ch)
+    if missing:
+        raise ValueError("values still need the old root in " + ", ".join(sorted(missing)))
+    print(f"✓ stored values moved to the sealing root: {sum(counts.values())}")
+    return 0
+
+
 def _cmd_reseal(args: argparse.Namespace) -> int:
     from server.core import secrets_at_rest
 
+    if getattr(args, "from_1_4", False):
+        if args.check or args.check_open or args.to_sealing_root:
+            print("✗ --from-1-4 takes only --dry-run", file=sys.stderr)
+            return 2
+        try:
+            return run_control_connected(
+                lambda ch: _from_1_4(ch, dry_run=args.dry_run), org_free=_reseal_org_free(args)
+            )
+        except ModelChangePending as e:
+            print(f"✗ {e}", file=sys.stderr)
+            return 3
+        except ValueError as e:
+            print(f"✗ {e}", file=sys.stderr)
+            return 2
     if args.check_open:
         return _cmd_check_open(args)
     # `--to-sealing-root` stays for scripts that assert the target: every reseal's is the
@@ -968,6 +1021,12 @@ def register_secrets_cli(sub: Any) -> None:
     rs = ssub.add_parser(
         "reseal",
         help="Seal again under the sealing root what LOOM_SEALING_SECRET_PREVIOUS opens.",
+    )
+    rs.add_argument(
+        "--from-1-4",
+        action="store_true",
+        help="Import credentials on a stopped ClickHouse deployment upgraded from 1.4. "
+        "Run with --dry-run before loom migrate, then without it before starting Loom.",
     )
     rs.add_argument(
         "--to-sealing-root",
