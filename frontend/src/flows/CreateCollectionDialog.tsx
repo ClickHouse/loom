@@ -187,7 +187,7 @@ export function CreateCollectionDialog({
       open={open}
       onOpenChange={close}
       title="New collection"
-      description="Group documents for the same audience. You’ll be the collection admin."
+      description="Group documents for the same audience. You’re the admin of collections you create."
       className="w-full max-w-[520px]"
       layer={layer}
       onCloseAutoFocus={onCloseAutoFocus}
@@ -212,8 +212,9 @@ export function CreateCollectionDialog({
           {!ownAddress && (
             <p id="create-collection-title-hint" className="mt-1 text-xs text-text-muted">
               {derived
-                ? `Agents use the namespace ${derived}. Loom adds a short suffix if it’s already taken.`
-                : "Loom creates a namespace from the title for agents, the CLI and the API."}
+                ? `A new collection uses the namespace ${derived}, with a suffix if needed.`
+                : "Agents, the CLI and the API use a collection’s namespace."}{" "}
+              A matching title can open an existing collection with its own namespace and access.
             </p>
           )}
         </div>

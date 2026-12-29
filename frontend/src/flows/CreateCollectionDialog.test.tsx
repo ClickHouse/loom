@@ -69,7 +69,9 @@ describe("CreateCollectionDialog", () => {
     create.mockResolvedValue({ namespace: "col-q3-plans", parent: "col-team", created: true, title: "Q3 Plans" });
     const onCreated = mount(vi.fn(), [parent("col-team", "Team")], "col-team");
     type("Title", "Q3 Plans");
-    expect(screen.getByLabelText("Title")).toHaveAccessibleDescription(/Agents use the namespace col-q3-plans/);
+    expect(screen.getByLabelText("Title")).toHaveAccessibleDescription(
+      /A new collection uses the namespace col-q3-plans/,
+    );
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
     // The create answer rides along: a caller that selects the collection builds it from that.
     await waitFor(() =>
@@ -116,21 +118,17 @@ describe("CreateCollectionDialog", () => {
     );
   });
 
-  it("opens the collection a title already names there", async () => {
-    create.mockResolvedValue({ namespace: "col-docs", parent: "", created: false, title: "Docs" });
-    const onCreated = mount();
-    type("Title", "docs");
-    fireEvent.click(screen.getByRole("button", { name: "Create" }));
-    // The answer says found, not made.
-    await waitFor(() =>
-      expect(onCreated).toHaveBeenCalledWith("col-docs", 1, {
-        namespace: "col-docs",
-        parent: "",
-        created: false,
-        title: "Docs",
-      }),
+  it("opens a matching child with its existing namespace and access", async () => {
+    const existing = { namespace: "col-finance", parent: "col-team", created: false, title: "Plans" };
+    create.mockResolvedValue(existing);
+    const onCreated = mount(vi.fn(), [parent("col-team", "Team")], "col-team");
+    type("Title", "Plans");
+    expect(screen.getByLabelText("Title")).toHaveAccessibleDescription(
+      /A new collection uses the namespace col-plans.*A matching title can open an existing collection with its own namespace and access/,
     );
-    expect(toast).toHaveBeenCalledWith("Docs already exists here", "info");
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith("col-finance", 1, existing));
+    expect(toast).toHaveBeenCalledWith("Plans already exists here", "info");
   });
 
   it("says why an address is refused and offers a free one", async () => {
@@ -164,7 +162,7 @@ describe("CreateCollectionDialog", () => {
     mount();
     const title = screen.getByLabelText("Title");
     type("Title", "a".repeat(201));
-    expect(title).toHaveAccessibleDescription(/Agents use the namespace .*At most 200 characters/);
+    expect(title).toHaveAccessibleDescription(/A new collection uses the namespace .*At most 200 characters/);
     fireEvent.click(screen.getByLabelText("Choose a custom namespace"));
     expect(title).toHaveAccessibleDescription("At most 200 characters.");
   });
