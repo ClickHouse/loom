@@ -1144,7 +1144,8 @@ CREATE TABLE segments
     `ins_time` DateTime64(3) DEFAULT now64(3),
     `window_start` UInt32,
     `window_end` UInt32,
-    `chunk_count` UInt32
+    `chunk_count` UInt32,
+    `text_end` UInt32
 )
 ENGINE = MergeTree
 PARTITION BY ns_id % 64

@@ -32,6 +32,7 @@ from server.core.vectors.prefix import parse_prefix_label
 from server.knowledge.domain.access_groups import Group, Member
 from server.knowledge.domain.content_postings import CORPUS_TERM
 from server.knowledge.domain.content_seal import DIRECT, doc_address
+from server.knowledge.domain.hidden_text import HiddenSpan
 from server.knowledge.domain.legal_holds import HeldSet, source_names_of
 from server.knowledge.domain.segments import Segment
 
@@ -638,6 +639,7 @@ def entry_to_wire(e: Entry) -> Any:
                     "hidden": s.hidden,
                     "hidden_reason": s.hidden_reason,
                     "hidden_passage": s.hidden_passage,
+                    "spans": [h.to_dict() for h in s.spans],
                 }
                 for s in e.segments
             ],
@@ -704,6 +706,7 @@ def entry_from_wire(value: Any) -> Entry:
                     "path": tuple(s["path"]),
                     "speakers": tuple(s["speakers"]),
                     "blanks": tuple((int(a), int(b)) for a, b in s["blanks"]),
+                    "spans": tuple(HiddenSpan(**h) for h in s["spans"]),
                 }
             )
             for s in d["segments"]

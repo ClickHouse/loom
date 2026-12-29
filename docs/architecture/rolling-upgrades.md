@@ -26546,6 +26546,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       removal timestamp, and the mixed-version gate checks that the stored entities are
       at N's version while both builds answer `insights.query`.
 
+1058. **`profile.render` takes `format` as `xml` or `markdown`** (no migration; a wire
+      field narrowed to its two words, and nothing stored changes form): N's input model
+      declares the two words, so N refuses a call that names another format before its
+      handler runs, with 422 `VALIDATION_FAILED` naming `format`, and the request ledger
+      row of that call holds no `format` entry. N-1 refuses the same call, once its
+      gates admit it, in its handler with 422 `INVALID_FORMAT`, a code N does not
+      answer, and fills the row's `args` by its own rule. A client that reads the code
+      of this refusal reads either while both builds serve; a call that names `xml`,
+      `markdown` or no format is answered alike by both. Neither build rewrites a row. A
+      rollback needs no step.
+      `tests/unit/test_profile_ops.py`, `tests/unit/test_event_args.py` and
+      `tests/unit/test_unchecked_namespace_admission.py` check N; the mixed-version gate
+      does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -29312,7 +29312,7 @@ export interface ProfileRenderInput {
   user_id?: string;
   session_id?: string;
   run_id?: string;
-  format?: string;
+  format?: "xml" | "markdown";
   labels?: string[] | null;
   scope?: string;
   read_scope?: "namespace" | "own_user" | "own_session";

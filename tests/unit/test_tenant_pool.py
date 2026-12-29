@@ -12,7 +12,7 @@ import random
 import threading
 import time
 import weakref
-from collections.abc import AsyncGenerator, Callable, Iterator
+from collections.abc import AsyncGenerator, Callable, Iterable, Iterator
 from contextlib import AsyncExitStack, ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
@@ -1032,7 +1032,9 @@ async def test_a_status_a_ttl_old_takes_a_free_slot_and_is_refused_where_its_org
 
 # ---------------------------------------------------------------- census
 
-# The per-process gates outside the reserve, and why each stays outside it.
+# The per-process gates outside the reserve, and why each stays outside it: a file and
+# words that stand on that semaphore's line alone among the kept lines of the file, then
+# what the gate bounds and why it keeps no reserve.
 OUTSIDE_RESERVE = {
     ("server/code/app/index_status.py", "_status_turns"): "one key's turn to compute its "
     "status: a permit a key, shared by no org",
@@ -1041,6 +1043,70 @@ OUTSIDE_RESERVE = {
     "waiting on it",
     ("server/core/pg.py", "self.connections"): "the places of a connection a server process "
     "opens beside its pool (`pg._OwnConnection`), each named in OWN_CONNECTIONS",
+    # One request's, job's, pass's or command's own gate.
+    ("server/auth/namespace_labels.py", "_GATE_CHECKS_AT_ONCE"): "the gate checks one "
+    "request's label scopes share (`GateChecks`): one request's own gate",
+    ("server/core/scan_slots.py", "self.permits"): "the statements of one request's claim on "
+    "its org's scan slots (`Account`): one request's own gate",
+    ("server/knowledge/app/composite_run.py", "_SLOTS[reach]"): "the parts one live.query "
+    "request runs at once, kept under the request's reach: one request's own gate",
+    ("server/memory/app/handlers.py", "width="): "the width of one request's best-effort "
+    "claim: one request's own gate",
+    ("server/code/app/index/egress.py", "self._slots"): "the tunnels of one repository job's "
+    "proxy (`EgressProxy`): one job's own gate",
+    ("server/code/app/index/egress_relay.py", "MAX_BRIDGES"): "the bridges of the relay "
+    "process inside one job's sandbox: one job's own gate, in a process of its own",
+    ("server/knowledge/app/decision_mining.py", "gate = gate or"): "the places of a "
+    "`mine_batch` call handed no gate; the pass hands its own, a local of `_mine_orgs`, and "
+    "no request waits on either",
+    ("server/memory/workers/conflict_resolver.py", "self.slots"): "the rows one resolver "
+    "pass judges at once (`_Pass`): one worker pass's own gate",
+    ("server/cli/code_backfill.py", "args.concurrency"): "the files one process of a "
+    "backfill command ingests at once: one command's own gate",
+    # Taken with or without a verified org, for one check.
+    ("server/auth/attempts.py", "_sem = (loop,"): "the attempt checks a process runs at once "
+    "(`auth_attempts_concurrency`): a sign-up or sign-in route takes one before a token is "
+    "verified, with no org to count under; a token exchange, once its bot or workload is "
+    "proved (`oauth._admit_exchange`), and an op's mail limits (`invites._may_mail`) take "
+    "the same slots, one for each check; its own limits are a key's attempts",
+    # Taken before an org is verified.
+    ("server/router/directory.py", "_lookups"): "the directory lookups a router replica runs "
+    "at once (LOOKUP_SLOTS): a lookup carries no verified org",
+    # Held to a part by an org's own cap.
+    ("server/knowledge/app/grep.py", "GREP_SLOTS"): "the knowledge.grep calls a process runs "
+    "at once: an org's own cap holds it to GREP_ORG_SLOTS of them (`org_shared_slot`)",
+    ("server/insights/app/cost.py", "_GROUP_READS"): "the group reads of cost.summary a "
+    "process runs at once (`cost_group_reads_max_concurrent`): an org's own cap holds it "
+    "to half of them, at least one (`org_shared_slot`)",
+    ("server/memory/app/blacklist_guard.py", "_thread_slots"): "the blacklist matcher "
+    "threads: an org's own turns hold it to MATCHERS_PER_ORG of them",
+    ("server/memory/app/blacklist_guard.py", "_org_slots[org]"): "one org's turns on the "
+    "matcher threads: one org's own gate",
+    # A pool of one.
+    ("server/identity/app/ontology_plan_apply.py", "PARSE_SLOT"): "one YAML parse a process: "
+    "a pool of one has no share to keep",
+    ("server/knowledge/app/archive_leg.py", "_LEG_SLOT"): "one archive leg a process, taken "
+    "without waiting: a pool of one has no share to keep, and nothing waits on it",
+    ("server/embedding/local_rerank.py", "self.slot"): "one local rerank inference a "
+    "process: a pool of one, with its own rule for the next org's turn (`_Turns.seat`)",
+    # Never waited on, or held for one step.
+    ("server/knowledge/app/catalog_sets.py", "SETS_AT_ONCE"): "the set counts a replica runs "
+    "at once: never waited on; a refresh that finds no slot is dropped, and its "
+    "namespace's next read starts it again",
+    ("server/live/app/cards.py", "_STEPS"): "the cards steps a process makes at once: a "
+    "cards run is a task of its own that no request waits on; it takes a slot for one step "
+    "and gives it back between steps",
+    ("server/code/app/index/cpu_gate.py", "held = (size,"): "the extractor walks of the code "
+    "ingest that run in threads at once (`code_ingest_cpu_threads`): a turn at the "
+    "interpreter for one walk, given back when its thread ends; the walks of every pass "
+    "take turns in arrival order",
+    # Behind its client's slots.
+    ("server/core/chdb.py", "self._gate"): "the statements the embedded engine runs at once: "
+    "as many as the slots of the client that owns it, which admit a statement first, while "
+    "the pool gate is on (`LOOM_CH_POOL_MAXSIZE` and `LOOM_CH_POOL_WAIT_MS` above 0)",
+    # The builder of the semaphores a loop keeps.
+    ("server/core/slots.py", "loop_value(registry"): "nothing by itself: the builder "
+    "`loop_semaphore`, each call of which is named at its own line",
 }
 # Each connection a server process opens beside its pool, and why it stays outside the
 # reserve.
@@ -1048,28 +1114,93 @@ OWN_CONNECTIONS = {
     "_LATCH_PROOF": "a Postgres session-protection proof is shared by every request waiting on it",
     "_HEARTBEAT": "the process's own liveness statements: no org's",
 }
-FILES = (
-    "server/code/app/index_status.py",
-    "server/core/admission.py",
-    "server/core/ch.py",
-    "server/core/object_store.py",
-    "server/core/pg.py",
-    "server/core/tenant_slots.py",
-    "server/memory/app/curator_status.py",
-)
+_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
 
 
-def _semaphore_lines(path: str) -> list[tuple[int, str]]:
-    text = (ROOT / path).read_text()
-    lines = text.splitlines()
+def _builder(call: ast.Call) -> str:
+    """The name `call` calls when it builds a semaphore ('' when it builds none): one that
+    ends in `Semaphore`, or `slots.loop_semaphore`, which builds one for each event loop."""
+    func = call.func
+    name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+    return name if name.endswith("Semaphore") or name == "loop_semaphore" else ""
+
+
+def _kept(call: ast.Call, parents: dict[ast.AST, ast.AST]) -> bool:
+    """False for a semaphore that is the whole value of a function's plain local: a gate
+    that belongs to one call of its function."""
+    if _builder(call) == "loop_semaphore":
+        return True  # it reads a registry kept for the loop
+    parent = parents[call]
+    scope: ast.AST | None = parent
+    while scope is not None and not isinstance(scope, _SCOPES):
+        scope = parents.get(scope)
+    if not isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef):
+        return True  # bound by a module, a class body or a lambda
+    if isinstance(parent, ast.Assign) and parent.value is call:
+        targets = parent.targets
+    elif isinstance(parent, ast.AnnAssign) and parent.value is call:
+        targets = [parent.target]
+    else:
+        return True  # an argument, an entry, a part of a larger value
+    names = [target.id for target in targets if isinstance(target, ast.Name)]
+    if len(names) != len(targets):
+        return True  # an attribute or a subscript
+    shared = {
+        name
+        for node in ast.walk(scope)
+        if isinstance(node, ast.Global | ast.Nonlocal)
+        for name in node.names
+    }
+    return not shared.isdisjoint(names)
+
+
+def _kept_semaphores(root: Path = ROOT / "server") -> list[tuple[str, int, str]]:
+    """Each semaphore under `root` that is kept past one call, in file and line order: its
+    file from `root`'s parent, its line number and the line's text."""
     found = []
-    for node in ast.walk(ast.parse(text)):
-        # A semaphore built here, or by `slots.loop_semaphore` for each event loop.
-        if isinstance(node, ast.Call) and ast.unparse(node.func).endswith(
-            ("Semaphore", "loop_semaphore")
-        ):
-            found.append((node.lineno, lines[node.lineno - 1]))
+    for path in sorted(root.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if "emaphore" not in text:
+            continue  # only a file that holds the word is parsed
+        tree = ast.parse(text, filename=str(path))
+        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+        calls = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and _builder(node) and _kept(node, parents)
+        ]
+        file, lines = path.relative_to(root.parent).as_posix(), text.splitlines()
+        found += [
+            (file, call.lineno, lines[call.lineno - 1])
+            for call in sorted(calls, key=lambda call: (call.lineno, call.col_offset))
+        ]
     return found
+
+
+def _misnamed(found: list[tuple[str, int, str]], entries: Iterable[tuple[str, str]]) -> list[str]:
+    """What is wrong between the kept lines `found` and the `entries` that name them, one
+    message each: a line no entry names or more than one names, the entries that name no
+    line, and an entry that names more than one. Empty when they pair one to one."""
+    wrong, lines = [], {entry: [] for entry in entries}
+    for path, lineno, line in found:
+        named = [entry for entry in lines if entry[0] == path and entry[1] in line]
+        for entry in named:
+            lines[entry].append(f"{path}:{lineno}")
+        if not named:
+            wrong.append(
+                f"{path}:{lineno} keeps a semaphore past one call: make it a TenantPool, or name "
+                f"it in OUTSIDE_RESERVE with what it bounds and why it keeps no reserve: {line}"
+            )
+        elif len(named) > 1:
+            wrong.append(f"{path}:{lineno} is named by more than one entry, {named}: {line}")
+    if stale := {entry for entry, at in lines.items() if not at}:
+        wrong.append(f"stale entries: {stale}")
+    wrong += [
+        f"{entry} names more than one kept line: give each line words of its own: {at}"
+        for entry, at in lines.items()
+        if len(at) > 1
+    ]
+    return wrong
 
 
 def _own_connections() -> list[str]:
@@ -1091,9 +1222,14 @@ def test_every_per_process_pool_keeps_the_reserve(monkeypatch: pytest.MonkeyPatc
     """Fails on a pool a request takes from that bypasses `TenantPool`: an admission pool,
     the ClickHouse slots, their share or the stream slots, the Postgres places, the
     document bucket's transfer, stream or listing slots, the code index status slots or
-    the turns of `curator.status`, or a new semaphore in the files that hold them, or a
-    new connection beside the Postgres pool, that OUTSIDE_RESERVE or OWN_CONNECTIONS does
-    not name with its reason."""
+    the turns of `curator.status`; on a semaphore kept past one call anywhere under
+    `server/` that OUTSIDE_RESERVE does not name with its reason, on an entry that names
+    no such line or more than one, and on a line two entries name; and on a connection
+    beside the Postgres pool that OWN_CONNECTIONS does not name with its reason. The
+    finder does not see a semaphore built as a function's plain local and stored or
+    returned afterwards, one built from the class handed uncalled as a factory
+    (`defaultdict(asyncio.Semaphore)`) or called under another name, nor a bound that is
+    not a semaphore (a counter, a lock, a queue, a thread pool)."""
     monkeypatch.setattr(settings, "ch_pool_maxsize", 8)
     client = ch.CHClient()
     pools: dict[str, Any] = {name: admission._POOLS[name] for name in admission.POOLS}
@@ -1117,17 +1253,102 @@ def test_every_per_process_pool_keeps_the_reserve(monkeypatch: pytest.MonkeyPatc
     asyncio.run(of_a_loop())
     for name, pool in pools.items():
         assert isinstance(pool, TenantPool), name
-    seen = set()
-    for path in FILES:
-        for lineno, line in _semaphore_lines(path):
-            named = [key for key in OUTSIDE_RESERVE if key[0] == path and key[1] in line]
-            assert named, f"{path}:{lineno} builds a pool outside the tenant reserve: {line}"
-            seen.update(named)
-    assert seen == set(OUTSIDE_RESERVE), f"stale entries: {set(OUTSIDE_RESERVE) - seen}"
+    wrong = _misnamed(_kept_semaphores(), OUTSIDE_RESERVE)
+    assert not wrong, "\n".join(wrong)
     owned = _own_connections()
     assert sorted(owned) == sorted(OWN_CONNECTIONS), f"connections beside the pool: {owned}"
     # `_acquire` takes no request place only for those in `pg._OWN_CONNECTIONS`.
     assert set(pg._OWN_CONNECTIONS) == {getattr(pg, name) for name in OWN_CONNECTIONS}
+
+
+# A module that builds a semaphore in each form the finder reads as kept past one call,
+# and in the two it leaves out.
+FORMS = """\
+import asyncio
+import threading
+from asyncio import Semaphore
+from dataclasses import dataclass, field
+
+from server.core.slots import loop_semaphore
+
+SLOTS = asyncio.Semaphore(2)  # kept: at module level
+_by_key, _registry, _pair, _gate = {}, {}, None, None
+
+
+@dataclass
+class Checks:
+    slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(2))  # kept
+
+
+class Pass:
+    def __init__(self, gate=None):
+        self.slots = asyncio.Semaphore(2)  # kept: an attribute
+        _by_key["pass"] = asyncio.Semaphore(2)  # kept: a dict entry
+        self.claim = dict(width=asyncio.Semaphore(1))  # kept: a keyword argument
+        self.relay = run(threading.BoundedSemaphore(2))  # kept: an argument
+        gate = gate or asyncio.Semaphore(2)  # kept: not the whole value
+
+
+def of_the_loop():
+    global _pair, _gate
+    _pair = (asyncio.get_running_loop(), asyncio.Semaphore(2))  # kept: in a tuple
+    _gate = Semaphore(2)  # kept: a name declared global
+    slots = loop_semaphore(_registry, 2)  # kept: the loop's registry
+    turn = None
+
+    class Turns:
+        slot = asyncio.Semaphore(1)  # kept: a class attribute
+
+    def later():
+        nonlocal turn
+        turn = asyncio.Semaphore(2)  # kept: a name declared nonlocal
+
+    return slots, Turns, later
+
+
+async def fan_out(work):
+    gate = asyncio.Semaphore(2)  # local
+    turns: threading.Semaphore = threading.Semaphore(2)  # local
+    async with gate:
+        with turns:
+            await work()
+"""
+
+
+def test_the_census_finds_a_semaphore_kept_past_one_call(tmp_path: Path) -> None:
+    """Fails when the finder misses a semaphore kept past one call in a form of FORMS,
+    lists a function's plain local, skips a file in a subfolder, or lists a line of a
+    file that builds no semaphore."""
+    root = tmp_path / "pkg"
+    (root / "sub").mkdir(parents=True)
+    (root / "sub" / "forms.py").write_text(FORMS)
+    (root / "none.py").write_text("import asyncio\n\nLOCK = asyncio.Lock()\n")
+    (root / "word.py").write_text("# A Semaphore would bound this.\nSLOTS = 2\n")
+    lines = FORMS.splitlines()
+    kept = [(n, line) for n, line in enumerate(lines, 1) if "# kept" in line]
+    assert len(kept) == 12 and sum("# local" in line for line in lines) == 2
+    assert _kept_semaphores(root) == [("pkg/sub/forms.py", n, line) for n, line in kept]
+
+
+def test_an_entry_of_the_census_names_one_kept_line() -> None:
+    """`_misnamed` answers nothing when each kept line has one entry and each entry one
+    line, and one message for a line no entry names, a line two entries name, an entry
+    that names no line and an entry that names two lines."""
+    slots, gate = ("pkg/a.py", "SLOTS"), ("pkg/a.py", "_gate")
+    first = ("pkg/a.py", 3, "SLOTS = asyncio.Semaphore(2)")
+    second = ("pkg/a.py", 7, "_gate = asyncio.Semaphore(2)")
+    assert _misnamed([first, second], [slots, gate]) == []
+    [unnamed] = _misnamed([first, second], [slots])
+    assert unnamed.startswith("pkg/a.py:7 keeps a semaphore past one call")
+    assert unnamed.endswith(second[2])
+    both = ("pkg/a.py", 9, "_gate = SLOTS.setdefault(key, asyncio.Semaphore(2))")
+    [twice] = _misnamed([both], [slots, gate])
+    assert twice == f"pkg/a.py:9 is named by more than one entry, {[slots, gate]}: {both[2]}"
+    assert _misnamed([first], [slots, gate]) == ["stale entries: " + str({gate})]
+    more = ("pkg/a.py", 5, "MORE_SLOTS = asyncio.Semaphore(2)")
+    [wide] = _misnamed([first, more], [slots])
+    assert wide.startswith(f"{slots} names more than one kept line: give each line words")
+    assert wide.endswith(str(["pkg/a.py:3", "pkg/a.py:5"]))
 
 
 @pytest.mark.usefixtures("reserve")

@@ -54,6 +54,14 @@ _AFTER = timedelta(seconds=moves.BACKUP_AFTER_FLIP_S)
 _NAMES = {"postgres": "Postgres", "clickhouse": "ClickHouse"}
 # A copy again's ClickHouse read threads, as `apply`'s default.
 _THREADS = 4  # not a setting: `apply --threads` is the one that varies
+# The steps that go on with a move no restore stopped, by each state the router's check
+# answers: `abort` refuses a flipped move, and `apply` and `remove` an aborted one.
+_STEPS = {
+    "open": "`loom cell move apply` or `loom cell move abort`",
+    "flipping": "`loom cell move apply` or `loom cell move abort`",
+    "flipped": "`loom cell move apply` or `loom cell move remove`",
+    "aborted": "`loom cell move abort` to end it",
+}
 
 
 def flip_time(found: dict[str, Any]) -> datetime:
@@ -240,9 +248,7 @@ async def recover(cells: move.Cells, directory: move.Directory, org: str) -> dic
     if (found["from_cell"], found["to_cell"]) != (cells.source.cell, settings.cell):
         raise Refused(f"move {found['move_id']} of {org!r} is not from the source to here")
     if not found["stopped"]:
-        raise Refused(
-            f"no restore stopped move {found['move_id']}: run `apply`, `abort` or `remove`"
-        )
+        raise Refused(f"no restore stopped move {found['move_id']}: run {_STEPS[found['state']]}")
     check_recorded(found)
     lacks = lacking(found) if found["state"] in ("flipping", "flipped") else {}
     if lacks and found["removing_at"]:
