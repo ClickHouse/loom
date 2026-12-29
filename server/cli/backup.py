@@ -1258,8 +1258,8 @@ async def _take_backup_definitions(
     none did. Their definitions alone are restored into copies. A table the source kept
     without the block-number columns, which the restore's migrate created with them, is
     exchanged for its copy, and the restored deployment rewrites its parts on a restamp as
-    the source did (`retention_state.restamp_patches`). Every other table takes its
-    copy's TTL, and a table of sequential quorum inserts what its copy says of empty parts
+    the source did (`retention_state.restamp_patches`). Every other table of `ttls` takes its
+    copy's TTL, and one of `quorum` what its copy says of empty parts
     (`quorum_parts.take_from`). The copies are dropped."""
     from server.core.schema import quorum_parts
     from server.core.schema.block_columns import LACKING_SQL
@@ -1281,7 +1281,9 @@ async def _take_backup_definitions(
         for table, copy in copies.items():
             if copy in lacking:
                 await ch.execute(f"EXCHANGE TABLES {table} AND {copy}")
-            elif ttl := await retention_overrides.current_ttl(ch, copy):
+            elif table in reshaped.ttls and (
+                ttl := await retention_overrides.current_ttl(ch, copy)
+            ):
                 alter = f"ALTER TABLE {table} MODIFY TTL {ttl}"
                 await ch.execute(
                     retention_overrides.alter_statement(alter), settings={"alter_sync": 2}
@@ -1298,12 +1300,13 @@ class _Reshaped(NamedTuple):
     """The tables of a group whose definition a running deployment may change apart from
     the migrations (`tables`): those a migration sets the block-number columns on
     (`layouts`), which a table that held rows keeps its layout without
-    (`server/core/schema/block_columns.py`), those whose TTL the retention settings set,
-    and those `loom migrate` keeps the empty parts of (`quorum`), a step no migration
-    number records."""
+    (`server/core/schema/block_columns.py`), those whose TTL the retention settings set
+    (`ttls`), and those `loom migrate` keeps the empty parts of (`quorum`), a step no
+    migration number records."""
 
     tables: list[str]
     layouts: list[str]
+    ttls: list[str]
     quorum: list[str]
 
 
@@ -1326,6 +1329,7 @@ def _reshaped(tables: list[str]) -> _Reshaped:
     return _Reshaped(
         tables=[t for t in tables if t in layouts or t in ttls or t in quorum],
         layouts=[t for t in tables if t in layouts],
+        ttls=[t for t in tables if t in ttls],
         quorum=[t for t in tables if t in quorum],
     )
 

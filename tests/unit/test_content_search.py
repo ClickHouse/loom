@@ -343,6 +343,7 @@ def _segment(doc: int, chunk: int, start: int, end: int, *, count: int = 2) -> d
         "enc": f"sealed {doc}.{chunk}".encode(),
         "window_start": start,
         "window_end": end,
+        "text_end": end,
         "chunk_count": count,
     }
 
@@ -1123,11 +1124,11 @@ async def test_the_source_key_read_answers_by_the_deadline(
     monkeypatch.setattr(pg, "connection", connection)
     head = {"wrapped_key": "AB", "source_id": "s", "key_no": 1}
     f = _fused(1)
-    page = app._Page([f], {f.key: app._Checked(1, head, ["s"])})
+    checked = {f.key: app._Checked(1, head, ["s"])}
     lost = app._Lost()
     by_ns = {NS: _entry("docs", NS, 1)}
     at = asyncio.get_running_loop().time() + 0.05
-    assert await app._hits("acme", page, by_ns, lost, at) == []
+    assert await app._hits("acme", [f], checked, by_ns, lost, at) == ({}, set())
     assert lost.cut and not lost.failed
 
 

@@ -163,15 +163,17 @@ def count_write(outcome: str) -> None:
     Outcome is a bounded enum:
 
       served    created / updated / merged / duplicate / conflicted
-      refused   rejected / blacklisted / too_large / precondition_failed
+      refused   rejected / blacklisted / too_large / precondition_failed / protected
       failed    error            (infrastructure; see handle_memory_set)
       bulk-only unchanged        (byte-identical restatement)
+      bulk-only deduplicated     (the bytes live under another key or session)
 
     Keep this list in step with `_WRITE_OUTCOME_BY_ERROR_CODE`, the instrument
-    description in `observability/metrics`, and the table in
-    `deploy/hyperdx_dashboards.md` — a reader building a dashboard filter from
-    a stale list silently drops whole series. See the cardinality rule in
-    `observability/metrics`. Never raises.
+    description in `observability/metrics`, the table in
+    `deploy/hyperdx_dashboards.md` and the metric's row in
+    `docs/features/observability/telemetry.md` — a reader building a dashboard
+    filter from a stale list silently drops whole series. See the cardinality
+    rule in `observability/metrics`. Never raises.
     """
     try:
         from server.observability import metrics as _metrics

@@ -399,8 +399,9 @@ def structure_copies(tables: Iterable[str], run: str) -> dict[str, str]:
 
 def structure_statement(copies: Mapping[str, str], dest: str, *, restore_id: str) -> str:
     """A `RESTORE` of the definitions alone of the backup's tables, each into the new table
-    `copies` names for it, sent async and polled by id: a table takes its TTL at the backup
-    from its copy, or is exchanged for the copy where its layout differs there."""
+    `copies` names for it, sent async and polled by id: a table takes from its copy the TTL
+    and the setting for empty parts it had at the backup, or is exchanged for the copy where
+    its layout differs there."""
     tables = ", ".join(f"TABLE {t} AS {copy}" for t, copy in copies.items())
     return f"RESTORE {tables} FROM {dest} SETTINGS id = '{restore_id}', structure_only = 1 ASYNC"
 

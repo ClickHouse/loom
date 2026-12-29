@@ -89,9 +89,10 @@ _REDACTION = (
     "before the caller is authorized on the key's namespace"
 )
 _RESOLVER = (
-    "the conflict resolver's reads of the pairs it judges and settles, and the assertion "
-    "order a reviewed accept checks with it: each decides an action and serves no row, and "
-    "each settle it writes carries the row's label columns"
+    "the conflict resolver's reads of the pairs it judges and settles, the assertion order "
+    "a reviewed accept checks with it, and the settled comparisons that keep a "
+    "consolidation's candidates out of its merge: each decides an action and serves no "
+    "row, and each settle it writes carries the row's label columns"
 )
 _GUARD = (
     "a guard that withholds, such as a 'high' version that keeps an item back or audits a "
@@ -879,6 +880,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.conflict_resolver:cluster_peers",
             "server.memory.store.conflict_resolver:dead_flags",
             "server.memory.store.conflict_resolver:event_flags",
+            "server.memory.store.conflict_resolver:kept_session_ids",
             "server.memory.store.conflict_resolver:protected_ids",
         ),
         _RESOLVER,

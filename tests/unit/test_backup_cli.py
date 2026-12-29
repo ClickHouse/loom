@@ -92,9 +92,8 @@ class _CH:
         }
         self.ttls: dict[str, str] = {}  # the TTL of each table in the backup, by name
         self.lacking: set[str] = set()  # tables the backup holds without block-number columns
-        self.keeping: set[str] = (
-            set()
-        )  # tables, or copies by the table's name, that keep empty parts
+        # The tables, and the copies by their table's name, that keep empty parts.
+        self.keeping: set[str] = set()
         self.layout_reads: list[list[str]] = []  # the copies each read of their layout names
         self.ops: dict[str, tuple[str, str]] = {}
         self.tables: int | None = 0  # tables of the target database; None: no database

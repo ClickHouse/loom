@@ -11,7 +11,6 @@ from typing import Any
 
 import pytest
 
-from server.core import pg_mirrors
 from server.core.hashing import sha256_text
 from server.core.schema import migrate as _migrate
 from server.core.schema import quorum_parts as step
@@ -21,6 +20,7 @@ from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 SERVER = Path(step.__file__).parents[2]
 _KEPT = "ReplicatedMergeTree ORDER BY x SETTINGS remove_empty_parts = 0, index_granularity = 8192"
 _BARE = "ReplicatedMergeTree ORDER BY x SETTINGS index_granularity = 8192"
+_LAST = "ReplicatedMergeTree ORDER BY x SETTINGS index_granularity = 8192, remove_empty_parts = 0"
 _ON = "ReplicatedMergeTree ORDER BY x SETTINGS remove_empty_parts = 1"
 # Each module that sends such an insert, and the tables it sends it to, kept by hand.
 WRITERS = {
@@ -72,11 +72,13 @@ def test_every_module_that_sends_a_sequential_quorum_insert_has_its_tables_named
 
 
 def test_every_mirrored_table_is_named() -> None:
+    """A module that registers another mirror fails here."""
     from server.core import pg_code_repos, pg_registry
 
+    registers = {p.name for p in SERVER.rglob("*.py") if "pg_mirrors.register(" in p.read_text()}
+    assert registers == {"pg_code_repos.py", "pg_registry.py"}
     for mirror in (pg_code_repos.MIRROR, pg_registry.MIRROR):
         assert mirror.table.removeprefix("loom.") in step.TABLES
-    assert {t.removeprefix("loom.") for t in pg_mirrors.tables()} <= set(step.TABLES)
 
 
 class _CH:
@@ -97,12 +99,28 @@ class _CH:
 
 
 def test_only_a_table_that_removes_empty_parts_gets_the_statement() -> None:
-    ch = _CH({"code_repos": _KEPT, "namespaces": _BARE, "run_reads": _ON})
+    """And one with another setting after it, which a restore target would have before it."""
+    ch = _CH({"code_repos": _LAST, "label_sets": _KEPT, "namespaces": _BARE, "run_reads": _ON})
     assert step.apply(ch, lambda stmt: {"alter_sync": 3}) == 0
+    moved = "(RESET SETTING remove_empty_parts), (MODIFY SETTING remove_empty_parts = 0)"
     assert ch.commands == [
+        (f"ALTER TABLE loom.label_sets {moved}", {"alter_sync": 3}),
         ("ALTER TABLE loom.namespaces MODIFY SETTING remove_empty_parts = 0", {"alter_sync": 3}),
-        ("ALTER TABLE loom.run_reads MODIFY SETTING remove_empty_parts = 0", {"alter_sync": 3}),
+        (f"ALTER TABLE loom.run_reads {moved}", {"alter_sync": 3}),
     ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_statement_leaves_the_setting_last_and_a_rerun_sends_nothing() -> None:
+    """On a table a later file gave another setting: `RESTORE` compares their order."""
+    later = "ALTER TABLE loom.audit_keys MODIFY SETTING min_bytes_for_wide_part = 0"
+    before = [ddl("audit_keys"), step.statement("audit_keys"), later]
+    read = "SELECT engine_full FROM system.tables WHERE name = 'audit_keys'"
+    (row,) = run(before, read)
+    (sent,) = step.pending(_CH({"audit_keys": row["engine_full"]}))
+    (row,) = run([*before, sent], read)
+    assert row["engine_full"].endswith("min_bytes_for_wide_part = 0, remove_empty_parts = 0")
+    assert step.pending(_CH({"audit_keys": row["engine_full"]})) == []
 
 
 def test_a_server_with_no_replicated_table_gets_no_statement() -> None:

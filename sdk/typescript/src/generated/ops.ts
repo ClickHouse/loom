@@ -16154,7 +16154,7 @@ export interface KnowledgeSourceInspectOutput {
   reads_as_unchecked?: string[] | null;
   /** Where the source's group entries find their members, with the org's identity source and its freshness when they read its; null for a source whose copies carry… */
   group_evidence?: KnowledgeSourceGroupEvidenceShown | null;
-  /** To a namespace admin, with sign-in on: the bots enrolled on the source and the group audiences each reads its per-item copies under, [] for none. Else null, as… */
+  /** Null unless a namespace admin asks with sign-in on: the bots enrolled on the source and the group audiences each reads its copies under, [] for none; null too… */
   audience_admission?: KnowledgeSourceAudienceEnrolmentStored[] | null;
   identity_stream?: boolean;
   identity_kind?: string;
@@ -29312,7 +29312,7 @@ export interface ProfileRenderInput {
   user_id?: string;
   session_id?: string;
   run_id?: string;
-  format?: string;
+  format?: "xml" | "markdown";
   labels?: string[] | null;
   scope?: string;
   read_scope?: "namespace" | "own_user" | "own_session";

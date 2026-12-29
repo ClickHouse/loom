@@ -18,10 +18,12 @@ org whose rows it wrote leaves the table unreadable until an operator repairs it
 
 `apply` runs after the files on every run of `loom migrate`, over `TABLES`. It asks nothing
 of a table that is not ReplicatedMergeTree: SharedMergeTree and a single server keep no such
-name. A run that is not dry sends one `MODIFY SETTING` for each table without the setting
-and nothing on a rerun; a dry run prints the statements. A native backup's restore gives
-each table what it had in the backup first (`take_from`), and the `loom migrate` it ends with
-turns the setting off again.
+name. A run that is not dry sends one `ALTER` for each table without the setting and nothing
+on a rerun; a dry run prints the statements. A native backup's restore gives each table what
+it had in the backup first (`take_from`), and the `loom migrate` it ends with turns the
+setting off again. `RESTORE` compares the settings of a table in their order too, so the
+setting is kept the last one: a file that sets another on one of these tables would otherwise
+leave an upgraded source and a new restore target with the two in different orders.
 """
 
 from __future__ import annotations
@@ -50,6 +52,8 @@ TABLES = (
     "storage_authority",
 )
 _SETTING = "remove_empty_parts"
+_RESET = f"RESET SETTING {_SETTING}"
+_MODIFY = f"MODIFY SETTING {_SETTING} = {{}}"
 
 ENGINES_SQL = (
     "SELECT name, engine_full FROM system.tables WHERE database = {db:String} "
@@ -73,23 +77,27 @@ async def take_from(ch: Any, copies: Mapping[str, str]) -> None:
     own = {f"loom.{r['name']}": own_setting(str(r["engine_full"]), _SETTING) for r in rows}
     for table, copy in copies.items():
         if own.get(table) != (kept := own.get(copy)):
-            change = f"RESET SETTING {_SETTING}" if kept is None else _modify(kept)
+            change = _RESET if kept is None else _MODIFY.format(kept)
             await ch.execute(f"ALTER TABLE {table} {change}", settings={"alter_sync": 2})
 
 
-def _modify(value: str) -> str:
-    return f"MODIFY SETTING {_SETTING} = {value}"
-
-
-def statement(table: str) -> str:
-    """The `ALTER` that keeps the empty parts of `table`, a name of `TABLES`."""
-    return f"ALTER TABLE loom.{table} {_modify('0')}"
+def statement(table: str, *, reset: bool = False) -> str:
+    """The `ALTER` that keeps the empty parts of `table`, a name of `TABLES`. ClickHouse
+    changes a setting in its place and adds a new one last, so `reset` moves one already
+    there to the end."""
+    modify = _MODIFY.format(0)
+    return f"ALTER TABLE loom.{table} " + (f"({_RESET}), ({modify})" if reset else modify)
 
 
 def pending(ch: Any) -> list[str]:
-    """The `ALTER` of each replicated table of `TABLES` that still removes empty parts."""
+    """The `ALTER` of each replicated table of `TABLES` that still removes empty parts, or
+    has another setting after this one."""
     rows = ch.query(ENGINES_SQL, parameters={"db": database(), "tables": list(TABLES)}).result_rows
-    return [statement(str(name)) for name, full in rows if own_setting(str(full), _SETTING) != "0"]
+    return [
+        statement(str(name), reset=own_setting(str(full), _SETTING) is not None)
+        for name, full in rows
+        if not str(full).endswith(f"{_SETTING} = 0")
+    ]
 
 
 def apply(ch: Any, alter_settings: Callable[[str], dict[str, int]], *, dry: bool = False) -> int:
