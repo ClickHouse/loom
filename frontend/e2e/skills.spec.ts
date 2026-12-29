@@ -300,13 +300,18 @@ for (const shared of ["", "writer@example.com", "group:team", "everyone"]) {
   );
 }
 
-test("the mixed skill count clears the search and filters on a phone and a tablet", async ({ page }) => {
+test("the mixed skill count leaves room for the search and filters in a long namespace", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 850 });
-  await installApi(page);
+  const namespace = "engineering-production-operations-support";
+  await installApi(page, {
+    claims: [namespace],
+    savedNamespace: namespace,
+    mine: [{ ...mineAs("writer")[0], namespace }],
+  });
   await installSkills(page);
   const saved = Array.from({ length: 100 }, (_, i) => ({
     kind: "team",
-    namespace: NAMESPACE,
+    namespace,
     name: "note-" + i,
     description: "Share a note.",
     state: "published",
@@ -342,11 +347,19 @@ test("the mixed skill count clears the search and filters on a phone and a table
     await expect(toolbar).toContainText(shown + " of 103 skills");
     await load.click();
   }
+  await expect(page.getByRole("button", { name: "Namespace", exact: true })).toContainText(namespace);
   await expect(toolbar).toContainText("100 saved skills");
   await expect(toolbar).toContainText("3 built-in skills");
   await expect(load).toHaveCount(0);
   for (const width of [375, 340, 320, 730, 940, 1024, 1280, 1440]) {
     await page.setViewportSize({ width, height: 850 });
+    await expect(toolbar.locator("input")).toHaveAttribute(
+      "placeholder",
+      width < 680 ? "Search skills" : "Search skills by name or description",
+    );
+    const filters = page.getByRole("group", { name: "Skill filters" });
+    await expect(filters).toBeVisible();
+    await expect.poll(() => filters.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
     await expect
       .poll(
         async () =>
@@ -354,6 +367,9 @@ test("the mixed skill count clears the search and filters on a phone and a table
             const count = el.querySelector('[aria-live="polite"]')?.getBoundingClientRect();
             const controls = el.firstElementChild;
             if (!count || !controls) return false;
+            const bar = el.getBoundingClientRect();
+            const bounds = controls.getBoundingClientRect();
+            if (bounds.top < bar.top - 1 || bounds.bottom > bar.bottom + 1) return false;
             return (
               count.bottom <= el.getBoundingClientRect().bottom + 1 &&
               count.right <= window.innerWidth &&
@@ -365,6 +381,38 @@ test("the mixed skill count clears the search and filters on a phone and a table
       )
       .toBe(true);
   }
+});
+
+test("a partial skill search keeps keyboard focus on its filter when the results change", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 840 });
+  await installApi(page);
+  await installSkills(page);
+  await page.route("**/v1/skill.list", (route) => {
+    const body = posted(route);
+    if (body.namespace_scope !== "all_mine" || body.count_only) return route.fallback();
+    const namespaces_more = body.open_draft_only ? 2 : 1;
+    return route.fulfill({
+      json: {
+        skills: [],
+        total: 0,
+        next_cursor: "",
+        coverage: {
+          legs: [{ leg: "skills", state: "partial", reason: "fanout_limit", namespaces_more }],
+          summary: "Searched skills partly.",
+        },
+      },
+    });
+  });
+  await page.goto("/skills");
+  await page.getByRole("button", { name: "Namespace", exact: true }).click();
+  await page.locator('[cui-select-item][data-value="all_mine"]').click();
+  await expect(page.getByText("1 of your namespaces is not shown")).toBeVisible();
+  const filter = page.getByRole("checkbox", { name: "Has draft" });
+  await filter.focus();
+  await page.keyboard.press("Space");
+  await expect(page.getByText("2 of your namespaces are not shown")).toBeVisible();
+  await expect(filter).toBeChecked();
+  await expect(filter).toBeFocused();
 });
 
 test("a new skill is saved as a draft, reopened and deleted", async ({ page }) => {

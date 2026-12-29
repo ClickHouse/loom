@@ -192,7 +192,7 @@ function pageOf(answer: SkillListResponse) {
 function SkillList() {
   const identity = useIdentity();
   const navigate = useStore((s) => s.navigate);
-  const narrow = useMedia("(max-width: 1279px)");
+  const compact = useMedia("(max-width: 679px)");
   const whoami = useStore((s) => s.whoami);
   const mine = useStore((s) => s.myNamespaces);
   const [query, setQuery] = useState("");
@@ -388,7 +388,7 @@ function SkillList() {
         value={within}
         onSelect={(value) => setWithin(oneOf(SCOPES, value) ?? "this")}
         triggerProps={{ "aria-label": "Namespace" }}
-        className="w-auto"
+        className="w-auto max-w-full"
       >
         <Select.Item value="this">{identity.namespace} only</Select.Item>
         <Select.Item value="all_mine">All namespaces</Select.Item>
@@ -467,9 +467,6 @@ function SkillList() {
       onSelect: () => setDeleting({ namespace: row.namespace, name: row.name, revision: 0 }),
     },
   ];
-  // A narrow toolbar has room for just the search and the count. A partial read
-  // adds a notice beside the filters, which also needs a row of its own.
-  const filtersBelow = narrow || !!current?.skipped;
   const builtin = shown?.skills.filter((r) => r.kind === "builtin") ?? [];
   const held = shown?.skills.filter((r) => r.kind !== "builtin") ?? [];
   const count =
@@ -489,14 +486,16 @@ function SkillList() {
             key={searchBox}
             onSearch={(text) => setQuery(text.trim())}
             settle={{ debounceMs: SEARCH_DEBOUNCE_MS }}
-            placeholder="Search skills by name or description"
+            placeholder={compact ? "Search skills" : "Search skills by name or description"}
             aria-label="Search skills"
             maxLength={MAX_SEARCH_CHARS}
           />
         </ListToolbarSearch>
-        {!filtersBelow && filter}
       </ListToolbar>
-      {filtersBelow && <div className="mb-3 flex flex-wrap items-center gap-2">{filter}</div>}
+      {/* A long namespace can fill the toolbar. Keep the filters in one place as results change. */}
+      <div role="group" aria-label="Skill filters" className="mb-3 flex flex-wrap items-center gap-2">
+        {filter}
+      </div>
       {!holdsSkills && (
         <div className="mb-3">
           <Alert

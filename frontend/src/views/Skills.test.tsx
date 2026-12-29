@@ -844,6 +844,12 @@ describe("Skills", () => {
     const second = render(<Skills />);
     await screen.findByRole("list", { name: "Skills" });
     expect(screen.getByText("5 of your namespaces are not shown")).toBeInTheDocument();
+    const filter = screen.getByRole("checkbox", { name: "Has draft" });
+    filter.focus();
+    await userEvent.keyboard("[Space]");
+    await waitFor(() => expect(vi.mocked(listSkills).mock.lastCall?.[1]).toMatchObject({ openDraftOnly: true }));
+    expect(await screen.findByText("5 of your namespaces are not shown")).toBeVisible();
+    expect(filter).toHaveFocus();
     second.unmount();
 
     listed([...TEAM, ...BUILTINS], {
