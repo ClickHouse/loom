@@ -94,6 +94,7 @@ class _Read:
         self.blob_bytes_left = SOURCE_BYTES_PER_REQUEST
         self.seen: set[str] = set()
         self.files: dict[str, Row] = {}
+        self.absent_files: set[str] = set()
         self.facts: dict[str, Facts] = {}
         self.gaps: dict[str, list[Row]] = defaultdict(list)
         self.edges_read = 0
@@ -687,7 +688,8 @@ async def _stable_read(
     )
     if stop:
         return dict(status="drift" if stop == "index_changed" else "limit", stop=stop)
-    files = await repo.file_rows_for_paths(org, ns, sorted(read.files))
+    paths = sorted(read.files.keys() | read.absent_files)
+    files = await repo.file_rows_for_paths(org, ns, paths)
     if files != read.files:
         return dict(status="drift", stop="index_changed")
     # Two replicas can hold different head or queue values at the same version sum.

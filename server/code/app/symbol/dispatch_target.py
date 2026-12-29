@@ -137,10 +137,11 @@ async def _target(read: _Read, site: Row) -> Row | None:
     source = await _source(read, target, files[target])
     if not source or not (start := await asyncio.to_thread(definition_line, target, source, name)):
         return None
-    # The enclosing snapshot checks the files and markers again.
-    if any(p in read.files and read.files[p] != row for p, row in files.items()):
+    if any(p in read.files and read.files[p] != files.get(p) for p in wanted):
         return None
+    # A new competing module or package marker can change the import.
     read.files.update(files)
+    read.absent_files.update(set(wanted).difference(files))
     return dict(path=target, line=start, import_line=line)
 
 
