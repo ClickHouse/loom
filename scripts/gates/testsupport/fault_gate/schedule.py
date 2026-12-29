@@ -28,13 +28,13 @@ CASES = (
 )
 
 # Each profile's job timeout in .github/workflows/fault-gate.yml, past its budget.
-JOB_TIMEOUT_MIN = {"postgres": 360, "clickhouse": 325, "lite": 80, "content": 280}
-# The leakage file, serial, and the servers stopped and started before and after it. On
-# the gate's runner the file took 98 minutes under ClickHouse alone and 86 against a cell, and
-# the restarts 4.
-LEAKAGE_MIN = 115
+JOB_TIMEOUT_MIN = {"postgres": 360, "clickhouse": 360, "lite": 80, "content": 340}
+# The leakage file, serial, and the servers stopped and started before and after it, 4
+# minutes. On the gate's runner this took up to 120 minutes under ClickHouse alone and 90
+# against a cell; beside the content shards the file had run 82% of its cases in 138.
+LEAKAGE_MIN = {"postgres": 115, "clickhouse": 130, "content": 165}
 # When the file is killed: past the phase's budget, and within the job's timeout.
-LEAKAGE_KILL_MIN = 1.1 * LEAKAGE_MIN
+LEAKAGE_KILL_MIN = {profile: 1.1 * minutes for profile, minutes in LEAKAGE_MIN.items()}
 # The cases whose seed writes rows only ClickHouse's own authority reads. They skip under
 # Postgres, and a skip fails the phase, so the profiles on Postgres leave them out; the
 # `clickhouse` profile runs the file whole.
@@ -279,7 +279,7 @@ def _postgres(victim: int) -> tuple[Phase, ...]:
         ),
         Phase("quiesce 1", 10, (Step("quiesce"),)),
         Phase("oracle 1", 9, (Step("oracle"),)),
-        _leakage(),
+        _leakage("postgres"),
         _f4(registry=True),
         Phase("quiesce 2", 10, (Step("quiesce"),)),
         Phase("oracle 2", 10, (Step("oracle"),)),
@@ -335,7 +335,7 @@ def _clickhouse(victim: int) -> tuple[Phase, ...]:
         Phase("oracle 1", 9, (Step("oracle"),)),
         _f4(registry=False),
         Phase("quiesce 2", 10, (Step("quiesce"),)),
-        _leakage(),
+        _leakage("clickhouse"),
         Phase("oracle 2", 10, (Step("oracle"),)),
         Phase("teardown", 2),
     )
@@ -354,7 +354,7 @@ def _content(_: int) -> tuple[Phase, ...]:
         *(case.phase for case in content_cases.CASES.values()),
         Phase("quiesce", 10, (Step("quiesce"),)),
         Phase("oracle 1", 10, (Step("oracle"),)),
-        _leakage(),
+        _leakage("content"),
         Phase("oracle 2", 10, (Step("oracle"),)),
         Phase("teardown", 2),
     )
@@ -453,12 +453,12 @@ def _f4(*, registry: bool) -> Phase:
     )
 
 
-def _leakage() -> Phase:
+def _leakage(profile: str) -> Phase:
     """tests/integration/test_cross_principal_leakage.py, against servers restarted as the
     tenant-isolation job runs its own, and with acting-for on, which that job leaves off."""
     return Phase(
         "leakage",
-        LEAKAGE_MIN,
+        LEAKAGE_MIN[profile],
         (
             Step("restart_for_leakage"),
             Step("leakage"),

@@ -71,10 +71,10 @@ jobs:
         include:
           - profile: postgres # 271 minutes
             timeout: 360
-          - profile: clickhouse # 256 minutes
-            timeout: 325
-          - profile: content # 189 minutes
-            timeout: 280
+          - profile: clickhouse # 271 minutes
+            timeout: 360
+          - profile: content # 239 minutes
+            timeout: 340
     timeout-minutes: ${{ matrix.timeout }}
     env:
       PYTHONDONTWRITEBYTECODE: "1"
