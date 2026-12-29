@@ -642,3 +642,32 @@ async def test_the_reserved_slot_must_show_the_code_even_when_a_comment_scores_h
         _TEST_QUERY, sources=_catalog(linked=False, text=files), texts=files, expected_commit=_HEAD
     )
     assert dict(comparison)[_ORIGIN] == (3,)
+
+
+@pytest.mark.parametrize("linked", [True, False])
+async def test_a_report_detail_or_name_only_match_cannot_choose_between_callers(
+    linked: bool,
+) -> None:
+    query = _QUERY.replace("a weight and a handling charge", "a handling charge").replace(
+        "tariff calculation", "invoice calculation"
+    )
+    # Only the report mentions charge. The invoice spelling lacks an indexed call.
+    helper = "charge_review" if linked else "invoice_review"
+    field = "invoice_amount" if linked else "calculation_amount"
+    files = {
+        _ORIGIN: _FILES[_ORIGIN].replace(
+            "    return tariff(charge)\n",
+            "\n" * 24 + f"    factor = parcel.weight\n    return {helper}(charge)\n",
+        ),
+        _TARGET: (
+            f"def {helper}(amount):\n"
+            f"    {field} = round(amount)\n"
+            f"    if {field} < 0:\n"
+            "        return 0\n"
+            f"    return round({field})\n"
+        ),
+        "src/spare.py": f"def history(charge):\n    return {helper}(charge)\n",
+    }
+    catalog = _catalog(text=files, linked=linked)
+    choice = await _choice(query)
+    assert choice.linked_pair(query, sources=catalog, expected_commit=_HEAD) is None

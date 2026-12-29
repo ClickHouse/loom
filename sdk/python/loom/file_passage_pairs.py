@@ -53,14 +53,16 @@ def _covers(a: _File, b: _File, minimum: float) -> bool:
     return max(a.first, b.first) >= minimum and max(a.second, b.second) >= minimum
 
 
-def _connects_actions(a: _File, b: _File, edges: Iterable[Link]) -> bool:
+def connects_actions(
+    first: tuple[Match, Match], second: tuple[Match, Match], edges: Iterable[Link]
+) -> bool:
     """One call must reach the best local passage for each action on opposite sides."""
 
     def peak(m: Match) -> int:
         # Match.local belongs to the first window with the highest score.
         return max(m.windows, key=m.windows.__getitem__) if m.local and m.windows else -1
 
-    peaks = (peak(a.left), peak(b.right)), (peak(a.right), peak(b.left))
+    peaks = (peak(first[0]), peak(second[1])), (peak(second[0]), peak(first[1]))
     return any(
         any(lo <= x < hi for lo, hi in edge.left) and any(lo <= y < hi for lo, hi in edge.right)
         for edge in edges
@@ -121,7 +123,7 @@ def _direct(
         and supported
     ):
         candidates = (e for e in calls if e.from_left in supported)
-        return True if _connects_actions(a, b, candidates) else None
+        return True if connects_actions((a.left, b.left), (a.right, b.right), candidates) else None
     return False
 
 
@@ -189,10 +191,20 @@ def _ambiguous_caller(lead: _File, best: _Partner, others: list[_Partner], links
     target = lead.whole.path
     if not edge or best.specific or (edge.b if edge.from_left else edge.a) != target:
         return False
+    if not competing_caller(edge, (p.file.whole.path for p in others), links):
+        return False
+    a, b = (best.file, lead) if edge.from_left else (lead, best.file)
+    return not connects_actions((a.left, b.left), (a.right, b.right), (edge,))
+
+
+def competing_caller(edge: Link, others: Iterable[str], links: Links) -> bool:
+    """Does another candidate call this declaration at the same range?"""
+    target = edge.b if edge.from_left else edge.a
     # Another client's strongest link can hide its call to this same helper.
     site = edge.right if edge.from_left else edge.left
-    for other in others:
-        path = other.file.whole.path
+    for path in others:
+        if path in {edge.a, edge.b}:
+            continue
         pair = (path, target) if path < target else (target, path)
         for call in links.get(pair, ()):
             if (
@@ -201,8 +213,7 @@ def _ambiguous_caller(lead: _File, best: _Partner, others: list[_Partner], links
                 and call.from_left == (path < target)
                 and (call.right if call.from_left else call.left) == site
             ):
-                a, b = (best.file, lead) if edge.from_left else (lead, best.file)
-                return not _connects_actions(a, b, (edge,))
+                return True
     return False
 
 

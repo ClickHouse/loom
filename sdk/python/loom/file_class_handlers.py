@@ -237,6 +237,23 @@ def _stop(step: ast.stmt) -> bool:
     )
 
 
+def _possible(fn: ast.FunctionDef) -> bool:
+    """Check only the statement shapes that can yield an action, ignoring reachability."""
+    pending = fn.body.copy()
+    while pending:
+        match pending.pop():
+            case ast.Assign([ast.Attribute()], ast.Attribute(ast.Attribute())):
+                return True
+            case ast.Try(_, [ast.ExceptHandler(ast.Name("UnicodeDecodeError"))]):
+                return True
+            case ast.If(ast.Compare(ast.Call(ast.Attribute(_, "match")))):
+                return True
+            case ast.If(_, body, otherwise):
+                pending.extend(body)
+                pending.extend(otherwise)
+    return False
+
+
 def _actions(fn: ast.FunctionDef, guards: frozenset[str]) -> Iterator[bytes]:
     bindings = _bindings(fn, namespace_only=True)
     if (
@@ -307,35 +324,48 @@ def sites(
         except (SyntaxError, ValueError, RecursionError, OverflowError):
             continue
         tree = trees[path]
-        names = _bindings(tree, namespace_only=True)
-        guards, redirected = _scope(tree)
-        if names["*"] or names["UnicodeDecodeError"] or "UnicodeDecodeError" in redirected:
-            continue
-        changed = replacements(tree)
+        prefix = path[:-3].replace("/", ".") + "::"
+        candidates: dict[ast.ClassDef, list[ast.FunctionDef]] = {}
         for cls in tree.body:
             if (
                 not isinstance(cls, ast.ClassDef)
-                or names[cls.name] != 1
-                or cls.name in redirected
                 or bool(getattr(cls, "type_params", ()))
                 or cls.decorator_list
             ):
                 continue
-            name = path[:-3].replace("/", ".") + "::" + cls.name
-            members = _bindings(cls, namespace_only=True)
-            globals_in_class = _scope(cls).redirected if redirected else frozenset()
+            name = prefix + cls.name
             for fn in cls.body:
                 if (
                     not isinstance(fn, ast.FunctionDef)
-                    or fn.name in globals_in_class
                     or private_member(cls.name, fn.name)
-                    or (cls.name, fn.name) in changed
                     or fn.decorator_list
                     or bool(getattr(fn, "type_params", ()))
                     or not fn.args.args
                     or fn.args.args[0].arg != "self"
                     or fn.args.posonlyargs
                     or (path, name + "::" + fn.name, fn.lineno) not in methods_at
+                    or not _possible(fn)
+                ):
+                    continue
+                candidates.setdefault(cls, []).append(fn)
+        if not candidates:
+            continue
+        # Other methods can still redirect a name or replace the candidate.
+        names = _bindings(tree, namespace_only=True)
+        guards, redirected = _scope(tree)
+        if names["*"] or names["UnicodeDecodeError"] or "UnicodeDecodeError" in redirected:
+            continue
+        changed = replacements(tree)
+        for cls, functions in candidates.items():
+            if names[cls.name] != 1 or cls.name in redirected:
+                continue
+            name = prefix + cls.name
+            members = _bindings(cls, namespace_only=True)
+            globals_in_class = _scope(cls).redirected if redirected else frozenset()
+            for fn in functions:
+                if (
+                    fn.name in globals_in_class
+                    or (cls.name, fn.name) in changed
                     or not only_implementation(cls, fn, members[fn.name])
                 ):
                     continue

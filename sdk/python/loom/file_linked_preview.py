@@ -7,9 +7,10 @@ from collections.abc import Mapping
 from math import sqrt
 from typing import NamedTuple
 
+from loom import file_passage_pairs
 from loom import file_passage_terms as terms
 from loom import file_passages as passages
-from loom.file_passage_links import Link
+from loom.file_passage_links import Link, Links
 from loom.file_selection import (
     _EXCLUSION,
     _ONE_LOCATION,
@@ -95,6 +96,8 @@ def _connection(
     u, v = ranking.support(a, edge.left), ranking.support(b, edge.right)
     if not edge.from_left:
         a, b, u, v = b, a, v, u
+    if not max(u.first, u.second) or not max(v.first, v.second):
+        return None
     start, end = ranking.support(a), ranking.support(b)
     if a not in pool or b not in pool:
         # Only an indexed call from the lead can bring in an outside file.
@@ -120,6 +123,21 @@ def _connection(
     indexed = edge.kind == "typed"
     score *= 1 + 0.25 * (indexed + bool(edge.terms & words))
     return score, LinkedPair(a, b, "indexed_call" if indexed else "unique_name")
+
+
+def _ambiguous(survey: _Survey, edge: Link, links: Links, words: set[bytes]) -> bool:
+    target = edge.b if edge.from_left else edge.a
+    if survey.support(target).whole < 1 or (edge.kind == "typed" and edge.terms & words):
+        return False
+    # A preview can repeat a pair the local ranking already declined.
+    others = (p for p, m in survey.whole.files.items() if m.score > 0)
+    if not file_passage_pairs.competing_caller(edge, others, links):
+        return False
+    return not file_passage_pairs.connects_actions(
+        (survey.first.files[edge.a], survey.first.files[edge.b]),
+        (survey.second.files[edge.a], survey.second.files[edge.b]),
+        (edge,),
+    )
 
 
 def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> LinkedPair | None:
@@ -152,7 +170,7 @@ def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> Link
         return None
     candidates = set(pool[:3])
     words = terms.terms(query, _digest)
-    choices: dict[tuple[str, str], tuple[float, LinkedPair]] = {}
+    choices: dict[tuple[str, str], tuple[float, LinkedPair, Link]] = {}
     for paths, links in sources._passage_links.items():
         if paths[0] not in preview and paths[1] not in preview:
             continue
@@ -160,11 +178,14 @@ def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> Link
             if candidate := _connection(survey, link, candidates, lead, words):
                 key = candidate[1].caller, candidate[1].target
                 if key not in choices or candidate[0] > choices[key][0]:
-                    choices[key] = candidate
+                    choices[key] = (*candidate, link)
     ranked = sorted(choices.values(), key=lambda x: -x[0])
     if not ranked:
         return None
-    top, pair = ranked[0]
+    top, pair, edge = ranked[0]
+    action_words = terms.terms(parts[0], _digest) | terms.terms(parts[1], _digest)
+    if _ambiguous(survey, edge, sources._passage_links, action_words):
+        return None
     if len(ranked) > 1 and ranked[1][0] >= top:
         return None
     if pair.basis == "unique_name" and not (
