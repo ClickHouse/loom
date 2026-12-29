@@ -848,6 +848,7 @@ async def test_a_namespace_that_is_no_collection_takes_the_creators_direct_grant
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("public_grants_on")
 async def test_a_public_grant_delegates_viewer_on_its_own_collection_alone(
     world, memberships
 ) -> None:
