@@ -76,7 +76,6 @@ def test_a_final_release_publishes_both_wheels_after_the_release_is_out() -> Non
     assert jobs["lite"]["uses"] == "./.github/workflows/lite.yml"
     assert jobs["lite"]["with"] == {
         "release": True,
-        "final": "${{ !inputs.dry_run && needs.version.outputs.prerelease != 'true' }}",
         "dry_run": "${{ inputs.dry_run == true }}",
     }
     server = jobs["pypi-server"]
@@ -170,29 +169,35 @@ def test_the_integration_suite_on_lite_runs_on_a_manual_dispatch_alone() -> None
 @pytest.mark.parametrize(
     "engine", ["chdb-core>=26.12.0", "chdb-core!=26.12.1,>=26.12.0", "chdb-core<26.13,>=26.12.0"]
 )
-def test_the_scan_names_the_engine_at_the_release_an_install_takes(
+def test_the_scan_resolves_the_engine_and_pillow_with_the_locked_packages(
     tmp_path: Path, engine: str
 ) -> None:
-    """Trivy reads only a requirements file's exact pins, and Lite asks for the engine at
-    or above its floor. The scan names the engine at the release uv resolves for its
-    specifiers and keeps every other line, a package whose name starts with the engine's
-    among them. The wheel's metadata sorts the specifiers, so an excluded release comes
-    before the floor. Fails when the step copies the floor as it stands, which leaves the
-    engine out of the CVE gate and the SBOM, finds the engine by its floor, which fails the
-    workflow when a release is excluded, or by a prefix of its name."""
+    """The scanner needs exact pins even when the wheel declares a range. Keep unrelated
+    pins, including platform markers and packages with similar names."""
     steps = _jobs()["scan"]["steps"]
     named = [s.get("name") for s in steps]
     at = named.index("Name the pinned set as a requirements file")
     assert any("setup-uv" in s.get("uses", "") for s in steps[:at])
     assert steps[at]["shell"] == "bash"
     (tmp_path / "dist").mkdir()
-    lines = ["chdb-core-stubs==1.0", engine, "chdb==3.0.0", "httpx==0.28.1"]
+    locked = [
+        "chdb-core-stubs==1.0",
+        "fastembed==0.9.1",
+        "pillow-helper==1.0",
+        "httpx==0.28.1 ; sys_platform == 'win32'",
+    ]
+    lines = [*locked, engine, "pillow>=13.0.0"]
     (tmp_path / "dist/lite-requirements.txt").write_text("\n".join(lines) + "\n")
     (tmp_path / "bin").mkdir()
     uv = tmp_path / "bin/uv"
-    # The whole of what the step pipes in, so a second line it sends fails the match too.
     uv.write_text(
-        f'#!/bin/sh\nasked=$(cat)\n[ "$asked" = "{engine}" ] && echo chdb-core==26.12.3\n'
+        "#!/bin/sh\nset -eu\n"
+        'test "$3" = dist/lite-requirements.txt\n'
+        'case "$*" in *--no-deps*) exit 1;; esac\n'
+        f'grep -Fxq "{engine}" "$3"\n'
+        'grep -Fxq "pillow>=13.0.0" "$3"\n'
+        'grep -Fxq "fastembed==0.9.1" "$3"\n'
+        "echo fastembed==0.9.1\necho chdb-core==26.12.3\necho pillow==13.1.0\n"
     )
     uv.chmod(0o755)
     env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
@@ -204,4 +209,4 @@ def test_the_scan_names_the_engine_at_the_release_an_install_takes(
         capture_output=True,
     )
     written = (tmp_path / "scan/requirements.txt").read_text().splitlines()
-    assert written == ["chdb-core-stubs==1.0", "chdb==3.0.0", "httpx==0.28.1", "chdb-core==26.12.3"]
+    assert written == [*locked, "chdb-core==26.12.3", "pillow==13.1.0"]

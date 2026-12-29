@@ -45,7 +45,7 @@ def run(
     published: bool,
     fail: frozenset[str] = frozenset(),
     prerelease: bool = False,
-    pillow: str = "true",
+    smoke: str = "success",
 ) -> set[str]:
     """The jobs that run, every one that runs succeeding unless named in `fail`. A push
     passes `dry_run=None`, where GitHub's inputs read as null."""
@@ -53,8 +53,7 @@ def run(
     outputs = {
         ("preflight", "outputs.images_published"): "true" if published and not dry_run else "",
         ("version", "outputs.prerelease"): "true" if prerelease else "false",
-        # lite.yml's: whether the Pillow release Lite pins is on PyPI.
-        ("lite", "outputs.pillow_published"): pillow,
+        ("lite", "outputs.smoke_result"): smoke,
     }
     plain = {"inputs.dry_run": dry_run, "github.event_name": event}
 
@@ -176,18 +175,19 @@ def test_a_failed_file_signature_attaches_nothing_and_skips_the_release_check(fa
 
 @pytest.mark.parametrize("published", [False, True])
 @pytest.mark.parametrize(
-    ("pillow", "failed"),
+    ("smoke", "failed"),
     [
-        ("false", frozenset()),
-        ("unknown", frozenset()),
-        ("true", frozenset({"lite"})),
+        ("skipped", frozenset()),
+        ("", frozenset()),
+        ("failure", frozenset()),
+        ("success", frozenset({"lite"})),
     ],
 )
 def test_a_final_requires_a_tested_lite_before_publication(
-    published: bool, pillow: str, failed: frozenset[str]
+    published: bool, smoke: str, failed: frozenset[str]
 ) -> None:
     ran = run(
-        event="workflow_dispatch", dry_run=False, published=published, pillow=pillow, fail=failed
+        event="workflow_dispatch", dry_run=False, published=published, smoke=smoke, fail=failed
     )
     assert not ran & (PUBLISH | {"docker-tag"})
 

@@ -181,10 +181,6 @@ jobs:
           REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
           MODE: ${{ inputs.dry_run && 'report' || 'strict' }}
         run: bash scripts/release/preflight.sh "$MODE"
-      - name: Check the Pillow release Loom Lite pins on PyPI
-        env:
-          MODE: ${{ !inputs.dry_run && needs.version.outputs.prerelease != 'true' && '--final' || '' }}
-        run: python3 scripts/gates/lite_pillow.py "$MODE"
       # A repeat run reuses published images. An uncached rebuild would move
       # the version's tags onto other bytes.
       - name: Are this version's images published
@@ -689,7 +685,6 @@ jobs:
     uses: ./.github/workflows/lite.yml
     with:
       release: true
-      final: ${{ !inputs.dry_run && needs.version.outputs.prerelease != 'true' }}
       dry_run: ${{ inputs.dry_run == true }}
 
   docker-tag:
@@ -698,7 +693,7 @@ jobs:
       ${{ !cancelled() && !inputs.dry_run && needs.preflight.outputs.images_published != 'true'
       && needs.docker.result == 'success' && needs.rust-package.result == 'success'
       && (needs.version.outputs.prerelease == 'true'
-      || (needs.lite.result == 'success' && needs.lite.outputs.pillow_published == 'true')) }}
+      || (needs.lite.result == 'success' && needs.lite.outputs.smoke_result == 'success')) }}
     needs: [version, preflight, rust-package, docker, lite]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -884,7 +879,7 @@ jobs:
       ${{ !cancelled() && !inputs.dry_run && needs.verify.result == 'success' && needs.rust-package.result == 'success'
       && needs.docker-smoke.result == 'success' && needs.sign.result == 'success'
       && (needs.version.outputs.prerelease == 'true'
-      || (needs.lite.result == 'success' && needs.lite.outputs.pillow_published == 'true')) }}
+      || (needs.lite.result == 'success' && needs.lite.outputs.smoke_result == 'success')) }}
     needs: [version, verify, rust-package, sign, docker-smoke, lite]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1064,7 +1059,7 @@ jobs:
     name: PyPI (clickhouse-loom-server)
     if: >-
       ${{ !cancelled() && needs.release-check.result == 'success' && needs.lite.result == 'success'
-      && needs.version.outputs.prerelease != 'true' && needs.lite.outputs.pillow_published == 'true' }}
+      && needs.version.outputs.prerelease != 'true' && needs.lite.outputs.smoke_result == 'success' }}
     needs: [version, release-check, lite]
     runs-on: ubuntu-latest
     timeout-minutes: 15

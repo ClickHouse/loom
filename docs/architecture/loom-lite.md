@@ -14,8 +14,8 @@ full server. A git repository can hold its memory and restore it on another mach
 
 `loom lite` starts it, and the `clickhouse-loom-lite` package installs it with everything
 it runs, including the newest chdb-core at or above the release
-`server.core.chdb.MIN_CHDB_CORE` names. Its publication waits for the Pillow release it
-pins on PyPI. From a checkout `loom lite` needs a chdb-core at or above that release
+`server.core.chdb.MIN_CHDB_CORE` names. A fresh install also takes the newest compatible
+Pillow wheel. From a checkout `loom lite` needs a chdb-core at or above that release
 installed. `LOOM_STORAGE=chdb` selects the engine, and `LOOM_CHDB_PATH` (`~/.loom/lite`
 by default) names the directory that holds its data.
 
@@ -667,11 +667,15 @@ Two wheels, both pure Python:
   `server.core.paths.SHIPPED_ROOT`). The build hook (`hatch_build.py`) adds them; a
   release build sets `LOOM_WHEEL_SHIPPED=require`, under which a missing one fails it.
 - **`clickhouse-loom-lite`**: metadata alone. It requires the server with its
-  `extractor`, `local-embedder`, `code` and `aws` extras, and `chdb-core` at or above
-  `server.core.chdb.MIN_CHDB_CORE`, so an install takes the newest engine release. The
-  server builds Pillow from source; Lite pins its matching release in
-  `lite/pyproject.toml` so an install needs only wheels. Every other package beneath the
-  server's extras is pinned to the version `uv.lock` holds (`lite/hatch_build.py`). The
+  `extractor`, `code` and `aws` extras and `chdb-core` at or above
+  `server.core.chdb.MIN_CHDB_CORE`. The build hook reads the `local-embedder`
+  dependencies from `uv.lock` too. The server image builds Pillow from patched source.
+  Lite installs wheels only, so `lite/pyproject.toml` requires `pillow>=13.0.0` and the
+  installer selects the newest wheel FastEmbed accepts. Reusing an installed runtime
+  keeps its version. Pillow 13.0.0 is affected by an
+  [ImageMath crash](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9). Loom uses
+  FastEmbed for text and makes no ImageMath calls. The other packages beneath the
+  server's extras use the versions in `uv.lock` (`lite/hatch_build.py`). The
   `lemma` extra's pins (lemmagen3) carry a marker for macOS and Linux x86_64, the
   platforms it has wheels for; on Linux arm64 and Windows the lemma column holds plain
   lowercase tokens. Stemming works on all four platforms. Windows pins `tzdata` for the
@@ -709,14 +713,12 @@ Linux on x86_64 and arm64 with glibc 2.28 or later. On Windows x86_64 Lite uses 
 3.12.4 or later in the 3.12 or 3.13 series for private directory creation. Intel macOS
 is not among them: `cryptography` and `onnxruntime` publish macOS wheels for Apple
 silicon only. Nor is musl (Alpine), for which `chdb-core` has none, or an older glibc,
-below `pyarrow`'s. The `lite` workflow checks that PyPI has the Pillow release Lite pins
-(`scripts/gates/lite_pillow.py`). A missing release skips the smoke
-tests on a pull request. A final release stops before tagging any image if PyPI
-lacks the pinned version or the registry cannot answer. The workflow builds both wheels, checks what the server
+below `pyarrow`'s. A final release requires the Lite installation and smoke tests
+before tagging images. The `lite` workflow builds both wheels, checks what the server
 wheel carries, scans the pinned set for a critical CVE with a fix and writes its SBOM,
 installs binaries only on each platform with Python 3.12 and 3.13, and runs
-`scripts/gates/lite_smoke.py`. The scan names chdb-core at the release uv resolves for
-Linux x86_64 and Python 3.12. On the Linux x86_64 cell with Python 3.12 the smoke then
+`scripts/gates/lite_smoke.py`. The scan records the chdb-core and Pillow versions uv resolves
+for Linux x86_64 and Python 3.12. On the Linux x86_64 cell with Python 3.12 the smoke then
 runs `scripts/gates/no_network_smoke.py` against the installed Lite with the network
 fenced off ([what CI checks](../operations/run-with-no-network.md#what-ci-checks)). The
 workflow also packs the npx launcher and checks that it can invoke the Lite command from
