@@ -815,6 +815,7 @@
  "knowledge_content_grep_page_documents": 64,
  "knowledge_content_lexical_completion_more_namespaces": 1600,
  "knowledge_content_lexical_completion_one_namespace": 800,
+ "knowledge_content_lexical_cut_ranges": 64,
  "knowledge_content_lexical_df_share_cap": 0.1,
  "knowledge_content_lexical_postings_per_term": 16384,
  "knowledge_content_lexical_read_margin": 2.0,
