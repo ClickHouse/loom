@@ -1,8 +1,7 @@
-"""A fork's pull requests under its original's name: a build before this one read a GitHub
-entry's pull requests from the repository its `repo` names. The fork's own are the rows
-stored since `closing.note_remote` marked its ledger."""
+"""Pull requests an earlier release read by an entry's name: it read a GitHub entry's pull
+requests and items from the repository its `repo` names. The
+remote's own are the rows stored since `closing.note_remote` marked the entry's ledger."""
 
-from collections.abc import Sequence
 from typing import Any
 
 from server.code.app.closing import REMOTE_HISTORY
@@ -10,37 +9,25 @@ from server.code.domain.index.repos import RepoConfig, configured_repos
 from server.code.store.index.repo import CodeRepo
 
 
-def forks_beside_original() -> list[RepoConfig]:
-    """The entries whose remote names another repository than their `repo`, beside an entry
-    of that `repo` with another remote repository. Decided from the entries in memory."""
-    entries = configured_repos()
-    return [
-        c
-        for c in entries
-        if c.remote_repo != c.repo
-        and any(
-            (o.org, o.repo) == (c.org, c.repo) and o.remote_repo != c.remote_repo for o in entries
-        )
-    ]
+def _remote_named() -> list[RepoConfig]:
+    """The entries whose remote names another repository than their `repo`."""
+    return [c for c in configured_repos() if c.remote_repo != c.repo]
 
 
-async def merges(
-    repo: Any, org: str, ns: str, *, prs: Sequence[int], shas: Sequence[str]
-) -> list[Any]:
-    """`repo.pr_merges`, for such a fork only the rows its remote's reads stored."""
-    fork = any((c.org, c.namespace) == (org, ns) for c in forks_beside_original())
-    own = {"mark": REMOTE_HISTORY} if fork else {}
-    found: list[Any] = await repo.pr_merges(org, ns, prs=prs, shas=shas, **own)
-    return found
+def own_rows(org: str, ns: str) -> dict[str, str]:
+    """What such an entry's reads pass to leave out the rows stored before the mark."""
+    named = any((c.org, c.namespace) == (org, ns) for c in _remote_named())
+    return {"mark": REMOTE_HISTORY} if named else {}
 
 
 async def findings(ch: Any) -> list[str]:
-    """One line for each such fork that holds rows from before the mark. Reads only."""
+    """One line for each such entry that holds rows from before the mark. Reads only."""
     found = []
-    for c in forks_beside_original():
+    for c in _remote_named():
         if n := await CodeRepo(ch).prs_before_mark(c.org, c.namespace, REMOTE_HISTORY):
             found.append(
-                f"pull requests stored for {c.remote_repo} ({c.namespace}) that are most "
-                f"likely {c.repo}'s: {n}; an earlier build read them by the entry's name"
+                f"{n} pull requests stored for {c.remote_repo} ({c.namespace}) were read from "
+                f"{c.repo}, the entry's name, by an earlier build; they may be another "
+                "repository's"
             )
     return found

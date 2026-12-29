@@ -188,3 +188,10 @@ def _hex(value: Any) -> str:
     if isinstance(value, bytes | bytearray):
         return bytes(value).decode("ascii", errors="ignore").rstrip("\x00")
     return str(value or "").rstrip("\x00")
+
+
+# A row stored since the namespace's state row `mark` was written; none without that row.
+# Both times are the writer's clock, and a rewrite of a row keeps its `created_at`.
+_AFTER_MARK = """ifNull(created_at >= (SELECT maxOrNull(updated_at)
+    FROM loom.code_index_state FINAL
+    WHERE org = {org:String} AND namespace = {ns:String} AND state_key = {mark:String}), 0)"""

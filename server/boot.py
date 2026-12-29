@@ -224,7 +224,7 @@ async def load_entity_key() -> None:
 
 
 async def warn_fork_pr_history() -> None:
-    """Log one WARNING for forks' pull requests that are most likely their original's."""
+    """Log one WARNING for pull requests an earlier build read by an entry's name."""
     from server.code.app import pr_misattributed
     from server.core.ch import get_client
 

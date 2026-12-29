@@ -471,7 +471,7 @@ async def test_a_forks_rows_count_from_the_first_read_of_its_own_remote(
     from server.code.domain.index.repos import RepoConfig
     from server.code.store.index import CodeRepo
     from server.code.store.index.base import CodeRepoBase
-    from server.code.store.index.rows import pr_history_row
+    from server.code.store.index.rows import build_row, pr_history_row
     from server.code.workers import pr_history as worker
     from server.settings import settings
 
@@ -496,10 +496,24 @@ async def test_a_forks_rows_count_from_the_first_read_of_its_own_remote(
             files=[], merge_commit_sha="c" * 40, merged_at=_ago(2).replace(tzinfo=None),
         )  # fmt: skip
         row["created_at"] = _ago(1).replace(tzinfo=None)
+        row["head_ref"] = "feat/x"
         await CodeRepoBase().insert_rows("code_pr_history", [row])
+        item = build_row(
+            "code_gh_items", org=org, namespace=ns, number=7, is_pr=True, head_sha="d" * 40,
+            opened_at=row["merged_at"], updated_at=row["merged_at"], created_at=row["created_at"],
+        )  # fmt: skip
+        await CodeRepoBase().insert_rows("code_gh_items", [item])
+
+    async def by_commit() -> list[Any]:
+        own = pr_misattributed.own_rows(org, fork)
+        since = _ago(5).replace(tzinfo=None)
+        refs = await CodeRepo().prs_by_head_refs(org, fork, ["feat/x"], since, **own)
+        heads = await CodeRepo().prs_by_head_sha(org, fork, ["d" * 40], **own)
+        return [[r["pr_number"] for r in refs], heads]
 
     async def merged() -> list[str]:
-        found = await pr_misattributed.merges(CodeRepo(), org, fork, prs=[7], shas=[])
+        own = pr_misattributed.own_rows(org, fork)
+        found = await CodeRepo().pr_merges(org, fork, prs=[7], shas=[], **own)
         return [m["merge_commit_sha"] for m in found]
 
     async def warned() -> int:
@@ -507,13 +521,15 @@ async def test_a_forks_rows_count_from_the_first_read_of_its_own_remote(
 
     await held(fork)
     assert await merged() == [] and await warned() == 1
+    assert await by_commit() == [[], {}]
     await held(original)
     assert await merged() == [] and await warned() == 1
 
     async def forks_own(_cfg: Any, _since: Any) -> list[Any]:
         at = _ago(1).replace(tzinfo=None)
-        return [MergedPR(7, "t", "a", [], "f" * 40, at, at)]
+        return [MergedPR(7, "t", "a", [], "f" * 40, at, at, head_ref="feat/x")]
 
     monkeypatch.setattr(worker, "_merged_prs", forks_own)
     await worker._sync_repo(cfg, CodeRepo(), worker.CodePrHistoryResult(), KeepOut(cfg, "test"))
     assert await merged() == ["f" * 40] and await warned() == 0
+    assert await by_commit() == [[7], {}]

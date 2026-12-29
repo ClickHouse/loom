@@ -928,6 +928,7 @@ async def _sync_items(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Ke
     # files a previous pass filled ride along instead of being blanked; a
     # pushed head is refilled by _fill_pr_heads when the mirror's tip moves.
     heads = await _carried_heads(repo, org, ns, items)
+    await closing.note_remote(cfg, repo)  # its time is before the rows' `created_at`
     rows = [
         build_row(
             "code_gh_items",
@@ -948,7 +949,6 @@ async def _sync_items(cfg: Any, repo: Any, result: CodePrHistoryResult, keep: Ke
         )
         for it in items
     ]
-    await closing.note_remote(cfg, repo)
     await keep.blank("code_gh_items", rows)
     pass_context.check_stop()
     await repo.insert_rows("code_gh_items", rows)

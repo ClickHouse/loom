@@ -1595,13 +1595,16 @@ equal generation another value applies only what both values allow, and the
 `code_audience_config_unversioned` problem and `loom doctor` say so. A pod still on the
 older configuration during the rollout writes nothing over a newer one.
 
-## A fork's pull requests under its original's name
+## Pull requests read by an entry's name
 
-An earlier release read the pull requests of a fork configured under its original's `repo`
-name from the original. A run now counts such a pull request as merged only from a row
-stored since the fork's own remote was first read, and its link stays pending until then.
-`loom doctor` (`fork_pr_history`) and a warning at start count the older rows; no stored
-row is changed.
+An earlier release read the pull requests of a GitHub entry from the repository its `repo`
+names, also where its remote names another one: a fork configured under its original's
+name, or a repository renamed on GitHub. A run now counts such an entry's pull request as
+merged only from a row stored since the remote was first read, and its link stays pending
+until then. The first pass reads the 40 merged pull requests updated last from the remote;
+the history walk skips what is stored, so another one stored under the same number and merge
+time counts again only once it is updated on GitHub. `loom doctor` (`fork_pr_history`) and
+a warning at start count the older rows; no stored row is changed.
 
 ## Document vectors stored in the coded copy
 

@@ -1,11 +1,12 @@
-"""A fork under its original's `repo` name may hold the original's pull requests from an
-earlier build (`server.code.app.pr_misattributed`): until the fork's own row is stored,
-no merge lookup counts them, and `loom doctor` and the line at start report them. The
-statements run in `tests/integration/test_run_links.py`."""
+"""A GitHub entry whose remote names another repository than its `repo` may hold pull
+requests an earlier build read by that name (`server.code.app.pr_misattributed`): until the
+remote's own row is stored, no lookup counts them, and `loom doctor` and the line at start
+report them. The statements run in `tests/integration/test_run_links.py`."""
 
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -13,11 +14,14 @@ import pytest
 
 from server import boot
 from server.cli import doctor
-from server.code.app import pr_misattributed, run_links
+from server.clients import github
+from server.clients.github import GhItem
+from server.code.app import closing, pr_misattributed, run_links
 from server.code.app.index import mirrors
 from server.code.app.repo_scope import Repository
-from server.code.domain.run_links import PendingCommit, RunRef
+from server.code.domain.run_links import Decision, PendingCommit, RunRef, decide
 from server.code.store import index as code_index
+from server.code.workers import pr_history as worker
 from server.core import ch
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
@@ -35,9 +39,11 @@ def _entry(ns: str, remote: str, repo: str = "Acme/w") -> Any:
 ORIGINAL = _entry("code-a", "Acme/w")
 FORK = _entry("code-z-fork", "SomeFork/w")
 LINE = (
-    "pull requests stored for SomeFork/w (code-z-fork) that are most likely Acme/w's: 12; "
-    "an earlier build read them by the entry's name"
+    "12 pull requests stored for SomeFork/w (code-z-fork) were read from Acme/w, the entry's "
+    "name, by an earlier build; they may be another repository's"
 )
+# The fork beside its original, and left alone (the original removed, or a renamed repository).
+NAMED = pytest.mark.parametrize("entries", [[ORIGINAL, FORK], [FORK]], ids=["beside", "alone"])
 
 
 class _Ledger:
@@ -54,11 +60,14 @@ class _Ledger:
         row = {"pr_number": 7, "merge_commit_sha": self.sha, "merged_at": T0, "head_ref": "f"}
         return [row] if 7 in prs and (self.own or not mark) else []
 
-    async def prs_by_head_refs(self, *_: Any) -> list[Any]:
-        return []
+    async def prs_by_head_refs(self, *_: Any, mark: str = "") -> list[dict[str, Any]]:
+        self.marks.append(mark)
+        row = {"pr_number": 7, "branch_key": "f", "merged_at": T0}
+        return [row] if self.own or not mark else []
 
-    async def prs_by_head_sha(self, *_: Any) -> dict[str, Any]:
-        return {}
+    async def prs_by_head_sha(self, *_: Any, mark: str = "") -> dict[str, set[int]]:
+        self.marks.append(mark)
+        return {"a" * 40: {7}} if self.own or not mark else {}
 
 
 def _configured(monkeypatch: pytest.MonkeyPatch, *entries: Any) -> None:
@@ -102,36 +111,92 @@ async def _lookups(monkeypatch: pytest.MonkeyPatch, ledger: _Ledger, cfg: Any) -
     run = RunRef(**{**blank, "org": "o", "repo_id": REPO_ID})
     reported = await run_links._merge_times(run, [7], [])
     pending = [PendingCommit("ns", "r1", "a" * 40, "f", T0)]
-    _ev, facts, _ = await run_links._evidence(cfg, ledger, REPO_ID, pending)
-    return [pr.merge_sha if pr.merged else "", reported, facts]
+    ev, facts, _ = await run_links._evidence(cfg, ledger, REPO_ID, pending)
+    # What the resolver links the commit to by its branch or head alone.
+    by_commit = decide(pending[0], replace(ev, markers={}))
+    return [pr.merge_sha if pr.merged else "", reported, facts, by_commit]
 
 
+@NAMED
 @pytest.mark.asyncio
-async def test_a_run_of_the_fork_is_pending_until_the_forks_own_merge_is_read(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_a_run_is_pending_until_the_remotes_own_row_is_read(
+    monkeypatch: pytest.MonkeyPatch, entries: list[Any]
 ) -> None:
-    _configured(monkeypatch, ORIGINAL, FORK)
+    _configured(monkeypatch, *entries)
     ledger = _Ledger()
-    assert await _lookups(monkeypatch, ledger, FORK) == ["", {}, {}]
-    assert ledger.marks == ["pr_links:remote_history"] * 3
+    assert await _lookups(monkeypatch, ledger, FORK) == ["", {}, {}, None]
+    assert ledger.marks == ["pr_links:remote_history"] * 5
     ledger.sha, ledger.own = FORK_SHA, True
-    assert await _lookups(monkeypatch, ledger, FORK) == [FORK_SHA, {7: T0}, {7: (T0, FORK_SHA)}]
+    answers = [FORK_SHA, {7: T0}, {7: (T0, FORK_SHA)}, Decision(7, "branch")]
+    assert await _lookups(monkeypatch, ledger, FORK) == answers
 
 
 @pytest.mark.parametrize(
     "entries",
-    [[_entry("code-z-fork", "Acme/renamed")], [ORIGINAL, _entry("code-b", "Acme/w")]],
-    ids=["renamed_alone", "one_remote"],
+    [
+        [ORIGINAL, _entry("code-b", "Acme/w")],
+        [_entry("code-z-fork", "SomeFork/w", repo="SomeFork/w"), ORIGINAL],
+    ],
+    ids=["one_remote", "own_name"],
 )
 @pytest.mark.asyncio
-async def test_any_other_entry_answers_as_before_and_reads_no_mark(
+async def test_an_entry_named_as_its_remote_answers_as_before_and_reads_no_mark(
     monkeypatch: pytest.MonkeyPatch, entries: list[Any]
 ) -> None:
     _configured(monkeypatch, *entries)
     ledger = _Ledger()
     answers = await _lookups(monkeypatch, ledger, entries[0])
-    assert answers == [OLD_SHA, {7: T0}, {7: (T0, OLD_SHA)}]
-    assert ledger.marks == [""] * 3
+    assert answers == [OLD_SHA, {7: T0}, {7: (T0, OLD_SHA)}, Decision(7, "branch")]
+    assert ledger.marks == [""] * 5
+
+
+@pytest.mark.asyncio
+async def test_the_items_sync_marks_the_ledger_before_it_builds_its_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    done: list[str] = []
+
+    async def items(*_: Any, **__: Any) -> list[Any]:
+        at = T0.replace(tzinfo=None)
+        return [GhItem(7, True, "open", "", "a", "t", [], at, None, None, at)]
+
+    async def note(*_: Any) -> None:
+        done.append("mark")
+
+    def build(*_: Any, **__: Any) -> dict[str, Any]:
+        done.append("row")
+        return {}
+
+    class Repo:
+        async def get_state(self, *_: Any) -> str:
+            return ""
+
+        async def set_state(self, *_: Any) -> None:
+            pass
+
+        async def pr_heads_by_number(self, *_: Any) -> dict[int, Any]:
+            return {}
+
+        async def insert_rows(self, *_: Any) -> None:
+            pass
+
+    class Keep:
+        async def blank(self, *_: Any) -> None:
+            pass
+
+        async def audit(self) -> None:
+            pass
+
+    cfg = repo_config(
+        namespace="code-z-fork", repo="Acme/w", github_token="t",
+        git_remote="https://github.com/SomeFork/w.git",
+    )  # fmt: skip
+    monkeypatch.setattr(settings, "code_gh_items_enabled", True)
+    monkeypatch.setattr(github, "github_items_since", items)
+    monkeypatch.setattr(closing, "note_remote", note)
+    monkeypatch.setattr(code_index, "build_row", build)
+    await worker._sync_items(cfg, Repo(), worker.CodePrHistoryResult(), Keep())
+    assert done == ["mark", "row"]
 
 
 @pytest.fixture
@@ -161,34 +226,38 @@ def _warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [r.getMessage() for r in caplog.records if r.name == "server.boot"]
 
 
+@NAMED
 @pytest.mark.asyncio
-async def test_the_log_line_names_the_fork_the_count_and_the_original(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, asked: list[str]
+async def test_the_log_line_names_the_remote_the_count_and_the_entrys_name(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    asked: list[str],
+    entries: list[Any],
 ) -> None:
-    _configured(monkeypatch, ORIGINAL, FORK)
+    _configured(monkeypatch, *entries)
     with caplog.at_level(logging.WARNING, logger="server.boot"):
         await boot.warn_fork_pr_history()
     assert _warnings(caplog) == [LINE]
     assert asked == ["code-z-fork"]
 
 
+@NAMED
 def test_the_doctor_warns_with_the_same_line(
-    monkeypatch: pytest.MonkeyPatch, asked: list[str]
+    monkeypatch: pytest.MonkeyPatch, asked: list[str], entries: list[Any]
 ) -> None:
-    _configured(monkeypatch, ORIGINAL, FORK)
+    _configured(monkeypatch, *entries)
     assert doctor._doctor_fork_pr_history_check() == ("fork_pr_history", doctor.WARN, LINE)
 
 
 @pytest.mark.parametrize(
     "entries",
     [
-        [_entry("code-z-fork", "Acme/renamed")],
         [ORIGINAL, _entry("code-b", "Acme/w")],
         [ORIGINAL, _entry("code-z-fork", "SomeFork/w", repo="SomeFork/w")],
     ],
-    ids=["renamed_alone", "one_remote", "own_name"],
+    ids=["one_remote", "own_name"],
 )
-def test_no_fork_beside_an_original_asks_nothing(
+def test_entries_named_as_their_remotes_ask_nothing(
     monkeypatch: pytest.MonkeyPatch, asked: list[str], entries: list[Any]
 ) -> None:
     _configured(monkeypatch, *entries)

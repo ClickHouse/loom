@@ -17,7 +17,7 @@ from itertools import batched
 from typing import Any
 
 from server.code.store.index.base import CodeRepoBase
-from server.code.store.index.sql import _head_until
+from server.code.store.index.sql import _AFTER_MARK, _head_until
 
 
 def _merged_inside_head(within_head: bool = True) -> str:
@@ -62,20 +62,24 @@ class GhItemsMixin(CodeRepoBase):
         )
         return {int(r["number"]): str(r["head_sha"]) for r in rows}
 
-    async def prs_by_head_sha(self, org: str, ns: str, shas: Sequence[str]) -> dict[str, set[int]]:
+    async def prs_by_head_sha(
+        self, org: str, ns: str, shas: Sequence[str], *, mark: str = ""
+    ) -> dict[str, set[int]]:
         """head sha -> the PRs, open or closed, whose head the items sync holds at that sha,
         for each of `shas`. A scan of the namespace's items (`head_sha` has no index), once
-        a resolver pass binds its pending shas, at most 500: one field."""
+        a resolver pass binds its pending shas, at most 500: one field. `mark` leaves out the
+        rows stored before that state row."""
         if not shas:
             return {}
+        after = f"AND {_AFTER_MARK}" if mark else ""
         rows = await self._ch.query_all(
-            """
+            f"""
             SELECT number, head_sha FROM loom.code_gh_items FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND tombstoned_at IS NULL AND is_pr AND head_sha IN {shas:Array(String)}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND tombstoned_at IS NULL AND is_pr AND head_sha IN {{shas:Array(String)}} {after}
             LIMIT 1000
             """,
-            {"org": org, "ns": ns, "shas": sorted(set(shas))},
+            {"org": org, "ns": ns, "shas": sorted(set(shas)), "mark": mark},
         )
         out: dict[str, set[int]] = {}
         for r in rows:

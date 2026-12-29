@@ -19,6 +19,7 @@ from typing import Any, NamedTuple, TypedDict, cast
 from server.code.domain.pr_lexemes import BODY_EXCERPT_CHARS
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import (
+    _AFTER_MARK,
     _branch_predicate,
     _head_bound,
     _head_bound_having,
@@ -86,13 +87,6 @@ class PrFacts(TypedDict):
     target_branch: str
 
 
-# A row stored since the namespace's state row `mark` was written; none without that row.
-# Both times are the writer's clock, and a rewrite of a row keeps its `created_at`.
-_AFTER_MARK = """ifNull(created_at >= (SELECT maxOrNull(updated_at)
-    FROM loom.code_index_state FINAL
-    WHERE org = {org:String} AND namespace = {ns:String} AND state_key = {mark:String}), 0)"""
-
-
 class PrHistoryMixin(CodeRepoBase):
     """The merged-PR ledger."""
 
@@ -115,25 +109,32 @@ class PrHistoryMixin(CodeRepoBase):
         return {int(r["pr_number"]): _hex(r.get("sha")) for r in rows or [] if r.get("sha")}
 
     async def prs_by_head_refs(
-        self, org: str, ns: str, branches: Sequence[str], since: datetime
+        self, org: str, ns: str, branches: Sequence[str], since: datetime, *, mark: str = ""
     ) -> list[dict[str, Any]]:
         """The PRs merged at or after `since` from one of `branches`, which come lower-cased:
         `pr_number`, `branch_key` (ClickHouse's `lower(head_ref)`), `opened_at`, `merged_at`
         and `merge_commit_sha` (hex, '' for none). The whole ledger, as the link resolver
         reads it: a PR merged past the indexed head merged all the same. The names are
-        bound a slice at a time, and each row depends on one name."""
+        bound a slice at a time, and each row depends on one name. `mark` as in `pr_merges`."""
+        after = f"AND {_AFTER_MARK}" if mark else ""
         rows = await query_all_sliced(
             self._ch,
-            """
+            f"""
             SELECT pr_number, lower(head_ref) AS branch_key, opened_at, merged_at,
                    merge_commit_sha
             FROM loom.code_pr_history FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND lower(head_ref) IN {branches:Array(String)} AND merged_at >= {since:DateTime}
-              AND tombstoned_at IS NULL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND lower(head_ref) IN {{branches:Array(String)}} AND merged_at >= {{since:DateTime}}
+              AND tombstoned_at IS NULL {after}
             LIMIT 5000
             """,
-            {"org": org, "ns": ns, "branches": sorted({b for b in branches if b}), "since": since},
+            {
+                "org": org,
+                "ns": ns,
+                "branches": sorted({b for b in branches if b}),
+                "since": since,
+                "mark": mark,
+            },
             "branches",
         )
         return [r | {"merge_commit_sha": _hex(r.get("merge_commit_sha"))} for r in rows]

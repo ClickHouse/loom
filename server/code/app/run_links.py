@@ -24,7 +24,7 @@ from typing import Any, NamedTuple
 
 from server.auth.authz import row_reach
 from server.code.api.models_common import DECISION_LINE_CHARS, CodeDecisionRef
-from server.code.app.pr_misattributed import merges as fork_merges
+from server.code.app.pr_misattributed import own_rows
 from server.code.app.repo_scope import (
     namespace_repo_tag,
     readable_repo_namespace,
@@ -245,7 +245,11 @@ async def _merge_times(
         repo = repositories_by_id(run.org).get(run.repo_id)
         ns = trunk_namespace_of(run.org, repo.code_namespace) if repo else ""
         reach = await row_reach(run.org, ns, Role.VIEWER) if ns else False
-        found = await fork_merges(CodeRepo(), run.org, ns, prs=nums, shas=()) if reach else []
+        found = (
+            await CodeRepo().pr_merges(run.org, ns, prs=nums, shas=(), **own_rows(run.org, ns))
+            if reach
+            else []
+        )
     except Exception as e:  # noqa: BLE001 — the report is stored; its commits wait for the resolver
         degradations.partial("run_links", "merges_unread", e)
         return None
@@ -468,7 +472,13 @@ async def _ledger_merges(
     try:
         found = await asyncio.gather(
             *(
-                fork_merges(repo, org, access.readable[rid], prs=sorted(prs), shas=())
+                repo.pr_merges(
+                    org,
+                    access.readable[rid],
+                    prs=sorted(prs),
+                    shas=(),
+                    **own_rows(org, access.readable[rid]),
+                )
                 for rid, prs in wanted.items()
             )
         )
@@ -912,11 +922,12 @@ async def _evidence(
     wanted = {p.sha for p in pending}
     shas = sorted(wanted)
     git_dir = await mirrors.dir_on_disk(cfg)
+    own = own_rows(org, ns)
     try:
         async with asyncio.TaskGroup() as tg:
             t_marks = tg.create_task(store.markers_for_runs(ch, org, repo_id, pairs))
-            t_branch = tg.create_task(repo.prs_by_head_refs(org, ns, branches, since))
-            t_head = tg.create_task(repo.prs_by_head_sha(org, ns, shas))
+            t_branch = tg.create_task(repo.prs_by_head_refs(org, ns, branches, since, **own))
+            t_head = tg.create_task(repo.prs_by_head_sha(org, ns, shas, **own))
             t_mirror = tg.create_task(_mirror(git_dir, cfg.git_branch, since))
     except ExceptionGroup as eg:
         raise eg.exceptions[0] from None
@@ -939,7 +950,7 @@ async def _evidence(
     candidates |= {n for nums in by_head.values() for n in nums}
     candidates |= {n for rid in sole for n in mirror.trailers[rid]}
     on_chain = sorted(wanted & mirror.first_parent)
-    merges = await fork_merges(repo, org, ns, prs=sorted(candidates), shas=on_chain)
+    merges = await repo.pr_merges(org, ns, prs=sorted(candidates), shas=on_chain, **own)
     ledger = {int(m["pr_number"]): m for m in merges}
     markers: dict[tuple[str, str], list[Marker]] = {}
     for m in marks:
