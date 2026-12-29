@@ -895,7 +895,8 @@ async def test_the_readers_take_held_namespaces_from_the_caller_s_read_of_the_or
         NamespaceSnapshotInput(org=ORG, namespace="legal", include_audit_tail_n=10)
     )
     assert [json.loads(a.subject_json) for a in out.audit_tail] == SCOPED_HELD_PAGE
-    assert org_read == [["board", "finance", "legal"]] and asked == []
+    # The tail's rows are filed under `legal`, which the scope is not asked about.
+    assert org_read == [["board", "finance"]] and asked == []
 
 
 async def test_a_page_with_no_held_namespace_reads_no_org_scope(
@@ -1138,8 +1139,60 @@ async def test_a_row_names_the_namespace_it_is_filed_under_to_every_reader_of_it
 
     out = await _snapshot(monkeypatch, "board", [(MINT, stored)])
     assert [a.subject_json for a in out.audit_tail] == [stored]
-    # The caller's read of the org shows `legal` alone, and no name took a viewer check.
-    assert org_read == [["board"]] * 3 and asked == []
+    # The caller's read of the org shows `legal` alone: it is asked about `board` for the
+    # row filed elsewhere, on the page and in the export, and not for the tail, whose rows
+    # are filed under `board`. No name took a viewer check.
+    assert org_read == [["board"]] * 2 and asked == []
+
+
+async def test_rows_that_list_only_the_namespace_they_are_filed_under_read_no_org_scope(
+    monkeypatch: pytest.MonkeyPatch, asked: list[str]
+) -> None:
+    """A token minted on one namespace is filed under it and lists it alone, so a page of
+    that namespace's rows, an export of it and its snapshot's audit tail list no other
+    held namespace. Fails when `audit.list`, `erasure.export` or a snapshot's audit tail
+    resolves the caller's read of the org for such rows, or marks the request when that
+    read cannot be made: every name of the rows is one their reader is told."""
+    from server.auth import fail_closed
+    from server.core.errors import BackendUnavailableError
+    from server.erasure.app import handlers
+    from server.insights.app import audit as handler
+
+    resolved: list[str] = []
+    marked: list[bool] = []
+
+    async def unread(org: str) -> object:
+        resolved.append(org)
+        raise BackendUnavailableError("the label state is unread")
+
+    monkeypatch.setattr(copy_rule_audit, "resolve_org_scope", unread)
+    monkeypatch.setattr(fail_closed, "note_answered_unverified", lambda: marked.append(True))
+    stored = json.dumps({**MINTED, "namespaces": ["board"], "ns_roles": {"board": "viewer"}})
+    page = [
+        AuditRow(
+            ts=datetime(2030, 1, 1, tzinfo=UTC),
+            event_type=MINT,
+            org=ORG,
+            namespace="board",
+            actor="user:root",
+            subject=stored,
+            request_id=f"r{n}",
+            row_hash="ab" * 32,
+        )
+        for n in range(2)
+    ]
+    rows = await handler._caller_rows(ORG, page)
+    assert [(r.subject, r.row_hash) for r in rows] == [(stored, "ab" * 32)] * 2
+
+    exported: list[dict[str, object]] = [
+        {"event_type": MINT, "namespace": "board", "subject": stored} for _ in range(2)
+    ]
+    _, audited = await handlers._as_the_caller_reads(ORG, [], exported)
+    assert [r["subject"] for r in audited] == [stored] * 2
+
+    out = await _snapshot(monkeypatch, "board", [(MINT, stored)] * 2)
+    assert [a.subject_json for a in out.audit_tail] == [stored] * 2
+    assert resolved == [] and marked == [] and asked == []
 
 
 async def test_a_snapshot_row_s_lineage_is_named_by_the_viewer_check_alone(

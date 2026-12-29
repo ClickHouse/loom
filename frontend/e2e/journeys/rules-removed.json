@@ -1,0 +1,14 @@
+{
+  "op": "knowledge.source.set_rules",
+  "answer": {
+    "name": "acme-chat",
+    "rules": [],
+    "previews": [],
+    "would_delete": null,
+    "returns_now": 1,
+    "returns_now_exact": true,
+    "pending_changes": [],
+    "removed": "Removed the rule. acme-chat reads its thread again at its next sync.",
+    "changed": true
+  }
+}

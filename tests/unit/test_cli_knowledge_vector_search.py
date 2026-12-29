@@ -7,10 +7,11 @@ answer ignored either reported as a success, a body that names the class and sco
 their defaults (which a server a release behind ignores), a method outside the closed
 set sent to the server, a `--json` that prints two documents or words the answer, a
 status that prints a class with no scope, drops a class default, a scope's warning or
-the org's budget line, a progress or cluster count printed where the answer holds none,
-a phase printed for a scope no build waits for, an older server's status read as a
-namespace with no vectors or as the class asked for, a report a server does not serve
-read as a refusal alone, a dry run that drops a figure or a warning's setting, a
+the org's budget line, a progress or cluster count printed where the answer holds none
+or beside a method other than the `ivf` that serves them, a phase printed for a scope no
+build waits for, an older server's status read as a namespace with no vectors or as the
+class asked for, a report a server does not serve read as a refusal alone, a report text
+that drops a page's notes, a dry run that drops a figure or a warning's setting, a
 fallback-only set that sends a method (which would queue a failed build again), a set
 that names neither sent at all, a server that ignored the fallback sent the change or
 its apply read as a success, a documents scope line set to `hnsw` without its fallback,
@@ -29,11 +30,12 @@ from typing import Any
 
 import pytest
 
+from server.auth.unmapped_person import HEADER as UNMAPPED_HEADER
 from server.cli import knowledge_source
 from server.cli import knowledge_vector_search as cli
 from server.cli._client import not_applied_line
 from server.knowledge.domain.vector_search_option import duration_text, size
-from tests.unit.cli_notes import NOTED, NOTES
+from tests.unit.cli_notes import DEGRADED_NOTE, NOTED, NOTES
 
 Call = tuple[str, dict[str, Any]]
 ROOT = Path(__file__).resolve().parents[2]
@@ -407,8 +409,11 @@ def test_a_scope_line_leaves_out_what_the_answer_does_not_hold() -> None:
     for none in (None, 0):
         line = cli.scope_line(clustered | {"clusters": none, "phase": "clustering", "progress": 0})
         assert line == "shared: configured ivf; serving ivf; clustering 0%"
+    # Clusters no search reads, as with every index switched off, are no figure of the line.
+    scanned = clustered | {"serving": "codes_first", "reason": "disabled"}
+    assert cli.scope_line(scanned) == "shared: configured ivf; serving codes_first"
     assert cli.scope_line(_scope(scope="agent:bot", label="One agent")).startswith("One agent:")
-    assert cli.scope_line(_scope(phase="below_minimum")).endswith("; below minimum")
+    assert cli.scope_line(_scope(phase="below_minimum")).endswith("; below the graph minimum")
 
 
 def _ivf_scope(**over: Any) -> dict[str, Any]:
@@ -503,7 +508,7 @@ def test_a_graph_scope_prints_one_line_a_replica(
     server.answers = [(200, status)]
     assert _run("status") == 0
     lines = capsys.readouterr().out.splitlines()
-    at = lines.index("  whole namespace: configured hnsw; serving codes_first; warming")
+    at = lines.index("  whole namespace: configured hnsw; serving codes_first; loading on replicas")
     assert lines[at + 1] == "    Why."
     at = lines.index(
         "    Replica 1: warm since 2026-01-02T03:04:05Z, loaded in 12.5 s after a restart."
@@ -691,6 +696,36 @@ def test_the_dry_run_prints_every_figure_the_answer_holds() -> None:
     )
     assert not any("partitions" in line or "Rebuilt" in line for line in scan)
     assert scan[0].startswith("Loaded memory: ")
+
+
+def test_the_dry_run_rounds_a_half_up_as_the_dashboard_does() -> None:
+    """Python's `round` and format specs round a half to even; the dashboard's dialog
+    rounds it up, and the two print one dry run."""
+    halves = _dry(
+        build_seconds=150,
+        rebuild_seconds=9000,
+        cold_load_seconds=2.5,
+        p95_ms=12.5,
+        cpu_ms_per_search=0.5,
+        org_share=0.125,
+        deployment_share=0.625,
+        warnings=[],
+    )
+    lines = cli.dry_run_lines(halves)
+    assert "Build: 3 min; rebuild: 3 h; cold load: 3 s" in lines
+    assert "Search p95: 13 ms; CPU per search: 1 ms" in lines
+    assert "Organization share of loaded memory: 13%" in lines
+    assert "Deployment share of loaded memory: 63%" in lines
+    cost = {
+        "share": 0.125,
+        "searches_per_second": 1_000.5,
+        "cpu_seconds_per_search": 0.25,
+        "cpu_seconds_per_second": 0.015,
+        "source": "measured",
+    }
+    assert cli.fallback_cost_line("exact", cost).startswith(
+        "When the graph cannot serve, the exact scan: 13% of 1,001 searches a second"
+    )
 
 
 def test_set_default_names_the_method_it_resolves_to(
@@ -1022,21 +1057,30 @@ def test_report_every_org_sends_a_null_org(
 def test_report_all_reads_every_page_and_prints_one_document(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """The pages' `degraded` and `ignored_args` entries are merged sorted and once each,
+    and no note is printed as a line: the document holds them. A page names in
+    `ignored_args` only a request header the server did not honour."""
     sent = _report_server(
         monkeypatch,
-        _page(next_cursor="c1", degraded=["knowledge: watch_stale"]),
-        _page(entries=[MIRROR_ENTRY]),
+        _page(next_cursor="c1", degraded=["zz_part"]),
+        _page(
+            entries=[MIRROR_ENTRY],
+            degraded=["knowledge: watch_stale", "zz_part"],
+            ignored_args=[UNMAPPED_HEADER],
+        ),
     )
     args = _parse_report("--org", "acme", "--all", "--json")
     assert args.func(args) == 0
     assert [body.get("cursor") for _, body in sent] == [None, "c1"]
-    merged = json.loads(capsys.readouterr().out)
-    assert merged == {
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == {
         "entries": [ENTRY, MIRROR_ENTRY],
         "last_pass_at": "2026-01-01T00:05:00Z",
         "report_share": 0.8,
-        "degraded": ["knowledge: watch_stale"],
+        "degraded": ["knowledge: watch_stale", "zz_part"],
+        "ignored_args": [UNMAPPED_HEADER],
     }
+    assert printed.err == ""
 
 
 def test_report_prints_the_state_line_and_a_refusal(
@@ -1051,6 +1095,50 @@ def test_report_prints_the_state_line_and_a_refusal(
     args = _parse_report("--every-org")
     assert args.func(args) == 1
     assert capsys.readouterr().err.startswith("knowledge.vector_search_report → ")
+
+
+def test_the_report_text_ends_with_each_pages_notes_and_its_json_holds_them(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the report's text drops a note of any page it read, prints one twice
+    when two pages carry it, changes its standard output for pages that carry a part it
+    does not word, or drops the line it words for one of the report's own; when
+    `--json`, whose standard output is the page itself, prints the notes as lines; and
+    when the `--all --json` document holds a note key while no page does."""
+    clean = _page(next_cursor="c1"), _page(entries=[MIRROR_ENTRY])
+    _report_server(monkeypatch, *clean)
+    args = _parse_report("--org", "acme", "--all", "--json")
+    assert args.func(args) == 0
+    assert not {"degraded", "ignored_args"} & set(json.loads(capsys.readouterr().out))
+    _report_server(monkeypatch, *clean)
+    args = _parse_report("--org", "acme", "--all")
+    assert args.func(args) == 0
+    plain = capsys.readouterr()
+    assert plain.out and plain.err == ""
+    # The first page's own note, a note both carry, and the last page's own.
+    _report_server(
+        monkeypatch,
+        clean[0] | {"degraded": ["zz_first", "zz_part"]},
+        clean[1] | {"degraded": ["zz_part"], "ignored_args": [UNMAPPED_HEADER]},
+    )
+    assert args.func(args) == 0
+    assert capsys.readouterr() == (
+        plain.out,
+        f"degraded: zz_first\n{DEGRADED_NOTE}\nnot applied by the server: {UNMAPPED_HEADER}\n",
+    )
+    _report_server(monkeypatch, _page(degraded=["knowledge: watch_stale"]))
+    args = _parse_report("--org", "acme")
+    assert args.func(args) == 0
+    printed = capsys.readouterr()
+    assert printed.out.splitlines()[0] == (
+        "Partial: the threshold watch last completed a pass at 2026-01-01T00:05:00Z."
+    )
+    assert printed.err == "degraded: knowledge: watch_stale\n"
+    _report_server(monkeypatch, _page(degraded=["zz_part"]))
+    args = _parse_report("--org", "acme", "--json")
+    assert args.func(args) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == _page(degraded=["zz_part"]) and printed.err == ""
 
 
 THRESHOLD: dict[str, Any] = {

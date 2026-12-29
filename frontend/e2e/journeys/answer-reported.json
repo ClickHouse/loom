@@ -1,0 +1,29 @@
+{
+  "op": "assistant.feedback.list",
+  "answer": {
+    "items": [
+      {
+        "run_id": "run-41",
+        "answered_at": "2026-12-02T07:29:00Z",
+        "effective": {
+          "label": "wrong",
+          "labeler_kind": "person"
+        },
+        "labels": [
+          {
+            "label": "wrong",
+            "labeler": "ana@example.com",
+            "labeler_kind": "person",
+            "recorded_at": "2026-12-02T07:30:00Z",
+            "note": "Missing page: https://handbook.example.com/pages/42 says how to rotate a key, and the answer never cited it.",
+            "waiting": true
+          }
+        ],
+        "cited_items": [],
+        "cited_hidden": 0,
+        "namespaces_read_count": 1
+      }
+    ],
+    "next_cursor": ""
+  }
+}

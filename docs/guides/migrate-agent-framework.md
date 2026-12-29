@@ -80,11 +80,13 @@ An agent that wrote SQL over a search index sends a typed call instead. The comm
 | one hit per document                              | `collapse_documents: true`                                          |
 | column projections                                | `fields`, and `format: "table"`                                     |
 | a whole document, its chunks in order             | `loom_fetch` with `source_uri`; `chars` or `lines` for a part       |
+| count documents by text or address                | `knowledge.query` with a `documents` dataset                        |
 | counts and aggregates over metadata               | `insights.query` over the documents, with `doc_sets`                |
 | aggregates over a dataset a source ingested       | `knowledge.query` with a typed plan                                 |
 
-A count over a text predicate is a document set of `insights.query`, never caller SQL
-over text.
+To [count matches](../features/knowledge.md#document-counts), use a `count`
+aggregate and a `text` filter with `contains`. The `insights.query` reports require
+a full server with `ch_analysis_enabled` set to true, the default.
 
 **Surface:** `search.query` through `loom_search`, and `insights.query` and
 `knowledge.query` through `loom_op`, on a `context` connection, or over HTTP.
@@ -579,6 +581,7 @@ Follow each reply's `cut.next` until `complete` is true and the `range` ends at
 | `working_memory.replace`         | op      | `loom_op`             | 12          |
 | `mcp_reply_max_chars`            | setting | —                     | 2           |
 | `mcp_toolset`                    | setting | —                     | 2           |
+| `ch_analysis_enabled`            | setting | —                     | 3           |
 | `identity_members_in_per_minute` | setting | —                     | 11          |
 | `labels_token_run_window_s`      | setting | —                     | 5, 12       |
 | `agent.tools`                    | SDK     | Python and TypeScript | 2           |

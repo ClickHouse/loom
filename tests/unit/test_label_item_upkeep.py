@@ -9,14 +9,14 @@ walked. No pass checks a set until every live replica runs the table's migration
 stores a set as gone when an item of it left, as back when each item is there again, and
 writes nothing for a set whose state held, nor for one of a shadow an unfinished erasure
 may reach; the sets stored as gone that are no longer live are stored as back, a page at a
-time. The worklist lists a
+time. A stored state carries every column the table does not fill. The worklist lists a
 row kept for the caller to the caller and, to an admin, the labelled rows, the rows kept
 for a writer identity and those kept for a person who left, the longest gone first and
 kept so past its bound; each row kept for a person who left is listed to an admin, the
 person's first with the count of the rows kept for them. `memory.delete_unreadable`
 deletes a row only for those, only while its items are gone (but a person who left), and
-answers anyone else as for a missing row; a lock on the row does not stop it, and its audit
-row takes the deleted row's label.
+answers anyone else as for a missing row; a lock on the row does not stop it, its audit
+row takes the deleted row's label, and its answer carries no `mirrored` mark.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ from fastapi import HTTPException
 
 from server.auth import fail_closed, namespace_labels
 from server.auth.namespace_labels import ShadowSet, ShadowSets
-from server.core import audit_label, ch, ch_params, request_work
+from server.core import audit_label, ch, ch_params, label_scope, per_item_scope, request_work
 from server.core.label_scope import RETIRED_ITEM, ItemRef, kept_entry
 from server.core.paths import MIGRATIONS_DIR
 from server.memory.api.models_unreadable import MemoryDeleteUnreadableInput
@@ -46,6 +46,8 @@ from server.memory.store.label_item_upkeep import CarriedSet, HeadRow
 from server.memory.workers import label_item_upkeep as worker
 from server.observability import degradations
 from server.workers import pass_context
+from tests.unit import schema_ddl
+from tests.unit.ch_fake import RecordingCH
 
 pytestmark = pytest.mark.asyncio
 
@@ -564,6 +566,30 @@ async def test_a_stored_set_no_longer_live_is_stored_as_back(
     assert written == []
 
 
+async def test_a_stored_state_carries_every_column_the_table_does_not_fill(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a set's row of `loom.label_items_gone` is stored without a column the
+    table does not fill: under FINAL the new version would serve that column's DEFAULT.
+    The table fills `version`, and `found_at` with the time of the write: a pass stores a
+    set again only when its state differs from the one the pass read, so a set stored as
+    gone was found then, and the one read of `found_at` takes the sets stored as gone
+    alone."""
+    recorded = RecordingCH().install(monkeypatch)
+    await store.write_states("acme", [(SHADOW, 1, True), (SHADOW, 2, False)])
+    gone, back = recorded.inserted(store.GONE)
+    schema = schema_ddl.columns("label_items_gone", materialized=False)
+    assert set(gone) == set(back) == set(schema) - {"found_at", "version"}
+    assert (gone["label_set_id"], gone["removed"]) == (1, 0)
+    assert (back["label_set_id"], back["removed"]) == (2, 1)
+    assert schema["found_at"] == "DateTime64(3) DEFAULT now64(3)"
+    assert schema["version"] == "UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))"
+    reads = [
+        sql for name, sql in vars(store).items() if name.endswith("_SQL") and "found_at" in sql
+    ]
+    assert reads == [store._GONE_IN_SQL] and "AND removed = 0" in store._GONE_IN_SQL
+
+
 # --- The worklist ---------------------------------------------------------------------------
 
 
@@ -967,3 +993,46 @@ async def test_a_locked_row_is_deleted_since_no_caller_can_read_it_to_unlock_it(
     with request_work.bind(request_work.RequestWork()):
         assert await handlers.delete_unread_row(row) is True
     assert unread_delete == [(_id(1), False)]
+
+
+async def test_the_delete_of_a_rows_last_version_carries_no_mirrored_mark(
+    unread_delete: list[tuple[str, bool]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the delete of a row whose key keeps no live version builds the label
+    condition that picks the summaries it leaves as they are as a read that serves rows
+    builds it: the delete answers `deleted` alone, and an answer that serves no row carries
+    no `mirrored` mark."""
+    checked: list[per_item_scope.PerItemScope] = []
+    judged: list[dict[str, Any]] = []
+
+    async def key_gone(head: Any) -> bool:
+        return False
+
+    async def scope(org: str, targets: Sequence[str]) -> label_scope.LabelScope:
+        held = per_item_scope.current()
+        checked.append(held)
+        # As the item check of a scope that serves the rows it admits marks its request
+        # where the target holds a mirrored source (`source_access.prepare`).
+        if not held.checks_rows:
+            assert request_work.mark_mirrored()
+        return label_scope.LabelScope(targets=tuple(targets))
+
+    async def retire_summaries(row: Any, **how: Any) -> tuple[int, int]:
+        judged.append(how)
+        return 0, 0
+
+    monkeypatch.setattr(handlers, "_key_still_live", key_gone)
+    monkeypatch.setattr(handlers.label_scope, "scope", scope)
+    monkeypatch.setattr(handlers, "_retire_summaries", retire_summaries)
+    asked = per_item_scope.PerItemScope(per_item_scope.Items.ADMITTED, per_item_scope.Rows.ADMITTED)
+    with request_work.bind(request_work.RequestWork()), per_item_scope.bound(asked):
+        assert await handlers.delete_unread_row(_unread_row()) is True
+        assert not request_work.mirror_marked()
+        # The request's own scope is the one bound once the check is done.
+        assert per_item_scope.current() is asked
+    # The check admits what the request's scope admits, and serves none of it.
+    assert [(s.items, s.rows, s.checks_rows) for s in checked] == [
+        (per_item_scope.Items.ADMITTED, per_item_scope.Rows.ADMITTED, True)
+    ]
+    assert [(how["op"], how["leave_served"]) for how in judged] == [("memory.delete", True)]
+    assert callable(judged[0]["served"])

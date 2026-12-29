@@ -518,9 +518,11 @@ class Pass:
     """What one pass read once, for every namespace's turn."""
 
     plane: Plane
-    # The serving model and the width the table's index is declared for.
+    # The serving model, and the width and the quantization the table's index is declared
+    # for.
     model: str
     width: int
+    quantization: str
     # The processes below each gate of the pass (`read_fleet`).
     fleet: instances.Below
     # How long a row of the index table may stay past its expiry for the TTL merge that
@@ -707,10 +709,12 @@ async def read_pass(
     )
     ttl_grace_s = await read_ttl_grace_s(spec.index_table) if any(expiry_days.values()) else 0
     clusters = await clusters_rows(spec, states)
+    width, quantization = await index_state.declared_index(spec)
     return Pass(
         plane=plane,
         model=plane.hooks.model(),
-        width=await index_state.declared_width(spec),
+        width=width,
+        quantization=quantization,
         fleet=fleet,
         ttl_grace_s=ttl_grace_s,
         expiry_days=expiry_days,
@@ -748,10 +752,11 @@ async def pass_flights(
     index hold (`states`, the plane's, and `others`), what the budget weighs beside the
     plane's units (`state.budget_extras`): the whole builds of a process below the
     scopes' migration while one is live, else the `ivf` builds of a plane whose scopes
-    build apart, which its units' states do not hold; and the clusters builds of their
+    build apart, which its units' states do not hold; the clusters builds of their
     namespaces whose graph is asked for (`_clusters_in_flight`), which no build row holds,
     by the `clusters` rows of each index (`clusters_rows`): the plane's, which its
-    caller read, are `clusters`."""
+    caller read, are `clusters`; and the `ivf` builds under way that each index's plane
+    runs apart from its units (`IndexSpec.side_builds`)."""
     extras = await index_state.budget_extras(plane.spec, states)
     every = {**others, plane.spec: [*states, *extras]}
     found = budget.flights(
@@ -759,7 +764,7 @@ async def pass_flights(
     )
     for spec, held in every.items():
         rows = clusters if spec == plane.spec else await clusters_rows(spec, held)
-        for org in _clusters_in_flight(rows, held):
+        for org in _clusters_in_flight(rows, held) + await _side_builds_in_flight(spec):
             if org_registry.takes_work(org, refused):
                 found.take(org)
     return found
@@ -791,7 +796,17 @@ def _clusters_in_flight(
     ]
 
 
-def _record_parts(d: dict[str, Any], parts: dict[str, Any], width: int) -> None:
+async def _side_builds_in_flight(spec: IndexSpec) -> list[str]:
+    """The org of each `ivf` build in flight (`budget.clusters_in_flight`) that the
+    spec's plane runs apart from its units, by its `build` row (`IndexSpec.side_builds`);
+    nothing is read for a spec with none."""
+    if not spec.side_builds:
+        return []
+    rows = await index_state.read_slots(spec, list(spec.side_builds))
+    return [str(r["org"]) for r in rows if budget.clusters_in_flight(str(r["value"]))]
+
+
+def _record_parts(d: dict[str, Any], parts: dict[str, Any], env: Pass) -> None:
     """The parts' counts into a `build` row's detail: the rows, the rescoring estimate
     where the parts have one (the staging table's are read by no search), the rows of
     each partition where the store counts them, and the graphs' loaded bytes. Those are
@@ -809,7 +824,7 @@ def _record_parts(d: dict[str, Any], parts: dict[str, Any], width: int) -> None:
     d.pop(vi.OBSERVED_PARTS, None)
     d.update(
         {
-            vi.GRAPH_BYTES: budget.graph_model_bytes(part_rows, width),
+            vi.GRAPH_BYTES: budget.graph_model_bytes(part_rows, env.width, env.quantization),
             vi.LOADED_BY: budget.BLOCK_CAPACITY,
         }
     )
@@ -1175,9 +1190,7 @@ async def _vouch(turn: _Turn) -> str | None:
         return await _unserve(turn, state.build)
     org, namespace = turn.org_ns
     facts = dict(graph)
-    _record_parts(
-        facts, await store.parts(org, namespace, model=env.model, table=turn.table), env.width
-    )
+    _record_parts(facts, await store.parts(org, namespace, model=env.model, table=turn.table), env)
     turn.detail[vi.GRAPH] = facts
     env.ready_graphs[turn.graph] = vi.room_bytes(state.build, turn.detail)
     await _warm(turn)
@@ -1538,7 +1551,7 @@ async def _merge(turn: _Turn) -> str | None:
             return await turn.write(vi.BUILDING, vi.PARTS_AT)  # merges are under way
         if turn.state.ages_ms.get(vi.PARTS_AT, 0) < vi.MERGE_SETTLE_SECONDS * 1000:
             return "waiting" if parts["parts"] == seen else await turn.write(vi.BUILDING)
-    _record_parts(d, parts, env.width)
+    _record_parts(d, parts, env)
     if (refused := await _admit(turn)) is not None:
         return refused
     d["phase"] = vi.PHASE_MATERIALIZE
@@ -1619,7 +1632,7 @@ async def _verify_staging(turn: _Turn) -> str | None:
     if parts["lacking"]:
         d["phase"] = vi.PHASE_MATERIALIZE
         return await turn.write(vi.BUILDING)
-    _record_parts(d, parts, env.width)
+    _record_parts(d, parts, env)
     if (refused := await _admit(turn, parts)) is not None:
         return refused
     checked = await _recall(turn)
@@ -1875,7 +1888,7 @@ async def _look(turn: _Turn) -> None:
     env, d, store = turn.env, turn.detail, turn.store
     org, namespace = turn.org_ns
     parts = await store.parts(org, namespace, model=env.model, table=turn.table)
-    _record_parts(d, parts, env.width)
+    _record_parts(d, parts, env)
     env.ready_graphs[turn.graph] = d[vi.GRAPH_BYTES]
     await _warm(turn)
 

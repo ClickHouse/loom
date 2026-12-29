@@ -58,7 +58,7 @@ def usage_held(monkeypatch: pytest.MonkeyPatch) -> None:
     async def no_line(*args: Any, **kwargs: Any) -> str:
         return ""
 
-    async def as_answered(method: str, answer: Any, *args: Any) -> Any:
+    async def as_answered(method: str, answer: Any, *args: Any, **kwargs: Any) -> Any:
         return answer
 
     monkeypatch.setattr(mcp_primer, "_mentor_line", no_line)

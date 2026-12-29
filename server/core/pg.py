@@ -280,6 +280,11 @@ def answer_request() -> None:
     _answering.set(True)
 
 
+def answering() -> bool:
+    """Whether the current context answers a request (`answer_request`)."""
+    return _answering.get()
+
+
 def leave_request(ctx: contextvars.Context) -> contextvars.Context:
     """`ctx` for a task that outlives its request: background waits, no reservation, and
     no place of a latch proof or the heartbeat, so a task started inside one takes a
@@ -300,6 +305,12 @@ def background_waits() -> Iterator[None]:
         yield
     finally:
         _answering.reset(token)
+
+
+def command_timeout_s() -> float:
+    """The pool's bound on one round trip, on the client: a second past the statement
+    timeout, so a statement the server cancels answers first."""
+    return settings.pg_statement_timeout_ms / 1000 + 1
 
 
 def _holding_reservation() -> bool:
@@ -694,7 +705,7 @@ async def _pool_for_loop() -> Any:
                         **_session_settings(settings.pg_statement_timeout_ms),
                         **marker_settings(),
                     },
-                    command_timeout=settings.pg_statement_timeout_ms / 1000 + 1,
+                    command_timeout=command_timeout_s(),
                     reset=_keep_session,
                 )
                 try:
@@ -958,6 +969,7 @@ def _raise_if_unavailable(
     if isinstance(e, LoomServerError):
         return  # already the answer, a refusal raised in the block included
     _raise_if_tenancy_refused(e)
+    _raise_if_org_moving(e)
     if lost or is_outage(e):
         raise PostgresUnavailableError(
             "the commit's answer was lost" if outcome_unknown else "Postgres did not answer",
@@ -990,6 +1002,26 @@ def _raise_if_tenancy_refused(e: BaseException) -> None:
             "this cell's Postgres refused a write from a session without the tenancy "
             "marker; see loom doctor, or run with LOOM_CELL set"
         ) from None
+
+
+# The SQLSTATE of `tenancy_fence`, which refuses a write of an org a move has fenced
+# (schemas/pg_migrations/192_org_move.sql).
+ORG_MOVING_SQLSTATE = "LT002"
+
+
+def _raise_if_org_moving(e: BaseException) -> None:
+    """503 ORG_MOVING for a write `tenancy_fence` refused, from the JSON its DETAIL holds."""
+    if getattr(e, "sqlstate", None) != ORG_MOVING_SQLSTATE:
+        return
+    from server.core.errors import OrgMovingError
+
+    try:
+        detail = json.loads(getattr(e, "detail", None) or "{}")
+    except ValueError:
+        detail = {}
+    if not isinstance(detail, dict):
+        detail = {}
+    raise OrgMovingError(str(detail.get("org") or ""), str(detail.get("state") or "")) from None
 
 
 # The setting that marks a session as one that ran the tenancy check: the WHEN of the org
@@ -1206,28 +1238,35 @@ async def connect_dedicated(
     statement_timeout_ms: int = 0,
     marked: bool = True,
     bind: Callable[[Any], bool] | None = None,
+    dsn: str = "",
+    extra_settings: Mapping[str, str] | None = None,
 ) -> Any:
     """Initialize a session; an explicit owner binds before initialization can wait.
 
     A successful synchronous bind transfers cleanup, including when it returns False
     to refuse initialization. A bind that raises leaves cleanup with this connector.
     Opening it, the deployment check and its codecs are bounded by the statement
-    timeout together; past it the session is an outage.
+    timeout together; past it the session is an outage. `dsn` names another cell's
+    Postgres (`loom cell move`'s source), which its caller checks by the org's tenancy
+    rows in place of this process's deployment check; `extra_settings` are more startup
+    parameters (the text format settings of a move's copy).
     """
     import asyncpg
 
     with _opening_scope() as gate:
-        _require_dsn()
+        if not dsn:
+            _require_dsn()
         conn = None
         owned = False
         try:
             async with asyncio.timeout(settings.pg_statement_timeout_ms / 1000):
                 conn = await asyncpg.connect(
-                    settings.pg_dsn,
+                    dsn or settings.pg_dsn,
                     command_timeout=None,
                     server_settings={
                         **_session_settings(statement_timeout_ms),
                         **(marker_settings() if marked else {}),
+                        **(extra_settings or {}),
                     },
                 )
                 if bind is not None:
@@ -1236,7 +1275,8 @@ async def connect_dedicated(
                     if not usable:
                         raise retirement.ProcessStopping("Postgres connection owner is closed")
                 _check_unsealed(gate)
-                await _check_deployment(conn)
+                if not dsn:
+                    await _check_deployment(conn)
                 await init_connection(conn)
                 _check_unsealed(gate)
                 return conn

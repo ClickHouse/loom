@@ -8,11 +8,16 @@ history-aware question
 for replaying a run.
 
 This module is the single place that decides which argument fields an event
-keeps. Three classes, by field NAME, independent of operation:
+keeps. Three classes, by field NAME:
 
 * **identifiers** — copied verbatim, capped at `_MAX_IDENT_CHARS`. Keys,
   ids, types, paths, symbol ids, small numeric knobs. These are the fields a
-  later predicate correlates on (`args['memory_key'] = ...`).
+  later predicate correlates on (`args['memory_key'] = ...`). Under the name
+  of a measurement, a count, a flag, a mode or a fixed word
+  (`UNPLACED_ROW_KEYS`) an argument is copied only where its op declares the
+  field and the field takes the value sent, never a map; `consumer` and
+  `traffic_class` hold what the server reads of the call; `source_id` is the
+  source the request proved (`_copied`).
 * **free text** — never stored; replaced by `sha256:<16 hex>/<length>` so
   "the same query" or "the same value" is answerable (and exact repeats
   countable) without persisting the text. `value`, `query`, `content`, …
@@ -34,8 +39,9 @@ when its mark withholds the text sent there, text a secret's screen or the
 of any call, and of an answer only `skill.get`'s `content_sha256` is kept
 (`project_result`): such a hash of a stored text confirms a guess of the text.
 
-Pure: no I/O, never raises on odd input (a projection failure must not drop
-the event). Bounded: at most `_MAX_ENTRIES` keys, each value bounded.
+Pure: no store or network read, never raises on odd input (a projection
+failure must not drop the event). Bounded: at most `_MAX_ENTRIES` keys, each
+value bounded.
 """
 
 from __future__ import annotations
@@ -48,7 +54,7 @@ from collections.abc import Callable, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Final, get_args
 
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 from pydantic.fields import FieldInfo
 
 from server.auth.directory import DirectoryNotWired, directory
@@ -60,6 +66,8 @@ from server.core.operation_privacy import PRIVATE_STATUSES
 from server.core.request_work import IDEMPOTENT_ANSWERS
 from server.core.vectors.index.classes import VECTOR_CLASSES, Method
 from server.observability.audit import is_vocabulary, marks_credential, names_a_hash
+from server.observability.consumer import explicit_consumer
+from server.observability.traffic_class import normalize_class
 from server.operations.arguments import CARRIED_KEYS, IDENTITY_KEYS, known_fields
 from server.operations.base import LEDGER_HIDDEN, WITHHELD_READ_CHARS, LedgerWithheld
 from server.operations.toolsets import ASSISTANT_FOUND_FIELD, named_toolset
@@ -106,7 +114,8 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "definitions_partial",
         "source_uri",
         "source",
-        # The registered source a request proved or a sync turn ran for: an id.
+        # The registered source a request proved or a sync turn ran for: an id the ledger
+        # writes itself, never an argument of the call (`_STAMPED_KEYS`).
         "source_id",
         # The privacy removal a worker's call answers (a decision's re-derivation): an id.
         "removal_id",
@@ -408,7 +417,11 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
 # symbol, a name, a subject, an entity, a source, a source org or namespace, a date a
 # stored row states, a digest of stored content, or a word its writer chose, and is left
 # out there with every text key. A test lists the keys left out, so a new identifier key
-# is classified when it is added.
+# is classified when it is added. An answer's list under one of these keys is a list of
+# names and is left out of such a row too (`project_result`). Under one of these keys a row
+# copies an argument only where the op's input model declares the field and the field
+# takes the value sent, and never a map; under the two the transports read of every call
+# it holds what they read there (`_copied`).
 UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
     {
         # The dashboard's paint telemetry.
@@ -819,6 +832,58 @@ def _field_keys(info: FieldInfo, name: str) -> tuple[str, ...]:
     return (name, *alias_keys(info.alias), *alias_keys(info.validation_alias))
 
 
+# The keys the transports read of every call, whatever its op declares, among the keys of
+# `UNPLACED_ROW_KEYS`: an entry under one holds what the transport reads there.
+_TRANSPORT_READ: Final[Mapping[str, Callable[[Any], str]]] = {
+    "consumer": lambda value: explicit_consumer({"consumer": value}),
+    "traffic_class": normalize_class,
+}
+# The entry the ledger writes itself, the source the request proved (`ledger._add_source`).
+_STAMPED_KEYS: Final = frozenset({"source_id"})
+
+
+@functools.cache  # by the model class: its fields are fixed once it is defined
+def _unplaced_fields(model: type[BaseModel]) -> Mapping[str, TypeAdapter[Any]]:
+    """The reader of each field `model` declares under a key of `UNPLACED_ROW_KEYS`: the
+    field's type with its constraints and the validators its annotation carries, which a
+    read runs."""
+    return {
+        key: TypeAdapter(info.rebuild_annotation())
+        for name, info in model.model_fields.items()
+        for key in _field_keys(info, name)
+        if key in UNPLACED_ROW_KEYS
+    }
+
+
+def _takes(model: type[BaseModel] | None, key: str, value: Any) -> bool:
+    """Whether `model` declares a field under `key` that reads `value`."""
+    reader = _unplaced_fields(model).get(key) if model is not None else None
+    if reader is None:
+        return False
+    try:
+        reader.validate_python(value)
+    except Exception:  # noqa: BLE001 — a value its field does not read is not copied
+        return False
+    return True
+
+
+def _copied(key: str, value: Any, model: type[BaseModel] | None) -> str | None:
+    """The entry of an argument under an identifier key, None for one a row does not copy:
+    under a key of `UNPLACED_ROW_KEYS`, a map, an argument `model` does not declare or
+    whose field does not take `value`, and under a key of `_TRANSPORT_READ` what the
+    transport does not read; under a key of `_STAMPED_KEYS`, any argument."""
+    if key in _STAMPED_KEYS:
+        return None
+    if key in UNPLACED_ROW_KEYS:
+        if isinstance(value, dict):
+            return None
+        if key in _TRANSPORT_READ:
+            return _TRANSPORT_READ[key](value) or None
+        if not _takes(model, key, value):
+            return None
+    return _identifier_of(key, value)
+
+
 @functools.cache  # by the model class: its fields are fixed once it is defined
 def _ledger_hidden(model: type[BaseModel]) -> frozenset[str]:
     """The keys of the fields of `model` marked `LEDGER_HIDDEN`: each under its name and
@@ -1039,7 +1104,7 @@ def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
             elif key in IDENTIFIER_KEYS and (
                 key not in _VOCABULARY_KEYS or key in _vocabulary_fields(model)
             ):
-                rendered = _identifier_of(key, value)
+                rendered = _copied(key, value, model)
             elif key in TEXT_KEYS or (key in _VOCABULARY_KEYS and isinstance(value, str)):
                 rendered = _text(value)
             elif key in COUNTED_KEYS:
@@ -1056,7 +1121,32 @@ def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
 RESULT_PREFIX = "out_"
 
 _MAX_ERROR_CHARS = 200
-_QUOTED_RE = re.compile(r"'[^']*'|\"[^\"]*\"")
+# What stands around the apostrophe of a word's contraction or possessive ("can't",
+# "namespace's", "eu-1's", "I'm"), read from behind the mark: such a mark is part of the
+# word, and no quote mark. Two word characters stand before it, or a digit, or the word
+# "I", so the mark after a one-letter string prefix (b'…') is not one. A value quoted
+# directly after such characters reads the same way where it starts as a word ends, so a
+# message puts a character that is no word character before the mark that opens a value.
+_IN_A_WORD = r"(?:(?<=\w{2}')|(?<=[\dI]'))(?=(?:s|t|d|m|re|ve|ll)\b)"
+# A quoted span: two marks of one kind, read left to right. A single mark opens a span
+# only where no word character stands before it, so neither a word's apostrophe nor the
+# mark that ends "holders'" opens one.
+_QUOTED_RE = re.compile(r"(?<!\w)'[^']*'|\"[^\"]*\"")
+# A line the spans account for, read in one pass: text without marks, words' apostrophes
+# and spans no word character follows. A span that stands directly before a word
+# character ('it's …', "say "no" now") may end inside a value, and a mark outside the
+# spans may open a value the line does not close.
+_PAIRED_RE = re.compile(rf"(?:[^'\"]+|'{_IN_A_WORD}|(?:{_QUOTED_RE.pattern})(?!\w))*+")
+# A mark an odd number of backslashes stands before: an escaped mark, which is part of
+# a value and ends no span. An even number escapes no mark (a value that ends in a
+# backslash is written with two). The pattern starts at a backslash, which the search of
+# a long line looks for before anything else, and reads a run of them once.
+_ESCAPED_QUOTE_RE = re.compile(r"\\(?<!\\\\)(?:\\\\)*+['\"]")
+# A line whose only mark ends a word: a `'` after two word characters ("holders'") or a
+# mark of either kind after a digit (`5"`), with no word character after it. The text
+# before the mark is read once: what stands before the mark is read from behind it.
+_LONE_MARK_RE = re.compile(r"[^'\"]*+(?:(?<=\w{2})'|(?<=\d)['\"])(?!\w)[^'\"]*+")
+_FROM_FIRST_MARK_RE = re.compile(r"['\"].*")
 # Exceptions whose quoted span is a Python identifier or dotted module path,
 # never caller text: NameError("name 'x' is not defined"),
 # UnboundLocalError("cannot access local variable 'x' …"),
@@ -1069,26 +1159,37 @@ _IDENTIFIER_ERRORS = frozenset(
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 
 
+def _without_quoted(line: str, *, identifiers: bool) -> str:
+    """`line` with each quoted span (`_QUOTED_RE`) replaced by `'…'`, a span shaped like an
+    identifier kept when `identifiers`. A line with no mark, or whose only mark ends a
+    word (`_LONE_MARK_RE`), is returned as it is. Where the spans do not account for the
+    line (`_PAIRED_RE`) or a mark is escaped, a span may have ended inside a value and
+    the line may hold a value it does not close: there one `'…'` stands for everything
+    from the line's first `'` or `"`, a word's apostrophe included, to its end, kept by
+    no rule."""
+    if ("'" not in line and '"' not in line) or _LONE_MARK_RE.fullmatch(line):
+        return line
+    if not _PAIRED_RE.fullmatch(line) or _ESCAPED_QUOTE_RE.search(line):
+        return _FROM_FIRST_MARK_RE.sub("'…'", line, count=1)
+    if identifiers:
+        return _QUOTED_RE.sub(lambda m: m[0] if _IDENT_RE.match(m[0][1:-1] or "-") else "'…'", line)
+    return _QUOTED_RE.sub("'…'", line)
+
+
 def bounded_error(error: BaseException | str) -> tuple[str, str]:
     """`(error_class, message)` for a failed request's ledger row.
 
     The class is the exception type's name (`str` for a plain
     message). The message is the FIRST line only, quoted spans replaced by
-    `'…'` so a value the caller sent never lands on the row through an
-    exception that echoed it, whitespace collapsed, cut at 200 characters.
+    `'…'` (`_without_quoted`) because an exception often echoes a value the caller
+    sent between quote marks, whitespace collapsed, cut at 200 characters.
     Never raises.
     """
     try:
         cls = type(error).__name__ if isinstance(error, BaseException) else "str"
         text = str(error) if isinstance(error, BaseException) else error
         first = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
-        if cls in _IDENTIFIER_ERRORS:
-            first = _QUOTED_RE.sub(
-                lambda m: m.group(0) if _IDENT_RE.match(m.group(0)[1:-1] or "-") else "'…'",
-                first,
-            )
-        else:
-            first = _QUOTED_RE.sub("'…'", first)
+        first = _without_quoted(first, identifiers=cls in _IDENTIFIER_ERRORS)
         first = " ".join(first.split())
         if len(first) > _MAX_ERROR_CHARS:
             first = first[: _MAX_ERROR_CHARS - 1] + "…"
@@ -1122,9 +1223,11 @@ def validation_error_text(errors: Sequence[Mapping[str, Any]]) -> str:
     as does the note a listed message ends with (`line_place`); the bound then cuts only
     the message. The errors after the first follow in order while each fits the bound
     whole: the text ends at the first that does not, and `; …` ends a text that leaves
-    errors out. Takes the JSON-safe list `validation_errors()` builds for the 422 body, so
-    the response and the two ledgers describe the failure in the same words, or a
-    pydantic error's own `errors()`."""
+    errors out. The bound reads the joined text as one line, so where it cannot pair the
+    quote marks of one message with certainty, the row's text ends at the first mark of
+    the whole text, which can stand in an earlier error's message. Takes the JSON-safe
+    list `validation_errors()` builds for the 422 body, so the response and the two
+    ledgers describe the failure in the same words, or a pydantic error's own `errors()`."""
     parts: list[str] = []
     for err in errors or []:
         if not isinstance(err, Mapping):
@@ -1875,10 +1978,12 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "tracker.namespaces": "the trackers a duplicate check or a tracker search read",
     },
     "code.search": {
+        "applied": _APPLIED,
         "lessons": "the memories about the top hits' files, beside the hits",
         "legs_timed_out": _SKIPPED,
     },
     "code.symbol": {
+        "applied": _APPLIED,
         "lead": "the first definition's callers and tests",
         "candidates": "source pointers when nothing resolved, which are no find",
         "uses": "the lines that mention the definitions' name",
@@ -1910,7 +2015,7 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         "named in `field_classes_custom`, which a grant may list; not the grants of `rows`",
     },
     "namespace.audit": {"skipped": _SKIPPED},
-    "namespace.validate": {"skipped": _SKIPPED},
+    "namespace.validate": {"applied": _APPLIED, "skipped": _SKIPPED},
     "namespace.tune": {
         "skipped": _SKIPPED,
         "code_skipped": "why the code source drafted less, beside `skipped`",
@@ -2072,9 +2177,10 @@ def project_result(
     a pydantic model is dumped first. Never raises, always bounded.
 
     `names` False keeps, of the identifier fields, the keys of `UNPLACED_ROW_KEYS`
-    alone: the row of a call no check placed in a namespace holds no key, id, path or
-    other name its answer states. The counts, flags and measurements derived from the
-    answer are kept either way.
+    alone, and no list under one: the row of a call no check placed in a namespace holds
+    no key, id, path or other name its answer states, and a list there is a list of
+    names (the members a repository group edit `removed`, where most answers count).
+    The counts, flags and measurements derived from the answer are kept either way.
 
     `carried` names each list of the answer that the reply carried less of, as (first, end,
     held) (`request_work.reply_carried`): `out_served_n` counts the items the reply carried.
@@ -2127,7 +2233,9 @@ def project_result(
         for key in sorted(result):
             if key in IDENTITY_KEYS or key not in IDENTIFIER_KEYS:
                 continue
-            if not names and key not in UNPLACED_ROW_KEYS:
+            if not names and (
+                key not in UNPLACED_ROW_KEYS or isinstance(result[key], (list, tuple))
+            ):
                 continue
             rendered = _identifier_of(key, result[key])
             if rendered is not None:

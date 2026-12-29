@@ -710,6 +710,16 @@ class MemorySearchHit:
     origin: str | None = field(default=None, kw_only=True)
     confirmation: dict[str, Any] | None = field(default=None, kw_only=True)
     check_flags: list[dict[str, Any]] | None = field(default=None, kw_only=True)
+    # On a decision: who decided, who carries it out and by when (an ISO date), as stored,
+    # each with how it is known (`stated`, `field`, `asserted`, `reviewed` or, for
+    # the decision maker only, `self`). None when no one or no date is known, on any other
+    # row, or from a server that predates them.
+    decision_maker: str | None = field(default=None, kw_only=True)
+    decision_maker_basis: str | None = field(default=None, kw_only=True)
+    owner: str | None = field(default=None, kw_only=True)
+    owner_basis: str | None = field(default=None, kw_only=True)
+    due: str | None = field(default=None, kw_only=True)
+    due_basis: str | None = field(default=None, kw_only=True)
 
 
 class HistoryRows(list[dict[str, Any]]):
@@ -1038,6 +1048,12 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         origin=_opt_str(r.get("origin")),
         confirmation=None if r.get("confirmation") is None else dict(r["confirmation"]),
         check_flags=None if r.get("check_flags") is None else list(r["check_flags"]),
+        decision_maker=_opt_str(r.get("decision_maker")),
+        decision_maker_basis=_opt_str(r.get("decision_maker_basis")),
+        owner=_opt_str(r.get("owner")),
+        owner_basis=_opt_str(r.get("owner_basis")),
+        due=_opt_str(r.get("due")),
+        due_basis=_opt_str(r.get("due_basis")),
     )
 
 
@@ -2992,6 +3008,7 @@ class MemoryClient:
         *,
         extra_tags: builtins.list[str] | None = None,
         max_tokens: int = 4096,
+        extract_profile: Literal["balanced", "quality", "compact"] | None = None,
         user_id: str | None = None,
         session_id: str | None = None,
         run_id: str | None = None,
@@ -3053,6 +3070,8 @@ class MemoryClient:
         )
         payload["messages"] = list(messages)
         payload["max_tokens"] = max_tokens
+        if extract_profile is not None:
+            payload["extract_profile"] = extract_profile
         if defer is not None:
             payload["defer"] = defer
         if judge_extraction:

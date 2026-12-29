@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -23,8 +24,23 @@ from server.knowledge.domain.assigned_source import (
     AssignedSourceConfig,
     encode_assigned_source,
 )
-from server.knowledge.domain.native_proof import NATIVE_PROVEN, native_digest
-from server.knowledge.domain.source_contract import NATIVE_WORDS, WORDS
+from server.knowledge.domain.native_proof import (
+    NATIVE_PROVEN,
+    NativePersonListing,
+    native_digest,
+)
+from server.knowledge.domain.source_contract import (
+    NATIVE_WORDS,
+    PERSON_LISTING,
+    WORDS,
+    PersonListingProof,
+    QualificationReport,
+    WordResult,
+    WordState,
+    capabilities_from,
+    person_listing_from,
+    person_listing_of,
+)
 from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 
 NOW = datetime(2026, 3, 10, 12, 0, tzinfo=UTC)
@@ -139,12 +155,16 @@ def test_a_report_on_a_commit_that_does_not_end_the_turn_changes_nothing() -> No
 
 
 def test_a_report_at_every_bound_fits_the_stored_bound() -> None:
+    """Fails when a report of every word, each at its wire bounds and the person listing
+    proven with its flag, stores past MAX_REPORT_BYTES."""
     reason = "a" * REPORT_REASON_MAX
     results = [
         {"word": word, "outcome": "not_claimed", "reason": reason}
         | {"fixture": "f" * REPORT_FIXTURE_MAX}
         for word in WORDS
     ]
+    results[-1] |= {"word": PERSON_LISTING, "outcome": "proven", "enumeration_complete": False}
+    assert len(results) == 14
     checks = [{"name": "mcp_conformance", "outcome": "not_run", "reason": reason}]
     report = KnowledgeSourceWorkerQualification.model_validate(
         {
@@ -157,6 +177,7 @@ def test_a_report_at_every_bound_fits_the_stored_bound() -> None:
         }
     )
     stored = _stored(report)[conformance.REPORT_KEY]
+    assert stored["results"][-1]["enumeration_complete"] is False
     assert len(json.dumps(stored, separators=(",", ":")).encode()) <= conformance.MAX_REPORT_BYTES
 
 
@@ -214,6 +235,22 @@ def test_an_offline_report_waits_for_its_live_stage() -> None:
     words = _words(_assigned(), _stored(_report(stage="offline", **_LIVE)))
     assert words["listing"] == (True, False, None, "live_pending")
     assert words["search"] == (True, False, None, "live_pending")
+
+
+def test_every_reader_reads_whether_a_proven_person_listing_is_complete() -> None:
+    """Fails when the flag is dropped for a reader who is no admin, as a reason is: it is
+    a fact of the proof, which every reader of the proven word sees."""
+    outcomes = _LIVE | {PERSON_LISTING: ("proven", "")}
+    raw = _report(**outcomes).model_dump(mode="json")
+    raw["results"][-1]["enumeration_complete"] = True
+    detail = _stored(KnowledgeSourceWorkerQualification.model_validate(raw))
+    caps, _ = conformance.qualified(_assigned(), detail)
+    for state in (caps.words, conformance.shown(caps).words):
+        assert (state[PERSON_LISTING].proven, state[PERSON_LISTING].enumeration_complete) == (
+            True,
+            True,
+        )
+        assert state["listing"].enumeration_complete is None
 
 
 def test_a_reader_who_is_no_admin_reads_no_reason() -> None:
@@ -340,3 +377,144 @@ def test_a_report_whose_run_kept_its_time_ends_the_run_of_those_that_did_not() -
     detail = _tried(detail, timed_out, NOW + 2 * day)
     assert detail[conformance.TRIED_KEY]["timed_out"] == 1
     assert conformance.qualify_due(detail, DIGEST, now=NOW + 3 * day) == "retry"
+
+
+# The person listing proof
+
+
+def _listing(
+    outcome: str, reason: str = "", *, flag: bool | None = None, **over: Any
+) -> KnowledgeSourceWorkerQualification:
+    """A live report whose `person_listing` result is `outcome` with `reason`, and `flag`
+    as its `enumeration_complete`, stored for DIGEST."""
+    raw = _report(**(_LIVE | {PERSON_LISTING: (outcome, reason)}), **over).model_dump(mode="json")
+    raw["results"][WORDS.index(PERSON_LISTING)]["enumeration_complete"] = flag
+    return KnowledgeSourceWorkerQualification.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    ("src", "detail", "proof"),
+    [
+        # Without a readable report the spec declares nothing; the reason says why.
+        (_assigned(), {}, (False, "", "no_report", None)),
+        (
+            _assigned(),
+            {conformance.REPORT_KEY: {"spec_digest": DIGEST, "results": "all"}},
+            (False, "", "unreadable", None),
+        ),
+        (_assigned(), _stored(_listing("not_claimed")), (False, "", "not_declared", None)),
+        (
+            _assigned(OTHER),
+            _stored(_listing("proven", flag=True)),
+            (False, "", "other_digest", None),
+        ),
+        (
+            _assigned(),
+            _stored(_listing("proven", flag=True, stage="offline")),
+            (False, "", "live_pending", None),
+        ),
+        (
+            _assigned(),
+            _stored(_listing("failed", "transient_open")),
+            (False, "", "failed:transient_open", None),
+        ),
+        (
+            _assigned(),
+            _stored(_listing("failed", "no_person_fixtures")),
+            (False, "", "failed:no_person_fixtures", None),
+        ),
+        (
+            _assigned(),
+            _stored(_listing("failed", "soundness:listed_denied")),
+            (False, "soundness", "failed:soundness:listed_denied", None),
+        ),
+        (
+            _assigned(),
+            _stored(_listing("failed", "content_invariance:content_differs")),
+            (False, "content_invariance", "failed:content_invariance:content_differs", None),
+        ),
+        (_assigned(), _stored(_listing("proven", flag=True)), (True, "", "", True)),
+        (_assigned(), _stored(_listing("proven", flag=False)), (True, "", "", False)),
+        # A proven result without the flag reads as incomplete.
+        (_assigned(), _stored(_listing("proven")), (True, "", "", False)),
+    ],
+)
+def test_a_worker_sources_person_listing_proof_reads_its_report(
+    src: KnowledgeSource, detail: dict[str, Any], proof: tuple[bool, str, str, bool | None]
+) -> None:
+    """Fails when a refusal of observed access could not name the failed probe, or could
+    not tell a missing or unreadable report from a spec that does not declare the word,
+    or when a report that proves nothing for the source's spec reads as proven."""
+    got = conformance.person_listing_proof(src, detail)
+    assert (got.proven, got.probe, got.reason, got.enumeration_complete) == proof
+
+
+def test_a_failed_reason_names_its_probe_only_with_a_rule() -> None:
+    named = person_listing_from(False, "failed:soundness:listed_denied", None)
+    assert named == PersonListingProof(False, "soundness", "failed:soundness:listed_denied", None)
+    assert person_listing_from(False, "failed:soundness:", None).probe == ""
+    assert person_listing_from(False, "failed:soundness", None).probe == ""
+
+
+def test_a_word_with_a_result_not_proven_beside_a_proven_one_reads_not_claimed() -> None:
+    results = (
+        WordResult(PERSON_LISTING, "proven", "", "one", True),
+        WordResult(PERSON_LISTING, "not_claimed", "", "two"),
+    )
+    report = QualificationReport(DIGEST, "live", "v1", results, RAN)
+    got = person_listing_of(capabilities_from([PERSON_LISTING], report, DIGEST))
+    assert got == PersonListingProof(False, "", "not_claimed", None)
+
+
+def test_a_kind_without_a_live_verdict_reads_no_release_proof(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(conformance, "NATIVE_PERSON_LISTING", MappingProxyType({}))
+    for kind in (*NATIVE_WORDS, "web"):
+        assert conformance.kind_person_listing(kind) == PersonListingProof(
+            False, "", "no_release_proof", None
+        )
+        assert conformance.person_listing_proof(_native(kind), {}) == PersonListingProof(
+            False, "", "no_release_proof", None
+        )
+
+
+def test_a_failed_live_verdict_names_its_probe_for_the_kind_and_its_sources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a native source of a kind whose verdict failed, a word the kind then
+    does not declare, reads `not_declared` instead of the failed probe."""
+    failed = NativePersonListing(
+        proven=False, reason="failed:revocation:revoked_opened", enumeration_complete=None
+    )
+    monkeypatch.setattr(conformance, "NATIVE_PERSON_LISTING", MappingProxyType({"notion": failed}))
+    declared = {**NATIVE_WORDS, "notion": NATIVE_WORDS["notion"] - {PERSON_LISTING}}
+    monkeypatch.setattr(conformance, "NATIVE_WORDS", MappingProxyType(declared))
+    kind = conformance.kind_person_listing("notion")
+    assert kind == PersonListingProof(False, "revocation", "failed:revocation:revoked_opened", None)
+    assert conformance.person_listing_proof(_native("notion"), {}) == kind
+    words = conformance.qualified(_native("notion"), {})[0].words
+    assert not words[PERSON_LISTING].declared
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_a_proven_live_verdict_proves_the_word_with_its_flag(
+    monkeypatch: pytest.MonkeyPatch, complete: bool
+) -> None:
+    """Fails when a native kind's proven verdict does not reach its sources' words with
+    the release's mark (no run time) and its flag, or reaches them through NATIVE_PROVEN."""
+    proven = NativePersonListing(proven=True, reason="", enumeration_complete=complete)
+    monkeypatch.setattr(conformance, "NATIVE_PERSON_LISTING", MappingProxyType({"notion": proven}))
+    declared = {**NATIVE_WORDS, "notion": NATIVE_WORDS["notion"] | {PERSON_LISTING}}
+    monkeypatch.setattr(conformance, "NATIVE_WORDS", MappingProxyType(declared))
+    caps, _ = conformance.qualified(_native("notion"), {})
+    for shown in (caps, conformance.shown(caps)):
+        state = shown.words
+        assert state[PERSON_LISTING] == WordState(
+            declared=True, proven=True, proven_at=None, enumeration_complete=complete
+        )
+        assert state["listing"].enumeration_complete is None
+    assert PERSON_LISTING not in NATIVE_PROVEN["notion"]
+    want = PersonListingProof(True, "", "", complete)
+    assert conformance.kind_person_listing("notion") == want
+    assert conformance.person_listing_proof(_native("notion"), {}) == want

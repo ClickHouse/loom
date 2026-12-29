@@ -2,16 +2,23 @@
 under the Postgres authority (docs/architecture/content-shards.md#postings-and-term-counts):
 a retried delta adds nothing; the marked namespace's recount corrects a delta counted twice,
 in one term range or several and with heavy terms read in document slices, finds nothing in
-exact counts, and repeats a pass killed before it clears the mark; a batch in flight at a
-read holds back only the keys its document holds; the statistics leave out what a reader of
-the namespace may not see; and the lexical leg reads a bounded range of a term at any number
-of parts, a stale posting count changes only what it reads, and a narrow reader's leg finds
-its best rows."""
+exact counts, clears the mark in the check that ends the sweep, and repeats a pass killed
+before it clears the mark; a pass whose lease went stale after its reads writes nothing; a
+pass's reads are bounded by half of its time, not the read class's deadline, and a pass
+without twice that deadline left sends none; a batch in flight at a read holds back only the
+keys its document holds; the statistics leave out what a reader of the namespace may not
+see; and the lexical leg, planned from the cell's term statistics, reads a bounded range of
+a term at any number of parts, a stale posting count changes only what it reads, and a
+narrow reader's leg finds its best rows. A retried delta adds no second row of an hour to
+`term_changes` either, on any server profile."""
 
 from __future__ import annotations
 
 import asyncio
+import json
+import time
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -25,9 +32,21 @@ from server.knowledge.domain.content_postings import Chunk
 from server.knowledge.domain.hidden_text import ChunkMark
 from server.knowledge.store import content_postings as store
 from server.settings import settings
+from server.workers import leader, pass_context
 from tests.integration import _content_documents as documents
-from tests.integration._content_shards import Shards, own_shards
-from tests.integration._resources import ch_client_from_env, unique_org
+from tests.integration._content_shards import (
+    Shards,
+    own_shards,
+    refresh_term_stats,
+    term_changes,
+    term_changes_unmerged,
+)
+from tests.integration._resources import (
+    LEVEL_WITH_THE_VIEW_SETTING_OFF,
+    add_insert_settings,
+    ch_client_from_env,
+    unique_org,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -39,11 +58,14 @@ _HIDDEN = ChunkMark("screen", "ab" * 32, 1)
 async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
     async with own_shards(monkeypatch) as found:
         monkeypatch.setattr(settings, "knowledge_content_recount_settle_s", _SETTLE_S)
+        # The refresh writes, and the planner reads, the cell's term statistics.
+        await ch.get_client().connect()
         content_bm25.reset_cache()
         try:
             yield found
         finally:
             content_bm25.reset_cache()
+            await ch.get_client().disconnect()
 
 
 async def _namespace(
@@ -76,17 +98,27 @@ async def _quiet() -> None:
     await asyncio.sleep(2 * _SETTLE_S)
 
 
-async def test_a_retried_delta_adds_nothing(shards: Shards) -> None:
+async def test_a_retried_delta_adds_nothing(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retry adds nothing to `term_df`, and no second `term_changes` row of an hour, even
+    at a `compatibility` level whose default for the view's deduplication is 0."""
     c, ns = await _namespace(shards.pooled[0], "tp-retry")
-    rows = await documents.write(c, ns, "doc", ["alpha beta beta", "gamma alpha"])
-    want = documents.expected((rows, True))
-    assert await documents.term_df(c, ns) == want
-    key = documents.doc_key("doc")
-    added = postings.term_counts(rows, chunk_sign=1, posting_sign=1)
-    await store.insert_term_counts(
-        c, added, postings.dedup_token(ns.org_id, ns.ns_id, key, 1, "add@1")
-    )
-    assert await documents.term_df(c, ns) == want
+    async with term_changes_unmerged(c):
+        rows = await documents.write(c, ns, "doc", ["alpha beta beta", "gamma alpha"])
+        want = documents.expected((rows, True))
+        assert await documents.term_df(c, ns) == want
+        key = documents.doc_key("doc")
+        added = postings.term_counts(rows, chunk_sign=1, posting_sign=1)
+        token = postings.dedup_token(ns.org_id, ns.ns_id, key, 1, "add@1")
+        await store.insert_term_counts(c, added, token)
+        assert await documents.term_df(c, ns) == want
+        with monkeypatch.context() as m:
+            add_insert_settings(c, m, {"compatibility": LEVEL_WITH_THE_VIEW_SETTING_OFF})
+            await store.insert_term_counts(c, added, token)
+        assert await documents.term_df(c, ns) == want
+        terms = {r.term for r in added}
+        assert await term_changes(c, ns.org_id, ns.ns_id) == {(t, 1) for t in terms}
     await documents.end(c, ns, "doc", rows)
     ended = postings.term_counts(rows, chunk_sign=-1, posting_sign=-1)
     await store.insert_term_counts(
@@ -200,8 +232,221 @@ async def test_heavy_terms_read_in_document_slices_end_exact(
     assert not await _marked(c, ns)
 
 
+async def test_a_sweeps_last_check_clears_its_mark_before_the_next_check(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two marked namespaces, each with a delta counted twice: the check that ends the first
+    one's sweep clears its mark, so at the second one's check the first is exact and no
+    longer marked."""
+    shard = shards.pooled[0]
+    marked: list[tuple[documents.Ns, Any]] = []
+    for label in ("tp-clear-a", "tp-clear-b"):
+        c, ns = await _namespace(shard, label)
+        plain = await documents.write(c, ns, "plain", ["alpha beta"])
+        twice = postings.term_counts(plain, chunk_sign=1, posting_sign=1)
+        await store.insert_term_counts(c, twice, f"{ns.org}:retried")
+        await _mark(c, ns)
+        marked.append((ns, documents.expected((plain, True))))
+    # The pass takes them in key order.
+    first, second = sorted(marked, key=lambda found: (found[0].org_id, found[0].ns_id))
+    await _quiet()
+    # Each check's namespace, and whether the first one was still marked and exact then.
+    at_checks: list[tuple[int, int, bool, bool]] = []
+    written_since = store.written_since
+
+    async def recorded(c: ch.ContentShardClient, org_id: int, ns_id: int, since: int) -> bool:
+        ns, want = first
+        at_checks.append(
+            (org_id, ns_id, await _marked(c, ns), await documents.term_df(c, ns) == want)
+        )
+        return await written_since(c, org_id, ns_id, since)
+
+    monkeypatch.setattr(store, "written_since", recorded)
+    result = await content_recount.recount([shard])
+    assert at_checks == [
+        (first[0].org_id, first[0].ns_id, True, False),
+        (second[0].org_id, second[0].ns_id, False, True),
+    ]
+    assert result.recounted == 2
+    for ns, want in (first, second):
+        assert await documents.term_df(c, ns) == want and not await _marked(c, ns)
+
+
 async def test_a_recount_killed_before_it_clears_its_mark_is_repeated(shards: Shards) -> None:
     assert await recount_cases.recount_killed_midway(shards.pooled[0]) == []
+
+
+async def _stale_pass(shard: int) -> None:
+    """A supervised pass that ends because its lease went stale."""
+    pass_context.begin("content_recount")
+    try:
+        with pytest.raises(pass_context.PassStopped):
+            await content_recount.recount([shard])
+    finally:
+        pass_context.clear()
+
+
+async def test_a_runner_whose_lease_went_stale_after_its_reads_writes_nothing(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass whose workers lease goes stale after a step's reads leaves `term_df` and the
+    mark as they are. When the next runner reads the same drift meanwhile, it corrects the
+    drift and clears the mark, and the stale runner then adds nothing: one correction."""
+    shard = shards.pooled[0]
+    c, ns = await _namespace(shard, "tp-stale")
+    plain = await documents.write(c, ns, "plain", ["alpha beta"])
+    twice = postings.term_counts(plain, chunk_sign=1, posting_sign=1)
+    await store.insert_term_counts(c, twice, f"{ns.org}:retried")
+    drifted = await documents.term_df(c, ns)
+    await _mark(c, ns)
+    await _quiet()
+    stale = False
+    monkeypatch.setattr(
+        leader, "current", lambda: SimpleNamespace(fresh=lambda: False) if stale else None
+    )
+    written_since = store.written_since
+
+    async def stale_after_the_reads(*args: Any) -> bool:
+        nonlocal stale
+        stale = True
+        return await written_since(*args)
+
+    monkeypatch.setattr(store, "written_since", stale_after_the_reads)
+    await _stale_pass(shard)
+    assert await documents.term_df(c, ns) == drifted and await _marked(c, ns)
+
+    async def next_runner() -> content_recount.Result:
+        pass_context.clear()  # this task's copy of the context: outside the stale pass
+        return await content_recount.recount([shard])
+
+    # Asserted after the stale pass: an assertion inside the patched read would be caught
+    # as that namespace's failure and hidden.
+    next_result: content_recount.Result | None = None
+
+    async def next_runner_reads_the_same_drift(*args: Any) -> bool:
+        nonlocal stale, next_result
+        if not stale:
+            stale = True
+            next_result = await asyncio.create_task(next_runner())
+        return await written_since(*args)
+
+    stale = False
+    monkeypatch.setattr(store, "written_since", next_runner_reads_the_same_drift)
+    await _stale_pass(shard)
+    assert next_result is not None
+    assert next_result.recounted == 1 and next_result.corrections == len(twice)
+    assert await documents.term_df(c, ns) == documents.expected((plain, True))
+    assert not await _marked(c, ns)
+
+
+# A marker of each of the recount's reads, as the query log shows its text.
+_RECOUNT_READS = {
+    "plan": "AS heavy",
+    "now_ms": "now64(3)) AS ms",
+    "range": "FROM postings AS p",
+    "written_since": "SELECT 1 AS written FROM heads",
+    "touched": "SELECT DISTINCT term, level FROM postings",
+}
+
+
+async def test_the_recounts_reads_get_half_the_pass_not_the_read_deadline(
+    shards: Shards, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In a pass with an hour left, the plan, the shard's clock, the range read and the
+    check's reads reach the shard bounded by at most half of the pass's time, not by the
+    read class's 30 s: a head lands after the read, so the check also asks which keys a
+    written document holds."""
+    monkeypatch.setattr(settings, "ch_timeout_read_s", 30.0)
+    shard = shards.pooled[0]
+    c, ns = await _namespace(shard, "tp-bounds")
+    plain = await documents.write(c, ns, "plain", ["alpha beta"])
+    twice = postings.term_counts(plain, chunk_sign=1, posting_sign=1)
+    await store.insert_term_counts(c, twice, f"{ns.org}:retried")
+    await _mark(c, ns)
+    recount = store.recount
+
+    async def head_lands_after_the_read(*args: Any) -> list[postings.TermCount]:
+        found = await recount(*args)
+        await documents.head(c, ns, documents.doc_key("other"), 1)
+        return found
+
+    monkeypatch.setattr(store, "recount", head_lands_after_the_read)
+    tag = f"recount-bounds-{ns.org}"
+    ctx = pass_context.begin("content_recount")
+    ctx.deadline_at = time.monotonic() + 3600
+    try:
+        with ch.query_tag(tag):
+            result = await content_recount.recount([shard])
+    finally:
+        pass_context.clear()
+    assert result.held_steps == 1
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    sent = ch_client.query(
+        "SELECT query, Settings['max_execution_time'] FROM system.query_log "
+        "WHERE type = 'QueryFinish' AND event_date >= yesterday() "
+        "AND startsWith(log_comment, {tag:String})",
+        parameters={"tag": tag},
+    ).result_rows
+    bounds = {
+        read: [float(bound) for query, bound in sent if marker in query]
+        for read, marker in _RECOUNT_READS.items()
+    }
+    assert all(bounds.values()), bounds
+    assert all(30 < b <= 1800 for found in bounds.values() for b in found), bounds
+
+
+async def test_a_pass_without_twice_the_read_class_left_sends_no_read_and_keeps_the_turn(
+    shards: Shards, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass with the read class's 30 s left after the settle wait, under twice that, sends
+    neither the plan nor a step's reads: it notes that it had no time for a step, leaves the
+    mark and does not move the cursor past it. A pass with an hour left then recounts it."""
+    monkeypatch.setattr(settings, "ch_timeout_read_s", 30.0)
+    shard = shards.pooled[0]
+    c, ns = await _namespace(shard, "tp-floor")
+    plain = await documents.write(c, ns, "plain", ["alpha beta"])
+    twice = postings.term_counts(plain, chunk_sign=1, posting_sign=1)
+    await store.insert_term_counts(c, twice, f"{ns.org}:retried")
+    await _mark(c, ns)
+    await _quiet()
+    tag = f"recount-floor-{ns.org}"
+    ctx = pass_context.begin("content_recount")
+    ctx.deadline_at = time.monotonic() + _SETTLE_S + 30
+    try:
+        with ch.query_tag(tag):
+            await content_recount.recount([shard])
+    finally:
+        pass_context.clear()
+    assert ctx.count == 1 and ctx.behind
+    assert ctx.first() == (
+        "content recount pass",
+        "TimeoutError",
+        "a step needs twice ch_timeout_read_s left after the settle wait",
+    )
+    assert json.loads(ctx.cursor) == {"after": None, "sweeps": []}
+    assert await _marked(c, ns)
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    sent = [
+        query
+        for (query,) in ch_client.query(
+            "SELECT query FROM system.query_log "
+            "WHERE type = 'QueryFinish' AND event_date >= yesterday() "
+            "AND startsWith(log_comment, {tag:String})",
+            parameters={"tag": tag},
+        ).result_rows
+    ]
+    # The marks were read under the tag; no plan, clock or range read was sent.
+    assert sent
+    markers = [_RECOUNT_READS[read] for read in ("plan", "now_ms", "range")]
+    assert not [query for query in sent if any(marker in query for marker in markers)], sent
+    ctx = pass_context.begin("content_recount")
+    ctx.deadline_at = time.monotonic() + 3600
+    try:
+        result = await content_recount.recount([shard])
+    finally:
+        pass_context.clear()
+    assert result.recounted == 1 and not await _marked(c, ns)
+    assert await documents.term_df(c, ns) == documents.expected((plain, True))
 
 
 async def test_a_batch_in_flight_at_a_read_holds_back_the_keys_its_document_holds(
@@ -316,14 +561,13 @@ async def test_statistics_leave_out_what_a_reader_of_the_namespace_may_not_see(
     await documents.group(c, mirror, "list", 1, wide=False)
     await documents.write(c, mirror, "a", _TEXT, group_name="list", group_index=1, counted=False)
 
-    def seen(stats: postings.NamespaceStats) -> tuple[int, int, dict[int, int]]:
+    await refresh_term_stats([shard])
+
+    def seen(stats: postings.ScopeStats) -> tuple[int, int, dict[int, int]]:
         return stats.chunks, stats.length, {t: s.chunks for t, s in stats.terms.items()}
 
-    async def of(ns: documents.Ns) -> postings.NamespaceStats:
-        found = await content_bm25.namespace_stats(
-            c, shard=shard, org_id=ns.org_id, ns_ids=[ns.ns_id], terms=terms
-        )
-        return found[ns.ns_id]
+    async def of(ns: documents.Ns) -> postings.ScopeStats:
+        return await content_bm25.scope_stats(ns.org_id, [(ns.ns_id, shard)], terms)
 
     base = await of(alone)
     assert base.chunks == 3 and base.length == 3 + 4 + 2
@@ -399,12 +643,10 @@ class _Leg:
     def __init__(self, client: Any, c: ch.ContentShardClient, shard: int, ns: documents.Ns) -> None:
         self.client, self.c, self.shard, self.ns = client, c, shard, ns
 
-    async def stats(self) -> postings.NamespaceStats:
-        ns = self.ns
-        found = await content_bm25.namespace_stats(
-            self.c, shard=self.shard, org_id=ns.org_id, ns_ids=[ns.ns_id], terms=[_TERM]
+    async def stats(self) -> postings.ScopeStats:
+        return await content_bm25.scope_stats(
+            self.ns.org_id, [(self.ns.ns_id, self.shard)], [_TERM]
         )
-        return found[ns.ns_id]
 
     async def statement(
         self, groups: list[int], share: float, stale: float
@@ -413,15 +655,12 @@ class _Leg:
         are."""
         stats = await self.stats()
         held = stats.terms[_TERM]
-        crossings = tuple(
-            (lv, int(before * stale), int(n * stale)) for lv, before, n in held.crossings
-        )
+        crossings = tuple((lv, before * stale, n * stale) for lv, before, n in held.crossings)
         terms = {_TERM: postings.TermStats(held.chunks, crossings)}
-        found = {self.ns.ns_id: postings.NamespaceStats(stats.chunks, stats.length, terms)}
-        ranges = content_bm25.leg_ranges(found, [_TERM], {self.ns.ns_id: share})
-        summed = postings.summed(found.values(), [_TERM])
+        scope = postings.ScopeStats(stats.chunks, stats.length, terms)
+        plan = content_bm25.lexical_plan(scope, [_TERM], share)
         readable = store.readable_groups({self.ns.ns_id: groups})
-        return content_bm25.leg_statement(self.ns.org_id, ranges, summed, readable)
+        return content_bm25.leg_statement(self.ns.org_id, [self.ns.ns_id], plan, readable)
 
     async def run(
         self, groups: list[int], share: float, *, stale: float = 1.0
@@ -442,7 +681,7 @@ class _Leg:
 
     async def exact(self, groups: list[int]) -> list[float]:
         """The best 10 scores of the readable postings, read whole."""
-        summed = postings.summed([await self.stats()], [_TERM])
+        summed = postings.summed(await self.stats(), [_TERM])
         params = {
             "idf": summed.idfs[_TERM],
             "avgdl": summed.avgdl,
@@ -456,19 +695,24 @@ class _Leg:
 
 @pytest.mark.parametrize("parts", [1, 10, 30])
 async def test_the_leg_reads_a_bounded_range_and_a_narrow_reader_finds_its_best_rows(
-    shards: Shards, parts: int
+    shards: Shards, parts: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The term is in every chunk: past the df share cap the leg would read none of it.
+    monkeypatch.setattr(settings, "knowledge_content_lexical_df_share_cap", 1.0)
     c, ns = await _namespace(shards.pooled[0], f"tp-leg-{parts}")
     client = ch_client_from_env(database=shards.databases[0])
     try:
         _fill(client, ns, parts)
+        await refresh_term_stats([shards.pooled[0]])
         leg = _Leg(client, c, shards.pooled[0], ns)
         # The term's postings fill hundreds of levels; its statistics keep a few.
         assert len((await leg.stats()).terms[_TERM].crossings) <= _ROWS.bit_length() + 1
+        # The planner aims at twice the budget and reads up to two and a half times it.
         per_term = settings.knowledge_content_lexical_postings_per_term
+        assert settings.knowledge_content_lexical_read_margin == 2.0
         everyone = list(range(100))
         scores, read = await leg.run(everyone, 1.0)
-        assert read <= 2 * per_term + _GRANULE * parts, (read, parts)
+        assert read <= 2.5 * per_term + _GRANULE * parts, (read, parts)
         # One key range a part for the term.
         assert await leg.key_ranges(everyone, 1.0) == parts
         best = await leg.exact(everyone)
@@ -481,7 +725,7 @@ async def test_the_leg_reads_a_bounded_range_and_a_narrow_reader_finds_its_best_
         # A reader of 3% of the namespace reads up to eight times as many and finds its best.
         narrow = [0, 1, 2]
         narrow_scores, narrow_read = await leg.run(narrow, 0.03)
-        assert narrow_read <= 8 * 2 * per_term + _GRANULE * parts, (narrow_read, parts)
+        assert narrow_read <= 8 * 2.5 * per_term + _GRANULE * parts, (narrow_read, parts)
         assert narrow_scores[:10] == pytest.approx(await leg.exact(narrow))
     finally:
         client.command("SYSTEM START MERGES postings")

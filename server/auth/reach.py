@@ -35,7 +35,9 @@ by an audience that reads the trunk.
 
 Under a narrowed reach (an audience that is not the person read as, or any audience of a
 trusted caller acting for a person by attribution) a read also leaves out personal
-collections, rows of one user, mirrored documents and live reads of a connected account.
+collections, rows of one user, mirrored documents and live reads of a connected account,
+and a read inside the session reach (`server.knowledge.app.session_reach`) takes no turn
+of a session that only its writers read.
 
 A bot registered to require an audience (`require_audience`) reads content only under
 one: a content read that names none is refused before anything is read for it. A public
@@ -204,6 +206,14 @@ class Reach:
         return self.mode == "attribution" or not (
             self.audience.kind == "user" and self.person and self.audience.name == self.person
         )
+
+    @property
+    def bot_for_group(self) -> bool:
+        """Whether a bot reads under a group audience, which always narrows: the one read
+        under an audience that may serve a per-item copy, through its source's bindings
+        (`audience_admission.audience_read`), whose items the group's members read and no
+        one person (`run_reads.item_reader`)."""
+        return bool(self.bot) and self.audience.kind == "group"
 
 
 class AudienceWithheld(PermissionError):

@@ -15,6 +15,18 @@ upgraded to. The two never run at once: a ClickHouse deployment on 1.4 upgrades 
 to this release, then moves to ClickHouse and Postgres, and `loom deployment move` refuses
 stores that are not at its build's version.
 
+A full server enables [scoped reports](../architecture/assistant.md#the-analysis-op)
+by default. `insights.query` accepts only report syntax. Replace arbitrary SQL in
+clients before upgrading. Drain replicas that accept arbitrary SQL from client
+traffic, including HTTP, MCP and assistant calls. Keep them out of service during
+rollback too. Release 1.4 ignores `LOOM_CH_ANALYSIS_ENABLED=false`. On builds that
+support the switch, an explicit `false` disables the operation.
+
+Where an operator manages access separately, run
+`LOOM_CH_ANALYSIS_ENABLED=true loom ch-setup --apply-analyst-sql` with the upgraded
+build before serving reports. Its probe requires the columns that exclude removed
+rows.
+
 ## Which release upgrades to which
 
 A release upgrades from the release line before it (N-1), on the type the deployment has.
@@ -874,6 +886,24 @@ already holds a source to one claim. As with `batch_entries`, upgrade the worker
 before a settings file names `turn_concurrency`. The memory a process needs grows with
 its turns; the chart's `sync.memoryLimit` sets the sync Pod's limit, 512 MiB by default.
 
+## Person listing in a worker source's qualification
+
+Migration 503 holds no statement: it marks the release that reads a qualification report
+naming `person_listing`. A claim answer lists the word among its `server_features`, and a
+worker sends the word's result, only once every live replica runs migration 503
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 1019). A source whose
+profile claims `person_listing` and that was qualified before then keeps a report without
+the word, and the source shows the word as not claimed. Once every replica runs this
+release, qualify each such source again with `loom knowledge source sync-now --qualify`,
+or **Qualify** in its
+[Contract section](../features/knowledge.md#the-contract-section-and-qualify).
+
+After a rollback below migration 503, the older build reads a stored report that names
+`person_listing` as unreadable, so every word of such a source reads unproven until that
+build asks for a new qualification, up to a day later. Run
+`loom knowledge source sync-now --qualify` on the older build to shorten the wait: the
+report it stores, without the word, proves the source's words again.
+
 ## The permission bound's cap
 
 `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS`, the cap on how long a mirrored
@@ -1042,6 +1072,22 @@ the rollout, read `mine_decisions` in `knowledge.source.list` for the sources ad
 it ran, and turn each one that differs from what you want on or off (`loom knowledge
 source update --namespace <ns> --name <source> --mining`, or `--no-mining`)
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 984).
+
+## Decisions mined from a rolling source
+
+From this release an admin can turn decision mining on for a rolling Drive source, with
+an explicit `mine_decisions: true` on `knowledge.source.add` or `.update` (or
+`loom knowledge source update --mining`), once every Loom process runs the release; a
+stored `mine_decisions` alone mines none, and a rolling source added without the field
+takes no origin default (`LOOM_KNOWLEDGE_MINE_DECISIONS_DEFAULT_ORIGINS`): it is
+registered with mining off. The source's decisions, and the rows derived from them, are
+then purged with its window, and a person's confirmation, pin or restore no
+longer keeps one: a provider's terms bound everything the source's text produced
+([terms causes](../architecture/decision-lineage.md#terms-causes)). This also reaches the
+decisions mined from a rolling source before its window that the decision cascade kept
+because a person stood behind them: the first governance pass after every process runs
+the release writes their edges `live` again, and the cascade purges them. A source with an
+org admin's terms attestation is not rolling, and its decisions are kept as before.
 
 ## Outbound host enforcement
 
@@ -1235,9 +1281,9 @@ involved. Upgrade in this order:
    reserve it as the cell's next value with that release's `loom cell update --config`
    ([update a cell's configuration](cell-update.md)): a replica whose fingerprint
    matches neither of the cell's values answers 503 to every request but its health
-   probes. A later cell's configured orgs are fixed at registration, so there keep the
-   former tracker org named by an operator namespace entry, which may read that org's
-   self-service source by its name.
+   probes. An attaching later cell's configured orgs are fixed at registration, so there
+   keep the former tracker org named by an operator namespace entry, which may read that
+   org's self-service source by its name.
 3. Roll out the release. Until `LOOM_TRACKER_ORG` is removed, every replica of the new
    release logs it as an unknown setting.
 4. Remove `LOOM_TRACKER_ORG`, and `tracker_org` from a settings file. When step 2 reserved
@@ -2088,7 +2134,84 @@ reads `mcp_toolset` at startup alone, where this release adopts a change of eith
 So change either setting (`loom settings set`) only once every replica runs this release
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 935).
 
+## Observed sources
+
+Migration 509 adds `loom.knowledge_source_presenters`, which an
+[observed source](../features/knowledge.md#observed-sources) reads its presenters from. An
+older replica serves no observed source: one whose add takes `access` refuses the value,
+and one that takes no `access` names it in `ignored_args` and stores the source for every
+reader of the namespace, which `loom knowledge source add --access observed` reports with
+the command that removes it, exiting 1. So `knowledge.source.add` with
+`access: observed` answers 503 `OVERLOADED`, reason `rollout_incomplete`,
+`retry_after_s` 30, until every live replica runs migration 509; its dry run, which stores
+nothing, does not wait ([rolling upgrades](../architecture/rolling-upgrades.md), rule
+1033). No step is needed. Before a rollback below this release, remove each observed
+source with its documents while this release serves: an older build cannot read its
+`access`.
+
+## Conflict resolver handover
+
+This step applies when moving from a build that leaves two sessions of one key linked
+after **Allow both** to one that removes both links. A resolver that still depends on
+those links can reopen the comparison or retire a memory the reviewer kept. The
+[full stop from 1.4](#the-full-stop-from-14) already drains those workers.
+
+Before rolling the first replica, pause `conflicts.resolve` and `conflicts.bulk_accept`
+over HTTP and MCP on every deployment sharing the stores. Wait for admitted calls to
+finish. Replace all processes that can run the resolver, including standby workers and
+combined servers. Let their in-flight passes finish and verify the old processes have
+exited. The schema version can stay the same, so a new replica reporting ready does
+not prove that the old leader stopped. Resume decisions once only the new build
+handles them and can run the resolver. If the calls cannot be isolated, stop all old
+processes before starting the new build.
+
+For a rollback after any such decision, drain decisions and resolver passes again.
+Keep `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED=false` on every older process that can run
+the worker until a build that recognises the decision takes over. A combined server
+with that setting also stops queuing new writes for the resolver. If those checks must
+continue, roll forward with the corrected resolver.
+
+## Collection-wide acknowledgements
+
+Migration 514 marks the first release that keeps a person's acknowledgement of a source
+read by every reader of its collection ([acknowledging a collection-wide
+source](../features/knowledge.md#acknowledging-a-collection-wide-source)). Until every
+live replica runs it, an add or assignment that needs one and carries no valid hash is
+stored with the acknowledgement due and `applied` naming it, except a shared `notion` add
+that names no path, which is refused 422 `permission_path_missing` ([a shared page
+store's paths](../features/knowledge.md#a-shared-page-stores-paths)); no grant is checked
+or stamped, and no join turns into a request; from then on a person's add needs the hash
+its dry run answered, and a grant that adds readers past a source's count is renewed in
+its own confirm. An older replica names `collection_wide_ack` and `upstream_rights` in
+`ignored_args`, and would run a grant's `dry_run` for real, so the dashboard sends that
+only after this release refused the grant ([rolling
+upgrades](../architecture/rolling-upgrades.md), rule 1044). No step is needed. Sources
+added before the upgrade keep no acknowledgement and are not refused: an admin
+acknowledges one with **Renew** on its card, or
+`loom knowledge source update --namespace <ns> --name <source> --dry-run`, then
+`--collection-wide-ack` with the printed hash. A rollback leaves the acknowledgements in
+each source's options until an older build rewrites the source, which drops them from a
+source holding its own credential, and from a worker source on an assignment that changes
+it. Such a source reads as never acknowledged, a worker source as `declaration_due`, until
+its admin declares and renews it after the next upgrade.
+
+## Bots bound to team audiences
+
+Migration 517 marks the first release that keeps the bots a namespace admin enrolled on a
+source read per item and the group audiences each answers
+([answering in team channels](../features/knowledge.md#answering-in-team-channels)).
+Until every live replica runs it, a `knowledge.source.update` whose
+`audience_admission` adds a binding answers 503 `OVERLOADED`, reason `rollout_incomplete`,
+`retry_after_s` 30, since an older replica's rewrite of a source holding its own
+credential drops the enrolments ([rolling upgrades](../architecture/rolling-upgrades.md),
+rule 1053); removing bindings does not wait. No step is needed. A rollback leaves the enrolments in each source's options
+until an older build rewrites the source; check them on the source's card after the next
+upgrade.
+
 ## Upgrade procedure
+
+Before replacing replicas, check whether the
+[conflict resolver handover](#conflict-resolver-handover) applies.
 
 Upgrading to the first release after 1.4 does not roll: it is
 [a full stop](#the-full-stop-from-14), which replaces the deploy of steps 3 and 4.
@@ -2324,7 +2447,7 @@ Upgrading to the first release after 1.4 does not roll: it is
    `loom-proxy` if it is running, fix the cause and run it again.
 
 5. Run the release's backfills, if any ([maintenance](./maintenance.md#backfills-and-repairs)).
-   Where `LOOM_CH_USER` cannot manage access entities, also run
+   Where `LOOM_CH_ANALYSIS_ENABLED=true` and `LOOM_CH_USER` cannot manage access entities, also run
    `loom ch-setup --apply-analyst-sql` in the environment of a server running the new
    build, with `LOOM_CH_USER` and `LOOM_CH_PASSWORD` set to a user with access
    management, so the new build's entities and its `insights.query` caps are written:
@@ -3006,20 +3129,29 @@ before it starts and keeps that window:
 
    On success it prints the `compatibility` value to pin: the line of the oldest release
    the replicas run, such as `26.8`, and that release, which `loom upgrade window --from`
-   takes.
+   takes. In a roll from a line before 26.12 to 26.12 or later it also prints the
+   `join_algorithm` list to set beside it.
 
 3. Set `compatibility` to that line in the settings profile of the user Loom connects as,
    or in a profile it inherits, on every replica, before the first one restarts on the new
    release. Set it in a profile, not per query: `loom upgrade window` reads each replica's
-   stored profiles.
+   stored profiles. In a roll from a line before 26.12 to 26.12 or later, also set
+   `join_algorithm` to `direct,parallel_hash,hash` there, as the check prints: 26.12 renamed
+   the algorithm `ie_join`, and under the pin a new replica sends the new name, which an
+   older one refuses. Where the profile already sets `join_algorithm`, keep a list that
+   names neither `ie_join` nor `inequality`, and note any other value before you replace
+   it. Keep the list as long as the pin, since a rollback mixes the releases again.
 4. Upgrade the replicas one at a time. While their releases differ, `loom upgrade window`
-   fails for each replica whose profile lacks the pin. Parts written during the roll stay
-   readable by both releases.
+   fails for each replica whose profile lacks the pin. A query refused with
+   `Unexpected value of JoinAlgorithm: 'inequality'` means a new replica's profile lacks
+   the `join_algorithm` list of step 3. Parts written during the roll stay readable by
+   both releases.
 5. Keep the pin for 24 hours after the last replica restarted:
    `loom upgrade window --from <release rolled from>` answers
    `keep compatibility = '<line>' until <time>`, and fails if the pin was lifted, or raised
    past the line rolled from, inside the window, after which a rollback is a restore. Once
-   it answers `lift compatibility now`, remove the setting from the profile. A replica
+   it answers `lift compatibility now`, remove the setting from the profile, and
+   the `join_algorithm` list where step 3 set it, or put back the value you noted. A replica
    restarted on the same release only moves the end of the window later. Without `--from`,
    a pin at the running line is not taken for a kept one: it keeps a downgrade within that
    line, as after a patch upgrade, and none to an older line, so the command says so
@@ -3721,6 +3853,9 @@ audit.
 
 ## Rollback
 
+For a build that still needs both links to recognise **Allow both**, follow the
+[conflict resolver handover](#conflict-resolver-handover) before restarting workers.
+
 From the first release after 1.4 back to 1.4, roll back as
 [the full stop](#the-full-stop-from-14) says: restore the backup taken during the stop.
 
@@ -3866,11 +4001,12 @@ that pass's window ([rolling upgrades](../architecture/rolling-upgrades.md), rul
 A ClickHouse release rolls back by binary only inside its compatibility window: until 24
 hours after the last replica ran it, while the profile Loom's user reads pins
 `compatibility` to the older line (`loom upgrade window` says which). Restart each replica
-on the older release, and keep the pin until every replica runs it. Past the
-window, or after the pin was lifted, parts may use what the older release cannot read: a
-rollback is a restore of the native backups into a ClickHouse on the older release
-([restoring native backups](./backup-and-recovery.md#restoring-native-backups)), which
-`loom upgrade check` made sure exist from the day before the upgrade.
+on the older release, and keep the pin, with its `join_algorithm` list where the roll
+set one, until every replica runs it. Past the window, or after the pin was lifted,
+parts may use what the older release cannot read: a rollback is a restore of the native
+backups into a ClickHouse on the older release ([restoring native
+backups](./backup-and-recovery.md#restoring-native-backups)), which `loom upgrade check`
+made sure exist from the day before the upgrade.
 
 Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
 back to a build without the document vector index, turn the indexes off and wait until
@@ -3979,6 +4115,7 @@ off and delete the rows of `loom.learnings_supporters` and the `assistant_turn` 
 The previous build serves a promoted bot rule to every agent in the namespace, not only
 its bot. To prevent that, delete the documents tagged `source-kind:assistant_turn` with
 `knowledge.delete` before rolling back; otherwise accept the wider serving.
+
 A namespace erasure the previous build runs once namespace guides exist leaves that
 namespace's guide; run the erasure again once the newer build serves
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 24). A namespace erasure
@@ -4008,20 +4145,25 @@ projection repair pause, until its recovery worker abandons the saga. Run
 and request again each session erasure the previous build abandoned once the newer build
 serves (rule 219). A namespace erasure the previous build runs leaves the
 namespace's promoted rows live; step 14 of the upgrade procedure lists them once the newer build serves again (rule 45).
+
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
 and a bot that build saves keeps 3600 as its maximum; reapply a shorter or longer one
 once the newer build serves
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 26).
+
 A user erasure the previous build runs leaves what a summary of the user's memories
 fed; request again each one run without `purge` once the newer build serves, as in step
 10; a purge it completed is not found again (rule 37).
+
 An erasure the previous build runs leaves the user's principal and run on the usage
 labels, or the namespace's usage events; run it again once the newer build serves, as in
 step 19 (rule 72).
+
 An erasure the previous build completes once entity types exist leaves the type rows in
 its scope, which hold entity names from the erased memories; once the newer build serves
 again, run `loom erasure-re-verify --completed-since <rollback start> --resume`
 (rule 206).
+
 The knowledge gaps, read receipts, citation credits, knowledge reports, corrections and
 link target checks steps below delete a table's rows twice: before the rollback, and again
 once every process of the newer build has exited and the send bound has passed since the
@@ -4034,11 +4176,13 @@ that setting is zero) plus 5 s, 80 s by default (`send_bound_s` in
 `server/core/rmt_carry.py`). Knowledge-gap rows, read receipts and citation credits are
 not guarded inserts, so elapsed time alone does not settle them, and a waited async insert
 whose query timed out or was killed leaves `system.processes` while its rows stay queued.
+
 Before the second delete of those tables, confirm that on every ClickHouse replica
 neither `system.processes` nor `system.asynchronous_inserts` shows an insert into the
 table, and wait for one that does to end: killing it leaves its rows queued, and
 `SYSTEM FLUSH ASYNC INSERT QUEUE` on that replica (or `ON CLUSTER <LOOM_CH_CLUSTER>`)
 sends the queued ones at once.
+
 Before rolling back to a build without knowledge gaps (one before
 `095_knowledge_gaps.sql`), turn `LOOM_KNOWLEDGE_GAPS_ENABLED` off where it is on (read at
 startup: restart each newer process) and run
@@ -4048,6 +4192,7 @@ build has exited, the send bound (80 s by default) has passed since the last one
 and the check above finds no insert into either table: that build's erasure has no step
 for either table
 ([knowledge gaps](../architecture/knowledge-gaps.md#rolling-upgrades), rule 48).
+
 Before rolling back to a build without read receipts, turn `read_receipts_enabled` and
 `audit_reads_required` off for the deployment (`loom settings set read_receipts_enabled
 false` and `loom settings set audit_reads_required off`, which every replica applies
@@ -4064,9 +4209,11 @@ check above finds no insert into either table, for the rows written in between. 
 older build's erasure has no step for the tables, or none for the private one and its
 person and audience columns
 ([read receipts](../architecture/read-receipts.md#rolling-upgrades), rules 75 and 478).
+
 Once the newer build serves alone again, `loom settings reset read_receipts_enabled` turns
 receipts back on, and `audit_reads_required` is set back to the value it had
 (`loom settings history audit_reads_required`).
+
 Before rolling back to a build without citation credits (one before
 `476_citation_credits.sql`), run
 `TRUNCATE TABLE <LOOM_CH_DATABASE>.citation_credits SETTINGS max_table_size_to_drop = 0`,
@@ -4077,6 +4224,7 @@ completes leaves the erased namespace's, user's or person's credits
 ([read receipts](../architecture/read-receipts.md#citation-credits), rule 950). No
 setting is turned off first: the newer build writes no credit once it reads a live
 replica of that build.
+
 Before rolling back to a build without the capture inbox (one before
 `489_capture_inbox.sql`), roll the workers back last, and before the last process of the
 newer build exits, wait until `capture_sweep`'s last pass in `/v1/admin/workers.status`
@@ -4089,6 +4237,7 @@ that does not fall to 0 is worked through as [captures landing
 behind](monitoring.md#captures-landing-behind) says: step 4 for an entry no landing passes,
 `LoomErasureBehind` for an erasure that does not finish. The newer build stops queueing
 captures within 30 s of the first replica of the older build starting.
+
 Before rolling back to a build without knowledge reports, delete the rows of
 `loom.knowledge_reports`
 (`TRUNCATE TABLE <LOOM_CH_DATABASE>.knowledge_reports SETTINGS max_table_size_to_drop = 0`),
@@ -4097,10 +4246,12 @@ default) has passed since the last one exited, for the rows written in between: 
 build's erasure has no step for the table, so an erasure it completes leaves the erased
 user's or namespace's rows in the table
 ([knowledge reports](../architecture/knowledge-reports.md#rolling-upgrades), rule 101).
+
 Before rolling back to a build without corrections, do the same for `loom.corrections`
 ([corrections](../architecture/corrections.md#rolling-upgrades), rule 122). The deletes
 are permanent: once the newer build serves again, every org's reports and corrections
 are gone, open reports and plans awaiting review included.
+
 Before rolling back to a build without link target checks (one before
 `381_link_target_checks.sql`), run
 `TRUNCATE TABLE <LOOM_CH_DATABASE>.link_target_checks SETTINGS max_table_size_to_drop = 0`,
@@ -4113,6 +4264,7 @@ truncate, delete the check worker's cursors
 (`DELETE FROM <LOOM_CH_DATABASE>.code_index_state WHERE org = '' AND namespace = 'link_target_check'`),
 so that the newer build checks every namespace's links again once it serves
 ([links](../architecture/links.md#target-checks), rule 751).
+
 Before rolling back to a build without derived rules (one before
 `385_namespace_ontology_derived.sql`), tombstone every derived rule: in each namespace,
 `namespace.list_ontology` with `kind: relation_verb` lists them with `derived` set, and
@@ -4120,25 +4272,39 @@ Before rolling back to a build without derived rules (one before
 rule as a relation verb with no relation fields, accepts links stated under its name, and
 a register it serves clears the rule
 ([links](../architecture/links.md#derived-rules), rule 761).
+
 An erasure a build without stewardship runs leaves the namespace's rows in
 `loom.stewardship_events`, or the user as steward and actor on them: that build's
 erasure has no step for the table. Run again each erasure that completed while it
 served, once the newer build serves alone
 ([stewardship](../architecture/stewardship.md#rolling-upgrades), rule 87).
+
 An erasure a build without schema checks runs leaves the namespace's rows in
 `loom.knowledge_schema_checks`, or the user as actor on them: that build's erasure has
 no step for the table. Run again each erasure that completed while it served, once the
 newer build serves alone
 ([schema checks](../architecture/schema-checks.md#rolling-upgrades), rule 135).
+
 A build without the `query_log` column drafts from every stored query-history
 registration, a source registered for schema checks only included. Before a rollback to
 it, remove those registrations with `knowledge.query_history.remove`; `.list` names
 them with `query_log` false (rule 136).
+
+Before rolling back to a build without source state notices, remove each webhook whose
+only event is `source.state_changed` (`webhook.remove`): no event of a removed webhook is
+sent, so its pending source events stop at once. Register each webhook that names it
+beside memory events again with those memory events alone, and wait until
+`webhook.deliveries` with `status: pending` lists no `source.state_changed` row: the
+previous build's `webhook.list` cannot answer a webhook that names the type, and its
+delivery worker would post a pending source event in a memory event's body
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 22).
+
 After a rollback to a build without copy rules, the stored rules stay and nothing reads
 them. A namespace erasure the previous build runs leaves the rules stored in that
 namespace or reading from it: namespace names, conditions and the owner's subject, no
 memory value. Run the erasure again once the newer build serves
 ([copy rules](../architecture/copy-rules.md#rolling-upgrades), rule 92).
+
 After a rollback to a build without live handles, the pages of cut live results the newer
 build stored in `loom.live_handles` stay until their TTL drops them: up to
 `live_handle_ttl_s` after they were written (at most 86,400 s, 900 s by default), 900 s
@@ -4147,6 +4313,7 @@ previous build completes meanwhile leaves its pages, upstream rows and the calls
 them, and reports no residue: that build's erasure has no step for the table. Request each
 such erasure again once the newer build serves alone
 ([live broker](../architecture/live-broker.md#rolling-upgrades), rule 591).
+
 Do not roll back past the build that adds the label columns (migration 350) while a row
 carries a label or a `reach_removed` entry, or a namespace's label settings name a default
 label: an older build rewrites such rows without the columns and serves the namespace
@@ -4154,6 +4321,7 @@ label: an older build rewrites such rows without the columns and serves the name
 `namespace.set` or `collection.set`;
 `SELECT count() FROM loom.namespace_label_settings FINAL WHERE notEmpty(default_label)`
 answers 0 while no setting names one.
+
 While any row carries a `reach_removed` entry, do not roll back past the build whose every
 read that serves rows of a labelled table (conversations, records, session briefs, skills,
 reports, working memory, past-time reads, the change feed, the snapshot and evidence exports
@@ -4475,15 +4643,16 @@ and run lines with their per-item entries (migration 466), the release that stor
 question's line and readers (migration 468), the release whose link target checks carry
 removals (migration 475), the release that leaves a person's kept version beside the
 shared version of its key (migration 477), the release that reads a source's disclosure
-option (migration 483) and the release that stores a conversation turn drawn from
-per-item reads in its thread's derived shadow (migration 499). A build below migration
-427 serves a row whose label carries items to every reader its other entries admit; a
-build below the derived release serves a thread title, a link, a facet or a derivation
-record that carries removals to every reader of its namespace; a build below the block
-release reads a block under its namespace alone; a build below the writing release
-stores a bot's write without the label its reads call for; a build below the reading
-release serves labelled rows to every reader of the namespace. The lines below say what
-a build below each later release does. A target at or above migration 499 gets the
+option (migration 483), the release that stores a conversation turn drawn from per-item
+reads in its thread's derived shadow (migration 499) and the release that erases the turns
+a capture stores with its facts in a derived shadow (migration 507). A build below
+migration 427 serves a row whose label carries items to every reader its other entries
+admit; a build below the derived release serves a thread title, a link, a facet or a
+derivation record that carries removals to every reader of its namespace; a build below
+the block release reads a block under its namespace alone; a build below the writing
+release stores a bot's write without the label its reads call for; a build below the
+reading release serves labelled rows to every reader of the namespace. The lines below say
+what a build below each later release does. A target at or above migration 507 gets the
 target line alone. Before any rollback, run the check on the build you roll back from,
 with the target build's schema version: the number of its last migration, the
 highest-numbered file in that release's `schemas/migrations/`, which its processes write
@@ -4608,6 +4777,14 @@ Follow its lines:
   the readers its items admit, into a compaction summary every reader of the thread
   reads, and leaves it behind when its session is deleted. Delete those sessions first, or
   roll forward instead.
+- `rollback_capture_turns`, below the release that erases the turns a capture drawn from
+  per-item reads stores with its facts in a derived shadow (migration 507), fails while
+  `loom.memory_evidence` holds a row in a derived shadow, or `loom.memory_chunks` a
+  capture's raw-turn chunk there: the older build's session erasure reads a session's
+  evidence rows in its target alone and deletes none of its chunks, and its person erasure
+  leaves the turns stored beside a fact it erases, so either leaves those turns behind and
+  passes its census. Its read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Erase
+  those sessions first, which deletes both, or roll forward instead.
 
 Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
 `knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and

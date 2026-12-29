@@ -287,6 +287,14 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "no_content",
             "writes a content shard's term counts and clears its recount marks, no labelled table",
         ),
+        "content_term_stats": (
+            "no_content",
+            "copies content shards' term counts into the cell's term statistics, no labelled table",
+        ),
+        "content_recall": (
+            "no_content",
+            "writes a content slice's probes mark from its recall counts, no labelled table",
+        ),
         "knowledge_source_governance": (
             "carries",
             "retires documents past retention and retags copies in versions that keep their "
@@ -307,6 +315,10 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "union",
             "states again a decision version a removal stripped from its remaining sources' "
             "quotes, labelled from those sources' documents",
+        ),
+        "knowledge_derived_share": (
+            "no_content",
+            "counts the deleted rows of the link, alias, facet and entity tables into gauges",
         ),
         "knowledge_vector_index": ("no_content", _INDEX),
         "knowledge_vector_method_watch": (

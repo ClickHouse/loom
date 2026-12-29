@@ -21,6 +21,17 @@ from server.erasure.store import ledger as erasure_ledger
 pytestmark = pytest.mark.usefixtures("no_mirrors")
 
 
+@pytest.fixture(autouse=True)
+def no_waiting_erasure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A completing erasure reads the erasures of its scope left waiting for a reconcile:
+    this ledger holds none."""
+
+    async def none(*a: Any, **kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(erasure_ledger, "waiting", none)
+
+
 _OPERATOR_RESIDUE = {
     "loom.memory_belief_sources": 454610,
     "loom.memory_chunk_sources": 1812448,
@@ -351,7 +362,12 @@ def _steps_over_a_ledger_row(
 
 # The steps of `saga.PG_STEPS` that mark nothing in the ledger row.
 _UNMARKED = frozenset(
-    {"idempotency.delete", "namespaces.forget_optout_adder", "label_reached.erase"}
+    {
+        "idempotency.delete",
+        "namespaces.forget_optout_adder",
+        "label_reached.erase",
+        "knowledge_sources.forget_accountable",
+    }
 )
 
 
@@ -378,6 +394,7 @@ async def test_a_run_again_of_an_abandoned_saga_runs_each_postgres_step_its_ledg
     marks_nothing = _UNMARKED & done
     assert marks_nothing <= set(ran)
     assert ("namespaces.forget_optout_adder" in marks_nothing) is (scope_type == "user_id")
+    assert ("knowledge_sources.forget_accountable" in marks_nothing) is (scope_type == "user_id")
     assert ("label_reached.erase" in marks_nothing) is (scope_type == "namespace")
     delivered = skipped if "pg_memory.delete" in recorded else ran
     assert "memory.refusals.delivered" in delivered

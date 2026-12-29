@@ -2764,6 +2764,46 @@ impl crate::Client {
         self.call("knowledge.source.set_rules", &request, options)
             .await
     }
+    /// Call `knowledge.source.presenter_set`.
+    pub async fn knowledge_source_presenter_set(
+        &self,
+        request: crate::KnowledgeSourcePresenterSetInput,
+    ) -> Result<crate::KnowledgeSourcePresenterSetOutput, crate::Error> {
+        self.knowledge_source_presenter_set_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.presenter_set` with per-request options and metadata.
+    pub async fn knowledge_source_presenter_set_with_options(
+        &self,
+        request: crate::KnowledgeSourcePresenterSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourcePresenterSetOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.source.presenter_set", &request, options)
+            .await
+    }
+    /// Call `knowledge.source.consolidate`.
+    pub async fn knowledge_source_consolidate(
+        &self,
+        request: crate::KnowledgeSourceConsolidateInput,
+    ) -> Result<crate::KnowledgeSourceConsolidateOutput, crate::Error> {
+        self.knowledge_source_consolidate_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.consolidate` with per-request options and metadata.
+    pub async fn knowledge_source_consolidate_with_options(
+        &self,
+        request: crate::KnowledgeSourceConsolidateInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceConsolidateOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.source.consolidate", &request, options)
+            .await
+    }
     /// Call `knowledge.source.list_org`.
     pub async fn knowledge_source_list_org(
         &self,

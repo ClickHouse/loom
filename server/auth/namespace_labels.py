@@ -310,11 +310,13 @@ async def _judged(
 
 async def _passes_before_labels(auth: AuthorizationClaims, org: str, namespace: str) -> bool:
     """Whether the gate's steps before the label step admit `namespace`: its caller reads
-    it by its own check and the request's audience reads it too."""
+    it by its own check and the request's audience step does not cut it
+    (`authz.audience_cuts`)."""
     from server.auth import authz
+    from server.operations.base import Role
 
     return bool(await _caller_reads(auth, org, namespace)) and not (
-        await authz.audience_withholds(org, namespace)
+        await authz.audience_cuts(auth, Role.VIEWER, org, namespace)
     )
 
 
@@ -1498,7 +1500,8 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
         shadow: [s for s in held.sets if label_scope.set_admitted(s.entries, admit)]
         for shadow, held in sets.items()
     }
-    if unverified and (checks or counts) and _left_out_items(_audience_read(sets), entered):
+    uncut = _audience_read(sets)
+    if unverified and (checks or counts) and _left_out_items(uncut, entered):
         # Any set that carries items left out may be one a grant the gate could not verify
         # refused, which no one checked: `_admission` answers for every grant at once.
         per_item_scope.note_uncounted()
@@ -1511,7 +1514,7 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
     # or `own_only`.
     counted = await _counted_items(org, _audience_read(entered)) if counts else frozenset()
     capped = frozenset(s for s, held in sets.items() if held.capped)
-    if (checks or counts) and any(held.capped for held in _audience_read(sets).values()):
+    if (checks or counts) and any(held.capped for held in uncut.values()):
         # A set past the read is checked by no one: the rows of one that carries items
         # are left out and counted by no one either.
         per_item_scope.note_uncounted()

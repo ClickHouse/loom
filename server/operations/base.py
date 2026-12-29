@@ -119,10 +119,13 @@ def nested_unmarked(schema: dict[str, Any]) -> dict[str, Any]:
 def without_keywords(schema: Any, keywords: frozenset[str], *, _in_properties: bool = False) -> Any:
     """Drop the schema ``keywords`` everywhere. A key inside a ``properties`` mapping is
     a field NAME, so a model with a field called ``title`` (``task.create``) or
-    ``required`` keeps it — only the keyword goes."""
+    ``required`` keeps it — only the keyword goes. What a name holds is itself a schema,
+    so a field called ``properties`` loses its keywords as any other field does."""
     if isinstance(schema, dict):
         return {
-            k: without_keywords(v, keywords, _in_properties=(k == "properties"))
+            k: without_keywords(
+                v, keywords, _in_properties=(k == "properties" and not _in_properties)
+            )
             for k, v in schema.items()
             if _in_properties or k not in keywords
         }
@@ -395,14 +398,20 @@ class Operation:
     # call acted in (a bundle's part, a transfer of another org's rows), and for one that
     # carries a credential, a challenge, a live claim, a read under the caller's access
     # now, the role an invitation's accepter holds now or a status that asks for a retry
-    # (`overloaded`), and for a `row_scoped` op whose handler notes no single namespace a
-    # repeat could be checked on. A read-only op stores no answer whatever it declares, and
-    # neither does a call that kept a publication proof (`request_tail.retains_publication`).
+    # (`overloaded`), for a `row_scoped` op whose handler notes no single namespace a repeat
+    # could be checked on, and for an op whose handler alone admits its caller (a person's own
+    # call). A read-only op stores no answer whatever it declares, and neither does a call
+    # that kept a publication proof (`request_tail.retains_publication`).
     replays: bool = True
     # False: the replay cache keeps no answer of a call of this op sent with `dry_run`
     # true. Such a call changes nothing and answers a read under the caller's access now,
     # so a retry sent with its key runs it again; the op's other calls follow `replays`.
     dry_run_replays: bool = True
+    # Whether the replay cache keeps an answer of a call, from its validated input, on an
+    # op only some of whose calls its handler alone decides: a call it answers false for is
+    # neither served a stored answer nor stores one, so a retry sent with its key runs it
+    # again, and the op's other calls follow `replays`. None: every call follows `replays`.
+    keeps_answer: Callable[[Any], bool] | None = None
     # The per-attempt timeout, in seconds, the TypeScript and Python SDKs give this op while
     # its caller set none; 0 leaves their own default (60 s). Set it to the longest the
     # handler can take where that outlasts the default: `PUBLISHER_WAIT_TIMEOUT_S` for an

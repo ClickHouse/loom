@@ -82,6 +82,12 @@ CHANNEL_PENDING_NOTICE = "channel_pending_notice"
 # The kind of the public Slack channels a propose item offered that wait for an admin's
 # confirmation, listed by the knowledge plane: one entry a channel.
 CHANNEL_PROPOSED = "channel_proposed"
+# The kind of the observed sources whose rate cannot list everyone who presented at their
+# cadence, so people wait, listed by the knowledge plane: one entry a source.
+OBSERVED_WAITING = "observed_waiting"
+# The kind of the audience bindings of a source whose accountable person is no active
+# person of the org, listed by the knowledge plane: one entry a source, bot and group.
+ACCOUNTABLE_PERSON_NEEDED = "accountable_person_needed"
 # The kind of the source extractor versions whose links serve as leads until their audit
 # passes, listed by the knowledge plane: one entry a version.
 EXTRACTOR_AUDIT_DUE = "extractor_audit_due"
@@ -496,6 +502,39 @@ KINDS: tuple[Kind, ...] = (
         listing_role="admin",
     ),
     Kind(
+        kind=OBSERVED_WAITING,
+        reason=(
+            "People presented their own account to an observed source whose rate cannot "
+            "list them beside its presenters at its listing cadence, so they wait and "
+            "nothing is listed through their account. The entry names the smallest cadence "
+            "that lists every presenter and every waiting person; a namespace admin sets "
+            "kind_options.listing_cadence_s to at least it with knowledge.source.update, and "
+            "the next pass admits those waiting, in the order they presented. When that "
+            "cadence is above the most an update takes (half of "
+            "knowledge_source_acl_stale_seconds, and a day at most), the entry says no "
+            "cadence lists everyone: the admin declares a higher rate for the source, or, "
+            "while the bound is what holds the cadence down, an operator raises it."
+        ),
+        settle_op="knowledge.source.update",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
+        kind=ACCOUNTABLE_PERSON_NEEDED,
+        reason=(
+            "A bot enrolled on the source is bound to a group audience whose accountable "
+            "person is no longer an active person of the org, so the bot reads none of the "
+            "source's items under that audience. A namespace admin names a new accountable "
+            "person for the binding with knowledge.source.update audience_admission, after "
+            "its dry run, or removes the binding."
+        ),
+        settle_op="knowledge.source.update",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
         kind="question",
         reason=(
             "An agent asked a person a question and waits for the answer. A writer of the "
@@ -754,17 +793,20 @@ class Listed:
 @dataclass(frozen=True)
 class Entry:
     """One waiting thing that is not a memory row. It holds no value or text of the
-    thing it names, and no count but an entity kind's open suggestions or a decision
-    kind's open decisions, in `open_count`."""
+    thing it names but the names it quotes (under `NAMES_REPLACED` those of its mark, in
+    `replaced`; under `DECISION_OWNER_INACTIVE` the owner's, in `label`), and no count
+    but an entity kind's open suggestions or a decision kind's open decisions, in
+    `open_count`."""
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
-    # `correction`, `task`, `channel` (its key is the Slack source), `ontology` (a
+    # `correction`, `task`, `channel` (its key is the Slack source), `binding` (a bot's
+    # audience binding; its key is the source, its ref the bot), `ontology` (a
     # vocabulary term; its key is `<kind>/<name>`), `extractor` (a source extractor
     # version; its key is `<source>/<id>@<version>`), `live_source` (its key is the live
     # source's name), `entity_kind` (its key is the kind), `answer` (an assistant answer;
-    # its key is the run id), or `labelled_rows` or `declared_complete` (its key is the
-    # target).
+    # its key is the run id), `labelled_rows` or `declared_complete` (its key is the
+    # target), or `source` (a document source; its key is the source's name).
     target_kind: str
     target_key: str
     # '-' when the target has no agent.
@@ -800,7 +842,11 @@ class Entry:
     # kind.
     replaced: Mapping[str, Any] | None = None
     # Under `NAMES_REPLACED`, the memory's source class, by which the MCP fence tells a
-    # copied memory's mark; None under every other kind.
+    # copied memory's mark. Under `DECISION_OWNER_INACTIVE`, the class the owner's name in
+    # its `label` is read by, by which the fence tells that label: the copied class of the
+    # decision that quotes it, else `imported` for an owner a source named; None there for
+    # an owner a writer or a person signed in gave of a decision written in Loom, and for
+    # a label that quotes none. None under every other kind.
     source_class: str | None = None
     # On a stale section, to a writer of the namespace: the document's open drafts, each
     # with the marks publishing it clears; None to another reader and on other kinds.

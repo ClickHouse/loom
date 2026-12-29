@@ -126,7 +126,7 @@ from server.memory.domain.provenance import (
     is_declarable,
     strictest_of,
 )
-from server.memory.domain.record_kinds import KINDS, state_writer
+from server.memory.domain.record_kinds import KINDS, owned, state_writer
 from server.memory.domain.sensitivity import (
     ATTRIBUTE_TAG_PREFIX,
     SENSITIVITY_TAG_PREFIX,
@@ -623,7 +623,8 @@ async def set_decision_row(
     its statement, its sensitivity and attribute labels, and the people tags of `payload`
     in place of any `tags` holds under their prefixes, written as their one writer.
     `carried_pin`, `entities` and `label` are `_write_decision`'s. `before` runs once the
-    text is checked, right before the write."""
+    text is checked, right before the write. A reserved prefix the caller's own
+    `state_writer` owns is written as `tags` holds it too."""
     people = people_tags(read_people(dict(payload), writer_agent=agent))
     tags = [*(t for t in tags if not t.lower().startswith(PEOPLE_FAMILY)), *people]
     # The stage rides the row's tag, not the record.
@@ -664,7 +665,8 @@ async def set_decision_row(
     )
     row._carried_pin = carried_pin
     row._label = label
-    with state_writer(PEOPLE_FAMILY):
+    # Beside the prefixes the caller's own state writer owns: the extractor's window tag.
+    with state_writer({*PEOPLE_FAMILY, *owned()}):
         stored = await set_kind_row(row)
     count_attribute_tags(added)
     return stored
@@ -1493,18 +1495,19 @@ async def rewrite_decision(
     tags: list[str],
     if_match_sha256: str,
     valid_at: datetime | None = None,
+    own_class: DeclaredSourceClass | None = None,
 ) -> WrittenDecision:
     """Write `payload` as a new version of the decision `row`, under the identity of its
     live record `writer`, committed only over the hash `if_match_sha256` of `row`.
     When the decision took effect (a mined meeting decision: when it was said) stays
     unless `valid_at` names another time, and so do its files, source and pin: the record
-    holds none of them, so a rewrite of its text cannot swap them. decision.outcome and a
-    reviewer's correction (decision.review) write through it. Returns what it wrote, a
-    pending publication included. A record retired or replaced since `writer` was read,
-    found before the row write or the record write, refuses with NoActiveDecisionError or
-    DecisionChangedError; memory.set's hash check or fence, or a row found deleted once the
-    record is written, refuses with HTTPException 409 PRECONDITION_FAILED. Each caller
-    answers them in its own terms.
+    holds none of them, so a rewrite of its text cannot swap them. decision.outcome, and
+    a reviewer's correction and accepted revision (decision.review), write through it.
+    Returns what it wrote, a pending publication included. A record retired or replaced
+    since `writer` was read, found before the row write or the record write, refuses with
+    NoActiveDecisionError or DecisionChangedError; memory.set's hash check or fence, or a
+    row found deleted once the record is written, refuses with HTTPException 409
+    PRECONDITION_FAILED. Each caller answers them in its own terms.
 
     The row keeps its names but those the rewrite takes out of the record's text
     (`svc.kept_names`). A rewrite leaves the decision's quotes alone, so a name only a
@@ -1515,7 +1518,9 @@ async def rewrite_decision(
     class and that record's (`kept_class`): the copied class the decision is read by,
     `imported` for a row that stores no class or one Loom does not know, else `derived`
     when either is a model's inference. A record that stores no class is read by the row
-    alone."""
+    alone. A rewrite that writes a source's statement (an accepted revision) names the
+    class that statement declared as `own_class`, and the version stores the strictest
+    of the three, as a version the statement writes itself does (`write_version`)."""
     before = svc.label_fields(svc.parse_record_json(writer.record_json))
     return await _write_decision(
         org=row.org,
@@ -1529,7 +1534,7 @@ async def rewrite_decision(
         tags=tags,
         valid_at=row.valid_at if valid_at is None else valid_at,
         files=row.files,
-        source_class=kept_class(None, row, writer),
+        source_class=kept_class(own_class, row, writer),
         source_resource_id=row.source_resource_id,
         if_match_sha256=if_match_sha256,
         carried_pin=await app_provenance.carried_pin(row),

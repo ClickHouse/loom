@@ -149,7 +149,9 @@ async def _reconcile(args: argparse.Namespace) -> int:
         async with contextlib.AsyncExitStack() as stack:
             # Before the head is resolved, as in a backfill: the heal writes at the head it
             # finds once it holds the entry, not at one the holder it waited for moved past.
-            if not await _held_refresh_lease(stack, cfg.org, cfg.namespace):
+            if not await _held_refresh_lease(
+                stack, cfg.org, cfg.namespace, "loom code reconcile --heal"
+            ):
                 return 1
             return await _heal_stale(repo, cfg, args, embedder)
     except leases.LeaseLost as e:
@@ -260,7 +262,7 @@ async def _heal_owing(
         # only a step that failed outright stops the run.
         try:
             deps = await resolve_owed_dependents(
-                repo, cfg, head, owed, result=outcome, reraise=True
+                repo, cfg, head, owed, result=outcome, reraise=True, at_head=True
             )
         except Exception:  # noqa: BLE001 — a failed read or clear of the record included
             stopped = True

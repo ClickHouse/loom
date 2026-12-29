@@ -24,10 +24,11 @@ from typing import Any, Final, Literal
 from server.core.vectors.index.classes import (
     CHUNKS_SCOPE,
     CLASS_INDEXES,
+    DERIVED_SCOPE,
     MEMORY_SCOPES,
     VectorClass,
 )
-from server.core.vectors.index.domain import IndexSpec, IndexState
+from server.core.vectors.index.domain import IndexSpec, IndexState, candidate_count, scope_prefix
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.temporal_sql import served_statuses
@@ -63,6 +64,11 @@ MEMORY_INDEX: Final = IndexSpec(
     scopes=MEMORY_SCOPES,
     scope_class="memory",
     scopes_migration=SCOPE_BUILD_MIGRATION,
+    # A derived shadow's `ivf` build, under its target (`methods.MEMORY_SHADOW_BUILD_SLOT`),
+    # a build unit of its own there whose purge requests a shadow's writers send
+    # (`IndexSpec.shadow_unit`).
+    side_builds=(scope_prefix("build", "memory") + DERIVED_SCOPE,),
+    shadow_slots=f"memory/{DERIVED_SCOPE}",
 )
 
 # The migration that creates the chunk index table and its staging table. A process below
@@ -184,6 +190,20 @@ def parse_key(raw: Any) -> Key:
 def leg_of(key: Key) -> str:
     """The leg a key's row is of, which the build's recall check scores apart."""
     return key[6]
+
+
+def fact_candidates(limit: int, per_row: float, ceiling: int) -> int | None:
+    """The candidates a graph read of a fact statement of `limit` rows asks for, at most
+    `ceiling` (`vector_index_candidate_ceiling`). The statement orders as the scan does,
+    by the value distance on either axis, where a key row ranks nothing: the read asks for
+    twice `per_row` (`vector_hnsw_rescore_multiplier`) candidates a row, and four at
+    least, since half of them may be key rows. None when the statement's rows pass half
+    the ceiling: a read of the ceiling's candidates, half of them key rows, would name
+    fewer keys than the statement holds, and the search would pay for the graph read and
+    the keyed read before it scans."""
+    if 2 * limit > ceiling:
+        return None
+    return min(2 * max(candidate_count(limit, per_row), 2 * limit), ceiling)
 
 
 def worn(counts: Mapping[str, int], state: IndexState) -> bool:

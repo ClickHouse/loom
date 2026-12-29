@@ -17,13 +17,16 @@ from server.core import label_scope
 from server.core.schema import content_migrate
 from server.core.schema.journal import split_statements
 from server.erasure.store import census
+from server.knowledge.domain import content_batch as cb
 from server.knowledge.store import content_postings as postings_store
+from server.knowledge.store import shard_writes
 from tests.unit.schema_ddl import columns as cell_columns
 from tests.unit.schema_ddl import tables as cell_tables
 
 TABLES = content_schema.tables()
 DERIVED = {"postings", "term_df", "chunk_terms", "vectors", "vector_codes", "vector_centres"} | {
-    "access_principal_groups"
+    "access_principal_groups",
+    "term_changes",
 }
 IDENTITY = ("org", "namespace", "agent", "user_id", "session_id")
 GiB = 1 << 30
@@ -70,6 +73,7 @@ SHARD_OWN = {
     "access_principal_groups",
     "postings",
     "term_df",
+    "term_changes",
     "chunk_terms",
     "access_groups",
     "access_members",
@@ -122,9 +126,9 @@ def test_the_identity_tuple_is_on_every_row_but_the_derived_ones() -> None:
             assert table.columns["session_id"] == "String DEFAULT '-'", name
 
 
-def test_ins_time_is_on_every_row_but_postings_and_term_df() -> None:
+def test_ins_time_is_on_every_row_but_the_term_tables() -> None:
     for name, table in TABLES.items():
-        if name in {"postings", "term_df"}:
+        if name in {"postings", "term_df", "term_changes"}:
             assert "ins_time" not in table.columns, name
         elif name == "access_principal_groups":
             # An AggregatingMergeTree keeps a column outside its key as an aggregate.
@@ -180,9 +184,13 @@ def test_heads() -> None:
         assert column in cols, column
     assert cols["doc_key"] == "FixedString(16)"
     assert cols["content_version"] == cols["head_version"] == "UInt64"
-    assert cols["state"].startswith(
-        "Enum8('live' = 1, 'superseded' = 2, 'deleted' = 3, 'withdrawn' = 4, 'erased' = 5)"
+    assert cols["state"] == (
+        "Enum8('live' = 1, 'superseded' = 2, 'deleted' = 3, 'withdrawn' = 4, 'erased' = 5, "
+        "'taken_back' = 6)"
     )
+    # Every state the writer writes is one the column holds.
+    states = set(re.findall(r"'(\w+)' = \d+", cols["state"]))
+    assert {*cb.STATE_OF.values(), cb.WITHDRAWN, "superseded"} - {""} <= states
     assert cols["key_no"].startswith("UInt16")
     assert cols["source_id"].startswith("UUID")
     # The time a copy's access list was read, which its access group leaves out.
@@ -317,7 +325,21 @@ def test_the_granularity_file_changes_only_the_postings_granularity() -> None:
     assert new.settings == {**old.settings, "index_granularity": "2048"}
 
 
-def test_the_generator_folds_drops_and_skips_refusals(tmp_path: Path) -> None:
+def test_the_take_back_file_appends_one_state_to_heads() -> None:
+    files = content_migrate.migration_files()
+    [step] = [f for f in files if f.name.endswith("_head_taken_back.sql")]
+    before = content_schema.tables([f for f in files if f.name < step.name])
+    after = content_schema.tables([f for f in files if f.name <= step.name])
+    assert [name for name in after if after[name] != before[name]] == ["heads"]
+    old, new = before["heads"], after["heads"]
+    assert list(new.columns) == list(old.columns)
+    assert {c: t for c, t in new.columns.items() if t != old.columns[c]} == {
+        "state": old.columns["state"].removesuffix(")") + ", 'taken_back' = 6)"
+    }
+    assert (new.indexes, new.clauses, new.settings) == (old.indexes, old.clauses, old.settings)
+
+
+def test_the_generator_folds_drops_and_retypes_and_skips_refusals(tmp_path: Path) -> None:
     a, b = tmp_path / "001_a.sql", tmp_path / "002_b.sql"
     a.write_text(
         "CREATE TABLE IF NOT EXISTS t\n(\n    `x` UInt8\n)\nENGINE = MergeTree\nORDER BY x\n"
@@ -335,9 +357,105 @@ def test_the_generator_folds_drops_and_skips_refusals(tmp_path: Path) -> None:
     assert list(found["t"].columns) == ["y"] and found["t"].settings["index_granularity"] == "1024"
     b.write_text("DROP TABLE IF EXISTS t;\n")
     assert content_schema.tables([a, b]) == {}
+    b.write_text("CREATE MATERIALIZED VIEW IF NOT EXISTS v TO t\nAS SELECT x FROM s;\n")
+    assert content_schema.tables([a, b]).keys() == {"t"}
+    assert content_schema.views([a, b]) == {
+        "v": "CREATE MATERIALIZED VIEW v TO t\nAS SELECT x FROM s;\n"
+    }
+    b.write_text("ALTER TABLE t MODIFY COLUMN `x` UInt16;\n")
+    assert content_schema.tables([a, b])["t"].columns == {"x": "UInt16"}
+    b.write_text("ALTER TABLE t MODIFY COLUMN `z` UInt16;\n")
+    with pytest.raises(ValueError, match="no column z"):
+        content_schema.tables([a, b])
     b.write_text("TRUNCATE TABLE t;\n")
     with pytest.raises(ValueError, match="does not fold"):
         content_schema.tables([a, b])
+
+
+def test_the_generator_replaces_a_modified_column_in_place(tmp_path: Path) -> None:
+    a, b = tmp_path / "001_a.sql", tmp_path / "002_b.sql"
+    a.write_text(
+        "CREATE TABLE IF NOT EXISTS t\n(\n    `x` UInt8,\n    `y` UInt8\n)\nENGINE = MergeTree\n"
+        "ORDER BY x\nSETTINGS index_granularity = 8;\n"
+    )
+    b.write_text(
+        "ALTER TABLE t ADD COLUMN IF NOT EXISTS `z` UInt8 EPHEMERAL;\n"
+        "ALTER TABLE t MODIFY COLUMN `x` UInt8 DEFAULT z;\n"
+    )
+    found = content_schema.tables([a, b])["t"]
+    assert found.columns == {"x": "UInt8 DEFAULT z", "y": "UInt8", "z": "UInt8 EPHEMERAL"}
+    # A column the table does not have is no modification.
+    b.write_text("ALTER TABLE t MODIFY COLUMN `w` UInt8;\n")
+    with pytest.raises(ValueError, match="no column w"):
+        content_schema.tables([a, b])
+
+
+@pytest.mark.parametrize(
+    ("modify", "refusal"),
+    [
+        # ClickHouse keeps the default a type-only change does not name.
+        ("`x` UInt16", "drops CODEC, DEFAULT"),
+        # ...and the type a default-only change does not name.
+        ("`x` DEFAULT 7", "names no type"),
+        ("`x` UInt8 DEFAULT 5", "drops CODEC"),
+        # A change of one part leaves the rest as it was, the type included.
+        ("`x` REMOVE DEFAULT", "names no type"),
+        ("`x` MODIFY SETTING max_compress_block_size = 1048576", "names no type"),
+        ("`x` SETTINGS (max_compress_block_size = 1048576)", "names no type"),
+        ("`x` STATISTICS(tdigest)", "names no type"),
+        ("`x` UInt16 DEFAULT 5 CODEC(ZSTD(1)) AFTER `y`", "moves the column"),
+        ("`x` UInt16 DEFAULT 5 CODEC(ZSTD(1)) FIRST", "moves the column"),
+    ],
+)
+def test_the_generator_refuses_a_modified_column_it_cannot_restate_whole(
+    tmp_path: Path, modify: str, refusal: str
+) -> None:
+    a, b = tmp_path / "001_a.sql", tmp_path / "002_b.sql"
+    a.write_text(
+        "CREATE TABLE IF NOT EXISTS t\n(\n    `x` UInt8 DEFAULT 5 CODEC(ZSTD(1)),\n"
+        "    `y` UInt8\n)\nENGINE = MergeTree\nORDER BY y\nSETTINGS index_granularity = 8;\n"
+    )
+    b.write_text(f"ALTER TABLE t MODIFY COLUMN {modify};\n")
+    with pytest.raises(ValueError, match=f"002_b.sql: t.x: a MODIFY COLUMN {refusal}"):
+        content_schema.tables([a, b])
+    # Restated whole, another kind of default included, it replaces the line.
+    b.write_text("ALTER TABLE t MODIFY COLUMN `x` UInt16 MATERIALIZED y CODEC(ZSTD(3));\n")
+    found = content_schema.tables([a, b])["t"]
+    assert found.columns["x"] == "UInt16 MATERIALIZED y CODEC(ZSTD(3))"
+
+
+@pytest.mark.parametrize(
+    ("clause", "kind"),
+    [
+        ("STATISTICS(tdigest)", "STATISTICS"),
+        ("SETTINGS (max_compress_block_size = 1048576)", "SETTINGS"),
+    ],
+)
+def test_the_generator_keeps_a_column_s_statistics_and_settings(
+    tmp_path: Path, clause: str, kind: str
+) -> None:
+    a, b = tmp_path / "001_a.sql", tmp_path / "002_b.sql"
+    a.write_text(
+        f"CREATE TABLE IF NOT EXISTS t\n(\n    `x` UInt8,\n    `y` UInt8 {clause}\n)\n"
+        "ENGINE = MergeTree\nORDER BY x\nSETTINGS index_granularity = 8;\n"
+    )
+    # ClickHouse keeps the clause a type-only change does not name.
+    b.write_text("ALTER TABLE t MODIFY COLUMN `y` UInt16;\n")
+    with pytest.raises(ValueError, match=f"t.y: a MODIFY COLUMN drops {kind}"):
+        content_schema.tables([a, b])
+    b.write_text(f"ALTER TABLE t MODIFY COLUMN `y` UInt16 {clause};\n")
+    assert content_schema.tables([a, b])["t"].columns["y"] == f"UInt16 {clause}"
+
+
+def test_the_generator_reads_no_clause_in_a_string_literal(tmp_path: Path) -> None:
+    a, b = tmp_path / "001_a.sql", tmp_path / "002_b.sql"
+    a.write_text(
+        "CREATE TABLE IF NOT EXISTS t\n(\n    `x` UInt8,\n    `y` UInt8 COMMENT 'TTL note'\n)\n"
+        "ENGINE = MergeTree\nORDER BY x\nSETTINGS index_granularity = 8;\n"
+    )
+    b.write_text("ALTER TABLE t MODIFY COLUMN `y` UInt16 COMMENT 'kept AFTER x';\n")
+    found = content_schema.tables([a, b])["t"]
+    assert found.columns["y"] == "UInt16 COMMENT 'kept AFTER x'"
 
 
 def test_codes_centres_bitmaps_counts_and_access() -> None:
@@ -351,7 +469,11 @@ def test_codes_centres_bitmaps_counts_and_access() -> None:
     bitmaps = TABLES["access_principal_groups"]
     assert bitmaps.clause("ENGINE =") == "AggregatingMergeTree"
     assert _key("access_principal_groups") == ("org_id", "ns_id", "principal", "source")
-    assert bitmaps.columns["groups"] == "AggregateFunction(groupBitmap, UInt32)"
+    # A batch inserts a row's indexes as plain values, which `groups` folds into its state.
+    assert bitmaps.columns["groups"] == (
+        "AggregateFunction(groupBitmap, UInt32) DEFAULT arrayReduce('groupBitmapState', indexes)"
+    )
+    assert bitmaps.columns["indexes"] == "Array(UInt32) EPHEMERAL"
     assert bitmaps.columns["row_count"] == "SimpleAggregateFunction(sum, UInt64)"
     assert TABLES["term_df"].clause("ENGINE =") == "SummingMergeTree((chunks, postings))"
     # Counted by the postings' level.
@@ -366,6 +488,32 @@ def test_codes_centres_bitmaps_counts_and_access() -> None:
     assert TABLES["access_members"].columns["fetch_only"] == "UInt8 DEFAULT 0"
     for name in ("vectors", "vector_codes", "vector_centres", "embed_queue"):
         assert "model" in _key(name), name
+
+
+def test_term_changes_hold_each_hours_changed_terms_from_a_view_on_term_df() -> None:
+    changes = TABLES["term_changes"]
+    assert changes.clause("ENGINE =") == "ReplacingMergeTree"
+    assert _key("term_changes") == ("org_id", "ns_id", "term")
+    assert changes.columns == {
+        "org_id": "UInt64",
+        "ns_id": "UInt64",
+        "term": "UInt64",
+        "hour": "DateTime",
+    }
+    assert content_schema.views() == {
+        "term_changes_mv": (
+            "CREATE MATERIALIZED VIEW term_changes_mv TO term_changes\n"
+            "AS SELECT org_id, ns_id, term, toStartOfHour(now()) AS hour FROM term_df;\n"
+        )
+    }
+
+
+def test_every_table_a_view_reads_is_a_view_source_of_the_shard_inserts() -> None:
+    """An insert into a table a view reads pins the view's deduplication
+    (`shard_writes.insert`): a new view on another table adds it to `VIEW_SOURCES`."""
+    found = [re.search(r"\bFROM\s+(\w+)", sql) for sql in content_schema.views().values()]
+    assert found and all(found)
+    assert shard_writes.VIEW_SOURCES == {m[1] for m in found if m} == {"term_df"}
 
 
 def test_document_blobs_hold_an_original_in_parts() -> None:
@@ -421,6 +569,8 @@ def test_partitions_projections_and_skip_indexes() -> None:
             assert partition == "ns_id % 64", name
         elif name == "pass_sets":
             assert partition == "run"
+        elif name == "term_changes":
+            assert partition == "hour"
         else:
             assert not partition, name
         assert "ins_time" not in partition and "source_id" not in partition, name

@@ -74,6 +74,9 @@ from server.code.app.common import require_code_intel
 from server.code.app.index import repo_registry as reg
 from server.code.app.index.bootstrap import awaits_first_index, restrict_entry
 from server.code.app.repo_scope import trunk_namespace_of
+from server.code.app.repo_settings import AT_ONCE as _AT_ONCE
+from server.code.app.repo_settings import UPDATABLE as _UPDATABLE
+from server.code.app.repo_settings import forge_overrides
 from server.code.domain import inheritance
 from server.code.domain import pr_decisions as pd
 from server.code.domain.anchor_globs import GlobSyntax, compile_glob
@@ -532,17 +535,7 @@ def _require_forge(forge: str, git_remote: str, indexer: str = "local") -> None:
     bitbucket.org, which decides; `forgejo` for a remote that names no Forgejo repository;
     and `git` for an entry another Loom instance indexes, which has no mirror here. '' lets
     the host say."""
-    from server.code.domain.index.remote import forgejo_api_repo, public_provider
-
-    if not forge:
-        return
-    try:
-        if forge == "forgejo":
-            forgejo_api_repo(git_remote)
-        reads = not public_provider(git_remote) and (forge == "forgejo" or indexer == "local")
-    except ValueError:
-        reads = False
-    if not reads:
+    if forge and forge not in forge_overrides(git_remote, indexer):
         raise ValidationError(
             f"forge {forge!r} is not where this remote's pull requests can be read: "
             "`forgejo` is for a Forgejo host, `git` for another server whose `#N` names a "
@@ -1018,18 +1011,12 @@ async def _add_extra_branches(
                 provider=provider,
                 branch=branch,
                 remote_head=head,
-                entry=EntryKeywords(
+                entry=_added_keywords(
+                    input,
                     classification=classification,
                     join_policy=join_policy,
                     github_token=input.access_token,
-                    path_prefixes=_stripped(input.path_prefixes),
-                    exclude=_stripped(input.exclude),
-                    exclude_generated=bool(input.exclude_generated),
-                    scip_producer=str(input.scip_producer or ""),
-                    git_proxy_identity=input.git_proxy_identity,
                     base_namespace=reuse_from,
-                    columns=_indexing_columns(input),
-                    name_stem=input.name,
                 ),
                 by_path=by_path,
             )
@@ -1117,6 +1104,46 @@ def _indexing_columns(input: CodeRepoAddInput) -> dict[str, Any]:
     if input.ignore_file is not None:
         columns["ignore_file"] = input.ignore_file
     return columns
+
+
+def _add_rules(input: CodeRepoAddInput) -> IndexingRules:
+    """The indexing rules an add stores for `input`."""
+    return {
+        "path_prefixes": _stripped(input.path_prefixes),
+        "exclude": _stripped(input.exclude),
+        "exclude_generated": bool(input.exclude_generated),
+        "scip_producer": str(input.scip_producer or ""),
+        "columns": _indexing_columns(input),
+    }
+
+
+def _added_keywords(
+    input: CodeRepoAddInput,
+    *,
+    classification: str,
+    join_policy: str,
+    github_token: str,
+    base_namespace: str,
+) -> EntryKeywords:
+    """What an add registers a branch of `input` with."""
+    return {
+        "classification": classification,
+        "join_policy": join_policy,
+        "github_token": github_token,
+        "git_proxy_identity": input.git_proxy_identity,
+        "base_namespace": base_namespace,
+        "name_stem": input.name,
+        "inherits_trunk_access": inheritance.UNDECIDED,
+        **_add_rules(input),
+    }
+
+
+def unnamed_add_row() -> dict[str, Any]:
+    """The settings of the registry row an add that names none of them stores."""
+    input = CodeRepoAddInput.model_validate({"org": "", "repo": "owner/name"})
+    rules = _add_rules(input)
+    row = {key: value for key, value in rules.items() if key != "columns"}
+    return {**row, **(rules.get("columns") or {}), "repo": input.repo, "trunk": int(input.trunk)}
 
 
 def _require_reach(input: CodeRepoAddInput) -> None:
@@ -1248,17 +1275,12 @@ async def _add_external(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         branch=branch,
         trunk=input.trunk,
         remote_head="",
-        entry=EntryKeywords(
+        entry=_added_keywords(
+            input,
             classification=classification,
             join_policy="approval" if classification == "restricted" else input.join_policy,
             github_token="",
-            path_prefixes=_stripped(input.path_prefixes),
-            exclude=_stripped(input.exclude),
-            exclude_generated=bool(input.exclude_generated),
-            scip_producer=str(input.scip_producer or ""),
-            name_stem=input.name,
             base_namespace=await _reuse_from(input.org, input.embed_reuse_from),
-            columns=_indexing_columns(input),
         ),
         indexer="external",
     )
@@ -1345,18 +1367,12 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         branch=branch,
         trunk=input.trunk,
         remote_head=head,
-        entry=EntryKeywords(
+        entry=_added_keywords(
+            input,
             classification=classification,
             join_policy=join_policy,
             github_token=token,
-            path_prefixes=_stripped(input.path_prefixes),
-            exclude=_stripped(input.exclude),
-            exclude_generated=bool(input.exclude_generated),
-            scip_producer=str(input.scip_producer or ""),
-            git_proxy_identity=proxy_identity,
             base_namespace=reuse_from,
-            columns=_indexing_columns(input),
-            name_stem=input.name,
         ),
         by_path=by_path,
     )
@@ -1400,16 +1416,8 @@ def repo_add_audit_subject(input: CodeRepoAddInput, response: Any) -> dict[str, 
     return subject
 
 
-# What `code.repo.update` takes, with whether each applies at once (every process reads the
-# entry per request, within `code_repos_refresh_seconds`) or at the next ingest pass or
-# fetch; and what it refuses as deciding what is indexed.
-_UPDATABLE = (
-    "forge",
-    "depends_on",
-    "org_readable",
-    "access_token",
-)
-_AT_ONCE = ("depends_on", "org_readable")
+# What `code.repo.update` refuses as deciding what is indexed; what it takes is
+# `repo_settings.UPDATABLE`.
 _DECIDES_WHAT_IS_INDEXED = (
     "repo",
     "branch",
@@ -3360,7 +3368,7 @@ def _require_inheritable(cfg: Any, trunk: Any, branch: Any, top: Any) -> tuple[s
         )
     if inheritance.stricter(branch.join_policy, top.join_policy):
         raise ValidationError(
-            f"{quoted_name(cfg.namespace)}'s join policy {branch.join_policy} is stricter "
+            f"the join policy of {quoted_name(cfg.namespace)} ({branch.join_policy}) is stricter "
             f"than its trunk's ({top.join_policy}): change the branch's join policy first",
             reason="inherit_not_allowed",
             why="join_policy",

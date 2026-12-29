@@ -1,10 +1,9 @@
 """`loom code backfill` and `loom code reconcile --heal` hold the entry's refresh lease in
-both modes: the one code.refresh and the Postgres-mode ingest pass hold while they write an
-entry's rows and `loom code ship` takes to read them. The backfill holds it from before it
-resolves the head until its `--workers` processes have closed; the heal from before it
-fetches and resolves the head to its end. Under ClickHouse alone a lease store that does not
-answer leaves the run to go on without it, as code.refresh does; in Postgres mode the run
-stops."""
+both modes: the one code.refresh and the ingest pass hold while they write an entry's rows
+and `loom code ship` takes to read them. The backfill holds it from before it resolves the
+head until its `--workers` processes have closed; the heal from before it fetches and
+resolves the head to its end. A lease that stays held, or a lease store that does not
+answer, stops the run before any write."""
 
 from __future__ import annotations
 
@@ -29,9 +28,22 @@ from tests.unit.code_fixtures import repo_config
 from tests.unit.test_cli_backfill_second_pass import _PATHS, _backfill, _harness
 
 _NAME = "code_refresh:acme/code-x"
+_PASS = "the code_ingest pass on host-a:41:0a1b2c3d"
 _CLUSTER_LEASE = leases.cluster_lease  # before a harness stubs it
 
 _MODES = pytest.mark.parametrize("postgres", [True, False], ids=["postgres", "clickhouse"])
+# A lease the command cannot take, and what it says on stderr
+_REFUSALS = pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (
+            leases.LeaseBusy(_NAME, _PASS),
+            f"the refresh lease {_NAME} stayed held by {_PASS}: run the command again",
+        ),
+        (leases.LeaseUnavailable(_NAME), f"the refresh lease {_NAME} cannot be taken"),
+    ],
+    ids=["busy", "unavailable"],
+)
 
 
 def _held_lease(monkeypatch: pytest.MonkeyPatch, seen: list[str] | None = None) -> dict[str, Any]:
@@ -40,9 +52,10 @@ def _held_lease(monkeypatch: pytest.MonkeyPatch, seen: list[str] | None = None) 
 
     @contextlib.asynccontextmanager
     async def cluster_lease(name: str, *, ttl_s: float, **options: Any) -> AsyncIterator[None]:
-        lease["taken"].append((name, options["wait_s"]))
+        who = options["holder"].partition(" on ")[0]  # the writer, then its process
+        lease["taken"].append((name, options["wait_s"], who))
         if seen is not None:
-            seen.append(f"take {name}")
+            seen.append(f"take {name} as {who}")
         lease["held"] = True
         try:
             yield None
@@ -95,7 +108,8 @@ def test_a_backfill_writes_under_the_entrys_refresh_lease(
     seen: list[str] = []
     _recorded(monkeypatch, lease, seen)
     assert _backfill() == 0
-    assert lease["taken"] == [(_NAME, pass_deadline_seconds("code_ingest"))]
+    wait_s = pass_deadline_seconds("code_ingest")
+    assert lease["taken"] == [(_NAME, wait_s, "loom code backfill")]
     assert seen == [
         "_backfill_head:True",
         *["_held_batch:True"] * 4,
@@ -107,21 +121,15 @@ def test_a_backfill_writes_under_the_entrys_refresh_lease(
     assert store.state["git_head"] == "f" * 40
 
 
-@pytest.mark.parametrize(
-    ("postgres", "error"),
-    [
-        (True, leases.LeaseBusy(_NAME)),
-        (False, leases.LeaseBusy(_NAME)),
-        (True, leases.LeaseUnavailable(_NAME)),
-    ],
-    ids=["busy-postgres", "busy-clickhouse", "unavailable-postgres"],
-)
+@_MODES
+@_REFUSALS
 def test_a_lease_it_cannot_take_stops_the_backfill_before_any_write(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Any,
     capsys: pytest.CaptureFixture[str],
     postgres: bool,
     error: Exception,
+    message: str,
 ) -> None:
     store, plan = _harness(monkeypatch, tmp_path, _PATHS)
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
@@ -132,19 +140,7 @@ def test_a_lease_it_cannot_take_stops_the_backfill_before_any_write(
     assert seen == []
     assert plan["batches"] == []
     assert store.state == {}
-    assert f"the refresh lease {_NAME}" in capsys.readouterr().err
-
-
-def test_under_clickhouse_alone_a_backfill_goes_on_when_the_lease_store_does_not_answer(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, capsys: pytest.CaptureFixture[str]
-) -> None:
-    store, plan = _harness(monkeypatch, tmp_path, _PATHS)
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-    _refused(monkeypatch, leases.LeaseUnavailable(_NAME))
-    assert _backfill() == 0
-    assert len(plan["batches"]) == 4
-    assert store.state["git_head"] == "f" * 40
-    assert "going on without it" in capsys.readouterr().err
+    assert message in capsys.readouterr().err
 
 
 @_MODES
@@ -346,7 +342,7 @@ def test_a_heal_resolves_the_head_and_writes_under_the_entrys_refresh_lease(
     assert _reconcile() == 0
     assert seen == [
         "connect",
-        f"take {_NAME}",
+        f"take {_NAME} as loom code reconcile --heal",
         "fetch:True",
         "head:True",
         "read_owed:True",
@@ -359,7 +355,13 @@ def test_a_heal_with_nothing_stale_or_owed_writes_nothing_and_a_read_takes_no_le
 ) -> None:
     seen = _reconcile_harness(monkeypatch, tmp_path, [], {})
     assert _reconcile() == 0
-    assert seen == ["connect", f"take {_NAME}", "fetch:True", "head:True", "read_owed:True"]
+    assert seen == [
+        "connect",
+        f"take {_NAME} as loom code reconcile --heal",
+        "fetch:True",
+        "head:True",
+        "read_owed:True",
+    ]
     seen.clear()
     assert _reconcile(heal=False) == 0
     assert seen == ["connect", "fetch:False", "head:False"]
@@ -372,7 +374,7 @@ def test_a_heal_runs_what_an_earlier_heal_owes_under_the_lease(
     assert _reconcile() == 0
     assert seen == [
         "connect",
-        f"take {_NAME}",
+        f"take {_NAME} as loom code reconcile --heal",
         "fetch:True",
         "head:True",
         "read_owed:True",
@@ -380,14 +382,22 @@ def test_a_heal_runs_what_an_earlier_heal_owes_under_the_lease(
     ]
 
 
-def test_a_heal_whose_lease_stays_held_writes_nothing(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, capsys: pytest.CaptureFixture[str]
+@_MODES
+@_REFUSALS
+def test_a_lease_it_cannot_take_stops_the_heal_before_any_write(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    capsys: pytest.CaptureFixture[str],
+    postgres: bool,
+    error: Exception,
+    message: str,
 ) -> None:
     seen = _reconcile_harness(monkeypatch, tmp_path, ["a.py"], {})
-    _refused(monkeypatch, leases.LeaseBusy(_NAME))
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    _refused(monkeypatch, error)
     assert _reconcile() == 1
     assert seen == ["connect"]
-    assert f"the refresh lease {_NAME} stayed held" in capsys.readouterr().err
+    assert message in capsys.readouterr().err
 
 
 @_MODES

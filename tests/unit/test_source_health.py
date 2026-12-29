@@ -5,7 +5,9 @@ shows it to a namespace's admins alone, the error a namespace's readers are show
 state, budget and admin reads run at once and a read that fails the call stops the others,
 a budget read that fails reads null, noted when a row would have shown a rate, a live read
 that fails reads empty with a note, and a live page keeps the legs of the registrations
-that stand in the active namespaces. A state filter reads at most `SCAN_PAGES` pages of
+that stand in the active namespaces. A duplicates page lists each registration of an
+upstream tenant another one also reads, in the active namespaces of the scope, naming the
+others the scope admits and counting the rest. A state filter reads at most `SCAN_PAGES` pages of
 sources, and the first synced page's totals read the page's scope, null with a note when
 that read fails. A row answers the full-listing times, listing progress and last good
 passes the same source's `knowledge.source.list` entry answers, from one
@@ -56,6 +58,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.sync_health import RateState
 from server.knowledge.domain import source_passes as passes
+from server.knowledge.domain.source_contract import content_bound_s
 from server.knowledge.domain.source_probe_state import REASONS
 from server.knowledge.domain.sources import (
     DISABLED_ACTION,
@@ -438,6 +441,42 @@ async def test_a_row_carries_its_probe_and_its_success_age(world: World) -> None
     assert world.calls == {"states": 1, "rates": 1}
 
 
+async def test_a_row_names_its_container_behind_longest_as_the_list_does(world: World) -> None:
+    """Fails when a source whose turns end ok while one channel is past its bound names no
+    channel on its row, when one within its bound names one, or when a source whose
+    containers its namespace's readers are not shown (a connected or a mirrored one) names
+    any."""
+    bound = content_bound_s(
+        settings.knowledge_source_sync_interval_seconds,
+        settings.knowledge_source_age_objective_factor,
+    )
+    recent = (NOW - timedelta(minutes=5)).isoformat()
+    late = (NOW - timedelta(seconds=bound + 60)).isoformat()
+    lagging = {
+        "C1": {"name": "general", "health": "ok", "synced_through": recent},
+        "C2": {"name": "design", "health": "failing", "synced_through": late},
+        # Archived long ago: a stopped channel never holds its source back.
+        "C3": {"name": "random", "health": "stopped", "synced_through": "2026-01-01T00:00:00Z"},
+    }
+    world.sources = [
+        _source("a", "chat", kind="slack"),
+        _source("a", "quiet", kind="slack"),
+        _source("a", "connected", kind="linear", credential_mode="connected"),
+        _source("b", "mirrored", kind="slack", access=MIRRORED_ACCESS),
+    ]
+    synced = _state("ok", NOW - timedelta(minutes=5))
+    world.states = {
+        ("a", "chat"): _with(synced, containers=lagging),
+        ("a", "quiet"): _with(synced, containers={"C1": lagging["C1"], "C3": lagging["C3"]}),
+        ("a", "connected"): _with(synced, containers=lagging),
+        ("b", "mirrored"): _with(synced, containers=lagging),
+    }
+    rows = {r.name: r for r in (await _list()).sources}
+    assert (rows["chat"].state, rows["chat"].lagging_container) == ("behind", "design")
+    assert (rows["quiet"].state, rows["quiet"].lagging_container) == ("current", "")
+    assert [rows[n].lagging_container for n in ("connected", "mirrored")] == ["", ""]
+
+
 def test_the_row_states_its_freshness_once_and_the_answer_pages_by_next() -> None:
     """Fails when the row grows a second word or bound for what `state` and `lag_bound_s`
     already say, or the answer a second way on beside `next`."""
@@ -581,6 +620,8 @@ async def test_unread_totals_read_null_with_a_note(
         {"page_size": 201},
         {"rows": "live", "states": ["behind"]},
         {"rows": "live", "kinds": ["gdrive"]},
+        {"rows": "duplicates", "states": ["behind"]},
+        {"rows": "duplicates", "kinds": ["notion"]},
     ],
 )
 def test_filters_outside_their_bounds_are_refused(body: dict[str, Any]) -> None:
@@ -1276,3 +1317,67 @@ async def test_unread_pass_records_leave_the_rate_and_passes_out_with_a_note(
     assert (row.progress.documents_done, row.progress.rate_per_hour) == (40, None)
     assert row.last_good_pass == []
     assert degradations.current() == ["knowledge.source.list_org: passes_unread (TimeoutError)"]
+
+
+def _registration(namespace: str, name: str, tenant: str = "notion:ws1", **over: Any) -> Any:
+    """A page store registration holding its own credential, read collection-wide."""
+    return _source(namespace, name, kind="notion", tenant_key=tenant, **over)
+
+
+@pytest.fixture
+def registered(world: World, monkeypatch: pytest.MonkeyPatch) -> list[KnowledgeSource]:
+    """The org's sources holding their own credential, which the duplicates read lists."""
+    regs: list[KnowledgeSource] = []
+
+    async def shared_sources_of(org: str, kinds: Any) -> list[KnowledgeSource]:
+        assert org == ORG
+        return [r for r in regs if r.kind in kinds]
+
+    monkeypatch.setattr(store, "shared_sources_of", shared_sources_of)
+    return regs
+
+
+async def test_duplicates_list_the_registrations_a_tenant_has_more_than_one_of(
+    world: World, registered: list[KnowledgeSource]
+) -> None:
+    """Fails when a tenant one registration reads is listed, or a registration with no
+    tenant known, one that reads with a person's credential, or a chat source of a team
+    another one reads (each reads the channels it names); when a row of a namespace the
+    scope leaves out or of an inactive namespace is listed; when a row names a
+    registration out of scope instead of counting it; or when its kept reason is lost."""
+    registered += [
+        _registration("a", "wiki"),
+        _registration("b", "wiki", duplicate_reason="the team's own path"),
+        _registration("hidden", "wiki"),
+        _registration("gone", "wiki"),
+        _registration("c", "alone", tenant="notion:ws2"),
+        _registration("d", "unknown", tenant=""),
+        _registration("e", "own", credential_mode="connected"),
+        _source("f", "chat", kind="slack", tenant_key="slack:T1"),
+        _source("g", "chat", kind="slack", tenant_key="slack:T1"),
+    ]
+    world.inactive = {"gone"}
+    out = await _list(rows="duplicates")
+    assert [(r.namespace, r.name, r.hidden) for r in out.duplicates] == [
+        ("a", "wiki", 2),
+        ("b", "wiki", 2),
+    ]
+    first, second = out.duplicates
+    assert [(o.namespace, o.name) for o in first.others] == [("b", "wiki")]
+    assert (first.kind, first.tenant, first.access) == ("notion", "notion:ws1", "namespace")
+    assert (first.duplicate_reason, second.duplicate_reason) == ("", "the team's own path")
+    assert (out.sources, out.live, out.next) == ([], [], None)
+
+
+async def test_duplicate_pages_follow_their_cursor(
+    world: World, registered: list[KnowledgeSource]
+) -> None:
+    """Fails when a duplicates page holds more than its size, skips or repeats a row
+    across pages, or reads back a cursor of another rows value."""
+    registered += [_registration(ns, "wiki") for ns in ("a", "b", "c")]
+    first = await _list(rows="duplicates", page_size=2)
+    assert [r.namespace for r in first.duplicates] == ["a", "b"] and first.next is not None
+    second = await _list(rows="duplicates", page_size=2, cursor=first.next.arguments["cursor"])
+    assert [r.namespace for r in second.duplicates] == ["c"] and second.next is None
+    with pytest.raises(ValidationError):
+        await _list(rows="live", cursor=first.next.arguments["cursor"])

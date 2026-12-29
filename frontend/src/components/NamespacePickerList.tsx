@@ -715,6 +715,12 @@ function NamespaceRow({
   const pendingWord = r.pending_role && roleWord(r.kind, r.pending_role);
   const name = kindRow ? <code className="font-mono">{r.namespace}</code> : r.namespace;
   const [first, second] = kindRow && r.description ? [r.description, name] : [name, r.description];
+  const roleId = useId();
+  const firstId = useId();
+  const secondId = useId();
+  const sessionsId = useId();
+  const visibilityId = useId();
+  const labels = [roleId, firstId, second && secondId, r.in_sessions === false && sessionsId, visibilityId];
   return (
     <div className="ns-row flex items-center gap-1 rounded-sm" data-current={active || undefined}>
       <button
@@ -723,15 +729,22 @@ function NamespaceRow({
         tabIndex={tabIndexOf(`ns:${r.namespace}`)}
         onClick={() => onPick(r.namespace)}
         aria-current={active ? "true" : undefined}
+        aria-labelledby={labels.filter(Boolean).join(" ")}
         className="flex-1 min-w-0 text-left flex items-center gap-2 px-2 py-1.5 rounded-sm text-text"
       >
-        <RoleIcon role={r.role} kind={r.kind} status={r.status} tokenRole={r.token_role} />
+        <RoleIcon id={roleId} role={r.role} kind={r.kind} status={r.status} tokenRole={r.token_role} />
         <span className="flex-1 min-w-0">
-          <span className="text-sm truncate block">{first}</span>
-          {second && <span className="text-xs text-text-muted truncate block">{second}</span>}
+          <span id={firstId} className="text-sm truncate block">
+            {first}
+          </span>
+          {second && (
+            <span id={secondId} className="text-xs text-text-muted truncate block">
+              {second}
+            </span>
+          )}
         </span>
-        {r.in_sessions === false && <Badge text="Not in your sessions" state="info" size="sm" />}
-        <VisibilityBadge v={r.visibility} />
+        {r.in_sessions === false && <Badge id={sessionsId} text="Not in your sessions" state="info" size="sm" />}
+        <VisibilityBadge id={visibilityId} v={r.visibility} />
       </button>
       {pendingWord && (
         <Tip
@@ -757,11 +770,13 @@ function NamespaceRow({
 }
 
 function RoleIcon({
+  id,
   role,
   kind,
   status,
   tokenRole,
 }: {
+  id: string;
   role: MyNamespaceEntry["role"];
   kind?: MyNamespaceEntry["kind"];
   status?: MyNamespaceEntry["status"];
@@ -770,20 +785,32 @@ function RoleIcon({
   // A request with no grant beside it gives no access until it is approved.
   if (status === "pending") {
     return (
-      <Icon name="user" size="xs" color="var(--color-text-muted)" aria-label={`Your ${roleWord(kind, role)} request`} />
+      <Icon
+        id={id}
+        name="user"
+        size="xs"
+        color="var(--color-text-muted)"
+        aria-label={`Your ${roleWord(kind, role)} request`}
+      />
     );
   }
   const word = roleWord(kind, role);
   const token = tokenRole ? `Your token's access: ${roleWord(kind, tokenRole)}` : "Your token's access";
   const label = role === "jwt" ? token : `You're ${word === "admin" ? "an" : "a"} ${word}`;
   return (
-    <Icon name={role === "admin" ? "star" : "user"} size="xs" color="var(--color-text-muted)" aria-label={label} />
+    <Icon
+      id={id}
+      name={role === "admin" ? "star" : "user"}
+      size="xs"
+      color="var(--color-text-muted)"
+      aria-label={label}
+    />
   );
 }
 
-function VisibilityBadge({ v }: { v: MyNamespaceEntry["visibility"] }) {
+function VisibilityBadge({ id, v }: { id: string; v: MyNamespaceEntry["visibility"] }) {
   if (v === "public") {
-    return <Icon name="globe" size="xs" color="var(--color-text-muted)" aria-label="Public" />;
+    return <Icon id={id} name="globe" size="xs" color="var(--color-text-muted)" aria-label="Public" />;
   }
-  return <Icon name="lock" size="xs" color="var(--color-text-muted)" aria-label="Private" />;
+  return <Icon id={id} name="lock" size="xs" color="var(--color-text-muted)" aria-label="Private" />;
 }

@@ -88,6 +88,18 @@ class NamespaceNotPlaced(RuntimeError):
     its first generation: only a bug causes it."""
 
 
+class NamespaceRestoring(BackendUnavailableError):
+    """503 `namespace_restoring`: a writer's namespace is being restored. Retry once the
+    restore ends."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "this namespace is being restored: retry once the restore ends",
+            reason="namespace_restoring",
+            retry_after_s=30,
+        )
+
+
 @dataclass(frozen=True)
 class ShardRange:
     """Writer buckets `first` to `last` of a namespace, held by `shard`."""
@@ -110,6 +122,10 @@ class Entry:
     generation: int
     writer_buckets: int
     target: tuple[ShardRange, ...] = ()
+    # Its change of embedding model (server/knowledge/app/model_switch.py): the serving
+    # model first, then the one it switches to, and the models whose space is being deleted.
+    models: tuple[str, ...] = ()
+    retired: tuple[str, ...] = ()
 
     def shard_of_bucket(self, bucket: int) -> int:
         for r in self.shards:
@@ -134,12 +150,14 @@ class Warehouse:
     (docs/architecture/content-directory.md#warehouse-services): `writer`, a read-write
     service that takes every insert, merge, masking pass, compaction and mutation of its
     shards, and `search`, a read-only service that takes every search statement and merges
-    nothing. A single-service warehouse names one endpoint in both: that service merges and
-    takes every search."""
+    nothing, and the least and the most replicas its autoscaling is set to, a record no
+    process reads. A single-service warehouse names one endpoint in both: that service
+    merges and takes every search."""
 
     name: str
     writer: str
     search: str
+    search_replicas: tuple[int, int] = (1, 1)
 
 
 @dataclass(frozen=True)
@@ -205,6 +223,26 @@ def check_ranges(ranges: Sequence[ShardRange], writer_buckets: int) -> None:
         following = r.last + 1
     if following != writer_buckets:
         raise ShardRefused("the shard entries must cover every writer bucket")
+
+
+def bucket_change(entry: Entry, count: int) -> tuple[ShardRange, ...]:
+    """`entry`'s shard entries for `count` writer buckets over the same document keys, so
+    no document changes shard: each entry's first and last key must fall on a bucket edge
+    of both counts. ShardRefused for a namespace that is not `active` (a move's target
+    holds the old count), its own count, or a count its entries cannot take."""
+    if entry.state != "active":
+        raise ShardRefused(f"a {entry.state} namespace keeps its writer-bucket count")
+    old = entry.writer_buckets
+    if count == old:
+        raise ShardRefused(f"the namespace has {count} writer buckets already")
+    ranges: list[ShardRange] = []
+    for r in entry.shards:
+        first, end = r.first * count, (r.last + 1) * count
+        if first % old or end % old:
+            raise ShardRefused(f"{count} writer buckets would move documents between shards")
+        ranges.append(ShardRange(first // old, end // old - 1, r.shard))
+    check_ranges(ranges, count)
+    return tuple(ranges)
 
 
 def _ranges_json(ranges: Iterable[ShardRange]) -> list[dict[str, int]]:
@@ -299,21 +337,36 @@ async def writing() -> AsyncIterator[Writing]:
     await pg_generations.notify(w.notices)
 
 
-async def register_warehouse(w: Writing, name: str, writer: str, search: str) -> Warehouse:
+async def register_warehouse(
+    w: Writing,
+    name: str,
+    writer: str,
+    search: str,
+    *,
+    search_replicas: tuple[int, int] = (1, 1),
+) -> Warehouse:
     """Register warehouse `name` with the endpoints (`host:port`) of its writer service,
-    `writer`, and its read-only search service, `search`. A single-service warehouse names
-    its one endpoint in both."""
+    `writer`, and its read-only search service, `search`, and records the least and the
+    most replicas the search service's autoscaling is set to. A single-service warehouse
+    names its one endpoint in both, and its one service's replicas."""
     if not name:
         raise ShardRefused("a warehouse needs a name")
     if not (_endpoint(writer) and _endpoint(search)):
         raise ShardRefused("a warehouse service's endpoint is host:port")
+    least, most = search_replicas
+    if not 1 <= least <= most:
+        raise ShardRefused("a search service's replicas are at least 1, the most no fewer")
     await w.conn.execute(
-        "INSERT INTO loom.content_warehouses (warehouse, services) VALUES ($1, $2)",
+        "INSERT INTO loom.content_warehouses "
+        "(warehouse, services, search_replicas_min, search_replicas_max) "
+        "VALUES ($1, $2, $3, $4)",
         name,
         [writer, search],
+        least,
+        most,
     )
     await w.bump("", REGISTRY_KIND)
-    return Warehouse(name, writer, search)
+    return Warehouse(name, writer, search, (least, most))
 
 
 async def register_shard(
@@ -357,6 +410,7 @@ async def register_shard(
 
 
 _SHARD_COLUMNS = "shard, kind, org, warehouse, database, state, target_bytes"
+_WAREHOUSE_COLUMNS = "warehouse, services, search_replicas_min, search_replicas_max"
 
 
 def _shard(row: Mapping[str, Any]) -> Shard:
@@ -455,7 +509,7 @@ async def _refuse_held(conn: Any, shard: Shard, org_id: int, ns_ids: Sequence[in
     again. The warehouse's row is read in the caller's transaction `conn`, and the shard on
     its writer service, since the check decides a placement."""
     row = await conn.fetchrow(
-        "SELECT warehouse, services FROM loom.content_warehouses WHERE warehouse = $1",
+        f"SELECT {_WAREHOUSE_COLUMNS} FROM loom.content_warehouses WHERE warehouse = $1",
         shard.warehouse,
     )
     if row is None:
@@ -466,8 +520,8 @@ async def _refuse_held(conn: Any, shard: Shard, org_id: int, ns_ids: Sequence[in
 
 
 _INSERT_ROW = (
-    "INSERT INTO loom.content_namespaces (org, namespace, ns_id, shard, writer_buckets) "
-    "VALUES ($1, $2, $3, $4, 1) ON CONFLICT (org, namespace) DO NOTHING RETURNING ns_id"
+    "INSERT INTO loom.content_namespaces (org, namespace, ns_id, shard, writer_buckets, models) "
+    "VALUES ($1, $2, $3, $4, 1, $5) ON CONFLICT (org, namespace) DO NOTHING RETURNING ns_id"
 )
 
 
@@ -476,9 +530,10 @@ async def place(
 ) -> list[Entry]:
     """Make the directory row of each of `namespaces` of `org` that has none, in the
     transaction `conn` that creates them: a fresh `ns_id` (and `org_id` for an org with
-    none), on `shard` or the shard `_pick` chooses, one writer bucket, and each bucket's
-    lease row, released. The rows made; their `placement` rows go in once the transaction
-    commits (`content_placement.insert_placement`).
+    none), on `shard` or the shard `_pick` chooses, one writer bucket, the content model
+    (`settings.content_model()`), and each bucket's lease row, released. The rows made;
+    their `placement` rows go in once the transaction commits
+    (`content_placement.insert_placement`).
 
     It refuses ids the chosen shard's `placement` already holds, which a rewound sequence
     would issue again. That check reads the shard inside the creating transaction, so while
@@ -496,6 +551,7 @@ async def place(
     new = [n for n in names if n not in have]
     if not new:
         return []
+    models = (settings.content_model(),)
     org_id, drawn = await _org_id(conn, org)
     target = await _pick(conn, org, shard)
     ns_ids = await _draw(conn, _NS_IDS, len(new))
@@ -503,14 +559,17 @@ async def place(
     ranges = one_entry(target.shard, 1)
     made: list[Entry] = []
     for namespace, ns_id in zip(new, ns_ids, strict=True):
-        if await conn.fetchval(_INSERT_ROW, org, namespace, ns_id, _ranges_json(ranges)):
-            made.append(Entry(org, namespace, org_id, ns_id, ranges, "active", 1, 1))
+        row = (org, namespace, ns_id, _ranges_json(ranges), list(models))
+        if await conn.fetchval(_INSERT_ROW, *row):
+            made.append(Entry(org, namespace, org_id, ns_id, ranges, "active", 1, 1, (), models))
     if made:
         await leases.insert_released(conn, [n for e in made for n in e.lease_names()])
     return made
 
 
-_ENTRY_COLUMNS = "namespace, ns_id, shard, target, state, generation, writer_buckets"
+_ENTRY_COLUMNS = (
+    "namespace, ns_id, shard, target, state, generation, writer_buckets, models, retired"
+)
 
 
 async def _row_for_update(conn: Any, org: str, namespace: str) -> Mapping[str, Any]:
@@ -580,9 +639,138 @@ async def renumber(w: Writing, org: str, namespace: str) -> tuple[Entry, Entry]:
     return old, new
 
 
+async def set_writer_buckets(w: Writing, entry: Entry, count: int) -> Entry:
+    """A change of `entry`'s writer-bucket count to `count`, made while its writers are
+    stopped (`content_writer.change_buckets`): the shard entries for the new count
+    (`bucket_change`), and a released lease row for each bucket that has none, in the same
+    transaction. ShardRefused when the row no longer has the `ns_id` and the count `entry`
+    read. The row as written."""
+    row = await _row_for_update(w.conn, entry.org, entry.namespace)
+    now = await _entry_of(w.conn, entry.org, row)
+    if (now.ns_id, now.writer_buckets) != (entry.ns_id, entry.writer_buckets):
+        raise ShardRefused("the namespace changed while its writers were being stopped")
+    ranges = bucket_change(now, count)
+    row = await w.conn.fetchrow(
+        "UPDATE loom.content_namespaces SET writer_buckets = $3, shard = $4, "
+        f"version = version + 1 WHERE org = $1 AND namespace = $2 RETURNING {_ENTRY_COLUMNS}",
+        entry.org,
+        entry.namespace,
+        count,
+        _ranges_json(ranges),
+    )
+    new = await _entry_of(w.conn, entry.org, row)
+    await leases.insert_released(w.conn, new.lease_names())
+    await w.bump(entry.org)
+    return new
+
+
 async def forget_leases(w: Writing, org_id: int, ns_id: int) -> None:
     """Delete every writer lease row of an `ns_id` whose rows on the shards are gone."""
     await leases.delete_rows(w.conn, f"{WRITER_LEASE}:{org_id}:{ns_id}:")
+
+
+# A change of model's directory writes serialise on this lock, so two processes starting
+# switches at once do not both see room for one more, and a boot's choice of the rows'
+# models does not interleave with a step's write.
+_SWITCH_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended('loom.content_model_switch', 0))"
+
+
+async def set_models(
+    w: Writing, entry: Entry, models: Sequence[str], retired: Sequence[str]
+) -> Entry | None:
+    """Name `models` and `retired` on `entry`'s row while the row still has the `ns_id`,
+    the models and the retired models `entry` read: the row as written, or None when it
+    moved on meanwhile."""
+    await w.conn.execute(_SWITCH_LOCK)
+    row = await w.conn.fetchrow(
+        "UPDATE loom.content_namespaces SET models = $6, retired = $7, version = version + 1 "
+        "WHERE org = $1 AND namespace = $2 AND ns_id = $3 AND models = $4 AND retired = $5 "
+        f"RETURNING {_ENTRY_COLUMNS}",
+        entry.org,
+        entry.namespace,
+        entry.ns_id,
+        list(entry.models),
+        list(entry.retired),
+        list(models),
+        list(retired),
+    )
+    if row is None:
+        return None
+    await w.bump(entry.org)
+    return await _entry_of(w.conn, entry.org, row)
+
+
+async def unchanged(entry: Entry) -> bool:
+    """Whether `entry`'s row still has the `ns_id`, the models and the retired models
+    `entry` read."""
+    return bool(
+        await pg.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM loom.content_namespaces WHERE org = $1 "
+            "AND namespace = $2 AND ns_id = $3 AND models = $4 AND retired = $5)",
+            entry.org,
+            entry.namespace,
+            entry.ns_id,
+            list(entry.models),
+            list(entry.retired),
+        )
+    )
+
+
+_SWITCHING = "cardinality(models) = 2 OR cardinality(retired) > 0"
+_RETURNING = "RETURNING n.org, " + ", ".join(f"n.{c}" for c in _ENTRY_COLUMNS.split(", "))
+# Each switching row whose last model (the one it switches to, or else the one it serves)
+# is not `$1`: the model it switched to is retired, unless it is already, and the row
+# switches to `$1`, or serves it alone when it serves `$1` already. A model a row both
+# switches to and retires is built once its old space is deleted.
+_REDIRECT = (
+    "UPDATE loom.content_namespaces AS n SET "
+    "retired = CASE WHEN cardinality(n.models) = 2 AND NOT n.models[2] = ANY(n.retired) "
+    "THEN array_append(n.retired, n.models[2]) ELSE n.retired END, "
+    "models = CASE WHEN n.models[1] = $1 THEN ARRAY[n.models[1]] "
+    "ELSE ARRAY[n.models[1], $1] END, version = n.version + 1 "
+    f"WHERE ({_SWITCHING}) AND n.models[cardinality(n.models)] <> $1 {_RETURNING}"
+)
+# The active rows that are not switching and serve another model than `$1`, in name order,
+# up to the room `$2` leaves beside the rows switching: each starts switching to `$1`.
+_START = (
+    "WITH picked AS (SELECT org, namespace FROM loom.content_namespaces "
+    "WHERE state = 'active' AND cardinality(models) = 1 AND cardinality(retired) = 0 "
+    "AND models[1] <> $1 ORDER BY org, namespace LIMIT greatest($2 - "
+    f"(SELECT count(*) FROM loom.content_namespaces WHERE {_SWITCHING}), 0)) "
+    "UPDATE loom.content_namespaces AS n SET models = ARRAY[n.models[1], $1], "
+    "version = n.version + 1 FROM picked AS p WHERE n.org = p.org AND n.namespace = p.namespace "
+    f"{_RETURNING}"
+)
+
+
+async def redirect_switches(w: Writing, model: str) -> list[Entry]:
+    """Point every switching row, one naming two models or retiring one, at `model`: a
+    boot's choice. The rows written."""
+    await w.conn.execute(_SWITCH_LOCK)
+    return await _written(w, await w.conn.fetch(_REDIRECT, model))
+
+
+async def start_switches(w: Writing, model: str, limit: int) -> list[Entry]:
+    """Start switching to `model` the active rows that serve another model and are not
+    switching, while at most `limit` rows switch. The rows written."""
+    await w.conn.execute(_SWITCH_LOCK)
+    return await _written(w, await w.conn.fetch(_START, model, limit))
+
+
+async def _written(w: Writing, rows: Sequence[Mapping[str, Any]]) -> list[Entry]:
+    written = [await _entry_of(w.conn, str(row["org"]), row) for row in rows]
+    for org in dict.fromkeys(e.org for e in written):
+        await w.bump(org)
+    return written
+
+
+async def serving_models() -> list[str]:
+    """The models the cell's content namespaces serve."""
+    rows = await pg.fetch(
+        "SELECT DISTINCT models[1] AS model FROM loom.content_namespaces "
+        "WHERE cardinality(models) > 0"
+    )
+    return [str(r["model"]) for r in rows]
 
 
 # -- reads --------------------------------------------------------------------------------
@@ -595,7 +783,7 @@ _READ_ORG = (
     "SELECT (SELECT generation FROM loom.cache_generations WHERE org = $1 AND kind = $3) AS g, "
     "(SELECT org_id FROM loom.content_orgs WHERE org = $1) AS org_id, "
     "w.name AS namespace, n.ns_id, n.shard, n.target, n.state, n.generation, "
-    "n.writer_buckets, CASE WHEN n.ns_id IS NULL THEN "
+    "n.writer_buckets, n.models, n.retired, CASE WHEN n.ns_id IS NULL THEN "
     "EXISTS (SELECT 1 FROM loom.namespaces WHERE org = $1 AND namespace = w.name) "
     "OR EXISTS (SELECT 1 FROM loom.knowledge_mirrors "
     "WHERE org = $1 AND mirror = w.name AND w.name = ANY($4::text[])) "
@@ -616,6 +804,8 @@ def _entry(org: str, org_id: int, row: Mapping[str, Any]) -> Entry:
         int(row["generation"]),
         int(row["writer_buckets"]),
         _ranges(row["target"]),
+        tuple(row["models"]),
+        tuple(row["retired"]),
     )
 
 
@@ -739,6 +929,11 @@ async def resolve(org: str, namespaces: Sequence[str]) -> Resolution:
     return Resolution(placed, tuple(left_out))
 
 
+async def any_placed() -> bool:
+    """Whether the cell has any content namespace."""
+    return bool(await pg.fetchval("SELECT EXISTS (SELECT 1 FROM loom.content_namespaces)"))
+
+
 async def read_for_write(org: str, namespace: str) -> Entry:
     """A writer's read of its namespace's row, from Postgres and not the cache, at a lease
     take and at a `moved` answer: a `dropping` namespace refuses with ERASURE_RUNNING (409)
@@ -752,11 +947,7 @@ async def read_for_write(org: str, namespace: str) -> Entry:
             "an erasure of this namespace is running: retry once it finishes (erasure.status)"
         )
     if row.state == "restoring":
-        raise BackendUnavailableError(
-            "this namespace is being restored: retry once the restore ends",
-            reason="namespace_restoring",
-            retry_after_s=30,
-        )
+        raise NamespaceRestoring()
     return row
 
 
@@ -778,7 +969,7 @@ _READ_REGISTRY = (
     "(SELECT coalesce(json_agg(s), '[]') FROM "
     f"(SELECT {_SHARD_COLUMNS} FROM loom.content_shards) AS s) AS shards, "
     "(SELECT coalesce(json_agg(w), '[]') FROM "
-    "(SELECT warehouse, services FROM loom.content_warehouses) AS w) AS warehouses"
+    f"(SELECT {_WAREHOUSE_COLUMNS} FROM loom.content_warehouses) AS w) AS warehouses"
 )
 
 
@@ -786,7 +977,8 @@ def _warehouse(row: Mapping[str, Any]) -> Warehouse:
     # `services` is the writer's endpoint, then the search service's; a row of another
     # length raises, as only `register_warehouse` writes one.
     writer, search = row["services"]
-    return Warehouse(str(row["warehouse"]), str(writer), str(search))
+    replicas = (int(row["search_replicas_min"]), int(row["search_replicas_max"]))
+    return Warehouse(str(row["warehouse"]), str(writer), str(search), replicas)
 
 
 async def registry() -> _Registry:

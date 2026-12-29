@@ -184,17 +184,16 @@ turn as `conversation.get` does, above. None of them shows:
   drops it when `system.processes` answers. In Loom's database, `system.tables` lists
   only the views the user was granted.
 
-Documents are counted through
-[`insights.query`](operations/insights.md#insightsquery), not through a view: its
+With `LOOM_CH_ANALYSIS_ENABLED=true`, viewers can count documents through
+[`insights.query`](operations/insights.md#insightsquery). Its
 `loom.documents` rows carry a document's `tags`, `source_link` and `dated_at`, so one
 statement counts a namespace's documents per tag, per source link or per month. It grants
 no column of a document's text: `metadata`, `content_preview` and the chunks stay with
 `knowledge.search` and `knowledge.get`. A document with no source date has `dated_at`
-equal to its write time, and one with no link has an empty `source_link`. The op is
-experimental, and its rows
-are ClickHouse's copy, as the views' are: under the Postgres memory authority a
-document's commit is in Postgres first, and a count can miss a commit ClickHouse does
-not hold yet ([knowledge documents](../architecture/storage-authority.md#knowledge-documents)).
+equal to its write time, and one with no link has an empty `source_link`.
+Like the views, the operation reads ClickHouse's copy. Under the Postgres memory
+authority a document commits in Postgres first, so a count can miss a commit
+ClickHouse does not hold yet ([knowledge documents](../architecture/storage-authority.md#knowledge-documents)).
 To count the documents a search would find, mirrored ones included, the statement reads
 a [document set](#document-sets).
 
@@ -239,6 +238,12 @@ and the namespace's webhooks send its event, as for any write there.
 
 ## Document sets
 
+For a [document count](../features/knowledge.md#document-counts) by text or URI prefix,
+use `knowledge.query`. Loom builds the statement and applies the caller's read scope.
+
+The [report language](../architecture/assistant.md#the-analysis-op) is enabled on
+a full server unless the operator sets `LOOM_CH_ANALYSIS_ENABLED=false`.
+
 An `insights.query` statement can read named document sets. `doc_sets` names each set
 with the filters of a `knowledge.search` ordered by date (`query`, `match`, `contains`,
 `contains_whole`, `tags`, `tags_every`, `uri_prefix`, `sources`, `kinds`, `since`,
@@ -267,22 +272,41 @@ mirrored copy in any set. It holds no text, only what names each document:
 | `dated_at`    | `Nullable(DateTime)` | when its source last changed it, else when Loom wrote it   |
 | `created_at`  | `Nullable(DateTime)` | when its source says it was created; null when it does not |
 
-A set has six columns, so `source_uri IN docs_oom` fails: join on
-`source_uri IN (SELECT source_uri FROM docs_oom)`. The `loom.documents` table holds only
-the namespace's own documents, so count a set's mirrored members from the set's own
-columns.
+Read the set directly to include mirrored documents. The `loom.documents` table
+holds only the namespace's own documents. To compare two filters name both sets
+and send `SELECT (SELECT count() FROM docs_a), (SELECT count() FROM docs_b)`.
+
+Those counts overlap where a document is in both sets. To count each document of
+one set once, under the first of several sets that holds it, select a `multiIf`
+categorisation from that set:
+
+```json
+{
+  "sql": "SELECT multiIf(source_uri IN docs_oom, 'oom', source_uri IN docs_disk, 'disk', 'other') AS cause, count() AS n FROM docs_incidents GROUP BY cause ORDER BY n DESC",
+  "doc_sets": {
+    "incidents": { "tags": ["incident"] },
+    "oom": { "contains": "out of memory", "tags": ["incident"] },
+    "disk": { "contains": "disk full", "tags": ["incident"] }
+  }
+}
+```
+
+Each test is `source_uri IN docs_<name>` followed by a single-quoted label, the last
+string labels a document no tested set holds, and the field takes an `AS` alias. So
+the counts sum to the documents of `docs_incidents`. When a tested set is cut
+(`truncated`), each document of `docs_incidents` that the tested set lost is counted
+under a later label, so each tested set here repeats the filters of `docs_incidents` and
+spends its cap (below) on those documents.
 
 A set's titles and tags, and those of `loom.documents`, are served as stored. So where
 the namespace has a facet field of a [field class](../architecture/sharing.md#field-classes)
 that the caller's grant does not list, and the caller is no admin of the namespace, a call
-with `doc_sets`, or whose statement holds `documents` anywhere in its text (literals and
-comments included, in any case) or a backslash, answers `AUTH_INSUFFICIENT` with `reason`
-`field_class_not_granted` before anything is read. A statement over the other tables that
-spells neither runs.
+with `doc_sets` or a report reading `documents` answers `AUTH_INSUFFICIENT` with
+`reason` `field_class_not_granted` before reading the documents.
 
 A name is a lower-case letter followed by up to 30 lower-case letters, digits or
-underscores. The statement must read every set it names after `FROM` or `JOIN`, and name
-every `docs_<name>` it reads that way; otherwise the call answers `VALIDATION_FAILED` with
+underscores. The report must read every set it names, after `FROM` or in a
+categorisation's tests, and name every `docs_<name>` it reads. Otherwise the call answers `VALIDATION_FAILED` with
 `reason` `doc_set_unreferenced` or `doc_set_unsupplied` and the set's `name`. A call names
 at most `insights_doc_sets_max` sets (8 by default, up to 32), and past it answers
 `limit_exceeded` naming the setting. A set's filters are refused as the search refuses

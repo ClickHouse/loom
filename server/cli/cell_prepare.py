@@ -536,6 +536,8 @@ def _add_registration_pair(
     one configuration; refused when the router would refuse it."""
     current, nxt = _own_rows(rows, {}, every)
     body.update(current_fp=current, next_fp=nxt)
+    if reason := fingerprints.pending_org_change(current, nxt):
+        raise Refused(reason)
     if reason := fingerprints.later_pair_refusal({**body, "cell": cell_name}):
         raise Refused(reason)
 
@@ -578,7 +580,7 @@ async def _prepare_locked(
     if not rows.deployment_id:
         raise Refused("this cell's Postgres records no deployment id: start the cell once first")
     if rows.first is not None and rows.first[1] != settings.cell:
-        raise Refused(f"this cell's Postgres is cell {rows.first[1]!r}'s")
+        raise Refused(f"this cell's Postgres belongs to cell {rows.first[1]!r}")
     # Refused before anything is written: a process this cell cannot take on its own.
     beats = await _read_beats(ch, conn)
     every = _beat_fields(beats, rows)

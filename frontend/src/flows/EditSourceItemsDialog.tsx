@@ -31,14 +31,17 @@ import {
   databaseNotDataSource,
   followItem,
   followPatternProblems,
+  githubItems,
   githubRepositories,
   channelLabel,
   channelName,
+  checkLines,
   detailsHidden,
   hoursMinutes,
+  ignoreListProblems,
+  ignoreListsChanged,
   isNotionExclusion,
   isTrackerItem,
-  LINEAR_DATA_SETS,
   MAX_BACKFILL_DAYS,
   notionExclusionProblems,
   notionExclusions,
@@ -48,16 +51,16 @@ import {
   proposeItem,
   proposePatternProblems,
   pullsOffLine,
-  pullsStatusLine,
   replaceDatabaseRow,
   repositoryProblems,
-  rollingChoice,
+  rollingDaysHelp,
+  rollingDaysMax,
+  rollingDaysProblem,
   rollingDaysValid,
-  ROLLING_DAYS_HELP,
+  rollingForm,
   ROLLING_DAYS_LABEL,
-  ROLLING_DAYS_MAX,
   ROLLING_DAYS_MIN,
-  ROLLING_DAYS_PROBLEM,
+  ROLLING_NO_WINDOW_HELP,
   ROLLING_REDERIVE_HELP,
   ROLLING_REDERIVE_LABEL,
   sameFields,
@@ -69,8 +72,9 @@ import {
   sourceLinks,
   storedFollowItem,
   storedHistoryFields,
+  storedIgnoreLists,
   storedPatternItem,
-  toggleLinearInclude,
+  termsAttested,
   trackerItemSets,
   trackerItemText,
   trackerOptions,
@@ -83,9 +87,13 @@ import {
   unshareBoundOf,
   unshareFields,
   unshareSeconds,
+  REPOSITORY_DEFAULTS,
+  withIgnoreLists,
+  type IgnoreLists,
   type KnowledgeSource,
   type KnowledgeSourceChannel,
-  type KnowledgeSourceRepositoryState,
+  type KnowledgeSourceCheckLine,
+  type RepositoryOptions,
 } from "../lib/knowledgeSources";
 import { notApplied, notAppliedLine } from "../lib/notApplied";
 import {
@@ -102,19 +110,15 @@ import { SlackAttestation, SlackRefusal } from "./SlackNotice";
 import { useClassification } from "./SlackPrivateChannels";
 import { useStore } from "../lib/state";
 import { Alert } from "../components/ui/Alert";
+import type { ModalProps } from "../components/ui/Modal";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
-import { FollowPatterns } from "./FollowPatterns";
 import { IssueHistoryFields } from "./IssueHistoryFields";
-import { LinearArchived, LinearPrivateTeamsFixed } from "./LinearTeamOptions";
-import {
-  DatabaseRefusal,
-  FOLLOW_CHANNELS_LABEL,
-  FOLLOW_NOTHING_READ,
-  NotionExclusionFields,
-  PULLS_LABEL,
-  ProposeSwitch,
-} from "./SourceRegistrationFields";
+import { GithubFilters, GithubOptionsFields, PullsSwitch } from "./sourceKinds/github";
+import { DataSetChecks, LinearArchived, LinearPrivateTeamsFixed } from "./sourceKinds/linear";
+import { DatabaseRefusal, NotionExclusionFields } from "./sourceKinds/notion";
+import { FollowSwitch, ProposeSwitch } from "./sourceKinds/slack";
 import { SourceAuthorTags } from "./SourceAuthorTags";
+import { SourceChecklist } from "./SourceChecklist";
 import { SourceComments } from "./SourceComments";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
 import { BoardRulesField, BoardsField, ProposedBoards, type BoardsKnown } from "./SourceBoards";
@@ -127,6 +131,8 @@ interface Props {
   onClose: () => void;
   onUpdated: () => void;
   onCloseAutoFocus?: (event: Event) => void;
+  /** `confirm` where it opens over the source's details. */
+  layer?: ModalProps["layer"];
 }
 
 /** The hours field's top: the bound's, 7 days. */
@@ -171,7 +177,7 @@ export function EditSourceItemsDialog(props: Props) {
   return <EditSourceItems key={key} {...props} />;
 }
 
-function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated, onCloseAutoFocus }: Props) {
+function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated, onCloseAutoFocus, layer }: Props) {
   const mounted = useMounted();
   const whoami = useStore((s) => s.whoami);
   // An ended session keeps the dialog and its input; changes wait for sign-in.
@@ -222,14 +228,22 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   const [comments, setComments] = useState(storedComments);
   const commentsChanged = comments !== storedComments;
   // A shared Drive source's window and re-derive switch likewise; null: the source has
-  // neither (a connected or crawl source keeps the defaults).
-  const [storedRolling, setStoredRolling] = useState(() => rollingChoice(source));
-  const [rollingText, setRollingText] = useState(storedRolling === null ? "" : String(storedRolling.days));
+  // neither (a connected or crawl source keeps the defaults). An attested source that keeps
+  // no window holds no days: its field starts empty, and a value starts a window.
+  const [storedRolling, setStoredRolling] = useState(() => rollingForm(source));
+  const [rollingText, setRollingText] = useState(String(storedRolling?.days ?? ""));
   const [rederive, setRederive] = useState(storedRolling?.rederive ?? null);
-  const rollingValid = storedRolling === null || rollingDaysValid(rollingText);
-  const rollingDays = storedRolling !== null && rollingValid ? Number(rollingText.trim()) : null;
-  const rollingDaysChanged = storedRolling !== null && rollingDays !== null && rollingDays !== storedRolling.days;
-  const rederiveChanged = storedRolling !== null && rederive !== null && rederive !== storedRolling.rederive;
+  // A terms attestation lifts the 30-day limit, to 365 days.
+  const termsLifted = termsAttested(source);
+  // An empty field leaves a source with no window as it is.
+  const rollingBlank = storedRolling?.days === null && !rollingText.trim();
+  const rollingValid = storedRolling === null || rollingBlank || rollingDaysValid(rollingText, termsLifted);
+  const rollingDays = storedRolling !== null && !rollingBlank && rollingValid ? Number(rollingText.trim()) : null;
+  const rollingDaysChanged = rollingDays !== null && rollingDays !== storedRolling?.days;
+  // The switch belongs to a window: the one stored, or the one the field starts.
+  const windowed = storedRolling?.days != null || rollingDays !== null;
+  const rederiveChanged =
+    windowed && storedRolling !== null && rederive !== null && rederive !== storedRolling.rederive;
   // A shared page store source's unshare bound likewise, in hours and minutes; null: the
   // source holds none (another source, or a server that does not answer it).
   const [storedUnshare, setStoredUnshare] = useState(() => unshareBoundOf(source));
@@ -244,7 +258,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   // Customer requests are offered, as on the add form, on a restricted place alone.
   const tracker = source.kind === "linear" && items.some(isTrackerItem);
   const [sets, setSets] = useState<Record<number, string[]>>({});
-  const classification = useClassification(org, namespace, tracker);
+  const { classification } = useClassification(org, namespace, tracker);
   const restricted = classification === "restricted";
   const setChanges = tracker ? trackerSetChanges(items, sets, removed, classification === "standard") : [];
   const setsChanged = setChanges.length > 0;
@@ -268,27 +282,32 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   const heldExclusions = items.filter((item, index) => isNotionExclusion(item) && !removed.includes(index)).length;
   // A database's id pasted as an excluded data source: its data sources, to put in its place.
   const [database, setDatabase] = useState<{ database: string; dataSources: string[] } | null>(null);
-  // A github repository's pull request switch and its boards, by row index: Save sends each
-  // changed row again whole, its other fields kept, since an added item replaces the held
-  // one.
+  // A github repository's pull request switch, its ignore lists as typed and its boards, by
+  // row index: Save sends each changed row again whole, its other fields kept, since an
+  // added item replaces the held one.
   const [pulls, setPulls] = useState<Record<number, boolean>>({});
+  const [filters, setFilters] = useState<Record<number, IgnoreLists>>({});
   const [boards, setBoards] = useState<Record<number, number[]>>({});
+  // What every repository added takes, as Add a source gives a new source's repositories.
+  const [newRepositories, setNewRepositories] = useState<RepositoryOptions>(REPOSITORY_DEFAULTS);
   const repositoryStates = new Map((source.sync?.repositories ?? []).map((r) => [r.repository, r]));
   const repositoryChanges = github
     ? items.flatMap((item, index) => {
         if (removed.includes(index)) return [];
         const on = pulls[index] ?? item.pulls === true;
+        const lists = filters[index];
         const chosen = boards[index] ?? itemBoards(item);
         const pullsMoved = on !== (item.pulls === true);
+        const listsMoved = lists !== undefined && ignoreListsChanged(lists, item);
         const boardsMoved = !sameBoards(chosen, itemBoards(item));
-        if (!pullsMoved && !boardsMoved) return [];
+        if (!pullsMoved && !listsMoved && !boardsMoved) return [];
         const { pulls: _, boards: __, ...rest } = item;
         const sent: Record<string, unknown> = {
-          ...rest,
+          ...(listsMoved ? withIgnoreLists(rest, lists) : rest),
           ...(on ? { pulls: true } : {}),
           ...(chosen.length ? { boards: [...chosen].sort((a, b) => a - b) } : {}),
         };
-        return [{ item: sent, pullsMoved, boardsMoved }];
+        return [{ item: sent, pullsMoved, listsMoved, boardsMoved }];
       })
     : [];
   const repositoriesChanged = repositoryChanges.length > 0;
@@ -365,11 +384,12 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     archivedChanged && `archived issues ${archived === "retire" ? "retired" : "kept"}`,
     rulesChanged && (rules.length ? "board rules changed" : "board rules cleared"),
     historyChanged && (history.length ? `history fields set to ${history.join(", ")}` : "issue history turned off"),
-    ...repositoryChanges.flatMap(({ item, pullsMoved, boardsMoved }) => {
+    ...repositoryChanges.flatMap(({ item, pullsMoved, listsMoved, boardsMoved }) => {
       const id = String(item.id ?? "");
       const chosen = itemBoards(item);
       return [
         pullsMoved && `pull requests turned ${item.pulls === true ? "on" : "off"} for ${id}`,
+        listsMoved && `filters changed for ${id}`,
         boardsMoved && (chosen.length ? `boards ${chosen.join(", ")} read for ${id}` : `no boards read for ${id}`),
       ];
     }),
@@ -387,6 +407,8 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   // named, for the changes it was refused for, and the changes the person attested.
   const [unattested, setUnattested] = useState<{ stamp: string; names: string[] } | null>(null);
   const [attestedFor, setAttestedFor] = useState<string | null>(null);
+  // A refused github save's checklist, as Add a source shows a refused check's.
+  const [refusedChecks, setRefusedChecks] = useState<KnowledgeSourceCheckLine[] | null>(null);
   // A slack update's check that answered the notice for the channels it adds, and the
   // changes it was answered for; the statement holds for those changes only.
   const [asked, setAsked] = useState<{ stamp: string; notice: string; names: string[] } | null>(null);
@@ -412,6 +434,8 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     excludedSourcesText,
     excludedCreatorsText,
     pulls,
+    filters,
+    newRepositories,
     boards,
     rules,
     history,
@@ -449,10 +473,16 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   // The server decides the source's total, counting a link to an item it holds once; its
   // refusal of a total over the cap keeps the review.
   const problems = github ? repositoryProblems(added) : sourceLinkProblems(source.kind, links);
-  // A repository the source holds, named again, would be sent as a new item without its
-  // ignore lists, which would replace the stored ones.
+  // A repository the source holds, named again, would be sent as a new item with the added
+  // repositories' options, which would replace its own.
   const held = added.filter((name) => items.some((item) => String(item.id ?? "") === name.toLowerCase()));
   if (held.length) problems.push(`Already a repository of this source: ${held.join(", ")}.`);
+  // The ignore lists typed: the added repositories', and each held one's edited ones.
+  const typedLists = [
+    ...(added.length ? [newRepositories] : []),
+    ...Object.entries(filters).flatMap(([index, lists]) => (removed.includes(Number(index)) ? [] : [lists])),
+  ];
+  problems.push(...new Set(typedLists.flatMap(ignoreListProblems)));
   const privateAsked = unattested?.stamp === stamp;
   const privateOk = !privateAsked || attestedFor === stamp;
   // The server refuses removing every item: a source with none is retired instead. A slack
@@ -464,7 +494,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   if (following) problems.push(...followPatternProblems(includeText, excludeText));
   if (proposing) problems.push(...proposePatternProblems(proposeIncludeText, proposeExcludeText));
   if (storedDays !== null && !daysValid) problems.push(BACKFILL_PROBLEM);
-  if (!rollingValid) problems.push(ROLLING_DAYS_PROBLEM);
+  if (!rollingValid) problems.push(rollingDaysProblem(termsLifted));
   if (!unshareValid) problems.push(UNSHARE_BOUND_PROBLEM);
   if (setChanges.some((item) => !(item.include as string[]).length))
     problems.push("Each team or workspace reads at least one data set.");
@@ -487,6 +517,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     setError(null);
     setSaveNote(null);
     setRefusal(null);
+    setRefusedChecks(null);
     setDatabase(null);
     setApproved(null);
     try {
@@ -520,10 +551,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
           ...setChanges,
           ...addedExclusions,
           ...repositoryChanges.map(({ item }) => item),
-          ...added.map((full) => {
-            const [owner, name] = full.split("/");
-            return { type: "repository", owner, name };
-          }),
+          ...(github ? githubItems({ ...newRepositories, repositories: linksText }) : []),
         ];
         const body: KnowledgeSourceUpdateChanges = {
           ...(links.length ? { add_links: links } : {}),
@@ -554,6 +582,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       const lines = slack ? slackRefusalLines(e) : null;
       const pasted = workspace ? databaseNotDataSource(e) : null;
       const unattestedNames = github ? unattestedRepositories(e) : null;
+      if (save && github && refused(e)) setRefusedChecks(checkLines(e));
       if (pasted) {
         // Nothing was written: the row is replaced by the database's data sources.
         setDatabase(pasted);
@@ -590,7 +619,10 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     setItems(out.items);
     setChannels(fresh);
     setRemoved(fresh.flatMap((c, index) => (unsent.includes(c.id) ? [index] : [])));
-    if (!missed.includes(github ? "add_items" : "add_links")) setLinksText("");
+    if (!missed.includes(github ? "add_items" : "add_links")) {
+      setLinksText("");
+      setNewRepositories(REPOSITORY_DEFAULTS);
+    }
     if (!missed.includes("kind_options")) {
       setStoredTags(tags);
       setStoredComments(comments);
@@ -611,6 +643,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       setExcludedSourcesText("");
       setExcludedCreatorsText("");
       setPulls({});
+      setFilters({});
       setBoards({});
     }
     setReview(null);
@@ -702,6 +735,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       setRemoved([]);
       setSets({});
       setPulls({});
+      setFilters({});
       setBoards({});
       const freshRules = github && fresh.kind_options ? (fresh.kind_options.board_rules ?? []) : null;
       setStoredRules(freshRules);
@@ -713,9 +747,9 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       const freshComments = commentsChoice(fresh);
       setStoredComments(freshComments);
       setComments(freshComments);
-      const freshRolling = rollingChoice(fresh);
+      const freshRolling = rollingForm(fresh);
       setStoredRolling(freshRolling);
-      setRollingText(freshRolling === null ? "" : String(freshRolling.days));
+      setRollingText(String(freshRolling?.days ?? ""));
       setRederive(freshRolling?.rederive ?? null);
       const freshUnshare = unshareBoundOf(fresh);
       setStoredUnshare(freshUnshare);
@@ -775,6 +809,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       }
       setItems(out.items);
       setPulls({});
+      setFilters({});
       setBoards({});
       setBoardsRead((n) => n + 1);
       const added = out.boards_added ?? [];
@@ -797,6 +832,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   return (
     <DialogFrame
       open
+      layer={layer}
       onCloseAutoFocus={onCloseAutoFocus}
       onOpenChange={(open) => {
         if (!open && busy !== "save") onClose();
@@ -806,7 +842,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
         slack
           ? "Add channel links, remove selected channels, follow or propose channels by name, or change how far back this source reads."
           : github
-            ? "Add repositories, remove selected ones, turn a repository's pull requests on or off, or choose the boards it reads."
+            ? "Add repositories, remove selected ones, or change a repository's pull requests, filters or boards."
             : "Add content links or remove selected items from this source."
       }
       footer={
@@ -904,33 +940,39 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
                   />
                 )}
                 {github && item.type === "repository" && !removed.includes(index) && (
-                  <BoardsField
-                    repository={String(item.id ?? "")}
-                    owner={String(item.owner ?? "")}
-                    stored={itemBoards(item)}
-                    chosen={boards[index] ?? itemBoards(item)}
-                    known={known}
-                    onChange={(chosen) => setBoards((held) => ({ ...held, [index]: chosen }))}
-                  />
+                  <>
+                    <div className="ml-6">
+                      <GithubFilters
+                        of={String(item.id ?? "")}
+                        lists={filters[index] ?? storedIgnoreLists(item)}
+                        onChange={(key, value) =>
+                          setFilters((held) => ({
+                            ...held,
+                            [index]: { ...(held[index] ?? storedIgnoreLists(item)), [key]: value },
+                          }))
+                        }
+                      />
+                    </div>
+                    <BoardsField
+                      repository={String(item.id ?? "")}
+                      owner={String(item.owner ?? "")}
+                      stored={itemBoards(item)}
+                      chosen={boards[index] ?? itemBoards(item)}
+                      known={known}
+                      onChange={(chosen) => setBoards((held) => ({ ...held, [index]: chosen }))}
+                    />
+                  </>
                 )}
                 {tracker && isTrackerItem(item) && !removed.includes(index) && (
                   <fieldset
                     aria-label={`Data sets of ${trackerItemText(item, source.teams)}`}
                     className="ml-6 flex flex-wrap gap-3"
                   >
-                    {LINEAR_DATA_SETS.filter((o) => restricted || o.value !== "customer_requests").map((o) => (
-                      <Checkbox
-                        key={o.value}
-                        label={o.label}
-                        checked={(sets[index] ?? trackerItemSets(item)).includes(o.value)}
-                        onCheckedChange={() =>
-                          setSets((held) => ({
-                            ...held,
-                            [index]: toggleLinearInclude(held[index] ?? trackerItemSets(item), o.value),
-                          }))
-                        }
-                      />
-                    ))}
+                    <DataSetChecks
+                      chosen={sets[index] ?? trackerItemSets(item)}
+                      restricted={restricted}
+                      onChange={(next) => setSets((held) => ({ ...held, [index]: next }))}
+                    />
                   </fieldset>
                 )}
               </div>
@@ -955,6 +997,12 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
             autoFocus
           />
         </div>
+        {github && (
+          <GithubOptionsFields
+            form={newRepositories}
+            set={(key, value) => setNewRepositories((held) => ({ ...held, [key]: value }))}
+          />
+        )}
         {storedRules !== null && <BoardRulesField value={rulesText} onChange={setRulesText} />}
         {github && known && (storedRules?.length || known.proposed.length || known.capped) ? (
           <ProposedBoards
@@ -982,26 +1030,15 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
         )}
         {slack && (
           <div className="space-y-2">
-            <div>
-              <Switch
-                label={FOLLOW_CHANNELS_LABEL}
-                checked={following}
-                onCheckedChange={(on) => setFollowing(on === true)}
-                aria-describedby="source-follow-note"
-              />
-              <p id="source-follow-note" className="mt-1 text-xs text-text-muted">
-                {FOLLOW_NOTHING_READ}
-              </p>
-            </div>
-            {following && (
-              <FollowPatterns
-                idPrefix="source"
-                include={includeText}
-                exclude={excludeText}
-                onInclude={setIncludeText}
-                onExclude={setExcludeText}
-              />
-            )}
+            <FollowSwitch
+              idPrefix="source"
+              on={following}
+              include={includeText}
+              exclude={excludeText}
+              onSwitch={setFollowing}
+              onInclude={setIncludeText}
+              onExclude={setExcludeText}
+            />
             {proposable && (
               <ProposeSwitch
                 idPrefix="source"
@@ -1066,18 +1103,18 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
                   value={rollingText}
                   onChange={(v: string) => setRollingText(v)}
                   min={ROLLING_DAYS_MIN}
-                  max={ROLLING_DAYS_MAX}
+                  max={rollingDaysMax(termsLifted)}
                   aria-label={ROLLING_DAYS_LABEL}
                   aria-describedby="source-rolling-help"
                 />
               </div>
             </div>
             <p id="source-rolling-help" className="mt-1 text-xs text-text-muted">
-              {ROLLING_DAYS_HELP}
+              {storedRolling.days === null ? ROLLING_NO_WINDOW_HELP : rollingDaysHelp(termsLifted)}
             </p>
           </div>
         )}
-        {rederive !== null && (
+        {rederive !== null && windowed && (
           <div>
             <Switch
               label={ROLLING_REDERIVE_LABEL}
@@ -1165,6 +1202,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
         />
       )}
       {refusal && <SlackRefusal lines={refusal} />}
+      {refusedChecks && <SourceChecklist lines={refusedChecks} />}
       {database && (
         <DatabaseRefusal
           refusal={database}
@@ -1177,42 +1215,5 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       {saveNote && <Alert role="status" state="warning" text={saveNote} />}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
-  );
-}
-
-/** A github repository's pull request switch: under it, what turning it off removes, or how
- *  the reading of the pull requests the server holds on stands. */
-function PullsSwitch({
-  id,
-  index,
-  on,
-  stored,
-  state,
-  onSwitch,
-}: {
-  id: string;
-  index: number;
-  on: boolean;
-  stored: boolean;
-  state: KnowledgeSourceRepositoryState | undefined;
-  onSwitch: (on: boolean) => void;
-}) {
-  const n = state?.pull_documents ?? 0;
-  const note = stored && !on ? (n > 0 ? pullsOffLine(id, n) : "") : stored && on ? pullsStatusLine(state) : "";
-  const noteId = `source-pulls-${index}`;
-  return (
-    <div className="ml-6">
-      <Switch
-        label={`${PULLS_LABEL} of ${id}`}
-        checked={on}
-        onCheckedChange={(v) => onSwitch(v === true)}
-        aria-describedby={note ? noteId : undefined}
-      />
-      {note && (
-        <p id={noteId} className="mt-1 text-xs text-text-muted">
-          {note}
-        </p>
-      )}
-    </div>
   );
 }

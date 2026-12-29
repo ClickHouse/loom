@@ -19,7 +19,7 @@ from typing import Any, NamedTuple, NotRequired, TypedDict, cast
 from pydantic import BaseModel, ConfigDict
 
 from server.core import label_scope, naming, org_registry, pg, pg_registry, request_work
-from server.core.ch import own_write_reads, sequential_reads
+from server.core.ch import mutate_org, own_write_reads, sequential_reads
 from server.core.ch_errors import WIDTH_MISMATCH_CODE, error_code
 from server.core.ch_params import chunks
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
@@ -894,7 +894,8 @@ async def mark_message_saved(
         with sequential_reads():
             await ch.execute(sql, params)
         return
-    await ch.execute(
+    await mutate_org(
+        [org],
         f"""
         ALTER TABLE {table}
         UPDATE is_saved = true, user_id = {{uid:String}},
@@ -907,6 +908,7 @@ async def mark_message_saved(
         SETTINGS mutations_sync = 2
         """,
         params=params,
+        client=ch,
     )
 
 
@@ -1008,7 +1010,8 @@ async def unsave_message(
         # claim covered, which keep the user their writer wrote. A saved head holds no
         # tombstone, so the rows' stamp is the whole liveness test.
         if remove:
-            await ch.execute(
+            await mutate_org(
+                [org],
                 f"""
                 DELETE FROM loom.conversations
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
@@ -1018,6 +1021,7 @@ async def unsave_message(
                 SETTINGS lightweight_deletes_sync = 2
                 """,
                 params=params,
+                client=ch,
             )
         return
     deleting = remove and table == "loom.conversations"
@@ -1029,7 +1033,8 @@ async def unsave_message(
     )
     sync = "lightweight_deletes_sync" if deleting else "mutations_sync"
     live = "" if removing_embedding else "AND tombstoned_at IS NULL"
-    await ch.execute(
+    await mutate_org(
+        [org],
         f"""
         {statement}
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
@@ -1039,6 +1044,7 @@ async def unsave_message(
         SETTINGS {sync} = 2
         """,
         params=params,
+        client=ch,
     )
 
 
@@ -1053,13 +1059,15 @@ async def list_saved_messages(
     conversation_id: str | None = None,
     before: tuple[datetime, str, str] | None = None,
     limit: int = 50,
+    reach: Reach,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """One page of `user_id`'s live saved messages, newest first, keyed by
-    (saved_at, thread_id, msg_id). Grouped per message: a save racing a
+    """One page of `user_id`'s live saved messages that the caller's `reach` holds, newest
+    first, keyed by (saved_at, thread_id, msg_id). Grouped per message: a save racing a
     transcript append can leave two rows of one turn, and a page lists it once.
     `before` is the last key of the previous page. `content` is the message's first
-    `listed` characters, what the listing checks and cuts.
+    `listed` characters, what the listing checks and cuts. A row outside the reach is
+    not read, so it takes no place on a page and moves no page key.
 
     Under the Postgres authority the saved keys and their `saved_at` are the user's
     claims in the projection, or the thread's versions when the call names one, each
@@ -1072,7 +1080,7 @@ async def list_saved_messages(
         "listed": int(listed),
     }
     names, key = await label_scope.terms(params, org=org, targets=[namespace])
-    where = ["org = {org:String}", names]
+    where = ["org = {org:String}", names, reach_sql(reach, params)]
     saved_at, joined = "c.saved_at", ""
     if pg.enabled():
         bound = _thread_bound(key)
@@ -1142,9 +1150,11 @@ async def saved_message_ids(
     *,
     scope: ReadFilters,
     user_id: str,
+    reach: Reach,
     ch: _CHClient | None = None,
 ) -> set[str]:
-    """The ids among `msg_ids` of one thread that `user_id` has live saved rows for."""
+    """The ids among `msg_ids` of one thread that `user_id` has live saved rows for
+    within the caller's `reach`."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
@@ -1158,6 +1168,7 @@ async def saved_message_ids(
         names,
         "thread_id = {tid:String}",
         "msg_id IN {mids:Array(String)}",
+        reach_sql(reach, params),
     ]
     if pg.enabled():
         bound = _thread_bound(key) + " AND msg_id IN {mids:Array(String)}"
@@ -1956,7 +1967,8 @@ async def tombstone_messages(
     ch = ch or _default_client()
     await tombstone_embeddings(org, namespace, agent, thread_id, msg_ids=msg_ids, when=when, ch=ch)
     for part in chunks(msg_ids):
-        await ch.execute(
+        await mutate_org(
+            [org],
             """
             ALTER TABLE loom.conversations
             UPDATE tombstoned_at = {now:DateTime}
@@ -1976,6 +1988,7 @@ async def tombstone_messages(
                 "tid": thread_id,
                 "ids": part,
             },
+            client=ch,
         )
     await tombstone_embeddings(org, namespace, agent, thread_id, msg_ids=msg_ids, when=when, ch=ch)
 

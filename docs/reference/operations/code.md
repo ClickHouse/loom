@@ -241,6 +241,7 @@ Rank PRs that may have introduced a bug; Loom does not test or reproduce it.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `str` | candidates \| no_candidates \| already_bisected \| graph_named \| unknown |
 | `candidates_from` | `str` | Where the candidates came from — `tracker` (its PR diff scan), `code_history` (loom's own PR ledger of the repository, when no tracker is linked or it holds no changed files), or `none` |
@@ -447,6 +448,7 @@ What does this symbol call — forward call edges (depth&lt;=3), tier-marked lik
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `overlay_unused` | `list[OverlayUnused]` | The changed files the answer did not use, each with the reason. |
 | `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
@@ -521,6 +523,7 @@ Find callers before editing shared code; code.diagram kind=calls draws them as a
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `overlay_unused` | `list[OverlayUnused]` | The changed files the answer did not use, each with the reason. |
 | `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
@@ -1017,6 +1020,7 @@ Before editing, read source, tests and notes.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `overlay_unused` | `list[OverlayUnused]` | The changed files the answer did not use, each with the reason. |
 | `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
@@ -1083,6 +1087,7 @@ Batched `path:line` -> enclosing function.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
 | `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
@@ -1265,6 +1270,7 @@ Literal or regex search of indexed source with enclosing symbols and coverage.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
 | `lessons_left_out` | `int` | File lessons omitted by symbol focus, a token budget, truncation or supersession. |
@@ -1404,6 +1410,7 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `overlay_unused` | `list[OverlayUnused]` | The changed files the answer did not use, each with the reason. |
 | `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
@@ -1541,6 +1548,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `embedding_coverage` | `float` | Embedded share of the embeddable chunks (0..1); 1.0 when the counts do not carry it. |
 | `event_coverage` | `EventCoverage \| None` | Whether memories that name this repository's PRs and issues are checked for being out of date, and if not why and who fixes it (`line`); null for a namespace no entry indexes. |
 | `groups` | `list[str]` | The repository groups holding this namespace (code.repo_group.list), in name order. |
+| `settings` | `CodeRepoSettings \| None` | The entry's settings; null in the brief answer and for a namespace no entry indexes. |
 
 ## `code.map`
 
@@ -1627,6 +1635,7 @@ Tell loom what you did with a code answer, by its trace_run_id: 'used_in_answer'
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `overlay_unused` | `list[OverlayUnused]` | The changed files the answer did not use, each with the reason. |
 | `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
@@ -1821,6 +1830,7 @@ Read path:start-end or path + [[start,end]].
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
 | `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
@@ -1871,7 +1881,7 @@ CI calls this right after a merge lands: run one ingest pass now instead of wait
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `expected_head` | `str` | `''` | The commit CI just merged; advisory, recorded in `last_refresh_detail` and never checked. |
 | `wait` | `bool` | `False` | wait=True blocks until the pass completes (CI wants a sync signal), then rechecks the memories linked to the namespace's code unless another pass is checking them or the recheck fails; default fire-and-forget returns immediately. |
-| `wait_timeout_seconds` | `int` | `300` | With `wait`: seconds to wait for the pass (10..900), and in Postgres mode first for a pass that holds the namespace's lease; the call fails when they outlast it, and a link recheck that outlasts it is left to the link worker. |
+| `wait_timeout_seconds` | `int` | `300` | With `wait`: seconds to wait for the pass (10..900), and first for the namespace's lease, whoever holds it; the call fails when they outlast it, and a link recheck that outlasts it is left to the link worker. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2575,6 +2585,7 @@ Find implementations with `query`.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
 | `lessons_left_out` | `int` | File lessons omitted by symbol focus, a token budget, truncation or supersession. |
@@ -2736,6 +2747,7 @@ Find an exact definition by name or path:line.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `overlay_unused` | `list[OverlayUnused]` | The changed files the answer did not use, each with the reason. |
 | `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |

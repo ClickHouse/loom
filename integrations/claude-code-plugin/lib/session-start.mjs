@@ -397,17 +397,22 @@ export function sessionStartOutput(primer, notice = "") {
  *  `kept_count`): rows kept in their own scope because they drew on items only
  *  some readers may open, whoever wrote them, with the dashboard page that lists
  *  them, a path on it joined to `serverUrl`; "10,000+" for a count that stopped
- *  there (`capped`). It names no item and no row. "" for a count of 0 and for an
- *  answer with no count: a failed pack, a count that failed, a server a release
- *  behind (which names `kept_count` in `ignored_args`). */
+ *  there (`capped`). For rows in several namespaces it says how many hold them
+ *  (`namespaces`, which a server a release behind does not send), and the page is
+ *  that of the one that holds the most. It names no item and no row. "" for a
+ *  count of 0 and for an answer with no count: a failed pack, a count that failed,
+ *  a server a release behind (which names `kept_count` in `ignored_args`). */
 export function keptLine(kept, { serverUrl = "" } = {}) {
   const count = kept?.count;
   if (!Number.isSafeInteger(count) || count <= 0) return "";
   const capped = kept.capped === true;
   const n = `${count.toLocaleString("en-US")}${capped ? "+" : ""}`;
   const [noun, verb] = count === 1 && !capped ? ["memory is", "it drew"] : ["memories are", "they drew"];
+  const spread = Number.isSafeInteger(kept.namespaces) && kept.namespaces > 1 ? kept.namespaces : 0;
   const link = keptLink(kept.link, serverUrl);
-  return `${n} ${noun} kept in your own scope because ${verb} on items only some readers may open${link ? `: ${link}` : ""}`;
+  const where = spread ? `, in ${spread.toLocaleString("en-US")} namespaces` : "";
+  const to = link ? `${spread ? "; the one that holds the most" : ""}: ${link}` : "";
+  return `${n} ${noun} kept in your own scope because ${verb} on items only some readers may open${where}${to}`;
 }
 
 /** `link` as an http(s) URL, a path joined to `serverUrl`; "" for anything else. */

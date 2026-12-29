@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.auth import authz
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from tests.integration import test_branch_inheritance_set as inheritance_set
@@ -194,8 +195,8 @@ async def test_the_gate_refuses_a_restricted_repository_s_grants_as_any_change_o
 ) -> None:
     """Fails when an org admin who holds no direct grant on a restricted repository, or a
     platform admin whose token does not name it, changes its audience grants or is refused
-    otherwise than for a change of its join policy; or when an org admin whose token names
-    another namespace is told more than of a name the org does not have."""
+    otherwise than for a change of its join policy; or when an org admin, whose token names
+    the repository or another namespace, is not told that a grant to itself lets it in."""
     repo, _ = await _maintained(suite, "restricted")
     callers = {
         "org admin": suite.token("erin", [repo.trunk], ["admin", "org_admin"]),
@@ -209,12 +210,10 @@ async def test_the_gate_refuses_a_restricted_repository_s_grants_as_any_change_o
         changed = await suite.call(token, repo.trunk, join_policy="closed")
         assert refused[who].text == changed.text, who
     assert await _audience_row(suite, repo.trunk) is None
-    # The gate's words for a name the org does not have, as a claim without org admin
-    # draws them: with org admin, such a name passes the gate and is not a repository.
-    ghost = f"code-ghost-{uuid.uuid4().hex[:6]}"
-    erin = suite.token("erin", [repo.b1], ["admin"])
-    unknown = await suite.call(erin, ghost, audience_grants=["group:h"])
-    assert refused["org admin elsewhere"].text.replace(repo.trunk, ghost) == unknown.text
+    # An org admin administers access here, so the gate tells it the way in.
+    for who in ("org admin", "org admin elsewhere"):
+        assert authz.ORG_ADMIN_GRANTS_ITSELF in refused[who].text, who
+    assert authz.ORG_ADMIN_GRANTS_ITSELF not in refused["platform admin"].text
 
 
 async def test_a_maintainer_s_change_keeps_the_configuration_generation_it_replaces(

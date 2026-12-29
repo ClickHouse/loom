@@ -3,11 +3,13 @@
 once and each reader is judged in Python, so the statements do not grow with the people;
 an item no shared-credential source currently lists admits nobody, and a failed read
 answers None. Which items left Loom (`item_check.gone`) is read from the same facts: an
-item whose document, mirror or source left is gone, and one whose listing is stale or whose
-source reads under another credential than a shared one, which a check refuses, is not."""
+item whose document, mirror or source left is gone, and one whose listing is stale, whose
+source reads under another credential than a shared one or is observed, which a check
+refuses, is not."""
 
 from __future__ import annotations
 
+import functools
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -47,6 +49,8 @@ class Store:
         self.fail = False
         self.mirror_live = True
         self.source_active = True
+        # Whether the source is observed: its presenters list it, so no listing row names it.
+        self.observed = False
         self.superseded: set[str] = set()
 
 
@@ -64,13 +68,20 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Store:
         note("owners_of")
         return {(ORG, MIRROR): "drive"} if s.mirror_live else {}
 
-    async def active_sources(org: str, namespaces: list[str], **_: Any) -> list[dict[str, Any]]:
+    async def active_sources(
+        org: str, namespaces: list[str], *, observed: bool = False, **_: Any
+    ) -> list[dict[str, Any]]:
         note("active_sources")
+        access = "observed" if s.observed else "mirrored"
         row = {"namespace": "drive", "source_id": SID, "credential_mode": s.credential}
-        return [row] if s.source_active else []
+        return (
+            [{**row, "access": access}] if s.source_active and (observed or not s.observed) else []
+        )
 
     async def listings(org: str, pairs: Any) -> list[dict[str, Any]]:
         note("listings")
+        if s.observed:
+            return []
         return [{"namespace": m, "source_id": sid, "started_at": s.listed_at} for m, sid in pairs]
 
     async def metadata(org: str, pairs: Any) -> list[dict[str, Any]]:
@@ -329,3 +340,87 @@ async def test_an_item_that_left_is_gone_and_one_a_check_refuses_for_now_is_not(
     store.statements.clear()
     assert await item_check.gone(ORG, [RETIRED_ITEM]) == {RETIRED_ITEM}
     assert store.statements == []
+
+
+async def test_an_item_of_an_observed_source_is_not_gone_and_a_check_for_readers_admits_nobody(
+    store: Store,
+) -> None:
+    """Fails when `gone` lists an item of an active observed source, which a read admits to
+    its presenters (`source_access.prepare` binds observed sources), so the label upkeep
+    would offer to delete rows its presenters still read; or when a check for readers
+    admits anyone to such an item, which no source listing vouches for."""
+    store.observed = True
+    assert await item_check.gone(ORG, ITEMS) == frozenset()
+    assert await item_check.check_for_readers(ORG, ITEMS, ["ada@example.com"]) == frozenset()
+    store.superseded = {_uri(2)}
+    assert await item_check.gone(ORG, ITEMS) == {ITEMS[1]}
+    store.superseded = set()
+    store.source_active = False
+    assert await item_check.gone(ORG, ITEMS) == set(ITEMS)
+
+
+async def test_the_group_reads_bind_the_groups_in_parts_that_fit() -> None:
+    """Fails when the (mirror, source, group) triples a check or a binding's dry run reads
+    are bound whole: past one form field's worth ClickHouse refuses the statement, and a
+    source with thousands of groups answers an error."""
+    from server.core import ch_params
+    from server.knowledge.store import source_access as store
+
+    groups = [(MIRROR, SID, f"team-{i:05d}") for i in range(3_000)]
+    sent: list[list[tuple[str, str, str]]] = []
+
+    class _Ch:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            part = params["groups"]
+            sent.append(part)
+            assert params["limit"] == len(part)
+            row = {"read_at": 0, "deleted": 0, "holds": False, "named": [], "everyone": 0}
+            return [{"namespace": m, "source_id": s, "group": g, **row} for m, s, g in part]
+
+    emails = frozenset({"ada@example.com"})
+    named = await store.named_group_members(ORG, groups[::-1], emails, ch=_Ch())
+    parts = len(sent)
+    listed = await store.group_member_lists(ORG, groups[::-1], most=50, ch=_Ch())
+    assert parts > 1 and len(sent) == 2 * parts
+    for read in (sent[:parts], sent[parts:]):
+        assert [g for part in read for g in part] == groups
+    assert all(ch_params.fits(part) for part in sent)
+    assert len(named) == len(listed) == len(groups)
+
+
+async def test_a_list_check_counts_each_persons_lists_and_group_rows_against_its_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a binding's dry run judges past its bound: each person costs every list
+    and every group row read for the people, so a source whose lists name many groups
+    judges nobody rather than hold a thread for the whole of it. Under the bound each
+    person is judged by their own identity, and one not resolved only by a list open to
+    anyone."""
+    from server.knowledge.domain.sources import GroupEvidence
+
+    async def resolve_readers(org: str, subjects: Any, **_: Any) -> dict[str, Any]:
+        return {
+            s: ReaderIdentity(s, frozenset({s}), frozenset()) if "@" in s else None
+            for s in subjects
+        }
+
+    rows: list[dict[str, Any]] = [{"group": f"team-{i}"} for i in range(3)]
+
+    async def group_rows(*_: Any) -> tuple[list[dict[str, Any]], list[Any]]:
+        return rows, []
+
+    monkeypatch.setattr(reader_identity, "resolve_readers", resolve_readers)
+    monkeypatch.setattr(item_check, "_group_rows", group_rows)
+    lists = [AccessList(emails=("ada@example.com",)), AccessList(anyone=True)]
+    people = ["ada@example.com", "bo@example.com", "zed"]
+    key, evidence = (MIRROR, SID), GroupEvidence()
+    # Three people, each judged against two lists and three group rows: fifteen steps,
+    # where the lists alone would be six.
+    judge = functools.partial(
+        item_check.lists_admitting, ORG, key, lists, people, evidence=evidence, bound_s=60
+    )
+    assert await judge(most=14) is None
+    rows.clear()
+    assert await judge(most=5) is None
+    judged = await judge(most=6)
+    assert judged == [frozenset({"ada@example.com"}), frozenset(people)]

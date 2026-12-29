@@ -14,11 +14,11 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from server.core.ch import class_timeout_s, statement_timeout, write_limit_s
+from server.core.ch import class_timeout_s, mutate_org, statement_timeout, write_limit_s
 from server.core.ch_errors import MEMORY_LIMIT_EXCEEDED_CODE, error_code
 from server.core.ch_names import split_table
 from server.core.datetimes import as_aware_utc, to_naive_utc
@@ -33,6 +33,8 @@ from server.erasure.store.predicates import (
     NS_IN,
     READ_NS_HAS,
     READ_NS_HAS_ANY,
+    SHADOW_CLUSTERS_EQ,
+    SHADOW_CLUSTERS_IN,
 )
 from server.erasure.store.rows import MutationRow
 from server.settings import settings
@@ -265,6 +267,11 @@ DOC_FILTER_EXEMPT: dict[str, str] = {
         "item's address and revision, and a label's spans and dates, never its text; a "
         "privacy removal deletes them by item namespace and address"
     ),
+    "loom.decision_mining": (
+        "the mining worker's state of a document: no document a hold keeps, it names an "
+        "address, a revision, where its mining stands and decision keys to compare, never "
+        "its text; the worker deletes the row of a document it reads as removed"
+    ),
 }
 _DOC_FILTER: contextvars.ContextVar[DocFilter | None] = contextvars.ContextVar(
     "loom_erasure_doc_filter", default=None
@@ -456,16 +463,18 @@ async def run_mutation(
 async def submit_mutation(
     table: str,
     *,
+    orgs: Collection[str] | None,
     mutation: str,
     where: str,
     params: dict[str, Any],
     tag: str,
     ch: _CHClient | None = None,
 ) -> None:
-    """`ALTER TABLE {table} {mutation} WHERE {where}` carrying `tag`, submitted and not
-    waited for: the caller looks for it by tag at its next pass
-    (`find_pending_mutation`, `latest_mutation`)."""
-    await (ch or _default_client()).execute(
+    """`ALTER TABLE {table} {mutation} WHERE {where}` of the rows of `orgs` (None: any
+    org) carrying `tag`, submitted through `mutate_org` and not waited for: the caller looks
+    for it by tag at its next pass (`find_pending_mutation`, `latest_mutation`)."""
+    await mutate_org(
+        orgs,
         f"""
         ALTER TABLE {table}
         {mutation}
@@ -474,6 +483,7 @@ async def submit_mutation(
         SETTINGS mutations_sync = 0
         """,
         params={**params, _MUTATION_TAG_PARAM: tag},
+        client=ch or _default_client(),
     )
 
 
@@ -513,6 +523,8 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.knowledge_catalog_index",  # each line's vector; no projection
         "loom.chunks",
         "loom.chunk_terms",  # narrow but the plane's largest: one row a term of a chunk
+        # a namespace's term statistics sit in every part of the table
+        "loom.content_term_stats",
         # The coded copy of the chunks' vectors: a rewrite would rewrite every vector of
         # each part one user's rows sit in.
         "loom.chunk_ivf",
@@ -541,6 +553,9 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         # The older versions of a membership row that named an erased user, beside the
         # rewrite that left them out: a few rows among every source's memberships.
         "loom.knowledge_group_members",
+        # The older registry versions that named an erased accountable person: a few rows
+        # among the org's, and the table has no projection.
+        "loom.knowledge_sources",
         "loom.speaker_outside_rows",  # keys and hashes, a namespace's few
         # A code hook's events: one user's rows sit in every monthly part, and the
         # table has no projection.
@@ -590,6 +605,10 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         # Answer records and labels: one user's rows sit in every monthly part, and the
         # table has no projection.
         "loom.answer_feedback",
+        # A presenter's listings and the presenter sets that name a person: one person's
+        # rows sit among every presenter's of each source, and neither has a projection.
+        "loom.knowledge_presenter_listing",
+        "loom.knowledge_presenter_sets",
         # Decision stratum tasks and their labels: one user's rows sit in every task's
         # part, and the table has no projection.
         "loom.decision_strata",
@@ -744,10 +763,12 @@ async def wait_for_mutation(
 
 def ns_list_predicate(where: str) -> str:
     """`namespace = {ns:String}` → `namespace IN {ns:Array(String)}`, inside a longer
-    column name too (`memory_namespace`), and the same for a label item's `mirror`;
-    `has(namespaces_read, {ns:String})` → `hasAny(namespaces_read, {ns:Array(String)})`."""
+    column name too (`memory_namespace`), and the same for a label item's `mirror` and a
+    shadow's clusters (`SHADOW_CLUSTERS_EQ`); `has(namespaces_read, {ns:String})` →
+    `hasAny(namespaces_read, {ns:Array(String)})`."""
     return (
-        where.replace(NS_EQ, NS_IN)
+        where.replace(SHADOW_CLUSTERS_EQ, SHADOW_CLUSTERS_IN)
+        .replace(NS_EQ, NS_IN)
         .replace(MIRROR_NS_EQ, MIRROR_NS_IN)
         .replace(READ_NS_HAS, READ_NS_HAS_ANY)
     )

@@ -1210,7 +1210,7 @@ async def _corpus_system(tools: Tools, read: CatalogueRead) -> tuple[frozenset[s
     be read), then the guides of the set's namespaces within `assistant_guide_chars`
     (`corpus_context.render_guides`), each that could not be read a line saying so.
     Nothing in it varies per question, the tools it names only with the answer's audience
-    and whether its facet fields were read, and the catalogue and the guides only with
+    and the deployment's SQL setting, and the catalogue and the guides only with
     what the caller may read. The catalogue's lines and each guide are fenced as data
     under headings that say so, each with a nonce drawn from the text it fences alone, so
     the block stays the same while they do."""
@@ -1221,7 +1221,8 @@ async def _corpus_system(tools: Tools, read: CatalogueRead) -> tuple[frozenset[s
     facet_fields, guides = await asyncio.gather(
         catalogue.facet_fields(tools.org, [tools.namespace]), _guides(tools, bound)
     )
-    roster = corpus.roster(facets=bool(facet_fields))
+    tools.document_counts_only = not facet_fields
+    roster = corpus.ROSTER
     named = _named(tools, roster)
     searchable = [c for c in read.cards if c.get("type") in corpus.CORPUS_CARDS]
     parts = [

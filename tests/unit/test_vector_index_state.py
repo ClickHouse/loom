@@ -86,7 +86,8 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
     },
     # the index build, which alone says what an index is and writes the check of a move
     # to a scan or to clusters (`build.rewrite`), the `ivf` builds of the documents' and
-    # memory's copies, the switch of a method, which queues its build before the method
+    # memory's copies and of a memory derived shadow's under its target
+    # (`IndexSpec.shadow_unit`), the switch of a method, which queues its build before the method
     # row, and the build's discovery, which queues the graph of a namespace past the
     # graph minimum; core's state module sends the document index's to
     # Postgres under its authority
@@ -97,16 +98,19 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
             "server/core/vectors/index/state.py",
             "server/knowledge/app/vector_index_discovery.py",
             "server/knowledge/app/vector_ivf_build.py",
+            "server/memory/app/shadow_clusters.py",
             "server/memory/app/vector_ivf_build.py",
         }
     },
-    # a redaction, a refusal cleanup and the erasure of rows labelled with an erased
-    # namespace that deleted search documents or documents with vectors, and the purges of
-    # documents and decisions asked to finish now
+    # a redaction, a refusal cleanup, the erasure of rows labelled with an erased
+    # namespace and the erasure of a session's chunks in its derived shadow that deleted
+    # search documents, documents or chunks with vectors, and the purges of documents and
+    # decisions asked to finish now
     vi.PURGE: {
         "request_purge": {
             "server/erasure/app/hold_waits.py",
             "server/erasure/app/label_reach.py",
+            "server/erasure/store/steps_memory.py",
             "server/memory/store/redaction.py",
             "server/memory/store/refusals.py",
             "server/knowledge/store/document_purge.py",
@@ -558,19 +562,16 @@ def test_the_index_columns_are_listed_once() -> None:
     stamped = [*docs.INDEX_COLUMNS, *STAMP_COLUMNS]
     assert stamped == column_names("chunk_vectors") and docs.INDEX_COLUMNS[-1] == "created_at"
     assert repo._COPIED == ", ".join(stamped)
-    copies = (
-        repo.COPIES[DOCUMENT_INDEX.index_table].fill_versions,
-        repo.COPIES[DOCUMENT_INDEX.index_table].fill_versions_unexpired,
-    )
-    given = (
-        repo.COPIES[DOCUMENT_INDEX.index_table].revision,
-        repo.COPIES[DOCUMENT_INDEX.index_table].revision_shown,
-        repo.COPIES[DOCUMENT_INDEX.index_table].revisions,
-    )
-    for statement in (*copies, *given):
+    index = repo.COPIES[DOCUMENT_INDEX.index_table]
+    copies = (index.fill_versions, index.fill_versions_unexpired)
+    given = (index.revision, index.revision_shown, index.revisions)
+    from_shadow = (index.revision_from_shadow, index.revision_shown_from_shadow)
+    for statement in (*copies, *given, *from_shadow):
         assert statement.startswith(f"INSERT INTO loom.chunk_vectors ({repo._COPIED}) ")
     for statement in given:
         assert f"c.embedding, {repo._GIVEN} FROM loom.chunk_ivf AS c " in statement
+    for statement in from_shadow:
+        assert f"k.embedding, {repo._GIVEN} FROM (SELECT " in statement
 
 
 @needs_clickhouse
@@ -694,7 +695,8 @@ def _paired(read: list[dict[str, Any]]) -> list[tuple[str, str, int]]:
 @needs_clickhouse
 async def test_a_read_of_named_namespaces_reads_their_rows_alone(tmp_path: Path) -> None:
     """A read of (org, namespace) pairs gives the rows of those namespaces alone: not a
-    pair's namespace name in another org, nor another slot. No pair reads nothing."""
+    pair's namespace name in another org, nor another slot; a read of their build states
+    gives those units alone. No pair reads nothing."""
     ch = _Local(tmp_path)
     for org, ns, slot, detail in _PAIRED_ROWS:
         ch.run(
@@ -711,6 +713,9 @@ async def test_a_read_of_named_namespaces_reads_their_rows_alone(tmp_path: Path)
     read = await index_state.read_slots(DOCUMENT_INDEX, copy, pairs=_PAIRS, ch=kept)
     assert _paired(read) == [("o", "a", 1), ("p", "b", 4)]
     assert await index_state.read_slots(DOCUMENT_INDEX, copy, pairs=[], ch=kept) == []
+    states = await index_state.build_states(DOCUMENT_INDEX, pairs=_PAIRS, ch=kept)
+    assert [(s.org, s.namespace) for s in states] == _PAIRS
+    assert await index_state.build_states(DOCUMENT_INDEX, pairs=[], ch=kept) == []
 
 
 async def test_a_read_of_named_namespaces_reads_their_rows_alone_in_postgres(
@@ -721,7 +726,12 @@ async def test_a_read_of_named_namespaces_reads_their_rows_alone_in_postgres(
         db.put(org, ns, slot, vi.READY, json.loads(detail))
     read = await index_state.read_slots(DOCUMENT_INDEX, ["copy/documents"], pairs=_PAIRS)
     assert _paired(read) == [("o", "a", 1), ("p", "b", 4)]
-    assert db.statements() == [pg_state.PAIR_SLOT_ROWS]
+    # Postgres gives a state to a namespace with a build slot's row: each one has one.
+    for org, ns, _slot, _detail in _PAIRED_ROWS:
+        db.put(org, ns, vi.METHOD, vi.IVF)
+    states = await index_state.build_states(DOCUMENT_INDEX, pairs=_PAIRS)
+    assert sorted((s.org, s.namespace) for s in states) == _PAIRS
+    assert db.statements() == [pg_state.PAIR_SLOT_ROWS, pg_state.BUILD_STATES]
 
 
 @needs_clickhouse
@@ -1221,10 +1231,10 @@ async def test_a_shadow_keeps_no_build_method_or_slot_row(monkeypatch: pytest.Mo
 
 
 @needs_clickhouse
-def test_the_copy_backfill_lists_no_shadow() -> None:
+def test_the_copy_backfill_lists_a_shadow_too() -> None:
     """`COPY_NAMESPACES`, the back-fill's walk order and the upgrade check's list, names
-    every namespace holding live vectors of the model but a derived shadow, whose chunks
-    the copy never holds."""
+    every namespace holding live vectors of the model, a derived shadow too, whose copy
+    the daily count's fill completes (`shadow_copy.fill`)."""
     rows = [("docs", "a", "m"), ("docs", "b", "m"), ("docs~derived", "a", "m"), ("wiki", "a", "x")]
     insert = (
         "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, embedding_model, "
@@ -1235,7 +1245,7 @@ def test_the_copy_backfill_lists_no_shadow() -> None:
         )
     )
     got = run([EMBEDDINGS[0], ddl("chunks"), insert], vi.COPY_NAMESPACES, {"model": "m"})
-    assert [(r["namespace"], int(r["n"])) for r in got] == [("docs", 2)]
+    assert sorted((r["namespace"], int(r["n"])) for r in got) == [("docs", 2), ("docs~derived", 1)]
 
 
 async def test_the_document_callers_of_the_org_state_read_its_three_columns(

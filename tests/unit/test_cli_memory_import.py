@@ -346,11 +346,12 @@ def _refuses(check: Callable[[str], object], trace: str) -> bool:
 
 
 def test_the_command_refuses_the_source_traces_the_op_refuses() -> None:
-    marks = [v for n, v in vars(delete_marks).items() if n.endswith(("_TRACE", "_MARK"))]
+    assert cli_memory_import.RESERVED_TRACES == delete_marks.RESERVED_TRACES
+    assert cli_memory_import.MOVE_MARK == delete_marks.MOVE_MARK
+    marks = [*delete_marks.RESERVED_TRACES, delete_marks.MOVE_MARK]
     traces = [
         trace for mark in marks for trace in (mark, f"{mark}x", mark.lstrip("\n"), f"notes:1{mark}")
     ]
-    assert marks
     for trace in [*traces, "notes:1", "moved", "amend"]:
         assert _refuses(cli_memory_import._check_trace, trace) == _refuses(
             delete_marks.caller_trace, trace
@@ -408,9 +409,10 @@ def test_a_dry_run_counts_rows_duplicates_and_secret_holds_and_writes_nothing(
 def test_a_dry_run_counts_the_rows_it_would_cut_into_chunks(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A row past the excerpt it is embedded by is also cut into chunks, and past the chunk
-    cap its tail is found by no search: the dry run counts both. The run names neither,
-    since its checkpoint keeps no such count across a resume."""
+    """A row whose stored JSON runs past 1,200 characters, the most its excerpt holds, is
+    also cut into chunks, and past the chunk cap its tail is found by no search: the dry
+    run counts both. The run names neither, since its checkpoint keeps no such count
+    across a resume."""
     monkeypatch.setattr(settings, "memory_set_chunk_max_chunks", 4)
     _wired(monkeypatch, tmp_path, _Server())
     note = "The export job retries a failed upload, then pages the data team. "

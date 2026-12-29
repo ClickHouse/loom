@@ -37,6 +37,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import operator
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -526,7 +527,8 @@ class Coverage(BaseModel):
     sources: list[SourceCoverage] = Field(default_factory=list)
     # How many sources the summary view left out because they are current.
     sources_current: int | None = None
-    # How many more sources that are not current the summary view left out.
+    # How many more sources that are not current the summary view left out, or a page
+    # counts for the answer it continues.
     sources_more: int | None = None
     withheld: dict[WithheldReason, int] = Field(default_factory=dict)
     trimmed: dict[TrimmedReason, int] = Field(default_factory=dict)
@@ -541,7 +543,8 @@ class Coverage(BaseModel):
     rechecked: int | None = None
     # The refs of served hits whose access could not be rechecked live; no view cuts it.
     recheck_unavailable: list[str] = Field(default_factory=list)
-    # How many entries of `connect_to_read` and `source_withheld` the summary view left out.
+    # How many entries of `connect_to_read` and `source_withheld` the summary view left
+    # out, or a page counts for the answer it continues.
     source_notes_more: int | None = None
     # The block in words.
     summary: str
@@ -601,6 +604,17 @@ class AudienceEcho(BaseModel):
     # was sent, so an answer for the caller alone, or a model nested in another answer,
     # carries no such key.
     audience: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class PerItemEcho(BaseModel):
+    """The reply field of a read that counts the per-item content it leaves out beside its
+    own answer (`per_item_scope.counted`): a code read's lessons, a check's samples, a
+    tracker's records."""
+
+    # The `include_per_item` entry when the request counts what it leaves out: `left_out`
+    # counts the documents of the rows carrying per-item entries that its label scopes
+    # leave out and the caller's per-item check admits, 0 when none. Left out otherwise.
+    applied: list[Applied] = Field(default_factory=list, exclude_if=operator.not_)
 
 
 class Envelope(BaseModel):
@@ -742,18 +756,40 @@ def finish_coverage(
     out = cov.model_copy(deep=True)
     out.withheld = {r: n for r, n in out.withheld.items() if n > 0}
     out.trimmed = {r: n for r, n in out.trimmed.items() if n > 0}
-    out.complete = (
-        all(leg.state == "searched" for leg in selected_legs(out.legs))
-        and all(s.state == "current" for s in out.sources)
-        and not out.connect_to_read
-        and not out.source_withheld
-        and not out.withheld
-        and past_complete is not False
-    )
+    out.complete = _complete(out) and past_complete is not False
     out.summary = summary_sentence(out, empty=empty, narrowed=narrowed)
     if view == "summary":
         _summary_view(out, vector_method)
     return out
+
+
+def _complete(cov: Coverage) -> bool:
+    """Whether what `cov` lists leaves its answer complete (`finish_coverage`)."""
+    return (
+        all(leg.state == "searched" for leg in selected_legs(cov.legs))
+        and all(s.state == "current" for s in cov.sources)
+        and not cov.connect_to_read
+        and not cov.source_withheld
+        and not cov.withheld
+    )
+
+
+def incomplete_for_audience_alone(cov: Coverage) -> bool:
+    """Whether the request's audience alone kept `cov`, a finished block, from complete:
+    the rule `finish_coverage` reads (`_complete`) fails on it and holds once the legs
+    read partly or skipped for the audience and the counts withheld for it
+    (`_AUDIENCE_COUNTS`) are left out. A count of the sources or notes the summary view or
+    a page left out (`sources_more`, `source_notes_more`) and a gap of a read at another
+    time (`finish_coverage`'s `past_complete`) are causes of their own."""
+    if cov.sources_more or cov.source_notes_more or cov.gaps:
+        return False
+    rest = cov.model_copy(
+        update={
+            "legs": [leg for leg in cov.legs if leg.reason != "audience"],
+            "withheld": {r: n for r, n in cov.withheld.items() if r not in _AUDIENCE_COUNTS},
+        }
+    )
+    return not _complete(cov) and _complete(rest)
 
 
 def present_coverage(

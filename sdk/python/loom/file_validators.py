@@ -363,12 +363,37 @@ def validation_paths(
     return _locations(query, paths[::-1] if request.reverse else paths)
 
 
-def _bindings(scope: ast.Module | ast.ClassDef | ast.FunctionDef) -> Counter[str]:
+def _defaults(args: ast.arguments) -> list[ast.expr]:
+    return [*args.defaults, *(d for d in args.kw_defaults if d is not None)]
+
+
+def _bindings(
+    scope: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
+    *,
+    namespace_only: bool = False,
+) -> Counter[str]:
     """Count writes in this namespace without visiting unrelated methods."""
     names: Counter[str] = Counter()
     pending: list[ast.AST] = list(ast.iter_child_nodes(scope))
     while pending:
         n = pending.pop()
+        if namespace_only:
+            # Default expressions run in this scope. Comprehension
+            # targets and lambda parameters belong to a nested scope.
+            if isinstance(n, ast.Lambda):
+                pending.extend(_defaults(n.args))
+                continue
+            if isinstance(n, ast.comprehension):
+                pending.append(n.iter)
+                pending.extend(n.ifs)
+                continue
+            if isinstance(n, ast.AnnAssign) and n.value is None:
+                # An annotation does not store a value, but Python evaluates
+                # the receiver or subscript of a non-name target.
+                if not isinstance(n.target, ast.Name):
+                    pending.append(n.target)
+                pending.append(n.annotation)
+                continue
         if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             names[n.name] += 1
             # Annotations can also execute in the containing scope.
@@ -384,14 +409,22 @@ def _bindings(scope: ast.Module | ast.ClassDef | ast.FunctionDef) -> Counter[str
                 )
                 if n.returns is not None:
                     pending.append(n.returns)
-                pending.extend(n.args.defaults)
-                pending.extend(d for d in n.args.kw_defaults if d is not None)
+                pending.extend(_defaults(n.args))
             continue
-        if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load):
-            names[n.id] += 1
-        elif isinstance(n, ast.Attribute) and not isinstance(n.ctx, ast.Load):
-            names[n.attr] += 1
-        elif isinstance(n, ast.arg):
+        # The context of a name or attribute has no children. Only the
+        # receiver expression of an attribute can contain further writes.
+        if isinstance(n, ast.Name):
+            if not isinstance(n.ctx, ast.Load):
+                names[n.id] += 1
+            continue
+        if isinstance(n, ast.Attribute):
+            if not namespace_only and not isinstance(n.ctx, ast.Load):
+                names[n.attr] += 1
+            pending.append(n.value)
+            continue
+        if isinstance(n, ast.Constant) or not n._fields:
+            continue
+        if isinstance(n, ast.arg):
             names[n.arg] += 1
         elif isinstance(n, ast.alias):
             names[n.asname or n.name.split(".")[0]] += 1
@@ -409,6 +442,7 @@ def _member(
     row: _Declaration,
     *,
     bindings: Callable[[ast.ClassDef], Counter[str]] = _bindings,
+    allow_property: bool = False,
 ) -> tuple[ast.ClassDef, ast.FunctionDef] | None:
     owner = next((n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == cls.name), None)
     if not owner or bindings(owner)[row.name] != 1:
@@ -418,8 +452,18 @@ def _member(
     )
     if not fn or fn.args.posonlyargs or not fn.args.args or fn.args.args[0].arg != "self":
         return None
+    if owner.decorator_list or (
+        fn.decorator_list
+        and not (
+            allow_property
+            and len(fn.decorator_list) == 1
+            and _name(fn.decorator_list[0]) == "property"
+            and not bindings(owner)["property"]
+        )
+    ):
+        return None
     for node, expected in ((owner, cls), (fn, row)):
-        if node.decorator_list or (node.lineno, node.end_lineno) != (expected.start, expected.end):
+        if (node.lineno, node.end_lineno) != (expected.start, expected.end):
             return None
     if any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(fn)) or any(
         isinstance(n, (ast.Return, ast.Raise)) for n in fn.body[:-1]

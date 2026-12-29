@@ -118,6 +118,7 @@ _stt_jobs: Any = None
 _stt_audio_seconds: Any = None
 _document_purge: Any = None
 _rolling_documents: Any = None
+_rolling_decisions_stamped: Any = None
 _unshare_bound_missed: Any = None
 _ontology_refs_owed: Any = None
 _ontology_lease_wait: Any = None
@@ -142,6 +143,7 @@ _source_pass_records: Any = None
 _source_hint_events: Any = None
 _source_hint_turns: Any = None
 _source_unread_items: Any = None
+_observed_listing_requests: Any = None
 _source_qualification: Any = None
 _source_clock_lag: Any = None
 _mode_advice: Any = None
@@ -242,6 +244,8 @@ _embed_calls_saved: Any = None
 _listing_tokens: Any = None
 _mcp_requests: Any = None
 _knowledge_windows: Any = None
+_content_sync_write_seconds: Any = None
+_content_vector_lag_seconds: Any = None
 _mining_held: Any = None
 _decision_mining_spend: Any = None
 _tier_held: Any = None
@@ -753,6 +757,7 @@ def _init_document_instruments(meter: Any) -> None:
     _init_discussion_instruments(meter)
     _init_stt_instruments(meter)
     _init_knowledge_window_instruments(meter)
+    _init_content_writer_instruments(meter)
     _init_mining_held_instruments(meter)
     _init_tier_held_instruments(meter)
 
@@ -891,7 +896,7 @@ def _init_catalog_instruments(meter: Any) -> None:
     mode advice."""
     global _catalog_lint_findings, _catalog_requests, _source_clock_lag, _source_qualification
     global _mode_advice, _source_pass_records, _source_hint_events, _source_hint_turns
-    global _source_unread_items
+    global _source_unread_items, _observed_listing_requests
     _catalog_lint_findings = meter.create_counter(
         name="loom.catalog.lint.findings",
         description="Findings the source card lint made of a card write, by rule and action "
@@ -930,6 +935,13 @@ def _init_catalog_instruments(meter: Any) -> None:
         description="Items the complete full listings of document sources saw and did not "
         "read, by reason, added once a listing is recorded",
         unit="1",
+    )
+    _observed_listing_requests = meter.create_counter(
+        name="loom.knowledge.observed_listing_requests",
+        description="Requests observed sources' listing passes sent through their presenters' "
+        "own accounts, by kind: each listing's pages and the lookups an incomplete one took, "
+        "added once the sync pass publishes",
+        unit="{request}",
     )
     _source_qualification = meter.create_counter(
         name="loom.source.qualification",
@@ -1005,7 +1017,7 @@ def _init_revalidation_instruments(meter: Any) -> None:
     _revalidation = meter.create_counter(
         name="loom.knowledge.revalidation",
         description="Revalidation pass outcomes by kind: checked, changed, gone, moved, "
-        "skipped, partial, error",
+        "skipped, retired, relocated, held, partial, error",
         unit="1",
     )
     _change_requests_written = meter.create_counter(
@@ -1044,9 +1056,9 @@ def _init_document_purge_instruments(meter: Any) -> None:
 
 
 def _init_rolling_instruments(meter: Any) -> None:
-    """The instrument of the copies a rolling source's turns derive again and its
-    governance leg removes."""
-    global _rolling_documents
+    """The instruments of the copies a rolling source's turns derive again and its
+    governance leg removes, and of the decision edges the leg stamps."""
+    global _rolling_documents, _rolling_decisions_stamped
     _rolling_documents = meter.create_counter(
         name="loom.knowledge.rolling.documents",
         description="Copies of rolling sources by outcome: rederived (a sync turn fetched, "
@@ -1055,6 +1067,14 @@ def _init_rolling_instruments(meter: Any) -> None:
         "purged_unrederived (the governance pass removed a live copy at its window less a "
         "day, none derived again), expired_retired (it removed a retired copy at that age), "
         "versions_purged (it purged the older versions below a newer copy)",
+        unit="1",
+    )
+    _rolling_decisions_stamped = meter.create_counter(
+        name="loom.knowledge.rolling.decisions_stamped",
+        description="Decision edges citing a rolling source that the governance pass stamped "
+        "with the removal cause rolling_expired, for the decision cascade to purge their "
+        "decisions before the copy's window ends: each once the copy revision it cites is due, "
+        "or, while a process of an older build may still write, every edge once a window",
         unit="1",
     )
 
@@ -1645,6 +1665,24 @@ def _init_knowledge_window_instruments(meter: Any) -> None:
         name="loom.knowledge.windows",
         description="Document windows of each stored document version, by content class",
         unit="1",
+    )
+
+
+def _init_content_writer_instruments(meter: Any) -> None:
+    """The clocks of a content namespace's writes: a synchronous write's answer, and each
+    batch that commits a new version's vectors."""
+    global _content_sync_write_seconds, _content_vector_lag_seconds
+    _content_sync_write_seconds = meter.create_histogram(
+        name="loom.knowledge.content_writer.sync_write_seconds",
+        description="Seconds a synchronous content write took to its answer, forwarding and "
+        "an error's answer included, by outcome",
+        unit="s",
+    )
+    _content_vector_lag_seconds = meter.create_histogram(
+        name="loom.knowledge.content_writer.vector_lag_seconds",
+        description="Seconds from a content version's write to each writer batch that "
+        "committed vectors of it under the serving model, one sample a version a batch",
+        unit="s",
     )
 
 
@@ -3164,8 +3202,10 @@ def record_coverage(op: str, cov: Coverage) -> None:
     `op` whose coverage is not complete: `leg_<state>` for a selected leg not searched
     (`leg_not_ready` for one not ready yet), `source_<state>` for a source not current,
     `connect_to_read` and `source_withheld` for a source that served the caller nothing,
-    `withheld_<reason>` for copies left out. Labels are bounded: the op is one of the
-    search ops, the reasons come from the coverage vocabularies. Never raises."""
+    `sources_more` and `source_notes_more` for such sources the block counts and does
+    not list, `withheld_<reason>` for copies left out. Labels are bounded: the op is one
+    of the search ops, the reasons come from the coverage vocabularies and the block's
+    two count fields. Never raises."""
     if _search_coverage_incomplete is None or cov.complete:
         return
     try:
@@ -3205,11 +3245,18 @@ def record_search_collapsed(folded: Mapping[str, int]) -> None:
 
 
 def coverage_reasons(cov: Coverage) -> list[str]:
-    """Why `cov` is not complete, each reason once, in the block's order."""
+    """Why `cov` is not complete, each reason once, in the block's order. A block that
+    counts sources it does not list (`sources_more` above zero, `source_notes_more`
+    above zero) counts under the field's name, since a count holds neither a source's
+    state nor the kind of its note. A first answer whose summary view cut its sources
+    or its source notes to a count counts under the same two names as a page that
+    restates them for the answer it continues."""
+    counts = ("sources_more", "source_notes_more")
     reasons = [
         *(_leg_reason(leg) for leg in selected_legs(cov.legs) if leg.state != "searched"),
         *(f"source_{source.state}" for source in cov.sources if source.state != "current"),
         *(reason for reason in get_args(NoteReason) if getattr(cov, reason)),
+        *(count for count in counts if (getattr(cov, count) or 0) > 0),
         *(f"withheld_{reason}" for reason, n in cov.withheld.items() if n > 0),
     ]
     return list(dict.fromkeys(reasons))
@@ -3410,10 +3457,11 @@ def record_security_canary_check(check: str, result: str) -> None:
         pass
 
 
+@public_only
 def record_outbound_screen_verdict(verdict: str, kinds: Sequence[str]) -> None:
     """One outbound screen's verdict: one tick of `loom.outbound_screen.verdicts` per
     span kind it found, `kinds` each named once (`none` for a pass). No org, never a term.
-    Never raises."""
+    A screen of a mirrored answer's text is not counted (`public_only`). Never raises."""
     try:
         if _outbound_screen_verdicts is not None:
             for kind in kinds:
@@ -3422,9 +3470,11 @@ def record_outbound_screen_verdict(verdict: str, kinds: Sequence[str]) -> None:
         pass
 
 
+@public_only
 def record_outbound_screen_unavailable(reason: str) -> None:
     """One outbound screen that could not run: `loom.outbound_screen.unavailable`, by its
-    reason. Never raises."""
+    reason, which can follow the text's length. A screen of a mirrored answer's text is not
+    counted (`public_only`). Never raises."""
     try:
         if _outbound_screen_unavailable is not None:
             _outbound_screen_unavailable.add(1, attributes={"reason": reason})
@@ -4152,6 +4202,17 @@ def record_mode_advice(event: str, n: int = 1) -> None:
 
 
 @public_only
+def record_observed_listing_requests(kind: str, count: int) -> None:
+    """Add `count` requests observed sources of `kind` sent through their presenters' own
+    accounts. No org, namespace, source or person. Never raises."""
+    try:
+        if _observed_listing_requests is not None and count > 0:
+            _observed_listing_requests.add(count, attributes={"kind": kind})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_source_clock_lag(clock: str, seconds: float) -> None:
     """Record how far one clock of a source lagged at a catalogue refresh. `clock`: content
     or deletion, the clocks with a time outside a private scope. No org or source; a
@@ -4179,8 +4240,10 @@ def record_store_check(*, mode: str, verdict: str) -> None:
 @public_only
 def record_revalidation(kind: str, outcomes: Mapping[str, int]) -> None:
     """Add one revalidation pass's counts by outcome: copies checked, changed, gone,
-    moved and skipped, and a pass that ended partial or with an error. `kind`: the
-    source kind, cut at 32 characters. No org, source or address. Never raises."""
+    moved and skipped, the gone ones it retired, the moved ones whose old address it
+    retired (relocated) and those whose retirement waits on the legal holds (held), and a
+    pass that ended partial or with an error. `kind`: the source kind, cut at 32
+    characters. No org, source or address. Never raises."""
     try:
         if _revalidation is None:
             return
@@ -4286,6 +4349,16 @@ def record_rolling(
         ):
             if n:
                 _rolling_documents.add(n, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_rolling_decisions_stamped(n: int) -> None:
+    """`n` ticks of `loom.knowledge.rolling.decisions_stamped`. Never raises."""
+    if _rolling_decisions_stamped is None or n <= 0:
+        return
+    try:
+        _rolling_decisions_stamped.add(n)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -5261,6 +5334,27 @@ def record_knowledge_windows(content_class: str, n: int) -> None:
         return
     try:
         _knowledge_windows.add(n, attributes={"content_class": content_class})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_content_sync_write(seconds: float, outcome: str) -> None:
+    """A synchronous content write's time to its answer: `outcome` `answered` (each
+    document written or refused) or `error` (the call raised)."""
+    if _content_sync_write_seconds is None:
+        return
+    try:
+        _content_sync_write_seconds.record(max(seconds, 0.0), attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_content_vector_lag(seconds: float) -> None:
+    """The time from a content version's write to a batch that committed vectors of it."""
+    if _content_vector_lag_seconds is None:
+        return
+    try:
+        _content_vector_lag_seconds.record(max(seconds, 0.0))
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

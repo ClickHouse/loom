@@ -59,6 +59,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.chunks",
             "loom.code_hnsw",
             "loom.code_hnsw_staging",
+            "loom.content_term_stats",
             "loom.conversation_embeddings",
             "loom.conversations_hnsw",
             "loom.conversations_hnsw_staging",
@@ -207,6 +208,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.agent_events_private",
             "loom.agent_turn_usage",
             "loom.audit_log",
+            "loom.citation_credits",
             "loom.compliance_exports",
             "loom.consolidation_runs",
             "loom.document_mark_events",
@@ -369,6 +371,16 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.principal_groups",
             "loom.sql_access",
         }
+    ),
+    "a person's presents of their own connected account to an observed source: the "
+    "manifest lists the source to register again, and each person presents to it again on "
+    "the target by their own act, after its notice": frozenset(
+        {"loom.knowledge_source_presenters"}
+    ),
+    "what each presenter's own account listed for an observed source, and the presenter "
+    "sets its copies name: the target's listing pass lists every presenter again once they "
+    "present there, and writes each set again": frozenset(
+        {"loom.knowledge_presenter_listing", "loom.knowledge_presenter_sets"}
     ),
     "a decision's review records, each naming its reviewer: a carried decision keeps its "
     "attestation (`verified_by`), which the target folds as its confirmation while it holds "
@@ -599,9 +611,10 @@ _PG_OUTSIDE: dict[str, frozenset[str]] = {
     ),
     "the source deployment's own record of an org: its cell row, sign-in connections, SCIM "
     "tokens and token issuers, which the target org keeps for itself, its authority "
-    "migration and the evidence of its erasures": frozenset(
+    "migration, its moves between cells and the evidence of its erasures": frozenset(
         {
             "loom.authority_mover_scopes",
+            "loom.cell_move_units",
             "loom.erased_documents",
             "loom.erased_memories",
             "loom.erased_messages",

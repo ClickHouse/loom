@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope, pg
+from server.core import label_scope, org_registry, pg
 from server.core.errors import ValidationError
 from server.core.schema import table_rebuild
 from server.erasure.store import exports
@@ -718,6 +718,35 @@ async def test_a_namespace_with_no_window_keeps_its_heads(
     pass_context.begin("w")
     await thread_retention.walk(None, batch=10, until=float("inf"))
     assert {(o, n) for o, n, _ in retention["expired"]} == {("a", "x"), ("b", "z")}
+
+
+async def test_the_walk_passes_by_an_org_a_move_fences_and_keeps_a_held_orgs_window(
+    retention: dict[str, Any],
+) -> None:
+    """Fails when the walk reads the heads of an org a move lists `moving`: the fence would
+    refuse their delete, and the knowledge retention pass would fail while the move
+    lasts."""
+
+    def tenancy(org: str, state: str, seq: int) -> dict[str, Any]:
+        return {
+            "kind": "tenancy",
+            "org": org,
+            "state": state,
+            "peer_cell": "eu-2",
+            "peer_host": "eu-2.example",
+            "change_seq": seq,
+        }
+
+    # `a` is moving; `b`'s move ended with it held again.
+    rows = [tenancy("a", "moving", 1), tenancy("b", "moving", 2), tenancy("b", "held", 3)]
+    org_registry.apply(org_registry.RegistryRead(None, frozenset(), 0, rows, False))
+    window = await thread_retention.windows(None)
+    assert window is not None
+    assert (window("a", "x"), window("a", "y"), window("b", "z")) == (0, 0, 7)
+    pass_context.begin("w")
+    out = await thread_retention.walk(None, batch=10, until=float("inf"))
+    assert [(o, n) for o, n, _, _ in retention["aged"]] == [("b", "z")]
+    assert {(o, n) for o, n, _ in retention["expired"]} == {("b", "z")} and not out.part_way
 
 
 async def test_with_no_window_anywhere_the_walk_ends_reading_no_head(

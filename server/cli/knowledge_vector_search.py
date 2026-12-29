@@ -16,7 +16,8 @@ so a dry run whose answer ignored any of them ends with the not-applied line and
 one load balancer the apply can still reach such a server after another answered the dry
 run, so an apply whose answer ignored either field says where the server applied the
 method instead and exits 1. `status --class` read by a server that ignored the class
-exits 1 the same way. With `--json` each command prints the op's answer.
+exits 1 the same way. With `--json` each command prints the op's answer, and `report
+--all` the pages as one document with every page's notes.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Context
 from typing import Any, Final
 
 from server.cli._client import (
@@ -47,17 +48,19 @@ from server.cli.knowledge_source import (
     _principal,
     no_route,
 )
+from server.core.numbers import percent
 from server.core.vectors.index.classes import DERIVED_SCOPE, VECTOR_CLASSES
 from server.knowledge.api.models_vector_search import VectorSearchReportInput
 from server.knowledge.domain.vector_search_option import (
     MIRROR_SCOPE,
     NOTHING_TO_SET,
     REASON_DEFAULT_NOT_BUILT,
+    REASON_DISABLED,
     binding_text,
     duration_text,
     no_recommendation,
-    percent,
     size,
+    whole,
 )
 
 REPORT_OP: Final = "knowledge.vector_search_report"
@@ -74,18 +77,21 @@ FALLBACK_WORDS: Final = {"copy": "coded copy", "exact": "exact scan"}
 _NOTHING: Final = NOTHING_TO_SET.replace("a fallback", "--fallback")
 # A dry run's fallback cost when the server could not read the last day's searches.
 _COST_UNREAD: Final = "its cost could not be read."
-# A scope's phase as the status line prints it.
+# A cost figure's three significant digits, a half rounded up as the dashboard's are.
+_FIGURE: Final = Context(prec=3, rounding=ROUND_HALF_UP)
+# A scope's phase in the dashboard's words, which the status line prints with a lower-case
+# first letter; frontend/src/lib/vectorStatusProgress.fixture.json holds the same words.
 PHASE_TEXT: Final = {
-    "ready": "ready",
-    "queued": "queued",
-    "building": "building",
-    "verifying": "verifying",
-    "held": "held",
-    "failed": "failed",
-    "backfilling": "backfilling",
-    "clustering": "clustering",
-    "warming": "warming",
-    "below_minimum": "below minimum",
+    "ready": "Ready",
+    "queued": "Waiting for a build slot",
+    "building": "Building",
+    "verifying": "Verifying recall",
+    "held": "Held",
+    "failed": "Build failed",
+    "backfilling": "Backfilling",
+    "clustering": "Clustering",
+    "warming": "Loading on replicas",
+    "below_minimum": "Below the graph minimum",
 }
 # How the server counted the loaded bytes.
 _COUNTED_BY: Final = {"observed": " (observed)", "block_capacity": " (block model)"}
@@ -145,9 +151,8 @@ def register_knowledge_vector_search_cli(ksub: Any) -> None:
         default="",
         help="The scope: '' for the whole namespace (default), private or shared for "
         "memory, agent:<agent> for one agent's conversations, derived for the namespace's "
-        "derived shadow (exact or codes_first for documents and conversations; memory's "
-        "follows the memory scan), mirror for the namespace's mirrored sources, which "
-        "take no method",
+        "derived shadow (exact or codes_first, and ivf for documents and memory), mirror "
+        "for the namespace's mirrored sources, which take no method",
     )
     p_set.add_argument("--apply", action="store_true", help="Set the method after the dry run")
     p_set.add_argument("--json", action="store_true", help="Print the op's answer as JSON")
@@ -195,22 +200,41 @@ def scope_name(scope: dict[str, Any]) -> str:
     return scope.get("label") or scope.get("scope") or "whole namespace"
 
 
+def follows_unbuilt(scope: dict[str, Any]) -> bool:
+    """Whether a scope follows a class default that no build reads, as the server's
+    reason says (`default_not_built`): its phase may say `queued`, yet nothing begins
+    until the method is set for it. A default whose build is coming (a graph the
+    discovery queued, or one that waits for its back-fill or budget room) is not, nor is
+    a default while every index is switched off (`disabled`), a reason that says only
+    that (`no_build_coming`). The dashboard's `followsUnbuilt` is tested against the same
+    scopes."""
+    return scope.get("source") == "default" and scope.get("reason") == REASON_DEFAULT_NOT_BUILT
+
+
+def no_build_coming(scope: dict[str, Any]) -> bool:
+    """Whether no build moves the scope on: it follows a default no build reads
+    (`follows_unbuilt`), or every index is switched off (the reason `disabled`), which
+    leaves a graph or clusters in the phase their rows hold, `queued`, `building` or
+    `ready`. The dashboard's `noBuildComing` is tested against the same scopes."""
+    return follows_unbuilt(scope) or scope.get("reason") == REASON_DISABLED
+
+
 def scope_line(scope: dict[str, Any]) -> str:
     """`<scope>: configured <m>; serving <m>[, <n> clusters][; <phase>[ <p>%]][; fallback
-    <f>]`, the fallback on a documents scope whose method is `hnsw`, set or the class
-    default, the one method it applies to. A scope that follows the class default gets
-    no build until its method is set for it, so its line names no phase: the server's
-    sentence below it says why."""
+    <f>]`, the clusters of an `ivf` that serves, as the dashboard's `servingText` counts
+    them, and the fallback on a documents scope whose method is `hnsw`, set or the class
+    default, the one method it applies to. A scope no build moves on (`no_build_coming`)
+    names no phase: its sentence under the line says why it is scanned, as the
+    dashboard's state does."""
     serving = scope["serving"]
-    if scope.get("clusters"):
+    if serving == "ivf" and scope.get("clusters"):
         serving += f", {scope['clusters']:,} clusters"
     line = f"{scope_name(scope)}: configured {scope['configured']}; serving {serving}"
-    if scope.get("reason") == REASON_DEFAULT_NOT_BUILT:
-        return line
-    phase = PHASE_TEXT.get(scope["phase"], scope["phase"])
-    if scope.get("progress") is not None:
-        phase += f" {scope['progress']}%"
-    line = f"{line}; {phase}"
+    if not no_build_coming(scope):
+        word = PHASE_TEXT.get(scope["phase"], scope["phase"])
+        line += f"; {word[:1].lower()}{word[1:]}"
+        if scope.get("progress") is not None:
+            line += f" {scope['progress']}%"
     if scope.get("fallback") and scope["configured"] == "hnsw":
         line += f"; fallback {scope['fallback']}"
     return line
@@ -270,7 +294,7 @@ def _table_line(scope: dict[str, Any]) -> str:
     if not figures:
         return f"Index table: {table}." if table else ""
     held = f"{figures['parts']:,} of {figures['budget']:,} parts"
-    share = f"your organization holds {figures['share']:.0%} of its share"
+    share = f"your organization holds {percent(figures['share'])}% of its share"
     if table:
         return f"Index table: {table} ({held}; {share})."
     return f"Index table: not placed yet; {figures['table']} holds {held}; {share}."
@@ -318,8 +342,8 @@ def threshold_line(scope: dict[str, Any]) -> list[str]:
     else:
         head = (
             f"threshold {state}{', not helping' if not_helping else ''}: {text}; projected "
-            f"p95 {held['projected_p95_ms']:,.0f} ms, {held['cpu_ms_per_search']:,.0f} ms CPU "
-            "per search"
+            f"p95 {whole(held['projected_p95_ms']):,} ms, {whole(held['cpu_ms_per_search']):,} "
+            "ms CPU per search"
         )
     if recommended:
         return [f"{head} (recommended {', '.join(recommended)})"]
@@ -354,11 +378,12 @@ def budget_line(out: dict[str, Any]) -> list[str]:
     held = out.get("org_budget")
     if not held:
         return []
-    if held.get("memory_share") is None:
-        return ["Organization budget use: index memory budget switched off"]
-    line = f"Organization budget use: memory {held['memory_share']:.0%}"
+    memory = held.get("memory_share")
+    line = "Organization budget use: " + (
+        "index memory budget switched off" if memory is None else f"memory {percent(memory)}%"
+    )
     if held.get("parts_share") is not None:
-        line += f", parts {held['parts_share']:.0%}"
+        line += f", parts {percent(held['parts_share'])}%"
     return [line]
 
 
@@ -398,12 +423,13 @@ def _cmd_status(args: argparse.Namespace) -> int:
 
 def figure(n: float) -> str:
     """A cost figure as the dashboard prints it: a whole number with separators from
-    1,000 up, else three significant digits, never in exponent form. The branch is taken
-    on the rounded figure, so 999.6 prints as 1,000."""
-    rounded = Decimal(f"{n:.3g}")
+    1,000 up, else three significant digits, never in exponent form. Both round the
+    float's exact value half up, where a format spec rounds a half to even, and the
+    branch is taken on the rounded figure, so 999.6 prints as 1,000."""
+    rounded = _FIGURE.create_decimal_from_float(n)
     if rounded >= 1000:
-        return f"{n:,.0f}"
-    return format(rounded, "f")
+        return f"{whole(n):,}"
+    return format(rounded.normalize(), "f")
 
 
 def fallback_cost_line(fallback: str, cost: dict[str, Any] | None) -> str:
@@ -414,7 +440,7 @@ def fallback_cost_line(fallback: str, cost: dict[str, Any] | None) -> str:
     if cost is None:
         return f"{head} {_COST_UNREAD}"
     return (
-        f"{head} {cost['share']:.0%} of {figure(cost['searches_per_second'])} searches a "
+        f"{head} {percent(cost['share'])}% of {figure(cost['searches_per_second'])} searches a "
         f"second, {figure(cost['cpu_seconds_per_search'])} CPU seconds each, "
         f"{figure(cost['cpu_seconds_per_second'])} CPU seconds a second ({cost['source']})."
     )
@@ -444,13 +470,13 @@ def dry_run_lines(dry: dict[str, Any], fallback: str | None = None) -> list[str]
     if dry.get("p95_ms") is not None:
         cpu = dry.get("cpu_ms_per_search")
         lines.append(
-            f"Search p95: {dry['p95_ms']:,.0f} ms"
-            + (f"; CPU per search: {cpu:,.0f} ms" if cpu is not None else "")
+            f"Search p95: {whole(dry['p95_ms']):,} ms"
+            + (f"; CPU per search: {whole(cpu):,} ms" if cpu is not None else "")
         )
     if dry.get("org_share") is not None:
-        lines.append(f"Organization share of loaded memory: {dry['org_share']:.0%}")
+        lines.append(f"Organization share of loaded memory: {percent(dry['org_share'])}%")
     if dry.get("deployment_share") is not None:
-        lines.append(f"Deployment share of loaded memory: {dry['deployment_share']:.0%}")
+        lines.append(f"Deployment share of loaded memory: {percent(dry['deployment_share'])}%")
     if dry.get("clusters") is not None:
         lines.append(f"Clusters: {dry['clusters']:,}")
     if fallback:
@@ -605,8 +631,8 @@ def _report_rows(rank: int | None, e: dict[str, Any]) -> list[str]:
     )
     figures = (
         f"      scan CPU {percent(e['scan_cpu_share'])}%; projected p95 "
-        f"{e['projected_p95_ms']:,.0f} ms, {e['cpu_ms_per_search']:,.0f} ms CPU per search; "
-        f"filtered {'—' if filtered is None else f'{percent(filtered)}%'}"
+        f"{whole(e['projected_p95_ms']):,} ms, {whole(e['cpu_ms_per_search']):,} ms CPU per "
+        f"search; filtered {'—' if filtered is None else f'{percent(filtered)}%'}"
     )
     recommended = e.get("recommended") or []
     if not recommended:
@@ -614,7 +640,7 @@ def _report_rows(rank: int | None, e: dict[str, Any]) -> list[str]:
         return [head, figures, f"      {why}"]
     advice = f"      recommended {', '.join(recommended)}"
     if cost := e.get("cost"):
-        minutes = max(1, round(cost["build_seconds"] / 60))
+        minutes = max(1, whole(cost["build_seconds"] / 60))
         advice += (
             f" ({recommended[0]}: {size(cost['memory_bytes'])} loaded, about {minutes:,} min "
             "to build)"
@@ -659,6 +685,25 @@ def _report_page(
     return out
 
 
+def _merged(pages: list[dict[str, Any]]) -> dict[str, Any]:
+    """The pages `--all` read as one document: their entries in order, the last page's
+    pass and share, and every page's `degraded` and `ignored_args` entries, sorted and
+    once each. As in one page's answer, each key is there only when a page holds an
+    entry, so a script tests for it. The op's input refuses an unknown key, so a page's
+    `ignored_args` names only a request header the server did not honour, with no guess
+    in `did_you_mean`."""
+    last = pages[-1]
+    merged: dict[str, Any] = {
+        "entries": [e for page in pages for e in page.get("entries") or []],
+        "last_pass_at": last.get("last_pass_at"),
+        "report_share": last.get("report_share"),
+    }
+    for key in ("degraded", "ignored_args"):
+        if held := sorted({str(n) for page in pages for n in page.get(key) or []}):
+            merged[key] = held
+    return merged
+
+
 def _cmd_report(args: argparse.Namespace) -> int:
     # Its own call: `_call` sends a namespace, which the op refuses, and makes one call.
     org: str | None = None
@@ -683,15 +728,12 @@ def _cmd_report(args: argparse.Namespace) -> int:
         cursor = out.get("next_cursor")
         if not (args.all and cursor):
             break
-    last = pages[-1]
-    merged = {
-        "entries": [e for page in pages for e in page.get("entries") or []],
-        "last_pass_at": last.get("last_pass_at"),
-        "report_share": last.get("report_share"),
-        "degraded": sorted({str(d) for page in pages for d in page.get("degraded") or []}),
-    }
+    merged = _merged(pages)
     if args.json:
-        print(json.dumps(merged if args.all else last, indent=2, sort_keys=True))
+        print(json.dumps(merged if args.all else pages[-1], indent=2, sort_keys=True))
     else:
         _show_report(merged, args, org, cursor)
+        # The state line words the report's own partial reads; the notes name every
+        # part a page could not read, those included.
+        print_notes(*pages)
     return 0

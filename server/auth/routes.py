@@ -16,7 +16,7 @@ import jwt as pyjwt
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from server.auth import authz, bot_flags, namespace_labels, reach, sharing
+from server.auth import agents, authz, bot_flags, namespace_labels, reach, sharing
 from server.auth.bearer import auth_unavailable, bearer_token, refused_acting_for
 from server.auth.ceiling_access import ceiling_access as read_ceiling_access
 from server.auth.context import reads_past_claims
@@ -108,7 +108,9 @@ async def v1_jwks() -> dict[str, object]:
 
 
 @auth_router.get("/v1/whoami")
-async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, Any]:
+async def whoami(
+    request: Request, ceiling_access: bool = False, delegation: bool = False
+) -> dict[str, Any]:
     """Service-account self-introspection.
 
     When the request carries a valid bearer token, returns the verified
@@ -182,6 +184,10 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, An
     `memory.pin` with `private: true`): `available`, and when it is false `why`
     (`no_person`, `no_reach`, `no_sign_in` or `rollout`) and in `fix` what is missing and
     the step; null when a read it needs fails.
+    `delegation`: for a bot's own token (`agents.root_bot`) that sends
+    `?delegation=true`, its registration for consented delegation as
+    `delegation.consent_link` checks it (`_delegation_registration`); any other caller
+    gets no such key, whatever it sends.
     When no token is present (auth_required=False dev mode), returns
     {"authenticated": false}.
     Every answer is `route_models.WhoamiAnswer`, whose fields are pinned at its contract
@@ -270,12 +276,7 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, An
     if info.subject.startswith("sa:"):
         body["flags"] = bot_flags.flags_out(info.bot_flags, row=False)
     if acting is not info:  # the header applied: a trusted caller acts for `acting`
-        try:
-            held = await sharing.holds_own_grant(acting.org, acting.subject, info.namespaces)
-        except Exception:  # noqa: BLE001 — unknown is answered as unknown, never as true
-            held = None
-        body["holds_own_grant"] = held
-        body["acted_for_active"] = await _acted_for_active(acting)
+        body.update(await _acting_for(info, acting))
     if ceiling_access and info.subject in settings.trusted_callers_set:
         body["ceiling_access"] = await _ceiling_access(info)
     if read_as.mode == "delegated":  # the person's consent the bot reads under
@@ -299,6 +300,8 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, An
     if pinned or info.read_scope in ("own_user", "own_session"):
         body["read_scope"] = "own_session" if info.read_scope == "own_session" else "own_user"
         body["read_user_pinned"] = pinned
+    if delegation and (bot := agents.root_bot(acting)):
+        body["delegation"] = await _delegation_registration(info.org, bot)
     # The pinned answer (`server.operations.route_contracts`): a key or a type the model
     # does not declare fails here, before any client reads it.
     return WhoamiAnswer.answered(body)
@@ -314,6 +317,46 @@ async def _private_notes(acting: AuthInfo) -> dict[str, object] | None:
     except Exception as e:  # noqa: BLE001 — unknown is answered as unknown, never as available
         log.warning("whoami: private notes were not judged (%s)", type(e).__name__)
         return None
+
+
+async def _delegation_registration(org: str, bot: str) -> dict[str, object]:
+    """Whether bot `bot` of `org` may ask for consent links, as `delegation.consent_link`
+    checks it, each cause apart: the deployment can issue them (`deployment_enabled`:
+    delegation on and an address for the consent page, `consent.page_origin`), and the
+    bot's active row says `delegation: consented` (`registered`), with that row's
+    `redirect_uris`, which only the bot's own token is told. The row is read only while
+    the deployment can issue links. A row that cannot be read answers `unread` and not
+    registered, so a caller falls back as for a bot with no registration."""
+    from server.auth import consent
+
+    enabled = bool(settings.auth_delegation_enabled) and bool(consent.page_origin(org))
+    answer: dict[str, object] = {
+        "registered": False,
+        "deployment_enabled": enabled,
+        "redirect_uris": [],
+        "unread": False,
+    }
+    if not enabled:
+        return answer
+    try:
+        flags = await bot_flags.for_subject(org, bot)
+    except Exception as e:  # noqa: BLE001 — whoami must answer; an unread row registers nothing
+        log.warning("whoami: the bot's delegation registration was not read (%s)", type(e).__name__)
+        return {**answer, "unread": True}
+    if flags.delegation == "consented":
+        answer.update(registered=True, redirect_uris=list(flags.redirect_uris))
+    return answer
+
+
+async def _acting_for(info: AuthInfo, acting: AuthInfo) -> dict[str, object]:
+    """What trusted caller `info` is told of the subject `acting` it acts for: whether
+    that subject holds a grant of its own on a namespace of the caller's token (null when
+    unknown) and whether a call for it passes the acted-for check."""
+    try:
+        held = await sharing.holds_own_grant(acting.org, acting.subject, info.namespaces)
+    except Exception:  # noqa: BLE001 — unknown is answered as unknown, never as true
+        held = None
+    return {"holds_own_grant": held, "acted_for_active": await _acted_for_active(acting)}
 
 
 async def _acted_for_active(acting: AuthInfo) -> bool:

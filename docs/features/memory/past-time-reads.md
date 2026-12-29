@@ -843,14 +843,16 @@ the coverage sentence last.
 
 `memory.record.query` takes both time fields and reads the records' version history, not
 the current records. With `known_as_of` it returns the records the query with no time
-field returned at that record time. With `as_of` it returns, for each logical key, the
+field returned at that record time, so a record whose `valid_to` had passed by then is not
+among them, unless it is a requirement, hypothesis, experiment or decision record, which
+that query serves whatever its end. With `as_of` it returns, for each logical key, the
 record that applied at that world time: among the records that had started by then
-(`valid_at`, or the time the record was first written when it states none), the one
-first written last decides the key. It is served while it holds: its status is `active`
-or `superseded`, and its `valid_to` is empty or after the time asked. A time equal to
+(`valid_at`, or the time the record was first written when it states none), the one first
+written last decides the key. It is served while it holds: its status is `active` or
+`superseded`, and its `valid_to` is empty or after the time asked. A time equal to
 `valid_to` is outside the record. A `rejected` or tombstoned record that decides a key
-serves nothing, and no older record of the key comes back. A record written with no key
-is its own logical key. Filters and predicates select as they do with no time field.
+serves nothing, and no older record of the key comes back. A record written with no key is
+its own logical key. Filters and predicates select as they do with no time field.
 
 Each row is the version row chosen and carries `version`, `recorded_at`, `since`
 (`current`, `changed` or `deleted`) and `superseded_at`, and under `as_of` its

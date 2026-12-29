@@ -51,6 +51,7 @@ from server.operations.toolsets import (
     CONTEXT_TOOLSET,
     READ_ONLY_TOOLSETS,
     RECALL_TOOLSET,
+    analysis_disabled,
     hidden_from_mcp,
     resolve_toolset,
     toolset_parts,
@@ -143,13 +144,15 @@ def routes_writes(toolset: str | None) -> bool:
     return _has_router(parts) and not _reads_only(parts)
 
 
-def is_hidden(name: str) -> bool:
-    """Whether this deployment keeps the op named ``name`` off MCP, neither listed nor
-    callable: a hidden op, less the compiler-tier upload ops where
-    `mcp_code_upload_tools` serves them."""
+def is_hidden(name: str, *, on_assistant: bool = False) -> bool:
+    """The assistant has its own read roster. Disabled SQL stays off every roster."""
     from server.settings import settings
 
-    return hidden_from_mcp(name, code_upload_tools=settings.mcp_code_upload_tools)
+    if analysis_disabled(name):
+        return True
+    return not on_assistant and hidden_from_mcp(
+        name, code_upload_tools=settings.mcp_code_upload_tools
+    )
 
 
 def reachable(op: Operation, toolset: str | None) -> bool:
@@ -249,8 +252,8 @@ _EXAMPLES: tuple[tuple[str, str], ...] = (
 def loom_op_description(listed: Set[str], *, writes: bool, read_surface: bool = False) -> str:
     """`loom_op`'s text for a listing whose tool names are ``listed`` and whose
     `routes_writes` is ``writes``. ``read_surface``: the listing has a `context` part, so
-    the text routes counts of documents matching text to `insights.query` document sets
-    and facet breakdowns to `knowledge.query`, says issues and releases are read with the
+    the text routes document counts and facet breakdowns to `knowledge.query`,
+    says issues and releases are read with the
     typed tools, names the help call and gives a catalogue read as its example, with no
     memory example and no namespace sentence; the empty-result rule follows the example.
     It names no write op on either listing."""
@@ -259,8 +262,8 @@ def loom_op_description(listed: Set[str], *, writes: bool, read_surface: bool = 
         # compact keeps about the first 280 characters: the routing, the help call and the
         # example, which a first line past 224 characters pushes out
         return (
-            f"Run a Loom {kind} by its dotted name. Count text matches with insights.query "
-            "doc_sets, facet values with knowledge.query. Read issues and releases with "
+            f"Run a Loom {kind} by its dotted name. Count text matches and facet values "
+            "with knowledge.query. Read issues and releases with "
             'loom_search and loom_fetch. Help: {"op": "help", "query": "<words>"}.\n'
             'Example: {"op": "knowledge.catalog", "arguments": {}}. Prefer a listed tool when '
             f"one fits. {EMPTY_RESULT_RULE}"
@@ -515,6 +518,17 @@ _INSTEAD: dict[str, str] = {
     "person.alias_confirm": person_decision(
         "the person presses Confirm under Your email aliases in the dashboard's Settings → "
         "Connected accounts, then signs in with the alias"
+    ),
+    # A person presents their own connected account, from their own sign-in session.
+    "knowledge.source.presenter_set": person_decision(
+        "in the dashboard's Settings → Connected accounts, Present to, after reading the notice",
+        "the CLI's `loom call` with this operation from the person's own `loom login`",
+    ),
+    # An org admin consolidates registrations of one upstream from the dry run's list of
+    # who loses reach.
+    "knowledge.source.consolidate": person_decision(
+        "in the dashboard's Health → Sources → Duplicates, Consolidate…",
+        "the CLI's `loom call` with this operation, dry_run=true then the confirm",
     ),
     # The org's identity source is trusted by every source declaring org group evidence.
     "org.set_identity_source": person_decision(
@@ -936,6 +950,11 @@ _PERSON_FIELD_INSTEAD = {
         "teams, in the dashboard (Add a source, Private teams) or with `loom knowledge source "
         f"add --namespace <ns> --name <source> --private-teams-attested`. {_NO_WORKAROUND}"
     ),
+    "terms_attestation": (
+        "An org admin records a terms attestation, in the dashboard (Library → Sources → the "
+        "source → Record terms attestation) or with `loom knowledge source update --namespace "
+        f"<ns> --name <source> --terms-attestation <reference>`. {_NO_WORKAROUND}"
+    ),
     "classification": (
         "A person restricts a namespace over HTTP, with `loom namespace set <namespace> "
         f"classification=restricted --apply`. {_NO_WORKAROUND}"
@@ -974,6 +993,14 @@ _PERSON_FIELD_INSTEAD = {
         'name=<source> group_evidence:=\'{"mode": "org"}\' dry_run:=true`, then the same '
         "call with `preview_sha256=<hash>` in place of `dry_run:=true` (the SDK CLI). Tell the "
         f"user which evidence to set. {_NO_WORKAROUND}"
+    ),
+    "audience_admission": (
+        "A namespace admin enrols a bot on a source and binds it to group audiences on their "
+        "own sign-in, in the dashboard (the source's Access → Answer in team channels) or "
+        "with `loom knowledge source update --namespace <ns> --name <source> "
+        "--audience-admission <bot>=group:<id>@<conversation> --dry-run`, then the same "
+        "command with `--preview-sha256 <hash>` in place of `--dry-run`. Tell the user "
+        f"which bot, group and conversation to bind. {_NO_WORKAROUND}"
     ),
     "delete_documents": (
         "A person removes a source's documents for good, which cannot be restored: in the "

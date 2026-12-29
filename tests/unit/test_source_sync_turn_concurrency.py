@@ -1,6 +1,7 @@
 """The mirrored phase of a sync pass: up to `knowledge_source_worker_turn_concurrency`
 worker copy turns at once, in the order the sources were last synced, a native mirrored
-source's turn alone, and the pass's archive import leg time shared with the rest."""
+source's turn alone, an observed source's started past the document bound, and the pass's
+archive import leg time shared with the rest."""
 
 from __future__ import annotations
 
@@ -15,15 +16,22 @@ import pytest
 
 from server.code.app.index.pass_budget import PassBudget
 from server.knowledge.app import source_sync, sources_queue
+from server.knowledge.domain.sources import MIRRORED_ACCESS, OBSERVED_ACCESS
 from server.llm import customer
 from server.memory.domain.provenance import pipeline_actor_var
 from server.settings import settings
 from server.workers import pass_context
 
 
-def _src(name: str, namespace: str = "team") -> Any:
+def _src(name: str, namespace: str = "team", **more: Any) -> Any:
     return SimpleNamespace(
-        org="org", namespace=namespace, name=name, kind="notion", source_id=name, connection_id=""
+        org="org",
+        namespace=namespace,
+        name=name,
+        kind="notion",
+        source_id=name,
+        connection_id="",
+        **({"access": MIRRORED_ACCESS} | more),
     )
 
 
@@ -137,7 +145,7 @@ async def test_mirrored_turns_spend_the_pass_s_archive_leg_time(monkeypatch) -> 
 
 
 def _of(org: str, namespace: str, name: str) -> Any:
-    return SimpleNamespace(org=org, namespace=namespace, name=name)
+    return SimpleNamespace(org=org, namespace=namespace, name=name, access=MIRRORED_ACCESS)
 
 
 async def _run_sources(sources: list[Any], synced: dict[str, str] | None = None) -> None:
@@ -209,6 +217,24 @@ async def test_a_native_turn_past_the_document_bound_is_skipped(monkeypatch) -> 
     monkeypatch.setattr(settings, "knowledge_source_mirror_documents_per_pass", 0)
     await _run(["w0", "n1", "w2"])
     assert turns.started == ["w0", "w2"]
+
+
+@pytest.mark.asyncio
+async def test_an_observed_turn_starts_past_the_document_bound(monkeypatch) -> None:
+    """Its listings and lists spend none of the bound; only its fetches wait for room."""
+    turns = _phase(monkeypatch, 2)
+    monkeypatch.setattr(settings, "knowledge_source_mirror_documents_per_pass", 0)
+    started = time.monotonic()
+    await source_sync._sync_mirrored(
+        [
+            _src("n1"),
+            _src("n2", access=OBSERVED_ACCESS, credential_mode="shared", worker_history=None),
+        ],
+        _details(["n1", "n2"]),
+        source_sync.Pass(budget=PassBudget(started, started + 60), left=0),
+        source_sync.PassResult(),
+    )
+    assert turns.started == ["n2"]
 
 
 @pytest.mark.asyncio
@@ -326,7 +352,7 @@ async def test_each_turn_writes_its_own_result_under_its_own_tenant(monkeypatch)
     ) -> None:
         written[src.name] = (src.namespace, result.changed)
 
-    async def start(src: Any, *, prompt: bool = False, wait_s: float) -> tuple[Any, dict]:
+    async def start(src: Any, run: Any, *, wait_s: float) -> tuple[Any, dict]:
         return src, {}
 
     monkeypatch.setattr(source_sync.leases, "cluster_lease", lease)
@@ -338,9 +364,8 @@ async def test_each_turn_writes_its_own_result_under_its_own_tenant(monkeypatch)
     await source_sync._sync_mirrored(
         [
             SimpleNamespace(
-                **vars(_src(n, f"ns-{n}")),
+                **vars(_src(n, f"ns-{n}", access="")),
                 credential_mode="",
-                access="",
                 worker_history=None,
                 rate_budget={},
                 tier="",

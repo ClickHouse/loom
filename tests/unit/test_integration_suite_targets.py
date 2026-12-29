@@ -23,6 +23,9 @@ _DRIVER_CONSTRUCTORS = {"get_client", "get_async_client"}
 _TARGET_ENV = {"LOOM_CH_HOST", "LOOM_BASE_URL"}
 # An in-process ASGI transport's placeholder origin; it opens no socket.
 _ASGI_ORIGIN = "http://test"
+# The SDK's clients, which go to LOOM_BASE_URL, else localhost, when given no `base_url`:
+# the class and how a violation names it.
+_AGENTS = {"Agent": "an Agent", "SyncAgent": "a SyncAgent"}
 
 
 def _modules() -> list[Path]:
@@ -58,8 +61,8 @@ def _violations(path: Path) -> list[str]:
             key = call.args[0]
             if isinstance(key, ast.Constant) and key.value in _TARGET_ENV:
                 out.append(f"{path.name}:{call.lineno} defaults {key.value}")
-        if name == "Agent" and not any(k.arg == "base_url" for k in call.keywords):
-            out.append(f"{path.name}:{call.lineno} builds an Agent without base_url")
+        if name in _AGENTS and not any(k.arg == "base_url" for k in call.keywords):
+            out.append(f"{path.name}:{call.lineno} builds {_AGENTS[name]} without base_url")
         for kw in call.keywords:
             if kw.arg == "base_url" and isinstance(kw.value, ast.Constant):
                 if kw.value.value != _ASGI_ORIGIN:
@@ -105,6 +108,7 @@ def test_the_gate_catches_each_implicit_target(tmp_path: Path) -> None:
         "a = Agent(org='o', namespace='n', agent='a')\n"
         "b = Agent(org='o', namespace='n', agent='a', base_url='http://localhost:7777')\n"
         "t = httpx.Client(base_url='http://test')\n"
+        "s = SyncAgent(agent='a', **identity)\n"
     )
     found = _violations(probe)
     assert [v.split(" ", 1)[1] for v in found] == [
@@ -113,6 +117,7 @@ def test_the_gate_catches_each_implicit_target(tmp_path: Path) -> None:
         "defaults LOOM_CH_HOST",
         "builds an Agent without base_url",
         "hard-codes base_url='http://localhost:7777'",
+        "builds a SyncAgent without base_url",
     ], found
 
 

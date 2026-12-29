@@ -55,7 +55,18 @@ text does. Each write is judged:
   regular plurals and tenses count as the word), no differing values and the same
   negations on both sides ("doesn't", "does not" and "never" count as the same
   negation), is a **duplicate**; a value update or a negation falls through to the conflict check.
-  So does a text that replaces one span of the other, however short, and keeps the rest:
+  A note can quote a value it replaces. For example, "The limit changed from 12 to 40"
+  agrees with "The limit is 40" and disagrees with "The limit is 12". The duplicate check
+  compares the current values in common changes of this form. It keeps both endpoints of
+  a range such as "from 12 to 40 bytes". In "The limit is 40. It was 12." the second
+  sentence supplies the previous number. In "The report is ready. It was rejected."
+  the second sentence supplies a separate fact. Both sentences count.
+  A journey such as "The flight went from London to Paris" keeps its origin
+  and destination. The change in "The alarm moved from 09:00 to 10:00"
+  agrees with "The alarm is at 10:00". When the current statements match
+  exactly but the similarity falls below the duplicate threshold, both
+  memories can stay active without a conflict.
+  A change to one span of the text also goes to the conflict check. Examples include
   "dark_mode is enabled" / "dark_mode is disabled", "Option A is approved" / "Option B is
   approved", "theme: dark" / "theme: solarized light", `skill:repo-edits` /
   `skill:repo-sync`. The rest is at least two words and half of the shorter text, rounded
@@ -165,7 +176,17 @@ No verdict on the write calls an LLM. The [conflict resolver](#the-conflict-reso
 judges flagged and nearby pairs afterwards.
 
 A pair on the namespace's allowlist is not flagged while both rows hold the text it was
-allowed for ([what an exception binds](#what-an-exception-binds)).
+allowed for ([what an exception binds](#what-an-exception-binds)). Before the resolver
+flags or retires a row, it checks **Allow both** again on the two current values.
+A reviewer choosing **Allow both** holds the target lock through the write of
+the exception. A resolver on another server must wait for that decision.
+A review changes the versions of the rows it settles, even when it keeps the same
+text. The resolver checks both versions before it can retire a row. A comparison
+that started before the review cannot undo the decision to keep both.
+
+Two sessions can use the same key. **Allow both** settles those rows without
+saving a key pair as an exception. If either version changes during a comparison,
+the resolver discards that verdict. A later comparison can review the key again.
 
 **Thresholds.** The conflict threshold comes from, in order: the memory type's
 `dedup_threshold`, the namespace's `conflict_threshold`, the embedder calibration (with
@@ -392,8 +413,8 @@ policy, a row is retired only behind a row whose source stands at least as high
 
 `memory.set` with `pinned: true`, or `memory.pin`, writes a fact and marks it pinned. The
 two are the same write but for one thing: a `memory.pin` of the value its key already
-serves keeps the row's source trace, class and resource id where the request names none,
-and a `memory.set` stores what its request says
+serves keeps each of the row's source trace, class and resource id its request does not
+change, and a `memory.set` stores what its request says
 ([actor and source class](history-and-provenance.md#who-wrote-it-actor-and-source-class)).
 A pin is a write-time rule, not a ranking hint:
 
@@ -576,6 +597,10 @@ The op takes the change's `fingerprint` and the memory's `current.version_text`:
 - When the memory changed after the person read it, the answer is 409 `MEMORY_MOVED` with
   the memory as it is now, and nothing is written. A pin on another memory of the key or a
   lock refuses an accept as it refuses that person's own edit, and the request stays open.
+- A change that does not wait answers `decided: false` with its `state`, whichever version
+  the call names, and nothing is written. The op keeps no stored answer, so a decision
+  sent again with its `Idempotency-Key` is decided again and answers the state the first
+  call left: `accepted` or `rejected`, or `closed` for a change the memory settled.
 
 Each decision leaves an audit row `memory.change_request` that names the asking agent and
 holds no text. [Erasure](./retention-and-erasure.md) deletes a request with the memory's
@@ -686,10 +711,17 @@ rows is settled as before.
 
 | Decision   | Effect                                                                                                                                                                    |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `revise`   | The chosen row wins: it returns to `active` and its peers are superseded behind it (`superseded_by`), as the conflict resolver retires a row.                             |
-| `contract` | The chosen row is wrong: it is tombstoned and its peers return to `active`.                                                                                               |
-| `allow`    | Both are distinct: every row returns to `active` and each key pair goes on the allowlist (`loom.conflict_allowlist`).                                                     |
+| `revise`   | Keep the chosen memory and supersede its disputed peers. Each retired memory links to it through `superseded_by`.                                                         |
+| `contract` | Delete the chosen memory and keep its peers.                                                                                                                              |
+| `allow`    | Keep both sides and save an exception for each eligible key pair in `loom.conflict_allowlist`.                                                                            |
 | `confirm`  | Two definitions of one name disagree: the pair `memory_id` and `peer_id` name is recorded so, and no row changes ([a confirmed disagreement](#a-confirmed-disagreement)). |
+
+Each kept memory returns to `active` when it has no other open pair.
+Suppose A and B disagree with each other and each also disagrees with C.
+Deciding **Allow both** for A and B leaves two comparisons open, A with C
+and B with C. **Keep A** for that pair retires B and leaves A with C.
+Deleting A leaves B with C. An agent can send `peer_id` to name the pair.
+Without it the decision covers every open conflict with the chosen memory.
 
 `reason` goes to the audit trail, with `resolved_by` on a `revise` and a `contract`. An
 `allow` and a `confirm` are recorded under the caller's token: the pair's `allowed_by` is
@@ -714,8 +746,13 @@ pair.
 A resolve decides a row that `conflicts.list` shows. On a row that is not flagged, or on
 a proposal awaiting review, it answers `resolved: false` and changes nothing. A resolve
 writes the row and the peers flagged against it: those that await a decision and name
-the row back in their own `conflict_with`. A row keeps its `conflict_with` once its
-conflict is settled, so a peer settled earlier, revised since or still a proposal is
+the row back in their own `conflict_with`. The links can include earlier decisions.
+Loom removes the link between two memories it allows so that a later flag
+against a third memory cannot reopen their pair. For two sessions of the same key,
+the resolver checks the decision in the version history. An edit to either
+statement can put the pair back in review. Other sessions and keys are
+unaffected.
+A peer settled earlier, revised since or still a proposal is
 neither tombstoned nor returned to `active`, and neither is a peer flagged only against
 other rows. A restatement of a replaced value is decided alone, since the row that
 replaced the value does not name it ([a replaced value's
@@ -732,8 +769,11 @@ as the insert is committed. A refused resolve changes no memory and allowlists n
 and a 503 can be retried as it is.
 
 `allow` writes its pairs once that insert is accepted. When the allowlist write fails,
-the call answers the error with the rows `active` and no pair: a retry answers
-`resolved: false`, and the next write that conflicts flags the rows again.
+the call reports the error. The memories stay live and a later write can
+flag them again. Refresh the queue before retrying. Without `peer_id`, a
+retry can now decide a different pair. With `peer_id`, the removed link
+means a new `allow` follows the rule for definitions below. An administrator
+who repeats the request for two ordinary memories receives a validation error.
 
 An `allow` whose `peer_id` names a memory the row does not list in `conflict_with`
 settles no conflict. It is a decision that two definitions of one name both apply
@@ -898,12 +938,61 @@ but a `definition` that has a live peer of its type at cosine 0.60 or more, or w
   is flagged;
 - a contradiction at 0.95 or more, and an update between 0.95 and 0.98, flag both rows
   for review;
-- a compatible pair (elaboration, restatement, related, unrelated) at 0.90 or more has its
-  flag cleared;
-- anything less sure changes nothing, and so does an update or a contradiction between
-  two sessions of the anonymous user `-` (an agent's sessions are separate tasks).
+- a compatible pair (elaboration, restatement, related, unrelated) at 0.90 or more loses its
+  flag unless the rows still give different values for the same attribute. For example,
+  two paths for the same endpoint can look unrelated to the judge. Loom keeps the pair
+  in **Conflicts** for a person to check. The audit records the verdict with
+  `action: nothing` and `reason: different_values`.
+- A less certain judgement leaves the pair alone. So does an update or a contradiction
+  between two sessions of the anonymous user `-` (an agent's sessions are separate tasks).
 
 The judge sees when each note's statement holds and which session it comes from.
+A count and a duration can both apply. For example, a service can retry 12 times and
+wait 30 seconds between attempts. When each note names one of these properties with
+an explicit value and unit, a model verdict alone cannot flag the pair or retire
+either note. The audit records `different_measures`. The same protection applies when removing
+an earlier value from a change leaves identical statements. The audit then records
+`same_current_value`. An existing flag stays for a person to review.
+
+A retry limit for billing and a retry limit for shipping can both be correct.
+The service can follow the value or appear in a sentence such as “This applies to billing.”
+When the rules name different services this way, the resolver records
+`different_targets` if the judge suggests replacing one or flagging the pair.
+Neither suggestion changes the notes. A confident verdict that the notes are
+unrelated can clear the flag. Check each scope before choosing **Allow both**.
+
+When you import two different readings together under `newest_wins`, Loom checks
+for a saved exception before one reading replaces the other. This step can check
+up to 1,024 candidate pairs and hold up to 16 existing keys for review at once.
+If either limit is exceeded, this step leaves all the readings in place. The
+ordinary conflict checks still apply. Review the results before splitting the
+import into smaller batches.
+
+A minimum and a maximum can define one range. When both notes use the same property
+and unit, a minimum of −5 degrees and a maximum of 5 degrees can coexist. If the
+judge suggests replacing one with the other, the audit records `compatible_bounds`.
+A minimum of 6 degrees and a maximum of 5 degrees need a person to check the limits.
+The audit records `inverted_bounds`. A confident comparison can send this pair to
+**Conflicts** even if the judge says the notes are unrelated. Neither bound can
+replace the other in bulk.
+
+The same reading at latitude −45 and latitude 45 applies to two places. A sign
+in the reading itself, such as −5 and 5 degrees at the same station, can still
+indicate a conflict. Check which number the sign belongs to before choosing a value.
+
+An explicit handoff can also need review when the judge calls the two notes unrelated.
+For example, one note names Taylor as lead. Another names Dana and says that Dana took
+over from Taylor. If the statements describe the same property, name the previous
+value and meet the confidence threshold for a flag, the pair can appear in
+**Conflicts** with `reason: different_values`. A person decides which dates apply.
+The same check applies if the judge recognizes an update or contradiction but
+misses the shared subject or property. “The meeting is now at 10:00 instead of
+09:00 on Tuesday” can flag a note that still says 09:00 on Tuesday.
+
+A second case is a pair that differs in one value, such as a report marked approved
+in one note and rejected in the other. A confident contradiction about the same
+subject can flag the pair even when the judge missed the shared property. Neither
+check can retire a note or suggest one for bulk acceptance.
 
 A write made with a captured credential (a service-account token issued with
 `capture_origin` `claude-code` or `codex`) is stamped with that origin and the content hash
@@ -934,7 +1023,10 @@ architecture](../../architecture/memory-architecture.md#the-conflict-resolver).
 ### The Review queue
 
 The dashboard's Review queue (`<server>/admin/review_queue`, `g r`) lists conflicted pairs and
-applies `conflicts.resolve`. Open **Conflicts** to compare the memories or view
+applies `conflicts.resolve`. When both entries flag each other, a decision starts with that pair.
+Select **Apply to all open conflicts involving A** to include its other
+disagreements. If the queue cannot verify the pair, check the other records
+before deciding. Open **Conflicts** to compare the memories or view
 **Exceptions**, where you can check which pairs may coexist. **Auto-resolved** (below)
 lists automatic retirements. The [dashboard guide](../dashboard.md#the-review-queue)
 also covers [Learnings](./procedures-and-learnings.md#learnings-review-queue).
@@ -978,6 +1070,27 @@ change unseen, so it is decided with a token that reads the whole namespace. The
 reads the namespace's `memory.restates_flagged` audit rows once per visit; without them,
 every row shows the usual view.
 
+If A names B and you cannot find B in the queue, check the remaining pages.
+B may already be settled. Under Postgres a recent write can also reach the queue
+one memory at a time. Even the count can agree with the shorter list.
+A token limited to one person can list that person's conflicts. Suggestions
+and decisions require a token with namespace access. For advice through HTTP
+or the command line, call `conflicts.propose_revision` with the `memory_id`.
+This operation is unavailable over MCP. It reads the committed versions on
+Postgres and changes nothing.
+It skips sensitive values that require a read by key. To check the queue again,
+start `conflicts.list` on the first page with `fresh=true`. A fresh read still
+shows only published rows. Check that both memories name each other before
+treating them as a pair.
+
+To compare just A and B, pass B's `memory_id` as `peer_id`. Only memories
+that still flag each other can drive a suggestion. A previous peer can still
+appear in `memories` for context. When `suggestions` is empty, read `note`
+or choose **Suggest a decision** in Conflicts to see why. If a pin or a value
+changed, use **Refresh conflicts** before deciding. A memory can become
+unavailable to you even when the conflict is still open. Check the history
+before acting on the whole memory. That can affect other pairs.
+
 Open either memory key on a conflict to inspect the memory under its writer, user and session.
 **Show resolver suggestions** loads up to 500 more memories to bring peers together. It reads
 the judgements of both sides of each loaded pair with `audit.list` and `resolver_memory_ids`.
@@ -993,6 +1106,11 @@ each other. A pair the resolver would not retire itself (the peer's statement is
 both are dated to one day, the peer's [standing](#standing) is higher, or a person undid a
 retirement between them) answers `failed`, as a pinned, high-sensitivity or locked pair does;
 a pair that changed or was settled meanwhile answers `stale`.
+
+Use `content_sha256` from the two rows in `conflicts.list` for `memory_sha256`
+and `peer_sha256`. The memory inspector can display a number such as `30.0` as
+`30`. Its hash describes that representation. The queue checks the values
+shown for comparison.
 
 ### Automatic retirements
 
@@ -1468,7 +1586,9 @@ charts, its outcome is `no_answer`, its coverage counts `withheld.screen` and na
 nothing, and `loom.done` and the `assistant.ask` answer carry `screen_withheld` (`block`
 or `unavailable`). The chat app then tells the asker, in a private note, that the screen
 held the answer back. Health shows `outbound_screen_unavailable`, with what clears its
-reason, while a replica could not run the screen.
+reason, while a replica could not run the screen. The screen of a mirrored answer still
+runs and withholds, but sets no Health reason and ticks no `loom.outbound_screen.*`
+metric, since its reason can follow what the mirror holds.
 
 The org's admins keep the terms on the dashboard's **Guardrails** page, under **Outbound
 screen terms**, or from a terminal:

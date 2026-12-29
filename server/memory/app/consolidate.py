@@ -440,13 +440,14 @@ WHERE m.org = {org:String}
   -- So does an external row, attested or not: its summary would be an external row nobody
   -- attested, which memory.ask holds out of its pool.
   AND m.source_class != 'external'
-  -- a row judged alone (a definition, requirement, hypothesis or experiment) under
-  -- another key is another row, never a revision to merge
+  -- a row judged alone (JUDGED_ALONE_TYPES, bound as `unmerged`) under another key is
+  -- another row, never a revision to merge
   AND m.memory_type NOT IN {unmerged:Array(String)}
   -- nor is a row with a reserved tag (kind status, set-aside, people, the team of a
-  -- private note, or the mark of the automatic clean-up) or a decision with an active
-  -- record: a merge would carry its tags to the summary and leave its record and edges on a
-  -- deleted row. A captured decision without either is a fact like any other.
+  -- private note, the mark of the automatic clean-up or a mined decision's window) or a
+  -- decision with an active record: a merge would carry its tags to the summary and leave
+  -- its record and edges on a deleted row. A captured decision without either is a fact
+  -- like any other.
   AND NOT """
     + reserved_sql("m")
     + """

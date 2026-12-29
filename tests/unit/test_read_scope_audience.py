@@ -5,6 +5,7 @@ caller alone nothing changes."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import contextvars
 from collections.abc import Iterator
@@ -68,6 +69,31 @@ def test_a_call_naming_a_user_s_rows_is_refused(fields: dict[str, Any]) -> None:
     assert refused.value.extra["reason"] == "audience_user_rows"
 
 
+def test_a_saved_message_listing_naming_a_user_is_refused_under_an_audience() -> None:
+    """`conversation.list_saved_messages` answers the saved messages of the user the call
+    names, so under an audience that narrows the read the scope step refuses a call that
+    names one before its handler runs. A call for the rows of no one user is bound to
+    that scope."""
+    op = OPERATIONS_BY_NAME["conversation.list_saved_messages"]
+    with pytest.raises(AuthInsufficientError) as refused:
+        _call(op, user_id="alice")
+    assert refused.value.extra["reason"] == "audience_user_rows"
+    assert _call(op, user_id="-") == ReadFilters(scope="own_user", user_id="-", session_id=None)
+
+
+def test_the_saved_status_is_read_for_the_caller_alone_whatever_audience_is_named() -> None:
+    """`conversation.saved_status` answers message ids and no content, so the audience
+    step resolves the caller alone whatever audience the request names. Its reach is
+    never narrowed, and the scope step serves a call that names a user as it does for
+    the caller alone."""
+    op = OPERATIONS_BY_NAME["conversation.saved_status"]
+    auth = principal("viewer")
+    body = SimpleNamespace(org=ORG, user_id="alice")
+    resolved, _ = asyncio.run(gates.audience(op, auth, body, "group:g", transport="http"))
+    assert resolved.audience is reach.SELF
+    assert _call(op, auth=auth, bound=resolved, user_id="alice").user_id == "alice"
+
+
 @pytest.mark.parametrize("name", ["knowledge.reports.list", "assistant.feedback.list"])
 def test_an_op_that_cannot_keep_to_the_scope_is_refused(name: str) -> None:
     with pytest.raises(AuthInsufficientError) as refused:
@@ -89,11 +115,25 @@ def test_a_live_read_is_served_for_the_audience_but_not_to_a_pinned_token() -> N
         _call(op, auth=pinned, bound=reach.Reach(org=ORG))
 
 
-def test_a_record_query_is_refused_under_an_audience() -> None:
-    """Its label scope drops a record the audience cannot read with no count of it, so
-    an answer would leave records out unannounced."""
+@pytest.mark.parametrize("name", ["memory.record.query", "memory.record.history"])
+def test_a_record_read_is_served_for_the_audience_but_not_to_a_pinned_token(name: str) -> None:
+    """A record read for an audience serves the records written for no one user and counts
+    what its label scope withheld (`server.memory.app.records`); records are keyed without
+    a user, so a token pinned to one user is refused them, with an audience or without."""
+    op = OPERATIONS_BY_NAME[name]
+    assert _call(op) == ReadFilters(scope="own_user", user_id="-", session_id=None)
+    pinned = principal("viewer", read_scope="own_user", read_user_id="alice")
     with pytest.raises(AuthInsufficientError) as refused:
-        _call(OPERATIONS_BY_NAME["memory.record.query"])
+        _call(op, auth=pinned)
+    assert refused.value.extra["reason"] == "audience_user_rows"
+    with pytest.raises(AuthInsufficientError):
+        _call(op, auth=pinned, bound=reach.Reach(org=ORG))
+
+
+def test_a_record_conflict_read_is_refused_under_an_audience() -> None:
+    """Its rows quote both records' values and count nothing the audience cut."""
+    with pytest.raises(AuthInsufficientError) as refused:
+        _call(OPERATIONS_BY_NAME["memory.record.conflicts"])
     assert refused.value.extra["reason"] == "audience_unsupported"
 
 

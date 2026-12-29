@@ -290,6 +290,7 @@ def test_the_sources_listing_prints_each_sources_prefix(
         server_url="http://loom.invalid",
         progress=False,
         unread=False,
+        presentable=False,
         unresolved=False,
     )
     assert cli._cmd_list(args) == 0

@@ -271,6 +271,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/core/governance_journal.py:<module>": "classification",
         # REVOKED, which `revoked_among` and `org_revoked` read under ClickHouse-only.
         "server/cli/instance_export.py:<module>": "pg:server.auth.pg_revocation.outright_among",
+        "server/cli/cell_move_inventory.py:<module>": "classification",
         "server/core/backup_groups.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
@@ -323,6 +324,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/scim.py:find": "pg:server.auth.pg_scim.find",
         "server/auth/scim.py:page": "pg:server.auth.pg_scim.page",
         "server/auth/scim.py:any_deactivated": "pg:server.auth.pg_scim.any_deactivated",
+        "server/auth/scim.py:inactive": "pg:server.auth.pg_scim.inactive",
         "server/auth/scim.py:deleted_subjects": "pg:server.auth.pg_scim.deleted_subjects",
         "server/auth/scim.py:addresses_held": "pg:server.auth.pg_scim.addresses_held",
         "server/auth/scim.py:_row": "pg:server.auth.pg_scim.get",
@@ -339,6 +341,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/cli/instance_export.py:<module>": "pg:server.auth.pg_scim.deactivated_among",
         # `_NAMED`, the sets whose members a restore's event names: it reads no row.
         "server/cli/journal_widening.py:<module>": "classification",
+        "server/cli/cell_move_inventory.py:<module>": "classification",
         "server/core/backup_groups.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
@@ -356,7 +359,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/core/governance_fields.py:record_place": "classification",
         # Whether an override holds a recorded change, judged on the row its caller read.
         "server/core/governance_fields.py:_holds_field": "classification",
-        "server/core/runtime_overrides.py:load": "pg:server.core.pg_overrides.rows",
+        "server/core/runtime_overrides.py:stored": "pg:server.core.pg_overrides.rows",
         "server/core/runtime_overrides.py:copy_step": "copy",
         "server/core/backup_groups.py:<module>": "classification",
         # A replay plans an override from its record and the restored row: it reads no row.

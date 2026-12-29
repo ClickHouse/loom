@@ -1,0 +1,16 @@
+{
+  "op": "collection.list",
+  "answer": {
+    "collections": [
+      {
+        "namespace": "col-restricted",
+        "parent": "",
+        "personal": false,
+        "role": "admin",
+        "description": "",
+        "title": "Support desk"
+      }
+    ],
+    "next_cursor": null
+  }
+}

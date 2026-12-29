@@ -149,6 +149,7 @@ loom mint-token --service-account --subject sa:ci --org acme \
 | `reads_as_creator`                                     | Boolean, absent means false: an explicitly minted personal-agent or assistant answer token names its creator for mirrored permission checks. Ordinary delegation never copies it.                                                                                                                                                                 |
 | `live_accounts`                                        | Boolean, absent means false: a personal-agent token that also carries `reads_as_creator` searches its creator's connected accounts live, and reads on-behalf-of sources upstream, as its creator ([My coding agent token](#my-coding-agent-token)). A token without `reads_as_creator` names nobody with it. Ordinary delegation never copies it. |
 | `reads_as_bot`                                         | Boolean, absent means false: an assistant answer token minted from a registered bot's own token reads mirrored documents through the bot's `reads_as` mappings, as that token does. Ordinary delegation never copies it.                                                                                                                          |
+| `impersonated_by`                                      | An assistant answer token only, made for the person a trusted bot acted for through `X-Loom-On-Behalf-Of`: that bot (`sa:<bot>`), so each tool call of the answer names the bot and the person as the call it answers did. Any other token that carries it is refused (401 `AUTH_INVALID`), and ordinary delegation never copies it.              |
 | `exp`                                                  | Expiry, when minted with a TTL.                                                                                                                                                                                                                                                                                                                   |
 | `iss`, `aud`, `iat`                                    | `LOOM_JWT_ISSUER` (`loom`), `LOOM_JWT_AUDIENCE` (`loom-platform`), issued-at.                                                                                                                                                                                                                                                                     |
 
@@ -713,7 +714,9 @@ token, once, with the setup of every supported MCP client (`clients`) and where 
   are read too, each with a
   [grant of the token's own](#restricted-namespaces-classificationrestricted) capped at the
   person's own grant there (a namespace they hold none on is refused). A restricted
-  repository brings its bound restricted tracker record, read-only. A list without `*`
+  repository includes its bound restricted tracker record for reading by default.
+  Set `include_bound_trackers` to `false` on either mint route to omit that extra
+  grant. **Connect an agent** does this for a repository. A list without `*`
   reads exactly those, in that order (the read priority), each at the role given there,
   never above the person's grant.
 - **Where it saves.** A call that names no namespace lands, for a `*` token (or
@@ -761,7 +764,10 @@ tool at once; a collection there is named by its title.
 
 ### Toolset
 
-The setups a new token comes with mount an MCP listing, its toolset
+[Connect an agent](../features/integrations/mcp-clients.md#connect-an-agent)
+chooses tools from the team and repository access you select.
+
+In manual setup, the token dialog offers an MCP listing, its toolset
 ([choosing a toolset](../features/integrations/mcp-clients.md#choosing-a-toolset)). The
 **Toolset** choice of the dialog that shows a new token, under **Connect**, sets it for the
 setup shown, and `loom token create --toolset` and `create_token(toolset=...)` for the
@@ -770,6 +776,7 @@ answer's `mcp_url` and `clients`:
 | Choice                             | `?toolset=`      | The client lists                                                                         |
 | ---------------------------------- | ---------------- | ---------------------------------------------------------------------------------------- |
 | Client default                     | none             | the `coding` tools in a coding agent, the server's default listing in any other client   |
+| Case lookup (`recall`)             | `recall`         | `loom_memory_get` and `loom_search` only                                                 |
 | Read only (`context`)              | `context`        | `loom_search`, `loom_fetch`, `loom_query` and `loom_op`, which serve reads only over MCP |
 | Memory and read (`core+context`)   | `core+context`   | the `core` memory tools beside the read tools                                            |
 | Coding and read (`coding+context`) | `coding+context` | the `coding` tools beside the read tools                                                 |
@@ -784,9 +791,9 @@ token, then `not applied by this server: toolset`, and exits 1, and the SDKs rai
 `NotAppliedError` with the token in its `answer`. Add `?toolset=<name>` to that token's MCP
 URL by hand.
 
-The Claude Code plugin's step keeps the coding tools it is built for: it takes Client
-default or Coding and read, and installs the plugin on the `coding` toolset under any other
-choice, which still applies to the `claude mcp add` command below it.
+The dialog offers the plugin only for Client default or Coding and read.
+For a different choice it shows the plain MCP entry alone. A viewer grant
+keeps memory read-only even if the client changes the URL.
 
 ## Delegated tokens
 

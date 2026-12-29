@@ -154,10 +154,27 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    writes `worker:structured-profile`); other workers with no auth context write an empty
    actor.
    `source_class` is set by the server (`memory/domain/provenance.py`), and the body may
-   only request a downgrade. A `memory.pin` that restates the live value keeps, for each
-   of the row's source trace, class and resource id its request does not name, what the
-   version it is served holds (`_stored_source`): the trace as a new version of the row
-   carries it (`delete_marks.carried_trace`), and the class as stored.
+   only request a downgrade. A `memory.pin` that restates the live value, as it was
+   written or as a read serves it (`_restating_pin`), keeps each of the trace, the class
+   and the resource id its request does not change, as the version it is served holds
+   them (`_stored_source`): the trace as a new version of the row carries it
+   (`delete_marks.carried_trace`), and the class as stored. A trace a request may carry,
+   or a resource id, sent back as that version holds it is kept, not named: a caller that
+   pins a row it read sends both back. So is a class sent back as a read of that version
+   names it, which can differ from the one the row stores: `imported` for a row that
+   stores none, and on a decision the class a read names with the people of its record
+   (`_class_as_read`). A pin that names `imported` for a decision's row that stores
+   `external` keeps `external` with no record read: a read names `imported` there under a
+   record that stores it, and stored it would end the row's hold. A caller that means
+   `imported` sends a `memory.set`, or a pin that names another trace. A pin that cannot
+   read the record stores any other class it names. Reinforce restates a belief; it is
+   not evidence of a new origin. Another class the request names, or another trace,
+   decides the class as on any write. The pin keeps the version's `grounding` and
+   `evidence` (`_stored_support`) when it names no other trace and no other resource id;
+   a pin that names one sets neither, and any other revision resets them. For the rest of
+   the write a value sent as a read serves it is a changed value: a `read_only` lock
+   refuses it, the reinforcement count restarts, and the tags and `evidence_class` are
+   the request's.
 8. **Non-embedded rows stop here.** A type in `NON_SEARCHABLE_TYPES` (`episodic`,
    `profile`) or a `high`-sensitivity row gets one insert and no embedding row
    (`server/memory/domain/memory_types.py`, `is_embedded`). No embedding row means no search leg sees
@@ -654,6 +671,62 @@ down.
 | `update` (0.95 to 0.98, or `manual_review`), `contradiction`     | 0.95 or more | flag both rows `conflicted` for review           |
 | `elaboration`, `restatement`, `related`, `unrelated`             | 0.90 or more | clear a flag between the pair                    |
 
+The table gives the first decision. Two [value checks](../features/memory/conflicts-and-refusal.md#the-conflict-resolver)
+can change it. A contradiction can still go to review when the judge
+disagrees on the entity or the attribute. The confidence must reach both
+the flag and clear thresholds. The rule for separate anonymous sessions
+still applies.
+
+- When the judge agrees on the entity, a change to one value can qualify
+  if the words up to the last word match.
+- Opposite decisions about the same named subject can qualify even when
+  the judge disagrees on both. The remaining words must agree, including
+  any later sentence. For example, “The plan was approved. Notify Finance.”
+  and “The plan was denied. Notify Finance.” qualify when the keys do not
+  distinguish the decisions. “Approved for import” and “denied import”
+  also refer to the same object.
+
+The write checks for an explicit change that leaves an identical current statement.
+This pair needs no conflict flag even below the duplicate threshold. The check
+does not relax the threshold for a duplicate or remove another disputed peer.
+A statement such as “The budget went from 1000 to 1700” gives the current
+amount. Without a subject that identifies a quantity, the first number
+can matter just as much. A workshop that went from 1000 to 1700 has a different
+start from one that went from 1100 to 1700. A train that moved from 14 Street
+to 34 Street keeps both stops. A distance unit does not settle this question.
+A road closure can have two kilometre markers. Two trails can rise to the same
+elevation from different starting points. A return to the original value
+still depends on the starting value. If two records give different starting
+amounts and both describe the same rollback, a proposed clear leaves the pair
+open for review. A previous decision about a report also
+matters when the current sentence only says it is ready.
+
+The resolver then reads the current statements. A change that restates the same
+current value, or a count compared with a duration, cancels a flag or retirement
+before it is written. A proposed clear leaves an existing dispute open if the
+values still disagree. When a change names the other value as the one it replaced,
+a proposed clear at the flag threshold can instead open a dispute for a person.
+Neither value check can retire a memory.
+
+The resolver takes both key locks in name order before it reads the current
+versions and the exception. **Allow both** holds the target key from settlement
+through the exception write. On ClickHouse the resolver renews
+the existing write lease. On Postgres the key lock still covers one commit.
+A separate review lease keeps other resolvers out between commits. An exception
+write that fails leaves the active rows available for another comparison.
+When two sessions of the same key disagree, **Allow both** removes the
+links between them. The resolver checks the version history before
+comparing those sessions again. Earlier flags in both directions, since
+each session last asserted its value, show that the missing links are a
+decision. This also protects a pair that has active links in both
+directions. A change to either claim starts a new comparison.
+
+The resolver selects peers using the current memory type. If a change to the
+scope invalidates the selection, it tries again even when the search found no
+peers. Before retiring a memory, the resolver and bulk acceptance check both
+versions through the write. A date correction on either side can reverse the
+order without changing the text.
+
 The three thresholds are `LOOM_MEMORY_CONFLICT_RESOLVER_RETIRE_CONFIDENCE` (0.98),
 `LOOM_MEMORY_CONFLICT_RESOLVER_FLAG_CONFIDENCE` (0.95) and
 `LOOM_MEMORY_CONFLICT_RESOLVER_CLEAR_CONFIDENCE` (0.90), in that order (the settings
@@ -708,6 +781,12 @@ actions, verdicts and confidences, never the text.
 
 **Invariants.**
 
+- The resolver selects peers after it clears obsolete links. If the target
+  changes between selection and the prompt, the resolver leaves it for another pass.
+  A flag or clear checks the versions of both records in one write. A change to
+  the scope or the type can leave the text unchanged. A new version during the
+  comparison gets a fresh turn within the attempt limit. A review that settled
+  the pair leaves it settled.
 - Both rows are re-read read-your-writes before any action, and acted on only while both
   are live, unexpired, with `valid_to` open, and still hold the content judged; the queued
   row is held to the same rule before its call. A row revised meanwhile is left to its new
@@ -853,13 +932,17 @@ linker never retires a live memory on its behalf. `conflict_check_cap` set to th
 entries it writes: the conflict check reaches every entry whatever
 `bulk_conflict_check_max_entries` says. `reinforce=False`: no restatement, merge or identity
 duplicate records an `evidence` event, so a re-run reinforces nothing.
-`chunk_long_values=True`: each row the batch stores whose value its excerpt does not hold
-whole is also cut into `memory_chunks` under the key's `memory.set:<key>` session
+`chunk_long_values=True`: each row the batch stores whose stored JSON runs past the
+1,200-character excerpt, less the excerpt's ` (#<key>)` suffix where it has one, is also
+cut into `memory_chunks` under the key's `memory.set:<key>` session
 (`set_chunks.write_set_chunks_fail_open`, over the stored row's label columns), fail-open,
 as `memory.set` writes a long value's, so search's chunk plane lifts the row by a passage
-past its excerpt. The chunk writes run in a task beside the batch's follow-ups, which stay
-in the request's task, since the caller reads a context variable they set
-(`last_value_updates_linked`); a failed follow-up is raised once the chunks are in. An
+past its excerpt. The stored JSON writes each non-ASCII character as a six-character
+escape, so a non-ASCII value is chunked from about 200 characters, though its excerpt holds
+up to 1,200 of them. The chunk writes run in a task beside the batch's follow-ups, which
+stay in the request's task, since the caller reads a context variable they set
+(`last_value_updates_linked`); a failed follow-up is raised once the chunks are in, and a
+cancelled request cancels the chunk writes and waits only until they stop. An
 entry written alone for its label is a `memory.set`, which writes its own. The answer's
 `chunked` counts the written entries whose chunks were stored (on a dry run, which writes
 none, those whose chunk step would cut the text, `set_chunks.planned`), and `clipped` those
@@ -2089,9 +2172,16 @@ ready and vouched for is ranked from its graph in
    not noted in `degraded`, and the next search reads the graph again. A read clamped
    to the ceiling whose keys leave the page short falls back the same way.
 
+A request that reads a readable shadow beside its namespace takes the same path where
+its shadow's scope `derived` serves its clusters: the shadow's copy rows propose keys
+beside the graph's or the copy's, within the label sets the reader holds there, and the
+fact statement ranks every key's rows of both namespaces
+([the shadow's memory clusters](vector-index-methods.md#the-shadows-memory-clusters)).
+
 The scan serves instead, and coverage names the leg's reason (`coverage.legs[].vector`),
 when the request's mode ranks by more than the vector distance, it widens the statuses
-or types, or it reads a readable shadow (`filtered`); when the graph is not built
+or types, or it reads a readable shadow whose scope `derived` does not serve its
+clusters (`filtered`); when the graph is not built
 (`building`), nothing vouches for it (`unverified`) or a read of it failed in the last
 30 seconds (`failed`); when the statement's rows pass half
 `vector_index_candidate_ceiling`, which a read whose candidates are half key rows cannot
@@ -4388,6 +4478,12 @@ are excluded by their identity hashes; past 2,500 identities the cleanup uses ha
 command. A write above the cutoff keeps its memory and vectors. Counts and events include
 only tombstones confirmed as the current heads.
 
+A document source's state write announces `source.state_changed`
+([state notices](document-sources.md#state-notices)) the same way. Its outbox row carries
+`source_id`, `source_state` and `previous_state` and no memory key, so the worker checks
+no key history before sending it; under the Postgres authority its job's payload carries
+the three.
+
 The `memory_webhook_deliver` worker reads the registry, marks dead in one statement each
 the events of webhooks removed in the last `memory_webhook_removal_window_leases` lease
 lengths (an event of a removed webhook is never due, so later passes skip it), those that
@@ -4440,8 +4536,9 @@ both tables (`server/memory/app/webhook_boot.py`).
   (`server/memory/app/provenance.py` `writer_actor`, `server/memory/domain/provenance.py`
   `source_class_for`). A request may only
   downgrade to `derived`, `external` or `imported`. A `memory.pin` that restates the
-  live value and names no class keeps the class the row stores. One write path sets an
-  actor that is not the caller's: a worker subject's upload inside a proved turn on an
+  live value and names no class and no other trace keeps the class the row stores:
+  Reinforce restates a belief; it is not evidence of a new origin. One write path sets
+  an actor that is not the caller's: a worker subject's upload inside a proved turn on an
   assigned source ([who a copy names](document-sources.md#a-worker-subjects-turn)).
 - A worker with no auth context writes as its pipeline actor (`pipeline_actor` in
   `server/memory/domain/provenance.py`). `worker:<name>` is a kind no token maps to:

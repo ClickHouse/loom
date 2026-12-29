@@ -23,7 +23,7 @@ from server.core.ch import sequential_reads_active
 from server.core.errors import ModelCallRefused
 from server.core.hashing import sha256_document_text
 from server.knowledge.app import decision_mining as dm
-from server.knowledge.domain import failures, mining
+from server.knowledge.domain import failures, mining, rolling
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain.recording_copies import SUMMARY_FORMAT
 from server.knowledge.domain.sources import (
@@ -237,6 +237,10 @@ class _World:
         self.over_cap: set[tuple[str, str]] = set()
         self.answer: Any = None  # a report, a callable making one, or an exception
         self.mined: list[tuple[str, str, Any]] = []
+        # (address, the decision keys its run was asked to compare again) of each run.
+        self.compared: list[tuple[str, tuple[str, ...]]] = []
+        # (address, the rolling copy its run was held to) of each run.
+        self.rolling_copies: list[tuple[str, rolling.Recorded | None]] = []
         self.scans: list[dict[str, Any]] = []
         self.pages: list[tuple[str, str]] = []
         self.cost_rows: list[dict[str, Any]] = []
@@ -485,6 +489,18 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def uploads_mined(org: str, ns: str) -> bool:
         return ns in w.uploads.get(org, [])
 
+    async def revisions_at(org: str, ns: str, tag: str, uris: Any, **_: Any) -> list[Any]:
+        found = (w.docs.get((ns, u)) for u in sorted(set(uris)))
+        return [
+            {
+                "source_uri": d["source_uri"],
+                "revision": str(d["revision"]),
+                "derived_at": str(d.get("derived_at") or ""),
+            }
+            for d in found
+            if d is not None and tag in d["tags"] and d["live"] and not d["gone"]
+        ]
+
     async def read_states(org: str, ns: str, names: Any, **_: Any) -> dict[str, Any]:
         return {n: dict(w.states[n]) for n in names if n in w.states}
 
@@ -509,6 +525,8 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def extract(org: str, ns: str, uri: str, **kw: Any) -> ExtractReport:
         assert kw["notice_checked"] and kw["may_write"]() and not kw["dry_run"]
         w.mined.append((uri, pipeline_actor_var.get(), customer.attribution()))
+        w.compared.append((uri, tuple(kw["compare_again"])))
+        w.rolling_copies.append((uri, kw["rolling_copy"]))
         w.running += 1
         w.most = max(w.most, w.running)
         try:
@@ -577,6 +595,7 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
         (store, "upload_addresses", upload_addresses),
         (dm.upload_mining, "homes", upload_homes),
         (dm.upload_mining, "mines", uploads_mined),
+        (store, "revisions_at", revisions_at),
         (store, "read_states", read_states),
         (store, "write_state", write_state),
         (controls_store, "read_controls_across", controls_across),
@@ -596,7 +615,7 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
         (mining_store, "held_counts", w.table.held_counts),
         (mining_store, "queue_ripe", w.table.queue_ripe),
         (mining_store, "reopen", w.table.reopen),
-        (dm.mining_spend, "today", spend_today),
+        (dm.mining_spend, "for_day", spend_today),
         (dm.mining_spend, "add", spend_add),
         (dm.document_facets, "items_facets", items_facets),
         (dm.item_links, "derivation_records", derivation_records),
@@ -746,6 +765,117 @@ def test_a_rewrite_at_the_mined_revision_mines_nothing_again(world: _World) -> N
     world.run()
     assert world.uris_mined() == ["u1", "u1"]
     assert world.table.of("u1").mined_revision == "r2"
+
+
+def _asked(world: _World, uri: str, *keys: str) -> None:
+    """Another link scope's mining asks the document's next mining to compare `keys`
+    again, as `store.ask_compare` writes the row: a mined row turns pending."""
+    row = world.table.of(uri)
+    state = "pending" if row.state == "mined" else row.state
+    keys = tuple(sorted({*row.compare_keys, *keys}))
+    world.table.rows[(ORG, DECKS, NS, uri)] = dataclasses.replace(
+        row, state=state, compare_keys=keys, version=row.version + 1
+    )
+
+
+def test_a_document_asked_to_compare_again_is_mined_again_at_its_revision(
+    world: _World,
+) -> None:
+    """Fails when a row mined at its revision whose decisions another link scope asked to
+    compare again is settled unmined, or its run is not told which decisions, or the keys
+    stay once it is mined: the link that the other scope's later decision needs would
+    never form, or the document would be mined again at every pass."""
+    _known(world)
+    world.write("u1")
+    world.run()
+    _asked(world, "u1", "decision:b", "decision:a")
+    world.run()
+    assert world.compared == [("u1", ()), ("u1", ("decision:a", "decision:b"))]
+    row = world.table.of("u1")
+    assert (row.state, row.mined_revision, row.compare_keys) == ("mined", "r1", ())
+    world.run()
+    assert world.uris_mined() == ["u1", "u1"]
+
+
+@pytest.mark.parametrize("again", ["decision:b", "decision:a"], ids=["new key", "same key"])
+def test_an_ask_made_while_its_document_is_mined_waits_for_the_next_mining(
+    world: _World, again: str
+) -> None:
+    """Fails when the outcome of a run drops an ask that reached its row while it ran:
+    the run compared only the keys it was chosen with, and the newer one would never be
+    compared; nor would a key the run was comparing, asked again by a decision written
+    after the run compared it."""
+    _known(world)
+    world.write("u1")
+    world.run()
+    _asked(world, "u1", "decision:a")
+    world.answer = lambda uri: _asked(world, uri, again)
+    world.run()
+    keys = tuple(sorted({"decision:a", again}))
+    row = world.table.of("u1")
+    assert (row.state, row.compare_keys) == ("pending", keys)
+    world.answer = None
+    world.run()
+    assert world.compared[-1] == ("u1", keys)
+    assert world.table.of("u1").compare_keys == ()
+
+
+def test_a_decision_its_mining_did_not_compare_stays_asked_for_the_next_mining(
+    world: _World,
+) -> None:
+    """Fails when a run that did not compare a decision it was asked to (the model did not
+    state it again) clears its key, so the restatement the other scope wrote is never
+    linked to it; or when that key alone mines the document again at the same revision,
+    which would repeat the run at every pass."""
+    _known(world)
+    world.write("u1")
+    world.run()
+    _asked(world, "u1", "decision:a", "decision:b")
+    world.answer = lambda uri: ExtractReport(uri, False, asked_left=["decision:b"])
+    world.run()
+    row = world.table.of("u1")
+    assert (row.state, row.compare_keys) == ("mined", ("decision:b",))
+    world.answer = None
+    world.run()
+    assert world.uris_mined() == ["u1", "u1"]
+    world.write("u1", revision="r2")
+    world.run()
+    assert world.compared[-1] == ("u1", ("decision:b",))
+    assert world.table.of("u1").compare_keys == ()
+
+
+def test_an_ask_survives_a_failed_try_and_a_new_revision(world: _World) -> None:
+    """Fails when a failed try or the scan's pending row at a newer revision drops the
+    decisions a row was asked to compare again: no later mining would compare them."""
+    _known(world)
+    world.write("u1")
+    world.run()
+    _asked(world, "u1", "decision:a")
+    world.answer = RuntimeError("model gone")
+    world.run()
+    row = world.table.of("u1")
+    assert (row.state, row.tries, row.compare_keys) == ("pending", 1, ("decision:a",))
+    world.answer = None
+    world.write("u1", revision="r2")
+    world.run()
+    assert world.compared[-1] == ("u1", ("decision:a",))
+    assert world.table.of("u1").mined_revision == "r2"
+
+
+def test_an_ask_rewrites_its_rows_as_every_replica_wrote_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an ask's rewrite reads its rows outside `sequential_reads()`: a replica
+    that missed a row's settle writes the earlier row back over it at a newer version, so
+    the outcome is lost, and a document given up or removed is mined again."""
+    sent: list[tuple[str, list[Any], bool]] = []
+
+    async def ask(org: str, ns: str, asks: Any, version: int, **_: Any) -> None:
+        sent.append((ns, list(asks), sequential_reads_active()))
+
+    monkeypatch.setattr(mining_store, "ask_compare", ask)
+    asyncio.run(dm.ask_compare(ORG, NS, [(NS, "u1", "decision:a")]))
+    assert sent == [(NS, [(NS, "u1", "decision:a")], True)]
 
 
 def test_a_native_source_s_mined_map_is_taken_once_and_its_keys_cleared(
@@ -1970,3 +2100,243 @@ def test_turning_the_switch_off_stops_the_uploads_and_on_again_backfills_them(
     world.run()
     assert world.pages == [("uploads", "")]
     assert world.uris_mined() == ["a.vtt", "b.vtt"]
+
+
+# --- Rolling sources ---
+
+
+def _rolling() -> KnowledgeSource:
+    """A rolling Drive source, under the default window, an admin turned mining on for."""
+    return _drive(kind_options={}, mining_enabled_at=NOW.isoformat())
+
+
+def _mined_ranges(world: _World) -> Any:
+    return json.loads(world.states["decks"]["detail"]).get(rolling.MINED_KEY)
+
+
+def test_a_rolling_source_records_each_revision_before_any_copy_is_mined(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a rolling source an admin turned mining on for mines a copy before the
+    copy's revision and derivation time are kept, which the governance pass stamps the
+    decisions mined from it by; when they take a write per copy; or when the extractor is
+    not held to the revision recorded, which a copy derived again since would leave with
+    no range."""
+    world.sources = [_rolling()]
+    fresh = (NOW - timedelta(days=1)).isoformat()
+    world.write("u1", derived_at=fresh)
+    world.write("u2", derived_at=fresh)
+    recorded: list[tuple[Any, list[str]]] = []
+    entries: list[list[str]] = []
+    write, read = dm.source_store.write_state, dm.source_store.read_states
+
+    async def _write(*a: Any, **kw: Any) -> None:
+        if rolling.MINED_KEY in kw["detail"]:
+            recorded.append((kw["detail"][rolling.MINED_KEY], sorted(world.uris_mined())))
+        await write(*a, **kw)
+
+    async def _read(*a: Any, **kw: Any) -> Any:
+        if "entries" in kw:
+            entries.append(sorted(kw["entries"]["decks"][rolling.MINED_KEY]))
+        return await read(*a, **kw)
+
+    monkeypatch.setattr(dm.source_store, "write_state", _write)
+    monkeypatch.setattr(dm.source_store, "read_states", _read)
+    world.run()
+    assert sorted(world.uris_mined()) == ["u1", "u2"]
+    ranges = {"u1": [[1, 1, fresh]], "u2": [[1, 1, fresh]]}
+    # One write before the first copy is mined holds both, after a read of their ranges
+    # alone.
+    assert recorded == [(ranges, [])]
+    assert entries == [["u1", "u2"]]
+    window = rolling.rolling_of(world.sources[0])
+    assert window is not None
+    copy = rolling.Recorded.of(1, datetime.fromisoformat(fresh), window)
+    assert sorted(world.rolling_copies) == [("u1", copy), ("u2", copy)]
+    # A copy written again at a new revision is recorded at its own time before it is
+    # mined, beside the revision before it.
+    again = NOW.isoformat()
+    world.write("u1", revision="r2", derived_at=again)
+    recorded.clear()
+    world.run()
+    ranges["u1"] = [[1, 1, fresh], [2, 2, again]]
+    assert recorded == [(ranges, ["u1", "u2"])]
+    assert world.rolling_copies[-1] == ("u1", rolling.Recorded.of(2, NOW, window))
+    assert _mined_ranges(world) == ranges
+
+
+def test_a_rolling_copy_is_mined_only_while_its_decisions_can_live(world: _World) -> None:
+    """Fails when the worker spends model calls on a rolling copy whose decisions the
+    governance pass would stamp at once, or within `rolling.MINING_MARGIN`, before the
+    cascade's backfill could write an edge the extractor's write left out: one near its
+    expire age, one with no derivation time and no clock, or a legacy one counted from a
+    clock that started long ago. Each waits for its next derivation, recording nothing; a
+    clock that started lately counts one derived before it, or naming no time, from it."""
+    src = _rolling()
+    window = rolling.rolling_of(src)
+    assert window is not None
+    world.sources = [src]
+    fresh = NOW - timedelta(days=1)
+    due_now = NOW - window.expire_age + rolling.DECISION_LEAD
+    world.write("fresh", derived_at=fresh.isoformat())
+    world.write("old", derived_at=due_now.isoformat())
+    world.write("near", derived_at=(due_now + rolling.MINING_MARGIN).isoformat())
+    world.write("legacy")
+
+    def clock(since: datetime) -> None:
+        detail = {
+            **json.loads(world.states["decks"]["detail"]),
+            rolling.SINCE_KEY: since.isoformat(),
+        }
+        world.states["decks"] = {"state_value": "", "detail": json.dumps(detail)}
+
+    world.run()
+    assert world.uris_mined() == ["fresh"]
+    assert list(_mined_ranges(world)) == ["fresh"]
+    for uri in ("old", "near", "legacy"):
+        assert (world.table.of(uri).state, world.table.of(uri).reason) == ("waiting", "rolling_due")
+        # Only a new derivation or a new clock moves its due time: no shorter wait.
+        assert world.table.of(uri).ripe_at == NOW + timedelta(seconds=mining.LAST_WAIT_S)
+    clock(NOW - timedelta(days=40))
+    world.shift = timedelta(hours=1)
+    world.run()
+    assert world.uris_mined() == ["fresh"]
+    clock(fresh)
+    world.shift = timedelta(hours=2)
+    world.run()
+    assert sorted(world.uris_mined()) == ["fresh", "legacy", "near", "old"]
+    assert sorted(_mined_ranges(world)) == ["fresh", "legacy", "near", "old"]
+
+
+def test_a_rolling_copy_coming_due_during_its_turn_waits_before_its_model_calls(
+    world: _World,
+) -> None:
+    """Fails when a turn mines a copy whose decisions came due within `rolling.MINING_MARGIN`
+    while the turn mined the copies before it: the time between recording a copy and
+    mining it is the pass's length, which the margin does not hold."""
+    src = _rolling()
+    window = rolling.rolling_of(src)
+    assert window is not None
+    world.sources = [src]
+    # Its decisions come due half an hour past the margin when the turn records it.
+    due_now = NOW - window.expire_age + rolling.DECISION_LEAD
+    derived = due_now + rolling.MINING_MARGIN + timedelta(minutes=30)
+    world.write("u1", derived_at=derived.isoformat())
+    world.write("u2", derived_at=derived.isoformat())
+
+    def slow(uri: str) -> ExtractReport:
+        world.shift = timedelta(hours=1)  # the first copy's model calls take an hour
+        return ExtractReport(uri, False)
+
+    world.answer = slow
+    world.run()
+    (mined,) = world.uris_mined()
+    late = world.table.of("u2" if mined == "u1" else "u1")
+    assert (late.state, late.reason) == ("waiting", "rolling_due")
+    assert late.ripe_at == NOW + world.shift + timedelta(seconds=mining.LAST_WAIT_S)
+
+
+def test_a_rolling_copy_its_turn_could_not_record_waits_for_the_next_turn(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a copy the read of the live revisions missed, which a later turn records
+    and mines, waits as one whose decisions would come due too soon (`rolling_due`), and
+    for the longest wait."""
+    world.sources = [_rolling()]
+    fresh = (NOW - timedelta(days=1)).isoformat()
+    world.write("u1", derived_at=fresh)
+    world.write("u2", derived_at=fresh)
+    read = dm.source_store.revisions_at
+
+    async def lagging(org: str, ns: str, tag: str, uris: Any, **kw: Any) -> list[Any]:
+        return [d for d in await read(org, ns, tag, uris, **kw) if d["source_uri"] != "u2"]
+
+    monkeypatch.setattr(dm.source_store, "revisions_at", lagging)
+    world.run()
+    assert world.uris_mined() == ["u1"]
+    row = world.table.of("u2")
+    assert (row.state, row.reason) == ("waiting", "rolling_unrecorded")
+    assert row.ripe_at == NOW + timedelta(seconds=mining.FIRST_WAIT_S)
+    monkeypatch.setattr(dm.source_store, "revisions_at", read)
+    world.shift = timedelta(seconds=mining.FIRST_WAIT_S)
+    world.run()
+    assert world.uris_mined() == ["u1", "u2"]
+    assert list(_mined_ranges(world)) == ["u1", "u2"]
+
+
+def test_a_rolling_source_records_only_the_copies_its_turn_mines(world: _World) -> None:
+    """Fails when a rolling source records the range of a copy its turn settles unmined: a
+    machine-authored one, one waiting for its chunks or one waiting for every live build
+    to keep its label. The range would come due with no decision to stamp and have the
+    governance pass read every edge of the source for it."""
+    world.sources = [_rolling()]
+    fresh = (NOW - timedelta(days=1)).isoformat()
+    world.write("person", derived_at=fresh)
+    world.write("bot", derived_at=fresh, author_kind="bot")
+    world.write("labelled", derived_at=fresh, searchable=False)
+    world.run()
+    assert world.uris_mined() == ["person"]
+    assert world.table.of("bot").reason == "machine_authored"
+    assert world.table.of("labelled").reason == "not_searchable"
+    assert list(_mined_ranges(world)) == ["person"]
+    world.docs[(NS, "labelled")]["live"] = True
+    row = world.table.of("labelled")
+    world.table.rows[(ORG, DECKS, NS, "labelled")] = dataclasses.replace(
+        row, reason=dm._ROLLOUT_WAIT, ripe_at=NOW
+    )
+    world.removals_ready = False
+    world.run()
+    assert world.uris_mined() == ["person"]
+    assert world.table.of("labelled").reason == dm._ROLLOUT_WAIT
+    assert list(_mined_ranges(world)) == ["person"]
+
+
+def test_a_rolling_turn_yields_its_lease_to_the_governance_pass_that_asked(
+    world: _World,
+) -> None:
+    """Fails when a turn of a rolling source mines on past a fresh ask of the governance
+    pass for its mining lease (`rolling.STAMP_WANTED_KEY`), which then waits for it pass
+    after pass and stamps late, when a turn that starts after the ask still records its
+    copies, or when a stale ask still stops it: the rows it leaves are chosen again, and
+    the next turn mines them."""
+    world.sources = [_rolling()]
+    fresh = (NOW - timedelta(days=1)).isoformat()
+    world.write("u1", derived_at=fresh)
+    world.write("u2", derived_at=fresh)
+
+    def ask(at: datetime) -> None:
+        detail = json.loads(world.states.get("decks", {}).get("detail", "{}"))
+        detail[rolling.STAMP_WANTED_KEY] = at.isoformat()
+        world.states["decks"] = {"state_value": "", "detail": json.dumps(detail)}
+
+    ask(NOW - timedelta(minutes=1))
+    world.run()
+    assert world.uris_mined() == [] and _mined_ranges(world) is None
+    assert {world.table.of(u).state for u in ("u1", "u2")} == {"pending"}
+    ask(NOW - rolling.STAMP_WAIT)
+    world.run()
+    assert sorted(world.uris_mined()) == ["u1", "u2"]
+
+
+def test_a_rolling_turn_judges_each_row_once(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a rolling source's turn judges a row it recorded or settled when it read
+    the copies (`dm._settle_as`, which reads the label rollout gate) again before mining or
+    settling it."""
+    world.sources = [_rolling()]
+    fresh = (NOW - timedelta(days=1)).isoformat()
+    world.write("person", derived_at=fresh)
+    world.write("bot", derived_at=fresh, author_kind="bot")
+    judged: list[str] = []
+    settle_as = dm._settle_as
+
+    async def counted(turn: Any, row: Any, head: Any, revision: str) -> Any:
+        judged.append(row.source_uri)
+        return await settle_as(turn, row, head, revision)
+
+    monkeypatch.setattr(dm, "_settle_as", counted)
+    world.run()
+    assert world.uris_mined() == ["person"]
+    assert world.table.of("bot").reason == "machine_authored"
+    assert sorted(judged) == ["bot", "person"]

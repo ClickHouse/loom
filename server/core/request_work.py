@@ -225,6 +225,13 @@ class RequestWork:
     # nothing. Diagnostic suppression must not hide this authorization state.
     mirror_marked: bool = False
     mirror_event_registered: bool = False
+    # How many times a leg marked this bag, or for an HTTP request's owner bag any call
+    # of the request (`mark_mirrored`).
+    mirror_marks: int = 0
+    # The marks as they were when the call's first lookup by a row's org-wide id began
+    # (`note_lookup_by_id`): this bag's mark and count, then its HTTP request's.
+    # `drop_row_namespace` returns to them; None when the call ran no such lookup.
+    marks_at_lookup: tuple[bool, int, bool, int] | None = None
     # The transport answered the call with an error in place of its result
     # (`withhold_answer`): a step run once the response ended reads its call's answer as
     # not delivered (`request_tail.after_response`).
@@ -532,6 +539,23 @@ def note_row_namespace(org: str, namespace: str) -> None:
         bag.row_namespace = (org, namespace)
 
 
+def note_lookup_by_id() -> None:
+    """Keep the `mirrored` marks as they are now (`RequestWork.marks_at_lookup`): called
+    before a lookup of the namespace that holds a row's org-wide id reads anything
+    (`id_namespace.namespace_for_id`), so `drop_row_namespace` returns to them. The call's
+    first lookup keeps them; a later lookup of the call changes nothing."""
+    bag = _current.get()
+    if bag is None or bag.marks_at_lookup is not None:
+        return
+    owner = _http_owner.get()
+    bag.marks_at_lookup = (
+        bag.mirror_marked,
+        bag.mirror_marks,
+        owner is not None and owner.mirror_marked,
+        owner.mirror_marks if owner is not None else 0,
+    )
+
+
 @dataclass
 class Served:
     """The namespaces a content read's reply serves an item from, a shadow row's under its
@@ -690,11 +714,26 @@ def served_items() -> list[ItemRef]:
 
 def drop_row_namespace() -> None:
     """Drop the pair `note_row_namespace` kept. Called where a call addressed by a row's
-    id answers that the row is not there after a check noted the namespace that holds
-    the id: its ledger row is filed as the row of an id no namespace holds."""
+    id answers that the row is not there, whether or not a check noted a namespace that
+    holds the id: its ledger row is filed as the row of an id no namespace holds. An
+    answer that serves no row carries no `mirrored` mark, so the call's mark returns to
+    what it was before its lookup by the id (`note_lookup_by_id`), and its HTTP request's
+    too unless another call of the request marked it since. A call that ran no lookup by
+    id (an in-process caller that names the namespace, a check after the fetch) keeps its
+    marks."""
     bag = _current.get()
-    if bag is not None:
-        bag.row_namespace = None
+    if bag is None:
+        return
+    bag.row_namespace = None
+    found, bag.marks_at_lookup = bag.marks_at_lookup, None
+    if found is None:
+        return
+    marked, marks, owner_marked, owner_marks = found
+    own = bag.mirror_marks - marks
+    bag.mirror_marked = marked
+    owner = _http_owner.get()
+    if owner is not None and owner.mirror_marks - owner_marks == own:
+        owner.mirror_marked = owner_marked
 
 
 def row_namespace() -> tuple[str, str] | None:
@@ -1093,9 +1132,11 @@ def mark_mirrored() -> bool:
     if bag is None:
         return False
     bag.mirror_marked = True
+    bag.mirror_marks += 1
     owner = _http_owner.get()
     if owner is not None:
         owner.mirror_marked = True
+        owner.mirror_marks += 1
     return True
 
 
@@ -1223,13 +1264,13 @@ def note_vector_leg(
     method: str,
     skipped: str | None,
     would_skip: str | None,
-    stage: str = "search",
+    leg_stage: str = "search",
 ) -> None:
     """One vector leg over a scope: the method that ranked it, why it is not its own
     method (`skipped`), why a graph could not serve it whatever the scope's method
     (`would_skip`: a filter, label removals, a past record time, or a read across scopes)
-    and the stage that read it (`search`, or `conflict` for a write's conflict check). A
-    leg is named by the address its control sets it by: a derived shadow's as its
+    and the stage that read it (`leg_stage`: `search`, or `conflict` for a write's conflict
+    check). A leg is named by the address its control sets it by: a derived shadow's as its
     target's scope `derived`, and a mirror's not at all, as no ledger row names a mirror.
     No bag bound: nothing happens."""
     bag = current()
@@ -1237,7 +1278,7 @@ def note_vector_leg(
         return
     if naming.is_shadow(namespace):
         namespace, scope = naming.target_of(namespace), "derived"
-    fields = (namespace, cls, scope, method, skipped or "-", would_skip or "-", stage)
+    fields = (namespace, cls, scope, method, skipped or "-", would_skip or "-", leg_stage)
     bag.vector_legs.append("|".join(fields))
 
 

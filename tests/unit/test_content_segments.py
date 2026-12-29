@@ -360,17 +360,26 @@ def test_windows_out_of_order_or_outside_the_text_refuse() -> None:
         sg.split("abc", [sg.ChunkWindow(0, 4)])
 
 
-_IMPORTS = re.compile(
-    r"\bshard_segments\b|knowledge\.domain import\b.*\bsegments\b|domain\.segments\b"
-)
+_READS = re.compile(r"\bshard_segments\b")
+_SEGMENTS = re.compile(r"knowledge\.domain import\b.*\bsegments\b|domain\.segments\b")
 
 
-def test_no_server_module_but_their_own_imports_the_segment_reads() -> None:
-    """ClickHouse-only and Loom Lite send no new statement: no server module imports the
-    segment reads but the one that defines them."""
-    importers = {
+def _naming(pattern: re.Pattern[str]) -> set[str]:
+    return {
         str(p.relative_to(ROOT))
         for p in (ROOT / "server").rglob("*.py")
-        if _IMPORTS.search(p.read_text(encoding="utf-8"))
+        if pattern.search(p.read_text(encoding="utf-8"))
     }
-    assert importers == {"server/knowledge/store/shard_segments.py"}
+
+
+def test_only_the_content_writer_imports_the_segments_and_nothing_their_reads() -> None:
+    """ClickHouse-only and Loom Lite send no new statement: no server module imports the
+    segment reads (`shard_segments`). They and the content writer use `domain.segments`:
+    the writer, which runs under the Postgres authority alone, seals a write's segments and
+    joins their text for its index and embeddings; its batch takes only the `Segment` type."""
+    assert _naming(_READS) == set()
+    assert _naming(_SEGMENTS) == {
+        "server/knowledge/app/content_writer.py",
+        "server/knowledge/domain/content_batch.py",
+        "server/knowledge/store/shard_segments.py",
+    }

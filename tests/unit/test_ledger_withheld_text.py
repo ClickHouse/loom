@@ -622,6 +622,7 @@ _A_NAME = "a name the memory key is made of"
 _A_LABEL = "a label the row carries beside its value: a tag, an entity, a type or a relation"
 _A_ADDRESS = "an address: a path, a URI, a commit, a provenance tag or a check's id"
 _A_WHO = "who acted or graded: a person's, an agent's, a tool's or an integration's name"
+_A_SOURCE = "a registered source's name in its namespace"
 _A_WORD = "a word from a set the handler checks: an option id, a source class, a projection"
 _A_TIME = "a date or a time"
 _A_REASON = "the caller's reason, which the audit row keeps as sent and no row holds"
@@ -684,6 +685,14 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
     "knowledge.corrections.apply": {"audience": _A_SCOPE, "correction_id": _A_KEY},
     "knowledge.corrections.close": {"audience": _A_SCOPE, "correction_id": _A_KEY},
     "knowledge.restore": {"source_uri": _A_ADDRESS},
+    "knowledge.source.consolidate": {
+        "keep_reason": "why a registration stays a duplicate, stored on its registry row: no"
+        " memory row or decision record holds it",
+        "retiring[].name": _A_SOURCE,
+        "retiring[].namespace": _A_SCOPE,
+        "survivor.name": _A_SOURCE,
+        "survivor.namespace": _A_SCOPE,
+    },
     "learnings.review": {"approver": _A_WHO, "candidate_id": _A_KEY},
     "memory.amend": {
         "memory_key": _A_KEY,
@@ -752,6 +761,7 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
         "duplicate_key": _A_KEY,
     },
     "memory.delete": {"memory_key": _A_KEY},
+    "memory.delete_unreadable": {"memory_id": _A_KEY},
     "memory.delete_version": {"memory_key": _A_KEY, "version": _A_KEY},
     "memory.demote": {"memory_key": _A_KEY},
     "memory.import_curated": {
@@ -1777,6 +1787,9 @@ _HASHED_ON_PURPOSE = {
     "audit trail matches (`server/insights/store/audit.py`)",
     ("knowledge.source.exclude", "remove"): "a document's address, by the hash the "
     "document's audit trail matches",
+    ("knowledge.source.update", "kind_options.terms_attestation.reference"): "where a written "
+    "permission is kept, which the same row holds as sent; the source keeps only the hash, "
+    "which matches it to the row",
 }
 
 

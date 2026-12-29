@@ -327,11 +327,18 @@ Under any other audience a read also leaves out:
 - personal collections, and the rows of any one user: it reads the rows of no user
   (`user_id` `-`), as every reader of the namespace does. A document's end user records
   who wrote it, so a document is read as its namespace is;
+- the turns of a session that only its writers read: a read inside the
+  [session reach](security.md#session-reach) takes turns only from a namespace that
+  records conversations, where every reader of the namespace reads every session, so it
+  takes none of the caller's own sessions elsewhere;
 - documents mirrored under one person's access, and live reads of a connected account: a
   search's live leg is `skipped` with reason `audience`, or `partial` with it when the
   live sources' search operations of the namespaces read were searched, and a
   `live.query` call to a source that reads a person's account answers `skipped` with
   reason `audience`;
+- an earlier answer of `memory.ask` (`LOOM_MEMORY_ASK_PRECEDENTS`, or `precedents` in
+  the request): the ask serves no stored answer and stores none, as a stored answer
+  names no audience;
 - the legal hold fields of documents and sources, the holds a source's revocation purge
   names, and the holds the refusal of a write would name (`LEGAL_HOLD`), which a
   namespace's administrators read ([who sees a hold](legal-holds.md#who-sees-a-hold));
@@ -346,13 +353,22 @@ The gate decides the audience after the caller, in every form it takes
 caller reads and the audience does not is refused in the words of a namespace that does
 not exist, and a read over many namespaces drops it. `live.query` names a namespace in
 each call's address rather than in a field and checks each against the caller and the
-audience (`LiveReach.admits`): a call to an operation in a namespace the audience does
-not read answers `not_found`, as an operation that does not exist does, and runs nothing.
-So does an operation its spec keeps to a role or a subject (`LiveReach.audience_admits`):
-the audience reads as a viewer and is no subject, whatever the caller holds. A live
-source's rows carry no user, so a token pinned to one user is refused `live.query`, while
-a read for an audience, which serves the rows of no one user, is served
-(`read_scope.AUDIENCE_SCOPED_OPS`). What the audience reads is read once per request from
+audience (`LiveReach.admits`): a call in a namespace the caller reads and the audience
+does not answers `skipped` with reason `audience`, names no source, reads no registration
+and runs nothing, so its coverage leg tells the asker that the audience withheld live
+evidence, as the other reads' coverage does. `LiveReach.cut_for_audience` asks the whole
+gate for the caller alone, the namespace's default label included, so a call is skipped
+only where the caller reads the namespace, and the skip tells it nothing it could not
+read. A call in a namespace the caller cannot read answers `not_found`, as an operation
+that does not exist does. So does an operation its spec keeps to a role or a subject
+(`LiveReach.audience_admits`): the audience reads as a viewer and is no subject, whatever
+the caller holds. A live source's rows carry no user, so a token pinned to one user is
+refused `live.query`, while a read for an audience, which serves the rows of no one user,
+is served (`read_scope.AUDIENCE_SCOPED_OPS`). So are `memory.record.query` and
+`memory.record.history`, whose records are keyed without a user: for an audience they
+serve the records, and versions, written for no one user that both the caller and the
+audience read, and refuse a query with a time field, whose past-time block counts nothing
+the audience cut. What the audience reads is read once per request from
 the cached grant maps, never per namespace. Each search leg an audience
 cut that does not count what it cut answers `partial` with reason `audience`, so the
 answer never reads as complete. The documents leg, and the memory leg of an `all_mine`
@@ -361,9 +377,11 @@ which the gate noted after the caller's own check passed, serve none of their ro
 count in `withheld.audience` those their ranking windows held ahead of the last row
 served. They count in `withheld.label` the rows of a namespace's shadow whose label the
 caller reads and the audience does not, ranked by their vector reads alone
-([labels](labels.md#reading-a-shadow)). Such a leg stays `searched` unless the audience
-also cost it what no count covers (the mirrored copies of the namespaces it reads, the
-memories of one user, the rows of a label set that carries items). An answer that lost no
+([labels](labels.md#reading-a-shadow)), and so do the two record reads, for the records
+their page would have held and the versions of the record asked. Such a leg stays
+`searched` unless the audience also cost it what no count covers (the mirrored copies of
+the namespaces it reads, the memories or records of one user, the rows of a label set that
+carries items). An answer that lost no
 candidate reads complete for the audience, and the summary never states either count
 ([withheld and trimmed](../reference/read-envelope.md#withheld-and-trimmed)). The
 answer echoes the audience sent (`audience`, left out when none was). An authority
@@ -565,11 +583,15 @@ hidden value:
   replaced document, a mark's source) by that item's own values, under the namespace that
   stores it, and one that names the answer's own address by the values of the item the
   answer serves, a mirrored copy's for a copy;
-- a link's edge, in a graph and on a search hit, by the values of its two ends and of
-  every item that asserts the link, one of which stored its attributes, taken together,
-  each under the namespace that stores it: an attribute under a name hidden in any of them
-  reads `masked`, and its text is masked in one pass, so a value of one item inside a
-  longer value of another is replaced whole. A derived link's edge carries no attribute;
+- a link's edge, in a graph and on a search hit, by the values of its two ends, of every
+  other item the request may read that the link found at the address of either end, where
+  an answer shows one item (the item each address form of the link found, and the item
+  each namespace that asserts the link stores at that address or names by an alias of it),
+  and of every item that asserts the link, one of which stored its attributes, taken
+  together, each under the namespace that stores it: an attribute under a name hidden in
+  any of them reads `masked`, and its text is masked in one pass, so a value of one item
+  inside a longer value of another is replaced whole. A derived link's edge carries no
+  attribute;
 - a derived link's `projected` values by the item they were read from, the link's end,
   under the namespace that stores it, wherever the path started: a field hidden there
   reads `["masked"]`. A derived link whose end's masking is not known serves no
@@ -611,6 +633,9 @@ value, and every other aggregate of it null. A facet filter that compares a hidd
 values, a search's `facets` condition or a facets dataset's `where`, is refused 403
 `field_class_not_granted` with `field`, as the items it keeps would confirm the value; the
 refusal names a field and a class the caller sees in the namespace's facet rules. A
+search's `linked_to.attributes` is matched against each link's attributes as an edge
+serves them, masked under the items the link's edge is masked under, which the list
+above names, so a hidden value matches only as `masked` and confirms nothing. A
 search's condition is refused where the field is hidden in a namespace whose items the
 search keeps: with a source filter, one a selected source is registered in, as a mirrored
 copy is masked by that namespace too. `is_null` and `not_null` in a facets dataset are
@@ -632,7 +657,11 @@ marks of a repository document read and the sections that describe a symbol, mas
 before its budget counts them), a citation check's discussion, the passage around
 each quote a correction's citations are served with (cut on both sides), the title,
 description and tags `knowledge.update_metadata` answers with, a draft decision's answer,
-the title of each document `governance.labelled_list` names (a listed row, a cited item, a
+the documents a decision's answers name: those that rest on it (`decision.record`,
+`decision.outcome`, `memory.backlinks`) and the one it was mined from (a search's quote,
+the source of a decision history and of a proposed revision, the review queue's item with
+no turn around a quote of a revision whose text or turn lines spell a hidden value), the
+title of each document `governance.labelled_list` names (a listed row, a cited item, a
 declared write) and a dry run of `governance.declassify` lists, the knowledge entries of a
 stack (`memory.stack`, and a context pack's), the passages a run's reliance record serves
 (`run.reliance`), the items a search links to its hits (`expand.links`: a node by its own
@@ -697,18 +726,22 @@ live leg whose rows cannot be masked reads `unavailable: reach_unverified`. A st
 knowledge entries cannot be masked serves none of them, and `degraded` names
 `memory.stack: knowledge_dropped`; a search whose linked items cannot be masked expands no
 hit, its `links_expand` leg reads `unavailable` and `degraded` names
-`search: links_expand_dropped`. Off a collection a role that cannot be read is no admin's:
-a caller whose check as an admin of the namespace cannot be verified, and a bot, a trusted
-caller or a person audience whose role by its grants cannot be read, read the classes the
-grant maps list and never every class, and a service account whose own grant cannot be
-read takes no role from its creator. A read that masks is then served, with those classes.
-A read that refuses a hidden class (the reads above that mask nothing, a facet filter and
-an original file's download) answers 503 `field_classes_unavailable` where the class is
-hidden only in namespaces read that way, as the request may read it and the call can be
-sent again, and its 403 where a class is hidden in a namespace whose roles were all read.
-No class is written until every live replica masks
-([rolling upgrades](rolling-upgrades.md), rule 777). `loom.read.masked_values` counts what
-was masked, by class and surface.
+`search: links_expand_dropped`; a decision's answers whose documents cannot be masked
+serve no title, topic or turn of them, and `degraded` names the read left out
+(`resting_documents_unread`, `decision_trust: item_facts_unread`,
+`decision_trust: quoted_facts_unread` or `decision_trust: turn_context_unread`). Each of
+these notes gives the reason `field_classes_unavailable`, as the 503 does. Off a
+collection a role that cannot be read is no admin's: a caller whose check as an admin of
+the namespace cannot be verified, and a bot, a trusted caller or a person audience whose
+role by its grants cannot be read, read the classes the grant maps list and never every
+class, and a service account whose own grant cannot be read takes no role from its
+creator. A read that masks is then served, with those classes. A read that refuses a
+hidden class (the reads above that mask nothing, a facet filter and an original file's
+download) answers 503 `field_classes_unavailable` where the class is hidden only in
+namespaces read that way, as the request may read it and the call can be sent again, and
+its 403 where a class is hidden in a namespace whose roles were all read. No class is
+written until every live replica masks ([rolling upgrades](rolling-upgrades.md), rule
+777). `loom.read.masked_values` counts what was masked, by class and surface.
 
 The stored answer of a keyed write is replayed only to the caller it was built for, whose
 key holds the subject, the pinned end user and each party the call runs through
@@ -717,8 +750,10 @@ key holds the subject, the pinned end user and each party the call runs through
 Limits, each served as it stands:
 
 - a value the text words otherwise than the stored value, a value shorter than three
-  characters (its cell is masked, its spellings in text are not), and a live leg's item
-  hit, which names no field;
+  characters, holding a line break or of the type datetime, duration or boolean (its cell
+  is masked, its spellings in text are not), a person's handle or an address's key shorter
+  than three characters (the whole value is masked in text, the handle or key alone is
+  not), and a live leg's item hit, which names no field;
 - an address, a link, an entity key or a report id (`knowledge.corrections.list`) that
   spells a value;
 - the item a query names a value of: a class hides the value, not that the item
@@ -1088,25 +1123,24 @@ handle or address a token of theirs carries or a trusted caller acting for them 
 under a spelling of the list below; a call their token carried for another subject has its
 `impersonated_by` scrubbed and keeps that subject. A call answered to the user has its
 audience scrubbed when it names them under any spelling the directory ties to them that
-names no other account (a read records a person audience by login handle), and keeps its
-caller's identity. A call of another caller whose `subject` or `read_user_id` entry names
-the user and nobody else (by their id, the login handle of their account, active or
-deactivated, an address the directory ties to them that no other account holds, apart from
-an email their account stores unverified where the account is deactivated or another
-person holds the address as a verified alias, or, while their account holds a verified
-email, a verified alias of theirs that no other account holds), whole or as the ledger
-stored it cut, has that entry and the digest of its arguments scrubbed, and keeps its
-caller's identity and every other entry. The newest-call row of `user:<id>` is deleted.
-Deleting a SCIM group revokes the grants that named it, so a group made later under the
-same id starts with none. Collections that hold other writers' documents stay: Loom
-deletes only what its writer asked to delete. `collection.delete` purges what its
-collection held (a namespace erasure that takes the rows off disk) before the collection
-leaves the tree. A user-scope `erasure.export` returns the chunks and the conversation
-rows (transcript turns, saved messages and threads) that user owns in the collections its
-caller may read, and in the user's own personal collection. An org admin may erase a
-collection's rows without reading them; a platform admin sees every collection. Each
-section's read leaves out what the caller may not see before its limit, so a hidden row
-never takes a visible row's place on the page.
+their account alone holds (a read records a person audience by login handle), and keeps
+its caller's identity. A call of another caller whose `subject` or `read_user_id` entry
+names the user and nobody else (by their id, the login handle of their account, active or
+deactivated, or, where their id is that handle, a verified email of that account that no
+other account holds, or, while their account holds a verified email, a verified alias of
+theirs that no other account holds; an email their account stores unverified names them
+only as such an alias), whole or as the ledger stored it cut, has that entry and the
+digest of its arguments scrubbed, and keeps its caller's identity and every other entry.
+The newest-call row of `user:<id>` is deleted. Deleting a SCIM group revokes the grants
+that named it, so a group made later under the same id starts with none. Collections that
+hold other writers' documents stay: Loom deletes only what its writer asked to delete.
+`collection.delete` purges what its collection held (a namespace erasure that takes the
+rows off disk) before the collection leaves the tree. A user-scope `erasure.export`
+returns the chunks and the conversation rows (transcript turns, saved messages and
+threads) that user owns in the collections its caller may read, and in the user's own
+personal collection. An org admin may erase a collection's rows without reading them; a
+platform admin sees every collection. Each section's read leaves out what the caller may
+not see before its limit, so a hidden row never takes a visible row's place on the page.
 
 ## Namespace guides
 

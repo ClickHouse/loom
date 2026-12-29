@@ -673,6 +673,7 @@ async def _admission(q: search.HybridSearchQuery, plan: ReadPlan | None) -> _Adm
             mirrors=mirrors,
             source_tags=sorted({source_id_tag(sid) for _, sid in sources}),
             coarse=None if pg.enabled() else plan.discovery_keys(),
+            observed_tags=plan.discovery_tags(),
             timeout_s=timeout_s,
         )
         async with aclosing(groups):
@@ -937,6 +938,50 @@ def _source_tags(sources: Live) -> list[str]:
     a removed source's copies under the same name stay out."""
     return sorted(
         {t for (_, name), sid in sources.items() for t in (source_tag(name), source_id_tag(sid))}
+    )
+
+
+async def count_documents(input: KnowledgeQueryInput, plan: dict[str, Any]) -> KnowledgeQueryOutput:
+    """Count across the same admitted chunks as facet counts, including items without facets."""
+    filters = facet_query.document_filters(plan)
+    if "text" in filters:
+        await field_masking.refuse_hidden(input.org, [input.namespace], "knowledge.query")
+    access = await source_access.prepare(input.org, [input.namespace])
+    q = search.HybridSearchQuery(
+        org=input.org,
+        namespaces=(input.namespace,),
+        embedding_model=get_embedder().model_name,
+        query_vec=[],
+        top_k=1,
+        uri_prefixes=[filters["source_uri"]] if "source_uri" in filters else [],
+        docset=DocSetFilter(contains=filters.get("text")),
+    )
+    cs = await count_set(q, access)
+    mirrors = bool(cs.mirrors)
+    sql = facet_query_store.document_count(
+        cs.where, mirrors=mirrors, has_prefix=bool(q.uri_prefixes)
+    )
+    with (
+        query_tag("knowledge.documents.count"),
+        private_work() if mirrors else nullcontext(),
+        caller_shaped(narrow="a longer text match or a narrower source_uri prefix"),
+    ):
+        (row,) = await facet_query_store.run(sql, cs.params, mirrors=mirrors)
+    total = int(row["n"])
+    return KnowledgeQueryOutput(
+        columns=[QueryResultColumn(name=input.aggregates[0].name, type="number")],
+        rows=[[json_value(total)]],
+        complete=cs.partial is None,
+        incomplete=[f"documents: some items are left out ({REASON_WORDS[cs.partial]})"]
+        if cs.partial
+        else [],
+        receipt=QueryReceipt(
+            snapshots=[],
+            plan=plan,
+            sql=sql,
+            params={k: param_text(v) for k, v in cs.params.items()},
+            items=total,
+        ),
     )
 
 

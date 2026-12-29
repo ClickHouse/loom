@@ -36,6 +36,7 @@ _CLOUD_PASSWORD_REFUSAL = (
 
 @pytest.fixture(autouse=True)
 def _sql_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(app.settings, "ch_analysis_enabled", True)
     # ClickHouse's default config takes custom settings under SQL_.
     monkeypatch.setattr(app.store, "setting_prefix", _returns("SQL_"))
     monkeypatch.setattr(app, "_setting_names", None)
@@ -117,6 +118,17 @@ def test_clickhouse_short_of_memory_is_answered_as_overloaded(
         asyncio.run(app.handle_insights_query(_query()))
 
 
+@pytest.mark.parametrize("code", [38, 41, 72, 321, 376, 407])
+def test_report_conversion_errors_never_quote_a_row(
+    monkeypatch: pytest.MonkeyPatch, ready: None, code: int
+) -> None:
+    message = f"Code: {code}. DB::Exception: Could not convert 'private-value'"
+    monkeypatch.setattr(app.store, "run_statement", _failing(message))
+    with pytest.raises(ValidationError) as caught:
+        asyncio.run(app.handle_insights_query(_query()))
+    assert f"Code {code}" in str(caught.value) and "private-value" not in str(caught.value)
+
+
 def test_a_refusal_never_quotes_a_key_pad(monkeypatch: pytest.MonkeyPatch, ready: None) -> None:
     leak = "Code: 62. DB::Exception: in filter hex(SHA256(concat(unhex('" + "36" * 64 + "'), x)))"
     monkeypatch.setattr(app.store, "run_statement", _failing(leak))
@@ -136,7 +148,7 @@ def test_a_refusal_naming_a_scope_setting_quotes_no_clickhouse_text(
     assert f"{prefix}loom_sig" not in str(caught.value) and "quoting" not in str(caught.value)
     # The name can come from the statement ClickHouse quotes: no cause is made up.
     assert "Code 62" in str(caught.value) and "must not set" not in str(caught.value)
-    assert "does not quote a message that names Loom's analysis settings" in str(caught.value)
+    assert "Syntax error" not in str(caught.value)
 
 
 @pytest.mark.parametrize(
@@ -159,7 +171,7 @@ def test_a_refusal_naming_a_scope_setting_quotes_no_clickhouse_text(
         ),
     ],
 )
-def test_a_refused_change_of_an_analysis_setting_says_so(
+def test_a_refusal_names_only_the_error_code_and_name(
     monkeypatch: pytest.MonkeyPatch, ready: None, message: str, shown: str
 ) -> None:
     code = message.removeprefix("Code: ").split(".")[0]
@@ -167,12 +179,11 @@ def test_a_refused_change_of_an_analysis_setting_says_so(
     monkeypatch.setattr(app.store, "run_statement", _failing(refused))
     with pytest.raises(ValidationError) as caught:
         asyncio.run(app.handle_insights_query(_query()))
-    assert f"ClickHouse refused the statement with {shown}: " in str(caught.value)
-    assert "a statement must not set Loom's analysis settings" in str(caught.value)
+    assert f"ClickHouse refused the report with {shown}" in str(caught.value)
     assert "SQL_loom_" not in str(caught.value)
 
 
-def test_a_statement_using_unhex_keeps_clickhouse_s_cause(
+def test_a_type_error_does_not_quote_the_query_or_values(
     monkeypatch: pytest.MonkeyPatch, ready: None
 ) -> None:
     failed = (
@@ -184,10 +195,9 @@ def test_a_statement_using_unhex_keeps_clickhouse_s_cause(
     with pytest.raises(ValidationError) as caught:
         asyncio.run(app.handle_insights_query(_query()))
     answer = str(caught.value)
-    assert "Illegal types of arguments (String, UInt8) of function plus" in answer
+    assert "Illegal types of arguments" not in answer
     assert "ILLEGAL_TYPE_OF_ARGUMENT" in answer and "must not set" not in answer
-    # A statement's literal looks like a key's: it is cut out all the same.
-    assert "SELECT unhex(…) + 1" in answer and "4142" not in answer
+    assert "SELECT" not in answer and "4142" not in answer
 
 
 def test_a_quote_cut_short_leaves_no_part_of_a_key_literal(
@@ -198,7 +208,7 @@ def test_a_quote_cut_short_leaves_no_part_of_a_key_literal(
     monkeypatch.setattr(app.store, "run_statement", _failing(leak))
     with pytest.raises(ValidationError) as caught:
         asyncio.run(app.handle_insights_query(_query()))
-    assert "x" * 360 in str(caught.value) and "3636" not in str(caught.value)
+    assert "x" * 360 not in str(caught.value) and "3636" not in str(caught.value)
 
 
 @pytest.mark.parametrize("code", [62, 209])
@@ -234,6 +244,26 @@ def test_a_leak_count_refused_for_want_of_grants_is_repairable(
     problem, repairable, _ = asyncio.run(app._probe())
     assert "lacks its grants on" in problem
     assert repairable
+
+
+@pytest.mark.parametrize(
+    "table", [t for t in boundary.TABLES if t.removed_at], ids=lambda t: t.name
+)
+def test_a_missing_removal_column_stops_reports_until_repaired(
+    monkeypatch: pytest.MonkeyPatch, ready: None, table: boundary.Table
+) -> None:
+    monkeypatch.setattr(app, "_canary_refusal", _returns(("", False, "")))
+    monkeypatch.setattr(app.store, "own_version", _returns(boundary.ENTITY_VERSION - 1))
+    monkeypatch.setattr(app.store, "count_rows", _returns(0))
+    monkeypatch.setattr(app.store, "read_refused", _failing("Code: 497. DB::Exception: denied"))
+    monkeypatch.setattr(app, "_signed_only", _returns(True))
+    grants = boundary.allowed_columns() - {(table.name, table.removed_at)}
+    monkeypatch.setattr(app.store, "own_grants", _returns(grants))
+    problem, repairable, detail = asyncio.run(app._probe())
+    assert repairable and "lacks its grants" in problem and table.name in problem
+    assert table.removed_at in detail
+    monkeypatch.setattr(app.store, "own_grants", _returns(boundary.allowed_columns()))
+    assert asyncio.run(app._probe()) == ("", False, "")
 
 
 def test_a_foreign_permissive_policy_stops_the_repair(
@@ -553,6 +583,90 @@ def test_rewrite_before_the_first_boot_says_to_run_again(
     monkeypatch.setattr(app.store, "secrets_table_exists", _returns(False))
     with pytest.raises(RuntimeError, match="first boot has applied its migrations"):
         asyncio.run(app.rewrite())
+
+
+@pytest.mark.parametrize(
+    ("enabled", "storage", "runs"),
+    [(True, "clickhouse", True), (False, "clickhouse", False), (True, "chdb", False)],
+)
+def test_analysis_runs_where_it_is_on_and_a_statement_can_run_as_the_analyst(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool, storage: str, runs: bool
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_analysis_enabled", enabled)
+    monkeypatch.setattr(settings, "storage", storage)
+    assert settings.analysis_runs() is runs
+
+
+def test_the_probe_loop_starts_only_where_insights_query_runs() -> None:
+    # The loop is the one writer and prober of the analyst user at a server's start, and
+    # health reads the state it leaves.
+    import ast
+
+    from tests.unit.lifespan_calls import lifespan_calls, lifespan_node
+
+    assert lifespan_calls().count("_analysis.start_probe_loop") == 1
+    guards = [
+        ast.unparse(node.test)
+        for node in ast.walk(lifespan_node())
+        if isinstance(node, ast.If)
+        and any(
+            isinstance(stmt, ast.Expr) and "start_probe_loop" in ast.unparse(stmt)
+            for stmt in node.body
+        )
+    ]
+    assert guards == ["settings.analysis_runs()"]
+
+
+def test_a_switched_off_deployment_answers_unavailable_and_names_the_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # No probe runs where the op is off, so the answer does not wait for one.
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_analysis_enabled", False)
+    monkeypatch.setattr(app, "_ready", None)
+    with pytest.raises(AnalysisUnavailableError, match="LOOM_CH_ANALYSIS_ENABLED"):
+        asyncio.run(app.handle_insights_query(_query()))
+
+
+def test_ch_setup_writes_no_analyst_user_where_the_op_is_switched_off(monkeypatch, capsys):
+    import argparse
+
+    from server.cli import ch_setup
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_analysis_enabled", False)
+    monkeypatch.setattr(ch_setup, "run_connected", lambda fn, **declared: asyncio.run(fn(None)))
+    # Refused before the first statement.
+    monkeypatch.setattr(app.store, "secrets_table_exists", _failing("a statement was sent"))
+    refusal = "LOOM_CH_ANALYSIS_ENABLED is false: insights.query does not run on this deployment"
+    ch_setup._write_analyst()
+    assert capsys.readouterr().out.rstrip() == (
+        f"· loom_analyst (insights.query): not written ({refusal})"
+    )
+    args = argparse.Namespace(print_analyst_sql=False, apply_analyst_sql=True, print_sql=False)
+    assert ch_setup._cmd_ch_setup(args) == 2
+    out = capsys.readouterr()
+    assert not out.out
+    assert out.err.strip() == f"✗ {refusal}"
+
+
+def test_the_assistant_is_handed_no_sql_tool_where_the_op_is_switched_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.assistant.app.agent import _named
+    from server.assistant.app.tools import Tools
+    from server.assistant.domain import context, instructions
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage", "clickhouse")
+    monkeypatch.setattr(settings, "ch_analysis_enabled", False)
+    tools = Tools("o", "n", "t", "r")
+    assert "insights.query" not in {op.name for op in tools.operations.values()}
+    # Nor told to call it: a model that did would fail the whole answer.
+    assert "loom_insights_query" not in instructions.for_tools(_named(tools, context.ROSTER))
 
 
 def test_guarded_apply_does_not_disclose_raw_policy_or_stack_text(monkeypatch, capsys):

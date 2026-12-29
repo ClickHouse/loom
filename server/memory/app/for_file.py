@@ -1247,13 +1247,15 @@ async def _rows_for(
     standing_only: bool = False,
     full_values: bool = False,
     include_source_links: bool = False,
+    requested: bool = True,
 ) -> list[dict[str, Any]]:
     """One namespace's rows on `line` naming the file or linked to code still in it
     (`linked`: memory_id -> its links here, read alongside the files match; None when that
     read failed), each with the namespace it is stored under (`_select`), those links
     (`links`), their worst state and the commit that put it there.
     `whole_only` keeps decisions and constraints only (the rows printed whole);
-    `standing_only` leaves out refuted and set-aside rows."""
+    `standing_only` leaves out refuted and set-aside rows; `requested` False reads no
+    version an open publication request lets in (`label_scope.without_requested`)."""
     statuses = ["active", "conflicted"] if input.include_conflicted else ["active"]
     params: dict[str, Any] = {
         "org": input.org,
@@ -1270,7 +1272,7 @@ async def _rows_for(
         **fact_scope.in_line_params(line),
     }
     names, keys = await label_scope.terms(
-        params, org=input.org, targets=[namespace], table="loom.memory"
+        params, org=input.org, targets=[namespace], table="loom.memory", requested=requested
     )
     ch = get_client()
     found, read = await asyncio.gather(
@@ -1470,6 +1472,7 @@ async def _merged_rows(
     standing_only: bool = False,
     full_values: bool = False,
     include_source_links: bool = False,
+    requested: bool = True,
 ) -> tuple[list[dict[str, Any]], bool, int]:
     """(rows, links skipped, dropped): the rows on `line` of the caller's namespace, plus
     each readable extra namespace (tag filter on the caller's only), merged in
@@ -1477,7 +1480,7 @@ async def _merged_rows(
     under its target's name (`_namespace_of`), cut at top_k; whether the code-links read
     failed, so a row reached only by a link is missing; and how many of the selected rows
     the head filter dropped (`current_file_rows`). An extra namespace's failed read is
-    dropped; the caller's own raises."""
+    dropped; the caller's own raises. `requested` as in `_rows_for`."""
     extras = await _readable_extras(input)
     linked = asyncio.ensure_future(_linked(input, path, [input.namespace, *extras]))
     try:
@@ -1493,6 +1496,7 @@ async def _merged_rows(
             standing_only=standing_only,
             full_values=full_values,
             include_source_links=include_source_links,
+            requested=requested,
         )
         skipped = linked.result() is None  # read by the own read above
         if not extras:
@@ -1511,6 +1515,7 @@ async def _merged_rows(
                     standing_only=standing_only,
                     full_values=full_values,
                     include_source_links=include_source_links,
+                    requested=requested,
                 )
                 for ns in extras
             ),
@@ -1986,7 +1991,8 @@ async def listing_rows(
     tagged `decision` or `constraint`), for a reader that prints their lines and serves
     no guidance: no definition among them is compared, and each reads `unknown`.
     `include_source_links` carries private checked link metadata for callers that match
-    the listing to retained source windows."""
+    the listing to retained source windows. The listing is read beside a code answer, so it
+    reads no version an open publication request lets in (`label_scope.without_requested`)."""
     path = repo_relative(input.path)
     rows, skipped, _dropped = await _merged_rows(
         input,
@@ -2001,6 +2007,7 @@ async def listing_rows(
         standing_only=True,
         full_values=True,
         include_source_links=include_source_links,
+        requested=False,
     )
     rows = [r for r in rows if memory_stage.row_stage(r) != "undecided" and _standing(r)]
     await guided_file_rows(input.org, rows, namespace="" if whole_only else input.namespace)

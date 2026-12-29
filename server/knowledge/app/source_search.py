@@ -180,6 +180,7 @@ async def _statement(
         params,
         leg=leg,
         access_keys=coarse,
+        observed_tags=plan.discovery_tags(),
         after=after,
         limit=limit,
         list_all=query.list_all,

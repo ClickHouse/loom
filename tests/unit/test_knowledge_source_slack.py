@@ -770,6 +770,24 @@ def test_an_attested_update_probes_the_new_channel_only_and_keeps_the_held_one(
     assert subject["notice_sha256"] == sha256_text(_notice())
 
 
+def test_an_update_adding_a_channel_stamps_an_acknowledged_source_due(world: _World) -> None:
+    """Fails when an attested update whose added channel names a new root stores an
+    acknowledged chat source with no due stamp, its card reading `ok` for channels the
+    person never saw, or drops the acknowledgement the source card's Renew starts from."""
+    src = _added(world)
+    ack = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3, "preview_sha256": "a" * 64}
+    world.store.rows[(ORG, NS, "eng-slack")] = dataclasses.replace(
+        src, collection_wide_ack=ack, ack_due_at=""
+    )
+    link = f"https://acme.slack.com/archives/{LEADERSHIP}"
+    asyncio.run(
+        app.handle_knowledge_source_update(_update(add_links=[link], members_notified=True))
+    )
+    stored = _stored(world)
+    assert [i["id"] for i in stored.items] == [DESIGN, LEADERSHIP]
+    assert stored.ack_due_at and stored.collection_wide_ack == ack
+
+
 def test_an_attested_update_whose_notice_cannot_be_built_writes_nothing(world: _World) -> None:
     src = _added(world)
     before = dict(world.store.states)
@@ -1364,7 +1382,7 @@ def _ran(
     with (
         source_gate.bound(gate),
         screening.sync_turn(screening.policy_for(gate.controls, source_name=src.name)),
-        source_draw.sync_scope(src, deadline=source_sync._pass_end(run)) as d,
+        source_draw.sync_scope(src, deadline=source_sync.pass_end(run)) as d,
     ):
         result = asyncio.run(source_sync_slack.turn(src, state, run))
         asyncio.run(source_sync.resolve_uncharged(src, result))
@@ -1445,7 +1463,7 @@ def test_a_turn_whose_budget_store_is_down_sends_nothing(
     monkeypatch.setattr(source_gate, "open_gate", opened)
     upstream_budgets.down = True
     run = _pass()
-    with source_draw.sync_scope(src, deadline=source_sync._pass_end(run)) as draws:
+    with source_draw.sync_scope(src, deadline=source_sync.pass_end(run)) as draws:
         turn, _ = asyncio.run(source_sync._kind_turn(src, {}, run))
     source_sync._budget_ending(src, turn, draws)
     assert world.slack.requests == []
@@ -1588,7 +1606,10 @@ def test_a_channel_not_found_then_another_answer_is_settled_or_left(
     assert result.kind_state["slack_channels"][DESIGN]["status"] == status
     assert result.kind_state["slack_channels"][LEADERSHIP]["status"] == "ok"
     if status == "ok":
-        assert result.status == "failed"
+        # Unsettled: the channel fails alone, and the other one is read.
+        assert result.status == "ok"
+        assert result.containers[DESIGN]["health"] == "failing"
+        assert result.containers[LEADERSHIP]["health"] == "ok"
     else:
         assert result.kind_state["slack_channels"][DESIGN]["stopped_at"]
 

@@ -5,26 +5,31 @@ ranges a reader's search reads, and the set rows a write, a list change and a sy
 keep.
 
 A defect these fail on: a set id that is not the one set id of `set_ids`; a set row that
-holds an access key rather than its hash; a copy row outside a mirror, or before every
-live process runs the sets' migration, with a set; ranges read past the cut or past the
-set cap, or without set 0; a mirror no turn has counted read by ranges; a reader's read
-of every set row of a mirror rather than set 0's and those the bloom filter keeps; a
-fresh set row written again; a count that writes when nothing changed, deletes an orphan
-by a subquery or by the server's clock at the delete, keeps a set a write wrote since
-its read, binds more orphans to one statement than its URL carries, skips the count
-after a failed delete, writes set 0's row while a set a copy row carries has none, or
-runs with no time bound; a mirror counted again by a process within `COUNT_EVERY_S`; an
-audit that reads another source's documents; a list change whose copy rows stay in the
-old set, or one of a changed text moved; a re-stamp that leaves set 0 behind, copies or
-deletes a row of a version newer than the one its move follows, deletes other rows than
-it copies, sends a statement pair for each set where one carries the moves, or binds a
-list past one form field; a retry of a copy that drops its first blocks; a set write
-under the Postgres authority or before the fleet runs the migration, or a move skipped
-silently while the fleet is unread; an upkeep or a re-stamp whose failure fails the
-write or the turn, a failed or timed-out audit that skips the count, or an audit whose
-move is not bound to end its room before the turn's lease lapses, or a move statement
-sent with less than a second of its end left or bound past it, or retried with less than
-its bound left; and a module that names the table outside those that serve no set row.
+holds an access key rather than its hash; a copy row outside a mirror or a shadow, or a
+mirror's before every live process runs the sets' migration, with a set, or a shadow's
+row in another set than its label set; a shadow's ranges without set 0, or read by
+ranges past the cap, or several shadows' ranges bound past a request's field limit; a
+memory read of a shadow's copy bound by other ranges than a documents read; ranges read
+past the cut or past the set cap, or without set 0; a mirror no turn has
+counted read by ranges; a reader's read of every set row of a mirror rather than set 0's
+and those the bloom filter keeps; a fresh set row written again; a count that writes
+when nothing changed, deletes an orphan by a subquery or by the server's clock at the
+delete, keeps a set a write wrote since its read, binds more orphans to one statement
+than its URL carries, skips the count after a failed delete, writes set 0's row while a
+set a copy row carries has none, or runs with no time bound; a mirror counted again by a
+process within `COUNT_EVERY_S`; an audit that reads another source's documents; a list
+change whose copy rows stay in the old set, or one of a changed text moved; a re-stamp
+that leaves set 0 behind, copies or deletes a row of a version newer than the one its
+move follows, deletes other rows than it copies, sends a statement pair for each set
+where one carries the moves, or binds a list past one form field; a retry of a copy that
+drops its first blocks; a set write under the Postgres authority or before the fleet
+runs the migration, or a move skipped silently while the fleet is unread; an upkeep or a
+re-stamp whose failure fails the write or the turn, a failed or timed-out audit that
+skips the count, or an audit whose move is not bound to end its room before the turn's
+lease lapses, or a move statement sent with less than a second of its end left or bound
+past it, or retried with less than its bound left; a set row written without a column
+its set holds, which reads as the column's default; and a module that names the table
+outside those that serve no set row.
 """
 
 from __future__ import annotations
@@ -39,20 +44,27 @@ from typing import Any
 import pytest
 
 import server.core.ch as ch_mod
-from server.core import ch_params, set_ids
+from server.core import ch_params, naming, set_ids
 from server.core.ch import decision_settings
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.vectors.index import access_sets as sets
+from server.core.vectors.index.domain import copy_set_id, copy_set_id_sql
 from server.knowledge.app import mirror_access_sets as app
 from server.knowledge.domain import access_list
 from server.knowledge.domain.vector_copy import COPY_COLUMNS
 from server.knowledge.store import access_sets as store
+from server.knowledge.store import vector_copy as copy_repo
 from server.settings import settings
+from tests.unit import schema_ddl
+from tests.unit.clock_fake import ManualClock
 
 ORG = "acme"
 MIRROR = "acl-0123456789abcdef01234567"
 OTHER_MIRROR = "acl-89abcdef0123456789abcdef"
 OWNER = "team"
+SHADOW = "team~derived"
+OTHER_SHADOW = "ops~derived"
+CAPPED = "eng~derived"
 URI = "drive:plan#src-1"
 
 
@@ -118,6 +130,122 @@ def test_a_set_row_holds_each_key_as_the_set_id_of_that_key_alone() -> None:
     assert "e:ana@example.com" in keys
     assert sets.key_hashes([*keys, keys[0]]) == sorted(set_ids.set_id([k]) for k in keys)
     assert sets.key_hashes([]) == []
+
+
+def test_an_observed_copy_is_in_set_0_which_every_readers_ranges_hold() -> None:
+    """Fails when a list that names only a presenter set takes a set of its own: it has no
+    access key a reader's keys could match, so no ranged search would find the copy."""
+    stored = access_list.to_json(access_list.AccessList(presenters="a" * 32))
+    assert app.set_of(stored) == (0, [])
+    assert sets.set_ranges([], 1, 1, cut=1.0).set_ids == (0,)
+
+
+def test_a_copy_row_with_no_access_set_carries_its_label_set_in_a_shadow_alone() -> None:
+    """A mirror's row takes the access set its write gives it, else set 0 until an audit
+    stamps it; a shadow's row its label set; any other row set 0."""
+    assert copy_set_id(SHADOW, label_set_id=9) == 9
+    assert copy_set_id(SHADOW) == 0
+    assert copy_set_id(MIRROR, label_set_id=9) == 0
+    assert copy_set_id(OWNER, label_set_id=9) == 0
+
+
+def test_the_sql_set_id_takes_the_label_set_in_a_shadow_alone() -> None:
+    """The statements' form of the rule: the row's label set in a shadow, the statement's
+    own rule elsewhere."""
+    term = copy_set_id_sql("ns", label="label_set_id", other="7")
+    assert term == f"if({naming.shadow_name_sql('ns')}, label_set_id, 7)"
+
+
+def test_a_shadows_ranges_hold_set_0_and_each_readable_set() -> None:
+    """Set 0 holds rows no writer stamped; a shadow past the cap, or whose sets the loader
+    could not read whole, is read whole; one with no readable set is in neither."""
+    readable = {SHADOW: (11, 9, 9), OTHER_SHADOW: (), CAPPED: (5,)}
+    pairs, whole = sets.shadow_ranges(readable, [SHADOW, OTHER_SHADOW, CAPPED], capped={CAPPED})
+    assert pairs == [(SHADOW, 0), (SHADOW, 9), (SHADOW, 11)]
+    assert whole == [CAPPED]
+    many = {SHADOW: tuple(range(1, sets.MAX_SET_RANGES + 2))}
+    assert sets.shadow_ranges(many, [SHADOW]) == ([], [SHADOW])
+    at_cap = {SHADOW: tuple(range(1, sets.MAX_SET_RANGES + 1))}
+    pairs, whole = sets.shadow_ranges(at_cap, [SHADOW])
+    assert (len(pairs), whole) == (sets.MAX_SET_RANGES + 1, [])
+
+
+async def test_many_shadows_near_the_cap_bind_their_ranges_within_the_field_limit() -> None:
+    """One shadow's ranges stop at the set cap, but several such shadows of one search
+    would pass ClickHouse's field limit as one parameter: the ranges are bound over as
+    many parameters as fit it, joined with OR, every pair once, and so are a mirror
+    search's."""
+    shadows = [naming.shadow_of(f"team-{i}") for i in range(4)]
+    readable = {s: tuple(range(2**63, 2**63 + sets.MAX_SET_RANGES)) for s in shadows}
+    pairs, whole = sets.shadow_ranges(readable, shadows)
+    assert not whole and len(pairs) == len(shadows) * (sets.MAX_SET_RANGES + 1)
+    params: dict[str, Any] = {}
+    term = copy_repo.shadow_ranges_sql(pairs, [], params)
+    assert len(params) > 1 and all(ch_params.fits(v) for v in params.values())
+    assert sorted(p for v in params.values() for p in v) == sorted(pairs)
+    assert term.count(" OR ") == len(params) - 1
+    assert all(f"(namespace, set_id) IN {{{name}:" in term for name in params)
+
+    params = {}
+    assert copy_repo.shadow_ranges_sql(pairs[:3], [], params) == (
+        "((namespace, set_id) IN {shadow_ranges:Array(Tuple(String, UInt64))})"
+    )
+    assert params == {"shadow_ranges": pairs[:3]}
+
+    class _Reads:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            self.sql, self.params = sql, params
+            return []
+
+    reads = _Reads()
+    mirrors = [(MIRROR, s) for _, s in pairs]
+    await copy_repo.set_candidates([], {}, ranges=mirrors, source_ids=["s"], count=5, ch=reads)  # type: ignore[arg-type]
+    ranges = {k: v for k, v in reads.params.items() if k.startswith("set_ranges")}
+    assert len(ranges) > 1 and all(ch_params.fits(v) for v in ranges.values())
+    assert all(f"(namespace, set_id) IN {{{name}:" in reads.sql for name in ranges)
+
+
+async def test_both_classes_read_a_shadow_s_copy_within_one_ranges_term() -> None:
+    """The documents and the memory read of shadows' coded copies keep it to the same
+    key ranges and routed clusters, bound alike, through the one term of the key ranges
+    (`access_sets.shadow_ranges_sql`); only the documents read adds the shadows it reads
+    whole, since a memory copy row carries no label column."""
+    from server.memory.store import vector_copy as memory_copy
+
+    class _Reads:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            self.sql, self.params = sql, params
+            return []
+
+    pairs, clusters = [(SHADOW, 0), (SHADOW, 3)], [(SHADOW, 5, 12)]
+    params: dict[str, Any] = {}
+    term = sets.shadow_ranges_sql(pairs, clusters, params)
+    assert term == (
+        "((namespace, set_id) IN {shadow_ranges:Array(Tuple(String, UInt64))} "
+        "OR (namespace, set_id, cid) IN {shadow_clusters:Array(Tuple(String, UInt64, UInt32))})"
+    )
+    assert params == {"shadow_ranges": pairs, "shadow_clusters": clusters}
+    assert sets.shadow_ranges_sql([], [], {}) == ""
+
+    reads = _Reads()
+    await memory_copy.shadow_candidates(
+        ORG,
+        model="m",
+        scope="shared",
+        vector=[0.0, 1.0],
+        pairs=pairs,
+        clusters=clusters,
+        count=10,
+        multiplier=None,
+        seconds=1,
+        ch=reads,  # type: ignore[arg-type]
+    )
+    assert term in reads.sql and "whole_shadows" not in reads.params
+
+    documents: dict[str, Any] = {}
+    whole = copy_repo.shadow_ranges_sql(pairs, [CAPPED], documents, clusters=clusters)
+    assert whole == f"{term[:-1]} OR namespace IN {{whole_shadows:Array(String)}})"
+    assert documents == {**params, "whole_shadows": [CAPPED]}
 
 
 @pytest.mark.parametrize(
@@ -482,6 +610,28 @@ def test_the_count_writes_no_set_but_zero_from_its_read() -> None:
     assert "countIf(s.listed AND set_id != 0 AND s.rows != c.n) AS changed" in store.SET_STATE
 
 
+async def test_each_set_write_carries_every_column_its_set_holds() -> None:
+    """Fails when a set row is written without a column of loom.vector_access_sets its set
+    holds: under FINAL the new version would serve that column's DEFAULT. The table stamps
+    `version`. Only set 0's row holds a `total`, and the count writes it with one; `ensure`
+    and the count's rewrite of the other sets (`COUNT_SETS`) leave `total` to its DEFAULT
+    of 0, and neither writes set 0."""
+    schema = schema_ddl.columns("vector_access_sets", materialized=False)
+    ch = _CH([], [_state(unstamped=3)])
+
+    await store.ensure(ORG, MIRROR, {0: [], 11: ["anyone"]}, ch=ch)
+    await store.refresh(ORG, MIRROR, model="m1", ch=ch)
+
+    (_, [added]), (_, [zero]) = ch.inserted
+    assert (added["set_id"], set(added)) == (11, set(schema) - {"total", "version"})
+    assert (zero["set_id"], set(zero)) == (0, set(schema) - {"version"})
+    rewritten = store.COUNT_SETS.split("(", 1)[1].split(")", 1)[0].split(", ")
+    assert set(rewritten) == set(schema) - {"total", "version"}
+    assert f"FROM {sets.TABLE} FINAL WHERE {store._MIRROR} AND set_id != 0)" in store.COUNT_SETS
+    assert schema["total"] == "UInt64 DEFAULT 0"
+    assert schema["version"] == "UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))"
+
+
 async def test_set_zero_waits_for_a_row_of_every_set_a_copy_row_carries() -> None:
     """A mirror whose set rows were deleted while its copy rows kept their sets is read
     whole until its audit has written them again: no row of set 0 before then."""
@@ -718,7 +868,6 @@ def upkept(monkeypatch: pytest.MonkeyPatch, restamps: list[tuple[Any, ...]]) -> 
     """The audit's answer (`drift`, or an error to raise) and the sources it was asked
     for (`asked`); each count joins `restamps`. No mirror counted yet."""
     world: dict[str, Any] = {"drift": [], "asked": []}
-    monkeypatch.setattr(app, "_counted_at", {})
 
     async def stamp_drift(org: str, namespace: str, source_id: str) -> list[dict[str, Any]]:
         world["asked"].append(source_id)
@@ -803,17 +952,19 @@ async def test_an_audits_move_ends_its_room_before_the_leases_lapse(
 
 
 async def test_a_process_counts_a_mirror_once_however_many_sources_feed_it(
-    upkept: dict[str, Any], restamps: list[tuple[Any, ...]]
+    upkept: dict[str, Any], restamps: list[tuple[Any, ...]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each source's turn audits its own copies; the mirror's count runs on the first
     and then once `COUNT_EVERY_S` has passed, keyed on the mirror."""
+    clock = ManualClock(1000.0)
+    monkeypatch.setattr("server.core.ttl_cache.time.monotonic", clock.monotonic)
     for source in ("src-1", "src-2"):
         await app.upkeep(ORG, MIRROR, source)
     await app.upkeep(ORG, OTHER_MIRROR, "src-3")
-    # The mirror's last count, a second short of `COUNT_EVERY_S` ago, then that long ago.
-    app._counted_at[(ORG, MIRROR)] -= app.COUNT_EVERY_S - 1
+    # A second short of `COUNT_EVERY_S` after the mirror's last count, then that long after.
+    clock.advance(app.COUNT_EVERY_S - 1)
     await app.upkeep(ORG, MIRROR, "src-1")
-    app._counted_at[(ORG, MIRROR)] -= 1
+    clock.advance(1)
     await app.upkeep(ORG, MIRROR, "src-2")
 
     assert upkept["asked"] == ["src-1", "src-2", "src-3", "src-1", "src-2"]
@@ -822,6 +973,24 @@ async def test_a_process_counts_a_mirror_once_however_many_sources_feed_it(
         ("refresh", OTHER_MIRROR, "m1"),
         ("refresh", MIRROR, "m1"),
     ]
+
+
+async def test_a_failed_count_holds_the_mirrors_next_count_off_all_the_same(
+    upkept: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A count that fails still starts the mirror's `COUNT_EVERY_S`: the next turn within
+    it counts nothing."""
+    tries: list[str] = []
+
+    async def refresh(org: str, namespace: str, *, model: str) -> None:
+        tries.append(namespace)
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(store, "refresh", refresh)
+    await app.upkeep(ORG, MIRROR, "src-1")
+    await app.upkeep(ORG, MIRROR, "src-2")
+    assert upkept["asked"] == ["src-1", "src-2"]
+    assert tries == [MIRROR]
 
 
 async def test_an_upkeep_never_fails_the_turn_and_waits_for_the_kept_sets(
@@ -854,6 +1023,7 @@ _NAMED_BY: dict[str, str] = {
     "server/erasure/app/saga_steps.py": "the erasure step's name",
     "server/core/governance_journal.py": "the removal path's tables",
     "server/core/label_scope.py": "the unlabelled tables",
+    "server/cli/cell_move_inventory.py": "a move's class of the table: its rows copied unread",
 }
 
 

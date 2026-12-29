@@ -42,7 +42,6 @@ from server.core.errors import caller_text
 from server.llm import customer
 
 if TYPE_CHECKING:
-    from server.code.app.index.denylist import Denylist
     from server.code.app.index.dependents import DependentsResult
     from server.code.app.index.ingest_stats import FileIngestStats
     from server.code.app.index.pass_budget import CodeIngestResult
@@ -234,14 +233,16 @@ async def resolve_heal_dependents(
     result: CodeIngestResult,
     stop_after: float | None = None,
     reraise: bool = False,
+    at_head: bool = False,
 ) -> DependentsResult | None:
     """The files a heal re-ingested, backfilled or tombstoned at `head` (their `stats`)
     change the name table as a commit's files do, so the untouched files whose edges or
     declined sites name what they added, removed or retired are re-resolved the same way
     (`pass_commit.resolve_dependents`): the per-commit caps, the overflow queued in
-    `dependents_pending` for the next pass's drain. None when nothing ran; with
-    `reraise`, a failed step raises once it is recorded. A failure reading what the step
-    needs (the denylist, the embedder) is recorded the same way."""
+    `dependents_pending` for the next pass's drain. None when nothing ran; with `reraise`, a
+    failed step raises once it is recorded. A failure reading what the step needs (the
+    denylist, the embedder) is recorded the same way. With `at_head`, `head` is the branch
+    head the heal wrote at, past which no row was written."""
     if not stats:
         return None
     from server.code.app.index import gitrepo
@@ -274,6 +275,7 @@ async def resolve_heal_dependents(
         result=result,
         stop_after=stop_after,
         reraise=reraise,
+        at_head=at_head,
     )
 
 
@@ -332,13 +334,16 @@ async def resolve_owed_dependents(
     result: CodeIngestResult,
     stop_after: float | None = None,
     reraise: bool = False,
+    at_head: bool = False,
 ) -> DependentsResult | None:
-    """The dependents step over the files a reconcile changed, from `owed`: each
-    path's `symbol_keys` as the reconcile recorded them (`dependents.OWED_KEY`) before
-    writing the path. The delta is what the rows say changed since, so the record, not
-    memory, carries the work: its paths are cleared once the step has run, and a
-    reconcile that died after its writes, or whose step failed, leaves them for the next
-    one. With `reraise`, a failed step raises once it is recorded."""
+    """The dependents step over the files a reconcile changed, from `owed`: each path's
+    `symbol_keys` as the reconcile recorded them (`dependents.OWED_KEY`) before writing the
+    path. The delta is what the rows say changed since, so the record, not memory, carries
+    the work: its paths are cleared once the step has run, and a reconcile that died after
+    its writes, or whose step failed, leaves them for the next one. With `reraise`, a failed
+    step raises once it is recorded. With `at_head`, `head` is the branch head the reconcile
+    healed at; a record an earlier step left runs at its own revision, which may be behind
+    rows a later heal wrote."""
     if not owed:
         return None
     from server.code.app.index.dependents import settle_owed
@@ -353,6 +358,7 @@ async def resolve_owed_dependents(
             result=result,
             stop_after=stop_after,
             reraise=True,
+            at_head=at_head,
         )
     except Exception:  # recorded in result.errors; the record stays
         if reraise:
@@ -417,7 +423,8 @@ class HealResult:
     read_hits: int = 0
     read_misses: int = 0
     # Paths ingest took on and indexed nothing for (absent at head, refused by the
-    # denylist or its content rules, or no parser claims them).
+    # denylist or its content rules, or no parser claims them), none of a round whose writes
+    # were dropped.
     skipped_paths: list[str] = field(default_factory=list)
     # Paths no ingest call ran for because show_file had no bytes at head: the other
     # `skipped_paths` producer, counted in neither `files` nor `errors`.
@@ -485,12 +492,9 @@ async def heal(
     cursor advances by `attempted`. A held model call (`customer.HOLDS`) raises
     instead, its round's peers cancelled, so the caller's cursor stays.
 
-    `before_write` is awaited once a round, after the round's files are read, and parsed
-    when the round is parsed ahead, and before any of them is ingested, with the round's
-    paths ingest may index symbols for, and not for a round with none. A file the denylist
-    refuses other than as generated is left out, and so is a file the round's parse reads as
-    no language; a round not parsed ahead (`round_files` 0) keeps every other file. An
-    oversize file is recorded as its blob is read, before the call, and indexes no symbol.
+    `before_write` is awaited with each round's paths, before their blobs are read: an
+    indexed file rewrites its symbols, and a refused file (an oversize one included, as its
+    blob is read) or one read as no language may retire those of its earlier content.
 
     Once a file's rows may have been written, the heal records `name_table` on its way
     out, when it raises too, so every caller (the server's reconcile and re-chunk, and
@@ -649,6 +653,8 @@ async def _heal_rounds(
             break
         out.rounds += 1
         out.attempted += len(batch)
+        if before_write is not None:
+            await before_write(batch)
         found = dict(await asyncio.gather(*(_source(p) for p in batch)))
         sources = {p: src for p, src in found.items() if src is not None}
         no_source = [p for p in batch if p not in sources and p not in oversize]
@@ -663,43 +669,19 @@ async def _heal_rounds(
                     embedding_model=embedder.model_name,
                     edge_stage=stages is None or "edge" in stages,
                 )
-            await _owe_round(before_write, batch, sources, denylist, reads)
             # A held file ends the heal, its peers cancelled before the reads close.
             await gather_or_cancel(*(_one(reads, p, sources[p]) for p in batch if p in sources))
-        _count_round_reads(out, head, reads)
+        _close_round(out, head, reads, batch)
 
 
-async def _owe_round(
-    before_write: Callable[[list[str]], Awaitable[None]] | None,
-    batch: list[str],
-    sources: Mapping[str, bytes],
-    denylist: Denylist,
-    reads: Any,
-) -> None:
-    """Hand `before_write` the round's paths that ingest may index symbols for, if any."""
-    if before_write is None:
-        return
-    indexed = [p for p in batch if p in sources and _indexes(p, sources[p], denylist, reads)]
-    if indexed:
-        await before_write(indexed)
-
-
-def _indexes(path: str, source: bytes, denylist: Denylist, reads: Any) -> bool:
-    """Whether `ingest_file` may index symbols for `source`: the denylist refuses it at most
-    as generated (`indexes_symbols`), and the round's parse, when it ran, read it as a
-    language. A file the round did not parse counts, so this owes more than ingest writes,
-    never less."""
-    from server.code.app.index.denylist import indexes_symbols
-
-    if not indexes_symbols(denylist.refusal(path, source)):
-        return False
-    parsed = reads.parsed.get(path)
-    return parsed is None or parsed[0] is not None
-
-
-def _count_round_reads(out: HealResult, head: str, reads: Any) -> None:
+def _close_round(out: HealResult, head: str, reads: Any, batch: list[str]) -> None:
     if reads.unwritten:
         out.errors += 1
+        # a refused file's retire may be among the dropped writes, so none of the round's
+        # paths is recorded as refused (`backfill_missing`): the next measure sends each
+        # again
+        cut = set(batch)
+        out.skipped_paths = [p for p in out.skipped_paths if p not in cut]
         logger.warning(
             "reconcile heal: writes left unwritten at %s: %s", head[:12], reads.unwritten
         )

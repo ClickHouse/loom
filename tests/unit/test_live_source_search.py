@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import time
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -418,6 +419,11 @@ def indexed(monkeypatch):
     from server.observability import capture_consent
     from server.settings import settings
 
+    # A server holds the op registry from boot, and the sections' deadline reads the op's
+    # budget from it (`budgets.request_time_left_s`). Loaded here, its import is no part of
+    # a search's time: a case that ran first would spend the budget on it and cut its
+    # sections.
+    importlib.import_module("server.operations.registry")
     monkeypatch.setattr(settings, "knowledge_gaps_enabled", False)
 
     async def namespaces(*args, **kwargs):

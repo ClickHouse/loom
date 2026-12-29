@@ -7,7 +7,8 @@
 // private teams is offered where the pick's source list offers it, a statement given for one
 // pick is given again for the next, and one that names the readers is given again after Add
 // could not confirm the readers. After such an Add the focus moves to that statement, else to
-// Check, else to the destination's Retry, else to the select.
+// Check, else to the destination's Retry, else to the select. New collection is drawn above
+// an add raised over another dialog.
 import { useMemo, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
@@ -22,15 +23,19 @@ import {
   previewAssignment,
 } from "../api/knowledgeSources";
 import { toast } from "../components/Toast";
+import type { ModalProps } from "../components/ui/Modal";
 import { repeatedTitles } from "../lib/collections";
 import { ApiError } from "../lib/errors";
 import {
   ATTENDEES_READ,
   KIND_OPTIONS,
+  NO_SOURCE_SWITCHES,
   PRIVATE_TEAMS_ATTESTATION,
   PRIVATE_TEAMS_WORDS,
   privateRepositoriesLabel,
+  SLACK_PRIVATE_WORDS,
   type SourceForm,
+  type SourceSwitches,
   sourceAddBody,
 } from "../lib/knowledgeSources";
 import { needsRole } from "../lib/namespaceRole";
@@ -44,6 +49,7 @@ const api = vi.hoisted(() => ({
   listGrants: vi.fn(),
   isAuthDisabled: vi.fn(() => false),
   createCollection: vi.fn(),
+  getNamespace: vi.fn(),
 }));
 vi.mock("../api", async (load) => ({ ...(await load<typeof import("../api")>()), ...api }));
 vi.mock("../components/Toast", async (load) => ({
@@ -95,6 +101,10 @@ const hintFor = (title: string) =>
 beforeEach(() => {
   vi.resetAllMocks();
   api.isAuthDisabled.mockReturnValue(false);
+  api.getNamespace.mockImplementation(async ({ namespace }: { namespace: string }) => ({
+    namespace,
+    classification: "standard",
+  }));
   grantsAt = {
     "col-team": [grant(ME, "admin")],
     "col-research": [grant(ME, "writer"), grant("bob")],
@@ -175,12 +185,14 @@ function Harness({
   opened,
   own,
   admin,
+  layer,
 }: {
   list: ListState;
   /** Null from a person's own place, named by `own`. */
-  opened: { namespace: string; label: string; noun: "collection" | "namespace"; teamMembers?: boolean } | null;
+  opened: { namespace: string; label: string; noun: "collection" | "namespace"; switches?: SourceSwitches } | null;
   own?: string;
   admin: boolean;
+  layer?: ModalProps["layer"];
 }) {
   const [state, set] = useState(list);
   setList = set;
@@ -213,6 +225,7 @@ function Harness({
       }}
       onAdded={onAdded}
       onAssigned={onAssigned}
+      layer={layer}
     />
   );
 }
@@ -276,11 +289,9 @@ const described = () => document.getElementById(select().getAttribute("aria-desc
 const reasonOf = (radio: HTMLElement) =>
   document.getElementById(radio.getAttribute("aria-describedby") ?? "")?.textContent ?? "";
 const RECORDING = KIND_OPTIONS.find((o) => o.value === "recording")?.label ?? "";
-/** Picks who reads a recording source's copies. */
+/** Picks who reads a recording source's copies: Per item or Collection-wide. */
 async function chooseReaders(option: string) {
-  await userEvent.click(screen.getByLabelText("Who reads the copies"));
-  await waitFor(() => expect(items().map((i) => i.textContent)).toContain(option));
-  await userEvent.click(items().find((i) => i.textContent === option) as HTMLElement);
+  await userEvent.click(screen.getByRole("radio", { name: option }));
 }
 const alerts = () => screen.queryAllByRole("alert").map((a) => a.textContent ?? "");
 async function fill() {
@@ -415,6 +426,7 @@ async function fillAssignment() {
   set("Generation", "3");
   set("Profile digest", "ab".repeat(32));
   set("Items", "page-1");
+  fireEvent.click(screen.getByRole("radio", { name: "Every item is meant for the whole namespace" }));
 }
 async function reviewAssignment() {
   await waitFor(() => expect(reviewButton()).toBeEnabled());
@@ -1015,10 +1027,10 @@ describe("the add-source dialog's destination", () => {
     open({ opened: { namespace: "docs", label: "docs", noun: "namespace" } });
     const namespaceReads = "Whoever reads the namespace docs reads what it imports.";
     await userEvent.click(await screen.findByRole("radio", { name: RECORDING }));
-    await chooseReaders("Only attendees");
+    await chooseReaders("Per item");
     expect(described()).toHaveTextContent(ATTENDEES_READ);
     expect(described()).not.toHaveTextContent(namespaceReads);
-    await chooseReaders("Everyone in the namespace");
+    await chooseReaders("Collection-wide");
     expect(described()).toHaveTextContent(namespaceReads);
     expect(described()).not.toHaveTextContent(ATTENDEES_READ);
   });
@@ -1028,7 +1040,7 @@ describe("the add-source dialog's destination", () => {
   it("keeps who can see a collection above the attendees' line", async () => {
     open();
     await userEvent.click(await screen.findByRole("radio", { name: RECORDING }));
-    await chooseReaders("Only attendees");
+    await chooseReaders("Per item");
     await waitFor(() => expect(described()).toHaveTextContent("Only you"));
     const text = described().textContent ?? "";
     expect(text.indexOf(ATTENDEES_READ)).toBeGreaterThan(text.indexOf("Only you"));
@@ -1540,7 +1552,12 @@ describe("member access to a tracker's private teams", () => {
     lists({ "col-ops": false });
     open({
       list: LISTED,
-      opened: { namespace: "col-team", label: "Team library", noun: "collection", teamMembers: true },
+      opened: {
+        namespace: "col-team",
+        label: "Team library",
+        noun: "collection",
+        switches: { ...NO_SOURCE_SWITCHES, teamMembers: true },
+      },
     });
     await trackerTeams();
     expect(members()).toBeInTheDocument();
@@ -1654,5 +1671,75 @@ describe("a statement given for the place picked", () => {
       ["col-team", true],
       ["col-team", false],
     ]);
+  });
+});
+
+describe("a chat source's private channels on the place picked", () => {
+  const privateChannels = () => screen.queryByRole("checkbox", { name: SLACK_PRIVATE_WORDS.read });
+  // A slack source takes a shared credential alone.
+  const slack = async () => userEvent.click(await screen.findByRole("radio", { name: "Slack channels" }));
+
+  // Fails when the Library's add offers no private channels on a restricted pick whose list
+  // allows them, or offers them on a pick that is not restricted or whose list does not.
+  it("are offered on a restricted pick whose list allows them, and on no other", async () => {
+    // Each pick by whether its list allows private channels and how it is classified.
+    const places: Record<string, [boolean, "standard" | "restricted"]> = {
+      "col-team": [true, "restricted"],
+      "col-ops": [false, "standard"],
+      "col-legal": [false, "restricted"],
+      "col-support": [true, "standard"],
+    };
+    vi.mocked(listKnowledgeSources).mockImplementation(async ({ namespace }) => ({
+      enabled: true,
+      sources: [],
+      slack_private_channels: places[namespace]?.[0] ?? false,
+    }));
+    api.getNamespace.mockImplementation(async ({ namespace }: { namespace: string }) => ({
+      namespace,
+      classification: places[namespace]?.[1] ?? "standard",
+    }));
+    const classified = (namespace: string) =>
+      api.getNamespace.mock.calls.filter(([id]) => (id as { namespace: string }).namespace === namespace).length;
+    await openOwn({
+      rows: [...LISTED.rows, entry("col-legal", { title: "Legal" }), entry("col-support", { title: "Support" })],
+    });
+    await pick("Team library");
+    await slack();
+    await userEvent.click(await screen.findByRole("checkbox", { name: SLACK_PRIVATE_WORDS.read }));
+    expect(screen.getByRole("radio", { name: SLACK_PRIVATE_WORDS.namespace("Team library") })).toBeChecked();
+    expect(classified("col-team")).toBe(1);
+    // Neither: the list's switch is off, so the place is not read.
+    await pick("Operations");
+    await waitFor(() => expect(sourceReads("col-ops")).toBe(1));
+    await waitFor(() => expect(described()).not.toHaveAttribute("aria-busy"));
+    expect(privateChannels()).toBeNull();
+    // Restricted, but the list's switch is off: still not read, and nothing offered.
+    await pick("Legal");
+    await waitFor(() => expect(sourceReads("col-legal")).toBe(1));
+    await waitFor(() => expect(described()).not.toHaveAttribute("aria-busy"));
+    expect(privateChannels()).toBeNull();
+    expect(classified("col-ops") + classified("col-legal")).toBe(0);
+    // The switch on, but read as standard: the line on restricting it in place of the option.
+    await pick("Support");
+    expect(await screen.findByText(SLACK_PRIVATE_WORDS.restrict)).toBeInTheDocument();
+    expect(classified("col-support")).toBe(1);
+    expect(privateChannels()).toBeNull();
+  });
+});
+
+describe("New collection from an add raised over another dialog", () => {
+  // Fails when the create dialog opens a layer below the add it was opened from, under that
+  // add's overlay, where nobody sees it while it holds the focus.
+  it("is drawn above the add", async () => {
+    // As Route customer requests raises the second add: no opening place, one layer up.
+    render(<Harness list={{ rows: ROWS }} opened={null} admin={false} layer="confirm" />);
+    const add = screen.getByRole("dialog", { name: /^Add a document source/ });
+    await userEvent.click(newCollection());
+    const create = await screen.findByRole("dialog", { name: "New collection" });
+    expect(add).toHaveClass("z-[60]");
+    expect(create).toHaveClass("z-[60]");
+    // On one layer, the one later in the document is drawn on top.
+    expect(add.compareDocumentPosition(create) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(create).toContainElement(document.activeElement as HTMLElement);
   });
 });

@@ -5,24 +5,29 @@ board state holds anything in its sync state; a repository whose read failed on 
 is still inside, one withdrawn from the installation is not, a turn that read the list
 only as far as the source's own repositories says so, a turn a rate limit ended runs
 no board step, and a board step that fails is noted while the turn's repository state
-stands. Over the world and GitHub API of test_knowledge_source_sync_github; every
-repository is made up here."""
+stands. Each board the items select is a container of the source beside its
+repositories: a turn that ends before its board step keeps the board's entry, and the
+first turn after no item selects it drops it. Over the world and GitHub API of
+test_knowledge_source_sync_github; every repository and board is made up here."""
 
 from __future__ import annotations
 
 import dataclasses
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 import pytest
 
 from server.knowledge.app import github_boards
+from server.knowledge.domain.kinds import github_boards as boards_kind
 from tests.unit.github_issues_fake import FakeGitHub
 from tests.unit.test_knowledge_source_sync import _detail, _World
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 from tests.unit.test_knowledge_source_sync_github import (
     API,
     WEB,
+    _containers,
     _item,
     _repositories,
     _sync,
@@ -130,3 +135,45 @@ def test_a_board_step_that_fails_leaves_the_turns_repository_state(
     assert done.failed == 0 and detail["status"] == "ok"
     assert _repositories(world)[API]["stamp"]
     assert "boards: ConnectionError" in detail["error"]
+
+
+@pytest.mark.parametrize("then", ["rate_limited", "deselected"])
+def test_a_selected_board_is_a_container_until_no_item_selects_it(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch, then: str
+) -> None:
+    """The board step records each selected board as a container; a turn a rate limit
+    ended before that step keeps the board's entry as stored, and a turn after its
+    deselection drops it. Fails when the turn names only its repositories as the source's
+    containers, which drops every board's entry at every turn."""
+    synced = datetime.now(UTC).replace(microsecond=0).isoformat()
+
+    async def step(
+        src: Any, inst: Any, inside: Any, detail: Any, run: Any, result: Any, **_: Any
+    ) -> None:
+        for b in boards_kind.selected(src.items):
+            result.container(
+                boards_kind.container_id(b),
+                name=boards_kind.container_name(b),
+                health="ok",
+                synced_through=synced,
+                marks_turn=False,
+            )
+
+    monkeypatch.setattr(github_boards, "step", step)
+    src = world.sources[0]
+    world.sources = [dataclasses.replace(src, items=[_item(API, boards=[7]), _item(WEB)])]
+    hub.issue(API, 1, updated=10)
+    _sync()
+    assert _containers(world)["board:acme/7"]["synced_through"] == synced
+    if then == "rate_limited":
+        hub.queue(
+            f"/repos/{API}/issues",
+            httpx.Response(403, headers={"x-ratelimit-remaining": "0", "retry-after": "120"}),
+        )
+        _sync()
+        assert _detail(world)["status"] == "rate_limited"
+        assert _containers(world)["board:acme/7"]["synced_through"] == synced
+    else:
+        world.sources = [dataclasses.replace(src, items=[_item(API), _item(WEB)])]
+        _sync()
+        assert set(_containers(world)) == {API, WEB}

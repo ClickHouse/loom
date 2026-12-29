@@ -8,14 +8,19 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
+from server.auth.context import current_auth
 from server.core.cursors import decode_cursor
+from server.identity.domain.read_scope import ReadFilters, read_filters_bound
 from server.knowledge.app import bm25 as kb
 from server.knowledge.app import evidence_recall
 from server.knowledge.store import session_lexical
 from server.memory.api.models_temporal import MemoryRecallInput
+from server.memory.app import ask_when_evidence as awe
 from server.memory.app import recall as h
 from server.memory.domain import recall as svc
-from tests.unit.session_reach_fakes import no_directory_rows
+from server.observability import degradations
+from tests.unit.clickhouse_local import CLICKHOUSE, SentCH, ddl
+from tests.unit.session_reach_fakes import no_directory_rows, read_for_a_group, reader_of
 
 
 @pytest.fixture(autouse=True)
@@ -215,3 +220,147 @@ async def test_each_turn_names_the_class_its_copy_was_kept_under(ch: _CH) -> Non
     ]
     page_sql = ch.calls[0][0]
     assert "source_class" in page_sql
+
+
+# ---- the turns a read for an audience serves, on clickhouse-local ------------
+
+ORG, TEAM = "acme", "team"
+MINE = "the rollout moved to Tuesday"
+THEIRS = "the rollout review is on Friday"
+ONE_USERS = "the rollout reminder is for one user"
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+
+
+def _kept(turn: int, content: str, *, writer: str, user: str = "-") -> str:
+    """Turn `turn` of `team`, a user turn that `writer` wrote yesterday in a session of
+    its own, stored for `user` (`-`: for no one user)."""
+    return (
+        "INSERT INTO loom.memory_evidence (evidence_id, org, namespace, agent, user_id,"
+        " session_id, role, content, content_sha256, observed_at, created_at, writer) VALUES"
+        f" ('00000000-0000-0000-0000-{turn:012x}', '{ORG}', '{TEAM}', 'a', '{user}', 's{turn}',"
+        f" 'user', '{content}', lower(hex(SHA256('{content}'))),"
+        f" now() - toIntervalDay(1) + {turn}, now(), '{writer}')"
+    )
+
+
+def _kept_turns(monkeypatch: pytest.MonkeyPatch, me: str) -> None:
+    """The recall's statements run on a table that holds the caller's turn, another
+    writer's, and a turn the caller wrote that is stored for one user."""
+    table = SentCH(
+        ddl("memory_evidence"),
+        _kept(1, MINE, writer=me),
+        _kept(2, THEIRS, writer="process:sa:o"),
+        _kept(3, ONE_USERS, writer=me, user="u1"),
+    )
+    monkeypatch.setattr(session_lexical, "_default_client", lambda: table)
+
+
+def _served(recording: bool, *, audience: bool) -> list[str]:
+    """The turns of `_kept_turns` a read is served, in the order of their text: for the
+    caller alone, the turns it wrote and, where the namespace records conversations,
+    every writer's; for an audience, no turn where it does not, and where it does every
+    turn but the one stored for one user."""
+    if audience:
+        return [MINE, THEIRS] if recording else []
+    return [MINE, ONE_USERS, THEIRS] if recording else [MINE, ONE_USERS]
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recording", [False, True], ids=["own_sessions", "every_session"])
+async def test_recall_for_an_audience_reads_turns_only_where_every_session_is_read(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, recording: bool
+) -> None:
+    """The recall's statements run on the table. Read for an audience that narrows it, a
+    turn of the caller's own session is not served in a namespace that is not the
+    caller's own and does not record conversations, where only a session's writers read
+    it. Where the namespace records conversations every reader reads every session, so
+    the caller's turn and another writer's are both served, and the turn stored for one
+    user is not: the read holds the rows of no one user. Read for the caller alone, its
+    own turns are served in both. Fails when a read for an audience reaches the caller's
+    own sessions, or serves a turn stored for one user."""
+    asked = _inp(org=ORG, namespace=TEAM, query="rollout", match="any")
+    with reader_of(monkeypatch, ORG, TEAM, recording=recording) as me:
+        _kept_turns(monkeypatch, me)
+        alone = await h.handle_memory_recall(asked)
+        with read_for_a_group(ORG):
+            for_a_group = await h.handle_memory_recall(asked)
+    assert sorted(t.content for t in alone.turns) == _served(recording, audience=False)
+    assert sorted(t.content for t in for_a_group.turns) == _served(recording, audience=True)
+    assert for_a_group.total_matched == len(for_a_group.turns)
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recording", [False, True], ids=["own_sessions", "every_session"])
+async def test_the_asks_dated_turns_for_an_audience_are_read_only_where_every_session_is_read(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, recording: bool
+) -> None:
+    """The dated turns `memory.ask` reads through the recall, its statements run on the
+    table. Read for an audience that narrows it, they hold the caller's own turn only
+    where the namespace records conversations, never a turn stored for one user, and
+    the turns left out are no degradation of the answer. Fails when an ask for an
+    audience reads the caller's own sessions, or a turn stored for one user."""
+
+    async def dated() -> list[str]:
+        turns = await awe.fetch_dated_turns(
+            org=ORG,
+            namespace=TEAM,
+            agent="a",
+            user_id="-",
+            question="When did the rollout move?",
+            top_k=5,
+            held_out=True,
+        )
+        return sorted(t.content for t in turns)
+
+    with reader_of(monkeypatch, ORG, TEAM, recording=recording) as me:
+        _kept_turns(monkeypatch, me)
+        alone = await dated()
+        with read_for_a_group(ORG), degradations.unit():
+            for_a_group = await dated()
+            noted = degradations.current()
+    assert alone == _served(recording, audience=False)
+    assert for_a_group == _served(recording, audience=True)
+    assert noted == []
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_the_asks_dated_turns_stay_inside_the_requests_session(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dated turns `memory.ask` reads through the recall, its statements run on the
+    table, in a namespace where every reader reads every session. The recall the ask
+    makes names only the user, so with no scope bound for the request it reads the user's
+    turns of every session. For a request whose read scope is `own_session` it reads the
+    turns of the request's session alone. Fails when the recall reads without the
+    request's read scope."""
+
+    async def dated() -> list[str]:
+        turns = await awe.fetch_dated_turns(
+            org=ORG,
+            namespace=TEAM,
+            agent="a",
+            user_id="u1",
+            question="When did the rollout move?",
+            top_k=5,
+            held_out=True,
+        )
+        return sorted(t.content for t in turns)
+
+    with reader_of(monkeypatch, ORG, TEAM, recording=True) as me:
+        # Two turns stored for the user `u1`, in the sessions `s3` and `s4`.
+        in_s3, in_s4 = ONE_USERS, MINE
+        table = SentCH(
+            ddl("memory_evidence"),
+            _kept(3, in_s3, writer=me, user="u1"),
+            _kept(4, in_s4, writer=me, user="u1"),
+        )
+        monkeypatch.setattr(session_lexical, "_default_client", lambda: table)
+        every_session = await dated()
+        in_session = ReadFilters(scope="own_session", user_id="u1", session_id="s3")
+        with read_filters_bound(current_auth(), in_session):
+            one_session = await dated()
+    assert every_session == sorted([in_s3, in_s4])
+    assert one_session == [in_s3]

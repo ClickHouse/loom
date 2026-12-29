@@ -353,6 +353,28 @@ MECHANISMS: tuple[Mechanism, ...] = (
         reason="it writes only usage counts, which it counts again each hour",
     ),
     Mechanism(
+        name="content term statistics refresh",
+        protects="the lexical leg's term statistics on the cell",
+        code=(),
+        tests=(),
+        cases={},
+        shard_tables=("term_changes",),
+        workers=("content_term_stats",),
+        reason=(
+            "it rewrites only counts from the shards' term_df and drops an hour's changes"
+            " after its rows land, so a refresh killed midway reads the hour again"
+        ),
+    ),
+    Mechanism(
+        name="content recall check",
+        protects="a slice's probes, raised where sampled searches miss the recall floor",
+        code=(),
+        tests=(),
+        cases={},
+        workers=("content_recall",),
+        reason="it writes only a slice's probes mark, which its next run computes again",
+    ),
+    Mechanism(
         name="content retired-version purge",
         protects="the retention of imported and deleted versions",
         code=(),
@@ -363,6 +385,19 @@ MECHANISMS: tuple[Mechanism, ...] = (
             "it deletes only versions past their retention that no hold keeps, so a purge"
             " killed midway leaves rows its next run deletes"
         ),
+    ),
+    # The content writer's lease, whose cases (cases.PLAN) land with the content profile.
+    Mechanism(
+        name="content writer lease",
+        protects=(
+            "one process inserts into a (namespace, writer bucket) at a time, and a take waits"
+            " out the inserts of a holder it did not hear from"
+        ),
+        code=("server/knowledge/app/content_writer.py",),
+        tests=(),
+        cases={},
+        leases=("content-writer",),
+        owner="content-writers",
     ),
     # The content shard tables no case covers yet, each with the change whose cases will.
     *(

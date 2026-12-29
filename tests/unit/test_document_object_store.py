@@ -12,15 +12,16 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import threading
-from collections.abc import Callable
-from contextlib import asynccontextmanager
+import weakref
+from collections.abc import Awaitable, Callable
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
 
 import pytest
 
-from server.core import ch_params, object_store, pg
+from server.core import ch_params, object_store, pg, tenant_pool
 from server.erasure.store import census as erasure_census
 from server.erasure.store import memory_names, steps_memory
 from server.knowledge.domain.owed_originals import JOB_SHAS, NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
@@ -1426,17 +1427,29 @@ def test_a_key_already_gone_within_a_delete_is_no_error(
     asyncio.run(object_store.delete(BUCKET, ["loom/originals/o/a/x/w"]))
 
 
+async def _with_every_transfer_slot_held[T](call: Callable[[], Awaitable[T]]) -> T:
+    """What `call()` answers while this loop's transfer slots are all held."""
+    async with AsyncExitStack() as held:
+        for _ in range(object_store._TRANSFER_SLOTS):
+            await held.enter_async_context(object_store.transfer())
+        return await call()
+
+
 def test_a_buffered_read_waits_for_a_slot_and_answers_overloaded_when_none_frees(
-    s3: FakeS3, monkeypatch: pytest.MonkeyPatch, settings_override: Any
+    s3: FakeS3, settings_override: Any
 ) -> None:
     from server.core.errors import OverloadedError
 
     ch = CatalogCH()
     sha = asyncio.run(blobs.put("o", "a", b"x", ch=ch))
     settings_override(ch_pool_wait_ms=10)
-    monkeypatch.setattr(object_store, "_TRANSFER_SLOTS", 0)  # every read slot busy
+
+    async def read() -> bytes | None:
+        stored = await blobs.locate("o", "a", sha, ch=ch)
+        return await blobs.read("o", "a", sha, stored=stored, ch=ch)
+
     with pytest.raises(OverloadedError):
-        _read(ch, "o", "a", sha)
+        asyncio.run(_with_every_transfer_slot_held(read))
 
 
 def test_a_catalog_failure_in_the_bucket_walk_lets_the_namespace_walk_run(
@@ -1499,7 +1512,7 @@ def test_the_walks_catalog_read_binds_what_one_parameter_carries_a_statement(
 
 
 def test_an_upload_the_bucket_is_too_busy_for_is_refused_with_no_row_or_object(
-    s3: FakeS3, monkeypatch: pytest.MonkeyPatch, settings_override: Any
+    s3: FakeS3, settings_override: Any
 ) -> None:
     from server.core.errors import OverloadedError
 
@@ -1513,9 +1526,12 @@ def test_an_upload_the_bucket_is_too_busy_for_is_refused_with_no_row_or_object(
 
     ch.insert = record  # type: ignore[method-assign]
     settings_override(ch_pool_wait_ms=10)
-    monkeypatch.setattr(object_store, "_TRANSFER_SLOTS", 0)
     with pytest.raises(OverloadedError):
-        asyncio.run(blobs.put("o", "a", b"x", uploader="alice", ch=ch))
+        asyncio.run(
+            _with_every_transfer_slot_held(
+                lambda: blobs.put("o", "a", b"x", uploader="alice", ch=ch)
+            )
+        )
     # Only the record of who uploaded it, which a user erasure removes.
     assert inserted == ["loom.blob_uploads"] and ch.rows == [] and s3.keys() == []
 
@@ -1777,6 +1793,75 @@ async def test_a_stream_cancelled_twice_still_closes_its_body_and_frees_its_slot
         await asyncio.gather(*(drain() for _ in range(object_store.STREAM_SLOTS)))
         == [b"x"] * object_store.STREAM_SLOTS
     )
+
+
+async def test_a_cancelled_stream_gives_its_slot_back_under_the_key_that_took_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stream's slot counts under the tenant key that opened it until its last bucket
+    thread is done. Fails when the slot is given back under the key of the context that
+    cancels or closes the stream, or before the read it left running has returned."""
+    monkeypatch.setattr(object_store, "_STREAMS", weakref.WeakKeyDictionary())
+    closed: list[bool] = []
+    gate, reading = threading.Event(), threading.Event()
+
+    class _Body:
+        def __init__(self) -> None:
+            self.reads = 0
+
+        def read(self, n: int = -1) -> bytes:
+            self.reads += 1
+            if self.reads == 1:
+                return b"x"
+            reading.set()
+            gate.wait(10)
+            return b""
+
+        def close(self) -> None:
+            closed.append(True)
+
+    class _Client:
+        def get_object(self, **kwargs: object) -> dict[str, object]:
+            return {"Body": _Body()}
+
+    monkeypatch.setattr(object_store, "_client", lambda: _Client())
+    chunks = object_store.stream(object_store.new_location("o", "ns", "0" * 64))
+    before = tenant_pool.set_key("org-a")
+    try:
+        assert await chunks.__anext__() == b"x"  # opened under org-a
+        tenant_pool.set_key("org-b")
+        pending = asyncio.ensure_future(chunks.__anext__())  # read on under org-b
+        await _until(reading.is_set)
+        pending.cancel()
+        await asyncio.sleep(0.05)
+        pending.cancel()  # lands in the cleanup's wait
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+    finally:
+        tenant_pool.set_key(before)
+    streams = object_store._slots(object_store._STREAMS, object_store.STREAM_SLOTS)
+    assert streams.held == {"org-a": 1}, "held while its read runs"
+    gate.set()
+    await _until(lambda: closed == [True] and streams.in_use == 0)
+    assert streams.held == {}
+
+
+async def test_a_failed_bucket_call_gives_its_slot_back(
+    s3: FakeS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read or a stream the bucket fails leaves its slot counted."""
+    for registry in ("_TRANSFERS", "_STREAMS"):
+        monkeypatch.setattr(object_store, registry, weakref.WeakKeyDictionary())
+    loc = object_store.new_location("o", "ns", "0" * 64)
+    s3.fail = "get"
+    with pytest.raises(object_store.ObjectStoreError):
+        await object_store.read(loc)
+    with pytest.raises(object_store.ObjectStoreError):
+        await object_store.stream(loc).__anext__()
+    transfers = object_store._slots(object_store._TRANSFERS, object_store._TRANSFER_SLOTS)
+    streams = object_store._slots(object_store._STREAMS, object_store.STREAM_SLOTS)
+    await _until(lambda: transfers.in_use == 0 and streams.in_use == 0)
+    assert transfers.held == {} and streams.held == {}
 
 
 def test_a_write_slower_than_its_upload_budget_is_refused_and_names_no_object(

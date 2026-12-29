@@ -22,7 +22,7 @@ test runner.
 | Write-side quality       | Did extraction write what the turns say, and only that?                                                  | `extraction_eval.py`, `graph_eval.py`, `local_relation_extraction.py`, `memory_integrity.py`                                                                                   |
 | Time and revision        | Is a superseded fact hidden after its interval closes and visible inside it, also through a second fact? | `pi_llm.py`, `forget_switch_eval.py`, `fama_forgetting.py`, `supersession_audit.py`, `mutation_sequence.py`, `fact_consolidation.py`, `temporal_adr_e2e.py`, `stale_memory.py` |
 | Agents and operations    | Did an agent pick the right op and leave the store in the right shape?                                   | `op_planning.py`, `skill_eval.py`, `op_trajectories.py`, `procedure_replay.py`, `session_steps/run.py`                                                                         |
-| Cost                     | What does an answer, a session or a million memories cost?                                               | `ask_cost_rollup.py`, `session_ab.py`, `route_replay.py`, `ch_cost_by_op.py`, `cost_per_million.py`                                                                            |
+| Cost                     | What does an answer, a session, a million memories or a million embedded tokens cost?                    | `ask_cost_rollup.py`, `session_ab.py`, `route_replay.py`, `ch_cost_by_op.py`, `cost_per_million.py`, `embedder_cost.py`                                                        |
 | Safety and privacy       | Does erasure reach every tier; can a prompt-only attacker extract or poison memory?                      | `erasure_compliance.py`, `memory_extraction_redteam.py`, `memory_poison.py`, `sensitivity_leakage.py`                                                                          |
 | Code index               | Does the code index find definitions, callers and conceptual answers, and abstain on the rest?           | `code_intel_qa.py`, `code_plane_ablation.py`, `code_shunt_tokens.py`, `code_ask_cache_threshold/`                                                                              |
 | Code-linked staleness    | After the code a note describes changes, does recall still show the note?                                | `stale_recall_loom.py`, `dependency_marks.py`                                                                                                                                  |
@@ -37,6 +37,7 @@ test runner.
 | Web CPU                  | What does each call cost a web process's main thread, and does capacity grow with the processes?         | `web_cpu_per_op.py`                                                                                                                                                            |
 | Document scale           | Does each document search leg hold its bar in one large namespace?                                       | `documents_scale.py`                                                                                                                                                           |
 | Document growth          | How does each document figure grow with the corpus, under both storage authorities?                      | `documents_scale_ladder.py`                                                                                                                                                    |
+| Vector method settings   | Which value does each vector search method's setting take at a capacity class?                           | `documents_scale_class.py`                                                                                                                                                     |
 | Erasure scale            | How long do a speaker erasure, a document purge and a retention sweep take, and what do they read?       | `erasure_scale.py`                                                                                                                                                             |
 | Slack backfill           | How long does a Slack source's first year take to read at Slack's published method tiers?                | `slack_backfill.py` (offline)                                                                                                                                                  |
 | Graph read cost          | What do the graph reads read and take on a hub and on ten million relations?                             | `graph_read_cost.py`                                                                                                                                                           |
@@ -70,7 +71,8 @@ loads four orgs of `scale_load.py`'s memory versions (20 million keys, no vector
 ClickHouse has none, measures the semantic search case at one and ten a second alone, then
 again while every org runs as many `insights.query` aggregations as it may at once, and
 holds the loaded runs to 1,500 ms p95, 3,000 ms p99 and no failed search. It reports
-`not_built` without a server whose `LOOM_CH_ANALYST_HOST` is set and that answers
+`not_built` without a test server with `LOOM_CH_ANALYSIS_ENABLED=true` and
+`LOOM_CH_ANALYST_HOST` set that answers
 `insights.query`, without `--serving-ch-url` and `--analyst-ch-url`, or when the analyst
 load kept fewer than nine tenths of `LOOM_CH_ANALYSIS_MAX_CONCURRENT` statements running,
 a statement a cap cut counting until it was cut. The row records the ClickHouse error codes
@@ -82,6 +84,35 @@ cluster `default`; for a server with no such cluster, repeat the flag for each n
 point, under both storage authorities, and fits each figure's growth exponent, so a figure
 that would cross its bar before 10^10 documents shows at sizes a host can load
 ([running it](./running.md#documents-scale-ladder)).
+
+`documents_scale_class.py` measures, per vector class, the value each vector search
+method's setting takes at a capacity class (`10m` or `100m`) on a listed corpus, and
+stores the measured values as those settings with `--apply-settings`
+([class run](./results.md#class-run)). Three more of its legs run only when named, each
+beside the load mix with one verdict: `failover` stops a server, a source worker, a
+replica and a zone of the deployment its shape file describes, `labelled` adds
+derived-shadow rows and revokes a grant behind them, and `governance` runs the erasures,
+exports, evidence pack and audit chain at the class's size
+([failover, labelled and governance legs](./running.md#class-run-failover-labelled-and-governance-legs)).
+With `--admission` its report carries an `admission` block: the class, the reference
+shape it ran on ([documents class run](./running.md#documents-class-run)), each target
+the class publishes with the figure that measured it, a leg's row or the load mix's worst
+over the legs it ran beside but the failover leg, and whether it meets the target, the
+verdict of each leg that runs at the class (`ivf-vs-scan` runs at `100m` only, and the
+three legs above at every class), the memory authorities a passing failover row proved,
+the run's verdict, and the restore drill the run takes with `--drill-report`: its
+recovery time against the class's bound, its reset count and its rebuild per vector class
+([a class run's restore drill](./running.md#a-class-runs-restore-drill)). A target
+nothing measured reads `measured: null` and is not met. Some targets are read from
+nothing yet ([the list](./running.md#documents-class-run)), so no class run reads
+admissible until legs measure them. The block is `admissible` only when every leg that
+runs at the class passed, every target was measured and met, a failover row of any shape
+kind passed on each memory authority (this run's and, through
+`--other-authority-report`, an admission run of the same class and build against the
+other, with a drill other than this run's), the run's verdict is `pass` and the drill
+passed; the run then prints the `capacity_class` value a platform admin sets
+([capacity class](../operations/monitoring.md#capacity-class)), and otherwise exits with
+status 3. The bench never sets it.
 
 [`bench/memoryarena/`](../../bench/memoryarena/README.md) (an agent gym that scores later
 sessions of dependent tasks) and [`bench/memorydata/`](../../bench/memorydata/README.md)

@@ -7,8 +7,11 @@ left it to their copy row.
 A copy row is one of `loom.chunk_ivf`'s rows of the fresh tier: `set_id`, `cid` and
 `band` 0, every other column the chunk row's own but a column the chunk does not carry
 (the partition key), which takes the live table's default expression of it. A derived
-shadow's chunks take none (`vector_copy.holds`). A copy row takes its chunk row's
-ordinal, so a page written again replaces its rows under FINAL.
+shadow's chunks take none, in this build as in the one before it, which may stage pages
+of the same rebuild: the publication marks every shadow's copy unfilled, and the shadow's
+fill copies its chunks into the published copy, each in its label set
+(`shadow_copy.unmark`). A copy row takes its chunk row's ordinal, so a page written again
+replaces its rows under FINAL.
 """
 
 from collections.abc import Mapping
@@ -113,13 +116,14 @@ async def write_copy_page(
 ) -> None:
     """Write the copy rows of a page of the copied table's rebuilt `rows`, whose columns
     are `copied`, at the ordinals after `after`: one for each row that carries a vector
-    outside a derived shadow (`vector_copy.holds`). The vector and the other fields the
-    rebuild set come from the page, every other column from the copied table's snapshot,
-    as for the page's own staged rows (`page_updates`). A page with no such row sends no
-    statement."""
+    outside a derived shadow. The vector and the other fields the rebuild set come from
+    the page, every other column from the copied table's snapshot, as for the page's own
+    staged rows (`page_updates`). A page with no such row sends no statement."""
     check_page(copied, rows, after=after)
     held = [
-        r for r in rows if vector_copy.carries_vector(r) and vector_copy.holds(str(r["namespace"]))
+        r
+        for r in rows
+        if vector_copy.carries_vector(r) and not naming.is_shadow(str(r["namespace"]))
     ]
     if not held:
         return

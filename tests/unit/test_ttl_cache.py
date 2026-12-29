@@ -412,7 +412,6 @@ def test_the_entry_life_bound_is_the_longest_ttl_of_a_cache_in_server() -> None:
 UNTIMED_CACHES: dict[str, str] = {
     "auth.attempts_over": "none: a time per attempt kind and key digest",
     "auth.personal_namespace": "none: the (org, subject) pairs resolved",
-    "auth.tenancy_elsewhere": "none: the cell an org is placed in",
     "code.blame_wide_locks": "none: a lock per mirror and base",
     "code.commits_since": "none: a count between two commits",
     "code.covered": "none: whether a commit is an ancestor",
@@ -513,6 +512,9 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/clients/github_issues.py::_exist_query": (
         "none: a count of issues, at most `EXIST_BATCH`"
     ),
+    "server/clients/github_issues.py::_sso_query": (
+        "none: a count of a person's emails; the query text holds no email"
+    ),
     "server/code/app/index/shards.py::_listed": "none: a setting's value",
     "server/code/app/search/priors.py::_compiled_globs": "none: a setting's value",
     "server/code/domain/declaration.py::parser_for": "none: a grammar",
@@ -603,6 +605,7 @@ UNTIMED_MEMOS: dict[str, str] = {
     ),
     "server/observability/event_args.py::_ledger_hidden": "none: a model class",
     "server/observability/event_args.py::_ledger_withheld": "none: a model class",
+    "server/observability/event_args.py::_unplaced_fields": "none: a model class",
     "server/observability/event_args.py::_vocabulary_fields": "none: a model class, or None",
     "server/operations/arguments.py::_nested_fields": "none: a model class",
     "server/operations/arguments.py::known_fields": "none: a model class",

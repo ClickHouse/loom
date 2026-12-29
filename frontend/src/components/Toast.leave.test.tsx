@@ -1,6 +1,6 @@
 // A toast's `onLeave` runs once when the toast leaves by any way but its action: its close
 // button, `dismissToast`, pushed off the stack, or replaced under its key; never when its
-// action runs, and once even where React runs a state updater twice.
+// action runs, once even where React runs a state updater twice, and after its card left.
 import { StrictMode } from "react";
 import userEvent from "@testing-library/user-event";
 import { act, cleanup, render, screen, within } from "../test/rtl";
@@ -20,6 +20,18 @@ describe("a toast's onLeave", () => {
     act(() => void toast("Rejected order.", "ok", { onLeave, action: { label: "Undo", run: () => {} } }));
     await userEvent.click(within(card("Rejected order.")).getByRole("button", { name: "Dismiss notification" }));
     expect(onLeave).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails if `onLeave` runs while its card is still on the page: a focus the card held has
+  // not dropped to the page's body yet, and a caller giving it back could not tell it from a
+  // focus the person put on another toast.
+  it("runs once its card is off the page, a focus it held on the page's body", async () => {
+    render(<ToastViewport />);
+    const seen: { onPage: boolean; focus: Element | null }[] = [];
+    const onLeave = () => seen.push({ onPage: !!screen.queryByText("Rejected order."), focus: document.activeElement });
+    act(() => void toast("Rejected order.", "ok", { onLeave, action: { label: "Undo", run: () => {} } }));
+    await userEvent.click(within(card("Rejected order.")).getByRole("button", { name: "Dismiss notification" }));
+    expect(seen).toEqual([{ onPage: false, focus: document.body }]);
   });
 
   it("never runs when its action runs", async () => {

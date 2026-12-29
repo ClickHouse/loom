@@ -353,17 +353,25 @@ def test_hostile_spans_are_skipped() -> None:
         "notes.write {" + "nope: '" * 12_001 + "}",
     ]
     assert max(len(line) for line in hostile) >= 100_000
-    for line in hostile:
-        for text in (f"`{line}`\n", f"```\n{line}\n```\n"):
-            assert not _found(text, NOTES), line[:60]
     # Nesting is read to any depth, and only the top level is compared.
     assert _found(f"`{deep}`\n", NOTES) == [(1, "notes.write", "a")]
-    # CPU seconds of the process: the check runs on a worker thread, where a loaded
-    # runner's wait is not its cost and the tracer stays on.
-    start = time.process_time()
-    answer = _check(
-        [{"path": "SKILL.md", "text": FRONT + "\n```\n" + "\n".join(hostile[:12]) + "\n```\n"}]
-    )
-    spent = time.process_time() - start
+    # The handler takes each long line in a file of its own, but for the longest, which
+    # is over a file's limit: a package that holds it is refused with no argument read.
+    files = [{"path": "SKILL.md", "text": FRONT + "\n```\n" + "\n".join(hostile[:12]) + "\n```\n"}]
+    for n, line in enumerate(hostile[12:]):
+        if len(text := f"```\n{line}\n```\n") <= sf.FILE_BYTES_MAX:
+            files.append({"path": f"long-{n}.md", "text": text})
+    assert len(files) == 3
+    # CPU seconds of the process, so a loaded runner's wait is not counted and the worker
+    # thread's work is; the tracer stays on there. The collector is off (`untraced`): one
+    # full collection inside the timed calls walks the heap every earlier test left, which
+    # alone can cost more than the bound.
+    with untraced():
+        start = time.process_time()
+        for line in hostile:
+            for text in (f"`{line}`\n", f"```\n{line}\n```\n"):
+                assert not _found(text, NOTES), line[:60]
+        answer = _check(files)
+        spent = time.process_time() - start
     assert spent < 1.0
     assert answer["ok"] and not answer["refusals"] and not answer["findings"]

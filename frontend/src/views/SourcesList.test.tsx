@@ -3211,7 +3211,7 @@ describe("SourcesList", () => {
     );
   });
 
-  it("words a source's details and the add dialog for the place the list belongs to", async () => {
+  it("words a source's details for the place the list belongs to, and its add dialog states no rule before Check", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     const listed = LISTED.sources[0]!;
     const access_rule = { reader_policy: "collection_wide", stores_copy: true, later_matches: true };
@@ -3229,7 +3229,8 @@ describe("SourcesList", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     await userEvent.click(screen.getByRole("button", { name: "Add a source" }));
     await userEvent.click(await screen.findByRole("radio", { name: "Shared credential" }));
-    expect(screen.getByText(rule)).toBeInTheDocument();
+    // A shared credential's rule follows the Who reads path among Check's offers.
+    expect(screen.queryByText(rule)).not.toBeInTheDocument();
   });
 
   /** The Library's list of Team library, with Research to pick, for an admin who adds with a
@@ -3461,6 +3462,7 @@ describe("SourcesList", () => {
       ["Items", "page-1"],
     ];
     for (const [label, value] of fields) fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    fireEvent.click(screen.getByRole("radio", { name: "Every item is meant for the whole namespace" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Review" })).toBeEnabled());
     await userEvent.click(screen.getByRole("button", { name: "Review" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
@@ -3717,6 +3719,39 @@ describe("a slack source's row", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Actions for eng-slack" }));
     const menu = await screen.findByRole("menu", { name: "Actions for eng-slack" });
     expect(within(menu).queryByRole("menuitem", { name: "Read a channel again…" })).toBeNull();
+  });
+
+  // Fails when a source that falls behind on one channel does not name it, when a Linear
+  // project reads as a bare id or a repository other than by its owner and name, or when a
+  // source none of whose containers lags, or one a server a release behind lists, gets the
+  // line.
+  it("names the channel, project or repository behind longest, and nothing when none is", async () => {
+    const lagging = (s: KnowledgeSource, name: string): KnowledgeSource => ({
+      ...s,
+      sync: { ...s.sync, containers_total: 2, lagging_container: name },
+    });
+    const LINEAR: KnowledgeSource = {
+      ...LISTED.sources[0]!,
+      name: "tracker",
+      kind: "linear",
+      config: { project_ids: ["0b6d7a52"] },
+    };
+    const GITHUB: KnowledgeSource = { ...LISTED.sources[0]!, name: "issues", kind: "github", config: {} };
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [lagging(SLACK, "design"), lagging(LINEAR, "0b6d7a52"), lagging(GITHUB, "acme/api")],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const line = within(await row()).getByText("Behind: design");
+    expect(line).toHaveClass("text-warn");
+    const tracker = (await screen.findByRole("button", { name: "tracker" })).closest("li") as HTMLElement;
+    expect(within(tracker).getByText("Behind: project 0b6d7a52")).toBeInTheDocument();
+    const issues = (await screen.findByRole("button", { name: "issues" })).closest("li") as HTMLElement;
+    expect(within(issues).getByText("Behind: acme/api")).toBeInTheDocument();
+    cleanup();
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [lagging(SLACK, "")] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    expect((await row()).textContent).not.toMatch(/Behind:/);
   });
 });
 

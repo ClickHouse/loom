@@ -20,6 +20,7 @@ from server.code.app.index import bootstrap, mirrors
 from server.code.domain.index import repos
 from server.observability import degradations
 from server.settings import settings
+from tests.unit.claims_fake import held_leases
 
 ORG, NS = "acme", "code-x"
 HEAD = "d" * 40
@@ -223,6 +224,7 @@ async def test_the_ingest_pass_registers_and_skips_an_externally_indexed_entry(
     from server.code.store import index as store
     from tests.unit.code_fixtures import repo_config
 
+    held_leases(monkeypatch)  # the entry beside it is free to index
     external = _entry()
     local = repo_config(org=ORG, namespace="code-y", git_dir=str(tmp_path / "y.git"))
     state = _State(**{"tier_health:fetch": '{"state": "failing"}'})

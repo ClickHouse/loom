@@ -29,6 +29,9 @@ class LoomServerError(Exception):
 
     code: str = "INTERNAL_ERROR"
     status_code: int = 500
+    # What a `degraded` note says of the error where an answer is served without the part
+    # that raised it; empty for its code and message.
+    noted_as: str = ""
 
     def __init__(self, message: str = "", **extra: Any) -> None:
         super().__init__(message)
@@ -376,11 +379,9 @@ class ValidationError(LoomServerError):
     `term_kind` for a term sent beside `document`, `document_source` or `document_day`,
     and with `mirror_purges_without_namespace` and `field` `mirror_purges` for
     `mirror_purges` sent without `namespace`.
-    `grants.create` answers it with `reason` `nothing_to_preview` for `dry_run` or
-    `preview_sha256` sent with a subject other than `public`, whose grant has no dry run,
-    and with `public_grant_restricted`, `public_grant_role` or `public_grant_field_classes`
-    for a grant to `public` of a restricted collection, of a role above viewer or that
-    lists `field_classes`; nothing was written.
+    `grants.create` answers it with `reason` `public_grant_restricted`, `public_grant_role`
+    or `public_grant_field_classes` for a grant to `public` of a restricted collection, of a
+    role above viewer or that lists `field_classes`; nothing was written.
     Every read op, and `erasure.speaker_preview`, answers it with `reason`
     `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
     reply budget with one item kept, clipped where it can be, or its text through its first
@@ -403,12 +404,15 @@ class ValidationError(LoomServerError):
     `link_filter_address` and `field` `linked_to.address` for an address no link can
     name, `limit_exceeded`, `field`, `setting` `knowledge_links_traverse_max_nodes` and
     `limit` for an item with more links, or more candidate documents holding a link,
-    than that setting, and `link_filter_candidates` and `field` `not_linked` for a search
-    with more candidate documents than one `not_linked` reads, or whose mirrored copies
-    take longer to read than one read may run; the message names the narrowing to send, and
-    nothing was searched. A read that takes `fields` answers it with `reason`
-    `unknown_field`, `field` (the first unknown name sent), `unknown_fields` and
-    `known_fields` for a name the op does not serve, before any read.
+    than that setting, the same with `field` `linked_to.attributes` and `setting`
+    `knowledge_relation_attributes_max` for more `linked_to.attributes` than that
+    setting, `attribute_unknown` and `field` `linked_to.attributes` for an attribute no
+    relation of `linked_to.relations` declares, and `link_filter_candidates` and `field`
+    `not_linked` for a search with more candidate documents than one `not_linked` reads,
+    or whose mirrored copies take longer to read than one read may run; the message names
+    the narrowing to send, and nothing was searched. A read that takes `fields` answers it
+    with `reason` `unknown_field`, `field` (the first unknown name sent), `unknown_fields`
+    and `known_fields` for a name the op does not serve, before any read.
     `insights.query` answers it with `reason` `limit_exceeded` (`field` `doc_sets`) for
     more document sets than `insights_doc_sets_max`, and with a search's refusals of a
     set's fields (its `limit_exceeded` and `unknown_source` for `sources` and `kinds`
@@ -1121,7 +1125,9 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     person or service account behind it, or a service account's correction, mark or
     withdraw); the message names no email. `knowledge.source.add` answers it with `reason:
     admin_required` for a `tier_override_reason` from a caller who is no admin of the
-    namespace. `memory.set_aside` answers it with `reason:
+    namespace, and `knowledge.source.update` with `reason: org_admin_required` for a Drive
+    source's terms attestation from a caller who is no org admin in their own right.
+    `memory.set_aside` answers it with `reason:
     not_permitted` when every kind row at the key the caller can read is another
     person's: only a team row or the caller's own is set aside, whatever the caller's
     role. Every op answers it with `reason: subject_refused` when the subject a trusted
@@ -1945,17 +1951,27 @@ class TenancyRefusedError(LoomServerError):
 
 
 class WrongCellError(LoomServerError):
-    """409 — the org a verified call acts in is placed in another cell of this
-    deployment, or in none and the caller may not place it (docs/architecture/cells.md).
-    Nothing was written; the client calls the org's own cell. `detail.org` names the org
-    and `detail.cell` its cell when the router named one ('' otherwise): the SDKs carry
-    both on `WrongCell`, and `GET /cells/lookup` gives that cell's host."""
+    """409 — the org a verified call acts in is placed in another cell of this deployment,
+    or in none and the caller may not place it (docs/architecture/cells.md). Nothing was
+    written; the client calls the org's own cell. `detail.org` names the org and
+    `detail.cell` its cell when the router named one ('' otherwise); `detail.host` the host
+    to call where this cell knows it, and `detail.reason` why the org is not here: `moved`
+    (it moved to that cell) or `incoming` (it is moving here and is not served yet), ''
+    otherwise. The SDKs carry all four on `WrongCell`, and `GET /cells/lookup` gives a
+    cell's host."""
 
     code = "WRONG_CELL"
     status_code = 409
 
-    def __init__(self, org: str, *, cell: str = "") -> None:
-        if cell:
+    def __init__(self, org: str, *, cell: str = "", host: str = "", reason: str = "") -> None:
+        if reason == "moved":
+            message = f"org {quoted_name(org)} moved to cell {cell!r}: call {host or 'that cell'}."
+        elif reason == "incoming":
+            message = (
+                f"org {quoted_name(org)} is moving to this cell from cell {cell!r} and is still "
+                "served there."
+            )
+        elif cell:
             message = (
                 f"org {quoted_name(org)} is not held by this cell: it is placed in cell {cell!r}. "
                 "Call that cell."
@@ -1965,7 +1981,28 @@ class WrongCellError(LoomServerError):
                 f"org {quoted_name(org)} is not held by this cell. An org reaches a cell through a "
                 "request with a token of that org."
             )
-        super().__init__(message, org=org, cell=cell)
+        super().__init__(message, org=org, cell=cell, host=host, reason=reason)
+
+
+class OrgMovingError(LoomServerError):
+    """503 — the org a call acts in is moving between cells and this cell refuses the call
+    for now (docs/architecture/cells.md, "Moving an org"): a job, import or bulk load while
+    its writes drain, any write but a revocation while it is fenced, and every call once it
+    is sealed. The refused write was not made, though what the call wrote before it, or
+    other orgs' rows in the same insert, may have landed. Retry after `retry_after_s`: once
+    the move ends, the call is served here or answers `WRONG_CELL` naming the org's new
+    cell. `detail.state` names the move's step."""
+
+    code = "ORG_MOVING"
+    status_code = 503
+
+    def __init__(self, org: str, state: str, *, retry_after_s: int = 5) -> None:
+        super().__init__(
+            f"org {quoted_name(org)} is moving between cells ({state}): retry shortly",
+            org=org,
+            state=state,
+            retry_after_s=retry_after_s,
+        )
 
 
 class QuotaExceededError(LoomServerError):
@@ -2500,9 +2537,11 @@ class OverloadedError(LoomServerError):
     an archive import (`knowledge.source.import_archive`), a source's assignment to a
     worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
-    `.update`), an assignment or its preview with `access: mirrored`, a push source's
+    `.update`), an assignment or its preview with `access: mirrored`, a
+    `knowledge.source.add` with `access: observed` (not its dry run), a push source's
     assignment or its preview, a table source's that sets `owner_webhook` or `derived`, a
-    `webhook.register` with `source.erasure_notice`, a
+    `webhook.register` with `source.erasure_notice`, a `webhook.register` naming
+    `source.state_changed` while a live replica lacks the outbox's source columns, a
     `knowledge.source.push_configure` with `scheme: standard_webhooks`, a source's
     environment tier (a `knowledge.source.add` that stores a `tier`, and every
     `knowledge.source.update` with `tier` or `tier_override_reason`), a live source's
@@ -2720,7 +2759,15 @@ class BackendUnavailableError(LoomServerError):
     documents answers it with `reason: "namespace_moved"` and a 1 s wait when the namespace
     moved again after the read had read the directory a second time, and a namespace's
     writer with `reason: "namespace_restoring"` and a 30 s wait while its namespace is being
-    restored: resend the call.
+    restored: resend the call. A namespace's writer (docs/architecture/content-writers.md)
+    answers it with `reason: "writer_starting"`, having written nothing: with the wait until
+    it starts, or while an operation holds its lease; or with the store's wait, at least
+    1 s, when a store timed out, lost its connection or had a full pool before the writer
+    sent any of the write, so a store outage answers as a writer starting. It answers it
+    with `reason: "namespace_moved"` when the namespace moved during the write, and with
+    `reason: "outcome_unknown"` and `outcome_unknown: true` when it lost its lease during
+    the write, or its holder failed or did not answer, so the write may have landed: read
+    the documents back before sending them again.
     `memory.instructions_plan` answers it when each of its two passes read a memory
     that changed between the pass's two reads of it: resend the call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
@@ -2783,6 +2830,12 @@ class BackendUnavailableError(LoomServerError):
     "card_shown_unverified"`, `retryable: true` and a 5 s wait when an example's
     `knowledge.get` names a card whose look-up could not tell whether the probe's reader
     is shown it: nothing was written, so resend the call.
+    A grant to a person, a group or `everyone` (`grants.create`, `.invite`, `.approve`, a
+    join, and every other write of such a grant), and a person's source add, assignment
+    or acknowledgement that may need a collection-wide acknowledgement, answer it with
+    `reason: "fleet_unread"` and `retryable: true` while the versions the live processes
+    run cannot be read, so whether acknowledgements are kept is not known: nothing was
+    written, so resend the call.
     A write that makes or writes a namespace's mirror (`knowledge.source.add` of a
     mirrored source, `knowledge.source.worker.put` and `.put_identities` of one) answers it
     when the deployment's mirror latch could not be set first: nothing was written to the
@@ -3093,7 +3146,10 @@ class ProviderUnavailableError(LoomServerError):
     `provider` and `model` name the call; the message names the last failure's status and
     any error code the body adds to it, never the provider's answer body. A request the
     provider refused (another 4xx) keeps its own error, and a leg that can do without the
-    call drops and is named in `degraded` instead."""
+    call drops and is named in `degraded` instead. Content embedding under the Postgres
+    authority also raises it, and caches nothing, when the content endpoint answers as
+    another model than the one sent. It raises it without sending anything for a content
+    model this process cannot embed with, which a namespace serves until its switch flips."""
 
     code = "PROVIDER_UNAVAILABLE"
     status_code = 503
@@ -3266,7 +3322,9 @@ class AnalysisUnavailableError(LoomServerError):
     replica whose probe has no answer from ClickHouse, or a ClickHouse short
     of memory, answers OVERLOADED instead. A call with `doc_sets` answers it
     too where the analyst user reads neither form a document set takes
-    (health finding `analysis_doc_sets_unavailable`)."""
+    (health finding `analysis_doc_sets_unavailable`). When disabled the operation
+    names `LOOM_CH_ANALYSIS_ENABLED` in its refusal. A disabled
+    operation runs no probe and produces no health finding."""
 
     code = "ANALYSIS_UNAVAILABLE"
     status_code = 503
@@ -3454,6 +3512,10 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "NO_OPERATOR_CREDENTIAL": ("configuration", False),
     # The router's operator API names a cell the directory does not hold: a settled answer.
     "NO_SUCH_CELL": ("input", False),
+    # The router's move routes name a move the directory does not hold, or a step the move's
+    # state or owner refuses: a settled answer, nothing was done.
+    "NO_SUCH_MOVE": ("input", False),
+    "MOVE_REFUSED": ("input", False),
     # A cell's administration read before `loom cell automation` registered its bots.
     "ADMINISTRATION_UNPROVISIONED": ("configuration", False),
     # The router's administration census or point read names a cell that is not serving and
@@ -3509,14 +3571,16 @@ def error_class(code: str, status: int) -> tuple[ErrorCategory, bool]:
 
 
 def coded_statuses() -> dict[str, int]:
-    """Every `LoomServerError` code and its HTTP status, for a failure recorded by its
-    code alone. Walked on each call, not cached: a subclass imported later must not read
-    as a code no class declares."""
+    """Every `LoomServerError` code and the HTTP status of the class that declares it, for a
+    failure recorded by its code alone: a subclass that inherits its code answers its own
+    status only where it is raised. Walked on each call, not cached: a subclass imported
+    later must not read as a code no class declares."""
     out: dict[str, int] = {}
     stack: list[type[LoomServerError]] = [LoomServerError]
     while stack:
         cls = stack.pop()
-        out[cls.code] = int(cls.status_code)
+        if "code" in vars(cls):
+            out[cls.code] = int(cls.status_code)
         stack.extend(cls.__subclasses__())
     return out
 

@@ -5,8 +5,10 @@ In a namespace that is the caller's own, or whose Record conversations switch is
 session. Elsewhere only the turns whose `writer` is in the caller's writer list: the
 caller's `session_owner()` and, for a person, the general tokens they made that read
 through their grants. A turn with no writer ('', written before writers were recorded) is
-nobody's. The same writer list decides who may delete a session (`delete_verdict`). Pure:
-`server.knowledge.app.session_reach` reads the directory rows and the writer list.
+nobody's. A read for an audience that narrows it has no writer list and no own namespace,
+so it reads only where the switch is on. The same writer list decides who may delete a
+session (`delete_verdict`). Pure: `server.knowledge.app.session_reach` reads the directory
+rows and the writer list.
 """
 
 from __future__ import annotations
@@ -40,7 +42,8 @@ class NamespaceReach:
 
 @dataclass(frozen=True, slots=True)
 class Reach:
-    # The caller's `session_owner()`; may be ''.
+    # The caller's `session_owner()`; '' for a caller with none and under an audience
+    # that narrows the read.
     me: str
     # The caller's writer list (`my_writer_list`); () when `me` is ''.
     mine: tuple[str, ...]
@@ -171,15 +174,23 @@ def pg_reach_sql(
 
 
 def delete_verdict(
-    writers: Collection[str], mine: Collection[str], *, admin: bool
+    writers: Collection[str],
+    mine: Collection[str],
+    *,
+    admin: bool,
+    apart: Collection[str] = (),
 ) -> DeleteVerdict:
     """Whether a caller may delete a session whose rows were written by `writers`: an admin
     of its namespace may, and so may a caller every one of whose writers is in their writer
     list `mine`. A row with no writer ('', written before writers were recorded) is in no
     list, so only an admin deletes a session that holds one. "part" when the caller wrote
     some of the session but not all of it, "none" when they wrote none of it or it has no
-    rows."""
-    held, ours = set(writers), set(mine) - {""}
+    rows. `apart` are the writers of the session's evidence turns in its namespace's
+    derived shadow, which carry no label: one counts only for an admin and for a caller
+    who wrote it, so another reader's turn there neither refuses the caller nor shows them
+    the session, and a session of the caller's turns there alone is theirs to delete."""
+    ours = set(mine) - {""}
+    held = set(writers) | (set(apart) if admin else ours.intersection(apart))
     if not held:
         return "none"
     if admin or held <= ours:

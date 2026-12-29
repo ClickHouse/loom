@@ -553,9 +553,9 @@ def test_the_fast_probe_reads_no_vector_row(ch_client, monkeypatch) -> None:
         def query(self, sql: str, **kwargs: Any) -> Any:
             from server.observability.otel_probe_client import database_parameters
 
-            return ch_client.query(
-                sql, parameters=database_parameters(), settings={"log_comment": tag}
-            )
+            # The probe's own parameters too, as the probe client binds them.
+            parameters = {**database_parameters(), **dict(kwargs.get("parameters") or {})}
+            return ch_client.query(sql, parameters=parameters, settings={"log_comment": tag})
 
     monkeypatch.setattr(otel_probes, "_probe_client", lambda: _Tagged())
     monkeypatch.setattr(otel_probes, "_probe_invariants_cached", dict)

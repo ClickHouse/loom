@@ -1259,6 +1259,37 @@ async def ranked_live_grants(
     return list(rows or [])
 
 
+async def org_people_among(
+    org: str, candidates: Sequence[str], *, ch: _CHClient | None = None
+) -> tuple[int, frozenset[str]]:
+    """How many people hold a live grant in `org`, each spelling lower-cased (no group,
+    agent, service account, `everyone` or `public`), and which of `candidates`, lower-cased,
+    are among them: what a grant to `everyone` admits, read without listing the org's
+    people. Read past every write a replica acknowledged."""
+    if pg.enabled():
+        rows = await pg.fetch_rows(
+            "SELECT count(*) AS people,"
+            " coalesce(array_agg(subject) FILTER (WHERE subject = ANY($2::text[])), '{}') AS among"
+            " FROM (SELECT DISTINCT lower(subject) AS subject FROM loom.namespace_grants"
+            f" WHERE org = $1 AND {LIVE_GRANT} AND NOT ({_PG_NOT_A_PERSON})) AS people",
+            org,
+            list(candidates),
+        )
+    else:
+        with ch_sequential_reads():
+            rows = await (ch or _default_client()).query_all(
+                "SELECT count() AS people,"
+                " groupArrayIf(subject, has({among:Array(String)}, subject)) AS among"
+                " FROM (SELECT DISTINCT lowerUTF8(subject) AS subject"
+                " FROM loom.namespace_grants FINAL"
+                f" WHERE org = {{org:String}} AND {LIVE_GRANT} AND NOT ({_NOT_A_PERSON}))",
+                params={"org": org, "among": list(candidates)},
+            )
+    if not rows:
+        return 0, frozenset()
+    return int(rows[0]["people"]), frozenset(str(s) for s in rows[0]["among"] or ())
+
+
 async def lineage_grants(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> list[tuple[str, str, int]]:

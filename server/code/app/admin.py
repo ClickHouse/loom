@@ -37,12 +37,16 @@ MIN_NAMESPACE_PROBES = 20
 
 
 async def handle_code_reindex(input: CodeReindexInput) -> CodeReindexOutput:
-    """Operator repair: move the git watermark (e.g. back N commits after a
-    bad pass, or to a specific sha). The ingest worker re-walks from there;
-    all writes are idempotent upserts, so re-walking is always safe. A
-    namespace no repository entry indexes is refused: no ingest walks it. So is
-    an entry another Loom instance indexes (`INDEXED_ELSEWHERE`): no ingest of
-    this deployment walks it either."""
+    """Operator repair: move the git watermark (e.g. back N commits after a bad pass, or to
+    a specific sha). The ingest worker walks the commits after it, and a walked commit keeps
+    every live file a newer commit wrote (`newer_content`), so moving it back puts no older
+    content over those. A re-walked commit's PR pack is written again without the symbols of
+    those a later commit changed again (`loom code repack` rebuilds packs from the index),
+    and a file a re-walked commit changed and a later commit deleted is live again until the
+    walk reaches the delete. Moving it forward skips those commits' per-commit work (their
+    PR packs). A namespace no repository entry indexes is refused: no ingest walks it. So is
+    an entry another Loom instance indexes (`INDEXED_ELSEWHERE`): no ingest of this
+    deployment walks it either."""
     require_code_intel()
     org, ns = resolve_code_identity(input.org, input.namespace)
     if not input.git_head or len(input.git_head) != 40:

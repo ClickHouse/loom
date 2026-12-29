@@ -1032,18 +1032,17 @@ async def test_a_rounded_version_reads_reported(control_plane_url: str) -> None:
         assert (item["state"], item["reported_version"]) == ("reported", str(rounded))
         assert str(version) in served and str(rounded) not in served
 
-        # A close sent again keeps the version the first close reported for the key. The
-        # run opened again and closed with the exact digits: keys and versions are replaced
-        # together, and the report now names a revision the run was served.
+        # A close sent again keeps the version the first close reported for the key, also
+        # once the run is opened again: the begin keeps the reported keys and versions.
         exact_close = {"memories_used": ["snapshots"], "used_versions": [str(version)]}
         assert (await a.run.complete(run, **exact_close))["already_closed"] is True
         assert await _begin(a, run) == run
         await a.run.complete(run, **exact_close)
-        [exact] = (await a.run.reliance(run))["items"]
-    assert (exact["state"], exact["reported_version"]) == ("reported_and_served", str(version))
+        [kept] = (await a.run.reliance(run))["items"]
+    assert (kept["state"], kept["reported_version"]) == ("reported", str(rounded))
 
 
-async def test_a_begin_sent_again_clears_the_versions(control_plane_url: str) -> None:
+async def test_a_begin_sent_again_keeps_the_versions(control_plane_url: str) -> None:
     from loom import Agent
 
     ns = _ns("again")
@@ -1058,8 +1057,10 @@ async def test_a_begin_sent_again_clears_the_versions(control_plane_url: str) ->
         again = await _run_row(a, run)
         answer = await a.run.reliance(run)
 
-    assert (again["status"], again["memories_used"], again["used_versions"]) == ("active", [], [])
-    assert answer["found"] is True and answer["items"] == []
+    kept = (again["status"], again["memories_used"], again["used_versions"])
+    assert kept == ("active", ["snapshots"], [str(CLAIMED)])
+    assert answer["found"] is True
+    assert [i["reported_version"] for i in answer["items"]] == [str(CLAIMED)]
 
 
 async def test_a_grade_keeps_the_versions(control_plane_url: str) -> None:

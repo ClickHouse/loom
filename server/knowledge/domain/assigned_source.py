@@ -31,7 +31,11 @@ from pydantic import (
     TypeAdapter,
 )
 
+from server.knowledge.domain import audience_admission
+from server.knowledge.domain.audience_admission import AUDIENCE_ADMISSION, Enrolment
 from server.knowledge.domain.sources import (
+    ACK_DUE_AT,
+    COLLECTION_WIDE_ACK,
     DEFAULT_IDENTITY_KIND,
     DISCOVER_ORG_WIDE,
     GROUP_EVIDENCE,
@@ -40,6 +44,7 @@ from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
     ORG_IDENTITY,
     READS_AS,
+    UPSTREAM_RIGHTS,
     GroupEvidence,
     KnowledgeSource,
     WorkerSourceHistory,
@@ -520,6 +525,31 @@ def with_reads_as(row: KnowledgeSource, mapping: dict[str, tuple[str, ...]]) -> 
     return replace(_with_option(row, READS_AS, mapping), reads_as=mapping, reads_as_unread=False)
 
 
+def with_audience_admission(
+    row: KnowledgeSource, enrolments: tuple[Enrolment, ...]
+) -> KnowledgeSource:
+    """The assigned row `row` with its audience admission set to `enrolments`, in its field
+    and in its stored options, which hold the key only when a bot is enrolled."""
+    stored = audience_admission.stored(enrolments)
+    return replace(
+        _with_option(row, AUDIENCE_ADMISSION, stored),
+        audience_admission=enrolments,
+        audience_admission_unread=False,
+    )
+
+
+def with_ack_options(row: KnowledgeSource) -> KnowledgeSource:
+    """The assigned row `row` with its acknowledgement, upstream rights declaration and due
+    stamp, as its fields hold them, in its stored options, each key only when set."""
+    for key, value in (
+        (COLLECTION_WIDE_ACK, row.collection_wide_ack),
+        (UPSTREAM_RIGHTS, row.upstream_rights),
+        (ACK_DUE_AT, row.ack_due_at),
+    ):
+        row = _with_option(row, key, value)
+    return row
+
+
 def _with_option(row: KnowledgeSource, key: str, value: Any) -> KnowledgeSource:
     history = row.worker_history
     if history is None:
@@ -554,6 +584,8 @@ __all__ = [
     "is_copy_address",
     "outside_copies_sql",
     "stated_bound_s",
+    "with_ack_options",
+    "with_audience_admission",
     "with_options",
     "with_reads_as",
     "withheld_sql",

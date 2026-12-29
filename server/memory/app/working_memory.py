@@ -70,9 +70,10 @@ from server.memory.api.models_working_memory import (
 )
 from server.memory.app import context_offload, labels, private_echo
 from server.memory.app.provenance import writer_actor
-from server.memory.app.scratchpad import carried, note_served_blocks, run_rows
+from server.memory.app.scratchpad import note_served_blocks, run_rows
 from server.memory.domain import labels as label_rules
 from server.memory.domain.labels import LabelSet, Pair
+from server.memory.domain.prompt_fence import fence, fence_label, new_nonce
 from server.memory.store import pg_working_memory
 from server.memory.store.rows import next_version, version_over
 from server.observability import degradations
@@ -92,17 +93,26 @@ _PERSON_BLOCK_TEXT: Final = (
     "by its exact identity: write it with user_id {user!r}"
 )
 
+# What the refusal of an append that overflows its block adds: the option that archives
+# the block's oldest text in place of refusing.
+_COMPACT_REMEDY: Final = (
+    '; send on_overflow="compact" to archive the block\'s oldest text and append'
+)
+
 log = logging.getLogger(__name__)
 
 
-def _trim_to_limit(content: str, char_limit: int) -> None:
+def _trim_to_limit(content: str, char_limit: int, *, remedy: str = "") -> None:
+    """Refuse `content` longer than `char_limit` with 422 `WORKING_MEMORY_LIMIT_EXCEEDED`;
+    `remedy` ends the message with what the caller can send instead."""
     if len(content) > char_limit:
         raise HTTPException(
             status_code=422,
             detail={
                 "code": "WORKING_MEMORY_LIMIT_EXCEEDED",
                 "message": (
-                    f"working-memory content length {len(content)} exceeds char_limit {char_limit}"
+                    f"working-memory content length {len(content)} exceeds char_limit "
+                    f"{char_limit}{remedy}"
                 ),
                 "value_length": len(content),
                 "char_limit": char_limit,
@@ -300,6 +310,8 @@ class _NeedsOffload(Exception):
         self.plan = plan
 
 
+# not a setting: the plans of one compaction, two when no other write changes its block.
+# Past them the call answers a retryable refusal, so a higher bound only holds it longer.
 _COMPACT_MAX_ATTEMPTS: Final = 5
 
 # A write's change: the new content and char_limit from the served head (None for a
@@ -1142,7 +1154,7 @@ async def handle_working_memory_append(
         if len(content) <= char_limit:
             return content, char_limit
         if input.on_overflow != "compact":
-            _trim_to_limit(content, char_limit)
+            _trim_to_limit(content, char_limit, remedy=_COMPACT_REMEDY)
             return content, char_limit
         _refuse_labelled_compaction(stored)
         archived_slice, tail, eff_summary = _plan_overflow_compaction(
@@ -1242,7 +1254,8 @@ async def handle_working_memory_compact(
 ) -> WorkingMemoryCompactOutput:
     """Archive a slice of the block via `context.offload` and replace it with a
     deterministic pointer bookmark under the block's lease, under `label` with the head's
-    label added. `label`'s set is already stored (`_label`)."""
+    label added. Before the lease the op refuses a `label` that holds an entry, items or a
+    removal (`_refuse_labelled_compaction`), so it stores no label set."""
     kept_summary = (
         await private_echo.unechoed(input.org, input.namespace, input.summary)
         if input.summary
@@ -1480,13 +1493,19 @@ async def render_run_blocks(
     max_chars: int = 4000,
     ch: Any | None = None,
 ) -> str:
-    """The run's working-memory blocks as markdown, newest first, for a reader that has
-    the run_id but not the writer's full identity: memory.ask is asked with agent="*",
-    while the run scope wrote its notes as the agent it runs as. The run_id is unique to
-    one execution, so (org, namespace, run_id) is the scope, narrowed by the request's
-    read scope (`scratchpad.run_rows`). '' when the run has no blocks or the read fails;
-    a refused read scope raises, as the rest of the call would. Each block the text
-    carries, in part or whole, is noted for the run's record."""
+    """The run's working-memory blocks for memory.ask's synthesis prompt, newest first,
+    for a reader that has the run_id but not the writer's full identity: memory.ask is
+    asked with agent="*", while the run scope wrote its notes as the agent it runs as.
+    The run_id is unique to one execution, so (org, namespace, run_id) is the scope,
+    narrowed by the request's read scope (`scratchpad.run_rows`). '' when the run has no
+    blocks or the read fails; a refused read scope raises, as the rest of the call would.
+    Each block the text carries, in part or whole, is noted for the run's record.
+
+    A block's key and content are its writer's text. The content is fenced under a
+    heading that prints the key by the fence's label rule (`prompt_fence.fence_label`),
+    as a memory's text is in the window. `max_chars` bounds the blocks' content, which
+    is cut before it is fenced, so the bound cuts no marker; the nonce is drawn from the
+    blocks carried, so the same blocks render the same text."""
     if not run_id or run_id == "-":
         return ""
     request_scope()  # a refusal is the caller's error, not a failed read
@@ -1497,7 +1516,20 @@ async def render_run_blocks(
         degradations.partial("memory.ask", "run_scratchpad_unread", e)
         log.warning("working_memory: run block read failed (open): %s", e)
         return ""
-    kept = [row for row in rows if str(row.get("content") or "").strip()]
-    parts = [f"## {row['block_key']}\n{str(row['content']).strip()}" for row in kept]
-    note_served_blocks(carried(kept, parts, max_chars))
-    return "\n\n".join(parts)[:max_chars]
+    kept: list[dict[str, Any]] = []
+    blocks: list[tuple[str, str]] = []
+    left = max_chars
+    for row in rows:
+        content = str(row.get("content") or "").strip()[:left]
+        if not content:
+            continue
+        kept.append(row)
+        blocks.append((str(row["block_key"]), content))
+        left -= len(content)
+    note_served_blocks(kept)
+    if not blocks:
+        return ""
+    nonce = new_nonce(*(f"{key}\x00{content}" for key, content in blocks))
+    return "\n\n".join(
+        f"## {fence_label(key)}\n{fence(key, content, nonce)}" for key, content in blocks
+    )

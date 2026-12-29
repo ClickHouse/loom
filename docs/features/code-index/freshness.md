@@ -189,17 +189,15 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.refresh" \
 - The pass covers only the addressed namespace, which must be a configured entry (404
   otherwise), and indexes its configured branch to the fetched tip.
 - `expected_head` is only logged. `wait=true` blocks until the pass ends (up to
-  `wait_timeout_seconds`, default 300); the answer carries `triggered`,
-  `already_running`, `head_before` and `head_after`. In Postgres mode a call that finds
-  the namespace's lease held, by the poller's pass (which may have fetched before the
-  merge) or another replica's refresh, waits for it first, then runs its own pass; only
-  triggers on one replica coalesce. When the lease store does not answer, a call with
-  `wait=true` fails with 503 and can be sent again. On a ClickHouse-only deployment a
-  call that finds another replica's refresh running answers `already_running`, as does
-  one sent while `loom code backfill` or `loom code reconcile --heal` holds the lease; in
-  Postgres mode such a call runs no pass when that run outlasts its wait. With the poller
-  off, send the trigger again once the run ends: a push that landed during it stays
-  unindexed until the next trigger.
+  `wait_timeout_seconds`, default 300); the answer carries `triggered`, `already_running`,
+  `head_before` and `head_after`. A call that finds the namespace's lease held, by the
+  poller's pass (which may have fetched before the merge), another replica's refresh,
+  `loom code backfill`, `loom code reconcile --heal` or `loom code ship`, waits for it
+  first, then runs its own pass; only triggers on one replica coalesce. A call whose wait
+  ends with the lease still held runs no pass: with the poller off, send it again once the
+  holder's run ends, since a push that landed during that run stays unindexed until the next
+  trigger. When the lease store does not answer, a call with `wait=true` fails with 503 and
+  can be sent again.
 - A pass that ran to its end is followed by a recheck of the
   [memories linked to the namespace's code](../../concepts/memory.md#memories-linked-to-code),
   so with `wait=true` their link state is that of `head_after` when the call returns. The

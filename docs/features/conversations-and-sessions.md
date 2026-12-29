@@ -204,7 +204,15 @@ message timestamp. It is the first view of a "Saved" panel; the search
 narrows it once the user types. `conversation.saved_status` (viewer) takes one
 `conversation_id` and up to 500 `message_ids` and answers which of them this user has
 saved, so a client draws every message's saved state when it opens a conversation in
-one call.
+one call. Both read inside the caller's
+[session reach](../architecture/security.md#session-reach), as the search does: where
+only the caller's own sessions are read, all three answer only from the saved turns the
+caller wrote. A saved turn outside that reach stays stored:
+`conversation.unsave_message` still withdraws it by its message id, and an erasure by
+user removes it. A save of a turn outside that reach (another writer's, or one with no
+writer) flags it for the user and leaves its writer as stored, so it answers `indexed`
+true (`duplicate` when the turn is already saved) while the caller's listing, status and
+search still leave the turn out.
 
 `conversation.unsave_message` (writer) withdraws a saved message from its owner's
 search. Where the namespace records transcripts, the turn stays in the transcript with
@@ -277,6 +285,39 @@ text that reads as high: each turn is checked whole. Read the turns around any h
 `conversation.list`, each of whose messages carries `by` (who wrote the turn when it is not
 the caller), labelled as a hit's. A kept turn (`source: "evidence"`) belongs to no recorded
 thread: read around it by its `ref`.
+
+#### Sketching a conversation
+
+Use `mode="sketch"` on `conversation.get` to sample a recorded thread without a model
+call. For example, read the last 500 messages with a budget of 1,200 characters of text.
+
+```json
+{
+  "op": "conversation.get",
+  "arguments": {
+    "thread_id": "9f3c1a2b",
+    "mode": "sketch",
+    "order": "desc",
+    "limit": 500,
+    "max_chars": 1200
+  }
+}
+```
+
+With `thread_id`, `order`, `offset` and `limit` select the page as for message replay
+(the first 100 messages by default). With `ref`, `window` selects the range around the hit.
+The sketch returns `turns` in chronological order and leaves `messages` empty.
+
+The sketch keeps the first user turn (or the first turn if no user speaks) and the
+last turn. It collapses repeated text and turns with nearly the same words, then
+samples evenly between the two ends. An empty range gives no turns. A single turn
+appears once.
+
+The selected turns share `max_chars` characters of `content` (40 to 8,000, default 2,000).
+Short turns leave more room for long ones. Each turn keeps its full `ref` and sets
+`truncated` when cut. Pass that `ref` to `conversation.get` without `mode` to read around it.
+If a sampled reference cannot fit the existing ref input contract, sketch asks the caller
+to use the default read instead of returning a reference that cannot be replayed.
 
 #### Reading around a hit
 

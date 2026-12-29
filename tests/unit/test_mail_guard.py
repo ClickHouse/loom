@@ -29,6 +29,8 @@ from server.core.errors import (
     handler_failure_detail,
 )
 from server.erasure.app import speaker_entries
+from server.identity.app import collection_readers
+from server.identity.app.collection_readers import Readers
 from server.knowledge.api import ops_sources
 from server.knowledge.api.models_sources import (
     KnowledgeSourceMailboxAttestation,
@@ -752,7 +754,11 @@ async def test_the_preview_answers_every_verdict_and_writes_nothing(
     def journaled(*_: Any) -> Any:
         raise AssertionError("a preview builds no journal record")
 
+    async def readers(org: str, namespace: str) -> Readers:
+        return Readers(frozenset({"ada@example.com"}), False)
+
     monkeypatch.setattr(mail_guard, "journal_changes", journaled)
+    monkeypatch.setattr(collection_readers, "readers", readers)
     body = _mail_body(mailbox_attestations=[_attest(SHARED)])
     with _caller(person=False):
         out = await assigned.handle_knowledge_source_worker_assign_preview(
@@ -762,6 +768,8 @@ async def test_the_preview_answers_every_verdict_and_writes_nothing(
     assert shown[SHARED] == ("pending", "mailbox_pending", "")
     assert shown[PERSON][:2] == ("refused", "person_address")
     assert shown[PERSON][2] == rules.REFUSAL_TEXT["person_address"].format(address=PERSON)
+    # Mail read by every reader of the namespace takes the acknowledgement.
+    assert out.ack_hash and out.reader_count == 1
     assert registry.written == [] and writes.order == []
 
 

@@ -16,11 +16,12 @@ from typing import Any, get_args
 
 import pytest
 
+from server.core.ifc import copied_class
 from server.knowledge.app import discussion_reads
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.knowledge.app.document_state import HeadFacts
 from server.memory.api import models_trust
-from server.memory.api.models_crud import _MemoryListEntry
+from server.memory.api.models_crud import MemoryGetOutput, _MemoryListEntry
 from server.memory.api.models_graph import _MemoryRelatedHit
 from server.memory.api.models_temporal import _MemoryTimelineEntry
 from server.memory.app import decision_trust
@@ -34,6 +35,7 @@ from server.memory.app.decision_trust import (
 )
 from server.memory.domain import lineage
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Quote
+from server.memory.domain.provenance import SOURCE_CLASSES, fenced_class
 from server.memory.store import decision_reviews
 from server.observability import degradations
 from tests.unit.clock_fake import ManualClock, idle_time
@@ -652,6 +654,86 @@ async def test_a_page_that_serves_no_quote_reads_no_cited_document(reads):
     assert not any("decision_source_unverified" in n for n in noted)
 
 
+def _classed(*namespaces: str) -> list[Any]:
+    from server.core.field_classes import Declaration
+
+    return [Declaration(ns, "customer", "customer_id", "facet:plans/customer") for ns in namespaces]
+
+
+@pytest.mark.asyncio
+async def test_a_cited_documents_title_and_topic_mask_the_values_of_a_class_the_request_does_not_read(
+    reads, monkeypatch
+):
+    """The title and the topic of the document a mined decision cites are masked under
+    that document, counted under the surface `search`: the trust fields' `source_title`
+    and a search hit's `quote.source_title` read the masked title. The participants'
+    addresses, matched and never served, stay as read. The facts of a namespace the
+    caller does not read, read for their participants alone, are left as read with no
+    values read. A request that reads the class is answered the stored title, with no
+    values read."""
+    from server.core.field_classes import EVERY
+    from server.memory.app.loom_search import fanout
+    from tests.unit._field_class_world import classed_world
+
+    classed = classed_world(monkeypatch, _classed(NS, OTHER))
+    classed.value("zoom://m", "ACME-7", ns=NS)
+    classed.value("zoom://m", "ACME-7", ns=OTHER)
+    emails = frozenset({"acme-7@example.com"})
+    stored = replace(
+        _facts(), title="Call with ACME-7", topic="ACME-7 renewal", participant_emails=emails
+    )
+    row = _row()
+    _with_edge(reads, row, _edge(row))
+    reads.facts[(NS, "zoom://m")] = reads.facts[(OTHER, "zoom://m")] = stored
+
+    t = await _one(row, with_links=True)
+    assert (t.source_title, t.quote_source) == ("Call with masked", (NS, "zoom://m"))
+    hit = fanout.decision_quote(t)
+    assert hit is not None and hit.source_title == "Call with masked"
+    assert classed.counted == [("customer_id", "search", 2)]
+    assert [items for items, _, _ in classed.reads] == [[(NS, "zoom://m")]]
+
+    cited = {NS: {"zoom://m"}, OTHER: {"zoom://m"}}
+    reads.readable = False
+    docs = await decision_trust.cited_documents(ORG, cited, {NS}, with_facts=True, for_emails=True)
+    assert docs.readable == {NS}
+    assert docs.facts[(NS, "zoom://m")] == replace(
+        stored, title="Call with masked", topic="masked renewal"
+    )
+    assert docs.facts[(OTHER, "zoom://m")] == stored
+    assert [items for items, _, _ in classed.reads] == [[(NS, "zoom://m")]] * 2
+
+    classed.held[NS] = EVERY
+    whole = await _one(row, with_links=True)
+    assert whole.source_title == "Call with ACME-7"
+    assert replace(whole, source_title="") == replace(t, source_title="")
+    assert len(classed.reads) == len(classed.counted) == 2
+
+
+@pytest.mark.asyncio
+async def test_cited_documents_whose_classes_cannot_be_read_are_withheld(reads, monkeypatch):
+    """Declarations that cannot be read withhold the facts of the cited document, as a
+    facts read that fails does: the quote is served with its words and no title, address
+    or link, a search hit names no quote source, and `degraded` names
+    `decision_trust: item_facts_unread` with the reason `field_classes_unavailable`."""
+    from server.knowledge.app import field_masking
+    from server.memory.app.loom_search import fanout
+
+    async def unread(org: str) -> Any:
+        raise field_masking.FieldClassesUnavailable()
+
+    monkeypatch.setattr(field_masking, "org_classes", unread)
+    row = _row()
+    _with_edge(reads, row, _edge(row))
+    reads.facts[(NS, "zoom://m")] = replace(_facts(), title="Call with ACME-7")
+    with degradations.scoped() as noted:
+        t = await _one(row, with_links=True)
+    assert t.quote is not None and (t.quote.text, t.quote.link) == (QUOTE.text, "")
+    assert (t.source_title, t.quote_source) == ("", None)
+    assert fanout.decision_quote(t) is None
+    assert "decision_trust: item_facts_unread (field_classes_unavailable)" in noted
+
+
 @pytest.mark.asyncio
 async def test_a_record_whose_row_is_gone_reads_its_origin_from_its_edges(reads):
     """A decision record whose writer's row is gone: the extractor's key reads the origin
@@ -984,6 +1066,214 @@ def test_a_decision_read_alone_serves_the_people_fields_its_record_holds():
     assert served(MemoryGetByIdOutput.model_construct()) == {}
 
 
+# ------------------------------------------------- the class the people are read by
+
+# Every class a row or a record can store: Loom's, none, and one Loom does not know.
+_STORED = (*sorted(SOURCE_CLASSES), "", "mirrored")
+
+
+def _classed_record(row: dict[str, Any], source_class: str) -> Any:
+    """The active record of `row`'s writer, stored with `source_class`, whose people its
+    writer sent or a person set: bases the fence reads by the row's class alone."""
+    people = {"decision_maker": "Ana Ruiz", "decision_maker_basis": "asserted"}
+    people |= {"owner": "Ben Lee", "owner_basis": "reviewed"}
+    return _people_record(row, **people)._replace(source_class=source_class)
+
+
+def _decision_row(source_class: str) -> Any:
+    """The live decision row `beta-date` of the agent `claude`, stored with `source_class`."""
+    from server.memory.store import MemoryRow
+
+    return MemoryRow(
+        org=ORG,
+        namespace=NS,
+        agent="claude",
+        user_id="-",
+        session_id="-",
+        memory_key="beta-date",
+        memory_type="decision",
+        pinned=False,
+        expires_at=None,
+        value=json.dumps("Ship the beta on Friday"),
+        confidence=1,
+        version=1,
+        created_at=SAID,
+        memory_id="00000000-0000-4000-8000-000000000001",
+        source_class=source_class,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("want", [None, frozenset({"owner"})], ids=["every field", "people"])
+async def test_the_people_a_read_attaches_come_with_the_class_their_record_stores(
+    reads, records, want
+):
+    """Fails when a read that attaches a record's people drops the class that record
+    stores, or names one for a record that stores none."""
+    copied, plain = _row("beta-date", agent="claude"), _row("launch", agent="claude")
+    records.by_ns = {NS: [_classed_record(copied, "external"), _classed_record(plain, "")]}
+    found = await trust_fields(ORG, [copied, plain], want=want)
+    assert [found[r["memory_id"]].people_class for r in (copied, plain)] == ["external", ""]
+
+
+@pytest.mark.asyncio
+async def test_a_row_that_carries_a_records_people_names_the_class_a_decision_read_names(
+    reads, records
+):
+    """Every pair of a row's class and its record's. A read that names the class its row
+    is read by (`memory.get`), one that names the row's copied class alone
+    (`memory.related`) and one that names the class its row stores, '' for a row that
+    stores none (`memory.inspect`, `namespace.worklist`), all name, once they carry the
+    record's people, the copied class a decision read names (`decision.read_class`), and
+    keep their own where that is none; under a record that stores no class the last
+    keeps the class its row stores. Fails when the people of a record a copy wrote are
+    served under the class of a row written in Loom, a decision written in Loom is named
+    copied, or a row that stores no class is named `external` under a record that
+    stores it."""
+    from server.identity.api.models_worklist import WorklistItem
+    from server.memory.api.models_inspect import InspectRow
+    from server.memory.app.decision import read_class
+
+    row = _row("beta-date", agent="claude")
+    for record_class in _STORED:
+        records.by_ns = {NS: [_classed_record(row, record_class)]}
+        t = await _one(row, want=frozenset({"owner", "decision_maker"}))
+        for row_class in _STORED:
+            copied = read_class(record_class, SimpleNamespace(source_class=row_class))
+            stored = MemoryGetOutput(found=True, source_class=fenced_class(row_class))
+            apply_trust(stored, t)
+            assert stored.source_class == (copied or fenced_class(row_class)), (
+                row_class,
+                record_class,
+            )
+            related = _MemoryRelatedHit(
+                memory_key="beta-date",
+                memory_type="decision",
+                content_excerpt="x",
+                overlap_count=1,
+                shared_entities=["beta"],
+                source_class=copied_class(fenced_class(row_class)),
+            )
+            apply_trust(related, t)
+            assert related.source_class == copied, (row_class, record_class)
+            assert (related.decision_maker, related.owner) == ("Ana Ruiz", "Ben Lee")
+            for model in (InspectRow, WorklistItem):
+                listed = model.model_construct(source_class=row_class)
+                apply_trust(listed, t)
+                named = (copied or row_class) if record_class else row_class
+                assert listed.source_class == named, (model.__name__, row_class, record_class)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fields", "served"),
+    [
+        (None, "external"),
+        (["owner"], "external"),
+        (["due"], "external"),
+        (["value"], "derived"),
+        # The review actions read the same record, and attach none of its people.
+        (["origin", "review_actions"], "derived"),
+    ],
+)
+async def test_a_read_alone_names_the_records_class_only_where_it_serves_a_people_field(
+    reads, records, fields, served
+):
+    """`memory.get` of a decision whose record a copy wrote, under a row a model's
+    inference replaced. Fails when a read whose `fields` take no people field names
+    another class than the row's, or one that takes a people field names the row's
+    alone."""
+    row = _decision_row("derived")
+    records.by_ns = {NS: [_classed_record(_row("beta-date", agent="claude"), "external")]}
+    out = MemoryGetOutput(found=True, source_class=fenced_class(row.source_class))
+    read = await decision_trust.row_trust(ORG, row, fields)
+    decision_trust.apply_row_trust(out, read, upstream_state="not_applicable")
+    assert out.source_class == served
+    assert (out.owner is not None) == (served == "external")
+
+
+@pytest.mark.asyncio
+async def test_a_people_read_that_fails_names_the_rows_class(reads, records):
+    """Fails when a read whose records could not be read names another class than the
+    row's, or attaches people it did not read."""
+    row = _row("beta-date", agent="claude")
+    records.by_ns = {NS: [_classed_record(row, "external")]}
+    records.error = ConnectionError("records")
+    entry = _list_entry("beta-date")
+    entry.source_class = "derived"
+    with degradations.scoped():
+        await apply_page_trust(ORG, [(entry, row)], want=frozenset({"owner"}))
+        notes = degradations.current()
+    assert (entry.source_class, entry.owner, entry.decision_maker) == ("derived", None, None)
+    assert notes == ["decision_trust: people_unread (ConnectionError)"]
+
+
+@pytest.mark.asyncio
+async def test_related_and_timeline_decisions_name_the_class_their_record_is_read_by(
+    reads, records
+):
+    """`memory.related` and `memory.timeline` read a decision's head, then its trust
+    fields with its record's people (`apply_head_trust`). Fails when a hit or an entry
+    serves the people of a record a copy wrote and names no copied class, or names one
+    under a record written in Loom."""
+    copied, plain = _row("beta-date", agent="claude"), _row("launch", agent="claude")
+    reads.head_rows = {
+        (ORG, *_key(r)): {
+            "memory_id": r["memory_id"],
+            "source_resource_id": r["source_resource_id"],
+            **_HEAD_COLUMNS,
+        }
+        for r in (copied, plain)
+    }
+    records.by_ns = {NS: [_classed_record(copied, "external"), _classed_record(plain, "derived")]}
+    no_ids = [
+        {k: v for k, v in r.items() if k not in ("memory_id", "source_resource_id")}
+        for r in (copied, plain)
+    ]
+    related = [
+        _MemoryRelatedHit(
+            memory_key=r["memory_key"],
+            memory_type="decision",
+            content_excerpt="x",
+            overlap_count=1,
+            shared_entities=["beta"],
+        )
+        for r in (copied, plain)
+    ]
+    timeline = [
+        _MemoryTimelineEntry(
+            memory_key=r["memory_key"],
+            memory_type="decision",
+            content_excerpt="x",
+            created_at=SAID,
+            namespace=NS,
+        )
+        for r in (copied, plain)
+    ]
+    for served in (related, timeline):
+        await apply_head_trust(ORG, list(zip(served, no_ids, strict=True)))
+        assert [(m.source_class, m.owner) for m in served] == [
+            ("external", "Ben Lee"),
+            ("", "Ben Lee"),
+        ]
+
+
+@pytest.mark.asyncio
+async def test_a_read_of_a_copied_record_that_names_no_one_names_the_records_class(reads, records):
+    """A record a copy wrote that names no decision maker, owner or due date, under a row
+    a model's inference replaced. The read reads the record's people, so the row names
+    the class that record is read by, as a decision row does, and sets no people field.
+    Fails when such a row keeps its own class, or carries a people field."""
+    row = _row("beta-date", agent="claude")
+    records.by_ns = {NS: [_people_record(row)._replace(source_class="external")]}
+    entry = _list_entry("beta-date")
+    entry.source_class = "derived"
+    await apply_page_trust(ORG, [(entry, row)], want=frozenset({"owner"}))
+    assert entry.source_class == "external"
+    assert (entry.decision_maker, entry.owner, entry.due) == (None, None, None)
+    assert not decision_trust.PEOPLE_WIRE & entry.model_dump(mode="json").keys()
+
+
 # ------------------------------------------------------------------ the latest quote
 
 
@@ -1112,6 +1402,37 @@ async def test_with_no_time_left_the_quoted_document_is_not_read(reads):
     assert got == decision_trust.CitedDocs(set(), {}, {OTHER}), "its namespace reads unread"
     assert reads.facts_calls == [] and reads.scope_calls == []
     assert any("decision_trust: quoted_facts_unread" in n for n in noted), noted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", [None, False])
+async def test_a_namespace_the_cited_read_found_unreadable_stays_so_for_the_quoted_read(
+    reads, monkeypatch, first
+):
+    """A cited namespace the caller is not found to read has its facts read as stored,
+    for their participants alone. The read of a document a speaking edge quotes there
+    asks for the grant again, and an answer of yes does not make the namespace readable:
+    the answer serves no fact of it."""
+    answers = [first, True]
+    grants: list[str] = []
+
+    async def row_reach(org, ns, role):
+        grants.append(ns)
+        return answers[len(grants) - 1]
+
+    monkeypatch.setattr(decision_trust, "row_reach", row_reach)
+    stored = replace(_facts(), title="Call with ACME-7")
+    reads.facts[(OTHER, "zoom://m")] = stored
+    reads.facts[(OTHER, "zoom://n")] = _facts("zoom://n")
+    cited = {OTHER: {"zoom://m"}}
+    later = _edge(_row(), doc_ns=OTHER, uri="zoom://n", quotes=(LATER,))
+    docs = await decision_trust.cited_documents(ORG, cited, {NS}, with_facts=True, for_emails=True)
+    assert (docs.readable, docs.facts) == (set(), {(OTHER, "zoom://m"): stored})
+    got = await decision_trust.speaking_documents(ORG, [later], cited, docs, {NS}, for_emails=True)
+    assert grants == [OTHER, OTHER], "the quoted document's read asked again"
+    assert got.readable == set()
+    assert set(got.facts) == {(OTHER, "zoom://m"), (OTHER, "zoom://n")}, "for the participants"
+    assert got.unread == set()
 
 
 @pytest.mark.asyncio

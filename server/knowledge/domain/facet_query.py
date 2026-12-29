@@ -100,6 +100,46 @@ class FacetPlan:
         return self.groups + self.aggregates
 
 
+def document_filters(plan: Mapping[str, Any]) -> dict[str, str]:
+    """Only a literal text match and a URI prefix can narrow a document count."""
+    aggregates = plan["aggregates"]
+    if (
+        len(plan["datasets"]) != 1
+        or plan["joins"]
+        or plan["select"]
+        or plan["group_by"]
+        or plan["order_by"]
+        or len(aggregates) != 1
+        or aggregates[0]["fn"] != "count"
+        or aggregates[0]["column"] is not None
+    ):
+        raise ValidationError(
+            "Read a documents dataset alone with one count aggregate, no column, "
+            "and no joins, select, group_by or order_by."
+        )
+    alias = plan["datasets"][0]["alias"]
+    filters: dict[str, str] = {}
+    for condition in plan["where"]:
+        ref, value = condition["column"], condition["value"]
+        column = ref["column"]
+        if (
+            ref["dataset"] not in ("", alias)
+            or (column, condition["op"])
+            not in (("text", "contains"), ("source_uri", "starts_with"))
+            or column in filters
+            or not isinstance(value, str)
+            or not value
+        ):
+            raise ValidationError(
+                "A document count takes one text contains and one source_uri starts_with "
+                "at most, each with a nonempty string value."
+            )
+        if column == "text" and len(value) > 200:
+            raise ValidationError("A document text filter takes at most 200 characters.")
+        filters[column] = value
+    return filters
+
+
 def only_dataset(plan: Mapping[str, Any]) -> Mapping[str, Any]:
     """The one dataset of `plan` (a `knowledge.query` input's fields): a facets dataset is
     read alone, with no join and no `select`."""

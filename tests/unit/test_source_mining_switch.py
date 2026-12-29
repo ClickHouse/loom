@@ -1,8 +1,8 @@
 """A shared source's `mine_decisions` switch: what add and update store and what list and
 inspect answer, over the in-memory registries of the source ops' tests. A plain Drive
-source is rolling and never mined, so the Drive sources whose mining a case asserts hold
-a terms attestation (`rolling.rolling_of`): their switch alone decides it. Which documents
-the decision mining worker mines: test_decision_mining_pass.py."""
+source is rolling and mined only once an admin turns mining on, so the Drive sources whose
+mining a case asserts hold a terms attestation (`rolling.rolling_of`): their switch alone
+decides it. Which documents the decision mining worker mines: test_decision_mining_pass.py."""
 
 from __future__ import annotations
 
@@ -64,8 +64,8 @@ def test_a_row_without_the_key_reads_as_on_for_every_kind(
     """A row written before the key existed mines: a read that takes a missing key for off
     fails here. An add without the field sends none, and the server takes the default for
     the source's origin (`test_mining_defaults`). A plain Drive source is the exception: it
-    is rolling, and a decision would outlive its copies, so its row is not mined (an add
-    storing it off: `test_knowledge_sources.test_a_rolling_drive_source_is_never_mined`);
+    is rolling, mined only once an admin turns mining on (an add storing it unmined:
+    `test_knowledge_sources.test_a_rolling_drive_source_is_mined_only_once_an_admin_turns_it_on`);
     one holding a terms attestation is not rolling, so it mines."""
     body = {"org": ORG, "namespace": NS, "name": "d", "kind": kind, "credential": "c"}
     added = KnowledgeSourceAddInput(**body)
@@ -325,7 +325,7 @@ def test_once_every_process_mines_apart_the_counts_are_those_the_mining_pass_kep
 
     monkeypatch.setattr(app.instances, "fleet_at_cached", fleet)
     monkeypatch.setattr(decision_mining, "kept_counts", kept)
-    monkeypatch.setattr(mining_view.mining_spend, "today", spent)
+    monkeypatch.setattr(mining_view.mining_spend, "for_day", spent)
     monkeypatch.setattr(decision_mining, "backfilling", backfilling)
     entry = _listed()["design-decks"]
     sync = entry.sync

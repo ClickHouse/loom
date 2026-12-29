@@ -7,22 +7,24 @@ import functools
 import json
 import logging
 import uuid
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
 from fastapi import HTTPException
 from pydantic import ValidationError as PydanticValidationError
 
+from server.auth import reach
 from server.core import audit_label, label_scope, pg, pg_lease, request_work
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now, utc_now
-from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
 from server.core.ifc import copied_class
-from server.core.naming import target_of
+from server.core.naming import SENTINEL, target_of
 from server.core.past_time import resolve_instants
+from server.knowledge.app import coverage_tally
 from server.knowledge.domain.findings import loads_link
 from server.memory.api.models_records import (
     MemoryRecordConflictRow,
@@ -61,9 +63,11 @@ from server.memory.domain.record_kinds import (
     KINDS,
     NON_DECISION_KINDS,
     STATED_FIELDS,
+    ends_at_valid_to,
     writer_assessment,
 )
 from server.memory.domain.record_values import FIELD_RE, _check_record_fields, coerce_record_value
+from server.memory.domain.temporal_sql import past_end
 from server.memory.store import (
     ActiveRecord,
     key_write_lock,
@@ -200,9 +204,10 @@ async def target_records(
     """The newest active record of each (namespace, schema_name, memory_key) of `refs`
     that the namespace itself holds and the request's label scope admits, with its writer,
     from whichever store holds record heads (`record_store.scoped_record_rows`). A key
-    with none is absent, and so is one whose record the scope hides or that only the
-    namespace's derived shadow holds. With `for_write`, the namespaces' own records
-    whatever the request's label scope hides."""
+    with none is absent, and so is one whose record the scope hides, whose record is past
+    its end (`record_kinds.current_record_sql`), or that only the namespace's derived
+    shadow holds. With `for_write`, the namespaces' own records whatever the request's
+    label scope hides or their `valid_to`."""
     return {
         (r["namespace"], r["schema_name"], r["memory_key"]): RecordHead(
             r["namespace"],
@@ -751,7 +756,7 @@ async def handle_memory_record_write_op(
     removal entries, and the answer says the label was computed. A stored write is counted
     by what its label rests on (`labels.count_stored`), and the record's removals are noted
     for the request's audit rows that name its key (`audit_label.note`)."""
-    _refuse_server_fields(input)
+    _refuse_kind_fields(input)
     input._label = label = await _write_label(input)
     out = await write_record(input, label_removals=label.reach_removed)
     labels.count_stored(MEMORY_RECORD_WRITE, label)
@@ -765,16 +770,25 @@ async def handle_memory_record_write(
 ) -> MemoryRecordWriteOutput:
     """`memory.record.write` for a write the server makes with no label of its own (the
     record a memory.set_from_messages extraction projects): `write_record`, after the
-    refusals of a field the server sets (`_refuse_server_fields`)."""
-    _refuse_server_fields(input)
+    refusals of what a kind's record does not take (`_refuse_kind_fields`)."""
+    _refuse_kind_fields(input)
     return await write_record(input)
 
 
-def _refuse_server_fields(input: MemoryRecordWriteInput) -> None:
-    """Refuse a field a record op sets: a hypothesis record's stated status, which is
-    `hypothesis.record`'s alone, stamped with the server's time and the caller's actor from
-    its token, and which outranks every earlier experiment (the record keeps the one its
-    writer stated); and an experiment record's assessment id."""
+def _refuse_kind_fields(input: MemoryRecordWriteInput) -> None:
+    """Refuse what memory.record.write does not take for a record of a kind: `ttl_seconds`,
+    since every read serves such a record whatever its end (`record_kinds.ends_at_valid_to`);
+    a hypothesis record's stated status, which is `hypothesis.record`'s alone, stamped with
+    the server's time and the caller's actor from its token, and which outranks every
+    earlier experiment (the record keeps the one its writer stated); and an experiment
+    record's assessment id, which the server sets."""
+    if input.ttl_seconds is not None and not ends_at_valid_to(input.schema_name):
+        raise ValidationError(
+            f"a {input.schema_name} record takes no ttl_seconds: its reads serve it "
+            "whatever its end",
+            reason="field_not_allowed",
+            field="ttl_seconds",
+        )
     if input.schema_name == KINDS["hypothesis"].schema and (
         named := [f for f in STATED_FIELDS if f in input.fields]
     ):
@@ -951,7 +965,7 @@ async def _write_in_clickhouse(
                 identity=_own(input),
                 ch=ch,
             )
-    served = None if pair is None else pair.served
+    served = None if pair is None else _current(input, pair.served)
     _check_record_version(input, None if served is None else served.version)
     # The write folds onto the record it is served under the namespace itself. One
     # served under the derived shadow is superseded unfolded, so none of its fields
@@ -1195,7 +1209,7 @@ async def _write_in_postgres(
     def build(
         prior: pg_records.Prior | None, version: int, own: Mapping[str, Any]
     ) -> pg_records.Written:
-        survivor = _served_head(prior, scope)
+        survivor = _current(input, _served_head(prior, scope))
         _check_record_version(input, None if survivor is None else survivor.version)
         given = _over_prior(input, survivor, field_map)
         # The record is read as its writer's row at the key is (`own`), whatever op wrote
@@ -1306,9 +1320,21 @@ def _served_head(
         namespace=held["namespace"],
         version=int(held["version"]),
         source_class=held["source_class"],
+        valid_to=held["valid_to"],
         **{c: v for c, v in label.items() if c in ActiveRecord._fields},
     )
     return head if label_scope.admits(head, scope) else None
+
+
+def _current(input: MemoryRecordWriteInput, record: ActiveRecord | None) -> ActiveRecord | None:
+    """The key's active record the write `input` is served, `record`, while its `valid_to`
+    has not passed; None once it has, as a read with no time field serves it no more. The
+    write folds nothing of it and `if_record_version` reads the key as holding none, but
+    still supersedes it. A record of a kind stays current whatever its `valid_to`, as every
+    read serves it (`record_kinds.ends_at_valid_to`)."""
+    if record is None or not ends_at_valid_to(input.schema_name):
+        return record
+    return None if past_end(None, record.valid_to) else record
 
 
 def _foreign_label(prior: pg_records.Prior | None, input: MemoryRecordWriteInput) -> bool:
@@ -1336,8 +1362,10 @@ def _record_row(
     now: datetime,
     source_class: str,
 ) -> dict[str, Any]:
-    """The `memory_records` row of a new record of `input`, with its validity and the
-    class its text takes (`_RecordFold.source_class`)."""
+    """The `memory_records` row of a new record of `input`, with its validity, which ends
+    `ttl_seconds` after `now` when the input sends it, and the class its text takes
+    (`_RecordFold.source_class`)."""
+    ttl = input.ttl_seconds
     return {
         "record_id": record_id,
         "org": input.org,
@@ -1352,7 +1380,7 @@ def _record_row(
         "record_json": json.dumps(record_json, sort_keys=True, default=str),
         "status": status,
         "valid_at": input.valid_at,
-        "valid_to": input.valid_to,
+        "valid_to": input.valid_to if ttl is None else now + timedelta(seconds=ttl),
         "version": version,
         "created_at": now,
         "updated_at": now,
@@ -1666,6 +1694,7 @@ async def _records_by_ids(
     history: bool = False,
     schema_name: str = "",
     memory_keys: Sequence[str] = (),
+    shared: bool = False,
 ) -> list[MemoryRecordRow]:
     if not record_ids:
         return []
@@ -1689,12 +1718,13 @@ async def _records_by_ids(
     if history:
         source = "loom.memory_record_versions FINAL"
         order = "ORDER BY updated_at DESC, version DESC"
-        # Serves the tombstoned version a decision delete wrote; hides any other row with
-        # tombstoned_at set.
-        visible = "AND (status = 'tombstoned' OR tombstoned_at IS NULL)"
+        visible = f"AND {record_query.SERVED_VERSIONS}"
     else:
         source, order = "loom.memory_records FINAL", "ORDER BY updated_at DESC"
         visible = "AND tombstoned_at IS NULL"
+    if shared:
+        # A read for an audience serves the rows written for no one user alone.
+        visible += " AND user_id = '-'"
     # `AS rid`/`AS mid`, never `AS record_id`/`AS memory_id`: a same-name
     # alias SHADOWS the column, so `record_id IN {ids:Array(UUID)}` would
     # compare the String alias against UUIDs and match nothing, so every hydration would
@@ -1826,29 +1856,141 @@ async def handle_memory_record_query(
 ) -> MemoryRecordQueryOutput:
     instants = resolve_instants(known_as_of=input.known_as_of, as_of=input.as_of, now=utc_now())
     if instants is not None:
+        if reach.narrowed():
+            # The past-time block says nothing of what an audience withheld.
+            raise AuthInsufficientError(
+                "memory.record.query with known_as_of or as_of cannot keep its answer to an "
+                "audience; call it without the time field or without the audience",
+                reason="audience_unsupported",
+            )
         return await query_at(input, instants)
-    sql, params = _build_record_query(input, await label_scope.scope(input.org, [input.namespace]))
+    if reach.narrowed():
+        return await _query_for_audience(input)
+    rows = await _matching(input, await label_scope.scope(input.org, [input.namespace]))
+    served = await _served_page(input, rows)
+    return MemoryRecordQueryOutput(
+        rows=served, truncated=len(rows) > input.limit, coverage=present_read_coverage(len(served))
+    )
+
+
+async def _query_for_audience(input: MemoryRecordQueryInput) -> MemoryRecordQueryOutput:
+    """memory.record.query for an audience that narrows the read: the records written for
+    no one user that the request's label scope, what both the caller and the audience
+    read, admits, with what that cost the page counted beside it (`_beside_audience_cost`)
+    among the rows the page would have held (`_near_page`)."""
+    with coverage_tally.collect() as tally:
+        label = await label_scope.scope(input.org, [input.namespace])
+        rows, cost = await _beside_audience_cost(
+            label,
+            _matching(input, label, shared=True),
+            functools.partial(record_query.audience_cost, input, label),
+            "memory.record.query",
+        )
+        page = rows[: input.limit]
+        served = await _served_page(input, rows)
+        lost = cost is not None and _count_audience_cost(
+            input.namespace, label, _near_page(page, cost, input.limit), "record_id"
+        )
+    return MemoryRecordQueryOutput(
+        rows=served,
+        truncated=len(rows) > input.limit,
+        coverage=present_read_coverage(len(served), tally=tally, lost=lost),
+    )
+
+
+async def _matching(
+    input: MemoryRecordQueryInput, label: label_scope.LabelScope, *, shared: bool = False
+) -> list[dict[str, Any]]:
+    """The records the query matches under `label`, `input.limit` + 1 at most
+    (`_build_record_query`)."""
+    sql, params = _build_record_query(input, label, shared=shared)
     # the caller's filters shape the statement: the caller-shaped ceilings apply
     with caller_shaped():
-        rows = await get_client().query_all(sql, params=params)
+        return await get_client().query_all(sql, params=params)
+
+
+async def _served_page(
+    input: MemoryRecordQueryInput, rows: Sequence[Mapping[str, Any]]
+) -> list[MemoryRecordRow]:
+    """The records of the first `input.limit` of `rows` the request reads, whole."""
     page = rows[: input.limit]
-    served = await _records_by_ids(
+    return await _records_by_ids(
         input.org,
         input.namespace,
         [str(r["record_id"]) for r in page],
         schema_name=input.schema_name,
         memory_keys=[str(r["memory_key"]) for r in page],
     )
-    return MemoryRecordQueryOutput(
-        rows=served, truncated=len(rows) > input.limit, coverage=present_read_coverage(len(served))
-    )
 
 
 async def handle_memory_record_history(
     input: MemoryRecordHistoryInput,
 ) -> MemoryRecordHistoryOutput:
-    rows = await _records_by_ids(input.org, input.namespace, [input.record_id], history=True)
-    return MemoryRecordHistoryOutput(rows=rows, coverage=present_read_coverage(len(rows)))
+    if not reach.narrowed():
+        rows = await _records_by_ids(input.org, input.namespace, [input.record_id], history=True)
+        return MemoryRecordHistoryOutput(rows=rows, coverage=present_read_coverage(len(rows)))
+    # For an audience that narrows the read: the versions written for no one user that
+    # the request's label scope admits, with what that cost the history counted beside them.
+    with coverage_tally.collect() as tally:
+        label = await label_scope.scope(input.org, [input.namespace])
+        rows, cost = await _beside_audience_cost(
+            label,
+            _records_by_ids(
+                input.org, input.namespace, [input.record_id], history=True, shared=True
+            ),
+            functools.partial(
+                record_query.history_audience_cost, input.org, input.record_id, label
+            ),
+            "memory.record.history",
+        )
+        lost = cost is not None and _count_audience_cost(input.namespace, label, cost, "version")
+    return MemoryRecordHistoryOutput(
+        rows=rows, coverage=present_read_coverage(len(rows), tally=tally, lost=lost)
+    )
+
+
+async def _beside_audience_cost[T](
+    label: label_scope.LabelScope,
+    read: Awaitable[T],
+    cost: Callable[[], Awaitable[list[dict[str, Any]]]],
+    provider: str,
+) -> tuple[T, list[dict[str, Any]] | None]:
+    """`read`, and beside it `cost()`, the rows a read for an audience left out of it
+    (`coverage_tally.count_beside`): None when that count failed or was not sent, which
+    marks the open tally. A scope that leaves out rows by their removals
+    (`LabelScope.narrows`) also judges a record by its writer's memory row
+    (`record_query.hidden_records`), which no count reads, so none is sent under it and
+    the tally is marked."""
+    if label.narrows:
+        coverage_tally.note_audience_uncounted()
+        return await read, None
+    return await coverage_tally.count_beside(read, cost, provider=provider, slots=1)
+
+
+def _near_page(
+    page: Sequence[Mapping[str, Any]], cost: Sequence[Mapping[str, Any]], limit: int
+) -> Sequence[Mapping[str, Any]]:
+    """The rows of `cost`, ordered as the query's page, that the page would have held: of
+    its first `limit`, those updated no earlier than the last row of a full `page`, every
+    one when the page is shorter."""
+    if len(page) < limit:
+        return cost[:limit]
+    floor = page[-1]["updated_at"]
+    return [r for r in cost[:limit] if r["updated_at"] >= floor]
+
+
+def _count_audience_cost(
+    namespace: str, scope: label_scope.LabelScope, cost: Iterable[Mapping[str, Any]], key: str
+) -> bool:
+    """Count under `withheld.label` in the open tally, by their `key`, the rows of `cost`
+    written for no one user, which are of the label sets `scope` withheld for the request's
+    audience, and settle the shadows of those sets (`LabelScope.withhold`). Returns whether
+    any row of `cost` is written for one user, which no count covers."""
+    rows = list(cost)
+    shared = {(namespace, str(r[key])) for r in rows if r["user_id"] == SENTINEL}
+    coverage_tally.add_withheld("label", shared)
+    coverage_tally.labels_counted(scope.withhold)
+    return any(r["user_id"] != SENTINEL for r in rows)
 
 
 async def handle_memory_record_conflicts(

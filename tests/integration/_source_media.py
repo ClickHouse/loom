@@ -137,7 +137,9 @@ def meetings(monkeypatch: pytest.MonkeyPatch, *, hours: int = 49) -> Meetings:
         store.streams.append(url)
         yield Body(len(AUDIO), "audio/mp4")
 
-    monkeypatch.setattr(source_ops, "credential_of", lambda src: '{"account_id": "a"}')
+    monkeypatch.setattr(
+        source_ops, "credential_of", lambda src, *, warn=True: '{"account_id": "a"}'
+    )
     monkeypatch.setattr(recording, "zoom_token", token)
     monkeypatch.setattr(recording, "zoom_instances", instances)
     monkeypatch.setattr(recording, "zoom_recording", found)

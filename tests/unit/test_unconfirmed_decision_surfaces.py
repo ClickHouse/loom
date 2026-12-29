@@ -1,4 +1,4 @@
-"""A meeting or chat decision no person confirmed reads as a lead wherever an agent reads
+"""A discussion decision no person confirmed reads as a lead wherever an agent reads
 it, and one a person kept after its document was removed says `source_gone=true`: the
 `loom_search` hit lines, the server CLI's search, the `memory.ask` reader block, the
 `memory.for_file` block, and the `context.pack` memory stack, startup recall, other
@@ -72,6 +72,19 @@ def test_a_loom_search_hit_line_reads_an_unconfirmed_decision_as_a_lead() -> Non
     # a confirmed one is followed as it reads, with no label and no legend
     confirmed = _memory_section_lines({}, [_hit(**CONFIRMED)], 10)
     assert not any("unconfirmed" in line for line in confirmed)
+
+
+def test_a_loom_search_hit_line_gives_an_unconfirmed_document_decision_its_step() -> None:
+    """The legend's sentence is about a discussion, so a document decision no person
+    confirmed prints no label and no legend, and its line keeps the step its guidance
+    decides. Fails when the line carries a label, which would also take the step off it."""
+    from server.transport.mcp_tools import _memory_section_lines
+
+    document = _hit(origin="document", confirmation={"state": "unconfirmed"})
+    assert _memory_section_lines({}, [document], 10) == [
+        "\nMemory hits:",
+        "  - [store] (ns=eng) pick a store => ClickHouse [use: validate_lead]",
+    ]
 
 
 _FLAGS = [

@@ -735,6 +735,7 @@ def test_the_period_digest_selects_no_identity_of_a_switched_off_org() -> None:
 
 def test_code_ingest_runs_no_repository_of_a_switched_off_org(monkeypatch) -> None:
     from server.code.app.index import ingest_pass as ip
+    from tests.unit.claims_fake import held_leases
 
     ran: list[str] = []
 
@@ -769,6 +770,7 @@ def test_code_ingest_runs_no_repository_of_a_switched_off_org(monkeypatch) -> No
     monkeypatch.setattr(ip, "prefetch_mirrors", nothing)
     monkeypatch.setattr(ip, "ingest_round_robin", nothing)
     monkeypatch.setattr(ip, "_run_repo", run_repo)
+    held_leases(monkeypatch)
     switch_off("acme")
     result = ip.CodeIngestResult()
     asyncio.run(ip._run(result))

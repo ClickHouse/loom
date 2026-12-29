@@ -5,10 +5,10 @@ every state row they write, for the unit tests of the two ops
 `install` replaces each read of `server/knowledge/app/vector_search_option.py` with the
 world's own: the documents namespace's state row (`World.row`), the slots of every class
 in its own state table (`World.slots_of`), the classes the namespace and its derived
-shadow hold, the caller's roles, the memory budget, the rows a memory or class graph
-would hold, the graph tables' parts and the deployment states. Every replica holds every
-graph loaded (`every_graph_warm`). A write lands in `World.written` and in the rows the
-next read of its state table returns.
+shadow hold, the shadow's copy rows by label set, the caller's roles, the memory budget,
+the rows a memory or class graph would hold, the graph tables' parts and the deployment
+states. Every replica holds every graph loaded (`every_graph_warm`). A write lands in
+`World.written` and in the rows the next read of its state table returns.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ import pytest
 
 from server.auth import authz, machines
 from server.core import instances, naming
-from server.core.schema import preflight
+from server.core.schema import preflight, vector_index_ddl
 from server.core.vectors.index import budget, methods, vector_centroids
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -30,9 +30,11 @@ from server.core.vectors.index.classes import VectorClass
 from server.knowledge.app import vector_index_read
 from server.knowledge.app import vector_search_option as option
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.knowledge.store import vector_copy as copy_repo
 from server.knowledge.store import vector_index as repo
 from server.knowledge.store import vector_method_watch as watch_store
 from server.memory.app import class_index_build
+from server.memory.app import shadow_clusters as memory_shadow_clusters
 from server.memory.app import vector_index_build as memory_build
 from server.memory.domain.vector_index import MEMORY_INDEX, state_spec
 from server.settings import settings
@@ -82,9 +84,11 @@ class World:
         # The rows each other class's graph of the namespace would hold, by class.
         self.class_rows: dict[str, int] = {}
         self.present: frozenset[str] | Exception = frozenset({"documents"})
-        # The classes the namespace's derived shadow holds rows of, and its live chunks.
+        # The classes the namespace's derived shadow holds rows of, its live chunks and
+        # its copy rows of each label set, the rows its memories give each set too.
         self.shadowed: frozenset[str] | Exception = frozenset()
         self.shadow_chunks = 0
+        self.shadow_sets: dict[int, int] = {}
         # The caller administers the namespace (None: a refusal that could not be
         # verified), and holds the platform admin role.
         self.admin: bool | None = True
@@ -108,8 +112,12 @@ class World:
         # The rows of the documents namespace in the staging table.
         self.staged = 0
         # The rows `index_state.read_slots` reads: the generation, maintenance, table
-        # and copy rows of the documents namespace.
+        # and copy rows of the documents namespace, and the `build` and `generation`
+        # rows of its memory copy.
         self.generation: list[dict[str, Any]] = []
+        # The (namespace, slot) of each `ready` memory `build` row its `ivf` build wrote
+        # under the namespace's current reset (`state.SlotValues.clustered`).
+        self.clustered: set[tuple[str, str]] = set()
         # The oldest generation of centroids the namespace stores (0 for none).
         self.oldest = 0
         # Each graph table's active parts and the org's of them, whether every live
@@ -247,7 +255,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def slot_values(spec: vi.IndexSpec, org: str, **_: Any) -> index_state.SlotValues:
         if spec != DOCUMENT_INDEX:
-            return index_state.SlotValues(w.values(spec))
+            return index_state.SlotValues(w.values(spec), clustered=w.clustered)
         asked = vi.index_state(w.row).asks_graph()
         vectors = {key: index_state.SlotVectors(MODEL, n) for key, n in w.totals.items()}
         return index_state.SlotValues(
@@ -326,8 +334,8 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
         assert table == DOCUMENT_INDEX.index_table
         return dict.fromkeys(scopes, w.ttl_days)
 
-    async def declared_width(spec: vi.IndexSpec, **_: Any) -> int:
-        return WIDTH
+    async def declared_index(spec: vi.IndexSpec, **_: Any) -> tuple[int, str]:
+        return WIDTH, vector_index_ddl.width_quantization(WIDTH)
 
     async def read_slots(spec: vi.IndexSpec, slots: Any, **_: Any) -> list[dict[str, Any]]:
         return [r for r in w.generation if r["slot"] in slots]
@@ -342,6 +350,14 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
         if namespace == naming.shadow_of(NS):
             return w.shadow_chunks
         return w.chunks - w.expired if days else w.chunks
+
+    async def set_sizes(org: str, shadow: str, **_: Any) -> dict[int, dict[int, int]]:
+        assert shadow == naming.shadow_of(NS)
+        return {set_id: {0: n} for set_id, n in w.shadow_sets.items()}
+
+    async def source_set_rows(org: str, ns: str, **_: Any) -> dict[int, int]:
+        assert ns == NS
+        return dict(w.shadow_sets)
 
     async def live_mirror(org: str, ns: str) -> str:
         return await _value(w.mirror)
@@ -395,9 +411,11 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(index_state, "write_slot", write_slot)
     monkeypatch.setattr(index_state, "write_reset", write_reset)
     monkeypatch.setattr(index_state, "write_scope_reset", write_scope_reset)
-    monkeypatch.setattr(index_state, "declared_width", declared_width)
+    monkeypatch.setattr(index_state, "declared_index", declared_index)
     monkeypatch.setattr(vector_centroids, "generation_span", generation_span)
     monkeypatch.setattr(repo, "live_chunks", live_chunks)
+    monkeypatch.setattr(copy_repo, "set_sizes", set_sizes)
+    monkeypatch.setattr(memory_shadow_clusters, "source_set_rows", source_set_rows)
     monkeypatch.setattr(repo, "written_7d", written_7d)
     monkeypatch.setattr(repo, "fallback_searches", lambda *a, **k: _value(w.searches))
     monkeypatch.setattr(memory_build, "graph_rows", graph_rows)

@@ -850,6 +850,11 @@ module ClickHouse
       CODE = "MODE_REQUIRED"
     end
 
+    # `MOVE_REFUSED`: Server code
+    class MoveRefused < Error
+      CODE = "MOVE_REFUSED"
+    end
+
     # `NAMESPACE_CLAIMED`: Server code
     class NamespaceClaimed < Error
       CODE = "NAMESPACE_CLAIMED"
@@ -975,6 +980,11 @@ module ClickHouse
       CODE = "NO_SUCH_CELL"
     end
 
+    # `NO_SUCH_MOVE`: Server code
+    class NoSuchMove < Error
+      CODE = "NO_SUCH_MOVE"
+    end
+
     # `ONE_REPO_REQUIRED`: HTTP 422. 422 — `run.active` was sent `pr_number` with no entry in `repos`, or with several: name exactly the one repository the pull request belongs to.
     class OneRepoRequired < Error
       CODE = "ONE_REPO_REQUIRED"
@@ -1003,6 +1013,11 @@ module ClickHouse
     # `ORG_MISMATCH`: Server code
     class OrgMismatch < Error
       CODE = "ORG_MISMATCH"
+    end
+
+    # `ORG_MOVING`: HTTP 503. 503 — the org a call acts in is moving between cells and this cell refuses the call for now (docs/architecture/cells.md, "Moving an org"): a job, import or bulk load while its writes drain, any write…
+    class OrgMoving < Error
+      CODE = "ORG_MOVING"
     end
 
     # `ORG_NAME_RETIRED`: HTTP 409. 409 — `org.create`, a sign-up or an import names an org that was deleted or is being deleted: a deleted org's name is never used again (docs/architecture/cells.md, "Deleting an org").
@@ -1881,6 +1896,7 @@ module ClickHouse
       "MODEL_VALIDATION_FAILED" => ModelValidationFailed,
       "MODES_CONFLICT" => ModesConflict,
       "MODE_REQUIRED" => ModeRequired,
+      "MOVE_REFUSED" => MoveRefused,
       "NAMESPACE_CLAIMED" => NamespaceClaimed,
       "NAMESPACE_HAS_ADMIN" => NamespaceHasAdmin,
       "NAMESPACE_HOLDS_ASSIGNED_SOURCE" => NamespaceHoldsAssignedSource,
@@ -1906,12 +1922,14 @@ module ClickHouse
       "NO_ROOT_SECRET" => NoRootSecret,
       "NO_SIGNING_KEY" => NoSigningKey,
       "NO_SUCH_CELL" => NoSuchCell,
+      "NO_SUCH_MOVE" => NoSuchMove,
       "ONE_REPO_REQUIRED" => OneRepoRequired,
       "OP_NOT_ON_MCP" => OpNotOnMcp,
       "ORDER_RECENT_NEEDS_A_WORD" => OrderRecentNeedsAWord,
       "ORG_DELETE_GRACE" => OrgDeleteGrace,
       "ORG_EXISTS" => OrgExists,
       "ORG_MISMATCH" => OrgMismatch,
+      "ORG_MOVING" => OrgMoving,
       "ORG_NAME_RETIRED" => OrgNameRetired,
       "ORG_NOT_FOUND" => OrgNotFound,
       "ORG_NOT_PLACED" => OrgNotPlaced,

@@ -135,6 +135,9 @@ CALLS: dict[str, Call] = {
     "notice_waiting_sources": lambda ch: sources.notice_waiting_sources(
         ORG, sample=3, cutoff="2026-01-02T03:04:05+00:00", scope="", scope_params={}, ch=ch
     ),
+    "held_partition_sources": lambda ch: sources.held_partition_sources(
+        ORG, sample=3, scope="", scope_params={}, ch=ch
+    ),
     "read_follow_states": lambda ch: sources.read_follow_states(
         ORG, NS, {"chat": SOURCE.source_id}, ch=ch
     ),
@@ -165,6 +168,9 @@ CALLS: dict[str, Call] = {
     "active_sources": lambda ch: source_access.active_sources(ORG, [NS], ch=ch),
     "active_sources_workers": lambda ch: source_access.active_sources(
         ORG, [NS], workers=True, ch=ch
+    ),
+    "active_sources_observed": lambda ch: source_access.active_sources(
+        ORG, [NS], observed=True, ch=ch
     ),
     "connected_source_residue": lambda ch: census.connected_source_residue(
         ORG, NS, "sub", "gdrive", ch=ch
