@@ -1,8 +1,9 @@
 """The self-hosted content embedder's cost check (`bench/embedder_cost.py`): a million
 tokens priced from a GPU hour and the tokens a second it embeds, the verdict at each of its
 lines, the batch calls and then the queries sent through the content embedder's own client,
-and the command's refusals. Until the check and the answer-quality comparison pass,
-content's default embedder is the provider's."""
+a failed call ending every other call of its phase, and the command's refusals. Until the
+check and the answer-quality comparison pass, content's default embedder is the
+provider's."""
 
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ import asyncio
 import json
 import re
 import time
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,7 @@ from bench import embedder_cost as ec
 from server.core.errors import ProviderUnavailableError
 from server.embedding import compatible
 from server.embedding import content as content_embedding
-from server.embedding._provider import count_tokens
+from server.embedding._provider import MalformedEmbedding, count_tokens
 from server.embedding.fake import FakeNGramEmbedder
 from server.embedding.prefix import PrefixEmbedder
 from server.settings import Settings, settings
@@ -85,16 +86,47 @@ class Endpoint:
         return httpx.Response(200, json={"model": body["model"], "data": data, "usage": usage})
 
 
-def _serve(monkeypatch: pytest.MonkeyPatch, endpoint: Endpoint) -> httpx.AsyncClient:
+class Failing:
+    """An OpenAI-compatible endpoint that answers a request with `bad` in its input at once
+    with no vector, a malformed answer that is never retried, and any other after `slow_s`
+    when its first text starts with `slow`. It records each text sent and counts the
+    requests in flight, a request cancelled on its way included."""
+
+    def __init__(self, slow: str = "", slow_s: float = 0.5) -> None:
+        self.slow = slow
+        self.slow_s = slow_s
+        self.texts: list[str] = []
+        self.in_flight = 0
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        texts = body["input"]
+        self.texts.extend(texts)
+        self.in_flight += 1
+        try:
+            if any("bad" in text for text in texts):
+                return httpx.Response(200, json={"model": body["model"], "data": []})
+            if texts[0].startswith(self.slow):
+                await asyncio.sleep(self.slow_s)
+            data = [{"index": i, "embedding": [1.0] + [0.0] * 1023} for i in range(len(texts))]
+            return httpx.Response(200, json={"model": body["model"], "data": data})
+        finally:
+            self.in_flight -= 1
+
+
+def _serve(
+    monkeypatch: pytest.MonkeyPatch,
+    endpoint: Callable[[httpx.Request], Awaitable[httpx.Response]],
+) -> httpx.AsyncClient:
     client = httpx.AsyncClient(transport=httpx.MockTransport(endpoint))
     monkeypatch.setattr(compatible, "get_model_client", lambda: client)
     return client
 
 
-def _dataset(root: Path) -> Path:
+def _dataset(root: Path, docs: list[dict] = DOCS, queries: list[dict] = QUERIES) -> Path:
     (root / "qrels").mkdir(parents=True)
-    (root / "corpus.jsonl").write_text("".join(json.dumps(d) + "\n" for d in DOCS))
-    (root / "queries.jsonl").write_text("".join(json.dumps(q) + "\n" for q in QUERIES))
+    (root / "corpus.jsonl").write_text("".join(json.dumps(d) + "\n" for d in docs))
+    (root / "queries.jsonl").write_text("".join(json.dumps(q) + "\n" for q in queries))
     rows = "".join(f"q{i}\td{i}\t1\n" for i in range(3))
     (root / "qrels" / "test.tsv").write_text("query-id\tcorpus-id\tscore\n" + rows)
     return root
@@ -202,6 +234,15 @@ def test_the_percentile_is_the_nearest_rank() -> None:
     assert ec.percentile([7.0], 0.5) == 7.0
 
 
+def test_the_records_take_their_fields_by_name() -> None:
+    # Nothing type-checks bench/, so a positional call, where two adjacent fields of one
+    # type could swap unseen, fails when it runs.
+    with pytest.raises(TypeError):
+        ec.Load(1, 1, 1, 10.0)  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        ec.Run(0.1, 1, 1, 1, [1.0], 10.0, 0.1, 0.1)  # type: ignore[misc]
+
+
 def test_content_embeds_with_the_provider_by_default_in_code_and_chart() -> None:
     defaults = Settings(_env_file=None)
     assert (defaults.content_embedding_provider, defaults.content_embedding_base_url) == ("", "")
@@ -221,7 +262,8 @@ async def test_each_window_goes_once_in_batch_calls_then_queries_with_none_in_fl
     async with _serve(self_hosted, endpoint):
         embedder = content_embedding.content_embedder(settings.content_model())
         assert isinstance(embedder, compatible.CompatibleEmbedder)
-        run = await ec.measure(embedder, inputs, queries, ec.Load(3, 4, 3, 1000.0))
+        load = ec.Load(concurrency=3, batch=4, queries=3, queries_a_second=1000.0)
+        run = await ec.measure(embedder, inputs, queries, load)
     assert sorted(t for batch in endpoint.batches for t in batch) == sorted(inputs)
     assert sorted(len(batch) for batch in endpoint.batches) == [2, 4, 4]
     assert endpoint.most_in_flight == 3  # --concurrency calls at once
@@ -245,7 +287,8 @@ async def test_queries_go_out_at_the_asked_rate(self_hosted: pytest.MonkeyPatch)
         embedder = content_embedding.content_embedder(settings.content_model())
         assert isinstance(embedder, compatible.CompatibleEmbedder)
         start = time.perf_counter()
-        query_ms, offered = await ec.ask(embedder, ["what is it"], ec.Load(1, 1, queries, rate))
+        load = ec.Load(concurrency=1, batch=1, queries=queries, queries_a_second=rate)
+        query_ms, offered = await ec.ask(embedder, ["what is it"], load)
         seconds = time.perf_counter() - start
     assert len(query_ms) == queries
     assert seconds == pytest.approx(queries / rate, rel=0.05)
@@ -256,8 +299,39 @@ async def test_an_endpoint_that_is_down_fails_the_run(self_hosted: pytest.Monkey
     async with _serve(self_hosted, Endpoint(status=503)):
         embedder = content_embedding.content_embedder(settings.content_model())
         assert isinstance(embedder, compatible.CompatibleEmbedder)
+        load = ec.Load(concurrency=1, batch=1, queries=1, queries_a_second=10.0)
         with pytest.raises(ProviderUnavailableError):
-            await ec.measure(embedder, ["a window"], ["what is it"], ec.Load(1, 1, 1, 10.0))
+            await ec.measure(embedder, ["a window"], ["what is it"], load)
+
+
+async def test_a_failed_query_ends_every_other_query_before_ask_raises(
+    self_hosted: pytest.MonkeyPatch,
+) -> None:
+    endpoint = Failing()
+    async with _serve(self_hosted, endpoint):
+        embedder = content_embedding.content_embedder(settings.content_model())
+        assert isinstance(embedder, compatible.CompatibleEmbedder)
+        load = ec.Load(concurrency=1, batch=1, queries=3, queries_a_second=1000.0)
+        # The failing query's own error, not a group of every query's.
+        with pytest.raises(MalformedEmbedding):
+            await ec.ask(embedder, ["what is a", "what is bad", "what is c"], load)
+        assert endpoint.in_flight == 0
+        sent = list(endpoint.texts)
+        await asyncio.sleep(0.6)  # past the slow answer
+        assert endpoint.texts == sent
+
+
+async def test_a_failed_batch_call_ends_every_other_caller_before_ingest_raises(
+    self_hosted: pytest.MonkeyPatch,
+) -> None:
+    endpoint = Failing()
+    async with _serve(self_hosted, endpoint):
+        embedder = content_embedding.content_embedder(settings.content_model())
+        assert isinstance(embedder, compatible.CompatibleEmbedder)
+        load = ec.Load(concurrency=4, batch=1, queries=1, queries_a_second=10.0)
+        with pytest.raises(MalformedEmbedding):
+            await ec.ingest(embedder, ["w a", "w bad", "w c", "w d"], load)
+        assert endpoint.in_flight == 0
 
 
 # -- the command -------------------------------------------------------------------------------
@@ -423,6 +497,55 @@ def test_a_gpu_run_prices_its_tokens_and_judges_them(
     assert "fails: it costs more a million tokens than text-embedding-3-small" in (
         capsys.readouterr().err
     )
+
+
+@pytest.mark.parametrize(
+    "docs", [[], [{"_id": "d0", "title": "", "text": ""}]], ids=["no-row", "blank-passage"]
+)
+@pytest.mark.parametrize("run", [["--gpus", "0"], ["--gpus", "1", *PRICES]], ids=["cpu", "gpu"])
+def test_a_corpus_with_no_window_is_refused_before_anything_is_sent(
+    docs: list[dict],
+    run: list[str],
+    self_hosted: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    data = _dataset(tmp_path / "toy", docs=docs)
+    endpoint = Endpoint()
+    client = _serve(self_hosted, endpoint)
+    argv = ["--data", str(data), "--parameters", "3.35e8", "--batch-tokens", "16384", *run]
+    try:
+        with pytest.raises(SystemExit) as refused:
+            ec.main([*argv, "--queries", "2", "--queries-a-second", "1000"])
+    finally:
+        asyncio.run(client.aclose())
+    assert refused.value.code == ec.REFUSED
+    assert "no passage in corpus.jsonl has a title or text" in capsys.readouterr().err
+    assert endpoint.batches == [] and endpoint.queries == []
+
+
+def test_a_failed_run_closes_the_client_only_after_every_call_ended(
+    self_hosted: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    queries = [{"_id": "q0", "text": "what is a"}, {"_id": "q1", "text": "what is bad"}]
+    data = _dataset(tmp_path / "toy", queries=queries)
+    endpoint = Failing(slow="what is")  # the batch calls answer at once
+    client = _serve(self_hosted, endpoint)
+    in_flight_at_close: list[int] = []
+    close = ec.aclose
+
+    async def aclose() -> None:
+        in_flight_at_close.append(endpoint.in_flight)
+        await close()
+
+    self_hosted.setattr(ec, "aclose", aclose)
+    argv = ["--data", str(data), "--parameters", "3.35e8", "--batch-tokens", "16384"]
+    try:
+        with pytest.raises(MalformedEmbedding):
+            ec.main([*argv, "--gpus", "0", "--queries", "4", "--queries-a-second", "1000"])
+    finally:
+        asyncio.run(client.aclose())
+    assert in_flight_at_close == [0]
 
 
 @pytest.mark.parametrize(
