@@ -22,7 +22,7 @@ sensitivity. `auth_on` tells whether the server checks bearers, and
 `register_rows` writes namespace registry rows where the server keeps them, and
 `seed_namespaces` does so for a sync test seeding an org no server has read. `grant_row`
 builds a live grant row for `grant_rows` to write. `in_postgres` runs a Postgres call from
-a sync helper.
+a sync helper. `place_org` has a cell hold a fresh org before an operator's first request.
 `from_outside` declares a write's content, or each bulk entry's, as from outside Loom.
 `SYNCHRONOUS_INSERTS` are the insert settings of a client whose rows a test reads back.
 """
