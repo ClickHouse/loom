@@ -535,7 +535,8 @@ class DerivedFromMirrorError(ValidationError):
     (`PerItemLabelOverLimitError` past the most one row carries). `items` names, as
     `derived_from` does, the documents review text of a decision stored in a mirror drew on
     beside the decision's own, at most `write_label_max_items` of them, and `items_total`
-    counts them all, both sent only to a caller every one of their lists admits."""
+    counts them all (`len(items)` unless given), both sent only to a caller every one of
+    their lists admits."""
 
     def __init__(
         self,
@@ -543,9 +544,12 @@ class DerivedFromMirrorError(ValidationError):
         *,
         namespaces: Sequence[str],
         items: Sequence[str] | None = None,
-        items_total: int = 0,
+        items_total: int | None = None,
     ) -> None:
-        named = {} if items is None else {"items": list(items), "items_total": items_total}
+        named: dict[str, Any] = {}
+        if items is not None:
+            total = len(items) if items_total is None else items_total
+            named = {"items": list(items), "items_total": total}
         super().__init__(
             message, reason="derived_from_mirror", namespaces=list(namespaces), **named
         )

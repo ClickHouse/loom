@@ -970,7 +970,11 @@ async def refuse_drawn_from_other_items(
 
 
 def _refuse_drawn(
-    ctx: WriteContext, text: str, *, items: Sequence[str] | None = None, items_total: int = 0
+    ctx: WriteContext,
+    text: str,
+    *,
+    items: Sequence[str] | None = None,
+    items_total: int | None = None,
 ) -> NoReturn:
     """422 `derived_from_mirror` with `text`, and `items` with `items_total` when the
     items are named, counted as a refused write drawn from a mirror unless it is a dry run,

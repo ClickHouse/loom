@@ -1478,7 +1478,7 @@ async def _dry_correct(
     served: the answer holds no text."""
     await _refuse_drawn_text(input, head, collection)
     await _correction(input, head)
-    out = _stands(
+    out = _answer_as_it_stands(
         head, sha, confirmation, changed=False, actor=actor, sha_before=sha, participant=participant
     )
     out.dry_run = True
@@ -2039,7 +2039,7 @@ async def _answer(
     confirmation: Confirmation = derive_confirmation(
         adopted(read, facts), current_sha256=now_sha, head_actor=facts.head_actor
     )
-    out = _stands(
+    out = _answer_as_it_stands(
         now,
         now_sha,
         confirmation,
@@ -2070,7 +2070,7 @@ async def _answer(
     return out
 
 
-def _stands(
+def _answer_as_it_stands(
     row: MemoryRow,
     sha: str,
     confirmation: Confirmation,

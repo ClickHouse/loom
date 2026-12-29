@@ -25,6 +25,7 @@ from tests.unit.test_decision_review_marks import RECORD, _correct, _Marks
 from tests.unit.test_decision_review_marks import m as m  # the fixture
 from tests.unit.test_decision_review_op import BEN, _review
 from tests.unit.test_decision_review_op import op as op  # the fixture
+from tests.unit.test_decision_review_revisions import LEAD, PROPOSED, _decide, _People
 
 COLLECTION = "eng"
 MIRROR = "acl-" + "ab" * 12
@@ -119,6 +120,25 @@ async def test_a_correction_drawn_from_the_decisions_own_item_is_written_in_plac
     (record,) = mined.op.world.records
     assert record.action == "correct" and mined.op.head.namespace == MIRROR
     assert (out.namespace, out.review_rule, out.changed) == (COLLECTION, "writer", True)
+
+
+async def test_an_accepts_note_is_checked_against_the_decisions_own_item(
+    mined: _Marks, text: _Text, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the note of an accept of a per-item decision's proposed revision is
+    checked as a decision of a namespace's, whose text any per-item read refuses, or
+    against another item than the one the decision is read through, or when the revision
+    is not written."""
+    people = _People(mined, monkeypatch)
+    people.record = {**LEAD, "scope": "item", "origin_item": ITEM}
+    people.propose(record_json=json.dumps({**PROPOSED, "scope": "item", "origin_item": ITEM}))
+    out = await _decide(BEN, "accept", note="Matches the thread")
+    assert text.asked == [("decision.review", OWN, False)]
+    ((write,),) = [people.rewrites]
+    assert write["payload"]["outcome"] == PROPOSED["outcome"]
+    (record,) = mined.op.world.records
+    assert (record.action, record.fields) == ("correct", ("outcome",))
+    assert people.states == ["accepted"] and out.changed
 
 
 async def test_text_drawn_from_another_item_is_refused_and_nothing_is_written(

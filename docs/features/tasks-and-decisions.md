@@ -2662,6 +2662,11 @@ dashboard, the command line and MCP. HTTP and the five SDKs serve every operatio
   Decisions → **Delete…** on the orphaned decisions' line, which makes the dry run first; `loom review purge-orphaned`
   without `--sha256`, then with the hash it prints and `--apply`; `loom call decision.purge_orphaned`. Not served over
   MCP: deleting decisions is a person's decision.
+- `decision.review` ([reference](../reference/operations/decision.md#decisionreview)): in the dashboard, a decision's
+  panel in the memory drawer and Review queue → Decisions, with **Confirm**, **Edit and confirm…** (whose dry run runs
+  on the first changed field), **Mark as wrong…**, **Withdraw my confirmation**, and **Accept…** or **Decline…** of a
+  proposed revision; `loom review confirm`, `correct`, `reject`, `withdraw`, `accept` and `decline`;
+  `loom call decision.review`. Not served over MCP: only a person reviews a decision.
 
 ## Related
 
