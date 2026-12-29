@@ -472,17 +472,17 @@ async def test_replacement_folds_before_displacing_another_hit(
     assert not old.alternates
 
 
-@pytest.mark.parametrize("count", [99, 100])
+@pytest.mark.parametrize(("count", "fallback"), [(99, ""), (100, ""), (99, "0.md")])
 @pytest.mark.parametrize("relation", ["supersedes", "contradicts"])
 async def test_linked_alert_beyond_semantic_page(
-    monkeypatch: pytest.MonkeyPatch, count: int, relation: str
+    monkeypatch: pytest.MonkeyPatch, count: int, relation: str, fallback: str
 ) -> None:
     from server.knowledge.app.source_access import ReadPlan
     from tests.unit.test_knowledge_search_evidence import _chunk, _row, _search
 
     # The typed link points to the least similar passage.
     nearby = [f"docs/{i}.md" for i in range(count)]
-    rows = [_row(uri, {}) for uri in [P, *nearby, Q]]
+    rows = [_row(uri, {}) for uri in [P, *nearby, Q, fallback] if uri]
     ordinary = await _search(monkeypatch, rows, [_chunk(P)], dedupe=False)
     monkeypatch.setattr(link_graph.settings, "search_top_k_max", 100)
     monkeypatch.setattr(source_access, "prepare", AsyncMock(return_value=ReadPlan("acme")))
@@ -491,11 +491,15 @@ async def test_linked_alert_beyond_semantic_page(
     seed, target = ("team", P), ("team", Q)
     monkeypatch.setattr(link_graph, "_edges", AsyncMock(return_value={seed: {target: relation}}))
     links = {seed: [("", uri, "") for uri in nearby]}
+    links[seed][0] = ("", nearby[0], fallback)
     monkeypatch.setattr(document_parses, "link_targets", AsyncMock(return_value=links))
 
     async def ranked(asked: KnowledgeSearchInput, *args: Any, **kwargs: Any) -> Any:
         assert asked._links and asked._links.linked
         assert asked.top_k == 100
+        # The first link's fallback must not displace another link.
+        if fallback:
+            assert ("team", nearby[-1]) in asked._links.linked
         chunks = [
             _chunk(uri, score=0.01 if uri == Q else 0.8, matched=("meaning",))
             for _, uri in asked._links.linked
@@ -517,4 +521,18 @@ async def test_linked_alert_beyond_semantic_page(
     assert [h.source_uri for h in answer.results] == [P, Q], degradations.current()
     assert answer.results[0].link_alerts[0].relation == relation
     assert answer.results[0].link_alerts[0].ref == answer.results[1].ref
-    assert any("link_graph_cut" in n for n in degradations.current()) == (count == 100)
+    assert any("link_graph_cut" in n for n in degradations.current()) == (
+        count == 100 or bool(fallback)
+    )
+
+
+def test_markdown_candidates_try_one_address_per_link_before_fallbacks() -> None:
+    primary, fallback, other = ("pub", Q), ("pub", "q.md"), ("pub", R)
+    links: dict[link_ranking.Document, list[link_graph.Addresses]] = {
+        ("pub", P): [(primary, fallback), (other,)]
+    }
+    candidates = link_graph._markdown_candidates
+    targets = {primary, fallback, other}
+    assert list(candidates(links, targets, set())) == [primary, other, fallback]
+    assert list(candidates(links, {fallback, other}, set())) == [fallback, other]
+    assert list(candidates(links, {fallback, other}, {primary})) == [other]

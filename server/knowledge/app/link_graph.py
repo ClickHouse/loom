@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import nullcontext
 
 from server.auth.context import current_auth
@@ -132,6 +132,23 @@ async def _edges(input: KnowledgeSearchInput, seeds: list[_SearchHit]) -> Edges:
     return edges
 
 
+def _markdown_candidates(
+    links: dict[Document, list[Addresses]], targets: set[Document], direct: set[Document]
+) -> Iterator[Document]:
+    """Give each link a chance before spending spare slots on alternate addresses."""
+    fallbacks: dict[Document, None] = {}
+    for group in links.values():
+        for options in group:
+            if not options or options[0] in direct:
+                continue
+            eligible = [t for t in options if t in targets]
+            if eligible:
+                yield eligible[0]
+                for fallback in eligible[1:]:
+                    fallbacks[fallback] = None
+    yield from fallbacks
+
+
 async def _search_neighbors(
     input: KnowledgeSearchInput,
     output: KnowledgeSearchOutput,
@@ -186,13 +203,11 @@ async def _search_neighbors(
         ranked = link_ranking.rank(list(edges), edges, {t: set() for t in targets})
         if ranked:
             page = {n.document for n in ranked[: resolved.input.top_k]}
-            # Follow seed order and try a relative address before its root fallback.
-            addresses = (t for group in links.values() for pair in group for t in pair)
-            for address in addresses:
+            direct = {stored_at(h) for h in output.results}
+            for address in _markdown_candidates(links, targets, direct):
                 if len(page) == resolved.input.top_k:
                     break
-                if address in targets:
-                    page.add(address)
+                page.add(address)
             targets = page
     if len(targets) == 1:
         resolved.input.top_k = 1
