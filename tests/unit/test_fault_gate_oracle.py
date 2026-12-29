@@ -678,6 +678,29 @@ def test_a_current_get_or_history_answering_an_older_version_fails(op: str) -> N
     _passes(world)
 
 
+@pytest.mark.parametrize(
+    ("op", "sent", "judged"),
+    [
+        ("memory.history", 140.0, False),
+        ("memory.history", 185.0, True),  # past the fence
+        ("memory.get", 140.0, True),  # it has none
+    ],
+)
+def test_a_history_listing_nothing_soon_after_an_erasure_of_its_scope_is_not_judged(
+    op: str, sent: float, judged: bool
+) -> None:
+    world = _world()
+    later = _set(5, "k-5", at=130.0, user_id="u-1", version=130_050_000_000)
+    world.writes.append(later)
+    world.stored(later)
+    _erased(world)
+    world.reads.append(Read(67, op, A, sent, sent + 0.2, asked=later.ident(), found=False))
+    if judged:
+        _fails(world, "I1", "request 67")
+    else:
+        _passes(world)
+
+
 def test_a_pending_write_leaves_a_read_bound_by_the_last_answered_version() -> None:
     """A pending write names no version: a read after it still answers at least the version
     acknowledged before it began."""

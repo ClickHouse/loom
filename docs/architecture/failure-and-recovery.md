@@ -1807,7 +1807,9 @@ The gate passes on zero violations of these checks:
   later one for as long as a server may still start it (600 s) and its insert's bound; the
   last of a document's revisions is not told apart from such a one. During a fault a read of
   a key returns the version acknowledged before it began or a later one, or reports the
-  shortfall in its `coverage` or `degraded`. After the writers stop a keyed `memory.search`
+  shortfall in its `coverage` or `degraded`. A `memory.history` that lists nothing is not
+  judged while an erasure of the key's scope runs and for the 60 s after it, in which it
+  withholds every version of the scope. After the writers stop a keyed `memory.search`
   finds each of a sample of the keys, and of the writes answered within 60 s of a fault,
   within 60 s of the first search answered; searches refused for 120 s on end fail the check
   too. A write answered `pending` has 120 s more: a fault can lose the step that stores its
