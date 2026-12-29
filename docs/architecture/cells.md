@@ -6,11 +6,11 @@ deployment as this documentation describes it: its replicas and workers, one Pos
 unit (a primary with its standbys), one ClickHouse service, one document bucket prefix,
 its own public host, and its own signing keys, grants, workers and erasure. A **router**
 on the deployment's shared host sends a request to the cell that holds what it
-addresses. An org lives in exactly one cell at a time, the one that placed it, until a
-move takes it to another ([Moving an org](#moving-an-org)). An org is placed at attach
-(the orgs the cell held, and its configured orgs), by `loom cell update` (a changed
-configured org) or `loom cell place`, or at the first verified request of a principal
-scoped to it. A deployment with one cell and no router works as a single deployment does.
+addresses. An org lives in exactly one cell at a time: the one that placed it, until
+`loom cell move` moves it ([moving an org](#moving-an-org)). An org is placed at attach (the
+orgs the cell held, and its configured orgs), by `loom cell update` (a changed configured
+org) or `loom cell place`, or at the first verified request of a principal scoped to it. A
+deployment with one cell and no router works as a single deployment does.
 
 Cells need the Postgres authority (`LOOM_STORAGE_AUTHORITY=postgres`) and authentication
 that every transport enforces (`auth_actually_required()`, and `LOOM_MCP_AUTH_MODE` not
@@ -102,8 +102,10 @@ the lifecycle certificate alone cannot authorize reservation release.
 A cell shares no store, key, lease or worker with another. Every guarantee a single
 deployment makes (tenant isolation, a revocation that holds at once, erasure coverage, a
 worker lease, an audit chain, a restore) holds per cell unchanged, and an org's data,
-grants and erasure never span cells. The router adds the directory and the routing rules
-below; each cell adds a check that it holds the org a request addresses.
+grants and erasure never span cells at once: a move copies them, and the source keeps its
+audit trail, its meter rows, ClickHouse's erasure ledgers and the subject revocations. The
+router adds the directory and the routing rules below; each cell adds a check that it holds
+the org a request addresses.
 
 What spans orgs becomes per cell:
 
@@ -206,7 +208,8 @@ directory in its own Postgres database:
   fingerprint (`current` and, during a change, `next`; the fields named under "Checked
   continuously"), which attach and `loom cell update` write together with the cell's own
   copy of that fingerprint (`loom.cell_self`);
-- `placements`: org, cell. One row per org, written once and never deleted;
+- `placements`: org, cell. One row per org, never deleted, and changed only by a move's
+  flip, which records the earlier cell in `placement_moves`;
 - `hosts`: every cell's host and the shared host's aliases (below).
 
 The router has its own operator credential, set in its configuration and never in the
@@ -1356,8 +1359,8 @@ until a read lands. With `LOOM_CELL` unset absent mode and `first` rows with no 
 or own row are a deployment never prepared, and a failed read is never taken for an
 absent row; a process that reads no state (the workers child and a CLI with
 `LOOM_CELL` unset, and every process under the ClickHouse authority) is not gated by
-it. In `enforced`, a cell serves exactly the orgs it holds a row for; an org a process
-read as not held, for a caller acting in another org, is read again after
+it. In `enforced`, a cell serves exactly the orgs it holds a `held` row for; an org a
+process read as not held, for a caller acting in another org, is read again after
 `LOOM_TENANCY_MODE_CACHE_S`. A `recording` row is written by one statement that inserts
 it only while the mode is `recording`, reading the mode row `FOR SHARE`; it runs at
 `READ COMMITTED` in its own transaction and commits before the request goes on. Attach's
@@ -1501,37 +1504,38 @@ read-only scope, lists any tenancy row the directory does not place.
   cell's router credential can place orgs for the cell, within the cell's rate and
   `placements_max`, as the operator credential `loom cell place` uses can for any cell
   within its `placements_max` (an operator's call is not rate-limited, nor counted toward
-  the cell's rate), and a placement is permanent, so an org name it takes is lost to every
-  other cell: a power over the shared directory that the cell's store credentials lack. So
-  the pods hold it, and a CLI only for the one read that needs it, while the first cell's
-  mode is `recording`: a CLI command that declares an org refuses to run with it set, naming
-  it, unless the cell is the first and its mode reads `recording`, and an org-free command
-  never uses it; a leaked one is stopped by `loom cell limit --closed`, which needs none of
-  the cell's stores, and replaced by `loom cell credential` (below).
-  `loom cell place --cell <cell> --org <org>` (declared org-free: it writes the org's
-  placement and tenancy row, which is how an org comes to be held), with the router's operator credential,
-  places an org for a command that writes a new one (a bot, an import), through the router's
-  placement API and in its order, as attach's placement of configured orgs does: it inserts
-  the placement and reads back the winner, writes the cell's tenancy row only if the winner
-  is this cell (otherwise it refuses and writes nothing), and reports success only once the
-  row commits synchronously. The CLI holds the attach lock on a direct marked Postgres
-  session, requires a full enforced local cell state and the full accepted configuration
-  fingerprint, and checks both again before inserting. A transactional durability message
-  makes even a no-op insert flush an earlier primary-only tenancy row to the standby.
-  Opening the session, initial checks and the local transaction through COMMIT each have
-  a separate client deadline derived from `LOOM_PG_STATEMENT_TIMEOUT_MS`; the directory
-  request keeps its own transport timeout. Each local phase reserves cleanup inside its
-  original deadline. On failure the shared control owner closes the exact backend before
-  cancelling or reaping its work, deferring repeated signals within that same deadline.
-  Successful exit and failures outside a local phase have a separate cleanup allowance
-  derived from the same setting. An unknown outcome names rerunning the same command;
-  the permanent directory winner and idempotent local insert let that rerun finish. The
-  route checks directory state; a direct operator API caller is trusted to check local
-  Postgres mode as the CLI does. For an org the directory does not place yet it
-  passes the placement API's gate (below): refused while the directory is unavailable, for a
-  cell the gate does not accept, closed, or when the fingerprint of the CLI's own
-  configuration of the cell (with the deployment id read from the stores it connects to)
-  matches neither value of the cell's row, or past `placements_max`, and counted toward it.
+  the cell's rate), and a placement is permanent except through a move, so an org name it
+  takes is lost to every other cell: a power over the shared directory that the cell's store
+  credentials lack. So the pods hold it, and a CLI only for the one read that needs it,
+  while the first cell's mode is `recording`: a CLI command that declares an org refuses to
+  run with it set, naming it, unless the cell is the first and its mode reads `recording`,
+  and an org-free command never uses it; a leaked one is stopped by
+  `loom cell limit --closed`, which needs none of the cell's stores, and replaced by
+  `loom cell credential` (below). `loom cell place --cell <cell> --org <org>` (declared
+  org-free: it writes the org's placement and tenancy row, which is how an org comes to be
+  held), with the router's operator credential, places an org for a command that writes a
+  new one (a bot, an import), through the router's placement API and in its order, as
+  attach's placement of configured orgs does: it inserts the placement and reads back the
+  winner, writes the cell's tenancy row only if the winner is this cell (otherwise it
+  refuses and writes nothing), and reports success only once the row commits synchronously.
+  The CLI holds the attach lock on a direct marked Postgres session, requires a full
+  enforced local cell state and the full accepted configuration fingerprint, and checks both
+  again before inserting. A transactional durability message makes even a no-op insert flush
+  an earlier primary-only tenancy row to the standby. Opening the session, initial checks
+  and the local transaction through COMMIT each have a separate client deadline derived from
+  `LOOM_PG_STATEMENT_TIMEOUT_MS`; the directory request keeps its own transport timeout.
+  Each local phase reserves cleanup inside its original deadline. On failure the shared
+  control owner closes the exact backend before cancelling or reaping its work, deferring
+  repeated signals within that same deadline. Successful exit and failures outside a local
+  phase have a separate cleanup allowance derived from the same setting. An unknown outcome
+  names rerunning the same command; the permanent directory winner and idempotent local
+  insert let that rerun finish. The route checks directory state; a direct operator API
+  caller is trusted to check local Postgres mode as the CLI does. For an org the directory
+  does not place yet it passes the placement API's gate (below): refused while the directory
+  is unavailable, for a cell the gate does not accept, closed, or when the fingerprint of
+  the CLI's own configuration of the cell (with the deployment id read from the stores it
+  connects to) matches neither value of the cell's row, or past `placements_max`, and
+  counted toward it.
 - **Writers older than the check are refused by the stores they write.** A session that
   ran the tenancy check marks itself with `loom.tenancy_checked = 'on'`: every session of
   a process with `LOOM_CELL` set sends it as a startup parameter (so the cell refresh's
@@ -1571,8 +1575,10 @@ read-only scope, lists any tenancy row the directory does not place.
   it on purpose passes; the triggers stop writers that do not know it, an older CLI, a pod
   downgraded past the check, or a script, from adding a row for an org the cell does not
   hold or moving a row to one; an update that keeps a row's org, and a delete, are not
-  refused. The org triggers' cost is one setting lookup per marked row, and one read of the
-  state and a `loom.tenancy` lookup per unmarked row; the gate they ship under is a
+  refused, except by `tenancy_fence` for an org that is not `held`
+  ([moving an org](#moving-an-org)). The org triggers' cost is one setting lookup per marked
+  row, and one read of the state and a `loom.tenancy` lookup per unmarked row, plus the
+  fence's primary-key read of `loom.tenancy` per row; the gate they ship under is a
   `memory.set` p99 rise whose paired interval is not wholly above 10 ms
   ([what the gate resolves](../benchmarks/results.md#a-cells-org-triggers)) and a delivery
   pass's rows per second at `LOOM_PG_DELIVERY_BATCH_ROWS` at most 10% lower, in `enforced`
@@ -1685,9 +1691,10 @@ read-only scope, lists any tenancy row the directory does not place.
   snapshot and step 4's second read find every org they write under.
 - **Rows are never deleted.** A tenancy row and a placement name an org, not its memory:
   both are classified for erasure as holding no memory content, as a namespace's claim
-  is, and stay after any erasure, so an org name never comes free for another cell. A
-  process keeps the orgs it has seen held, and a kept org is never wrong to route; the
-  gate refuses one that is not active ([suspending an org](#suspending-an-org)).
+  is, and stay after any erasure, so an org name never comes free for another cell; a
+  `moved` row stays too. A process keeps the orgs it has seen held, and serves a kept org
+  while its last state read says `held`; the gate refuses one that is not active
+  ([suspending an org](#suspending-an-org)).
 - **One org name limit.** A cell records or places no new org longer than
   `ORG_MAX_BYTES` (2048 UTF-8 bytes, `server/core/cell.py`, below Postgres's index entry
   limit): a recording cell's tenancy check refuses one with 422 and writes nothing, and
@@ -1703,11 +1710,12 @@ read-only scope, lists any tenancy row the directory does not place.
 
 A cell's `loom.orgs` holds a registry row for each org placed on it, and a cell's processes
 judge an org by its row before they serve a call in it. The gate never writes the table,
-which only the cell's sync worker copies from the router ([the org
-directory](#the-org-directory)), and while it is empty and not required the gate refuses
-nothing. With `LOOM_CELL` unset, and under the ClickHouse authority, there is no registry:
-an org is a claim its tokens carry, and only an org the deployment's own directory
-suspended is refused ([with no router](#with-no-router)).
+which the cell's sync worker copies from the router ([the org
+directory](#the-org-directory)) and a move's flip writes for the org it brings in
+([apply](#apply)), and while it is empty and not required the gate refuses nothing. With
+`LOOM_CELL` unset, and under the ClickHouse authority, there is no registry: an org is a
+claim its tokens carry, and only an org the deployment's own directory suspended is refused
+([with no router](#with-no-router)).
 
 - **The map.** Every server process and the workers child of a cell hold the live rows
   (every state but `deleted`) in memory (`server/core/org_registry.py`). Their first
@@ -1783,11 +1791,12 @@ suspended is refused ([with no router](#with-no-router)).
   reaches each item also stops an org suspended mid-pass sooner. A suspended org's queued
   work waits in place, takes no slot and counts no attempt, and runs once the org is
   active again. The rule and each worker's reads and checks are in
-  `server/workers/registry.py`. Deletion work is not checked: a sweep by age, a delete or
-  an erasure its writer asked for runs for a suspended org too. Workers that walk a cursor
-  step past a refused org's rows rather than hold the cursor for it, and hold the cursor
-  when their gate is shut. A worker that reads only what was written since its last sweep
-  (`graph_relink`) reads every row of an org whose registry row changed since then
+  `server/workers/registry.py`. An org the tenancy listing names is judged by its move state
+  first ([moving an org](#moving-an-org)). Deletion work is not checked: a sweep by age, a
+  delete or an erasure its writer asked for runs for a suspended org too. Workers that walk
+  a cursor step past a refused org's rows rather than hold the cursor for it, and hold the
+  cursor when their gate is shut. A worker that reads only what was written since its last
+  sweep (`graph_relink`) reads every row of an org whose registry row changed since then
   (`org_registry.changed_since`): what the org wrote before a suspension is older than that
   once it is active again.
 - **Calls too.** A call admitted before a stop may still run. Its writes start only before
@@ -1804,10 +1813,13 @@ migration `166_org_registry_gate.sql` (`org_registry.GATE_MIGRATION`) marks it, 
 
 ## Moving an org
 
-A cell's processes read the state of an org move on the cell's own `loom.tenancy` row
-(`server/core/org_move.py`, Postgres migration `192_org_move.sql`). Of the states below,
-this build's precopy steps write `incoming` at a move's target ([precopy](#precopy)) and an
-abort writes `moved` there; the source stays `held` while precopy copies it.
+`loom cell move` moves an org from the cell that holds it (C1) to another cell (C2):
+`precopy` copies its rows while C1 serves it, `apply` fences it at C1, copies what changed
+and flips it to C2, and `abort` ends a move before C2 serves the org. A cell's processes
+read the state of a move on the cell's own `loom.tenancy` row (`server/core/org_move.py`,
+Postgres migration `192_org_move.sql`). [Precopy](#precopy)'s steps write `incoming` at C2,
+and an abort writes `moved` there; [apply](#apply) takes C1 through `draining`, `moving` and
+`sealed` to `moved`, and C2 from `incoming` to `held`.
 
 | `loom.tenancy.state` | The cell answers the org                                                                                                                             |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1853,9 +1865,9 @@ abort writes `moved` there; the source stays `held` while precopy copies it.
   `LT002`, answered 503 `ORG_MOVING` with `Retry-After`. A row it passes in `draining` or
   `moving` is marked in `loom.cell_move_dirty` by its table and primary key. The migration
   creates only its function: a move puts the trigger on its cell's org tables and
-  `idempotency` and `idempotency_fences` for its length (`cell_triggers.create_statement`),
-  so no cell pays its per-row read of `loom.tenancy` outside a move, and `loom doctor` names
-  an altered function.
+  `idempotency` and `idempotency_fences` for its length (`cell_triggers.put_fence` and
+  `drop_fence`, below), so no cell pays its per-row read of `loom.tenancy` outside a move,
+  and `loom doctor` names an altered function.
 - **ClickHouse mutations.** `ch.mutate_org` sends a mutation of an org's rows. Off a cell it
   is the plain statement. On a cell each attempt is refused unless the process's last read
   lists every org it touches `held` or `draining` and the cell gate is open; a statement
@@ -1880,8 +1892,11 @@ abort writes `moved` there; the source stays `held` while precopy copies it.
   namespace on a cell (by halves elsewhere), so each part fits the limit. A test lists,
   each with why, every module that holds a ClickHouse mutation and calls `execute`.
 - **Reader rows.** Each `loom.cell_readers` row carries `window_s`, its writer's own
-  `org_registry.fence_window()` plus `ch.write_limit_s()`, so a move judges a row that has
-  not acknowledged by the settings of the process that wrote it.
+  `org_registry.fence_window()` plus `ch.write_limit_s()`, and `quiet_s`, its writer's own
+  `org_registry.quiet_s()`, how long it may leave the row unwritten while it keeps reading:
+  two cache periods and the steps of one failed refresh, which writes nothing, and of the
+  enrolments around it, each step bounded by the Postgres pool's command timeout. A move
+  judges a row that has not acknowledged by the settings of the process that wrote it.
 - **Workers.** `org_registry.work_refused` lists, beside the orgs that are not active, every
   org listed `moving`, `sealed`, `moved` or `incoming`, from the listing with no read, and
   `takes_work` refuses their items. The cell-wide retention sweeps leave out the same orgs'
@@ -1905,28 +1920,28 @@ build that reads these states: a step of a move that writes one waits until ever
 process of both cells reports that version or later. It waits as well for the build that
 sends every mutation of an org's rows through `ch.mutate_org`
 (`org_move.MUTATIONS_MIGRATION`), since neither the mutation check nor the in-flight count
-sees a mutation a process sends itself. Modules of this build still send some, so no build
-reaches that marker yet and no move starts.
+sees a mutation a process sends itself. Modules of this build still send some, so the marker
+is unset and `plan`, `precopy` and `apply` refuse: no move starts.
 
 ### Precopy
 
 `loom cell move` (`server/cli/cell_move.py`) runs with the target cell's (C2's) own
 configuration and reads the source cell's (C1's) env file, `--source-env`, for its stores
 alone: a private file (the user's own, mode 0600, in a directory only the user opens) that
-sets at least `LOOM_CELL`, `LOOM_PG_DSN` and `LOOM_CH_HOST`. No error names a value from
-it, and a store that does not open is named by its error's type alone. Exit codes: 0 done,
-2 refused, naming what clears it (a refusal of `plan`'s checks changes nothing), 4 an
-unknown outcome (run the same command again), 5 a unit that failed its verification,
-named.
+sets at least `LOOM_CELL`, `LOOM_PG_DSN` and `LOOM_CH_HOST`. No error names a value from it,
+and a store that does not open is named by its error's type alone. Exit codes: 0 done, 2
+refused, naming what clears it (a refusal of `plan`'s checks changes nothing), 3 `apply`
+lifted its window (below), 4 an unknown outcome (run the same command again), 5 a unit that
+failed its verification, or what an operator settles before `apply` goes on, named.
 
-`plan` and `abort` start from the directory's record (`GET /cells/v1/operator/moves/check`,
-read in one snapshot): the org's directory state and placement, each cell's state and
-deployment id, the org's move that has not ended, and while there is none, what opening
-one would refuse. Both refuse unless each cell's Postgres (`loom.authority`) and
-ClickHouse (`storage_authority`) record the deployment id the directory records for that
-cell, so the two configurations name the cells' own stores. A 404 without `NO_SUCH_MOVE`
-comes from a router replica of an earlier build, which serves no move route: the step's
-outcome is unknown (exit 4), not refused.
+`plan`, `apply` and `abort` start from the directory's record
+(`GET /cells/v1/operator/moves/check`, read in one snapshot): the org's directory state and
+placement, each cell's state and deployment id, the org's move that has not ended, and
+while there is none, what opening one would refuse. Each refuses unless each cell's
+Postgres (`loom.authority`) and ClickHouse (`storage_authority`) record the deployment id
+the directory records for that cell, so the two configurations name the cells' own stores.
+A 404 without `NO_SUCH_MOVE` comes from a router replica of an earlier build, which serves
+no move route: the step's outcome is unknown (exit 4), not refused.
 
 - **The directory's record.** `loom_router.moves` (router migration `013_org_moves.sql`)
   holds one row per move: its org, cells, state (`open`, `flipping`, `flipped`, `done`,
@@ -1940,8 +1955,9 @@ outcome is unknown (exit 4), not refused.
   takes it back. A takeover names the owner it replaces; an abort's owner is replaced by no
   run, and only it aborts or releases. The operator routes live under
   `/cells/v1/operator/moves` (check, open, list, newest first, read, and a move's `owner`,
-  `waited`, `abort` and `release`), refused 404 `NO_SUCH_MOVE` or 409 `MOVE_REFUSED`. Every
-  change writes an audit row (`move_open`, `move_owner`, `move_waited`, `move_abort`,
+  `waited`, `org`, `flipping`, `flipped`, `abort` and `release`), refused 404
+  `NO_SUCH_MOVE` or 409 `MOVE_REFUSED`. Every change writes an audit row (`move_open`,
+  `move_owner`, `move_waited`, `move_flipping`, `move_flipped`, `move_abort`,
   `move_release`). A placement changes only by an `UPDATE` of its cell while a `flipping`
   move of the org names both cells and the transaction's `loom_router.move_owner` is that
   move's owner; `loom_router.placement_moves` keeps each flip, appended once.
@@ -1960,13 +1976,15 @@ outcome is unknown (exit 4), not refused.
   every table and column of C1 that a move copies.
 - **`precopy`** refuses in this build (exit 2): an erasure at C1 would complete its receipt
   while C2 still holds a copy of the erased rows. It runs once an erasure's receipt waits
-  for the move's next pass and the move puts the store's fence on both cells' tables first,
-  which land with `loom cell move apply`. Its steps make `plan`'s checks, open the move or
-  take it over from an earlier run, mark C1's row with the move and C2's row `incoming`
-  (each under the registry's writer lock with a fresh `change_seq`), drop the staging tables
-  of the runs it replaced, and copy. Before the move records its first unit, they delete the
-  org's rows at C2 in every table a move copies, so nothing an earlier move left there
-  outlives the copy.
+  for the move's next pass; until then no move opens, so `apply` has none to take. Its steps
+  make `plan`'s checks, open the move or take it over from an earlier run, put the store's
+  fence on both cells' tables (C1's first; each table's DDL as a boot's `ensure` runs it,
+  and a table whose lock three tries did not take stops the step with exit 4), write the
+  run's owner on both cells' rows (C1's takes the move, C2's becomes `incoming`; each under
+  the registry's writer lock with a fresh `change_seq`), drop the staging tables of the runs
+  it replaced, and copy. Before the move records its first unit, they delete the org's rows
+  at C2 in every table a move copies, so nothing an earlier move left there outlives the
+  copy.
 - **A takeover** ends every replaced owner's Postgres sessions on both cells
   (`application_name`) and its ClickHouse statements (`http_user_agent` carries the same
   process tag): `KILL QUERY ... SYNC` on every server of the cell's `LOOM_CH_CLUSTER` when
@@ -1974,13 +1992,22 @@ outcome is unknown (exit 4), not refused.
   router is told they were waited for only after that. A KILL on one server that finds
   nothing, which ClickHouse 26.12 refuses with `NOTHING_TO_KILL` by default
   (`kill_throw_if_noop`), counts as done: a replaced owner has usually exited.
-- **`status`** prints the router's record of the org's moves and C2's recorded units;
-  **`abort`** takes an open move over as an abort, aborts it, deletes the org's rows and
-  every staging table at C2 and reads again until a sweep finds none (three sweeps that each
-  find rows stop with exit 5), deletes the unit records, writes C2's row `moved` naming C1,
-  clears C1's mark and releases both cells. Its `--statement-timeout` (default 3600 s) is
-  each ClickHouse statement's deadline, which may delete one whole partition of the org's
-  rows.
+- **`status`** prints the router's record of the org's moves and C2's recorded units.
+- **`abort`** ends an `open` or `flipping` move. It first writes its own owner on C2's row,
+  so a flip that has not committed there never will, and refuses once C2's row is `held`
+  under the move (the flip committed: `apply` finishes it); then on C1's row, then it takes
+  the router's record over as an abort and aborts it. No flip can commit from there, so it
+  drops C1's constraints and writes C1's row `held`, which serves the org again, before it
+  deletes the org's rows and every staging table at C2 and reads again until a sweep finds
+  none (three sweeps that each find rows stop with exit 5). It then deletes the unit records
+  and the registry row at C2 and writes C2's row `moved` naming C1. Only then does it clear
+  the move from C1's row, so that the receipt hold `precopy` waits for keeps an erasure's
+  receipt at C1 open until C2 holds nothing of the org; it deletes the move's dirty and
+  claimed rows at C1, drops the store's fence from both cells' tables and releases both
+  cells. Its `--statement-timeout` (default 3600 s) is each ClickHouse statement's deadline,
+  which may delete one whole partition of the org's rows. A run takes a tenancy row only
+  from an owner the router's record lists as a run's, so a row an abort wrote is never taken
+  back.
 
 Every table of both stores is classed for a move in `server/cli/cell_move_inventory.py`
 (`tests/unit/test_cell_move_inventory.py` holds it to the migrations and the schema): what
@@ -2049,12 +2076,15 @@ in `tests/unit/test_cell_move_copy_rules_model.py`.
   coded vector table needs, created only if no table of that name exists. A pass creates it
   once, before its first unit, since a `Replicated` database logs every CREATE for each of
   its replicas to run, even one that finds the table. In a replicated cell's `Replicated`
-  databases it is a copy of the table's engine, under a Keeper path the database gives it,
-  since a partition moves only between tables of one engine family. An attach
-  (`ATTACH PARTITION ... FROM`) is no substitute: a replicated table drops a part it
+  databases the staging table is a copy of the table's engine, under a Keeper path the
+  database gives it, since a partition moves only between tables of one engine family. An
+  attach (`ATTACH PARTITION ... FROM`) is no substitute: a replicated table drops a part it
   attached before as a duplicate, even after its rows were deleted, so the re-copy of an
-  unchanged unit would land nothing. A pass answers the units it copied and, of them, the
-  ones left unrecorded.
+  unchanged unit would land nothing. The pass drops the staging table after its last unit,
+  and after a failed one too: a unit that stops between its insert and its move into place
+  leaves the org's rows there, out of every erasure's reach. The drop sends
+  `max_table_size_to_drop = 0`, since ClickHouse refuses to drop a table past 50 GB by
+  default. A pass answers the units it copied and, of them, the ones left unrecorded.
 - **Refreshable views.** An `APPEND` refresh folds only source rows past the high-water mark
   its target keeps, and the copied sources' rows, written at C1 earlier, fall below it: its
   target waits on the clock rule (`refresh`), so `plan` refuses an org with rows there, and
@@ -2064,6 +2094,129 @@ in `tests/unit/test_cell_move_copy_rules_model.py`.
   their Postgres heads (`server/core/pg_mirrors.py`), which only the heads' deliveries
   write: the mirror guard refuses any other writer. They wait on the `mirror` rule, so
   `plan` refuses an org with rows there, and a move's clear leaves them to the deliveries.
+
+### Apply
+
+`loom cell move apply --org <org> --to <cell> --source-env <file>`
+(`server/cli/cell_move_apply.py`) takes the move `precopy` opened over, puts the store's
+fence on any table of either cell that lacks it, as `precopy` does, writes its owner on both
+cells' rows and runs these steps, its ClickHouse reads under `--threads` (4 by default). A
+wait on C1's other sessions is the wait for every transaction of C1's database that holds an
+xid or a snapshot from before the step's commit (at most `--wait`, 60 s by default).
+
+1. **Drain.** C1's row `held -> draining`, then the wait. A baseline pass copies again every
+   Postgres unit either cell holds, so a unit C1 emptied is emptied at C2, and every
+   ClickHouse unit whose C1 part set changed; a partition that holds the org at C2 alone is
+   found by the final check (`fenced` and `window` tables) or the last pass, which read C2's
+   part sets too. Then, until no knowledge job, open erasure or unfinished mutation of the
+   org is left at C1 (at most `--drain-timeout`, 30 minutes by default), each pass takes the
+   keys C1's fence marked into the move's claimed set (`loom.cell_move_claimed`) in one
+   transaction, copies their units and every ClickHouse unit whose fingerprint is not its
+   record, and deletes the pass's claimed rows. Each ClickHouse unit is recorded with its
+   part set at both cells: a hash of the names of the parts that hold the org's rows in its
+   partition on every server, which carry their mutation versions, and of the partition's
+   patch parts. A pass reads a unit's fingerprint at a cell only where that set changed: an
+   insert of the org's rows, a merge or mutation of a part that holds them, or a lightweight
+   update in the partition. Another org's insert writes a part of its own and changes
+   nothing, whether the table is partitioned by org, by month or not at all; a merge that
+   folds a part holding the org's rows sends the unit to one fingerprint read. Finding the
+   sets reads the `org` column alone, and only the org's granules where the table's sorting
+   key starts with `org`.
+2. **The Postgres fence.** `draining -> moving`, then the wait. The write pause starts.
+3. **Deliveries.** Every delivery and outbox row of the org at C1 has gone out.
+4. **The ClickHouse fence.** A constraint `loom_out_<move>_<owner>`, `CHECK org != '<org>'`,
+   added with `alter_sync = 2` to every C1 table the inventory classes `fenced`
+   (`server/cli/cell_move_fence.py`) and proved by name in `create_table_query` on every
+   server (`clusterAllReplicas` on a cluster); then every insert running at that moment is
+   waited for, the async insert queues are flushed and each replicated table is synced. A
+   job, an erasure or a mutation that started meanwhile drops the constraints and sends C1
+   back to `draining`, at most three times.
+5. **Delta.** The marked units, the changed ClickHouse units and the `window` tables.
+6. **The final check.** Nothing owed or running at C1, nothing marked, no unit unrecorded,
+   and C1's and C2's fingerprints of every `fenced` and `window` ClickHouse unit equal its
+   record; what differs is copied again, at most three times.
+7. **Seal.** Both cells' versions and builds are checked again, as before the drain, and so
+   are C2's readers (the lift, below). At least `LEDGER_CLOCK_MARGIN_S` (60 s) after the
+   `moving` commit, C1's row `moving -> sealed` at seq s, then the wait, then every C1
+   `cell_readers` row acknowledges s or is older than its own `window_s`: no C1 process acts
+   on the org any more. A row with no `window_s` (a build before the readers' migration)
+   lifts the run.
+8. **The last pass.** The mutations naming the org finish at C1, its async inserts are
+   flushed and its replicas synced; the marked units, the `revocation` tables and every
+   ClickHouse unit whose C1 or C2 fingerprint is not its record are copied again. A write
+   that passed C1's gate before the seal may still land during a unit's read: that unit is
+   copied again, at most three times.
+9. **Flip.** (a) The checks of step 7 again, then the router's move `open -> flipping` under
+   the run's owner, only while the org's directory row is `active`, read under the row lock
+   `org.update` takes; the router answers the row, which C2 writes into its `loom.orgs`
+   under the registry's writer lock while C2's row still names the run. (b) C2's `task_seq`
+   moves above every copied task version and event seq of the org. (c) One C2 transaction,
+   once every C2 reader row has acknowledged the org's registry row: C2's row
+   `incoming -> held` naming C1 as its peer, with `source_residue`, and the org's `grants`,
+   `groups`, `collections`, `namespaces` and `blacklist` cache generations bumped. This
+   commit is the authority switch and ends the write pause. Then C2's audit trail of the org
+   gains an `org.move_in` row naming the move and C1. (d) The router moves the placement to
+   C2, which appends the org to the cells' feed, and gives C1's count back.
+10. **C1.** C1's row `sealed -> moved`, naming C2 and the host the org is called at there
+    (its org host where C2 serves the router's org hosts, else C2's host). C1 answers the
+    org 409 `WRONG_CELL` from then on, and keeps its copy.
+
+- **The lift.** Before 9a, a step past `--max-window` (10 minutes by default, counted from
+  the `moving` commit), a C1 reader row that has not acknowledged the seal, is older than
+  the quiet bound it records (`quiet_s`, its writer's own `org_registry.quiet_s()`) and
+  whose window would hold the seal past `--max-window` (a reader that keeps reading is
+  waited for, until `--max-window`), a C2 reader row that would hold 9c past it the same way
+  (checked before the seal and before 9a), or a failed check gives C1 the org back: the
+  constraints dropped, C1's row `held`, the move's dirty and claimed rows deleted; C2's
+  verified units and the move stay (exit 3). Any other stop before 9a lifts the same way and
+  exits by its cause: a refusal 2, a blocker 5, SIGTERM or an unknown error 4 with a line
+  saying to run the same command again, which an interruption by Ctrl-C prints too before it
+  ends the command. Before the drain, `apply` refuses (exit 2) an org whose directory row is
+  not `active`, C1 readers behind the move's last change, and a C2 reader row of a build
+  before the readers' migration younger than a day, which C2's switch would wait on. After
+  the drain, a window whose prediction (the drain's last pass plus the seal's margin) is
+  past `--max-window` lifts the run. Parked deliveries, an abandoned or failed erasure, the
+  org's rows in a table that stops a move, or a drain past its timeout stop the run named
+  (exit 5), lifted. A ClickHouse unit C1 still changes during its read after the last pass
+  has copied it again three times lifts the run, since no later pass copies it. A suspension
+  that commits before 9a refuses the flip, so the run lifts. A 9a call that fails otherwise
+  (a timeout, a lost connection, a 5xx) stops the run with C1 `sealed` (exit 4): the router
+  may still commit that call. The re-run's takeover changes the move's owner under its row
+  lock, so it is ordered after the call, and a late call under the old owner is refused: the
+  re-run finds the move `open` and lifts, or `flipping` and finishes. From 9a on a router's
+  refusal, such as a 404 from a router replica of an earlier build, exits 4 too: C1 no
+  longer serves the org.
+- **The re-run.** A run that stopped before 9a is lifted by the next one, right after its
+  takeover and before any check that may refuse it (both cells' versions and builds, the
+  tables it copies), so a refusal leaves C1 serving the org; it then starts again from the
+  drain. After the lift, if C1 needed one, `apply` drops every staging table at C2, as
+  `precopy` does after its takeover: a cell takes part in one move at a time, and the
+  takeover ended the statements of the runs it replaced. A failed drop then leaves C1
+  serving the org. A re-run from 9a on drops no staging table, since no run past 9a leaves
+  one. From 9a on a run never lifts: the next one finishes the flip, each step finding its
+  own write done (9a's row already written or C2 `held`, 9c committed, the `org.move_in` row
+  present, the placement moved). It copies nothing, so it runs none of the copy's checks: a
+  cell's ClickHouse upgraded after 9a does not hold the flip. It writes nothing at C2 unless
+  C1's row is `sealed` or `moved` under the move, and stops (exit 5) on any other C1 row.
+- **What the org's users see.** Writes answer 503 `ORG_MOVING` from the `moving` commit, and
+  every call from the seal, until C2's switch. Tokens are valid in the cell that minted
+  them, so a C1 token then answers 409 `WRONG_CELL` naming C2 and its host: people sign in
+  again and service tokens are minted again at C2. `audit.list` at C2 starts at the move,
+  the earlier trail staying at C1 for its operator. C1 keeps the org's `usage_meter` rows to
+  their TTL and each cell meters only its own work, so a sum over the cells that served the
+  org stays right; both cells' byte gauges count the org's stored bytes while both hold
+  them. A revocation of the org's subjects made at C1 stays at C1, where the tokens it
+  covers are valid.
+- **The window.** The seal's clock margin sets its floor: the write pause is at least
+  `LEDGER_CLOCK_MARGIN_S`, plus the wait for C1's readers (one `LOOM_TENANCY_MODE_CACHE_S`
+  refresh while they keep up), the last pass and C2's switch. On one host, with both cells'
+  databases on one Postgres server and one ClickHouse server, an org of 1M rows (100,000 in
+  Postgres, 900,000 in ClickHouse) paused writes for 65 s and every call for 5 s; `apply`
+  took 90 s.
+- **Not in this build.** `precopy` refuses until an erasure's receipt waits for the move's
+  next pass, so no move opens for `apply` to take. C1's copy stays until a removal deletes
+  it, and nothing yet writes C1's `org.move_out` anchor; a restore of either cell while a
+  move names it, the reverse move and the operations runbook come with removal.
 
 ## The org directory
 
@@ -2529,6 +2682,10 @@ the org active again, and its name is never given to another org.
   so `org.create` of the name answers 409 `ORG_NAME_RETIRED`, a configuration update that
   names it is refused, and an instance import naming it is refused. The worker writes one
   `org.deleted` audit row.
+- **One cell.** A deletion reaches only the cell it runs on. An org that moved keeps its
+  `usage_meter` rows at each earlier cell to their 400-day TTL, numbers keyed by its name
+  with no content, and the deletion's final sums in `org_deletions` cover the deleting cell
+  only.
 - **With no router**, `org.delete` writes `deleting` to the deployment's own directory
   (ClickHouse migration `215_org_deletion.sql`), and the record is ClickHouse
   `loom.org_deletions`. Nothing runs in Postgres but the pre-copy's removal and count above,
@@ -3339,8 +3496,8 @@ from its cache ([upgrades](../operations/upgrades.md#upgrade-procedure)).
 
 ## Invariants
 
-- An org is served by exactly one cell, the one its placement names, and its placement
-  is never deleted or changed.
+- An org is served by at most one cell at any instant, the one whose tenancy row says
+  `held`; its placement names that cell once the flip is recorded, and is never deleted.
 - A process with `LOOM_CELL` set answers nothing but its health probes and the probe
   route, and runs no worker, unless its configuration matches a value of its cell's own
   row, which the directory's overlap refusals have checked; a process with `LOOM_CELL`
@@ -3479,6 +3636,10 @@ builds on:
 - **Routing by namespace within an org**: an org-wide operation (its erasure, ids
   resolved across namespaces, sharing) would span cells; a large org gets a cell of its
   own.
+- **An online move**, serving the org's writes at both cells while it moves: its states do
+  not close, so a move pauses the org's writes for its window instead.
+- **Moving an issuer with an org**: a token issuer a cell's configuration names moves with a
+  configuration change of its own, not with an org.
 
 ## Tests
 

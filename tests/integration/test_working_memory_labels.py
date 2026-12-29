@@ -51,6 +51,7 @@ from tests.integration import _in_process
 from tests.integration._pg_database import own_database
 from tests.integration._resources import grant_rows, register_rows, unique_org
 from tests.integration.label_world import boot_label_loader
+from tests.unit._fleet import lowest_live
 
 pytestmark = pytest.mark.asyncio
 
@@ -85,7 +86,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
-    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
+    lowest_live(monkeypatch, instances.schema_version())
     monkeypatch.setattr(instances, "live_replicas_at", every_replica_current)
     monkeypatch.setattr(instances, "every_live_replica_at", lambda migration: True)
     # Whether the gate ever opened is put back after, so a later case does not read it as

@@ -933,6 +933,7 @@ def _mirror(
         discoverable=lambda item: item.candidate["source_uri"] not in unlisted,
         discovery_sources={(MIRROR, DRIVE.source_id): DRIVE.namespace},
         discovery_keys=lambda: ["anyone"],
+        discovery_tags=lambda: [],
         selections=[],
         scoped=[],
     )
@@ -966,8 +967,9 @@ def _stream(monkeypatch: pytest.MonkeyPatch, rows: list[DocumentRow]) -> None:
 
     @asynccontextmanager
     async def candidates(
-        org: str, sources: dict[tuple[str, str], str], coarse: Any
+        org: str, sources: dict[tuple[str, str], str], coarse: Any, observed_tags: list[str]
     ) -> AsyncIterator[AsyncIterator[dict[str, str]]]:
+        assert observed_tags == []  # the plan binds no observed source
         assert (org, sources) == (DRIVE.org, {(MIRROR, DRIVE.source_id): DRIVE.namespace})
 
         async def stream() -> AsyncIterator[dict[str, str]]:

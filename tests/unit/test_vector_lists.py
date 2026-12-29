@@ -1,12 +1,18 @@
 """A content slice's IVF lists (server/knowledge/domain/vector_lists.py): list ids carry
-their generation, only the newest complete generation is read, each vector joins its
-nearest centre's list and never a zero centre's unless every centre is zero, a batch codes
-again exactly the versions it restores, narrows or widens, and the close of one that did
-not land codes again those it moved while they stay live."""
+their generation, only the newest complete generation is read, each vector joins its nearest
+centre's list and never a zero centre's unless every centre is zero, whatever its batch and
+at a near tie too, scored a block at a time, a batch codes again exactly the versions it
+restores, narrows or widens, and the close of one that did not land codes again those it
+moved while they stay live. A training builds the generation after the newest complete one,
+never generation 0, once its slice is due; it merges every list below the minimum and puts
+about the square root of the lists above them; a recompute sets each list to its rows' unit
+mean, an empty one to zero."""
 
 from __future__ import annotations
 
+import tracemalloc
 from datetime import datetime
+from fractions import Fraction
 from typing import Any
 
 import numpy as np
@@ -99,6 +105,224 @@ def test_assignment_is_the_nearest_by_dot_product_on_random_vectors() -> None:
 def test_a_centre_of_another_generations_list_is_refused() -> None:
     with pytest.raises(ValueError, match="another's list"):
         vl.centres_of(1, [(vl.list_id(2, 0), [1, 2], 0.1)])
+
+
+def test_assignment_never_depends_on_the_batch() -> None:
+    # The writer's batch and a training's re-list code one chunk among different rows: the
+    # chunk gets one list either way, the exact integer dot products times one scale.
+    rng = np.random.default_rng(11)
+    centres = vl.centres_of(
+        3,
+        [
+            (vl.list_id(3, i), list(rng.integers(-127, 128, 96)), float(rng.uniform(0.001, 0.01)))
+            for i in range(50)
+        ],
+    )
+    values = rng.integers(-127, 128, (300, 96)).astype(np.int8)
+    whole = vl.assign(centres, values)
+    assert [vl.assign(centres, values[i : i + 1])[0] for i in range(len(values))] == whole
+    assert sum((vl.assign(centres, values[i : i + 7]) for i in range(0, 300, 7)), []) == whole
+    order = rng.permutation(len(values))
+    assert vl.assign(centres, values[order]) == [whole[i] for i in order]
+    exact = values.astype(np.int64) @ centres.values.astype(np.int64).T
+    best = (exact.astype(np.float64) * centres.scales.astype(np.float64)).argmax(axis=1)
+    assert whole == [int(centres.lists[i]) for i in best]
+
+
+def _near_tie(rng: np.random.Generator) -> tuple[np.ndarray, vl.Centres, int]:
+    """A vector x and two centres whose scores for it are equal but for their float32
+    scales' rounding: a, and b, which is a with one value moved a unit toward x's, scaled
+    by a's scale times (a·x)/(b·x). With the list the exact rational scores rank first."""
+    x = rng.integers(-127, 128, 96).astype(np.int8)
+    a = rng.integers(-127, 128, 96)
+    while int(a @ x.astype(np.int64)) <= 0:
+        a = rng.integers(-127, 128, 96)
+    j = int(np.flatnonzero((x != 0) & (np.abs(a) < 127))[0])
+    b = a.copy()
+    b[j] += int(np.sign(x[j]))
+    ax, bx = int(a @ x.astype(np.int64)), int(b @ x.astype(np.int64))
+    scale_a = np.float32(rng.uniform(0.001, 0.01))
+    scale_b = np.float32(scale_a * ax / bx)
+    lists = [vl.list_id(1, 0), vl.list_id(1, 1)]
+    centres = vl.centres_of(
+        1, [(lists[0], list(a), float(scale_a)), (lists[1], list(b), float(scale_b))]
+    )
+    first = Fraction(bx) * Fraction(float(scale_b)) > Fraction(ax) * Fraction(float(scale_a))
+    return x, centres, lists[int(first)]
+
+
+def test_a_near_tie_takes_the_exact_answer_alone_and_inside_a_batch() -> None:
+    # Float32 products of the centres' values and scales rank such a pair by rounding,
+    # which differs between one row and a batch of them.
+    rng = np.random.default_rng(7)
+    for _ in range(200):
+        x, centres, exact = _near_tie(rng)
+        batch = rng.integers(-127, 128, (64, 96)).astype(np.int8)
+        at = int(rng.integers(64))
+        batch[at] = x
+        assert vl.assign(centres, x[None]) == [exact]
+        assert vl.assign(centres, batch)[at] == exact
+
+
+def test_assignment_holds_a_block_of_scores_whatever_the_lists() -> None:
+    # 2,048 rows against 4,096 lists: their whole float64 score matrix would take 64 MiB.
+    rng = np.random.default_rng(12)
+    centres = vl.centres_of(
+        2,
+        [(vl.list_id(2, i), list(rng.integers(-127, 128, 8)), 0.01) for i in range(4096)],
+    )
+    values = rng.integers(-127, 128, (2048, 8)).astype(np.int8)
+    tracemalloc.start()
+    try:
+        vl.assign(centres, values)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 3 * vl._BLOCK * vl._BLOCK * 8
+
+
+def test_a_training_builds_the_newest_incomplete_generation_after_the_newest_complete() -> None:
+    assert vl.training([], "m") is None
+    assert vl.training([_gen(4)], "m") is None
+    assert vl.training([_gen(4), _gen(5, complete=False)], "m") == _gen(5, complete=False)
+    # The first training, with no complete generation yet.
+    assert vl.training([_gen(1, complete=False)], "m") == _gen(1, complete=False)
+    # An incomplete generation older than the complete one is no training's.
+    assert vl.training([_gen(3, complete=False), _gen(4)], "m") is None
+    # Numbers wrap, and each model's space has its own.
+    assert vl.training([_gen(255), _gen(1, complete=False)], "m") == _gen(1, complete=False)
+    assert vl.training([_gen(4), _gen(5, complete=False, model="n")], "m") is None
+
+
+def test_a_training_builds_the_generation_after_the_newest_and_never_generation_zero() -> None:
+    assert vl.next_generation(None) == 1
+    assert vl.next_generation(_gen(4)) == 5
+    # Generation 0 is the untrained slice's one list.
+    assert vl.next_generation(_gen(254)) == 255
+    assert vl.next_generation(_gen(255)) == 1
+    assert vl.newer(vl.next_generation(_gen(255)), 255)
+
+
+def test_a_slice_trains_past_the_exhaustive_rows_then_at_its_growth_or_raised_probes() -> None:
+    def due(rows: int, done: vl.Generation | None, raised: bool = False) -> bool:
+        return vl.due(rows, done, exhaustive_rows=1000, growth=2.0, probes_raised=raised)
+
+    trained = vl.Generation("m", 1, True, AT, rows=5000, lists=14)
+    assert not due(1000, None) and due(1001, None)
+    # A raised probe count alone does not train a slice with no complete generation.
+    assert not due(10, None, raised=True)
+    assert not due(9999, trained) and due(10_000, trained)
+    assert due(5000, trained, raised=True)
+
+
+def test_a_slice_gets_a_list_per_list_rows_within_what_its_sample_can_train() -> None:
+    def lists(rows: int, sample_rows: int = 1 << 20) -> int:
+        return vl.lists_for(rows, list_rows=355, sample_rows=sample_rows)
+
+    assert lists(0) == lists(354) == 1
+    assert lists(10_000) == 28
+    assert lists(1_100_000) == 3098
+    # The sample holds 76 rows a list.
+    assert lists(10**9, sample_rows=7600) == 100
+
+
+def test_the_coarse_level_holds_about_the_square_root_of_the_lists() -> None:
+    assert [vl.coarse_count(n) for n in (1, 2, 3, 100, 355, 3098)] == [1, 1, 2, 10, 19, 56]
+
+
+def _clustered(rng: np.random.Generator, sizes: list[int], dim: int = 32) -> np.ndarray:
+    """Int8 rows around one random direction a cluster, `sizes[i]` rows in cluster `i`."""
+    rows = []
+    for n in sizes:
+        centre = rng.standard_normal(dim)
+        rows.append(centre + 0.05 * rng.standard_normal((n, dim)))
+    out = np.concatenate(rows)
+    return np.clip(np.rint(out / np.abs(out).max(axis=1)[:, None] * 127), -127, 127).astype(np.int8)
+
+
+def test_training_merges_every_small_list_so_each_centre_averages_the_minimum(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rng = np.random.default_rng(3)
+    sample = _clustered(rng, [200, 180, 150, 6, 5, 4, 3])
+    recentred: list[np.ndarray] = []
+    recentre = vl.ivf.recentre
+
+    def spy(rows: np.ndarray, cids: np.ndarray, ids: np.ndarray) -> np.ndarray:
+        recentred.append(np.asarray(cids))
+        return recentre(rows, cids, ids)
+
+    monkeypatch.setattr(vl.ivf, "recentre", spy)
+    trained = vl.train(sample, 7, min_rows=32, seed=9)
+    assert 1 < len(trained.fine) <= 7
+    assert (trained.rows >= 32).all() and trained.rows.sum() == len(sample)
+    # Each fine centre is the unit mean of the sample rows of its list, which `rows` counts.
+    [labels] = recentred
+    assert np.bincount(labels, minlength=len(trained.fine)).tolist() == trained.rows.tolist()
+    for i, centre in enumerate(trained.fine):
+        units = sample[labels == i].astype(np.float64)
+        mean = (units / np.linalg.norm(units, axis=1)[:, None]).sum(axis=0)
+        assert np.allclose(centre, mean / np.linalg.norm(mean), atol=1e-5)
+    assert len(trained.coarse) == vl.coarse_count(len(trained.fine))
+    assert set(trained.parents.tolist()) <= set(range(len(trained.coarse)))
+    # Deterministic for a seed.
+    monkeypatch.setattr(vl.ivf, "recentre", recentre)
+    again = vl.train(sample, 7, min_rows=32, seed=9)
+    assert np.array_equal(again.fine, trained.fine) and np.array_equal(again.rows, trained.rows)
+
+
+def test_a_sample_too_small_for_the_minimum_trains_one_list() -> None:
+    sample = _clustered(np.random.default_rng(4), [10, 9, 8])
+    trained = vl.train(sample, 3, min_rows=32, seed=1)
+    assert len(trained.fine) == 1 and trained.rows.tolist() == [len(sample)]
+    assert trained.parents.tolist() == [0] and len(trained.coarse) == 1
+
+
+def test_a_training_stopped_raises_out_of_it() -> None:
+    sample = _clustered(np.random.default_rng(5), [50, 50])
+
+    def stop() -> None:
+        raise RuntimeError("stopped")
+
+    with pytest.raises(RuntimeError, match="stopped"):
+        vl.train(sample, 2, min_rows=1, seed=1, stop=stop)
+
+
+def test_a_coarse_centre_is_its_fine_centres_weighted_by_their_rows() -> None:
+    fine = np.array([[1.0, 0.0], [0.0, 1.0], [0.0, -1.0]], dtype=np.float32)
+    coarse = vl.coarse_centres(fine, np.array([3, 1, 5]), np.array([0, 0, 2]), 3)
+    assert np.allclose(coarse[0], np.array([3.0, 1.0]) / np.sqrt(10.0))
+    # A coarse centre with no fine centre under it is zero.
+    assert coarse[1].tolist() == [0.0, 0.0]
+    assert np.allclose(coarse[2], [0.0, -1.0])
+
+
+def test_a_recompute_sets_each_list_to_its_rows_unit_mean_and_an_empty_list_to_zero() -> None:
+    ids = np.array([vl.list_id(1, i) for i in range(3)], dtype=np.uint32)
+    sums = np.zeros((3, 2), dtype=np.float64)
+    counts = np.zeros(3, dtype=np.int64)
+    # Two pages; a row of a list the generation does not hold counts for none.
+    vl.add_rows(
+        sums,
+        counts,
+        ids,
+        np.array([ids[0], ids[0], vl.list_id(1, 7)], dtype=np.uint32),
+        np.array([[100, 0], [0, 50], [10, 10]], dtype=np.int8),
+    )
+    vl.add_rows(
+        sums, counts, ids, np.array([ids[2]], dtype=np.uint32), np.array([[-3, 4]], dtype=np.int8)
+    )
+    centres = vl.unit_means(sums)
+    assert counts.tolist() == [2, 0, 1]
+    assert np.allclose(centres[0], np.array([1.0, 1.0]) / np.sqrt(2.0))
+    assert centres[1].tolist() == [0.0, 0.0]
+    assert np.allclose(centres[2], [-0.6, 0.8])
+    # As stored, the empty list keeps a zero centre, which no vector joins.
+    stored = vl.quantized(centres)
+    assert stored[1] == ([0, 0], 0.0)
+    rows = [(int(ids[i]), values, scale) for i, (values, scale) in enumerate(stored)]
+    assigned = vl.assign(vl.centres_of(1, rows), np.array([[0, -100], [1, 0]], dtype=np.int8))
+    assert int(ids[1]) not in assigned
 
 
 def _stored(version: int, at: int, state: str = "live", group: bytes = WIDE) -> StoredHead:

@@ -364,6 +364,15 @@ async def _overlap(ch: RecordingCH, _c: dict[str, Any]) -> None:
         documents.CopySet(NS, "source:handbook", ""),
         ch=ch,
     )
+    # A consolidation's count of the items a copy set holds.
+    await documents.held_items(ORG, documents.CopySet(NS, "source:handbook", ""), ch=ch)
+
+
+async def _item_pages(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    # A page of one copy set's items, then the other's copies at their addresses.
+    own = documents.CopySet(NS, "source:handbook", "")
+    other = documents.CopySet(_MIRROR, "source-id:" + _SOURCE, "#" + _SOURCE)
+    await documents.item_addresses(ORG, own, other, after="", limit=1000, ch=ch)
 
 
 async def _acknowledged(ch: RecordingCH, _c: dict[str, Any]) -> None:
@@ -435,6 +444,13 @@ def cases() -> list[Case]:
         Case("decision_mining_reads", decision_mining.__name__, _mining, {"homes": (False, True)}),
         Case("decision_mining_budget", mining_spend.__name__, _mining_budget, {}),
         Case("source_overlap_count", documents.__name__, _overlap, {}),
+        Case(
+            "consolidation_item_pages",
+            documents.__name__,
+            _item_pages,
+            {},
+            rows=rows_by_substring({"ORDER BY source_uri LIMIT": [{"source_uri": "page-1"}]}),
+        ),
         Case(
             "document_count",
             facet_query.__name__,

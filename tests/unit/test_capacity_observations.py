@@ -762,7 +762,7 @@ async def test_operator_capacity_projection_reuses_existing_row_without_rotation
     found = SimpleNamespace(row=row, other=None)
     read = AsyncMock(return_value=found)
     monkeypatch.setattr(directory, "attach_read", read)
-    monkeypatch.setattr(router_app.Router, "_operator", lambda *_a: None)
+    monkeypatch.setattr(router_app.Router, "operator_refusal", lambda *_a: None)
     monkeypatch.setattr(
         router_app, "_attach_answer", lambda _found: {"cell": "eu-1", "placed_orgs": 7}
     )
