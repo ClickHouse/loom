@@ -455,12 +455,16 @@ def _joined(params: dict[str, Any], name: str) -> list[Any]:
     return found
 
 
+# Once in each bound table's SELECT, whatever the number of fields its list takes.
+_ONE_TABLE = "tupleElement(p, 1)"
+
+
 async def test_two_thousand_document_targets_bind_in_fields_that_each_fit() -> None:
     """Four holds of 500 documents each, beside 2,000 source targets and as many live and
     kept keys: every list each statement binds fits one field. The rule binds each list
-    whole and the source key read every source target and no document target; a read by
-    document keys binds its own part of the document targets, and every part together
-    holds them all."""
+    whole as one table and the source key read every source target and no document
+    target; a read by document keys binds its own part of the document targets, and every
+    part together holds them all."""
     docs = tuple((n.to_bytes(16, "big"), 1 + n % 4) for n in range(2_000))
     tags = tuple((source_tag(f"shared-drive-of-the-matter-{n:04d}"), 5) for n in range(2_000))
     holds = ShardHolds(tags=tags, docs=docs)
@@ -486,7 +490,7 @@ async def test_two_thousand_document_targets_bind_in_fields_that_each_fit() -> N
     c: Any = Shard()
     assert await shard_store.source_keys(c, 7, 11, holds, 0, 1) == []
     [(sql, params)] = sent
-    assert fit(sent) and "UNION ALL" in sql
+    assert fit(sent) and sql.count(_ONE_TABLE) == 2
     assert _joined(params, "held_names") == list(tags) and _joined(params, "held_docs") == []
 
     sent.clear()
@@ -505,17 +509,17 @@ async def test_two_thousand_document_targets_bind_in_fields_that_each_fit() -> N
     sql, params = rule_statement("1", 7, 11, holds, live, kept)
     await shard_store.apply_rule(c, sql, {**params, **bucket_params(0, 1)})
     assert fit(sent) and "{live1:" in sql and "{kept1:" in sql
+    assert sql.count(_ONE_TABLE) == 4
     assert _joined(params, "live") == live and _joined(params, "kept") == kept
     assert _joined(params, "held_docs") == list(docs)
 
 
 # -- a bucket of many documents under many targets -----------------------------------------
 
-# A writer bucket's documents, about as many as one block of rows holds: a statement that
-# compared every head with every target held a copy of the target list for each of them.
+# A writer bucket's documents, about one block of rows: a statement that compares each head
+# with a constant target list holds a copy of the list for every row.
 _DOCS = 65_536
-# The cap each statement runs under, on four threads: a fraction of what that copy took at
-# these counts.
+# The cap each statement runs under, on four threads.
 _CAPPED = {"max_memory_usage": 1 << 30, "max_threads": 4}
 _KEY = uuid.UUID(int=0xABC)
 _REPO = "0123456789"

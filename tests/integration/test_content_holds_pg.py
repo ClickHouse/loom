@@ -16,8 +16,9 @@ the release leg runs it once the hold is released. A restore from a backup taken
 those erasures brings the wait and the `held_keys` row back from the batch logs and ends the
 unheld versions again. The masking pass reads no holds and masks a held namespace as any
 other, which leaves what a reader opens. Holds that name more targets than one form field
-carries keep and erase as a few do. Holds that cannot be read stop every step, which leaves
-the namespace as it was."""
+carries keep and erase as a few do, and tens of thousands of targets run each statement
+under a memory cap. Holds that cannot be read stop every step, which leaves the namespace as
+it was."""
 
 from __future__ import annotations
 
@@ -52,12 +53,14 @@ from server.knowledge.app.legal_holds import hold_row
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain.access_groups import namespace_group, principals
 from server.knowledge.domain.content_batch import Entry, Op, Read, StoredHead
+from server.knowledge.domain.content_holds import ShardHolds, bucket_params, rule_statement
 from server.knowledge.domain.content_postings import doc_key8
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.legal_holds import Hold, Target
 from server.knowledge.domain.segments import Segment
 from server.knowledge.domain.sources import source_tag
 from server.knowledge.store import pg_legal_holds, shard_writes
+from server.knowledge.store import shard_holds as shard_store
 from server.settings import settings
 from tests.integration._content_shards import Shards, writer_shards
 from tests.integration._resources import unique_org
@@ -443,6 +446,107 @@ async def test_holds_that_name_more_targets_than_one_field_carries_keep_and_eras
     assert await _text(org, HELD) == "ann's plan"
     assert await _text(org, LATER) is None
     assert [s for _, s in await _newest(entry, LATER)] == ["erased"]
+
+
+# The cap each statement below runs under, on four threads: about twice what the rule
+# takes. Bound as a SELECT for each field, the targets take more than this in the source
+# key read alone.
+_CAP = {"max_memory_usage": 768 << 20, "max_threads": 4}
+# A bucket's documents, its holds' source targets and their document targets.
+_BUCKET_DOCS, _DRIVES, _HELD_DOCS = 163_840, 40_000, 20_000
+# The source that seals every document, outside the other keys' ids.
+_KEY = uuid.UUID(int=1 << 64)
+
+
+class _Capped:
+    """A shard client whose every statement runs under `_CAP`."""
+
+    def __init__(self, c: ch.ContentShardClient) -> None:
+        self.c = c
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return await self.c.query_all(sql, params, settings=_CAP)
+
+    async def execute(self, sql: str, params: dict[str, Any], **options: Any) -> int:
+        return await self.c.execute(sql, params, settings=_CAP, **options)
+
+
+def _drive(n: int) -> str:
+    """A source name of 105 bytes, 112 as its tag."""
+    return f"shared-drive-of-the-matter-{n:05d}-" + "x" * 72
+
+
+async def test_tens_of_thousands_of_targets_run_each_statement_under_a_memory_cap(
+    shards: Shards,
+) -> None:
+    """40,000 source targets of 112 bytes, 20,000 document targets in four holds and a
+    repository target over one bucket of 163,840 documents, with 20,000 live and 20,000
+    kept source keys: each list takes tens of fields. Every statement runs under a 768 MiB
+    cap and finds what the targets name. The odd documents are sealed by the source's
+    deleted key 1, the even ones by its live key 2: the rule ends each odd document no hold
+    keeps, a document target's version without its `held_keys` row included."""
+    entry = await _namespace("ch-scale")
+    raw = await content_directory.writer_client(entry.shard_of(bytes(16)))
+    c: Any = _Capped(raw)
+    ids = {"o": entry.org_id, "n": entry.ns_id}
+    # Every 8th document from 1 carries a held source's tag, every 8th from 3 is in the held
+    # repository, every 8th from 5 is a document target, and the even document targets have
+    # their `held_keys` row.
+    await raw.execute(
+        "INSERT INTO heads (org_id, ns_id, doc_key, content_version, head_version, state, "
+        "source_uri, source_id, tags, wrapped_key, key_no) "
+        "SELECT {o:UInt64}, {n:UInt64}, unhex(leftPad(hex(number), 32, '0')), 1, 1, 'live', "
+        "if(number % 8 = 3, concat({repo:String}, toString(number)), "
+        "concat('doc://d/', toString(number))), {key:UUID}, "
+        "if(number % 8 = 1, [concat('source:shared-drive-of-the-matter-', "
+        "leftPad(toString(intDiv(number, 8)), 5, '0'), '-', repeat('x', 72))], []), 'w', "
+        "if(number % 2 = 0, 2, 1) FROM numbers({docs:UInt64})",
+        {**ids, "repo": address_prefix(REPO_ID), "key": _KEY, "docs": _BUCKET_DOCS},
+    )
+    await raw.execute(
+        "INSERT INTO held_keys (org_id, ns_id, doc_key, content_version, hold_no, wrapped_key) "
+        "SELECT {o:UInt64}, {n:UInt64}, unhex(leftPad(hex(5 + 16 * number), 32, '0')), 1, "
+        "1 + (2 * number) % 4, 'h' FROM numbers({rows:UInt64})",
+        {**ids, "rows": _HELD_DOCS // 2},
+    )
+    docs = tuple(((5 + 8 * i).to_bytes(16, "big"), 1 + i % 4) for i in range(_HELD_DOCS))
+    holds = ShardHolds(
+        tags=tuple((source_tag(_drive(n)), 5) for n in range(_DRIVES)),
+        docs=docs,
+        repos=((address_prefix(REPO_ID), 6),),
+    )
+
+    def named_by(n: int) -> tuple[int, ...]:
+        """The holds that name document `n`: the source hold, the repository hold, or the
+        hold of document target `i`."""
+        if n % 8 == 1:
+            return (5,)
+        if n % 8 == 3:
+            return (6,)
+        i, rest = divmod(n - 5, 8)
+        return (1 + i % 4,) if rest == 0 and i < _HELD_DOCS else ()
+
+    org_id, ns_id = entry.org_id, entry.ns_id
+    found = await shard_store.source_keys(c, org_id, ns_id, holds, 0, 1)
+    assert sorted(found) == [(_KEY, 1, 5), (_KEY, 1, 6)]
+    keys = [n.to_bytes(16, "big") for n in range(8_000)]
+    named = await shard_store.named(c, org_id, ns_id, holds, keys)
+    assert named == {k: named_by(n) for n, k in enumerate(keys) if named_by(n)}
+    lacking = await shard_store.lacking(c, org_id, ns_id, holds)
+    assert sorted((x.doc_key, x.hold_no) for x in lacking) == sorted(docs[1::2])
+
+    live = [(_KEY, 2), *((uuid.UUID(int=n), 1) for n in range(1, 20_000))]
+    kept = [(_KEY, 1, 5), (_KEY, 1, 6), *((uuid.UUID(int=n), 1, 5) for n in range(1, 19_999))]
+    sql, params = rule_statement("1", org_id, ns_id, holds, live, kept)
+    await shard_store.apply_rule(c, sql, {**params, **bucket_params(0, 1)})
+    erased = await raw.query_all(
+        "SELECT hex(doc_key) AS k FROM heads "
+        "WHERE org_id = {o:UInt64} AND ns_id = {n:UInt64} AND state = 'erased'",
+        ids,
+    )
+    rowless = {int.from_bytes(k, "big") for k, _ in docs[1::2]}
+    unheld = {n for n in range(1, _BUCKET_DOCS, 2) if not named_by(n) or n in rowless}
+    assert {int(r["k"], 16) for r in erased} == unheld
 
 
 async def test_a_restore_from_before_a_held_erasure_ends_the_unheld_again_and_keeps_the_held(
