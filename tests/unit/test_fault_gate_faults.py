@@ -129,7 +129,7 @@ def test_a_run_fails_on_a_fault_no_write_met_and_on_no_judged_read() -> None:
     writes.append(_write(5, 34.0, 0, lost=False))
     met = stop_times(marks, writes, [], [])["F3"]
     assert (met["unknown_outcome"], met["refused"]) == (0, 3)
-    unmet = "F3: no write was served or lost while it held"
+    unmet = "F3: no write sent before its outage ended was acknowledged or lost"
     unread = "no read of a key owed an acknowledged version"
     assert unproven(marks, {}, writes, [1.0]) == [unmet]
     assert unproven(marks, {}, writes, []) == [unmet, unread]

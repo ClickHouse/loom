@@ -968,10 +968,11 @@ def unproven(
 
 
 def _met(w: oracle.Write, start: float, end: float) -> bool:
-    """Whether `w` met a fault that held from `start` to `end`: it was sent before the end and
-    a server acknowledged it, then or later, or its outcome was lost; or it was open as the
-    fault began and failed. One sent later and refused shows nothing, nor does one refused for capacity, which a server answers without the fault.
-    The server that took it need not be one the fault stopped."""
+    """Whether `w` met a fault that held from `start` to `end`: it was sent before the end and a
+    server acknowledged it, then or later, or its outcome was lost; or it was open as the fault
+    began and failed. One sent later and refused shows nothing, nor does one refused for
+    capacity, which a server answers without the fault. The server that took it need not be one
+    the fault stopped."""
     if w.sent > end or w.answered < start:
         return False
     if w.acknowledged() or w.lost:
