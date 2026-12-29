@@ -389,7 +389,7 @@ MECHANISMS: tuple[Mechanism, ...] = (
     # A lease near the content directory that guards no content.
     Mechanism(
         name="document rules lease",
-        protects="two changes of one namespace's document rules, made at once, both stay",
+        protects="a change of one document rule of a namespace does not undo another rule's",
         code=("server/knowledge/app/document_rules.py",),
         tests=(),
         cases={},
@@ -397,8 +397,9 @@ MECHANISMS: tuple[Mechanism, ...] = (
         reason=(
             "it guards one row of settings, stored by one insert, so a setter killed midway"
             " leaves the old rules or the new ones, and the next is refused until its lease ends."
-            " One killed before its audit event is written loses that event, and one paused past"
-            " its lease can replace a later change: no case checks either"
+            " One killed before it writes its audit event and queues its documents loses both"
+            " (they are checked at the next reconcile cycle), and one paused past its lease can"
+            " replace a later change: no case checks either"
         ),
     ),
     # The content writer's lease, whose cases (cases.PLAN) land with the content profile.
