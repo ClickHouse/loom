@@ -355,6 +355,20 @@ test("an answer that carries only the caller's own rows leaves the session unfla
   assert.equal(sent.length, 2);
 });
 
+test("a marked answer of an op that answers no content leaves the hook's session unflagged", POSIX, async () => {
+  for (const op of NO_FIELD) {
+    const payload = hookPayload();
+    startHookFor(payload);
+    const { sent, fetchImpl } = recording(() => ({ mirrored: true }));
+    assert.equal((await requestJson(`http://h/v1/${op}`, { body: {}, fetchImpl })).status, 200);
+    assert.equal(sessionProtection("claude-code", payload.session_id).protected, false, op);
+    // The hooks' next read goes, and its marked answer flags the session.
+    await requestJson("http://h/v1/context.pack", { body: {}, fetchImpl });
+    assert.equal(sent.length, 2, op);
+    assert.equal(sessionProtection("claude-code", payload.session_id).protected, true, op);
+  }
+});
+
 test(
   "a mirrored answer flags the session before its hook reads it; then only the ledger mark goes",
   POSIX,

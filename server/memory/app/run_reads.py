@@ -601,10 +601,11 @@ async def _record_served(
 # read's `found`, the items of a search, a list page, a bulk read, an export page, a
 # history or a timeline, the hits and documents of a file's read, the sections of a pack
 # or a profile, what points at a key, and the pages of briefs, proposals, conflicts and
-# link suggestions, whose counts and keys serve no row. An answer whose fields are all
-# empty served no row (`_served_none`).
+# link suggestions, whose counts and keys serve no row; and what a write's conflict check
+# answers of other rows. An answer whose fields are all empty served no row (`_served_none`).
 _SERVED_IN: Final[Mapping[str, tuple[str, ...]]] = {
     "memory.get": ("found",),
+    "memory.set": ("peers", "older", "merged_into_key", "duplicate_of"),
     "memory.search": ("results", "taken_up_results", "private_results"),
     "memory.list": ("entries", "private_entries"),
     "memory.bulk_get": ("results",),

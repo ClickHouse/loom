@@ -61,8 +61,9 @@
 // MCP result (`--toolresult`, a JSON file the caller asked the server for) its
 // PreToolUse and PostToolUse hooks read; a reply; a second prompt and reply.
 // `--prompt` is the first prompt. The report's `read_at` is the index in
-// `requests` of the first request made from that PostToolUse on, and `prompts`
-// what each prompt's hooks printed. Every request carries its X-Loom-Read
+// `requests` of the first request made from that PostToolUse on, `prompt_at` that of
+// the first made from the first prompt on, and `prompts` what each prompt's hooks
+// printed. Every request carries its X-Loom-Read
 // header as `read`, and each `context.pack`, `memory.get`, `session.brief_list`,
 // `run.begin` and read of the hooks' other surfaces (`OTHER_READS`) its `answer`.
 // With `--surfaces on`, the second reply is followed by those surfaces' steps:
@@ -370,6 +371,7 @@ async function main() {
   let active = null;
   let runId = "";
   let readAt = null;
+  let promptAt = null;
   const lineage = {};
   // An op asked of the server straight, not through the session's recorder.
   const ask = async (op, body, headers = {}) => {
@@ -490,6 +492,7 @@ async function main() {
       const response = JSON.parse(fs.readFileSync(opts.toolresult, "utf8"));
       await fire("SessionStart", { source: "startup" });
       await drained(box, rec);
+      promptAt = rec.requests.length;
       await turn(opts.prompt ?? "summarise the archive note", "The archive note is summarised.", async () => {
         await fire("PreToolUse", call, tool);
         await drained(box, rec);
@@ -669,6 +672,7 @@ async function main() {
           .filter((r) => HOOK_WRITES.has(new URL(r.path, rec.url).pathname))
           .map(({ path: at, status, answer }) => ({ path: at, status, answer })),
         read_at: readAt,
+        prompt_at: promptAt,
         lineage,
       }),
     );

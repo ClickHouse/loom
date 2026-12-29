@@ -2337,7 +2337,9 @@ each entry `found: false`), an empty `memory.export_evidence` page, an empty
 a `memory.for_file` with no hit or document, a `session.brief_get` that found no brief, a
 `context.pack` or `profile.render` with no section, a `memory.backlinks` that lists
 nothing, and an empty page of `session.brief_list`, `memory.proposals`, `conflicts.list`
-or `memory.suggestions`, whose counts and keys serve no row. A `memory.get` miss that
+or `memory.suggestions`, whose counts and keys serve no row. So does a `memory.set` whose
+answer names no other row: no peer, no earlier note, and no row it merged into or
+duplicates. A `memory.get` miss that
 names the user who holds the key records that row as served, since its hint is read from
 it. An evidence export notes each chunk it serves with the label columns of its row, and a
 digest or a typed link as a row of its namespace, a link with the rows read at its ends

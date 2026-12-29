@@ -3091,6 +3091,27 @@ test("SessionStart syncs the default branch's markers before the pack, and an N-
   assert.equal(same(after), same(primer));
 });
 
+test("a start read marked mirrored flags the session only after the start pack is sent, however slow the sync", async (t) => {
+  const made = checkout(t);
+  fs.writeFileSync(path.join(made.dir, "AGENTS.md"), "- a rule <!-- loom:aaaaaaaaaaaa.11111111 -->\n");
+  const git = (...args) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: made.dir });
+  git("add", "-A");
+  git("commit", "-q", "-m", "rules");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  const marked = () => ({ mirrored: true });
+  const loom = await fakeLoom({
+    pack: () => ({ rendered: packText(2) }),
+    delays: { "memory.instructions_sync": 500 },
+    answers: { "conflicts.list": marked, "task.counts": marked },
+  });
+  t.after(loom.close);
+  const primer = await startSession(loom.url, made.dir, made.home);
+  assert.equal(loom.packs.length, 1, loom.ops.join(", "));
+  assert.ok(loom.ops.includes("conflicts.list"), loom.ops.join(", "));
+  assert.ok(primer.includes("<memories>"), primer);
+});
+
 test("native item waits behind an operator gap; its notice yields to conflicts", async (t) => {
   const loom = await fakeLoom({
     answers: { "conflicts.list": () => ({ total: 2 }), health: () => ({ extraction_queue_enabled: false }) },
