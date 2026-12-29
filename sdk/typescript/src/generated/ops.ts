@@ -14745,6 +14745,7 @@ export interface KnowledgeSourceAccessRule {
   acknowledgement_due_at?: string | null;
   upstream_rights?: "per_item" | "none" | null;
   upstream_rights_at?: string | null;
+  upstream_rights_by?: string | null;
   public_grant?: boolean;
 }
 

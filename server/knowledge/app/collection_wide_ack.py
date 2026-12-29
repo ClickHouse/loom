@@ -23,9 +23,12 @@ stamped; while which builds serve cannot be read, a call that would ask is refus
 
 A due source serves until its stored deadline (`ack_due_at`) and is withheld from it
 (`state`, `withheld`): it serves nothing, and syncs and mines nothing new, while
-deletions still apply. `fleet_at` keeps no time, so the grace deadline is stored once:
-each pass of the always-on retirement worker, once every live process keeps
-acknowledgements, stamps every source due with no deadline at now plus
+deletions still apply: its sync turns list it and retire what its upstream dropped, and
+fetch and write nothing (`source_sync.sync_item`, `source_sync.write_document`); an
+acknowledgement that ends it asks for the full sync that takes what changed meanwhile.
+`fleet_at` keeps no time, so the grace deadline is stored once: each pass of the
+always-on retirement worker, once every live process keeps acknowledgements, stamps
+every source due with no deadline at now plus
 `knowledge_collection_wide_ack_grace_days` (`stamp_due`), so a source stored before the
 upgrade serves for the grace period from the first pass after the mark, on every replica
 and across restarts. Every other stamp (`stored_due`) stores now once every live process
@@ -41,7 +44,7 @@ import dataclasses
 import itertools
 import logging
 import time
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from types import MappingProxyType
@@ -513,7 +516,9 @@ async def acknowledge(src: KnowledgeSource, *, sent: str | None, rights: str | N
     clears its acknowledgement and due stamp; one sent without a hash that leaves it
     needing an acknowledgement it does not hold is refused once every live process keeps
     acknowledgements (422 acknowledgement_required), and before that leaves it due with
-    the deadline it holds, none until the first stamp pass after the mark."""
+    the deadline it holds, none until the first stamp pass after the mark. A native source
+    it ends withholding is asked for a full sync (`sources.request_full_sync`): its turns
+    while withheld left what changed upstream unfetched (`source_sync.sync_item`)."""
     from server.knowledge.app import sources as source_ops  # it imports this module
 
     document_rules.require_person("collection_wide_ack")
@@ -547,6 +552,11 @@ async def acknowledge(src: KnowledgeSource, *, sent: str | None, rights: str | N
         if ack_fields(row) != ack_fields(fresh):
             await _write(row)
     await recheck(row)
+    if withheld(fresh) and not withheld(row) and not domain.is_assigned(row):
+        try:
+            await source_ops.request_full_sync(row)
+        except Exception as e:  # noqa: BLE001 — the acknowledgement has landed
+            log.warning("acknowledged source's full sync not requested: %s", type(e).__name__)
 
 
 def outgrown(held: KnowledgeSource, row: KnowledgeSource) -> bool:
@@ -972,7 +982,8 @@ STAMP_TAG: Final = "knowledge.collection_wide_ack.stamp"
 @dataclass
 class StampPass:
     """What one stamp pass did: the sources it stamped, those whose stamp failed, whether
-    its budget cut the stamps, of the sources holding a deadline those due within
+    it stopped short of the registry's end (`cut`: its budget, or a read that failed), of
+    the sources holding a deadline those due within
     `knowledge_collection_wide_ack_alert_days` of it (`due_soon`) and those past it
     (`withheld`), in the orgs it takes, and where the next pass reads on among the sources
     holding no deadline (`after`), the start once a page ended them."""
@@ -983,6 +994,17 @@ class StampPass:
     due_soon: int = 0
     withheld: int = 0
     after: tuple[str, str, str] = store.PAGE_START
+
+
+@dataclass
+class DueCount:
+    """Of the sources holding a deadline, those due within the alert days of it and those
+    past it (`count_due`), and whether a bound stopped the count before the registry's
+    end (`more`)."""
+
+    due_soon: int = 0
+    withheld: int = 0
+    more: bool = False
 
 
 async def stamp_due(
@@ -996,10 +1018,12 @@ async def stamp_due(
     every active source read collection-wide that is due an acknowledgement or a
     declaration with no deadline yet, through the source-options write, under its
     sources lease and journalled as a restrictive record whose actor is `actor`; then
-    count the sources holding a deadline (`StampPass`) within `COUNT_SECONDS` of its own,
-    whether or not `budget` cut the stamps. The caller runs it once every live process
-    keeps acknowledgements. One replica's pass at a time (`STAMP_LEASE`; a busy lease
-    stamps and counts nothing). It writes source rows, so it takes only the orgs the
+    count the sources holding a deadline (`count_due`) within `COUNT_SECONDS` of its own.
+    A failure of either leaves the other's outcome: a read that fails stops the stamps
+    where they got to (`StampPass.cut`) and the count runs all the same, so a read that
+    fails every pass does not silence the alert. The caller runs it once every live
+    process keeps acknowledgements. One replica's pass at a time (`STAMP_LEASE`; a busy
+    lease stamps and counts nothing). It writes source rows, so it takes only the orgs the
     registry admits: `org_registry.work_refused()` once, nothing at all while that is
     None, and `org_registry.takes_work` for each namespace's sources. The stamps read on
     from `after`, where the last pass stopped, and `budget` cuts them where the next pass
@@ -1011,9 +1035,23 @@ async def stamp_due(
         return result
     try:
         async with leases.cluster_lease(STAMP_LEASE, ttl_s=STAMP_LEASE_TTL_S):
-            with pipeline_actor(actor):
-                await _stamp_unstamped(budget, refused, result, worker=worker)
-            await _count_stamped(refused, result)
+            try:
+                with pipeline_actor(actor):
+                    await _stamp_unstamped(budget, refused, result, worker=worker)
+            except Exception as e:  # noqa: BLE001 — a failed read stops the stamps; the count runs
+                log.warning("collection-wide sources' stamps stopped: %s", type(e).__name__)
+                result.cut = True
+            started = time.monotonic()
+            try:
+                counted = await count_due(
+                    refused,
+                    alert_days=int(settings.knowledge_collection_wide_ack_alert_days),
+                    budget=PassBudget(started, started + COUNT_SECONDS),
+                )
+            except Exception as e:  # noqa: BLE001 — a failed count keeps the stamps' outcome
+                log.warning("collection-wide sources due not counted: %s", type(e).__name__)
+            else:
+                result.due_soon, result.withheld = counted.due_soon, counted.withheld
     except leases.LeaseBusy:
         pass  # another replica's pass stamps
     if result.stamped:
@@ -1026,46 +1064,60 @@ async def _stamp_unstamped(
 ) -> None:
     """`stamp_due`'s stamps, page by page of the sources holding no deadline from
     `result.after`, one namespace at a time. Every source read moves `result.after` past
-    it, whether it was stamped, failed, not due or of an org the registry refuses, so a
-    failed stamp is read again on the next round of the registry. `budget` is checked
-    before each page read, each namespace's card read and each stamp once the pass has
-    moved past one source, so every pass moves on, however slow its reads."""
+    it, whether it was stamped, failed, not due, of an org the registry refuses or of a
+    namespace whose cards could not be read (counted as one failure), so a failed stamp is
+    read again on the next round of the registry. `budget` is checked before each page
+    read, each namespace's card read and each stamp once the pass has moved past one
+    source, so every pass moves on, however slow its reads; where it stops the pass,
+    `result.cut` is set. A page read that fails raises, `result.after` as far as it got."""
     grace = timedelta(days=int(settings.knowledge_collection_wide_ack_grace_days))
     start = result.after
 
     def spent() -> bool:
-        result.cut = result.after != start and budget.exhausted()
-        return result.cut
+        """Whether `budget` stops the stamps here, once they moved past one source."""
+        return result.after != start and budget.exhausted()
 
     while not spent():
         rows = await store.collection_wide_page(stamped=False, after=result.after, limit=STAMP_PAGE)
         for (org, namespace), group in itertools.groupby(rows, key=lambda s: (s.org, s.namespace)):
             if spent():
+                result.cut = True
                 return
             listed = list(group)
             taken = org_registry.takes_work(org, refused)
-            mailed = await _mailed(org, namespace, listed) if taken else set()
+            mailed = await _mailed(org, namespace, listed, result) if taken else set()
             for src in listed:
-                if taken and _due_unstamped(src, mail=src.name in mailed):
+                if taken and mailed is not None and _due_unstamped(src, mail=src.name in mailed):
                     if spent():
+                        result.cut = True
                         return
                     await _stamp_grace(src, grace, result, worker=worker)
                 result.after = (src.org, src.namespace, src.name)
         if len(rows) < STAMP_PAGE:
             result.after = store.PAGE_START
             return
+    result.cut = True
 
 
-async def _mailed(org: str, namespace: str, rows: Sequence[KnowledgeSource]) -> set[str]:
+async def _mailed(
+    org: str, namespace: str, rows: Sequence[KnowledgeSource], result: StampPass
+) -> set[str] | None:
     """The names of the sources assigned to a worker of `rows`, all of `namespace`, that
     hold no deadline and take no acknowledgement but for the mail their card may name,
-    and whose card names mail: one card read, none when no such source is there."""
+    and whose card names mail: one card read, none when no such source is there. None,
+    counted as a failure into `result`, when the cards cannot be read: the namespace's
+    sources are left for the next round of the registry."""
     asked = [
         src for src in rows if domain.is_assigned(src) and not src.ack_due_at and not state(src)
     ]
     if not asked:
         return set()
-    mail = await catalog_store.read_mail(org, namespace, [(s.name, s.source_id) for s in asked])
+    try:
+        mail = await catalog_store.read_mail(org, namespace, [(s.name, s.source_id) for s in asked])
+    except Exception as e:  # noqa: BLE001 — one namespace's cards must not stop the others
+        log.warning("collection-wide sources' cards not read: %s", type(e).__name__)
+        result.failed += 1
+        return None
     return {s.name for s in asked if exposure.names_mail(mail.get((s.name, s.source_id), ""))}
 
 
@@ -1101,22 +1153,35 @@ async def _stamp_grace(
     result.stamped += 1
 
 
-async def _count_stamped(refused: Sequence[str], result: StampPass) -> None:
-    """Count into `result` the sources holding a deadline, in the orgs `refused` leaves
-    in, that are due within `knowledge_collection_wide_ack_alert_days` of it or past it
-    (`exposure.due_counts`), as many pages as `COUNT_SECONDS` leaves time for."""
-    started = time.monotonic()
-    budget = PassBudget(started, started + COUNT_SECONDS)
+async def count_due(
+    refused: Collection[str],
+    *,
+    alert_days: int,
+    budget: PassBudget | None = None,
+    pages: int | None = None,
+    ch: Any = None,
+) -> DueCount:
+    """Of the sources holding a deadline, in the orgs `refused` leaves in
+    (`org_registry.takes_work`), those due within `alert_days` of it and those past it
+    (`exposure.due_counts`), read a page at a time until the registry ends, `budget` is
+    spent or `pages` were read (`DueCount.more` when a bound stopped it). The stamp pass's
+    metric and `loom doctor`, on its own client `ch`, count the same way."""
     now = utc_now()
-    soon = now + timedelta(days=int(settings.knowledge_collection_wide_ack_alert_days))
-    after = store.PAGE_START
-    while rows := await store.collection_wide_page(stamped=True, after=after, limit=STAMP_PAGE):
+    soon = now + timedelta(days=alert_days)
+    found = DueCount()
+    after, read = store.PAGE_START, 0
+    while True:
+        rows = await store.collection_wide_page(stamped=True, after=after, limit=STAMP_PAGE, ch=ch)
+        read += 1
         taken = (src for src in rows if org_registry.takes_work(src.org, refused))
         due_soon, withheld = exposure.due_counts(taken, now=now, soon=soon)
-        result.due_soon += due_soon
-        result.withheld += withheld
-        if len(rows) < STAMP_PAGE or budget.exhausted():
-            return
+        found.due_soon += due_soon
+        found.withheld += withheld
+        if len(rows) < STAMP_PAGE:
+            return found
+        if read == pages or (budget is not None and budget.exhausted()):
+            found.more = True
+            return found
         after = (rows[-1].org, rows[-1].namespace, rows[-1].name)
 
 
@@ -1128,6 +1193,7 @@ __all__ = [
     "STAMP_LEASE",
     "STAMP_TAG",
     "AckDue",
+    "DueCount",
     "GrantRenewal",
     "Preview",
     "Registered",
@@ -1138,6 +1204,7 @@ __all__ = [
     "acknowledge",
     "add_paths",
     "assign_paths",
+    "count_due",
     "countable",
     "declared",
     "exposure_of",

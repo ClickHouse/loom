@@ -4212,7 +4212,10 @@ held, or a grant widened it since), `declaration_due` (a worker source without
 `upstream_rights`) or `withheld` (past the deadline of either); it is absent for a source
 that takes none. `acknowledgement_due_at` carries the deadline of a source that is not
 `ok`, and for a worker source `upstream_rights` and `upstream_rights_at` carry its
-declaration and when it was made. List and inspect also say,
+declaration and when it was made. List and inspect also say who made it, in
+`upstream_rights_by`, as the audit row of the update or assignment that stored it names
+the caller (absent when that row cannot be read, as after `LOOM_RETENTION_AUDIT_LOG_DAYS`
+ages it out), and the card shows the declaration with who made it and when. They say,
 in `public_grant`, whether a `public` grant on the source's own collection opens it, and
 the column and the card then name that grant in place of the count. A `public` grant on a
 collection above opens only that collection, so it changes nothing here. The source card's
@@ -4288,9 +4291,11 @@ sharing](namespaces-and-sharing.md#sources-due-an-acknowledgement-in-the-worklis
 From its deadline the source is withheld: every read leaves its documents out without
 counting them, a search of its collection names it in `coverage.source_withheld` by its
 name and collection alone, its sync fetches nothing new and no decision is mined from it,
-while its deletions still apply. The card shows a banner. Renew, or a declaration of
+while its deletions still apply: its sync turns still list it and remove the copies of
+items deleted or unshared upstream. The card shows a banner. Renew, or a declaration of
 `none`, serves it again within 30 seconds, as each process keeps what it read of a
-namespace's sources that long. `knowledge.source.worker_assign` takes
+namespace's sources that long, and asks a native source for a full sync, which fetches
+what changed while it was withheld. `knowledge.source.worker_assign` takes
 `upstream_rights: per_item` from any caller, and a `none` the source does not hold
 already only from a person over HTTP, since it lets every reader of the collection read
 the source with no acknowledgement: MCP refuses the field (`OP_NOT_ON_MCP`), and any

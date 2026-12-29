@@ -5,6 +5,7 @@ grant that widens an acknowledged source renews it."""
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -28,8 +29,17 @@ from server.knowledge.domain.mcp_worker_source import WorkerSourceHistory
 from server.knowledge.domain.sources import KnowledgeSource
 
 _PERMS = {"document_permissions": "N"}
-# A deadline that has not come.
-_LATER = "2999-01-01T00:00:00+00:00"
+# The time `collection_wide_ack` reads (`_fixed_clock`), a deadline that has not come by
+# it and one that has.
+_NOW = datetime(2026, 6, 1, tzinfo=UTC)
+_LATER = (_NOW + timedelta(days=30)).isoformat()
+_PAST = (_NOW - timedelta(days=30)).isoformat()
+
+
+@pytest.fixture(autouse=True)
+def _fixed_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every deadline is judged at `_NOW`, never by the wall clock."""
+    monkeypatch.setattr(cwa, "utc_now", lambda: _NOW)
 
 
 def _native(kind: str = "notion", **fields: Any) -> KnowledgeSource:
@@ -69,6 +79,22 @@ def test_the_gate_constant_names_the_acknowledgement_migration() -> None:
     files = sorted(p.name for p in migrations.glob("*_collection_wide_ack_gate.sql"))
     assert files == [f"{exposure.COLLECTION_WIDE_ACK_MIGRATION:03d}_collection_wide_ack_gate.sql"]
     assert governance_fields._SOURCE_ACK_SINCE == exposure.COLLECTION_WIDE_ACK_MIGRATION
+
+
+def test_a_declaration_of_none_is_journalled_widening_and_per_item_restrictive() -> None:
+    """Fails when a first declaration of `none`, or a change from `per_item` to `none`, which
+    lets a withheld worker source serve its copies, is not journalled as widening, or a
+    change from `none` to `per_item`, which holds them, as restrictive."""
+    rule = governance_fields.GOVERNED_FIELDS[("loom.knowledge_sources", "upstream_rights")]
+    effects = {
+        (old, new): governance_fields.effect_of(rule, old, new)[0]
+        for old, new in (("", "none"), ("per_item", "none"), ("none", "per_item"))
+    }
+    assert effects == {
+        ("", "none"): {"widening"},
+        ("per_item", "none"): {"widening"},
+        ("none", "per_item"): {"restrictive"},
+    }
 
 
 def test_a_collection_wide_source_with_restricting_upstream_needs_one() -> None:
@@ -594,6 +620,60 @@ async def test_an_acknowledgement_reads_what_the_source_exposes_before_the_lease
     assert reads == [(False, ["f1"]), (True, ["f2"])]
 
 
+async def test_an_acknowledgement_that_ends_a_withhold_asks_for_a_full_sync(
+    monkeypatch: pytest.MonkeyPatch, readers: list[int]
+) -> None:
+    """Fails when a native source acknowledged past its deadline is not asked for the full
+    sync that takes what its turns left unfetched while withheld, when one that was not
+    withheld is asked, or when a request that fails fails the acknowledgement that
+    landed."""
+    import contextlib
+
+    from server.knowledge.app import sources as source_ops
+
+    _gate(monkeypatch, person=True, keeping=True)
+    monkeypatch.setattr(cwa.document_rules, "require_person", lambda *_a, **_k: None)
+
+    @contextlib.asynccontextmanager
+    async def lease(*_: Any, **__: Any) -> Any:
+        yield
+
+    items = [{"type": "folder", "id": "f1", "name": "Team"}]
+    now = [_native("gdrive", items=items, ack_due_at=_PAST)]
+
+    async def fresh(*_: Any) -> KnowledgeSource:
+        return now[0]
+
+    async def nothing(*_: Any) -> None:
+        return None
+
+    asked: list[KnowledgeSource] = []
+    fail = [False]
+
+    async def request_full_sync(row: KnowledgeSource) -> None:
+        if fail[0]:
+            raise ConnectionError("store down")
+        asked.append(row)
+
+    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    monkeypatch.setattr(source_ops, "fresh_under_lease", fresh)
+    monkeypatch.setattr(source_ops, "request_full_sync", request_full_sync)
+    monkeypatch.setattr(cwa, "_write", nothing)
+    monkeypatch.setattr(cwa, "recheck", nothing)
+    assert cwa.withheld(now[0])
+    sent = (await cwa.preview(now[0], adding=False)).ack_hash
+    await cwa.acknowledge(now[0], sent=sent, rights=None)
+    [row] = asked
+    assert row.collection_wide_ack["at"] and not row.ack_due_at and not cwa.withheld(row)
+    # One due with a deadline ahead was not withheld, so its turns fetched as before.
+    now[0] = _native("gdrive", items=items, ack_due_at=_LATER)
+    await cwa.acknowledge(now[0], sent=sent, rights=None)
+    assert len(asked) == 1
+    now[0] = _native("gdrive", items=items, ack_due_at=_PAST)
+    fail[0] = True
+    await cwa.acknowledge(now[0], sent=sent, rights=None)
+
+
 # -- a grant
 
 
@@ -806,20 +886,19 @@ def test_a_due_source_is_withheld_from_its_deadline() -> None:
     """Fails when a source due an acknowledgement or a declaration still serves past its
     stored deadline, is withheld before it, or serves on a deadline that cannot be read,
     which `state` takes for one already past."""
-    past = "2026-02-01T00:00:00"
     due = _native("gdrive", ack_due_at=_LATER)
     assert cwa.state(due) == "ack_due" and not cwa.withheld(due)
     for held in (
-        _native("gdrive", ack_due_at=past),
+        _native("gdrive", ack_due_at=_PAST),
         _native("gdrive", ack_due_at="not a time"),
-        _assigned(ack_due_at=past),
-        _native("gdrive", collection_wide_ack={"at": past, "reader_count": 2}, ack_due_at=past),
+        _assigned(ack_due_at=_PAST),
+        _native("gdrive", collection_wide_ack={"at": _PAST, "reader_count": 2}, ack_due_at=_PAST),
     ):
         assert cwa.state(held) == "withheld" and cwa.withheld(held), held
     assert cwa.state(_assigned(ack_due_at=_LATER)) == "declaration_due"
     # Due with no deadline yet: it serves until a stamp pass stores one.
     assert not cwa.withheld(_native("gdrive"))
-    assert not cwa.withheld(_native("slack", ack_due_at=past))
+    assert not cwa.withheld(_native("slack", ack_due_at=_PAST))
 
 
 def test_a_worker_source_carrying_mail_takes_one_on_its_card() -> None:

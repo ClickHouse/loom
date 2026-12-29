@@ -2727,6 +2727,10 @@ class KnowledgeSourceAccessRule(BaseModel):
     # neither, and for any other source.
     upstream_rights: Literal["per_item", "none"] | None = None
     upstream_rights_at: datetime | None = None
+    # On list and inspect, of a source with `upstream_rights`: who declared it, the token
+    # subject the audit row of the update or assignment that stored it names; None when
+    # that row cannot be read.
+    upstream_rights_by: str | None = None
     # Of a source with an `acknowledgement` and `acknowledged_at`: whether a `public` grant
     # on its own collection opens it past the reader count it names; one on a collection
     # above opens only that collection. False otherwise.

@@ -1072,8 +1072,12 @@ each request compares the deadline with its clock: a native source past it is le
 its `source:` tag, and a source assigned to a worker by its copy addresses, read from the
 copy stamps, whose failure rule it shares. Neither is counted in a coverage total; a read
 names each withheld source by its name and collection in `coverage.source_withheld`, and
-nothing it holds. A withheld source's sync and decision mining start nothing new, and a
-worker's uploads of it are kept out, while its deletions apply.
+nothing it holds. A withheld source's deletions still apply and nothing new is stored or
+mined: a native source's sync turns still list it and retire what its upstream dropped,
+but leave each new or changed item unfetched (`sync_item`) and write nothing
+(`write_document`), and derive no links; a worker's uploads of it are kept out while its
+deletions apply; decision mining starts nothing. An acknowledgement that ends the
+withhold of a native source asks for a full sync, which fetches what changed meanwhile.
 
 ### A paused source
 

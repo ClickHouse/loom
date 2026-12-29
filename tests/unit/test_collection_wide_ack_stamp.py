@@ -80,7 +80,7 @@ class _Registry:
         monkeypatch.setattr(settings, "knowledge_collection_wide_ack_alert_days", 3)
 
     async def _page(
-        self, *, stamped: bool, after: tuple[str, str, str], limit: int
+        self, *, stamped: bool, after: tuple[str, str, str], limit: int, ch: Any = None
     ) -> list[KnowledgeSource]:
         self.pages.append((stamped, after))
         found = sorted(
@@ -330,6 +330,74 @@ def test_a_failed_stamp_is_counted_and_the_others_go_on(monkeypatch: pytest.Monk
     result = _pass()
     assert (result.stamped, result.failed) == (1, 1)
     assert [r.name for r in registry.written] == ["b"]
+
+
+def test_a_failed_page_read_stops_the_stamps_where_they_got_to_and_still_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a page read that fails loses the place the stamps reached, is not
+    reported cut, or skips the count, so a read that fails every pass silences the
+    alert."""
+    registry = _Registry(
+        monkeypatch,
+        [
+            *(_native(name) for name in ("a", "b", "c")),
+            _native("past", ack_due_at=(utc_now() - timedelta(days=1)).isoformat()),
+        ],
+    )
+    page = registry._page
+
+    async def failing(**kw: Any) -> list[KnowledgeSource]:
+        if not kw["stamped"] and kw["after"] != START:
+            raise ConnectionError("store down")
+        return await page(**kw)
+
+    monkeypatch.setattr(cwa.store, "collection_wide_page", failing)
+    result = _pass()
+    assert result == cwa.StampPass(stamped=2, cut=True, withheld=1, after=("acme", "docs", "b"))
+    assert [r.name for r in registry.written] == ["a", "b"]
+
+
+def test_a_failed_count_keeps_the_stamps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a count that fails drops what the stamps did or raises out of the
+    pass."""
+    registry = _Registry(monkeypatch, [_native("wiki")])
+    page = registry._page
+
+    async def failing(**kw: Any) -> list[KnowledgeSource]:
+        if kw["stamped"]:
+            raise ConnectionError("store down")
+        return await page(**kw)
+
+    monkeypatch.setattr(cwa.store, "collection_wide_page", failing)
+    assert _pass() == cwa.StampPass(stamped=1)
+    assert [r.name for r in registry.written] == ["wiki"]
+
+
+def test_a_namespace_whose_cards_cannot_be_read_is_left_for_the_next_round(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a namespace whose cards cannot be read stops the pass, stamps a source
+    whose due state its card decides, is not counted as one failure, or holds the cursor,
+    so the namespaces after it are never stamped."""
+    registry = _Registry(
+        monkeypatch,
+        [
+            replace(_assigned("open", upstream_rights={"value": "none"}), namespace="a"),
+            replace(_native("wiki"), namespace="a"),
+            replace(_native("wiki"), namespace="b"),
+        ],
+    )
+    read_mail = registry._read_mail
+
+    async def failing(org: str, namespace: str, keys: list[tuple[str, str]]) -> Any:
+        if namespace == "a":
+            raise ConnectionError("store down")
+        return await read_mail(org, namespace, keys)
+
+    monkeypatch.setattr(cwa.catalog_store, "read_mail", failing)
+    assert _pass() == cwa.StampPass(stamped=1, failed=1)
+    assert [(r.namespace, r.name) for r in registry.written] == [("b", "wiki")]
 
 
 def test_the_pass_counts_the_sources_due_soon_and_withheld(

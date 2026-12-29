@@ -1665,20 +1665,23 @@ def test_sources_past_or_near_their_acknowledgement_deadline_are_a_warning(
 ) -> None:
     """Fails when a source withheld past its acknowledgement deadline, or one due within
     the stored alert window, passes unnoticed, when a deadline beyond the window warns,
-    when a source that takes no acknowledgement counts, or when a failed read crashes the
-    doctor."""
+    when a source that takes no acknowledgement, or one of an org the registry refuses
+    work for, counts, when the line does not name the days it applied, or when a failed
+    read, or a registry that cannot be read, crashes the doctor or passes."""
     from datetime import timedelta
 
     from server.cli import doctor
+    from server.core import org_registry
     from server.core.datetimes import utc_now
     from server.knowledge.domain.sources import KnowledgeSource
     from server.knowledge.store import sources as source_store
     from server.settings import ACK_ALERT_DAYS_SETTING
 
-    def due(name: str, days: float, kind: str = "gdrive") -> KnowledgeSource:
-        at = (utc_now() + timedelta(days=days)).isoformat()
+    now = utc_now()
+
+    def due(name: str, days: float, kind: str = "gdrive", org: str = "acme") -> KnowledgeSource:
         return KnowledgeSource(
-            org="acme",
+            org=org,
             namespace="docs",
             name=name,
             kind=kind,
@@ -1686,33 +1689,44 @@ def test_sources_past_or_near_their_acknowledgement_deadline_are_a_warning(
             config={},
             items=[{"type": "folder", "id": "f1"}],
             credential_mode="shared",
-            ack_due_at=at,
+            ack_due_at=(now + timedelta(days=days)).isoformat(),
         )
 
     rows: list[Any] = []
+    refused: list[list[str] | None] = [["held"]]
 
     async def page(*, stamped: bool, after: Any, limit: int, **_k: Any) -> list[Any]:
         assert stamped
-        if isinstance(rows, BaseException):
-            raise rows
         return list(rows) if after == ("", "", "") else []
 
+    async def work_refused() -> list[str] | None:
+        return refused[0]
+
     monkeypatch.setattr(source_store, "collection_wide_page", page)
+    monkeypatch.setattr(org_registry, "work_refused", work_refused)
+    monkeypatch.setattr(org_registry, "takes_work", lambda org, out: org not in (out or ()))
     assert doctor._doctor_collection_wide_ack_check()[1] == doctor.PASS
-    rows[:] = [due("far", 10), due("slack", -1, kind="slack")]
+    rows[:] = [due("far", 10), due("slack", -1, kind="slack"), due("paused", -1, org="held")]
     capped_count["stored"] = {(ACK_ALERT_DAYS_SETTING,): 3}
     assert doctor._doctor_collection_wide_ack_check()[1] == doctor.PASS
-    rows[:] = [due("past", -1), due("near", 2), due("far", 10)]
+    rows[:] = [due("past", -1), due("near", 2), due("far", 10), due("paused", -1, org="held")]
     name, grade, detail = doctor._doctor_collection_wide_ack_check()
     assert (name, grade) == ("collection_wide_ack", doctor.WARN)
     assert detail.startswith("1 source(s) read by every reader")
-    assert "and 1 are due within" in detail and "--kind acknowledgement_due" in detail
+    assert f"and 1 are due within 3 days ({ACK_ALERT_DAYS_SETTING})" in detail
+    assert "--kind acknowledgement_due" in detail
     capped_count["stored"] = {(ACK_ALERT_DAYS_SETTING,): 30}
-    assert "and 2 are due within" in doctor._doctor_collection_wide_ack_check()[2]
+    assert "and 2 are due within 30 days" in doctor._doctor_collection_wide_ack_check()[2]
+
+    refused[0] = None
+    name, grade, detail = doctor._doctor_collection_wide_ack_check()
+    assert (name, grade) == ("collection_wide_ack", doctor.WARN)
+    assert detail.startswith("not checked: BackendUnavailableError"), detail
 
     async def broken(**_k: Any) -> list[Any]:
         raise ConnectionRefusedError("refused")
 
+    refused[0] = []
     monkeypatch.setattr(source_store, "collection_wide_page", broken)
     assert doctor._doctor_collection_wide_ack_check() == (
         "collection_wide_ack",

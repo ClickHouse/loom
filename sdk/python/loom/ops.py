@@ -30329,6 +30329,7 @@ class KnowledgeSourceAccessRule(TypedDict, total=False):
     acknowledgement_due_at: NotRequired[Optional[str]]
     upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
     upstream_rights_at: NotRequired[Optional[str]]
+    upstream_rights_by: NotRequired[Optional[str]]
     public_grant: NotRequired[bool]
 
 

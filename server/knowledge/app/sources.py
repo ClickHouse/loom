@@ -1513,6 +1513,61 @@ async def _fill_public_grant(
             rule.public_grant = True
 
 
+# The calls that store a declaration of a source's upstream rights, whose audit rows name
+# who made it (`source_update_audit_subject`, `worker_assign_audit_subject`).
+_DECLARING_OPS = ("knowledge.source.update", "knowledge.source.worker_assign")
+# A declaration's audit row is written once its call answers: read from a moment before
+# the stored time, so a clock step never misses it.
+_DECLARED_SLACK = timedelta(seconds=1)
+
+
+async def _fill_declared_by(
+    org: str, namespace: str, named: Iterable[tuple[str, KnowledgeSourceAccessRule | None]]
+) -> None:
+    """Set `upstream_rights_by` on each rule of `named`, (source name, rule) of sources of
+    `namespace`, that states a declaration: who made it, the actor of the first audit row
+    of a call that declared that value for the source from the declaration's stored time
+    on (`_DECLARING_OPS`), so a call that sent the value again names no one new. One read
+    of the namespace's audit rows from the earliest declaration on, none when no rule
+    states one. A row the audit log never got, or a read that fails, leaves it None: who
+    declared is shown when it can be read, and list and inspect answer without it."""
+    declared = {
+        name: (rule, rule.upstream_rights_at - _DECLARED_SLACK)
+        for name, rule in named
+        if rule is not None and rule.upstream_rights and rule.upstream_rights_at is not None
+    }
+    if not declared:
+        return
+    since = min(at for _, at in declared.values())
+    try:
+        rows = await store.declarations(
+            org, namespace, declared, events=_DECLARING_OPS, since=since
+        )
+    except Exception as e:  # noqa: BLE001 — who declared is shown when read; the answer stands
+        log.warning("source declarations' audit rows not read: %s", type(e).__name__)
+        return
+    for name, (rule, at) in declared.items():
+        rule.upstream_rights_by = next(
+            (
+                row.actor
+                for row in rows
+                if row.name == name and row.value == rule.upstream_rights and row.at >= at
+            ),
+            None,
+        )
+
+
+async def _fill_rules(
+    org: str, namespace: str, named: Sequence[tuple[str, KnowledgeSourceAccessRule | None]]
+) -> None:
+    """Fill the access rules of `named`, (source name, rule) of sources of `namespace`,
+    with what the registry row they were computed from does not hold: the `public` grant
+    that opens an acknowledged source (`_fill_public_grant`) and who made each declaration
+    of upstream rights (`_fill_declared_by`)."""
+    await _fill_public_grant(org, namespace, (rule for _, rule in named))
+    await _fill_declared_by(org, namespace, named)
+
+
 def _assignment(
     src: KnowledgeSource, detail: dict[str, Any]
 ) -> tuple[dict[str, Any], AssignedSourceConfig | None]:
@@ -2394,9 +2449,10 @@ async def _list_answer(
     now: datetime,
 ) -> KnowledgeSourceListOutput:
     """The list's answer around its filled `entries`: the `public` grant that opens an
-    acknowledged source, the revocations of sources it does not hold, its copy counts, and
-    what the namespace accepts and offers the caller."""
-    await _fill_public_grant(input.org, input.namespace, (e.access_rule for e in entries))
+    acknowledged source, who made each declaration of upstream rights, the revocations of
+    sources it does not hold, its copy counts, and what the namespace accepts and offers
+    the caller."""
+    await _fill_rules(input.org, input.namespace, [(e.name, e.access_rule) for e in entries])
     revoked = await _unlisted_revocations(input.org, input.namespace, found, viewer)
     accepts = await place_refusal(input.org, input.namespace) is None
     self_service = bool(settings.knowledge_source_self_service_enabled)
@@ -3039,7 +3095,7 @@ async def handle_knowledge_source_inspect(
             **await _boards_shown(src, details=details),
             **shown,
         )
-        await _fill_public_grant(src.org, src.namespace, [output.access_rule])
+        await _fill_rules(src.org, src.namespace, [(src.name, output.access_rule)])
         if output.sync.copies_withheld is not None:
             output.sync.copies_withheld = await store.count_assigned_copies(
                 src.org, src.namespace, src.source_id
@@ -8580,6 +8636,9 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
     # request's row names them too.
     paused: dict[str, Any] = {} if input.paused is None else {"paused": input.paused}
     paused |= _option_audit(input) | _update_tier_audit(input, response)
+    if input.upstream_rights is not None and not input.dry_run:
+        # The declaration stored, a value: the source card names who made it from this row.
+        paused["upstream_rights"] = input.upstream_rights
     if input.unfurl is not None:  # how many hosts, never which or the key patterns
         paused["unfurl_hosts"] = len(input.unfurl.hosts)
     if input.recheck_after_s is not None:

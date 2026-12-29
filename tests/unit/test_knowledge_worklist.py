@@ -10,14 +10,14 @@ channels waiting for their notice: one entry a channel, the longest waiting firs
 channel a confirmation settled left out before the next turn. Its lister of the observed
 sources where people wait to be listed: one entry a source, the longest waiting first,
 naming the cadence that lists everyone and no person. Its listers of the sources due an
-acknowledgement or a declaration: one entry a source, the earliest deadline first. The statements run against
-ClickHouse in tests/integration/test_namespace_worklist.py."""
+acknowledgement or a declaration: one entry a source, the earliest deadline first. The
+statements run against ClickHouse in tests/integration/test_namespace_worklist.py."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -1079,18 +1079,24 @@ def test_due_sources_are_the_earliest_deadline_first_by_what_they_lack(
     with those holding none last, when a worker source due a declaration is listed among
     them or one due an acknowledgement among the declarations, when a label does not name
     the deadline as the entry's state reads it, or when the limit cuts the count."""
+    now = datetime(2026, 6, 1, tzinfo=UTC)
+    monkeypatch.setattr(knowledge_worklist.collection_wide_ack, "utc_now", lambda: now)
+
+    def at(days: int) -> str:
+        return (now + timedelta(days=days)).isoformat()
+
     worker = {
         "credential_mode": "worker",
         "worker_subject": "sa:o:reader",
         "worker_history": WorkerSourceHistory("", "mcp", "{}", "[]", "{}"),
     }
     sources = [
-        _due("late", ack_due_at="2999-06-01T00:00:00+00:00"),
+        _due("late", ack_due_at=at(20)),
         _due("none"),
-        _due("early", ack_due_at="2999-01-01T00:00:00+00:00"),
-        _due("past", ack_due_at="2026-01-01T00:00:00+00:00"),
+        _due("early", ack_due_at=at(2)),
+        _due("past", ack_due_at=at(-3)),
         _due("done", collection_wide_ack={"at": WAITED, "reader_count": 2}),
-        _due("notes", kind="mcp", ack_due_at="2999-03-01T00:00:00+00:00", **worker),
+        _due("notes", kind="mcp", ack_due_at=at(9), **worker),
     ]
 
     async def listed(org: str, namespace: str) -> list[KnowledgeSource]:
@@ -1100,14 +1106,14 @@ def test_due_sources_are_the_earliest_deadline_first_by_what_they_lack(
     total, capped, acks = asyncio.run(knowledge_worklist.acknowledgements_due("o", "n", 10, ADMIN))
     assert (total, capped) == (4, False)
     assert [(e.target_key, e.kind, e.state, e.label) for e in acks] == [
-        ("past", "acknowledgement_due", "withheld", "withheld since 2026-01-01 00:00 UTC"),
-        ("early", "acknowledgement_due", "ack_due", "due by 2999-01-01 00:00 UTC, then withheld"),
-        ("late", "acknowledgement_due", "ack_due", "due by 2999-06-01 00:00 UTC, then withheld"),
+        ("past", "acknowledgement_due", "withheld", "withheld since 2026-05-29 00:00 UTC"),
+        ("early", "acknowledgement_due", "ack_due", "due by 2026-06-03 00:00 UTC, then withheld"),
+        ("late", "acknowledgement_due", "ack_due", "due by 2026-06-21 00:00 UTC, then withheld"),
         (
             "none",
             "acknowledgement_due",
             "ack_due",
-            "due, its deadline set by the next retirement pass",
+            "due; its deadline is set once every server keeps acknowledgements",
         ),
     ]
     assert {e.waiting_since for e in acks} == {datetime.fromisoformat(WAITED).replace(tzinfo=None)}
@@ -1118,7 +1124,7 @@ def test_due_sources_are_the_earliest_deadline_first_by_what_they_lack(
             "notes",
             "declaration_due",
             "declaration_due",
-            "due by 2999-03-01 00:00 UTC, then withheld",
+            "due by 2026-06-10 00:00 UTC, then withheld",
         )
     ]
     total, _, page = asyncio.run(knowledge_worklist.acknowledgements_due("o", "n", 2, ADMIN))

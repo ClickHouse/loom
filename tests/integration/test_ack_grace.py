@@ -8,13 +8,18 @@ second pass changes nothing. Until the deadline a source serves, its card names 
 that deadline and its collection's worklist lists it; with the clock moved past it, it
 serves nothing, a reader's search names it in `coverage.source_withheld` and nothing it
 holds, and its card and worklist entry say withheld, after a restart too. Two replicas'
-passes run together store one deadline, which each answers. A worker source past the
-deadline of its declaration is refused one over MCP, and serves again once a person
-declares it over HTTP, its card showing the declaration and when it was made.
+passes run together store one deadline, which each answers. An update that touches neither
+a source's access nor its declaration is taken before the deadline and after it. A
+withheld native source's sync turn still removes the copy of a file deleted upstream and
+fetches nothing added or changed, and the acknowledgement that ends the withhold asks for
+the full sync that takes them. A worker source past the deadline of its declaration is
+refused one over MCP, and serves again once an admin of its collection who did not assign
+it declares it over HTTP, its card showing the declaration, who made it and when.
 
 A defect these fail on: a deadline each process computes for itself, or one a pass moves
 again; a stamp that waits for the source sync; a source served past its deadline, or one
-withheld before it; a note that names a document or its text; and a declaration of `none`
+withheld before it; a note that names a document or its text; a withheld source that keeps
+a copy its upstream deleted, or fetches past its deadline; and a declaration of `none`
 that lands where no person makes it.
 """
 
@@ -32,10 +37,17 @@ from typing import Any
 import httpx
 import pytest
 
+from server.clients import gdrive
 from server.code.app.index.pass_budget import PassBudget
 from server.core import instances, org_registry
 from server.core.ch import own_write_reads, set_query_tag
-from server.knowledge.app import collection_wide_ack, copy_freshness, source_retirements
+from server.core.secrets_at_rest import seal
+from server.knowledge.app import (
+    collection_wide_ack,
+    copy_freshness,
+    source_retirements,
+    source_sync,
+)
 from server.knowledge.domain import exposure
 from server.knowledge.domain.assigned_source import (
     AssignedItem,
@@ -47,17 +59,23 @@ from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
 )
-from server.knowledge.store import sources
+from server.knowledge.store import documents, sources
 from server.settings import settings
 from tests.integration import _in_process
 from tests.integration._mirrored_copy import document
 from tests.integration._resources import unique_org
+from tests.integration._sources import ATTESTED
 
 NS = "handbook"
 LEDGER, NOTES = "ledger", "notes"
 WORD = "quarrystone"
 DOC = "kb/quarry-ledger.md"
 ADMIN = "ana@example.com"
+# An admin of the collection who did not assign its worker source.
+OTHER_ADMIN = "cy@example.com"
+# The shared folder the synced ledger reads, and a service account key its credential seals.
+FOLDER = "1QuArRyLeDgErFoLdEr"
+KEY = '{"type": "service_account", "client_email": "a@b", "private_key": "k"}'
 
 
 @pytest.fixture(autouse=True)
@@ -155,6 +173,15 @@ class _World:
         answer = await self.op(self.admin, "namespace.worklist", kinds=[kind])
         return [(e["target_key"], e["state"]) for e in answer["entries"] if e["kind"] == kind]
 
+    async def declarer(self, name: str) -> str | None:
+        """Who the card names as the maker of the source's declaration, once the audit row
+        of the call that stored it lands: a call's audit row is written after it answers."""
+        for _ in range(50):
+            if by := (await self.rule(name)).get("upstream_rights_by"):
+                return str(by)
+            await asyncio.sleep(0.2)
+        return None
+
     async def searched(self) -> dict[str, Any]:
         """A reader's search for the ledger's text, as the next request reads the gate."""
         copy_freshness.reset()
@@ -223,6 +250,78 @@ async def _assigned(org: str) -> None:
     )
     assert collection_wide_ack.state(row) == "declaration_due" and not row.ack_due_at
     await sources.insert_assigned_source(row)
+
+
+def _file_uri(file_id: str) -> str:
+    return f"https://docs.example.com/document/d/{file_id}/edit"
+
+
+class _Drive:
+    """The synced ledger's shared folder upstream, every answer written here: its files by
+    id, each (modified time, text), and the ids whose text a turn fetched."""
+
+    def __init__(self, files: dict[str, tuple[str, str]]) -> None:
+        self.files = files
+        self.fetched: list[str] = []
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == f"/drive/v3/files/{FOLDER}":
+            return httpx.Response(200, json={"mimeType": "application/vnd.google-apps.folder"})
+        if path == "/drive/v3/files":
+            # Every listing gets every file, whatever its query asks for.
+            listed = [
+                {
+                    "id": file_id,
+                    "name": f"Ledger {file_id[:8]}",
+                    "mimeType": "application/vnd.google-apps.document",
+                    "modifiedTime": modified,
+                    "webViewLink": _file_uri(file_id),
+                }
+                for file_id, (modified, _) in self.files.items()
+            ]
+            return httpx.Response(200, json={"files": listed})
+        if path.endswith("/export"):
+            file_id = path.split("/")[-2]
+            self.fetched.append(file_id)
+            if file_id in self.files:
+                return httpx.Response(200, text=self.files[file_id][1])
+        return httpx.Response(404)
+
+
+async def _synced_native(org: str) -> KnowledgeSource:
+    """The native source LEDGER of NS over the shared folder FOLDER, read by every reader
+    of it through its own credential, stored as a build before the upgrade stored it: due
+    an acknowledgement it does not hold, with no deadline."""
+    src = KnowledgeSource(
+        org=org,
+        namespace=NS,
+        name=LEDGER,
+        kind="gdrive",
+        source_id=str(uuid.uuid4()),
+        created_at=datetime.now(UTC).replace(microsecond=0) - timedelta(days=1),
+        items=[{"type": "folder", "id": FOLDER}],
+        credential_enc=seal("knowledge_sources.credential", KEY),
+        kind_options=ATTESTED,
+        active=True,
+    )
+    assert collection_wide_ack.state(src) == "ack_due" and not src.ack_due_at
+    await sources.insert_source(src)
+    return src
+
+
+async def _live(org: str, *file_ids: str) -> dict[str, str]:
+    """The text of each live copy of the files `file_ids`, by file id."""
+    uris = {_file_uri(file_id): file_id for file_id in file_ids}
+    rows = await documents.get_many_by_uris(org, NS, list(uris), own_write=True)
+    return {uris[row.source_uri]: row.content for row in rows}
+
+
+async def _sync_detail(src: KnowledgeSource) -> dict[str, Any]:
+    """The source's stored sync state detail."""
+    with own_write_reads():
+        states = await sources.read_states(src.org, NS, {src.name: src.source_id})
+    return dict(json.loads((states.get(src.name) or {}).get("detail") or "{}"))
 
 
 async def _stored(org: str, name: str) -> KnowledgeSource:
@@ -347,13 +446,87 @@ async def test_two_replicas_passes_store_one_deadline(
             assert _answered(rule["acknowledgement_due_at"]) == _at(due)
 
 
+async def test_a_withheld_source_applies_deletions_and_fetches_nothing_new(
+    monkeypatch: pytest.MonkeyPatch, mint_test_token: Any, worker_source_org: Any
+) -> None:
+    """Fails when an update that touches neither the source's access nor its declaration
+    is refused before or after the deadline; when a native source past its deadline keeps
+    the copy of a file deleted upstream, or fetches a file added or changed upstream; or
+    when the acknowledgement that ends the withhold does not ask for the full sync that
+    takes what changed meanwhile."""
+    set_query_tag("test.ack_grace")
+    org = worker_source_org(unique_org("ack-grace-sync"))
+    _upgraded(monkeypatch, org)
+    gone, kept, added = (f"1{uuid.uuid4().hex}" for _ in range(3))
+    drive = _Drive(
+        {
+            gone: ("2026-01-01T00:00:00.000Z", "The slag heap entry of the north pit."),
+            kept: ("2026-01-02T00:00:00.000Z", f"The {WORD} ledger, first count."),
+        }
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(drive.answer))
+
+    async def token(_account: Any) -> str:
+        return "tok"
+
+    monkeypatch.setattr(gdrive, "access_token", token)
+    monkeypatch.setattr(gdrive, "get_client", lambda: client)
+    try:
+        async with _in_process.served(monkeypatch) as http:
+            w = _World(http, org, mint_test_token)
+            src = await _synced_native(org)
+            first = await source_sync.run_sync(org=org, namespace=NS, only=LEDGER, full=True)
+            assert (first.changed, first.failed) == (2, 0), first.errors
+            await source_retirements.run_once()
+            due = (await _stored(org, LEDGER)).ack_due_at
+            assert due
+            # A schedule change, before the deadline and after it.
+            await w.op(w.admin, "knowledge.source.update", name=LEDGER, paused=True)
+            assert (await _stored(org, LEDGER)).paused
+            _clock_past(monkeypatch, due)
+            await w.op(w.admin, "knowledge.source.update", name=LEDGER, paused=False)
+            held = await _stored(org, LEDGER)
+            assert not held.paused and held.ack_due_at == due
+            assert (await w.rule(LEDGER))["acknowledgement"] == "withheld"
+
+            # Deleted, changed and added upstream while withheld.
+            drive.files = {
+                kept: ("2026-01-05T00:00:00.000Z", f"The {WORD} ledger, second count."),
+                added: ("2026-01-06T00:00:00.000Z", f"The {WORD} ledger of the west pit."),
+            }
+            drive.fetched.clear()
+            turn = await source_sync.run_sync(org=org, namespace=NS, only=LEDGER, full=True)
+            assert (turn.removed, turn.changed, turn.failed) == (1, 0, 0), turn.errors
+            assert drive.fetched == []
+            live = await _live(org, gone, kept, added)
+            assert list(live) == [kept] and "first count" in live[kept]
+
+            shown = await w.op(w.admin, "knowledge.source.update", name=LEDGER, dry_run=True)
+            await w.op(
+                w.admin,
+                "knowledge.source.update",
+                name=LEDGER,
+                collection_wide_ack=shown["ack_hash"],
+            )
+            assert (await w.rule(LEDGER))["acknowledgement"] == "ok"
+            detail = await _sync_detail(src)
+            assert detail.get("full") is True and detail.get("requested_at"), detail
+            after = await source_sync.run_sync(org=org, namespace=NS, only=LEDGER)
+            assert (after.changed, after.failed) == (2, 0), after.errors
+            assert sorted(drive.fetched) == sorted([kept, added])
+            live = await _live(org, gone, kept, added)
+            assert sorted(live) == sorted([kept, added]) and "second count" in live[kept]
+    finally:
+        await client.aclose()
+
+
 async def test_a_worker_source_due_a_declaration_takes_it_from_a_person_over_http(
     monkeypatch: pytest.MonkeyPatch, mint_test_token: Any, worker_source_org: Any
 ) -> None:
     """Fails when a worker source past the deadline of its declaration is declared over
-    MCP, where no person declares, when a person's declaration over HTTP leaves it
-    withheld or due, or when its card does not show the declaration and when it was
-    made."""
+    MCP, where no person declares, when the declaration over HTTP of an admin of its
+    collection who did not assign it is refused or leaves it withheld or due, or when its
+    card does not show the declaration, who made it and when."""
     set_query_tag("test.ack_grace")
     org = worker_source_org(unique_org("ack-grace-declare"))
     _upgraded(monkeypatch, org)
@@ -373,11 +546,13 @@ async def test_a_worker_source_due_a_declaration_takes_it_from_a_person_over_htt
         held = await _stored(org, NOTES)
         assert (held.upstream_rights, held.ack_due_at) == ({}, due)
 
-        await w.op(w.admin, "knowledge.source.update", name=NOTES, upstream_rights="none")
+        other = w.token(OTHER_ADMIN, "admin", "writer")
+        await w.op(other, "knowledge.source.update", name=NOTES, upstream_rights="none")
         held = await _stored(org, NOTES)
         assert held.upstream_rights["value"] == "none" and held.ack_due_at == ""
         rule = await w.rule(NOTES)
         assert (rule.get("acknowledgement"), rule["upstream_rights"]) == (None, "none")
         assert _answered(rule["upstream_rights_at"]) == _at(held.upstream_rights["at"])
+        assert await w.declarer(NOTES) == OTHER_ADMIN
         assert not _named(await w.searched())
         assert await w.due("declaration_due") == []

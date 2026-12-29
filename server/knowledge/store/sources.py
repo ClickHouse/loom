@@ -803,6 +803,57 @@ async def ack_due_in(
     return [_source(r) for r in rows]
 
 
+# not a setting: the audit rows one read of the declarations of a namespace's sources takes
+DECLARATION_ROWS = 1000
+
+
+class Declared(NamedTuple):
+    """An audit row of a call that declared a source's upstream rights: the source's name,
+    the value declared, when and by whom."""
+
+    name: str
+    value: str
+    at: datetime
+    actor: str
+
+
+async def declarations(
+    org: str,
+    namespace: str,
+    names: Collection[str],
+    *,
+    events: Collection[str],
+    since: datetime,
+    ch: _CHClient | None = None,
+) -> list[Declared]:
+    """The audit rows of `namespace` of the calls `events` names that declared the
+    upstream rights of one of `names`, from `since` on, oldest first, `DECLARATION_ROWS`
+    at most. One statement over the audit log's `(org, namespace, event_type, ts)` key,
+    its months from `since`'s on."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT JSONExtractString(subject, 'name') AS source_name, "
+        "JSONExtractString(subject, 'upstream_rights') AS declared, ts, actor "
+        "FROM loom.audit_log "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND event_type IN {events:Array(String)} "
+        "AND ts >= fromUnixTimestamp64Milli({since:Int64}) "
+        "AND JSONExtractString(subject, 'name') IN {names:Array(String)} "
+        "AND JSONExtractString(subject, 'upstream_rights') != '' "
+        "ORDER BY ts LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "events": sorted(events),
+            "since": int(as_aware_utc(since).timestamp() * 1000),
+            "names": sorted(names),
+            "limit": DECLARATION_ROWS,
+        },
+    )
+    return [
+        Declared(r["source_name"], r["declared"], as_aware_utc(r["ts"]), r["actor"]) for r in rows
+    ]
+
+
 async def active_with_access(
     org: str, access: str, *, ch: _CHClient | None = None
 ) -> list[KnowledgeSource]:

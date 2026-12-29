@@ -640,11 +640,15 @@ async def test_an_assigned_source_past_its_acknowledgement_deadline_is_withheld_
     assert held.ack_sources == {("docs", "past")} and held.namespaces == {"docs"}
     assert held.hides_address("docs", assigned_source.assigned_uri(ONE, "doc-1"), tags=())
     assert not held.hides_address("docs", assigned_source.assigned_uri(TWO, "doc-1"), tags=())
-    rows = [
-        {"namespace": "docs", "source_uri": assigned_source.assigned_uri(ONE, "doc-1")},
-        {"namespace": "docs", "source_uri": "wiki:page"},
-    ]
-    assert held.counted(rows) == [rows[1]]
+    # A counted statement neither counts nor reads them: its WHERE leaves them out.
+    params: dict[str, Any] = {}
+    assert held.held_sql(params)[0] == "0"
+    where = held.counted_where(["scope"], params)
+    assert where[0] == "scope" and where[1].startswith("NOT (")
+    assert "{wh_acked:Array(Tuple(String, String))}" in where[1]
+    assert params["wh_acked"] == [("docs", ONE)] and "wh_pairs" not in params
+    # With no such source the WHERE is the scope alone.
+    assert copy_freshness.Withheld().counted_where(["scope"], {}) == ["scope"]
 
 
 def _called(tree: ast.AST) -> set[str]:

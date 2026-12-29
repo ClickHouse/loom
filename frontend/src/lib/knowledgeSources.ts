@@ -470,6 +470,9 @@ export interface AccessRule {
    *  when it was made; null while it has none. */
   upstream_rights?: "per_item" | "none" | null;
   upstream_rights_at?: string | null;
+  /** On list and inspect, of a declared source: who declared it, the token subject the
+   *  audit row of the call that stored it names; null when that row cannot be read. */
+  upstream_rights_by?: string | null;
   /** On list and inspect, of a source that takes an acknowledgement: a `public` grant
    *  opens its collection past any reader count. */
   public_grant?: boolean;

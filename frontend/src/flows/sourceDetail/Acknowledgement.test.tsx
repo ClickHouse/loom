@@ -103,9 +103,16 @@ describe("Acknowledgement", () => {
     expect(screen.queryByRole("button", { name: "Renew" })).toBeNull();
   });
 
-  // Fails when a worker source's declaration is not shown with when it was made.
-  it("shows a worker source's declaration and when", () => {
-    card({ ...WIDE, upstream_rights: "per_item", upstream_rights_at: AT }, false, vi.fn(), true);
+  // Fails when a worker source's declaration is not shown with who made it and when, or
+  // names someone when the audit row that names them could not be read.
+  it("shows a worker source's declaration, who made it and when", () => {
+    const declared: AccessRule = { ...WIDE, upstream_rights: "none", upstream_rights_at: AT };
+    card({ ...declared, upstream_rights_by: "ana@example.com" }, false, vi.fn(), true);
+    expect(
+      screen.getByText(`Upstream rights: not restricted per item, declared by ana@example.com ${listTimeTitle(AT)}`),
+    ).toBeInTheDocument();
+    cleanup();
+    card({ ...declared, upstream_rights: "per_item" }, false, vi.fn(), true);
     expect(screen.getByText(`Upstream rights: restricted per item, declared ${listTimeTitle(AT)}`)).toBeInTheDocument();
   });
 

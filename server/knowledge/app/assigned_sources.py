@@ -1374,8 +1374,9 @@ def worker_assign_audit_subject(
 ) -> dict[str, Any]:
     """Which source was assigned to whom and whether a row was written; the items and
     the connection stay in the registry. `access`, `permission_lag_bound_s`,
-    `discover_org_wide`, `identity_stream`, `identity_kind`, `derived` and `mine_decisions`
-    are named only when the call sent them: a call that leaves one out keeps the held
+    `discover_org_wide`, `identity_stream`, `identity_kind`, `derived`, `mine_decisions`
+    and `upstream_rights` (whose row the source card names its declarer from) are named
+    only when the call sent them: a call that leaves one out keeps the held
     source's value, which the registry, the card or the controls hold, but a new source's
     `mine_decisions` is named as its default stored it; of a sent `owner_webhook`, whether
     it names a webhook; of the mail fields, the shape, how many mailboxes, attestations and
@@ -1392,6 +1393,7 @@ def worker_assign_audit_subject(
             "identity_kind",
             "derived",
             "mine_decisions",
+            "upstream_rights",
         )
         if (value := getattr(input, field)) is not None
     }

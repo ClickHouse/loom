@@ -264,9 +264,9 @@ const KINDS: Record<string, KindSpec> = {
     }),
     stateWords: decisionState,
   },
+  declaration_due: dueSource("Sources due a declaration", "declare the upstream rights of"),
   // A person who left with open decisions they own, named by the entry's label: the
   // Decisions tab filtered to every decision whose owner left.
-  declaration_due: dueSource("Sources due a declaration", "declare the upstream rights of"),
   decision_owner_inactive: {
     label: "Decisions whose owner left",
     link: (e) => ({

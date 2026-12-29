@@ -14631,6 +14631,7 @@ type KnowledgeSourceAccessRule struct {
 	AcknowledgementDueAt Optional[string] `json:"acknowledgement_due_at,omitempty"`
 	UpstreamRights       Optional[string] `json:"upstream_rights,omitempty"`
 	UpstreamRightsAt     Optional[string] `json:"upstream_rights_at,omitempty"`
+	UpstreamRightsBy     Optional[string] `json:"upstream_rights_by,omitempty"`
 	PublicGrant          *bool            `json:"public_grant,omitempty"`
 }
 

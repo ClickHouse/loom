@@ -5,6 +5,7 @@ import { Alert, MetaRow } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { humanizeError } from "../../lib/errorWords";
 import { listTimeTitle } from "../../lib/format";
+import { actorName } from "../../lib/grantSubject";
 import { type AccessRule, readerPolicyShort, renewMessage } from "../../lib/knowledgeSources";
 
 /**
@@ -14,7 +15,8 @@ import { type AccessRule, readerPolicyShort, renewMessage } from "../../lib/know
  * and the confirm sends its hash as `collection_wide_ack`, which stores the
  * acknowledgement at today's count. A worker source that has not declared its upstream's
  * rights says so, and where: its assigner's Edit assignment, which then asks for the
- * acknowledgement the declaration needs; one that has shows its declaration and when.
+ * acknowledgement the declaration needs; one that has shows its declaration, who made it
+ * and when.
  * A due source names its deadline, and one past it is withheld: a banner every reader
  * sees says it serves nothing until an admin acts. Any other source shows no row.
  */
@@ -89,12 +91,13 @@ function withheldWords(rule: AccessRule, undeclared: boolean): string {
   return `Withheld${since}: it serves nothing and syncs nothing new until ${act}.`;
 }
 
-/** The declaration a worker source holds and when it was made; "" for none. */
+/** The declaration a worker source holds, who made it and when; "" for none. */
 function declarationWords(rule: AccessRule): string {
   if (!rule.upstream_rights) return "";
   const what = rule.upstream_rights === "per_item" ? "restricted per item" : "not restricted per item";
-  const at = rule.upstream_rights_at ? `, declared ${listTimeTitle(rule.upstream_rights_at)}` : "";
-  return `Upstream rights: ${what}${at}`;
+  const by = rule.upstream_rights_by ? ` by ${actorName(rule.upstream_rights_by)}` : "";
+  const at = rule.upstream_rights_at ? ` ${listTimeTitle(rule.upstream_rights_at)}` : "";
+  return by || at ? `Upstream rights: ${what}, declared${by}${at}` : `Upstream rights: ${what}`;
 }
 
 // A worker source with no declaration: its assigner declares it in Edit assignment.

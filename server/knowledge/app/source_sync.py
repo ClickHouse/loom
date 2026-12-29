@@ -549,6 +549,10 @@ class TurnResult:
     addresses_touched: set[str] = field(default_factory=set)
     # New files held back past the room.
     held: int = 0
+    # Listed items new or changed upstream that a turn of a source withheld for an
+    # acknowledgement or a declaration past its deadline left unfetched (`sync_item`):
+    # the full listing the acknowledgement asks for takes them.
+    ack_held: int = 0
     # New files held back because the org holds its documents limit.
     quota_held: int = 0
     # Under the Postgres authority, the org's documents room as this turn read it once
@@ -1388,22 +1392,14 @@ async def _active(found: list[KnowledgeSource]) -> list[KnowledgeSource]:
 
 async def _usable(active: list[KnowledgeSource]) -> list[KnowledgeSource]:
     """The sources a pass syncs of those of active namespaces (`_active`): those it syncs
-    (`_syncable`) that their admin has not paused and that are not withheld for an
-    acknowledgement past its deadline (`_stopped`), judged on the registry row the pass read,
-    a slack source of private channels only while it may be read (`_readable`). A paused
-    source's freshness is judged `paused`, which the freshness gauges leave out
-    (`source_freshness.publish`), as they leave out a withheld one, and nothing of its
-    sync state changes, so its first turn after the resume, or the acknowledgement,
-    starts from its stored cursor and serves a request that waited."""
-    return [s for s in active if _syncable(s) and not _stopped(s) and await _readable(s)]
-
-
-def _stopped(src: KnowledgeSource) -> bool:
-    """Whether no turn of `src` runs: its admin paused it, or it is withheld for an
-    acknowledgement or a declaration past its deadline (`collection_wide_ack.withheld`),
-    when it syncs nothing new; its copies serve nothing meanwhile, and its first turn
-    after a person acknowledges applies the upstream's changes and deletions since."""
-    return src.paused or collection_wide_ack.withheld(src)
+    (`_syncable`) that their admin has not paused, judged on the registry row the pass
+    read, a slack source of private channels only while it may be read (`_readable`). A
+    paused source's freshness is judged `paused`, which the freshness gauges leave out
+    (`source_freshness.publish`), and nothing of its sync state changes, so its first turn
+    after the resume starts from its stored cursor and serves a request that waited. A
+    source withheld for an acknowledgement or a declaration past its deadline still turns,
+    so its deletions apply, and fetches and writes nothing new (`sync_item`)."""
+    return [s for s in active if _syncable(s) and not s.paused and await _readable(s)]
 
 
 async def _readable(src: KnowledgeSource) -> bool:
@@ -1563,12 +1559,12 @@ async def _turn_start(
     earlier, to order the turns: another copy's turn, a request or an update may have
     written since, and a turn run on the older copy would write its waits and bookkeeping
     back over them. SourceGone when the source was removed or replaced since the pass read
-    it; NotDue when its admin paused it since or it is withheld (`_stopped`), or when a
-    namespace source was turned within half the interval (`_turned_lately`) or its upstream
-    is held (`_upstream_held`), each judged on this fresh read; StartBusy when the sources
-    lease stays busy past its wait. A pass's turn of a source the request worker serves
-    clears the source's pending marker: the turn serves the request, which then starts no
-    second one."""
+    it; NotDue when its admin paused it since, or when a namespace source was turned
+    within half the interval (`_turned_lately`) or its upstream is held
+    (`_upstream_held`), each judged on this fresh read; StartBusy when the sources lease
+    stays busy past its wait. A pass's turn of a source the request worker serves clears
+    the source's pending marker: the turn serves the request, which then starts no second
+    one."""
     async with contextlib.AsyncExitStack() as held:
         try:
             await held.enter_async_context(
@@ -1582,7 +1578,7 @@ async def _turn_start(
             fresh = await _registered(src)
             if fresh is None:
                 raise SourceGone(_cursor_of(src))
-            if _stopped(fresh):
+            if fresh.paused:
                 raise NotDue(_cursor_of(src))
             state = await _due_state(src, fresh)
             marked = served(fresh) and await request_markers.read(src.org, src.namespace, src.name)
@@ -1649,10 +1645,10 @@ async def _prompt_start(src: KnowledgeSource) -> tuple[KnowledgeSource, dict[str
     copy's turn took it), and the marker stays (`wait_s`) while an erasure of the
     namespace will still run or the gap since the source's last turn has not passed.
     The marker is cleared, with no turn, when no prompt turn serves it: a source that
-    is gone, paused or withheld (`_stopped`), not shown to every reader of its namespace or
-    one of private channels that may not be read (`_readable`), an inactive namespace, a
-    state with no request, a last turn that did not end ok. A request, if there is one,
-    then stays for the pass, which serves a paused source's once it is resumed."""
+    is gone, paused, not shown to every reader of its namespace or one of private
+    channels that may not be read (`_readable`), an inactive namespace, a state with no
+    request, a last turn that did not end ok. A request, if there is one, then stays for
+    the pass, which serves a paused source's once it is resumed."""
     org, ns, name = src.org, src.namespace, src.name
     if not await request_markers.read(org, ns, name):
         raise NoPromptTurn
@@ -1664,7 +1660,7 @@ async def _prompt_start(src: KnowledgeSource) -> tuple[KnowledgeSource, dict[str
     if (
         fresh is not None
         and served(fresh)
-        and not _stopped(fresh)
+        and not fresh.paused
         and await _readable(fresh)
         and not await store.inactive_namespaces([(org, ns)])
     ):
@@ -1812,8 +1808,10 @@ async def _kind_turn(
     the pass bound leaves, a turn's waves at most: its unchanged copies whose links are
     behind, then the items whose record the source wrote that read `pending`; then its
     upstream's tenant is learned and its overlap with the other registrations of that tenant
-    counted (`overlap.after_turn`). Raises SourceGone, and `mirror_readiness.NotServing`
-    once readiness is not green (`_sync_turn`)."""
+    counted (`overlap.after_turn`). A source withheld for an acknowledgement or a
+    declaration past its deadline derives no links: its turn only lists and retires. Raises
+    SourceGone, and `mirror_readiness.NotServing` once readiness is not green
+    (`_sync_turn`)."""
     # Imported here: it builds on this module's turn types.
     from server.knowledge.app import revalidation
 
@@ -1843,7 +1841,8 @@ async def _kind_turn(
             # the source's items whose record reads pending, every turn: after the
             # revalidation pass, so this source's freshness never waits on derived
             # records, and at most a turn's waves on what the pass bound leaves.
-            await item_links_write.catch_up(src, turn.links_behind, run.budget.exhausted)
+            if not collection_wide_ack.withheld(src):
+                await item_links_write.catch_up(src, turn.links_behind, run.budget.exhausted)
             # Its upstream's tenant, and what it holds in common with the other
             # registrations of that tenant.
             await overlap.after_turn(src, state, turn, deadline=pass_end(run))
@@ -3531,7 +3530,12 @@ async def sync_item(
     `source_gate.meta_of`. Just before the fetch the gate rereads the rules when their
     version moved, so a rule saved during the turn keeps the item out (rules that cannot
     be read fail the turn). No fetch is sent once the pass bound is spent or a dependency
-    holds the turn (`_fetches_stopped`)."""
+    holds the turn (`_fetches_stopped`).
+    A source withheld for an acknowledgement or a declaration past its deadline
+    (`collection_wide_ack.withheld`) fetches and writes nothing: past the gate's check and
+    the unchanged check, a new or changed item is counted (`TurnResult.ack_held`) and left,
+    its stored copy kept, so the turn lists the source whole and still retires what the
+    upstream dropped; the full listing the acknowledgement asks for takes the items left."""
     file_id = str(f["id"])
     revision = str(f.get("modifiedTime") or "")
     turn.checks_seen.add(file_id)
@@ -3553,6 +3557,9 @@ async def sync_item(
         if prior and prior.get("links_behind"):
             turn.links_behind.append(uri)  # derived from its stored row after the listing
         return True  # unchanged: no fetch, no embedding
+    if collection_wide_ack.withheld(src):
+        turn.ack_held += 1  # nothing new while withheld: no fetch, none of the pass bound
+        return True
     if (record := turn.checks_held.get(file_id)) is not None:
         if record.get("revision") != revision:
             _forget_held(turn, file_id)  # changed upstream: handled as any changed file
@@ -4615,7 +4622,10 @@ async def write_document(
     (`screening.masking_policy`), the original is kept as the screen of the item's own
     text keeps it (`screening.quoted`), and the description is still the item's.
     ExclusionsUnreadable as `_may_write`; RulesUnreadable when the rules cannot be read;
-    SuppressionUnreadable as `discussion_writes.turn_suppressor`."""
+    SuppressionUnreadable as `discussion_writes.turn_suppressor`. False, writing nothing,
+    on every path for a source withheld past its deadline (`collection_wide_ack.withheld`)."""
+    if collection_wide_ack.withheld(src):
+        return False
     namespace, tag = home(src)
     if (strip := await source_profile.strip_for(src)) is not None:
         cut = await strip.off_loop(content)
@@ -5169,7 +5179,7 @@ def _pass_record(
             removed=turn.removed,
             unconverted=turn.unconverted,
             skipped=turn.skipped,
-            withheld=turn.held + turn.quota_held + turn.checks_held_total,
+            withheld=turn.held + turn.quota_held + turn.checks_held_total + turn.ack_held,
         ),
         hint_first=first["first_by_hint"],
         poll_first=first["first_by_poll"],

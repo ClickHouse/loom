@@ -536,13 +536,14 @@ async def _due_sources(
 
 def _due_label(state: str, due: datetime | None) -> str:
     """What an entry of a due source says of its deadline: when it was withheld, when it
-    will be, or that the next stamp pass sets one."""
+    will be, or that a stamp pass sets one, which none does before every live process
+    keeps acknowledgements."""
     if due is not None:
         when = due.strftime("%Y-%m-%d %H:%M UTC")
         return f"withheld since {when}" if state == "withheld" else f"due by {when}, then withheld"
     if state == "withheld":
         return "withheld: its deadline cannot be read"
-    return "due, its deadline set by the next retirement pass"
+    return "due; its deadline is set once every server keeps acknowledgements"
 
 
 def _waiting_label(smallest: int, ceiling: int, *, bound_helps: bool) -> str:

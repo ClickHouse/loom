@@ -360,7 +360,7 @@ class Withheld:
     audience: frozenset[str] = frozenset()
     # (namespace, source id) of each source assigned to a worker past the deadline of an
     # acknowledgement or a declaration it lacks: its copies are left out, and no statement
-    # counts them (`counted`).
+    # counts them (`counted_where`).
     held_copies: frozenset[tuple[str, str]] = frozenset()
     # (namespace, name) of each source withheld past that deadline, native or assigned:
     # what a read names to its caller, never what they hold.
@@ -390,8 +390,8 @@ class Withheld:
 
     @property
     def holds_copies(self) -> bool:
-        """Whether a copy address is left out: what a statement that counts the copies it
-        withholds counts (`counted_read`)."""
+        """Whether a copy address that a counted read counts is left out (`counted_read`):
+        the copies of a source withheld for an acknowledgement are left out uncounted."""
         return bool(self.pairs or self.unread)
 
     def needs_tags(self, namespace: str) -> bool:
@@ -466,18 +466,6 @@ class Withheld:
         whole withhold and may read what this read could not."""
         return Withheld(pairs=self.pairs, held_copies=self.held_copies)
 
-    def counted(self, rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-        """The held `rows` a statement may count: all but the copies of a source withheld
-        for an acknowledgement, which a reader is told of by the source's name alone."""
-        if not self.held_copies:
-            return list(rows)
-        return [
-            row
-            for row in rows
-            if not is_copy_address(uri := row["source_uri"])
-            or (row["namespace"], copy_source_id(uri)) not in self.held_copies
-        ]
-
     def sql(self, params: dict[str, Any]) -> str:
         """`hides_address` as a WHERE term over `namespace` and `source_uri` alone, its
         values set in `params`: the copies' term (`withheld_sql`) and, while a native
@@ -494,18 +482,26 @@ class Withheld:
 
     def held_sql(self, params: dict[str, Any]) -> tuple[str, str, str]:
         """The three expressions a counted statement selects as `held`, `stale` and
-        `aud_held`: a row `sql` leaves out; of those a copy past the copy age bound; a row
-        of a namespace the audience cut, '' when it cut none. Bound in `params` under the
-        names `sql` binds, so one statement may carry all of them. A held row of a native
-        withhold is served by no counted statement and counted by none (`count_held`)."""
-        held, stale = held_sql(
-            self._copy_pairs, self.stale, self.unread, params, fields=ch_params.chunks
-        )
+        `aud_held`: a row `sql` leaves out, but a copy of a source withheld for an
+        acknowledgement, which its WHERE leaves out uncounted (`counted_where`); of those a
+        copy past the copy age bound; a row of a namespace the audience cut, '' when it cut
+        none. Bound in `params` under the names `sql` binds, so one statement may carry all
+        of them. A held row of a native withhold is served by no counted statement and
+        counted by none (`count_held`)."""
+        held, stale = held_sql(self.pairs, self.stale, self.unread, params, fields=ch_params.chunks)
         audience = self._audience_sql(params)
         for term in (self._native_sql(params), audience):
             if term:
                 held = term if held == "0" else f"({held}) OR {term}"
         return held, stale, audience
+
+    def counted_where(self, where: list[str], params: dict[str, Any]) -> list[str]:
+        """`where`, the scope of a statement that selects `held_sql`, with the term that
+        leaves out the copies of the sources withheld for an acknowledgement, bound in
+        `params` beside `held_sql`'s names: no statement reads or counts them, as a reader
+        is told of such a source by its name alone."""
+        term = withheld_sql(self.held_copies, (), params, fields=ch_params.chunks, name="wh_acked")
+        return [*where, term] if term else where
 
 
 @dataclass(frozen=True)
@@ -562,7 +558,8 @@ async def counted_read(
     """The rows one ranked statement that reads `window` rows serves, and the held rows
     ranked ahead of the last of them, whose copies the caller counts (`count_held`).
     `read(None)` sends the statement as it is, its WHERE leaving the withheld copies
-    out; `read(terms)` sends it without that term, selecting `terms`
+    out; `read(terms)` sends it without that term, its WHERE leaving out only the copies
+    no statement counts (`Withheld.counted_where`), selecting `terms`
     (`Withheld.held_sql`, bound in `params`) as `held`, `stale` and `aud_held` and
     reading twice the rows. With no copy and no namespace of the audience withheld, or no
     tally open, only `read(None)` runs and no row is held. The rows served are those
@@ -573,7 +570,7 @@ async def counted_read(
     if not (held.holds_copies or held.audience) or not coverage_tally.counting():
         return await read(None), []
     served = served_and_held(await read(held.held_sql(params)), window)
-    return (await read(None) if served.short else served.rows), held.counted(served.held)
+    return (await read(None) if served.short else served.rows), served.held
 
 
 async def counted_rows(

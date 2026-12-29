@@ -76399,6 +76399,8 @@ pub struct KnowledgeSourceAccessRule {
     pub upstream_rights: Option<KnowledgeSourceAccessRuleUpstreamRights>,
     #[serde(default = "default_knowledge_source_access_rule_upstream_rights_at")]
     pub upstream_rights_at: Option<String>,
+    #[serde(default = "default_knowledge_source_access_rule_upstream_rights_by")]
+    pub upstream_rights_by: Option<String>,
     #[serde(default = "default_knowledge_source_access_rule_public_grant")]
     pub public_grant: bool,
 }

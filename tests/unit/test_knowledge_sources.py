@@ -1031,6 +1031,7 @@ def test_every_source_answer_states_its_access_rule(
             # only a source assigned to a worker declares its upstream's rights
             "upstream_rights": None,
             "upstream_rights_at": None,
+            "upstream_rights_by": None,
         }
     # A worker row states no rule, and nothing that follows from its items.
     key = (ORG, NS, "design-decks")
@@ -1045,6 +1046,68 @@ def test_every_source_answer_states_its_access_rule(
     assert worker is not None and worker.model_dump(exclude_defaults=True) == {
         "reader_policy": "not_stated"
     }
+
+
+def test_a_declaration_names_who_made_it_from_its_calls_audit_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a rule stating a declaration does not name the actor of the first audit
+    row of a call that declared its value from the declaration's time on, names the actor
+    of an earlier source of the same name, of another value or of a call that sent the
+    value again, reads the audit log for rules that state none, or fails the answer when
+    that read fails."""
+    from server.knowledge.api.models_sources import KnowledgeSourceAccessRule
+
+    at = datetime(2026, 5, 1, 12, tzinfo=UTC)
+
+    def rule(**more: Any) -> KnowledgeSourceAccessRule:
+        return KnowledgeSourceAccessRule(reader_policy="current_team_access", **more)
+
+    def declared() -> KnowledgeSourceAccessRule:
+        return rule(upstream_rights="per_item", upstream_rights_at=at)
+
+    rows = [
+        store.Declared("notes", "per_item", at - timedelta(days=3), "old@example.com"),
+        store.Declared("notes", "none", at, "other@example.com"),
+        store.Declared("notes", "per_item", at + timedelta(milliseconds=40), "ana@example.com"),
+        store.Declared("notes", "per_item", at + timedelta(days=1), "bo@example.com"),
+    ]
+    asked: list[tuple[Any, ...]] = []
+
+    async def declarations(org: str, namespace: str, names: Any, **kw: Any) -> list[Any]:
+        asked.append((org, namespace, sorted(names), sorted(kw["events"]), kw["since"]))
+        return rows
+
+    monkeypatch.setattr(app.store, "declarations", declarations)
+    notes, unread, plain = declared(), declared(), rule()
+    named = [("notes", notes), ("unread", unread), ("plain", plain), ("none", None)]
+    asyncio.run(app._fill_declared_by(ORG, NS, named))
+    assert notes.upstream_rights_by == "ana@example.com"
+    assert unread.upstream_rights_by is None and plain.upstream_rights_by is None
+    ops = sorted(app._DECLARING_OPS)
+    assert asked == [(ORG, NS, ["notes", "unread"], ops, at - timedelta(seconds=1))]
+    asyncio.run(app._fill_declared_by(ORG, NS, [("plain", plain)]))
+    assert len(asked) == 1
+
+    async def failing(*_a: Any, **_k: Any) -> list[Any]:
+        raise ConnectionError("store down")
+
+    monkeypatch.setattr(app.store, "declarations", failing)
+    late = declared()
+    asyncio.run(app._fill_declared_by(ORG, NS, [("notes", late)]))
+    assert late.upstream_rights_by is None
+
+
+def test_the_audit_row_of_an_update_that_stores_a_declaration_names_it() -> None:
+    """Fails when the audit row of an update that stores a declaration leaves out its
+    value, from which the source card names who made it, or when that of a dry run, which
+    stores none, names it."""
+    answer = {"name": "design-decks", "added": [], "removed": []}
+    stored = app.source_update_audit_subject(_update(upstream_rights="none"), answer)
+    assert stored["upstream_rights"] == "none"
+    dry = _update(upstream_rights="none", dry_run=True)
+    assert "upstream_rights" not in app.source_update_audit_subject(dry, answer)
+    assert "upstream_rights" not in app.source_update_audit_subject(_update(), answer)
 
 
 def test_an_acknowledged_add_answers_the_acknowledgement_it_stored(

@@ -1686,6 +1686,16 @@ def test_a_mirrored_assignment_stores_its_access_and_bound(
     assert (audited["access"], audited["permission_lag_bound_s"]) == ("mirrored", 7200)
 
 
+def test_the_audit_row_of_an_assignment_names_a_declaration_it_sent() -> None:
+    """Fails when the audit row of an assignment that sends `upstream_rights` leaves out
+    its value, from which the source card names who declared, or when one that sends none
+    names it."""
+    answer = {"name": "notes", "source_id": "s-1", "created": False, "changed": True}
+    sent = assigned.worker_assign_audit_subject(_body(upstream_rights="per_item"), answer)
+    assert sent["upstream_rights"] == "per_item"
+    assert "upstream_rights" not in assigned.worker_assign_audit_subject(_body(), answer)
+
+
 def test_a_call_without_access_keeps_the_held_access_and_bound(
     registry: _Registry, monkeypatch: pytest.MonkeyPatch
 ) -> None:

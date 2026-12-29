@@ -490,8 +490,9 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         default="",
         since=_SOURCE_ACK_SINCE,
     ),
-    # When the source fell due an acknowledgement it lacks (`sources.ACK_DUE_AT`): a
-    # stamp holds its copies once its grace ends, and clearing it lets them be read.
+    # The deadline from which a source due an acknowledgement or a declaration it lacks
+    # is withheld, '' while it has none yet (`sources.ACK_DUE_AT`): a stamp holds its
+    # copies once its grace ends, and clearing it lets them be read.
     ("loom.knowledge_sources", "ack_due_at"): FieldRule(
         "presence",
         "namespace",
