@@ -238,7 +238,8 @@ async def test_only_a_published_hint_needs_the_second_read(
     assert source.bodies == [node]
     assert bool(response.get("boundaries")) == has_sites
     rounds = 2 if has_sites else 1
-    assert source.generation == source.get_states.await_count == rounds
+    assert source.generation == rounds
+    assert source.get_states.await_count == (0 if external else rounds)
     assert files.await_count == rounds
     assert clock.await_count == (rounds if external else 0)
 

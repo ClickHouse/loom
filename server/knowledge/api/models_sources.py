@@ -2714,9 +2714,23 @@ class KnowledgeSourceAccessRule(BaseModel):
     # Of a `collection_wide` source that takes an acknowledgement: `ok` while it holds one
     # no grant has widened since, `ack_due` while it lacks one or a grant widened it past
     # its count, `declaration_due` while a source assigned to a worker has not declared its
-    # upstream's rights; None for a source that takes none, and from a build that does
-    # not state it.
-    acknowledgement: Literal["ok", "ack_due", "declaration_due"] | None = None
+    # upstream's rights, `withheld` once either is past its deadline, when the source
+    # serves, syncs and mines nothing new until a person acknowledges or declares; None
+    # for a source that takes none, and from a build that does not state it.
+    acknowledgement: Literal["ok", "ack_due", "declaration_due", "withheld"] | None = None
+    # Of a source whose `acknowledgement` is not `ok`: the deadline (UTC) it is withheld
+    # from, or was; None while it has none yet, which the next retirement pass stamps once
+    # every live process keeps acknowledgements, and for any other source.
+    acknowledgement_due_at: datetime | None = None
+    # Of a `collection_wide` source assigned to a worker: whether its upstream restricts
+    # items per reader, as a person declared it, and when (UTC); None while it declares
+    # neither, and for any other source.
+    upstream_rights: Literal["per_item", "none"] | None = None
+    upstream_rights_at: datetime | None = None
+    # On list and inspect, of a source with `upstream_rights`: who declared it, the token
+    # subject the audit row of the update or assignment that stored it names; None when
+    # that row cannot be read.
+    upstream_rights_by: str | None = None
     # Of a source with an `acknowledgement` and `acknowledged_at`: whether a `public` grant
     # on its own collection opens it past the reader count it names; one on a collection
     # above opens only that collection. False otherwise.
@@ -4737,7 +4751,8 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         description="Namespace admins only, sent with no other change but "
         "collection_wide_ack, on a source assigned to a worker: "
         + _UPSTREAM_RIGHTS[0].lower()
-        + _UPSTREAM_RIGHTS[1:],
+        + _UPSTREAM_RIGHTS[1:]
+        + " Either value is taken only from a person over HTTP (403 person_only).",
     )
     group_evidence: KnowledgeSourceGroupEvidence | None = Field(
         None,
@@ -6069,7 +6084,10 @@ class WorkerAssignFields(BaseModel):
         "instead. Ignored by the preview.",
     )
     upstream_rights: Literal["per_item", "none"] | None = Field(
-        default=None, description=_UPSTREAM_RIGHTS + " Left out, a held source keeps its own."
+        default=None,
+        description=_UPSTREAM_RIGHTS
+        + " A source that does not hold `none` takes it only from a person over HTTP (403 "
+        "person_only). Left out, a held source keeps its own.",
     )
     preview_sha256: str = Field(
         "",

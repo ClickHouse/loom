@@ -954,6 +954,25 @@ def test_a_source_in_backfill_or_new_to_the_last_scan_waits_while_another_scans(
     assert [m.sid for m in ready] == [NOTES] and world.scans == []
 
 
+def test_a_source_withheld_for_an_acknowledgement_mines_nothing(world: _World) -> None:
+    """Fails when a source withheld past the deadline of an acknowledgement it lacks is
+    named to mine, or one that mined when the pass found it and is withheld when its
+    turn comes is still mined."""
+    past = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    held = dataclasses.replace(
+        _drive(), items=[{"type": "folder", "id": FOLDER}], credential_mode="shared"
+    )
+    assert dm.collection_wide_ack.state(held) == "ack_due"
+    world.sources = [held, _drive("notes", NOTES)]
+    found = asyncio.run(dm.mining_sources(ORG, world.sources))
+    assert [m.sid for m in found] == [DECKS, NOTES]
+    assert asyncio.run(dm._still_mines(found[0]))
+    world.sources = [dataclasses.replace(held, ack_due_at=past), _drive("notes", NOTES)]
+    assert dm.collection_wide_ack.withheld(world.sources[0])
+    assert not asyncio.run(dm._still_mines(found[0]))
+    assert [m.sid for m in asyncio.run(dm.mining_sources(ORG, world.sources))] == [NOTES]
+
+
 # --- Mining ---
 
 

@@ -14617,18 +14617,22 @@ type KnowledgeSourceAPIVersionHeld struct {
 
 // KnowledgeSourceAccessRule is a model used by Loom operations.
 type KnowledgeSourceAccessRule struct {
-	ReaderPolicy        string           `json:"reader_policy"`
-	Reason              *string          `json:"reason,omitempty"`
-	StoresCopy          Optional[bool]   `json:"stores_copy,omitempty"`
-	LaterMatches        Optional[bool]   `json:"later_matches,omitempty"`
-	Limits              *[]string        `json:"limits,omitempty"`
-	PermissionLagBoundS Optional[int64]  `json:"permission_lag_bound_s,omitempty"`
-	Capped              *bool            `json:"capped,omitempty"`
-	RecheckAfterS       Optional[int64]  `json:"recheck_after_s,omitempty"`
-	AcknowledgedAt      Optional[string] `json:"acknowledged_at,omitempty"`
-	ReaderCount         Optional[int64]  `json:"reader_count,omitempty"`
-	Acknowledgement     Optional[string] `json:"acknowledgement,omitempty"`
-	PublicGrant         *bool            `json:"public_grant,omitempty"`
+	ReaderPolicy         string           `json:"reader_policy"`
+	Reason               *string          `json:"reason,omitempty"`
+	StoresCopy           Optional[bool]   `json:"stores_copy,omitempty"`
+	LaterMatches         Optional[bool]   `json:"later_matches,omitempty"`
+	Limits               *[]string        `json:"limits,omitempty"`
+	PermissionLagBoundS  Optional[int64]  `json:"permission_lag_bound_s,omitempty"`
+	Capped               *bool            `json:"capped,omitempty"`
+	RecheckAfterS        Optional[int64]  `json:"recheck_after_s,omitempty"`
+	AcknowledgedAt       Optional[string] `json:"acknowledged_at,omitempty"`
+	ReaderCount          Optional[int64]  `json:"reader_count,omitempty"`
+	Acknowledgement      Optional[string] `json:"acknowledgement,omitempty"`
+	AcknowledgementDueAt Optional[string] `json:"acknowledgement_due_at,omitempty"`
+	UpstreamRights       Optional[string] `json:"upstream_rights,omitempty"`
+	UpstreamRightsAt     Optional[string] `json:"upstream_rights_at,omitempty"`
+	UpstreamRightsBy     Optional[string] `json:"upstream_rights_by,omitempty"`
+	PublicGrant          *bool            `json:"public_grant,omitempty"`
 }
 
 // KnowledgeSourceAddInput is the request to knowledge.source.add.

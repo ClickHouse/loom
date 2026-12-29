@@ -5,16 +5,18 @@ from __future__ import annotations
 import ast
 import re
 from hashlib import sha256
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
-from loom.file_intent import sentences
+from loom.file_intent import paired_locations, sentences
 from loom.file_intervals import _plain_fields
+from loom.file_keyed_records import replacements
 from loom.file_lookups import _body, _params
 from loom.file_string_parts import _writes
 from loom.file_validators import _bindings, _name
 
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog, _Declaration
+    from loom.file_links import Link
 
 
 def _key(field: str) -> bytes:
@@ -34,9 +36,75 @@ _TRANSFORM = re.compile(
 _RESULT = re.compile(rf"I get ({_VALUE}) from (\w+) when I give it ({_VALUE})")
 
 
-def tail_request(query: str) -> tuple[str, bytes] | None:
-    if len(query) > 256 or "trailing " not in query or "loop" not in query:
+# A report can identify the operand class in place of a function name.
+_FORMAT = re.compile(
+    r"(?:[Oo]ur |[Tt]he |[Aa] )?[a-z]+ (?:formats|normalizes|canonicalizes|converts) "
+    rf"(?:the )?([a-z]+) (?:string|value|number) ({_VALUE}) (?:to|as|into) ({_VALUE})"
+)
+_CHOICE = re.compile(
+    r"(?:[Ww]here|[Hh]ow) does the (?:formatter|normalizer|converter) "
+    r"(?:decide|choose) whether to (?:trim|strip|remove|drop) trailing (?:zeroe?s|0s)"
+)
+_KEEP = re.compile(
+    r"(?:how|where) does ([A-Z][a-zA-Z]+) (?:avoid (?:removing|stripping|dropping) every "
+    r"|(?:keep|retain|preserve) (?:at least )?one )([a-z]+) (?:component|part|element)"
+)
+
+
+class Retained(NamedTuple):
+    owner: str
+    field: bytes
+    unique_names: bool
+
+
+class Request(NamedTuple):
+    caller: str
+    owner: str
+    field: bytes
+
+    def candidate(self, link: Link) -> bool:
+        if (
+            link.kind != "calls"
+            or link.target.kind not in ("function", "method")
+            or link.target.path == link.caller.path
+        ):
+            return False
+        if self.caller:
+            return link.caller.name == self.caller
+        parts = link.target.qualified.split("::")
+        return len(parts) == 3 and parts[1] == self.owner
+
+    def matches(self, name: str, retained: Retained | None) -> bool:
+        if not retained or retained.field != self.field:
+            return False
+        if self.caller:
+            return retained.unique_names and name == self.caller
+        return retained.owner == self.owner
+
+
+def _reduced(before: str, after: str) -> bool:
+    values = before.split(".")
+    while len(values) > 1 and values[-1] == "0":
+        values.pop()
+    return before != after and ".".join(values) == after
+
+
+def _owner(query: str) -> Request | None:
+    pair = paired_locations(query)
+    if not pair or not _CHOICE.fullmatch(pair.first) or not (keep := _KEEP.fullmatch(pair.second)):
         return None
+    if pair.report:
+        report = _FORMAT.fullmatch(pair.report)
+        if not report or report[1] != keep[1].lower() or not _reduced(report[2], report[3]):
+            return None
+    return Request("", keep[1], _key(keep[2]))
+
+
+def tail_request(query: str) -> Request | None:
+    if len(query) > 256 or "trailing " not in query:
+        return None
+    if owner := _owner(query):
+        return owner
     parts = sentences(query)
     if len(parts) not in (1, 2):
         return None
@@ -55,13 +123,10 @@ def tail_request(query: str) -> tuple[str, bytes] | None:
             if name and origin and name != origin:
                 return None
             name = name or origin
-            values = before.split(".")
-            while len(values) > 1 and values[-1] == "0":
-                values.pop()
-            if before == after or ".".join(values) != after:
+            if not _reduced(before, after):
                 return None
         if name:
-            return name, _key(trace[2])
+            return Request(name, "", _key(trace[2]))
     return None
 
 
@@ -228,9 +293,9 @@ def _retained_field(fn: ast.FunctionDef, cls: ast.ClassDef) -> str:
     return ""
 
 
-def _may_replace(tree: ast.Module, method: str) -> bool:
+def _may_replace(writes: set[str], method: str) -> bool:
     # Either module can replace the method on its class or on an instance.
-    return not _writes(tree).isdisjoint(
+    return not writes.isdisjoint(
         {
             method,
             "*",
@@ -249,8 +314,8 @@ class TailIndex:
 
     def __init__(self, catalog: FileCatalog) -> None:
         self._owners = catalog._owners
-        self._targets: dict[_Declaration, str] = {}
-        self._fields: dict[_Declaration, bytes] = {}
+        self._targets: dict[_Declaration, tuple[str, set[tuple[str, str]]]] = {}
+        self._fields: dict[_Declaration, str] = {}
 
     def record(
         self, row: _Declaration, node: ast.FunctionDef, tree: ast.Module, cls: ast.ClassDef | None
@@ -258,7 +323,7 @@ class TailIndex:
         if (
             row.tier != "treesitter"
             or row.kind not in ("method", "function")
-            or len(self._owners.get(row.name, ())) != 1
+            or self._owners.get(row.name, ()).count(row) != 1
         ):
             return
         module = row.path[:-3].replace("/", ".")
@@ -267,11 +332,12 @@ class TailIndex:
                 return
             owner, method = choice
             names = _bindings(tree)
+            writes = _writes(tree)
             if (
                 names[row.name] != 1
                 or names[owner] != 1
                 or any(names[k] for k in ("*", "isinstance", "str", method))
-                or _may_replace(tree, method)
+                or _may_replace(writes, method)
             ):
                 return
             # Only a direct import identifies the type of the string conversion.
@@ -284,7 +350,10 @@ class TailIndex:
                     continue
                 if any(a.name == owner and not a.asname for a in statement.names):
                     package = module.rpartition(".")[0]
-                    self._targets[row] = f"{package}.{statement.module}::{owner}::{method}"
+                    self._targets[row] = (
+                        f"{package}.{statement.module}::{owner}::{method}",
+                        replacements(tree),
+                    )
             return
         if row.qualified != f"{module}::{cls.name}::{row.name}" or not (
             field := _retained_field(node, cls)
@@ -299,7 +368,7 @@ class TailIndex:
             return
         if (classes[0].start, classes[0].end) != (cls.lineno, cls.end_lineno):
             return
-        if _may_replace(tree, row.name):
+        if _may_replace(_writes(tree), row.name):
             return
         names = _bindings(tree)
         if (
@@ -307,9 +376,20 @@ class TailIndex:
             and not any(names[k] for k in ("*", "len", row.name))
             and _plain_fields(tree, cls.name, {field}, names)
         ):
-            self._fields[row] = _key(field.lstrip("_"))
+            # Instance stores on the copy and other classes need not be unique.
+            # A store on the class can install a descriptor from inside any method.
+            if (cls.name, field) not in replacements(tree):
+                self._fields[row] = field
 
-    def field(self, caller: _Declaration, target: _Declaration) -> bytes:
-        if self._targets.get(caller) != target.qualified:
-            return b""
-        return self._fields.get(target, b"")
+    def field(self, caller: _Declaration, target: _Declaration) -> Retained | None:
+        binding = self._targets.get(caller)
+        field = self._fields.get(target)
+        if not binding or binding[0] != target.qualified or not field:
+            return None
+        owner = target.qualified.split("::")[-2]
+        if (owner, field) in binding[1]:
+            return None
+        # A class identifies the operand even when a different file reuses the
+        # caller's name. Count every verified caller before deciding uniqueness.
+        unique = len(self._owners[caller.name]) == len(self._owners[target.name]) == 1
+        return Retained(owner, _key(field.lstrip("_")), unique)

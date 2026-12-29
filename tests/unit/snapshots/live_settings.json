@@ -202,6 +202,8 @@
  "knowledge_bulk_per_item_default",
  "knowledge_change_alias_commits_max",
  "knowledge_citation_link_rows_read",
+ "knowledge_collection_wide_ack_alert_days",
+ "knowledge_collection_wide_ack_grace_days",
  "knowledge_composite_max_parts",
  "knowledge_connected_sources_max_per_namespace",
  "knowledge_connected_sources_max_per_person",

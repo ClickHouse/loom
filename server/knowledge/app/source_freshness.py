@@ -9,8 +9,10 @@ than its earliest live container's (`source_containers.source_synced_through`), 
 whose turns end ok while one container lags counts behind once that container passes the
 bound, under its kind alone. A source that never succeeded counts from its registration. A
 source its admin paused, one held for its environment tier (`source_tiers.held`, which
-`loom.knowledge.source.tier_held` counts), and one with no bound (a status this build does
-not know), are left out of the gauges. A paused source's deletion clock still runs, so a
+`loom.knowledge.source.tier_held` counts), one withheld for an acknowledgement past its
+deadline (`collection_wide_ack.withheld`, which `loom.knowledge.collection_wide_ack.due`
+counts), and one with no bound (a status this build does not know), are left out of the
+gauges. A paused source's deletion clock still runs, so a
 namespace source whose last complete listing grows too old still raises the `deletion_lag`
 contract incident (`catalog.contract_incidents`). No budget pause is read: a source a
 budget pause keeps past its bound is behind.
@@ -24,7 +26,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from server.knowledge.app import source_tiers, sync_health
+from server.knowledge.app import collection_wide_ack, source_tiers, sync_health
 from server.knowledge.domain.sources import KnowledgeSource, source_key, wire_kind
 from server.knowledge.domain.sync_health import last_success
 from server.observability import metrics_gauges
@@ -48,6 +50,8 @@ def publish(
     for src in sources:
         h = health[src.source_id]
         if h.state == "paused" or h.lag_bound_s is None or source_tiers.held(src):
+            continue
+        if collection_wide_ack.withheld(src):
             continue
         if (last := last_success(src, keyed[src.source_id], h)) is None:
             continue

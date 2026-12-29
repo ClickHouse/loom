@@ -37,6 +37,7 @@ from server.core.errors import (
 )
 from server.core.principals import personal_name
 from server.core.secrets_at_rest import unseal
+from server.core.write_deadline import DEADLINE_S
 from server.identity.app import collection_readers
 from server.identity.app.collection_readers import Readers
 from server.knowledge.api.models_sources import (
@@ -1023,9 +1024,15 @@ def test_every_source_answer_states_its_access_rule(
             # only a source a person acknowledged states when, and the readers counted
             "acknowledged_at": None,
             "reader_count": None,
-            # a shared drive read collection-wide takes one it lacks: stored due
+            # a shared drive read collection-wide takes one it lacks: stored due, with no
+            # deadline before every process keeps acknowledgements
             "acknowledgement": "ack_due",
+            "acknowledgement_due_at": None,
             "public_grant": False,  # read only for an acknowledged source
+            # only a source assigned to a worker declares its upstream's rights
+            "upstream_rights": None,
+            "upstream_rights_at": None,
+            "upstream_rights_by": None,
         }
     # A worker row states no rule, and nothing that follows from its items.
     key = (ORG, NS, "design-decks")
@@ -1040,6 +1047,69 @@ def test_every_source_answer_states_its_access_rule(
     assert worker is not None and worker.model_dump(exclude_defaults=True) == {
         "reader_policy": "not_stated"
     }
+
+
+def test_a_declaration_names_who_made_it_from_its_calls_audit_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a rule stating a declaration does not name the actor the read of its
+    calls' audit rows answers for its source, when that read is not asked for each such
+    source's value from a moment before its declaration's time to the call's write
+    deadline after it (`store.declarers`), where a later call that sent the value again
+    would stand in for a row the audit log dropped; when rules that state none read the
+    audit log, or when a failed read fails the answer."""
+    from server.knowledge.api.models_sources import KnowledgeSourceAccessRule
+
+    at = datetime(2026, 5, 1, 12, tzinfo=UTC)
+
+    def rule(**more: Any) -> KnowledgeSourceAccessRule:
+        return KnowledgeSourceAccessRule(reader_policy="current_team_access", **more)
+
+    def declared(value: str = "per_item") -> KnowledgeSourceAccessRule:
+        return rule(upstream_rights=value, upstream_rights_at=at)
+
+    asked: list[tuple[Any, ...]] = []
+
+    async def declarers(org: str, namespace: str, wanted: Any, **kw: Any) -> dict[str, str]:
+        asked.append((org, namespace, list(wanted), sorted(kw["events"])))
+        return {"notes": "ana@example.com"}
+
+    monkeypatch.setattr(app.store, "declarers", declarers)
+    notes, unread, plain = declared(), declared("none"), rule()
+    named = [("notes", notes), ("unread", unread), ("plain", plain), ("none", None)]
+    asyncio.run(app._fill_declared_by(ORG, NS, named))
+    assert notes.upstream_rights_by == "ana@example.com"
+    assert unread.upstream_rights_by is None and plain.upstream_rights_by is None
+    # Each from a moment before its stored time, so a clock step never misses its row, to
+    # the deadline of the call that stored it.
+    span = (at - timedelta(seconds=1), at + timedelta(seconds=DEADLINE_S + 1))
+    wanted = [
+        store.Declaration("notes", "per_item", *span),
+        store.Declaration("unread", "none", *span),
+    ]
+    assert asked == [(ORG, NS, wanted, sorted(app._DECLARING_OPS))]
+    asyncio.run(app._fill_declared_by(ORG, NS, [("plain", plain)]))
+    assert len(asked) == 1
+
+    async def failing(*_a: Any, **_k: Any) -> dict[str, str]:
+        raise ConnectionError("store down")
+
+    monkeypatch.setattr(app.store, "declarers", failing)
+    late = declared()
+    asyncio.run(app._fill_declared_by(ORG, NS, [("notes", late)]))
+    assert late.upstream_rights_by is None
+
+
+def test_the_audit_row_of_an_update_that_stores_a_declaration_names_it() -> None:
+    """Fails when the audit row of an update that stores a declaration leaves out its
+    value, from which the source card names who made it, or when that of a dry run, which
+    stores none, names it."""
+    answer = {"name": "design-decks", "added": [], "removed": []}
+    stored = app.source_update_audit_subject(_update(upstream_rights="none"), answer)
+    assert stored["upstream_rights"] == "none"
+    dry = _update(upstream_rights="none", dry_run=True)
+    assert "upstream_rights" not in app.source_update_audit_subject(dry, answer)
+    assert "upstream_rights" not in app.source_update_audit_subject(_update(), answer)
 
 
 def test_an_acknowledged_add_answers_the_acknowledgement_it_stored(
@@ -3502,21 +3572,34 @@ def test_update_refuses_a_source_replaced_during_its_probe(
 
 
 def test_an_update_adding_an_item_stamps_an_acknowledged_source_due(
-    fake: _Store, fleet: Any
+    fake: _Store, fleet: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when an update whose added item names a new root stores an acknowledged
-    source with no due stamp, its card reading `ok` for a collection the person never saw,
-    or drops the acknowledgement the source card's Renew starts from. One that removes the
-    item again stamps nothing more."""
+    source as it was, its card reading `ok` for a collection the person never saw. Before
+    every live process keeps acknowledgements it is due with no deadline, which no replica
+    withholds; after that it is withheld, keeping the acknowledgement the source card's
+    Renew starts from. One that removes the item again stamps nothing more."""
+    from server.knowledge.app import collection_wide_ack
+
     asyncio.run(app.handle_knowledge_source_add(_add()))
     key = (ORG, NS, "design-decks")
     ack = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3, "preview_sha256": "a" * 64}
-    fake.rows[key] = dataclasses.replace(fake.rows[key], collection_wide_ack=ack, ack_due_at="")
+    held = dataclasses.replace(fake.rows[key], collection_wide_ack=ack, ack_due_at="")
+    fake.rows[key] = held
     item = {"type": "file", "id": FILE}
     asyncio.run(app.handle_knowledge_source_update(_update(add_items=[item])))
     stored = _stored(fake)
-    assert item in stored.items and stored.ack_due_at
-    assert stored.collection_wide_ack == ack
+    assert item in stored.items and (stored.collection_wide_ack, stored.ack_due_at) == ({}, "")
+    assert collection_wide_ack.state(stored) == "ack_due"
+
+    async def keeping() -> bool:
+        return True
+
+    monkeypatch.setattr(collection_wide_ack, "keeping", keeping)
+    fake.rows[key] = held
+    asyncio.run(app.handle_knowledge_source_update(_update(add_items=[item])))
+    stored = _stored(fake)
+    assert collection_wide_ack.state(stored) == "withheld" and stored.collection_wide_ack == ack
     fake.rows[key] = dataclasses.replace(stored, ack_due_at="")
     asyncio.run(app.handle_knowledge_source_update(_update(remove_items=[item])))
     assert item not in _stored(fake).items and _stored(fake).ack_due_at == ""
@@ -6638,3 +6721,34 @@ def test_a_public_grant_is_named_on_the_list_and_the_card(
     for rule in (listed.sources[0].access_rule, seen.access_rule):
         assert rule is not None and (rule.acknowledgement, rule.public_grant) == ("ok", True)
     assert reads == [NS, NS]
+
+
+async def test_the_declarer_read_takes_a_row_per_source_within_its_own_declaration() -> None:
+    """Fails when the read of who declared each source's upstream rights takes the
+    namespace's audit rows from the earliest declaration on under one row bound, where a
+    source whose declaration is sent again on every call crowds out the others, or with no
+    end, where such a call stands in for a row the audit log dropped: the statement groups
+    by source and reads each within its own declaration's span, for the value it holds."""
+    early, late = datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 3, 1, tzinfo=UTC)
+    within = timedelta(minutes=10)
+    ch = RecordingCH().on("FROM loom.audit_log", [{"source_name": "wiki", "declarer": "ana"}])
+    found = await store.declarers(
+        "acme",
+        "docs",
+        [
+            store.Declaration("wiki", "none", late, late + within),
+            store.Declaration("drive", "per_item", early, early + within),
+        ],
+        events=["knowledge.source.update"],
+        ch=ch,
+    )
+    assert found == {"wiki": "ana"}
+    [read] = ch.calls
+    assert "GROUP BY source_name" in read.sql and "LIMIT" not in read.sql
+    millis = [int(at.timestamp() * 1000) for at in (early, late)]
+    ends = [int((at + within).timestamp() * 1000) for at in (early, late)]
+    assert read.params["names"] == ["drive", "wiki"] and read.params["froms"] == millis
+    assert read.params["untils"] == ends
+    assert read.params["wanted"] == [("drive", "per_item"), ("wiki", "none")]
+    assert (read.params["since"], read.params["until"]) == (millis[0], ends[1])
+    assert await store.declarers("acme", "docs", [], events=["e"], ch=RecordingCH()) == {}

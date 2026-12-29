@@ -82,6 +82,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 import httpx
 
 from bench import documents_scale as ds
+from bench import documents_scale_admission as dsa
 from bench import documents_scale_arms as arms
 from bench import documents_scale_corpus as cf
 from bench import documents_scale_observed as dso
@@ -515,6 +516,7 @@ MIX_BY_NAME: Final = {e.name: e for e in MIX}
 ARMS: Final[dict[str, arms.Arm]] = {
     "observed": dso.OBSERVED_ARM,
     "recheck": dso.RECHECK_ARM,
+    "admission": dsa.ADMISSION_ARM,
     "per-item": dpi.ARM,
 }
 # The p95 the restart step's searches are held to: a plain search's bar.
