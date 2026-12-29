@@ -186,10 +186,10 @@ class ClickHouseRebuildBackend:
         under the target's label (`chunk_writes.carry_retirements`), so no read finds a
         retired version live after a rename. The snapshot step sent the same rows where
         this build ran it; this send is for a snapshot taken by a build that sends none.
-        None is retired in between: the runner confirms the drain before this effect as
-        before every other (`provider_rebuild_runner._advance`), and a drained process
-        admits no request that writes and no worker pass. A resumed publish sends it
-        again."""
+        No version is retired in between: the runner confirms the drain before this
+        effect as before every other (`provider_rebuild_runner._advance`), and a drained
+        process admits no request that writes and no worker pass. A resumed publish
+        sends it again."""
         self._require_job(config_id, manifest)
         manifest.require_prepared()
         await self._require_unchanged_live(config_id, manifest)
