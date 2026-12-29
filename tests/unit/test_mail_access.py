@@ -62,6 +62,7 @@ from tests.unit.test_email_thread_put import heads as heads  # the fixture
 from tests.unit.test_email_thread_put import maps as maps  # the fixture
 from tests.unit.test_mail_guard import _caller, _mail_body, _person_facts, _Writes
 from tests.unit.test_mail_guard import writes as writes  # the fixture
+from tests.unit.test_revision_assign import CONTRACT, REVISION, _recorded, _seed
 from tests.unit.test_source_worker_mirrored import _Mirrors
 from tests.unit.test_source_worker_mirrored import mirror as mirror  # the fixture
 from tests.unit.test_source_worker_ops import library as library  # the fixture
@@ -631,6 +632,31 @@ async def test_the_preview_answers_the_terms_line_and_a_new_mail_source_reads_pe
         saved = await assigned.handle_knowledge_source_worker_assign(_mail_body(mailboxes=[HELP]))
     assert saved.mail_terms_line == "Terms: known after the worker's first pass"
     assert registry.rows["notes"].access == MIRRORED_ACCESS
+
+
+async def test_an_approval_answers_the_terms_line_of_the_revision_it_approves(
+    registry: _Registry, writes: _Writes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an assignment that approves a revision of a mail source's spec, or its
+    preview, words the Terms line and the outside senders' rule from the replaced spec's
+    terms while the same answer's contract carries the revision's."""
+    _person_facts(monkeypatch)
+    _readers(monkeypatch, "ada@example.com")
+    allow = {"storage": "allowed", "outside_bodies": "allow"}
+    approving = _mail_body(mailboxes=[HELP], profile_digest=REVISION)
+    with _caller(person=False):
+        assert (
+            await assigned.handle_knowledge_source_worker_assign(_mail_body(mailboxes=[HELP]))
+        ).created
+        _seed(registry, _recorded(contract={**CONTRACT, "terms": allow}))
+        preview = await assigned.handle_knowledge_source_worker_assign_preview(
+            KnowledgeSourceWorkerAssignPreviewInput(**approving.model_dump(exclude_unset=True))
+        )
+        saved = await assigned.handle_knowledge_source_worker_assign(approving)
+    for answer in (preview, saved):
+        assert answer.mail_terms_line == "No terms limit"
+        assert answer.external_senders_effective == "include"
+    assert saved.contract is not None and saved.contract.terms.outside_bodies == "allow"
 
 
 async def test_every_reader_reads_a_new_mail_source_only_once_its_preview_confirms_it(

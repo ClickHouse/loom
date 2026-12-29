@@ -418,10 +418,10 @@ class _Plan:
     # The switch of the held source's access the assignment makes; None for none.
     switch: _Switch | None = None
     # The card columns the contract fields change, over `card`, the card the source holds,
-    # and `detail`, its sync state; {} when they change none.
+    # and `detail`, its sync state (None when the plan read none); {} when they change none.
     card_changes: Mapping[str, Any] = dataclasses.field(default_factory=dict)
     card: CardRow | None = None
-    detail: Mapping[str, Any] = dataclasses.field(default_factory=dict)
+    detail: Mapping[str, Any] | None = None
     # The digest of the revision of the source's spec the assignment approves; '' for
     # none. `detail` is then the sync detail the approval leaves.
     approves: str = ""
@@ -663,6 +663,15 @@ async def _approval(request: _Request, plan: _Plan, held: KnowledgeSource) -> _P
     return dataclasses.replace(plan, card_changes=changes, detail=carried, approves=digest)
 
 
+async def _sync_detail(plan: _Plan) -> Mapping[str, Any]:
+    """The sync state the assignment `plan` is decided on: the one the plan read, which
+    carries the approval of a revision it approves, so an answer's terms and its contract
+    come from one detail; else the stored one, none for a source the assignment makes."""
+    if plan.detail is not None:
+        return plan.detail
+    return {} if plan.created else await source_ops.sync_detail(plan.row)
+
+
 async def _approve(row: KnowledgeSource, digest: str) -> dict[str, Any]:
     """Write the approval of the revision `digest` of `row`'s spec into its sync state,
     read again under the sources lease the caller holds, so it keeps what the call wrote
@@ -827,13 +836,13 @@ async def _mail(
     plan: _Plan, stored: CardRow | None, sent: Mapping[str, Any], *, write: bool
 ) -> _Mail:
     """The mail fields `sent` merged over the card `stored` and each mailbox decided on its
-    stored evidence (none for a source the assignment makes) and fresh facts, 503 when a
-    person store cannot be read; for a `write`, the 422 of a refused mailbox and the
+    evidence in the sync state the plan is decided on (`_sync_detail`) and fresh facts, 503
+    when a person store cannot be read; for a `write`, the 422 of a refused mailbox and the
     journal records. Nothing for no mail field."""
     if not sent:
         return _Mail({}, [], [], None)
     row = plan.row
-    detail = {} if plan.created else await source_ops.sync_detail(row)
+    detail = await _sync_detail(plan)
     mail = await mail_guard.decide_sent(row.org, stored, sent, detail)
     changes = {"mail": mail.after.as_json()}
     shown = mail_guard.shown(mail.after, mail.entries, mail.verdicts)
@@ -894,11 +903,10 @@ async def handle_knowledge_source_worker_assign(
         switched = await _write_mining(plan, mined)
         if plan.changed:
             await store.insert_assigned_source(plan.row)
-        detail = plan.detail
         if plan.approves:
             # After the row: a write that fails leaves the new digest with no report,
             # which proves nothing, never the revision's report on the replaced spec.
-            detail = await _approve(plan.row, plan.approves)
+            plan = dataclasses.replace(plan, detail=await _approve(plan.row, plan.approves))
         # After the registry row: a card row of a source id the registry never held is
         # ignored, while one written before a failed registry write would be read. The
         # contract's columns and the owner and mail fields go in one row. A withdrawn
@@ -918,7 +926,7 @@ async def handle_knowledge_source_worker_assign(
     contract = (
         contract_view.view(
             plan.row,
-            detail,
+            await _sync_detail(plan),
             contract_choice.card_contract(written or stored),
             admin=True,
         )
@@ -987,7 +995,7 @@ async def _window_after(plan: _Plan) -> rolling.Rolling | None:
     if not (plan.approves or plan.card_changes):
         return (await source_windows.windows([plan.row]))[plan.row.source_id]
     card = contract_choice.card_contract({**(plan.card or {}), **plan.card_changes})
-    return source_windows.window(plan.row, plan.detail, card)
+    return source_windows.window(plan.row, await _sync_detail(plan), card)
 
 
 async def _mining_of(input: KnowledgeSourceWorkerAssignInput, plan: _Plan) -> _Mining:
