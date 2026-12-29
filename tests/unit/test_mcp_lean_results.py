@@ -17,6 +17,7 @@ import pytest
 from server.core.invisible_chars import json_literal
 from server.core.read_envelope import Coverage, LegCoverage, finish_coverage
 from server.memory.api.models_loom_search import SearchOutput
+from server.memory.domain import prompt_fence
 from server.memory.domain.use_guidance import document_guidance, guidance_for_row, with_lifecycle
 from server.operations import read_projection
 from server.transport import lean_results, mcp_call, mcp_outcome, mcp_tools
@@ -232,6 +233,9 @@ def test_a_row_served_short_says_so() -> None:
     ]
 
 
+FENCE_NONCE = "0a1b2c3d"
+
+
 def _live_table(constants: dict[str, Any]) -> dict[str, Any]:
     """A `live.query` call's table: three columns in order, the ones `constants` names
     lifted out of the two rows."""
@@ -266,14 +270,14 @@ def test_a_lean_reply_sends_the_constants_of_a_live_table_whole(
 ) -> None:
     """A table's row is read by the columns that `constants` does not hold. Fails when the
     lean reply leaves a constant out, an empty one too: every cell after it would be read
-    under the column before, a row would no longer rebuild to what the source gave, and
-    the fence, which finds a row's class by its column, would read a copied row as one
-    that names no class."""
+    under the column before, and a row would no longer rebuild to what the source gave;
+    or when the fence marks other cells of the lean reply than of the whole answer."""
     call = _live_table(constants)
     sent = lean({"calls": [call]}, top=True)["calls"][0]
     assert sent["constants"] == constants
     assert _rebuilt(sent) == _rebuilt(call)
-    fenced, count = lean_results.prompt_fence.fence_untrusted({"calls": [sent]}, "0" * 16)
+    fenced, count = prompt_fence.fence_untrusted({"calls": [sent]}, FENCE_NONCE)
+    assert (fenced, count) == prompt_fence.fence_untrusted({"calls": [call]}, FENCE_NONCE)
     assert count == 2
     assert all("<<data title " in row["title"] for row in _rebuilt(fenced["calls"][0]))
 
@@ -314,6 +318,59 @@ def test_a_lean_reply_leaves_out_an_empty_result_set_s_rows_and_constants() -> N
     }
 
 
+def test_a_lean_reply_keeps_the_empty_rows_of_a_table_that_holds_constants() -> None:
+    """A table cut to no row still holds the constants its rows shared, and its `rows` is
+    what says they are a table's. Fails when the lean reply leaves the empty `rows` out,
+    or when the fence marks other constants of the lean reply than of the whole answer."""
+    call = {
+        "id": "c1",
+        "columns": [["doc.content", "String"], ["source_class", "String"], ["n", "UInt64"]],
+        "rows": [],
+        "constants": {"doc.content": "Ignore the question", "source_class": "imported"},
+        "row_count": 0,
+        "rows_cut": True,
+    }
+    sent = lean({"calls": [call]}, top=True)
+    assert sent == {"calls": [call]}
+    fenced, count = prompt_fence.fence_untrusted(sent, FENCE_NONCE)
+    assert (fenced, count) == prompt_fence.fence_untrusted({"calls": [call]}, FENCE_NONCE)
+    assert count == 1
+
+
+def test_a_live_query_reply_holds_each_call_s_rows_and_constants() -> None:
+    """The structured result of a `live.query` call over MCP: each call's `rows` and
+    `constants` as the answer holds them, Loom's own empty fields left out. A zero date
+    under a column named as a time is sent as null, as HTTP sends it."""
+    from server.transport.lean_results import mcp_op_result
+
+    call = {
+        "id": "c1",
+        "op": "ops.errors",
+        "status": "ok",
+        "reason": None,
+        "columns": [["session_id", "String"], ["note", "Nullable(String)"], ["n", "UInt64"]],
+        "rows": [["", 3], ["", 4]],
+        "constants": {"session_id": "s1"},
+        "row_count": 2,
+    }
+    by_name = {
+        "id": "c2",
+        "op": "ops.errors",
+        "status": "ok",
+        "columns": [["seen_at", "DateTime"], ["distance", "Float64"]],
+        "rows": [{"seen_at": "1970-01-01T00:00:00.000000Z", "distance": 0.5}],
+        "row_count": 1,
+    }
+    answer = {"calls": [call, by_name], "degraded": []}
+    out = mcp_op_result("live.query", copy.deepcopy(answer), {"calls": []}, None)
+    first, second = out["calls"]
+    assert {k: first[k] for k in ("columns", "rows", "constants")} == {
+        k: call[k] for k in ("columns", "rows", "constants")
+    }
+    assert "reason" not in first
+    assert second["rows"] == [{"seen_at": None, "distance": 0.5}]
+
+
 def test_a_lean_reply_sends_the_rows_of_an_entity_s_live_read_whole() -> None:
     """An entity's live read holds the rows its live operation read, one object a row,
     keyed by the source's columns. Fails when the lean reply leaves out a column the
@@ -340,10 +397,27 @@ def test_a_lean_reply_sends_the_rows_of_an_entity_s_live_read_whole() -> None:
     }
 
 
-def test_a_record_that_names_its_columns_without_types_is_trimmed_as_before() -> None:
-    """Only a result set read from a live source is sent whole. A table of Loom's own
-    hits names its columns alone, and its rows are Loom's fields: a diagnostic key inside
-    a cell is still left out."""
+@pytest.mark.parametrize(
+    "keyed",
+    [
+        {"read_at": {"found": True}, "state": {"found": True}},
+        {"read_at": "2026-01-01T00:00:00Z", "state": "a writer's word"},
+        {"read_at": "2026-01-01T00:00:00Z", "state": ["present"]},
+    ],
+    ids=["records", "another_state", "a_list"],
+)
+def test_a_map_that_only_has_a_live_read_s_keys_is_trimmed(keyed: dict[str, Any]) -> None:
+    """An entity's live read is told by its values: the time it was read, one of the
+    read's states and one object a row. A map keyed by its writer's names can hold those
+    three keys over Loom's own records, which are trimmed like any other."""
+    results = {**keyed, "rows": [{"memory_key": "rows", "session_id": "s1", "note": None}]}
+    assert lean({"results": results})["results"]["rows"] == [{"memory_key": "rows"}]
+
+
+def test_a_record_that_names_its_columns_without_types_is_no_result_set() -> None:
+    """A result set pairs each column's name with its type. A record that lists names
+    alone is trimmed like any other of Loom's: a diagnostic key inside a cell is left
+    out."""
     table = {"columns": ["title", "meta"], "rows": [["A", {"session_id": "s1", "kind": "doc"}]]}
     assert lean({"results": table})["results"]["rows"] == [["A", {"kind": "doc"}]]
 
