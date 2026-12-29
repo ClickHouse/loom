@@ -2165,6 +2165,9 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
     # 4d. The SQL surface's grants in Postgres, read through ClickHouse (Postgres only).
     if settings_ok and ch_ok:
         checks += _sql_surface_checks()
+    # 4e. The content warehouses' backups (Postgres only).
+    if settings_ok:
+        checks += _content_backups_checks()
 
     # 5. LLM provider resolution: what extraction runs on and
     # what decided it; WARN when the provider was inferred (or named) but its
@@ -2206,6 +2209,42 @@ def _sql_surface_checks() -> list[tuple[str, str, str]]:
         return asyncio.run(asyncio.wait_for(go(), timeout=_SQL_SURFACE_READ_S))
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return [("sql_surface", WARN, f"not checked: {_read_failure(e, _SQL_SURFACE_READ_S)}")]
+
+
+_CONTENT_BACKUPS_READ_S = 60.0  # not a setting: a bound on one diagnostic read, not on serving
+
+
+def _content_backups_checks() -> list[tuple[str, str, str]]:
+    """Under the Postgres authority, the `content_backups` line: what keeps a content
+    warehouse from a window of restorable backups (`content_backups.findings`): what the
+    boot refuses, a Cloud configuration that falls short and a shard with no recent
+    complete backup; nothing under ClickHouse-only."""
+    import asyncio
+
+    from server.core import pg
+
+    if not pg.enabled():
+        return []
+    from server.knowledge.app import content_backups
+
+    async def go() -> list[tuple[str, str]]:
+        try:
+            return await content_backups.findings()
+        finally:
+            # No pool keyed by this loop stays behind once it closes.
+            await pg.close_pool()
+
+    try:
+        found = asyncio.run(asyncio.wait_for(go(), timeout=_CONTENT_BACKUPS_READ_S))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        why = _read_failure(e, _CONTENT_BACKUPS_READ_S)
+        return [("content_backups", WARN, f"not checked: {why}")]
+    if not found:
+        return [("content_backups", PASS, "every content warehouse holds a backup window")]
+    return [
+        ("content_backups", FAIL if grade == content_backups.FAIL else WARN, text)
+        for grade, text in found
+    ]
 
 
 def _stray_org_checks(budget_s: float) -> list[tuple[str, str, str]]:
