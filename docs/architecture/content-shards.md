@@ -566,9 +566,10 @@ terms per chunk version and group index, and keeps the best C:
 `knowledge_content_lexical_completion_one_namespace` for a search of one namespace,
 `knowledge_content_lexical_completion_more_namespaces` for one of more. After a permission
 change a chunk can sit under two group indexes until the old group's postings are deleted: a
-caller who reads both gets it twice with one score, and the search keeps one. Postings are
-not masked: the page's head check refuses a row whose version ended or whose group is not
-its head's.
+caller who reads both gets it twice with one score, and the search keeps one. The page's
+head check refuses a posting whose version ended or whose group is not its head's, and the
+masking pass deletes an ended version's postings within the hour
+([the masking pass](#the-masking-pass)).
 
 The server's time to plan the statement grows faster than its ranges, so a statement holds
 at most `knowledge_content_lexical_cut_ranges` ranges of reads cut at a level: 64 by

@@ -469,6 +469,19 @@ MECHANISMS: tuple[Mechanism, ...] = (
         workers=("content_masking", "content_compaction"),
         owner="content-erasure-scopes",
     ),
+    # The erasure reclaim pass reads the content directory for which orgs it leaves unstamped.
+    Mechanism(
+        name="erasure receipt stamp",
+        protects="a receipt's storage_clear_at, once its saga's rows left every part",
+        code=(),
+        tests=(),
+        cases={},
+        workers=("erasure_reclaim",),
+        reason=(
+            "it only reads which orgs hold a content namespace and sends nothing to a shard,"
+            " and a failed read stamps none of the receipts it was read for"
+        ),
+    ),
 )
 
 _UNLOGGED = re.compile(r"CREATE\s+UNLOGGED\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(loom\.\w+)", re.I)
