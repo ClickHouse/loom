@@ -413,6 +413,27 @@ def test_a_write_given_up_on_may_land_over_a_merge() -> None:
     _fails(world, "I1", "request 4")
     slow.given_up = True
     _passes(world)
+    # One that landed before the merge does not explain why its text is gone.
+    world.stored(slow, version=70_000_000_000)
+    _fails(world, "I1", "request 4")
+
+
+@pytest.mark.parametrize(("version", "lost"), [(90_000_000_000, False), (70_000_000_000, True)])
+def test_a_delete_given_up_on_may_land_over_a_merge(version: int, lost: bool) -> None:
+    world = _world()
+    merge = _set(4, "k-9", at=80.0, verdict="merge", merged_into="k-3", version=0, memory_id="")
+    slow = replace(
+        _set(3, "k-3", at=0.0, answered=60.0, status=0, version=0, memory_id=""),
+        op="memory.delete",
+        sentinel="",
+        given_up=True,
+    )
+    world.writes += [slow, merge]
+    world.head(_ident("k-3"), ("m-3", version, True))
+    if lost:
+        _fails(world, "I1", "request 4")
+    else:
+        _passes(world)
 
 
 def test_a_duplicate_read_back_under_another_status_fails() -> None:

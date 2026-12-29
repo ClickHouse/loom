@@ -730,6 +730,27 @@ async def test_f4_sends_the_quiet_erasures_once_both_contended_sagas_are_registe
     assert min(len(users), len(writes) - len(users)) >= 4
 
 
+@pytest.mark.parametrize(
+    ("holder", "report"),
+    [
+        ("B", []),
+        ("C", ["F4.kill: B ran the erasures, C held the workers lease"]),
+        ("", ["F4.kill: B ran the erasures, no server held the workers lease"]),
+    ],
+)
+async def test_f4_kills_the_server_that_runs_the_erasures_wherever_the_lease_is(
+    holder: str, report: list[str], tmp_path: Path
+) -> None:
+    load = Workload(7, {"A": "http://a", "B": "http://b"}, tmp_path)
+    killed: list[str] = []
+    d = SimpleNamespace(holder=lambda: holder, kill_server=killed.append)
+    runner = Runner(cast("Any", d), load, 7)
+    runner.killed_target = "B"
+    await runner.kill_eraser()
+    await load.client.close()
+    assert killed == ["B"] and runner.report["unproven"] == report
+
+
 async def test_the_report_tells_a_list_that_did_not_answer_from_no_saga(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -893,7 +914,7 @@ async def test_the_preload_sends_a_call_the_servers_did_not_take_again(
             assert (await load._taken(send)).status == 200 and asked == 3
         else:
             monkeypatch.setattr(workload, "RESEND_S", 0.0)
-            with pytest.raises(RuntimeError, match=f"refused for 0 s: {refusal}"):
+            with pytest.raises(RuntimeError, match=f"took a preload call for 0 s: {refusal}"):
                 await load._taken(send)
     await load.client.close()
 
@@ -920,7 +941,7 @@ async def test_half_of_the_key_reads_ask_for_a_latest_acknowledged_write(
 
     async def call(_url: str, _op: str, body: dict[str, Any], **_: Any) -> Answer:
         asked.append(body["memory_key"])
-        return Answer(200, {"found": True, "version": 1})
+        return Answer(200, {"found": True, "version": 1, "rows": [{"version": 1}]})
 
     monkeypatch.setattr(load.client, "call", call)
     for name in oracle.KEY_READS * 100:
@@ -933,6 +954,28 @@ async def test_half_of_the_key_reads_ask_for_a_latest_acknowledged_write(
     for key, user in (("w-99", "u-1"), ("w-e", "u-9")):
         await load.read(schedule.Op("memory.get", "fg-a", "ns-1", user, "s-1", key))
     assert len(load.judged) == len(written)
+    # The oracle skips a read whose key's scope is erased after it, so it counts no more.
+    load.ledger.erasures.append(Erasure(2, "user_id", "fg-a", "u-1", time.time() + 1))
+    assert load.judged == []
+    await load.client.close()
+
+
+async def test_a_read_of_a_scope_the_kill_phase_erases_does_not_end_the_wait_for_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+
+    async def call(*_: Any, **__: Any) -> Answer:
+        return Answer(200, {"found": True, "version": 1})
+
+    monkeypatch.setattr(load.client, "call", call)
+    org, user = schedule.during_scopes("F5")["user_id"]
+    for who, beside in ((user, False), ("u-1", True)):
+        w = load._write("memory.set", org, "ns-1", "k", user_id=who, session_id="s-1")
+        w.version, w.sent = 1, time.time()
+        load._record(w, Answer(200, {}))
+        await load.read(schedule.Op("memory.get", org, "ns-1", who, "s-1", "k"))
+        assert load.judged and load.judged_beside("F5") == beside
     await load.client.close()
 
 
@@ -995,6 +1038,18 @@ async def test_a_read_after_the_quiesce_waits_out_a_rate_limit(
             await load._retry(call)
     await load.client.close()
     assert len(answers) == 38  # one every 2 s, for 120 s and once past it
+
+
+async def test_a_read_that_failed_once_is_sent_again(tmp_path: Path) -> None:
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    answers = [Answer(500, None, "INTERNAL"), Answer(200, {"results": {}})]
+
+    async def call() -> Answer:
+        return answers.pop(0)
+
+    with idle_time(asyncio.get_running_loop(), ManualClock()):
+        assert (await load._retry(call)).status == 200
+    await load.client.close()
 
 
 async def test_the_readback_asks_for_a_document_of_each_namespace_in_turn(

@@ -139,11 +139,15 @@ class Write:
             self.key if key is None else key,
         )
 
+    def entry_refused(self) -> bool:
+        """Whether memory.bulk_set answered that it stored nothing for this entry."""
+        return any(n.startswith("skipped_") or n == "rejected_pinned" for n in self.lists)
+
     def stored_at_key(self) -> bool:
         """Whether an acknowledged memory write stored a row at its own key."""
         if self.op == "memory.delete":
             return True
-        if any(name.startswith("skipped_") or name == "rejected_pinned" for name in self.lists):
+        if self.entry_refused():
             return False
         if self.verdict in NOT_STORED or "merged" in self.lists:
             return False
@@ -464,7 +468,7 @@ def invariant_1(
     for ident, ws in by_ident.items():
         extracted = snapshot.extracted.get(ident, {})
         _memory_key(ident, ws, readback, heads.get(ident), extracted, erasures, deleted, report)
-    _elsewhere(writes, readback, by_ident, erasures, deleted, report)
+    _elsewhere(writes, readback, heads, by_ident, erasures, deleted, report)
     _unknown_requests(writes, readback, by_ident, erasures, deleted, report)
     _documents(writes, docs, erasures, deleted, report)
     for w in writes:
@@ -491,17 +495,7 @@ def _memory_key(
     if _shielded(last, erasures, deleted):
         return
     rb = readback.get(ident, ReadBack(found=False))
-    # A write still open when `last` was sent may have landed after it, above `since`;
-    # below it, the open write landed first and `last` is lost.
-    opened = open_after(ws, last)
-    # A pending write's version is drawn after its send; open_after allows 1 s of slack.
-    since = last.version or (last.sent - 1.0) * 1e9
-    later = rb.found and rb.version > since
-    if later and set(rb.sentinels) & {u.sentinel for u in opened}:
-        return
-    # bulk_get reports a deleted key as missing; its head gives the tombstone's version.
-    tombstoned_later = head is not None and head[2] and head[1] > since
-    if not rb.found and tombstoned_later and any(u.op == "memory.delete" for u in opened):
+    if _landed_over(rb, head, open_after(ws, last), last):
         return
     if last.op == "memory.delete":
         if rb.found:
@@ -526,6 +520,20 @@ def _memory_key(
         report.add("I1", request_ref(last), f"stored {last.row_status}, read back as {rb.status!r}")
 
 
+def _landed_over(
+    rb: ReadBack, head: tuple[str, int, bool] | None, opened: Sequence[Write], w: Write
+) -> bool:
+    """Whether the key holds one of `opened`, the writes still open when `w` was sent, above
+    `w`; below it, the open write landed first and `w` is lost."""
+    # A pending write's version is drawn after its send; open_after allows 1 s of slack.
+    since = w.version or (w.sent - 1.0) * 1e9
+    if rb.found:
+        return rb.version > since and bool(set(rb.sentinels) & {u.sentinel for u in opened})
+    # bulk_get reports a deleted key as missing; its head gives the tombstone's version.
+    tombstoned_later = head is not None and head[2] and head[1] > since
+    return tombstoned_later and any(u.op == "memory.delete" for u in opened)
+
+
 def order(w: Write) -> float:
     """A write's place among its key's: its version, the server's wall clock in
     nanoseconds, or for a write that answered none (a pending one), its send, the earliest
@@ -544,6 +552,7 @@ def _overwritten(ident: Ident, w: Write, writes: Sequence[Write]) -> bool:
 def _elsewhere(
     writes: Sequence[Write],
     readback: Mapping[Ident, ReadBack],
+    heads: Mapping[Ident, tuple[str, int, bool]],
     by_ident: Mapping[Ident, list[Write]],
     erasures: Sequence[Erasure],
     deleted: set[str],
@@ -567,14 +576,14 @@ def _elsewhere(
         idents = [w.ident(k) for k in candidates]
         if any(_overwritten(i, w, writes) for i in idents):
             continue
+        found = {i: readback.get(i, ReadBack(False)) for i in idents}
         # A write to that key still open when `w` was sent may have landed on it since.
         if any(
-            u.sentinel in readback.get(i, ReadBack(False)).sentinels
-            for i in idents
-            for u in open_after(by_ident.get(i, ()), w)
+            _landed_over(rb, heads.get(i), open_after(by_ident.get(i, ()), w), w)
+            for i, rb in found.items()
         ):
             continue
-        if not any(w.sentinel in readback.get(i, ReadBack(False)).sentinels for i in idents):
+        if not any(w.sentinel in rb.sentinels for rb in found.values()):
             report.add(
                 "I1", request_ref(w), f"its content is not at {', '.join(candidates) or 'a peer'}"
             )
@@ -760,7 +769,8 @@ def _covered_after_done(
                     report.add("I2", ref, f"served {s} after erasure {e.id} completed")
 
 
-def _gone(w: Write, erasures: Sequence[Erasure]) -> bool:
+def gone(w: Write, erasures: Sequence[Erasure]) -> bool:
+    """Whether `w` is a delete or one of `erasures` may have removed what it stored."""
     return w.op == "memory.delete" or any(e.covers(w) or e.overlaps(w) for e in erasures)
 
 
@@ -769,7 +779,7 @@ def owed_version(ws: Sequence[Write], r: Read, erasures: Sequence[Erasure]) -> W
     pass. None when no version was acknowledged before it, or a delete or an erasure may have
     removed the row."""
     w = _floor(ws, r)
-    if w is None or _gone(w, erasures) or (not r.found and _deleted_since(ws, w, r)):
+    if w is None or gone(w, erasures) or (not r.found and _deleted_since(ws, w, r)):
         return None
     return w
 
@@ -793,7 +803,7 @@ def _monotonic(
         return
     for hit in r.hits:
         w = _floor(by_ident.get(hit.ident(), []), r)
-        if w is None or _gone(w, erasures):
+        if w is None or gone(w, erasures):
             continue
         if hit.version and hit.version < w.version:
             report.add("I1", ref, f"hit {hit.key} at {hit.version} after version {w.version}")

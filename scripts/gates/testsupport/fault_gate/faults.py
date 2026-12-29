@@ -32,10 +32,15 @@ from scripts.gates.testsupport.fault_gate.deployment import (
     answers,
     wait_for,
 )
-from scripts.gates.testsupport.fault_gate.workload import TIMEOUT_S, Workload
+from scripts.gates.testsupport.fault_gate.workload import (
+    RESEND_S,
+    TAKEN_S,
+    TIMEOUT_S,
+    Workload,
+)
 from server.cli.journal_replay import PG_JOURNAL_RESTORED
 from server.cli.restore_report import text_path
-from server.core.errors import CLASS_BY_CODE
+from server.core.errors import error_class
 from server.erasure.store import org_deletions
 
 T = TypeVar("T")
@@ -191,8 +196,12 @@ class Runner:
         self.fact("sagas_before_kill", await self._registered_sagas())
 
     async def _registered_sagas(self) -> dict[str, str]:
-        """The status of each saga this phase asked for, by scope type, once all have one."""
-        end = time.monotonic() + 180
+        """The status of each saga this phase asked for, by scope type, once all have one, or
+        until a request that no server took is `refused` (`Workload.erase`): the wait for the
+        writes in flight before it, its last send and its last list read may each take
+        TIMEOUT_S."""
+        bound = TAKEN_S + RESEND_S + 3 * TIMEOUT_S + 10
+        end = time.monotonic() + bound
         while True:
             erasures = self.wl.ledger.erasures[self.erasures_from :]
             sent = [e for e in erasures if e.state != "refused"]
@@ -201,7 +210,7 @@ class Runner:
                 return {e.scope_type: s for e, s in zip(sent, states, strict=True)}
             if time.monotonic() > end:
                 missing = f"{states.count('')} of {len(sent)}"
-                raise GateError(f"{self.phase}: {missing} sagas not registered in 180 s")
+                raise GateError(f"{self.phase}: {missing} sagas not registered in {bound:.0f} s")
             await asyncio.sleep(0.2)
 
     async def until_org_d_left_wait(self) -> None:
@@ -345,12 +354,13 @@ class Runner:
             self.report["unproven"].append("F2.drop: no guarded insert met it in a minute")
         await self.ch_pass()
 
-    async def wait_judged(self) -> None:
-        """Until a read owed an acknowledged version was answered, a minute at most: Lite's
-        one process dies soon after the readers start, and none answers after it, so the few
-        reads before the kill are the run's. A run without one is reported (`unproven`)."""
+    async def wait_judged(self, fault: str) -> None:
+        """Until a read owed an acknowledged version that `fault` does not erase, a minute at
+        most: Lite's one process dies soon after the readers start, and none answers after
+        it, so the few reads before the kill are the run's. A run without one is reported
+        (`unproven`)."""
         for _ in range(600):
-            if self.wl.judged:
+            if self.wl.judged_beside(fault):
                 return
             await asyncio.sleep(0.1)
 
@@ -445,6 +455,17 @@ class Runner:
         if not holder:
             raise GateError(f"{self.phase}: no server holds the workers lease")
         await self.kill_server(holder)
+
+    async def kill_eraser(self) -> None:
+        """SIGKILL the server that runs the erasures. A lease that moved since they were sent
+        leaves the holder's kill untested, which the report says (`unproven`)."""
+        holder = await self.blocking(self.d.holder)
+        if holder != self.killed_target:
+            self.report["unproven"].append(
+                f"F4.kill: {self.killed_target} ran the erasures, "
+                f"{holder or 'no server'} held the workers lease"
+            )
+        await self.kill_server(self.killed_target)
 
     async def kill_server(self, name: str) -> None:
         """SIGKILL `name`'s process group, which ends the sagas it runs: a contended scope's
@@ -991,12 +1012,9 @@ def _met(w: oracle.Write, start: float, end: float) -> bool:
     The server that took it need not be one the fault stopped."""
     if w.sent > end or w.answered < start:
         return False
-    cut = w.sent <= start and w.status >= 500 and not _busy(w.code)
-    return w.acknowledged() or w.lost or cut
-
-
-def _busy(code: str) -> bool:
-    return CLASS_BY_CODE.get(code, ("",))[0] == "capacity"
+    if w.acknowledged() or w.lost:
+        return True
+    return w.sent <= start and w.status >= 500 and error_class(w.code, w.status)[0] != "capacity"
 
 
 def write_artifact(path: Path, runner: Runner) -> None:

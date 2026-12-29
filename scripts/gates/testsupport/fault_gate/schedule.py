@@ -50,16 +50,16 @@ PRELOAD_PG_MIN = 45
 
 
 class Preload(NamedTuple):
-    """The preload's memory.bulk_set calls in flight, and the memories of one."""
+    """The preload's calls in flight, of every kind, and the memories of one
+    memory.bulk_set."""
 
     calls: int
     entries: int
 
 
-# A call is worth a CPU of work or more. Under the Postgres authority a call's rows must be
-# published within its lease (LOOM_PG_PUBLISH_LEASE_SECONDS, 5 s), or they are sent again
-# beside the next calls' and the publication falls behind for good, so there the calls are few
-# and small. A hosted rung's org has 50 memories a namespace, one call's.
+# Under the Postgres authority a call's rows not published within its lease (5 s) are sent
+# again and the publication falls behind for good, so its calls are few and small. A hosted
+# rung's org has 50 memories a namespace, one call's.
 PRELOAD = Preload(calls=4, entries=500)
 PRELOAD_PG = Preload(calls=2, entries=100)
 PRELOAD_HOSTED = Preload(calls=8, entries=50)
@@ -215,8 +215,7 @@ BURST_S = 6
 
 def _burst(kill_at_s: float, server: str = "A") -> Step:
     # Writes in flight for the kill in the next step: the writers' own rate leaves about
-    # none. It cuts them where `server` writes to the store it kills; on ClickHouse-only no
-    # server writes to replica 2, and they leave parts it has yet to copy.
+    # none. On ClickHouse-only no server writes to replica 2: they leave parts it must copy.
     args = {"calls": 4, "entries": 10, "server": server, "spread_s": BURST_S}
     return Step("bulk_burst", kill_at_s - BURST_S, args=args)
 
@@ -421,7 +420,7 @@ def _lite(_: int) -> tuple[Phase, ...]:
             "F5",
             6,
             (
-                Step("wait_judged", 0),
+                Step("wait_judged", 0, args={"fault": "F5"}),
                 Step("bulk_burst", 0),
                 _erase(2, "F5"),
                 # Writes in flight for the kill: the first burst can end while the sagas
@@ -495,7 +494,7 @@ def _f4(*, registry: bool) -> Phase:
             Step("suspend_and_delete_d"),
             Step("erase_f4"),
             Step("cut_erasure_statement"),
-            Step("kill_holder", 20, opens="F4.kill"),
+            Step("kill_eraser", 20, opens="F4.kill"),
             Step("restart_killed", closes="F4.kill"),
             Step("restart_bc_reclaim", after="org_d_left_wait"),
             Step("wait_f4_done"),

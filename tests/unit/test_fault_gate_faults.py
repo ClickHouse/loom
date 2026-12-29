@@ -260,7 +260,7 @@ async def test_a_write_after_the_step_that_ends_an_outage_does_not_prove_the_fau
 def test_the_exit_code_is_read_from_the_report(report: dict[str, Any], code: int) -> None:
     runner = Runner(cast(Any, None), cast(Any, None), 1)
     runner.report |= report
-    assert runner.exit_code() == code == runner.exit_code()
+    assert runner.exit_code() == code
 
 
 async def test_a_drop_that_met_no_insert_is_unproven(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -608,21 +608,23 @@ async def test_the_wait_for_a_judged_read_ends_at_the_first_one_or_after_a_minut
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A run with none goes on: `unproven` reports it."""
-    judged: list[float] = []
+    judged: list[str] = []
     slept: list[float] = []
 
     async def sleep(s: float) -> None:
         slept.append(s)
         if len(slept) == 3 and not capped:
-            judged.append(1.0)
+            judged.append("F5")
 
     monkeypatch.setattr(asyncio, "sleep", sleep)
-    runner = Runner(cast(Any, None), cast(Any, SimpleNamespace(judged=judged)), 1)
+    runner = Runner(
+        cast(Any, None), cast(Any, SimpleNamespace(judged_beside=judged.__contains__)), 1
+    )
     capped = False
-    await runner.wait_judged()
+    await runner.wait_judged("F5")
     assert len(slept) == 3
     capped = True
     judged.clear()
     slept.clear()
-    await runner.wait_judged()
+    await runner.wait_judged("F5")
     assert sum(slept) == pytest.approx(60)
