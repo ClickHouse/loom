@@ -47,13 +47,11 @@ from server.settings import settings
 from server.settings.catalog import parse_probe_table
 
 REACH = 0.99  # the records stop where the mean recall over the queries reaches it
-# A truth statement's batch of queries, and what bounds its memory. Each query is a constant
-# the statement scores a row against, so a block holds its rows' vectors and a score a query
-# a row: about 50 MiB a stream at the default block and 32 queries, under 1 GiB in all. Each
-# of its `TRUTH_THREADS` streams ranks every query of the batch on its own and keeps up to
-# twice the query's depth of tuples, of about 160 B, before it sorts them down. So the
-# batch's depths summed over the streams stay within `KEPT_ROWS`, about 2 GiB of ranking
-# state: 10 queries a batch at the narrowest filtered reader's depth.
+# Truth statement memory: each query is a constant, so a block holds its vectors and one
+# score per query per row (about 50 MiB a stream). Each of the `TRUTH_THREADS` streams keeps
+# up to 2 x depth tuples (about 160 B) per query before it sorts, so batch x depth x
+# `TRUTH_THREADS` <= `KEPT_ROWS` holds ranking state near 2 GiB: 10 queries a batch at the
+# narrowest filtered reader's depth.
 TRUTH_QUERIES = 32
 KEPT_ROWS = 6_400_000
 DEPTH_SLACK = 4  # a reader of share f is ranked 4 x 10 / f rows deep
@@ -116,23 +114,19 @@ _WHERE = "org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND model = {model
 _QUERIES = ["i UInt32", "v Array(Float32)"]
 
 
-def top_rows_sql(queries: int) -> str:
-    """The statement that ranks, for each of a batch of `queries` queries, its best `depth`
-    rows of the slice's `vectors`, scored as the recall check scores them, with the list and
-    group index of their code rows in generation [first, last]. Each query is a constant,
-    folded from its row of the table by a scalar subquery, so no row holds a copy of it; the
-    scores are an array a row, so the ranking carries a key and a score a query, not the
-    vector; the ranked rows are the join's small side, and the code rows stream past them."""
+def top_rows_sql(n: int) -> str:
+    """The statement ranking each of `n` queries' best `depth` rows of the slice, with their
+    code rows' list and group index in generation [first, last]."""
     scores = ", ".join(
         f"dotProduct(vector, (SELECT v FROM ladder_queries WHERE i = {i})) * scale"
-        for i in range(queries)
+        for i in range(n)
     )
     ranked = (
         "SELECT qi, tupleElement(r, 2) AS doc_key, tupleElement(r, 3) AS content_version, "
         "tupleElement(r, 4) AS chunk, -tupleElement(r, 1) AS score FROM "
         "(SELECT qi, groupArraySorted({depth:UInt32})((-score, doc_key, content_version, "
         "chunk)) AS best FROM (SELECT doc_key, content_version, chunk, "
-        f"arrayJoin(arrayZip(range({queries}), [{scores}])) AS s, "
+        f"arrayJoin(arrayZip(range({n}), [{scores}])) AS s, "
         "tupleElement(s, 1) AS qi, tupleElement(s, 2) AS score "
         f"FROM vectors WHERE {_WHERE}) GROUP BY qi) ARRAY JOIN best AS r"
     )

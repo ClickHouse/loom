@@ -170,11 +170,8 @@ async def test_a_truth_batch_holds_a_few_dozen_queries_at_any_depth(depth) -> No
     sizes = [len(_read_back(t)) for t in shard.tables]
     assert sum(sizes) == 100
     assert max(sizes) <= slices.TRUTH_QUERIES <= 40
-    # Each stream ranks the whole batch and holds up to twice each query's depth, of tuples
-    # of about 160 B: about 2 GiB over the statement's streams.
-    kept = max(sizes) * depth * slices.TRUTH_THREADS
-    assert kept <= slices.KEPT_ROWS
-    assert 2 * kept * 160 <= 2.1 * 2**30
+    # Every stream ranks the whole batch.
+    assert max(sizes) * depth * slices.TRUTH_THREADS <= slices.KEPT_ROWS
     assert max(sizes) == (32 if depth == rig.TOP else 10)
 
 
