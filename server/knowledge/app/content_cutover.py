@@ -10,9 +10,10 @@ For a namespace it:
 2. copies its documents a page of `content_cutover_page_documents` at a time, each head at
    its own version and every version main keeps below the one it serves as heads at epoch
    0 (`content_cutover.copied_versions`), with their segments, vectors, postings and access
-   groups, each version sealed under a new document key (`writer_keys`); a head whose
-   segments would not hold main's text raises `CutoverMismatch`. It counts, apart from
-   those reads, what main holds of the page (`Expected`);
+   groups, each version sealed under a new document key (`writer_keys`). A document whose
+   head's segments would not hold main's text is left out, and once every page is copied
+   `CutoverMismatch` names those documents. It counts, apart from those reads, what main
+   holds of the page (`Expected`);
 3. copies the source sync consumer's members into `sync_entries`, the heads staying in
    `loom.cursors`;
 4. trains each slice above `content_exhaustive_rows` and codes every live vector
@@ -87,10 +88,13 @@ _TABLES = (
 _TEXT = ("content", "hidden_json", "hidden_visible", "hidden_reviewed", *cc.SEALED_TEXT)
 # The head columns that name a version's writer, which its segments carry too.
 _WHO = ("agent", "user_id", "session_id")
+# How many of the documents it left out a refused copy names.
+_NAMED = 5
 
 
 class CutoverMismatch(RuntimeError):
-    """A namespace's copy did not verify: its shard holds other rows than main holds."""
+    """A namespace's copy did not verify: its shard holds other rows than main holds, or
+    main holds a head whose text the copy would not hold."""
 
 
 @dataclass
@@ -131,7 +135,8 @@ async def cutover_org(org: str) -> list[str]:
 
 async def cutover_namespace(org: str, namespace: str) -> bool:
     """Copy one namespace to its shard and verify it; False for one already verified.
-    CutoverMismatch when the shard holds other rows than main holds."""
+    CutoverMismatch when a head's segments would not hold main's text, or when the shard
+    holds other rows than main holds."""
     if await store.done(org, namespace):
         return False
     entry, fresh = await _place(org, namespace)
@@ -169,18 +174,29 @@ async def _place(org: str, namespace: str) -> tuple[Entry, bool]:
 
 
 async def _copy_documents(c: ch.ContentShardClient, entry: Entry, expected: Expected) -> None:
-    """Copy the namespace's documents a page at a time, in address order."""
+    """Copy the namespace's documents a page at a time, in address order. CutoverMismatch,
+    once every page is copied, when a head's segments would not hold main's text."""
     sources = await store.sources(entry.org, entry.namespace)
     groups = _Groups()
+    refused = 0
+    named: list[str] = []
     after = ""
     while True:
         limit = settings.content_cutover_page_documents
         page = await store.head_page(entry.org, entry.namespace, after, limit)
         if page:
-            await _copy_page(c, entry, page, sources, groups, expected)
+            left_out = await _copy_page(c, entry, page, sources, groups, expected)
+            refused += len(left_out)
+            named += left_out[: _NAMED - len(named)]
             after = page[-1].source_uri
         if len(page) < limit:
             break
+    if refused:
+        more = ", ..." if refused > len(named) else ""
+        raise CutoverMismatch(
+            f"{entry.namespace} of {entry.org}: heads whose chunks under the served model do "
+            f"not hold their text, {refused} in all: {', '.join(named)}{more}"
+        )
     expected.documents = await store.head_count(entry.org, entry.namespace)
 
 
@@ -226,10 +242,11 @@ async def _copy_page(
     sources: cc.Sources,
     groups: _Groups,
     expected: Expected,
-) -> None:
+) -> list[str]:
     """Copy one page of documents: their text, kept chunks and the live and deleted heads'
     vectors read from main, their sources' keys made or read, and each table's rows
-    inserted, the heads last; then count what main holds of the page (`_expect`)."""
+    inserted, the heads last; then count what main holds of the page (`_expect`). The
+    documents left out, whose heads' segments would not hold main's text, by address."""
     org, namespace = entry.org, entry.namespace
     model, dims, served = _models(entry)
     uris = [h.source_uri for h in page]
@@ -251,6 +268,7 @@ async def _copy_page(
         source_id, classified = addressed[h.source_uri]
         doc_groups[h.source_uri] = _group(entry.ns_id, source_id, h.row, classified)
     indexes = _intern(out, groups, list(doc_groups.values()))
+    refused = []
     for h in page:
         source_id = addressed[h.source_uri][0]
         key = keys.get((namespace, source_id))
@@ -260,15 +278,23 @@ async def _copy_page(
         versions = kept.get(h.source_uri, {})
         row = {**h.row, **texts.get(h.source_uri, {}), "revision": h.revision}
         doc = _Document(h, row, source_id, key, group, indexes[group.id])
+        built = _Page(entry, model, dims)
+        held = True
         for cv, (state, holds) in sorted(plans[h.source_uri].items()):
             old = None if holds is None else versions.get(holds)
             if old is not None and state in CHECKED_STATES:
                 old = _with_vectors(old, h.source_uri, vectors)
-            _version(out, doc, old, cv, state)
+            held &= _version(built, doc, old, cv, state)
+        if not held:
+            refused.append(h.source_uri)
+            continue
+        for table, rows in built.rows.items():
+            out.rows[table] += rows
     out.rows["vectors"].sort(key=lambda r: r["content_version"])
     for table in _TABLES:
         await shard_writes.insert(c, table, out.rows.get(table, []))
     await _expect(entry, page, expected)
+    return refused
 
 
 def _plan(head: store.PageHead, versions: Iterable[int]) -> dict[int, tuple[str, int | None]]:
@@ -362,10 +388,10 @@ class _Document:
     index: int
 
 
-def _version(out: _Page, doc: _Document, old: cc.OldVersion | None, cv: int, state: str) -> None:
+def _version(out: _Page, doc: _Document, old: cc.OldVersion | None, cv: int, state: str) -> bool:
     """The rows of version `cv` of `doc` in `state`, `old` the chunks main keeps that it
     holds: the head's cut from its text with its hidden passages, an earlier one's
-    rebuilt."""
+    rebuilt. False, with no head row, for a head whose segments do not hold main's text."""
     serving = cv == doc.head.version
     doc_key = content_seal.doc_address(doc.head.source_uri)
     document = content_seal.new_document_key()
@@ -387,7 +413,10 @@ def _version(out: _Page, doc: _Document, old: cc.OldVersion | None, cv: int, sta
         _vectors(out, ident, who, document, old, found, contexts, live=state == "live")
     if old is not None and state == "live":
         _index(out, doc_key, cv, found, contexts, doc.index)
-    out.rows["heads"].append(_head(out, doc, old, cv, state, document, found))
+    head = _head(out, doc, old, cv, state, document, found)
+    if head is not None:
+        out.rows["heads"].append(head)
+    return head is not None
 
 
 def _vectors(
@@ -474,11 +503,11 @@ def _head(
     state: str,
     document: DocumentKey,
     found: Sequence[segments.Segment],
-) -> dict[str, Any]:
+) -> dict[str, Any] | None:
     """A version's head row at epoch 0: the head's own version keeps its revision, its hash
     (`content_cutover.head_hash`) and its commit's time; an earlier one takes its chunks'
     writer, class, revision and time, the head's title in its hash and no change note.
-    CutoverMismatch for a head whose segments do not hold main's text."""
+    None for a head whose segments do not hold main's text."""
     key_no, source_key = doc.key
     wrap_key, _ = content_seal.subkeys(source_key)
     doc_key = content_seal.doc_address(doc.head.source_uri)
@@ -489,10 +518,7 @@ def _head(
         revision, written = doc.head.revision, doc.head.committed_at
         sha = cc.head_hash(doc.row, text, purged=state == "deleted" and old is None)
         if sha is None:
-            raise CutoverMismatch(
-                f"{out.entry.namespace} of {out.entry.org}: {doc.head.source_uri} has no chunks "
-                "of its text under the served model"
-            )
+            return None
     else:
         assert old is not None
         plain |= old.columns

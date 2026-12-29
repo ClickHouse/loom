@@ -7,12 +7,13 @@ chunks they kept, with their vectors; only live heads have code rows; a get serv
 newest and an earlier revision's text, the earlier one with the head's title and tags and
 its chunks' writer; the head's description and change note are sealed in its `enc`, an
 earlier version's without the change note; a tombstone the retired purge emptied and a head
-stored without a hash verify with main's hash, and a live head whose chunks do not hold its
-text does not; a mirrored copy in its namespace's mirror and an inactive source's document
-are sealed under their own sources; the shard heads answer as their Postgres twins; the sync
-consumer's members read the same, a head with no source id left out; a copy verified is not
-run again, one stopped before it verified copies again from the start, and one that built
-fewer rows than main holds or a shard that holds other rows does not verify."""
+stored without a hash verify with main's hash, and live heads whose chunks do not hold their
+text are left out and named in one refusal; a mirrored copy in its namespace's mirror and an
+inactive source's document are sealed under their own sources; the shard heads answer as
+their Postgres twins; the sync consumer's members read the same, a head with no source id
+left out; a copy verified is not run again, one stopped before it verified copies again from
+the start, and one that built fewer rows than main holds or a shard that holds other rows
+does not verify."""
 
 from __future__ import annotations
 
@@ -493,24 +494,41 @@ async def test_a_purged_tombstone_and_an_unhashed_head_verify_with_mains_hash(
 
 
 @pytest.mark.parametrize("chunked", ["none", "other model", "other text"])
-async def test_a_live_head_whose_chunks_do_not_hold_its_text_does_not_verify(
-    shards: Shards, chunked: str
+async def test_live_heads_whose_chunks_do_not_hold_their_text_are_named_in_one_refusal(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, chunked: str
 ) -> None:
-    """Fails when a live head main keeps the text of is copied without it: one with no
-    chunks, one whose chunks are under another model only (an embedder changed since), and
-    one whose chunks hold other text, which the copy would rebuild."""
+    """Fails when a live head main keeps the text of is copied without it, or when the
+    first such head ends the copy: heads with no chunks, with chunks under another model
+    only (an embedder changed since), or with chunks of other text, which the copy would
+    rebuild, on pages either side of a document it copies. The copy leaves out their rows,
+    copies the rest, and refuses before it codes or verifies, counting them all and naming
+    the first."""
+    monkeypatch.setattr(settings, "content_cutover_page_documents", 1)
+    monkeypatch.setattr(content_cutover, "_NAMED", 1)
     org = unique_org("cutover-unchunked")
     v = time.time_ns()
     text = "main keeps\nthis text\n"
-    await _document(org, NS, "doc://unchunked", v, text, revision=1)
-    if chunked == "other model":
-        await _main_chunks(org, "doc://unchunked", v, text, revision=1, model="other-model")
-    elif chunked == "other text":
-        await _main_chunks(org, "doc://unchunked", v, "chunked once\nlong ago\n", revision=1)
-    await _main_head(org, "doc://unchunked", v, text, revision=1, chunks=v)
-    with pytest.raises(content_cutover.CutoverMismatch, match="doc://unchunked has no chunks"):
+    await _main_version(org, "doc://b-kept", v, text, revision=1)
+    await _main_head(org, "doc://b-kept", v, text, revision=1, chunks=v)
+    for uri in ("doc://a-refused", "doc://c-refused"):
+        await _document(org, NS, uri, v, text, revision=1)
+        if chunked == "other model":
+            await _main_chunks(org, uri, v, text, revision=1, model="other-model")
+        elif chunked == "other text":
+            await _main_chunks(org, uri, v, "chunked once\nlong ago\n", revision=1)
+        await _main_head(org, uri, v, text, revision=1, chunks=v)
+    refusal = (
+        "heads whose chunks under the served model do not hold their text, "
+        r"2 in all: doc://a-refused, \.\.\.$"
+    )
+    with pytest.raises(content_cutover.CutoverMismatch, match=refusal):
         await content_cutover.cutover_namespace(org, NS)
     assert not await store.done(org, NS)
+    entry = await _entry(org)
+    copied = {(doc_address("doc://b-kept"), v)}
+    assert set(await _versions(entry, "heads")) == copied
+    assert set(await _versions(entry, "segments")) == copied
+    assert await _versions(entry, "vector_codes") == {}
 
 
 async def test_a_stopped_copy_copies_again_from_the_start(

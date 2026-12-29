@@ -1566,7 +1566,13 @@ yet. For a namespace it:
    new document key wrapped by its source's key, the head's metadata, description and change
    note in its `enc`. A superseded version carries the head's title, tags, metadata and
    description, as main's history read serves them, under the writer and class its chunks
-   name, and no change note;
+   name, and no change note. Where a head's segments hold main's text, the head holds the
+   hash of that text, or none where main's row was stored without one; a deleted head with
+   no chunks under the served model (a tombstone whose versions the retired purge deleted)
+   keeps main's hash. Any other head, such as a live one whose chunks under the served model
+   are missing or hold other text, is left out with its document's versions, and once every
+   page is copied `CutoverMismatch` names how many were and the first five, before step 4
+   runs;
 3. copies the source sync consumer's members into `sync_entries`,
    `content_cutover_page_members` at a time; the heads stay in `loom.cursors`, and a head
    whose source id is no UUID keys no entry;
@@ -1580,12 +1586,9 @@ yet. For a namespace it:
    hash of its title and text, the documents, the segments (each copied version's chunks),
    the vectors by model (the chunks of the live and deleted heads that hold one), a code row
    for each live one and the members with text of each sync head copied; a difference raises
-   `CutoverMismatch`. A head holds the hash of the text it copied, so the checksum checks
-   that text; a row stored without a hash keeps it empty, and a deleted head main keeps no
-   chunks of (a tombstone whose versions the retired purge deleted) keeps main's hash. Any
-   other head whose segments would not hold main's text, such as a live one with no chunks
-   under the served model, raises `CutoverMismatch` naming it. The namespace's progress row
-   in `loom.cursors` then reads `done`, and a later run skips it.
+   `CutoverMismatch`. Where step 2 gives a head the hash of the text it holds, the checksum
+   checks that text. The namespace's progress row in `loom.cursors` then reads `done`, and a
+   later run skips it.
 
 A namespace whose directory row a stopped copy made is copied again from the start: its rows
 on the shard are deleted first. ClickHouse-only and Loom Lite never run it.

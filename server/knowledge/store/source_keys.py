@@ -91,10 +91,10 @@ _LAST = """(
     ORDER BY k.key_no DESC LIMIT 1
 )"""
 
-# A key for each address the condition after `_MAKE_HEAD` admits whose last row is keyless
-# or missing, one past that row and wrapped under the org's newest wrap. Two writers making
-# one address's key meet on the primary key: the second's conflict waits for the first's
-# commit and makes none.
+# `_MAKE_HEAD` + `_WRITABLE` or `_REGISTERED` + `_MAKE_TAIL`: a key for each address that
+# condition admits whose last row is keyless or missing, one past that row and wrapped under
+# the org's newest wrap. Two writers making one address's key meet on the primary key: the
+# second's conflict waits for the first's commit and makes none.
 _MAKE_HEAD = f"""
 INSERT INTO loom.content_source_keys (org, namespace, source_id, key_no, generation, wrapped)
 SELECT $1, m.namespace, m.source_id, coalesce(last.key_no, 0) + 1, w.generation,
@@ -110,9 +110,9 @@ ON CONFLICT DO NOTHING
 _MAKE = f"{_MAKE_HEAD} {_WRITABLE}{_MAKE_TAIL}"
 _MAKE_REGISTERED = f"{_MAKE_HEAD} {_REGISTERED}{_MAKE_TAIL}"
 
-# The key of each address the condition after `_SEALING_HEAD` admits, its last row when
-# that holds one, read in a statement after `_MAKE`'s, which sees a key another writer made
-# meanwhile.
+# `_SEALING_HEAD` + `_WRITABLE` or `_REGISTERED`: the key of each address that condition
+# admits, its last row when that holds one, read in a statement after `_MAKE`'s, which sees
+# a key another writer made meanwhile.
 _SEALING_HEAD = f"""
 SELECT m.namespace, m.source_id, last.key_no,
        decrypt(last.wrapped, {wrap_key_sql("last", "generation")}, '{WRAP_MODE}') AS key
