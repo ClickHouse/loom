@@ -84,6 +84,9 @@ class ArmRun(Protocol):
         ...
 
     @property
+    def env(self) -> Mapping[str, str]: ...
+
+    @property
     def admin(self) -> dict[str, str]: ...
 
     @property

@@ -1468,7 +1468,10 @@ def test_the_shadow_copy_inserts_copy_rows_chunks_and_documents_and_changes_no_r
 def _pairs(inside: list[float], outside: list[float]) -> arms.Paired:
     ok = httpx.Response(200)
     return arms.Paired.of(
-        [(arms.Sent(a, ok), arms.Sent(b, ok)) for a, b in zip(inside, outside, strict=True)]
+        [
+            (i, arms.Sent(a, ok), arms.Sent(b, ok))
+            for i, (a, b) in enumerate(zip(inside, outside, strict=True))
+        ]
     )
 
 

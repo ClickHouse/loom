@@ -1,4 +1,4 @@
-"""The per-item arm of the cutover load test (`documents_scale_load --arms per-item`), which
+"""The per-item arm of the documents load test (`documents_scale_load --arms per-item`), which
 the class run also runs as its `per-item` leg.
 
 It holds the read bars and the run-read bound with 10% and then 50% of a namespace's memory
@@ -65,11 +65,10 @@ from bench.documents_scale_arms import (
     PeopleRefused,
     bench_people,
     client,
-    not_built,
     paired_delta,
     run_read_miss,
 )
-from bench.scale_load import _free_gb, _pct, call_outcome
+from bench.scale_load import _free_gb, _pct, answer_of, call_outcome, unbuilt
 from server.core.naming import shadow_of
 
 NAME: Final = "per-item"  # the arm's name, and its key in `ArmRun.held`
@@ -239,14 +238,6 @@ def label_values(
 # --- answers ------------------------------------------------------------------------------
 
 
-def answer_of(r: httpx.Response) -> dict[str, Any]:
-    try:
-        got = r.json()
-    except ValueError:
-        return {}
-    return got if isinstance(got, dict) else {}
-
-
 def refusal(r: httpx.Response) -> str:
     detail = answer_of(r).get("detail")
     message = detail.get("message") if isinstance(detail, dict) else detail
@@ -273,7 +264,7 @@ def probe_refusal(r: httpx.Response) -> str | None:
     build has no such op or refuses or ignores `per_item_outcome`, the call is refused, or
     its first result row carries neither `withheld` nor `withheld_from_readers`. A multi-row
     write answers each row's outcome on the row, never at the top of the answer."""
-    if why := not_built(r, "memory.bulk_set", (OUTCOME,)):
+    if why := unbuilt("memory.bulk_set", call_outcome(r), answer_of(r), (OUTCOME,)):
         return f"per-item write attribution not built: {why}"
     if not r.is_success:
         return f"the probe's write answered {refusal(r)}"

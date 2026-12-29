@@ -148,7 +148,7 @@ Three more legs run only when `--leg` names them (`EXTRA_LEGS`, in
 - `governance` (`--plan-rates`): the erasures, exports, evidence pack and audit chain at
   the class's size. It erases the largest collection, so it runs last.
 
-`--leg per-item` runs the cutover load test's per-item arm
+`--leg per-item` runs the documents load test's per-item arm
 (`bench/documents_scale_per_item.py`) beside the mix, through `run_arm`, and stores its row
 as the arm returns it (`ARM_LEGS`). It is not a leg of the class: `--leg all` leaves it out
 and an admission never needs it, while a run that names it counts its row as any other.
@@ -5144,7 +5144,7 @@ def governance(run: ClassRun, put: Put) -> None:
 
 
 def per_item(run: ClassRun, put: Put) -> None:
-    """The cutover load test's per-item arm as a leg, on a loop of its own: its row is
+    """The documents load test's per-item arm as a leg, on a loop of its own: its row is
     stored as `run_arm` returns it. The spend cap, reached in one of its mix windows, stops
     it: the row it built until then is saved first, which `run_legs` withholds."""
     try:
@@ -5159,7 +5159,7 @@ def per_item(run: ClassRun, put: Put) -> None:
 # collection.
 EXTRA_LEGS: Final = ("failover", "labelled", "governance")
 ALL_LEGS: Final = (*LEGS, *EXTRA_LEGS)
-# The cutover load test's arms a run measures as legs when named: no leg of the class, so
+# The documents load test's arms a run measures as legs when named: no leg of the class, so
 # `--leg all` leaves them out and an admission never needs them. They run before the
 # governance leg.
 ARM_LEGS: Final = (dpi.NAME,)

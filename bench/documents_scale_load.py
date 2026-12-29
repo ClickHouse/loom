@@ -212,6 +212,10 @@ class LoadRun:
         return self.docs.base_url
 
     @property
+    def env(self) -> dict[str, str]:
+        return self.docs.env
+
+    @property
     def ch(self) -> Any:
         """The arms' own ClickHouse client: the mix's spend poller reads on `docs.ch`."""
         if self.arm_ch is None:

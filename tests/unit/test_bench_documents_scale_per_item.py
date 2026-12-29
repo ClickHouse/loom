@@ -1,4 +1,4 @@
-"""The per-item arm of the cutover load test (`bench/documents_scale_per_item.py`): the share
+"""The per-item arm of the documents load test (`bench/documents_scale_per_item.py`): the share
 arithmetic, the order of its steps, its personas, its source, the label columns it copies,
 the answer shapes it reads, its bars and its checks of what each reader is served. No
 server, no store, no spend: requests go to a fake deployment over a mock transport, and
@@ -847,7 +847,7 @@ def test_a_read_past_the_bars_fails_and_one_within_passes() -> None:
 
 def _paired(delta: float) -> arms.Paired:
     ok = httpx.Response(200)
-    return arms.Paired.of([(arms.Sent(100 + delta, ok), arms.Sent(100, ok)) for _ in range(20)])
+    return arms.Paired.of([(i, arms.Sent(100 + delta, ok), arms.Sent(100, ok)) for i in range(20)])
 
 
 def test_a_run_read_past_the_bound_fails_and_one_within_passes() -> None:
