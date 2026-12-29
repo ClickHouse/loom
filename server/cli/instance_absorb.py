@@ -797,6 +797,8 @@ def _rename(key: str) -> tuple[str, str] | None:
 
 
 def _check_mapping(begun: Mapping[str, list[str]], named: list[str], own: str = "") -> None:
+    # A name can be both a destination and a source. Prefer the command to resume it.
+    conflict = None
     for previous, claimed in begun.items():
         if previous == own or not (pair := _rename(previous)):
             continue
@@ -806,10 +808,13 @@ def _check_mapping(begun: Mapping[str, list[str]], named: list[str], own: str = 
                 f"{old} already has an absorb here as {new}: run it with --org {old} --as-org {new}"
             )
         if not own and set(named).intersection(claimed):
-            raise AbsorbRefused(
-                f"{new} here is the destination of {old}. To bring the source's own {new}, "
-                f"choose a free name with --org {new} --as-org <free-name>"
-            )
+            conflict = pair
+    if conflict:
+        old, new = conflict
+        raise AbsorbRefused(
+            f"{new} here is the destination of {old}. To bring the source's own {new}, "
+            f"choose a free name with --org {new} --as-org <free-name>"
+        )
 
 
 def _absorb_key(checked: _Checked, orgs: list[str]) -> str:
