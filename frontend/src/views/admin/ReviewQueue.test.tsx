@@ -3161,6 +3161,81 @@ describe("ReviewQueue", () => {
     expect(screen.queryByText("Nothing here rests on a change any more")).toBeNull();
   });
 
+  it("rechecks earlier decisions alone and preserves the other worklist counts", async () => {
+    const work = counted({ conflict: 2, upstream_changed: 1 });
+    work.counts.names_replaced.capped = true;
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(readReviewWork).mockResolvedValue(work);
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    const again = await screen.findByRole("button", { name: "Recheck count" }, WAIT);
+    expect(tabNames()).toEqual(["Conflicts2", "Upstream changes1+"]);
+    const calls = vi.mocked(readReviewWork).mock.calls.length;
+    // The server counts decisions here, even when one of them marks many memories.
+    vi.mocked(readReviewWork).mockResolvedValueOnce(counted({ names_replaced: 2 }));
+    await userEvent.click(again);
+    expect(readReviewWork).toHaveBeenCalledTimes(calls + 1);
+    expect(readReviewWork).toHaveBeenLastCalledWith({ org: ORG, namespace: "ns-a" }, { fresh: true }, [
+      "names_replaced",
+    ]);
+    await waitFor(() => expect(tabNames()).toEqual(["Conflicts2", "Upstream changes3"]), WAIT);
+    expect(screen.queryByText(/Counts unavailable for/)).toBeNull();
+    expect(again).not.toBeInTheDocument();
+    expect(useStore.getState().reviewWork[`${ORG}/ns-a`]).toMatchObject({
+      counts: { names_replaced: { n: 2, capped: false } },
+    });
+    expect(work.counts.names_replaced.n).toBe(0);
+  });
+
+  it("keeps the earlier decisions count unknown on a failed or incomplete retry until a complete zero", async () => {
+    const work = counted({ conflict: 1 });
+    work.counts.names_replaced.capped = true;
+    vi.mocked(readReviewWork).mockResolvedValue(work);
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    seed("ns-a", "viewer");
+    render(<ReviewQueue />);
+    const again = await screen.findByRole("button", { name: "Recheck count" }, WAIT);
+    vi.mocked(readReviewWork).mockRejectedValueOnce(new Error("offline"));
+    await userEvent.click(again);
+    expect(await screen.findByText(/count for earlier decisions is still incomplete/, {}, WAIT)).toBeVisible();
+    await userEvent.click(again);
+    expect(tabNames()).toEqual(["Conflicts1", "Upstream changes"]);
+    expect(screen.getByText(/Counts unavailable for/)).toHaveTextContent("Upstream changes");
+    vi.mocked(readReviewWork).mockResolvedValueOnce(counted({}));
+    await userEvent.click(again);
+    await waitFor(() => expect(tabNames()).toEqual(["Conflicts1"]), WAIT);
+    expect(screen.queryByText(/Counts unavailable for/)).toBeNull();
+    expect(again).not.toBeInTheDocument();
+  });
+
+  it("leaves a newer worklist in place when a recheck of earlier decisions finishes late", async () => {
+    const work = counted({ conflict: 1 });
+    work.counts.names_replaced.capped = true;
+    vi.mocked(readReviewWork).mockResolvedValue(work);
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    const again = await screen.findByRole("button", { name: "Recheck count" }, WAIT);
+    let finish: (r: ReviewWork) => void = () => {};
+    vi.mocked(readReviewWork).mockReturnValueOnce(
+      new Promise((r) => {
+        finish = r;
+      }),
+    );
+    await userEvent.click(again);
+    expect(again).toHaveAttribute("aria-busy", "true");
+    await userEvent.click(again);
+    expect(vi.mocked(readReviewWork).mock.calls.filter((a) => a[2]?.[0] === "names_replaced")).toHaveLength(1);
+    const newer = counted({ conflict: 3 });
+    newer.counts.names_replaced.capped = true;
+    vi.mocked(readReviewWork).mockResolvedValue(newer);
+    act(() => reviewDecided());
+    await waitFor(() => expect(tabNames()).toEqual(["Conflicts3", "Upstream changes"]), WAIT);
+    await act(async () => finish(counted({ names_replaced: 6 })));
+    expect(tabNames()).toEqual(["Conflicts3", "Upstream changes"]);
+    expect(screen.getByRole("button", { name: "Recheck count" })).not.toHaveAttribute("aria-busy");
+  });
+
   // Fails when the tab counts one of its two kinds alone, or hides while only memories that
   // name something of a replaced decision wait.
   it("counts the changed upstreams and the replaced decisions in one tab", async () => {

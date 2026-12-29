@@ -55,7 +55,7 @@ import {
   type ReviewCounts,
 } from "../../api";
 import { curatorStatus, type CuratorDraft } from "../../api/curator";
-import { LABELLED_KIND, settles, type KindCount, type ReviewWork } from "../../api/reviewWork";
+import { LABELLED_KIND, readReviewWork, settles, type KindCount, type ReviewWork } from "../../api/reviewWork";
 import {
   countSuggestions,
   SUGGESTION_KIND,
@@ -629,6 +629,59 @@ function countNotice(
   return `Counts unavailable for ${unknown.join(", ")}. Open ${unknown.length === 1 ? "the list" : "each list"} to check for work.`;
 }
 
+/** The search for memories about earlier decisions can run out of time before its first
+ * match. Recount just that kind on request, leaving the other counts and every list alone. */
+function RecheckEarlierDecisions({ work }: { work: ReviewWork }) {
+  const { org, namespace } = useIdentity();
+  const button = useRef<HTMLButtonElement>(null);
+  const [phase, setPhase] = useState<"idle" | "checking" | "incomplete">("idle");
+  const retry = async () => {
+    const decisions = useStore.getState().reviewDecisions;
+    setPhase("checking");
+    const result = await readReviewWork({ org, namespace }, { fresh: true }, ["names_replaced"]).catch(() => null);
+    const scope = `${org}/${namespace}`;
+    const state = useStore.getState();
+    // A later poll or a decision owns the new answer, even if this click finishes last.
+    if (!button.current) return;
+    if (state.reviewWork[scope] !== work || state.reviewDecisions !== decisions) {
+      setPhase("idle");
+      return;
+    }
+    const count = result?.counts.names_replaced;
+    if (!count || (count.capped && !count.n)) {
+      setPhase("incomplete");
+      return;
+    }
+    const shouldFocus = document.activeElement === button.current;
+    forgetShared(`review_work:${scope}`);
+    const next = { ...work, counts: { ...work.counts, names_replaced: count } };
+    useStore.setState({ reviewWork: { ...state.reviewWork, [scope]: next } });
+    if (shouldFocus) focusViewHeading();
+    toast(
+      count.n ? "Updated the count for earlier decisions." : "No memories need review for earlier decisions.",
+      "ok",
+    );
+  };
+  return (
+    <div className="mb-3 flex flex-wrap items-center gap-2">
+      <span role="status" className="text-sm text-text-muted">
+        {phase === "incomplete"
+          ? "The count for earlier decisions is still incomplete."
+          : "Loom could not finish checking for memories about earlier decisions."}
+      </span>
+      <BusyButton
+        ref={button}
+        htmlType="button"
+        type="secondary"
+        busy={phase === "checking"}
+        onClick={() => void retry()}
+      >
+        Recheck count
+      </BusyButton>
+    </div>
+  );
+}
+
 function viewLabel(label: string, count: ReturnType<typeof tabWork>) {
   return waits(count) ? `${label} (${fmtInt(count.n)}${count.capped ? "+" : ""})` : label;
 }
@@ -1121,6 +1174,13 @@ export function ReviewQueue() {
           {notice}
         </p>
       )}
+      {notice &&
+        wholeNamespace &&
+        held &&
+        held !== "failed" &&
+        held.counts.names_replaced?.capped &&
+        !held.counts.names_replaced.n &&
+        !held.hidden.includes("names_replaced") && <RecheckEarlierDecisions key={scopeKey} work={held} />}
       {tab === null ? (
         choose || work === null || first !== null ? (
           <TableSkeleton label="Loading the review queue" />

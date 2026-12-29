@@ -153,6 +153,105 @@ test("the resolver history distinguishes pairs from individual memories", async 
   expect(await page.locator("main").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
 });
 
+test("an admin can recheck the count for earlier decisions without reloading the queue", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 850 });
+  await installApi(page);
+  await page.route("**/v1/conflicts.list", (route) =>
+    route.fulfill({ json: { rows: [], total: 0, open_conflicts: 0, next_before_version: null } }),
+  );
+  const attempts: Record<string, unknown>[] = [];
+  await page.route("**/v1/namespace.worklist", (route) => {
+    const body = posted(route);
+    const kinds = body.kinds as string[] | undefined;
+    if (!body.count_only || !kinds) return route.fallback();
+    const target = kinds.length === 1 && kinds[0] === "names_replaced";
+    if (target) attempts.push(body);
+    return route.fulfill({
+      json: {
+        kinds: kinds.map((kind) => {
+          if (kind === "names_replaced")
+            return target
+              ? { kind, total: 6, groups_total: 2, settle_role: "writer" }
+              : { kind, total: 0, groups_total: 0, capped: true, settle_role: "writer" };
+          return { kind, total: kind === "proposal" ? 4 : kind === "conflict" ? 1 : 0, settle_role: "admin" };
+        }),
+      },
+    });
+  });
+  await page.goto(`/admin/review_queue?namespace=${NAMESPACE}&tab=conflicts`);
+  const retry = page.getByRole("button", { name: "Recheck count", exact: true });
+  await expect(retry).toBeVisible();
+  await expect(page.getByText(/Counts unavailable for/)).toContainText("Upstream changes");
+  expect(attempts).toHaveLength(0);
+  expect(await page.locator("main").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+  expect(await violations(page)).toEqual([]);
+  await retry.press("Enter");
+  await expect(page.getByRole("tab", { name: /Upstream changes/ })).toHaveText(/Upstream changes\s*2/);
+  await expect(page.getByRole("tab", { name: /Proposals/ })).toHaveText(/Proposals\s*4/);
+  await expect(page.getByRole("tab", { name: /Conflicts/ })).toHaveAttribute("aria-selected", "true");
+  await expect(retry).toHaveCount(0);
+  expect(attempts).toEqual([
+    expect.objectContaining({ namespace: NAMESPACE, kinds: ["names_replaced"], count_only: true, fresh: true }),
+  ]);
+});
+
+for (const width of [320, 390]) {
+  test(`duplicate keys that differ at the end stay readable at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    await installApi(page);
+    const prefix = "shipping/howto/dispatch-and-retry-on-a-delayed-delivery/";
+    const copies = ["first", "second"].map((name) => ({
+      memory_id: name,
+      memory_key: prefix + name,
+      agent: "dispatch-notification-handler-" + name,
+    }));
+    await page.route("**/v1/memory.dedup_list", (r) =>
+      r.fulfill({
+        json: {
+          clusters: [
+            {
+              canonical_id: "original",
+              canonical_key: prefix + "original",
+              canonical_agent: "dispatcher",
+              dup_count: copies.length,
+              duplicates: copies,
+            },
+          ],
+        },
+      }),
+    );
+    await page.route("**/v1/knowledge.dedup_list", (r) => r.fulfill({ json: { doc_clusters: [] } }));
+    await page.route("**/v1/memory.get_by_id", (r) => {
+      const id = String(posted(r).memory_id);
+      return r.fulfill({
+        json: memoryDetail(prefix + id, { namespace: NAMESPACE, memory_id: id, value: "Text for " + id }),
+      });
+    });
+    await page.goto(`/admin/review_queue?namespace=${NAMESPACE}&tab=duplicates`);
+    for (const copy of copies) {
+      const key = page.getByRole("button", { name: copy.memory_key, exact: true });
+      await expect(key).toBeVisible();
+      for (const label of [
+        key.getByText(copy.memory_key, { exact: true }),
+        page.getByText(copy.agent, { exact: false }),
+      ]) {
+        await expect(label).toBeVisible();
+        expect(await label.evaluate((el) => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth)).toBe(true);
+      }
+      // A reviewer can open the comparison from the last visible line.
+      await key.evaluate((el) => el.scrollIntoView({ block: "end" }));
+      await key.press("Enter");
+      await expect(key).toHaveAttribute("aria-expanded", "true");
+      await expect(page.getByText("Text for " + copy.memory_id, { exact: true })).toBeVisible();
+      for (const name of [`Keep both: ${copy.memory_key}`, `Actions for ${copy.memory_key}`]) {
+        const action = page.getByRole("button", { name, exact: true });
+        await expect(action).toBeInViewport({ ratio: 1 });
+      }
+    }
+    expect(await page.locator("main").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+  });
+}
+
 for (const width of [1400, 375]) {
   test(`browse tabs explain empty lists and lead to live findings at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });

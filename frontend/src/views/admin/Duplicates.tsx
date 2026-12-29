@@ -17,7 +17,7 @@ import {
   type MemoryDuplicateDecision,
 } from "../../api";
 import { errorLine } from "../../lib/errorWords";
-import { formatValue, SENSITIVE_READ_BY_KEY, truncate } from "../../lib/format";
+import { fmtInt, formatValue, SENSITIVE_READ_BY_KEY, truncate } from "../../lib/format";
 import { useIdentity, useStore } from "../../lib/state";
 import { deleteAdds, restingNow } from "../../lib/upstream";
 import { useLastPageFocus } from "../../lib/useLastPageFocus";
@@ -59,8 +59,7 @@ export function DuplicatesPanel({
   return (
     <div className="space-y-6">
       <p className="m-0 text-sm text-text-muted">
-        Duplicates repeat the same information. A group can contain several copies. Conflicts are memories that may
-        disagree.
+        Duplicates repeat the same fact. Conflicts can give different answers.
       </p>
       {view === "all" && (
         <>
@@ -114,6 +113,17 @@ function CapNote({ shown }: { shown: number }) {
   );
 }
 
+function CopyCount({ groups }: { groups: MemoryDuplicateCluster[] }) {
+  const copies = groups.reduce((total, group) => total + group.dup_count, 0);
+  return (
+    <p className="mb-2 text-sm text-text-muted">
+      {fmtInt(copies)} {copies === 1 ? "copy" : "copies"} in {groups.length} loaded{" "}
+      {groups.length === 1 ? "group" : "groups"}. The Duplicates tab counts copies of memories across all groups.
+      Originals, documents and suggested merges are separate.
+    </p>
+  );
+}
+
 function MemoryDuplicates({
   scope,
   reload,
@@ -153,10 +163,10 @@ function MemoryDuplicates({
         <p className="text-sm text-text-muted">No duplicate memory groups to review.</p>
       ) : (
         <>
+          <CopyCount groups={list.rows} />
           {list.rows.slice(0, visible).some((c) => c.canonical_key && c.duplicates.length > 0) && (
             <p className="mb-2 text-sm text-text-muted">
-              Loom calls the memory it keeps in search the canonical memory. Open a copy to compare it with the
-              canonical memory when available.
+              Loom keeps the canonical memory in search. Open a copy to compare both texts.
             </p>
           )}
           <CapNote shown={list.rows.length} />
@@ -221,7 +231,9 @@ function MemoryCluster({
             {cluster.dup_count} duplicate{cluster.dup_count === 1 ? "" : "s"} of{" "}
             {cluster.canonical_id ? "a deleted memory" : "an unavailable memory"}
             {cluster.dup_count > cluster.duplicates.length && `, ${cluster.duplicates.length} listed`}:{" "}
-            <span className="font-mono text-xs">{cluster.duplicates.map((d) => d.memory_key).join(", ")}</span>
+            <span className="font-mono text-xs [overflow-wrap:anywhere]">
+              {cluster.duplicates.map((d) => d.memory_key).join(", ")}
+            </span>
           </p>
           {cluster.canonical_id && (
             <p className="mt-1 text-xs text-text-muted">Repair orphaned duplicates brings them back.</p>
@@ -271,7 +283,7 @@ function MemoryCluster({
   return (
     <li>
       <Panel>
-        <p className="text-xs text-text-muted">
+        <p className="text-xs text-text-muted [overflow-wrap:anywhere]">
           {cluster.dup_count + 1} memories · Canonical{" "}
           <span className="font-mono text-text">{cluster.canonical_key}</span> · {cluster.canonical_agent}
           {cluster.dup_count > cluster.duplicates.length &&
@@ -313,26 +325,34 @@ function DuplicateRow({
   decide: (duplicateId: string, duplicateKey: string, decision: MemoryDuplicateDecision) => Promise<void>;
 }) {
   const [comparing, setComparing] = useState(false);
+  const controls = useRef<HTMLDivElement>(null);
   const texts = useId();
   // Retry leaves with the failure it answers: the focus waits on the row's key, not on the page.
   const key = useRef<HTMLButtonElement>(null);
   const refocus = () => key.current?.focus();
   return (
     <li>
-      <div className="flex items-center gap-2">
+      <div
+        ref={controls}
+        className="grid scroll-mb-28 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,0.4fr)_auto_auto]"
+      >
         <button
           ref={key}
           data-copy-id={d.memory_id}
           type="button"
           aria-expanded={comparing}
           aria-controls={comparing ? texts : undefined}
-          onClick={() => setComparing(!comparing)}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-1 text-left font-mono text-xs text-text underline-offset-2 hover:underline pointer-coarse:min-h-11"
+          onClick={() => {
+            // The key can sit on the last visible line, above the row's actions.
+            if (!comparing) controls.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+            setComparing(!comparing);
+          }}
+          className="col-span-full flex min-w-0 cursor-pointer items-center gap-1 text-left font-mono text-xs text-text underline-offset-2 hover:underline sm:col-span-1 pointer-coarse:min-h-11"
         >
           <Icon name={comparing ? "chevron-down" : "chevron-right"} size="xs" aria-hidden="true" className="shrink-0" />
-          <span className="min-w-0 truncate">{d.memory_key}</span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">{d.memory_key}</span>
         </button>
-        <span className="text-xs text-text-muted">{d.agent}</span>
+        <span className="min-w-0 text-xs text-text-muted [overflow-wrap:anywhere]">Agent {d.agent}</span>
         <Button
           type="secondary"
           htmlType="button"

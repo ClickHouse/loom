@@ -150,6 +150,9 @@ describe("DuplicatesPanel", () => {
     vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({ clusters });
     render(<DuplicatesPanel />);
     const button = await screen.findByRole("button", { name: `Review the ${clusters.length} largest groups` });
+    expect(screen.getByText(/The Duplicates tab counts copies of memories across all groups/)).toHaveTextContent(
+      `${clusters.length * 2} copies in ${clusters.length} loaded groups. The Duplicates tab counts copies of memories across all groups. Originals, documents and suggested merges are separate.`,
+    );
     expect(screen.queryByRole("button", { name: "Review all duplicate memories" })).toBeNull();
     await userEvent.click(button);
     const dialog = within(await screen.findByRole("dialog"));
@@ -384,11 +387,13 @@ describe("DuplicatesPanel", () => {
     });
     render(<DuplicatesPanel />);
     expect(await screen.findAllByText("original")).toHaveLength(2);
+    expect(screen.getByText(/11 copies in 2 loaded groups/)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Review all duplicate memories" })).toBeNull();
   });
 
   it("settles a memory pair with the canonical named again", async () => {
     render(<DuplicatesPanel />);
+    expect(await screen.findByText(/1 copy in 1 loaded group\./)).toBeVisible();
     await userEvent.click(await screen.findByRole("button", { name: "Keep both: user_city" }));
     await waitFor(() =>
       expect(api.resolveMemoryDuplicate).toHaveBeenCalledWith(
