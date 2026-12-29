@@ -253,3 +253,34 @@ def test_ambiguous_results_cannot_be_resolved_by_an_unreported_codec(assignment:
 def test_an_empty_declared_encoding_uses_the_fallback(assignment: str) -> None:
     sources = {**_SOURCE, _PAIR[0]: _SOURCE[_PAIR[0]] + assignment}
     _check(sources, _REPORT + _QUERY, _PAIR, links=_LINKS)
+
+
+def test_a_runtime_codec_remains_a_competing_source() -> None:
+    other = _SOURCE[_PAIR[0]].replace("Packet", "Parcel").replace(' or "utf-8"', "")
+    extra = "    def __init__(self, encoding): self.encoding = encoding\n"
+    sources = {**_SOURCE, "lib/mail.py": other + extra}
+    links = (*_LINKS, (3, 1, 1, 0), (3, 1, 1, 2), (3, 1, 1, 3))
+    _check(sources, _QUERY, (), links=links)
+    _check(
+        sources,
+        "A truncated UTF-8 character leaves a replacement character in the label. " + _QUERY,
+        (),
+        links=links,
+    )
+    _check(sources, _REPORT + _QUERY, _PAIR, links=links)
+    _check({**_SOURCE, _PAIR[0]: other + extra}, _QUERY, _PAIR, links=_LINKS)
+
+
+def test_a_preloaded_codec_can_skip_the_fallback_in_a_getter() -> None:
+    extra = """
+    def __init__(self):
+        self._encoding = 'latin-1'
+    @property
+    def encoding(self):
+        if self._encoding is None:
+            self._encoding = 'utf-8'
+        return self._encoding
+"""
+    sources = {**_SOURCE, _PAIR[0]: _SOURCE[_PAIR[0]] + extra}
+    _check(sources, _REPORT + _QUERY, (), links=_LINKS)
+    _check(sources, _QUERY, _PAIR, links=_LINKS)

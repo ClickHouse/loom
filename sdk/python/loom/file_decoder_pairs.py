@@ -70,19 +70,23 @@ def paths(
             return ()
         if prop != final[1] or codec.replace("-", "") not in ("utf8", "utf16", "utf32"):
             return ()
-    if evidence is None:
-        for (cls, link), _ in _candidates(catalog):
-            if link.caller.name == final[1] and (not owner or cls.name.lower() == owner):
-                return _locations(query, (cls.path, link.target.path))
+    # Count possible receivers before checking the supported syntax. An
+    # unfamiliar constructor must not make a competing property unique.
+    candidates = [
+        (cls.path, link.target.path)
+        for (cls, link), _ in _candidates(catalog)
+        if link.caller.name == final[1] and (not owner or cls.name.lower() == owner)
+    ]
+    if len(candidates) != 1:
         return ()
-    # A property may have multiple implementations. An unknown encoding
-    # cannot remove one of them from consideration.
+    if evidence is None:
+        return _locations(query, candidates[0])
     matches = [
         site
         for site in evidence
         if site.result == _digest(final[1]) and (not owner or site.owner == _digest(owner))
     ]
-    if len(matches) != 1:
+    if len(matches) != 1 or matches[0].paths != candidates[0]:
         return ()
     site = matches[0]
     if codec and (not site.replaces or site.codec != _codec(codec)):
@@ -140,7 +144,7 @@ def _compatible(value: ast.expr | None, codec: str) -> bool:
     return False
 
 
-def _getter(fn: ast.FunctionDef, codec: str) -> bool:
+def _getter(fn: ast.FunctionDef, codec: str, owner: ast.ClassDef) -> bool:
     """A getter can return a constant or the cached result of a fallback."""
     body = _body(fn)
     if not body or not isinstance(body[-1], ast.Return):
@@ -150,6 +154,14 @@ def _getter(fn: ast.FunctionDef, codec: str) -> bool:
         return _compatible(value, codec)
     match value:
         case ast.Attribute(ast.Name("self"), field):
+            for method in owner.body:
+                if (
+                    isinstance(method, ast.FunctionDef)
+                    and method.name == "__init__"
+                    and ("self", field)
+                    in replacements(ast.Module(body=method.body, type_ignores=[]))
+                ):
+                    return False
             writes = [
                 node.value
                 for node in ast.walk(fn)
@@ -171,7 +183,7 @@ def _can_fall_back(owner: ast.ClassDef, key: str, codec: str) -> bool:
         match stmt:
             case ast.FunctionDef(name=name) if name == key:
                 if any(_name(d) == "property" for d in stmt.decorator_list) and _getter(
-                    stmt, codec
+                    stmt, codec, owner
                 ):
                     continue
                 if any(
@@ -207,6 +219,8 @@ def _encoding(
     match value:
         case ast.Constant(str() as codec):
             return codec, True
+        case ast.Attribute(ast.Name("self"), key) if key == param:
+            return "", False
         case ast.BoolOp(
             ast.Or(), [ast.Attribute(ast.Name("self"), key), ast.Constant(str() as codec)]
         ) if key == param:
@@ -407,7 +421,7 @@ def sites(
         if not (encoding := _result(site, caller, param)):
             continue
         codec, supported = encoding
-        if re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}", codec):
+        if (not codec and not supported) or re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}", codec):
             found.append(
                 Site(
                     _digest(site.cls.name.lower()),
