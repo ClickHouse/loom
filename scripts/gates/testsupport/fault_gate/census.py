@@ -386,6 +386,18 @@ MECHANISMS: tuple[Mechanism, ...] = (
             " killed midway leaves rows its next run deletes"
         ),
     ),
+    Mechanism(
+        name="document rules lease",
+        protects="two changes of one namespace's document rules, made at once, both stay",
+        code=("server/knowledge/app/document_rules.py",),
+        tests=("tests/unit/test_automatic_anchor_switches.py",),
+        cases={},
+        leases=("document-rules",),
+        reason=(
+            "it guards one row of settings, stored by one insert, so a setter killed midway"
+            " leaves the old rules or the new ones, and the next waits out its lease"
+        ),
+    ),
     # The content writer's lease, whose cases (cases.PLAN) land with the content profile.
     Mechanism(
         name="content writer lease",
