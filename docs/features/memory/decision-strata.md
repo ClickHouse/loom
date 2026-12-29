@@ -52,7 +52,13 @@ list leaves out under its label
 withhold while its [assigned source](../knowledge.md#a-source-assigned-to-a-worker-subject)
 goes unverified, is not drawn, and neither is a mined decision first said in such a
 document; each origin's share is taken from the rest. A mined decision whose record the
-caller cannot read is left out after its share is taken, and its origin reads short.
+caller cannot read is left out after its share is taken, and its origin reads short. The
+precision sample also draws the decisions mined from the namespace's per-item documents,
+which its one live mirror holds
+([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)): one is
+drawn only when the current access list of the item it governs from admits the caller,
+one the list refuses is left out after its share is taken, and none is drawn while that
+admission cannot be decided.
 
 A precision item is a mined decision, named by the document it was first said in and that
 document's revision. A labelling item is a document pinned at the revision live at the
@@ -120,7 +126,9 @@ memory id, the caller's label admits that row, and it is not a `high` row past i
 retention. Its item is hidden once that decision is purged or deleted, whichever writer's
 record holds the key, once the miner holds the key under a new memory id, whose review
 never counts for the item, while the row carries a removal the caller does not hold, and
-once a `high` row's retention has passed. The page's items the caller's read does not
+once a `high` row's retention has passed. A per-item decision is listed only while its
+mirror is still the namespace's live one and the current access list of the item it
+governs from admits the caller. The page's items the caller's read does not
 admit are counted in `hidden_items`.
 
 ## Labelling
