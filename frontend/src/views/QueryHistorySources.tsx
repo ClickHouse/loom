@@ -11,8 +11,6 @@ import {
   type QueryHistorySources as Sources,
 } from "../api/queryHistory";
 import { CredentialRows } from "../components/CredentialRows";
-import { IconButton } from "../components/IconButton";
-import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { BusyButton } from "../components/ui/BusyButton";
 import { ListState } from "../components/ui/ListState";
 import { Loading } from "../components/ui/Loading";
@@ -29,7 +27,6 @@ export function QueryHistorySources({ org, namespace, toggleHost }: Scope & { to
   const disclosure = useRef<HTMLButtonElement>(null);
   const panelId = useId();
   const headingId = useId();
-  const phone = useMedia(PHONE_QUERY);
   useEffect(() => {
     if (open && !inline) document.getElementById(headingId)?.focus();
   }, [open, inline, headingId]);
@@ -39,14 +36,11 @@ export function QueryHistorySources({ org, namespace, toggleHost }: Scope & { to
     "aria-controls": inline ? undefined : panelId,
     onClick: () => setOpen(!open),
   };
-  const button =
-    phone && !inline ? (
-      <IconButton icon="database" label="Query history" {...toggle} />
-    ) : (
-      <Button type="empty" htmlType="button" {...toggle}>
-        Query history
-      </Button>
-    );
+  const button = (
+    <Button type="empty" htmlType="button" className="max-sm:px-2" {...toggle}>
+      Query history
+    </Button>
+  );
   const list = open && (
     <SourceList
       key={`${org}/${namespace}`}

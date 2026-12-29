@@ -15,7 +15,6 @@ import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useAbortableEffect } from "../lib/hooks";
 import { useStore } from "../lib/state";
 import { Skeleton } from "../components/Skeleton";
-import { IconButton } from "../components/IconButton";
 import { LoadingSkeleton } from "../components/ui";
 import { type InheritedAccess, MembersDialog } from "../flows/MembersDialog";
 import { collectionPath, type HiddenPart, hiddenWhat } from "./LibraryHierarchy";
@@ -510,7 +509,7 @@ function Line({ children, busy = false }: { children: ReactNode; busy?: boolean 
       role="group"
       aria-label="Who can see it"
       aria-busy={busy || undefined}
-      className="flex min-w-0 flex-1 basis-64 items-center gap-1.5"
+      className="flex min-w-0 flex-1 sm:basis-64 items-center gap-1.5"
     >
       {children}
     </div>
@@ -530,14 +529,17 @@ function Words({ icon, who, how, busy }: { icon: "lock" | "users"; who: string; 
 }
 
 /** **Share** for an admin of the collection shown, **See who** for anyone else: both open
- *  the members dialog, which gives a non-admin its list with its controls unavailable. On a phone,
- *  where the header has no room for another label, its icon alone with a tooltip. */
+ *  the members dialog, which gives a non-admin its list with its controls unavailable. */
 export function ShareButton({ collection, onOpen }: { collection: CollectionEntry; onOpen: () => void }) {
   const phone = useMedia(PHONE_QUERY);
   const label = collection.role === "admin" ? "Share" : "See who";
-  if (phone) return <IconButton icon="users" label={label} onClick={onOpen} />;
   return (
-    <Button type="secondary" htmlType="button" iconLeft="users" onClick={onOpen}>
+    <Button
+      type={phone ? "empty" : "secondary"}
+      htmlType="button"
+      iconLeft={phone ? undefined : "users"}
+      onClick={onOpen}
+    >
       {label}
     </Button>
   );

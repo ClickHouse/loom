@@ -1480,7 +1480,7 @@ tr[data-row]:focus-visible {
   }
   .list-row[data-doc-row],
   .list-row-skeleton[data-kind="document"] {
-    --list-row-height: 101px;
+    --list-row-height: 104px;
   }
   .list-row[data-card],
   .list-row-skeleton[data-kind="memory"] {
@@ -1505,7 +1505,7 @@ tr[data-row]:focus-visible {
     }
     .list-row[data-doc-row],
     .list-row-skeleton[data-kind="document"] {
-      --list-row-height: 123px;
+      --list-row-height: 102px;
     }
     .list-row[data-card],
     .list-row-skeleton[data-kind="memory"] {

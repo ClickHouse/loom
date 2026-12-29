@@ -59,6 +59,78 @@ test("Add document keeps keyboard focus across the phone breakpoint", async ({ p
   }
 });
 
+test.describe("phone header", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  test("a member can pass a collection document to an agent without sharing its contents", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText: async (text: string) => sessionStorage.setItem("copied", text) },
+      });
+    });
+    await installApi(page, { knowledgeRows: 4, knowledgeSources: knowledgeSourcesFixture() });
+    const collections = [
+      { namespace: "col-notes", title: "Field notes", role: "writer", parent: "", personal: false, description: "" },
+    ];
+    await page.route("**/v1/collection.list", (r) => r.fulfill({ json: { collections, next_cursor: null } }));
+    await page.goto("/documents?collection=col-notes");
+    const first = page.locator("main [data-doc-row]").first();
+    await expect(first).toBeVisible();
+    await expect(page.getByRole("button", { name: "See who" })).toHaveText("See who");
+    await first.getByRole("button", { name: /^Actions for / }).click();
+    await page.getByRole("menuitem", { name: "Copy for agent" }).click();
+    await expect(page.getByText(/Document reference copied/).first()).toBeVisible();
+    expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("copied") ?? "null"))).toEqual({
+      name: "loom_fetch",
+      arguments: { namespace: "col-notes", source_uri: "docs/runbooks/handbook-000.md" },
+    });
+  });
+
+  for (const width of [320, 375, 430]) {
+    test(`the first document and source controls are reachable at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 812 });
+      await installApi(page, { knowledgeRows: 10, knowledgeSources: knowledgeSourcesFixture() });
+      await page.goto("/documents");
+      const sources = page.getByRole("button", { name: "Sources (1)" });
+      const add = page.getByRole("button", { name: "Add document", exact: true });
+      const first = page.locator("main [data-doc-row]").first();
+      await expect(sources).toBeVisible();
+      await expect(first).toBeVisible();
+      const heading = await boxOf(page.getByRole("heading", { name: "Documents", exact: true }));
+      for (const action of [sources, add]) {
+        const box = await boxOf(action);
+        expect(box.height).toBeGreaterThanOrEqual(MIN_TARGET_PX);
+        expect(box.y).toBeLessThan(heading.y + heading.height);
+        expect(box.x + box.width).toBeLessThanOrEqual(width);
+      }
+      expect((await boxOf(first)).y).toBeLessThanOrEqual(290);
+      const title = first.getByText("Runbook 0: lane 0 recovery", { exact: true });
+      expect(await title.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(
+        true,
+      );
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      if (width === 375) {
+        const tools = page.getByRole("button", { name: "Tools", exact: true });
+        await tools.click();
+        const dates = page.getByRole("button", { name: "Dates", exact: true });
+        await expect(page.getByRole("button", { name: "Checks", exact: true })).toBeVisible();
+        await expect(page.getByRole("button", { name: "Query history", exact: true })).toBeVisible();
+        await dates.click();
+        await expect(page.getByLabel("As recorded at", { exact: true })).toBeVisible();
+        await dates.click();
+        await tools.click();
+        await expect(dates).toBeHidden();
+        await expect(tools).toHaveAttribute("aria-expanded", "false");
+      }
+      await sources.click();
+      await expect(page.getByRole("tab", { name: "Sources", exact: true })).toBeVisible();
+      await sources.click();
+      await first.getByRole("button", { name: /^Preview / }).click();
+      await expect(page.getByRole("dialog", { name: "Runbook 0: lane 0 recovery" })).toBeVisible();
+    });
+  }
+});
+
 test.describe("375 px", () => {
   test.use({ viewport: { width: 375, height: 812 } });
 
