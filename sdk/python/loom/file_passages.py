@@ -37,6 +37,11 @@ _UNSUPPORTED = re.compile(
     r"instead|unless|where\s+in|at\s+what\s+point)\b",
     re.I,
 )
+# Ranking loses the operator, the case of the value and its binding
+# to a particular option. Leave assignments to structural checks.
+_SETTING = re.compile(
+    r"""(?:^|[ (,\[])[a-zA-Z_]\w* *= *(?:[\w.-]+|"[^"]*"|'[^']*')(?=[ ,.;?)\]]|$)"""
+)
 _NON_SOURCE = frozenset(
     "demo demos sample samples example examples tutorial tutorials docs website "
     "test tests __tests__ testutils bench benchmark benchmarks perf build vendor".split()
@@ -54,6 +59,7 @@ def question(query: str) -> str:
         or any(mark in query for mark in ("/", "\\", "`"))
         or re.search(r"\b\w+\.[A-Za-z]\w*\b", query)
         or re.search(r"\bno\b|n['’]t\b", query, re.I)
+        or _SETTING.search(query)
         or _UNSUPPORTED.search(query)
         or _EXCLUSION.search(query)
         or _OTHER_OWNER.search(query)
@@ -161,6 +167,7 @@ def actions(query: str) -> tuple[str, str, str] | None:
         query.count("?") > 2
         or not query.isprintable()
         or any(c in query for c in ("/", "\\", "`"))
+        or _SETTING.search(query)
         or _DIFFERENT_REQUEST.search(query)
         or _OTHER_OWNER.search(query)
         or _context_only(query)

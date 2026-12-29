@@ -317,3 +317,34 @@ async def test_a_live_preview_cannot_override_the_requested_scope(limit: str) ->
         assert not result.shortlist
         read.assert_not_called()
     assert not catalog.source_paths_for(q, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        "policy=KEEP",
+        "response_mode = HOLD",
+        "mode=activate",
+        "max_items=128",
+        "load(policy=KEEP)",
+        'label = "in progress"',
+        "label='ready'",
+    ],
+)
+@pytest.mark.parametrize(
+    "ask",
+    [
+        "Where does checkout validate an order after the coupon expires?",
+        "Where does checkout validate each order and where does the wallet charge it?",
+        "Where does checkout validate each order? Which class receives it?",
+    ],
+)
+def test_passage_matching_cannot_verify_a_setting(option: str, ask: str) -> None:
+    query = f"When I import a large transaction with {option}, " + ask
+    assert not file_passages.question(query)
+    assert not file_passages.actions(query)
+
+
+def test_form_data_is_not_an_assignment_to_a_setting() -> None:
+    query = "I see flag=true&flag=&flag=false in the encoded form data sent to the server. Where is the list of booleans converted?"
+    assert file_passages.question(query) == "Where is the list of booleans converted"
