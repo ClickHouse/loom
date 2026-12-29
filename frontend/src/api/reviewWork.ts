@@ -85,9 +85,9 @@ interface Answer {
   unknown_kinds?: string[];
 }
 
-/** The read still fails so the next caller can try again. Drop cached counts
- * when the part that succeeded says the caller can no longer see them. */
-export class RestrictedWorklist extends Error {
+/** A split read can return counts and restrictions from one part. Reject it
+ * so the next reader tries again instead of reusing a partial response. */
+export class PartialWorklist extends Error {
   constructor(
     readonly partial: ReviewWork,
     cause: unknown,
@@ -132,7 +132,7 @@ export async function readReviewWork(
       }
     }
     const partial = worklistCounts(visible);
-    if (partial.hidden.length) throw new RestrictedWorklist(partial, error);
+    if (partial.hidden.length || Object.keys(partial.counts).length) throw new PartialWorklist(partial, error);
     throw error;
   });
   return worklistCounts(answers);

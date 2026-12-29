@@ -12,7 +12,7 @@ import {
 } from "../api";
 import { VIEW_LOADERS } from "../views/registry";
 import { sameIdentity } from "./boot";
-import { accessRefused, RestrictedWorklist, type ReviewWork } from "../api/reviewWork";
+import { accessRefused, PartialWorklist, type ReviewWork } from "../api/reviewWork";
 import type { ReviewSnapshot } from "./earlierCheck";
 import { invalidateReviewWork, sharedReviewWork } from "./sharedReads";
 import { NAMESPACE_NAME, canReadNamespace, isCollectionName, sameAnswer, withReached } from "./namespace";
@@ -1147,14 +1147,15 @@ export function readReviewCounts(id: Pick<Identity, "org" | "namespace">): Promi
   const { poll, pending } = timing;
   const keep = (work: ReviewWork | "failed", refused = false) => {
     const state = useStore.getState();
-    if (state.reviewDecisions !== asked || (state.reviewPolls[scope] ?? 0) >= poll) return;
+    const latest = state.reviewPolls[scope] ?? 0;
+    if (state.reviewDecisions !== asked || latest === poll) return;
     const prior = state.reviewWork[scope];
     if (!refused && prior && prior !== "failed" && prior.earlierCheck?.decisions === asked) {
-      const next = prior.earlierCheck.afterPoll(prior, work, poll, pending);
-      if (next) saveWorklist(scope, poll, next);
+      const next = prior.earlierCheck.afterPoll(prior, work, poll, pending, latest);
+      if (next) saveWorklist(scope, Math.max(latest, poll), next);
       return;
     }
-    saveWorklist(scope, poll, work);
+    if (poll > latest) saveWorklist(scope, poll, work);
   };
   return request.then(
     (work) => {
@@ -1162,7 +1163,7 @@ export function readReviewCounts(id: Pick<Identity, "org" | "namespace">): Promi
       return work;
     },
     (e: unknown) => {
-      keep(e instanceof RestrictedWorklist ? e.partial : "failed", accessRefused(e));
+      keep(e instanceof PartialWorklist ? e.partial : "failed", accessRefused(e));
       throw e;
     },
   );

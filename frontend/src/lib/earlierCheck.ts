@@ -33,37 +33,47 @@ export class EarlierCheck {
   constructor(
     readonly order: number,
     readonly decisions: number,
+    // A poll already on screen when the reviewer clicked cannot answer this check.
+    readonly countedThrough: number,
     readonly phase: "checking" | "answered" | "incomplete" = "checking",
     readonly fallback?: KindCount,
+    // A refused check may leave only the counts a later poll authorized.
+    readonly newerPoll: ReviewWork | "failed" = "failed",
   ) {}
 
   afterPoll(
     prior: ReviewWork,
     work: ReviewWork | "failed",
     poll: number,
-    pending?: number,
+    pending: number | undefined,
+    latest: number,
   ): ReviewSnapshot | "failed" | null {
-    if (work !== "failed" && work.hidden.includes("names_replaced")) return work;
     const held = prior.counts.names_replaced;
-    if (this.order > poll) {
-      if (work === "failed") return null;
-      // Keep a useful result in reserve until the later retry answers.
+    const older = poll < this.order;
+    const restricted = work !== "failed" && work.hidden.includes("names_replaced");
+    // Two polls can overlap a manual check. Only the newest poll sets other
+    // counts, but either can supply a missing count for earlier decisions.
+    if (older && this.phase !== "answered" && poll > this.countedThrough && work !== "failed" && !restricted) {
       const found = work.counts.names_replaced;
       if (usableEarlierCount(found)) {
-        if (this.phase === "checking") {
-          const waiting = new EarlierCheck(this.order, this.decisions, "checking", found);
-          return withEarlierCount(work, waiting, held);
-        }
-        if (this.phase === "incomplete") return withEarlierCount(work, this, found);
+        const check = new EarlierCheck(this.order, this.decisions, poll, this.phase, found, this.newerPoll);
+        return withEarlierCount(poll < latest ? prior : work, check, this.phase === "checking" ? held : found);
       }
-      return withEarlierCount(work, this, held);
     }
+    if (poll < latest) return null;
+    if (restricted) return work;
+    if (older) return work === "failed" ? null : withEarlierCount(work, this, held);
     // The poll started during the retry, or the retry is still available.
     // Replace the count only when the poll has an answer.
     if (pending === this.order || (held?.capped && !held.n)) {
       const next: ReviewWork = work === "failed" ? { counts: {}, hidden: prior.hidden, unknown: [] } : work;
-      if (!next.hidden.includes("names_replaced") && !usableEarlierCount(next.counts.names_replaced))
-        return withEarlierCount(next, this, held);
+      if (!usableEarlierCount(next.counts.names_replaced)) {
+        const check =
+          this.phase === "checking"
+            ? new EarlierCheck(this.order, this.decisions, this.countedThrough, this.phase, this.fallback, work)
+            : this;
+        return withEarlierCount(next, check, held);
+      }
     }
     return work;
   }
@@ -72,7 +82,7 @@ export class EarlierCheck {
 /** A decision or a later conclusive poll supersedes the manual check. */
 export async function recheckEarlierCount(id: Pick<Identity, "org" | "namespace">): Promise<void> {
   const scope = `${id.org}/${id.namespace}`;
-  const { reviewWork, reviewDecisions } = useStore.getState();
+  const { reviewWork, reviewDecisions, reviewPolls } = useStore.getState();
   const initial = reviewWork[scope];
   if (!initial || initial === "failed" || !initial.counts.names_replaced || initial.hidden.includes("names_replaced"))
     return;
@@ -82,7 +92,7 @@ export async function recheckEarlierCount(id: Pick<Identity, "org" | "namespace"
   useStore.setState({
     reviewWork: {
       ...reviewWork,
-      [scope]: { ...initial, earlierCheck: new EarlierCheck(order, reviewDecisions) },
+      [scope]: { ...initial, earlierCheck: new EarlierCheck(order, reviewDecisions, reviewPolls[scope] ?? 0) },
     },
   });
   const result = await readReviewWork(id, { fresh: true }, ["names_replaced"]).catch((error: unknown) =>
@@ -93,18 +103,19 @@ export async function recheckEarlierCount(id: Pick<Identity, "org" | "namespace"
   const poll = state.reviewPolls[scope] ?? 0;
   const work = state.reviewWork[scope];
   if (!work || work === "failed" || (work.earlierCheck && work.earlierCheck.order > order)) return;
+  const check = work.earlierCheck;
   if (result === "denied") {
-    if (poll < order || work.earlierCheck?.order === order) saveWorklist(scope, Math.max(poll, order), "failed");
+    if (poll < order) saveWorklist(scope, order, "failed");
+    else if (check?.order === order) saveWorklist(scope, poll, check.newerPoll);
     return;
   }
-  const check = work.earlierCheck;
   if (check?.order !== order || check.phase !== "checking") return;
   const hidden = result?.hidden.includes("names_replaced");
   const count = hidden ? undefined : result?.counts.names_replaced;
   const answered = hidden || usableEarlierCount(count);
   const next = withEarlierCount(
     work,
-    new EarlierCheck(order, reviewDecisions, answered ? "answered" : "incomplete"),
+    new EarlierCheck(order, reviewDecisions, check.countedThrough, answered ? "answered" : "incomplete"),
     answered ? count : (check.fallback ?? work.counts.names_replaced),
   );
   useStore.setState({ reviewWork: { ...state.reviewWork, [scope]: next } });

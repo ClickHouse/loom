@@ -3324,6 +3324,48 @@ describe("ReviewQueue", () => {
     },
   );
 
+  it.each(["abc", "acb", "bac", "bca", "cab", "cba"])(
+    "keeps earlier decisions from a usable poll across two overlapping polls (%s)",
+    async (sequence) => {
+      const work = counted({ conflict: 1 });
+      work.counts.names_replaced.capped = true;
+      vi.mocked(readReviewWork).mockResolvedValue(work);
+      vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+      seed("ns-a", "admin");
+      render(<ReviewQueue />);
+      const retry = await screen.findByRole("button", { name: "Recheck count" }, WAIT);
+      const id = { org: ORG, namespace: "ns-a" };
+      const newer = counted({ conflict: 6 });
+      newer.counts.names_replaced.capped = true;
+      const finish: Record<string, () => void> = {};
+      const defer = (name: string, answer?: ReviewWork) =>
+        vi.mocked(readReviewWork).mockReturnValueOnce(
+          new Promise((resolve, reject) => {
+            finish[name] = () => (answer ? resolve(answer) : reject(new ApiError({ status: 502 })));
+          }),
+        );
+
+      // The first poll is still running when the cache expires. Only that poll
+      // answers the earlier-decisions question. The last one counts conflicts.
+      invalidateShared("review_work:");
+      defer("a", counted({ conflict: 4, names_replaced: 7 }));
+      const first = readReviewCounts(id);
+      defer("b");
+      await userEvent.click(retry);
+      invalidateShared("review_work:");
+      defer("c", newer);
+      const last = readReviewCounts(id);
+
+      for (const response of sequence)
+        await act(async () => {
+          finish[response]();
+        });
+      await Promise.all([first, last]);
+      expect(tabNames()).toEqual(["Conflicts6", "Upstream changes7"]);
+      expect(retry).not.toBeInTheDocument();
+    },
+  );
+
   it.each(["counted", "hidden"])(
     "keeps earlier decisions unavailable after a newer poll fails and an old one arrives (%s)",
     async (outcome) => {
@@ -3664,6 +3706,16 @@ describe("ReviewQueue", () => {
     ["last", "role", undefined],
     ["first", "refused", undefined],
     ["last", "refused", undefined],
+    ["first", "omitted", "denied"],
+    ["last", "omitted", "denied"],
+    ["first", "capped", "denied"],
+    ["last", "capped", "denied"],
+    ["first", "role", "denied"],
+    ["last", "role", "denied"],
+    ["first", "refused", "denied"],
+    ["last", "refused", "denied"],
+    ["first", "offline", "denied"],
+    ["last", "offline", "denied"],
   ] as const)(
     "checks earlier decisions when an overlapping poll finishes %s (%s, retry %s)",
     async (order, cause, total) => {
@@ -3685,8 +3737,11 @@ describe("ReviewQueue", () => {
       vi.mocked(readReviewWork)
         .mockReturnValueOnce(
           new Promise((resolve, reject) => {
-            finishClick = () =>
-              total === undefined ? reject(new ApiError({ status: 502 })) : resolve(counted({ names_replaced: total }));
+            finishClick = () => {
+              if (total === "denied") reject(new ApiError({ status: 403 }));
+              else if (total === undefined) reject(new ApiError({ status: 502 }));
+              else resolve(counted({ names_replaced: total }));
+            };
           }),
         )
         .mockReturnValueOnce(
@@ -3707,6 +3762,17 @@ describe("ReviewQueue", () => {
       if (order === "first") await act(release);
       await act(async () => finishClick());
       if (order === "last") await act(release);
+      if (total === "denied") {
+        const result = useStore.getState().reviewWork[`${ORG}/ns-a`];
+        if (cause === "offline" || cause === "refused") expect(result).toBe("failed");
+        else {
+          expect(result).toEqual(next);
+          expect(tabNames()).toContain("Conflicts4");
+          if (cause === "capped") expect(screen.getByRole("button", { name: "Recheck count" })).toBeEnabled();
+        }
+        expect(screen.queryByRole("button", { name: "Recheck count", busy: true })).toBeNull();
+        return;
+      }
       if (cause === "role" || cause === "refused") {
         expect(again).not.toBeInTheDocument();
         if (cause === "role") expect(tabNames()).toEqual(["Conflicts4"]);
