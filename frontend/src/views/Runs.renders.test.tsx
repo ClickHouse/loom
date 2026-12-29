@@ -101,7 +101,7 @@ describe("Runs row renders", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        "History hides closed runs that saved no memories and reported none as used. A hidden run may still have read a memory.",
+        "A hidden run saved no memories and reported none as used. It may still have read a memory. Runs marked Off the record stay visible.",
       ),
     ).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "No runs yet" })).toBeNull();

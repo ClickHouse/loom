@@ -2805,8 +2805,9 @@ ungraded, graded, passed or failed runs (`run.list(grade=...)`). The **Used** an
 wrote once its close names and counts them, and the run's replay reads its writes live. A
 session heading's sums count its closed runs only.
 
-By default, History hides closed runs with no reported memory use or writes. A run may
-have received a memory without reporting that it used it. Select **Show runs with no reported memory use or writes**
+By default, History hides closed runs with no reported memory use or writes, except
+runs marked **Off the record**. A hidden run may have received a memory without
+reporting that it used it. Select **Show runs with no reported memory use or writes**
 to include these runs, then open a run to check what it received. A link
 that names an agent includes these runs too. Picking a status shows them as well,
 and **Clear filters** shows every run. The page does not write its agent filter to

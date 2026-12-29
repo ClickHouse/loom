@@ -130,8 +130,8 @@ export const RUNS_FIELDS = [
  * The run is the primary object; a SESSION is not a separate tab but a
  * grouping of the runs that shared one connection (1 session → N runs).
  * "Group by session" puts the page's runs under a heading per session. History
- * initially hides closed runs with neither reported memory use nor writes.
- * The filter does not examine the receipts for reads.
+ * initially hides closed runs with neither reported memory use nor writes,
+ * except those marked off the record. The filter ignores read receipts.
  *
  * Each row's goal is a `<button>` that opens the replay — reachable by
  * Tab, activated by Enter or Space, with the focus ring. Clicking anywhere else on
@@ -278,7 +278,7 @@ function OffRecordBadge() {
 }
 
 /** A closed run can have read receipts even when both of these lists are empty.
- *  Only reported use and writes decide whether History hides the run. */
+ *  History still shows runs marked off the record. */
 export function hasNoMemoryActivity(r: RunRow): boolean {
   // An open run is not judged until its close writes its lists. A projected
   // row carries only the fields the page asked for; a list field the request forgot reads
@@ -1339,7 +1339,7 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
             ? {
                 title: "No runs with reported memory use or writes",
                 description:
-                  "History hides closed runs that saved no memories and reported none as used. A hidden run may still have read a memory.",
+                  "A hidden run saved no memories and reported none as used. It may still have read a memory. Runs marked Off the record stay visible.",
                 action: {
                   label: "Show hidden runs",
                   // The button leaves with this state: focus goes to the toolbar's toggle, else
