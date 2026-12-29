@@ -747,7 +747,13 @@ async def test_an_org_that_queues_after_the_window_opened_is_picked_in_the_next_
     assert batches[:3] == [{ACME[1]: 10}, {ACME[1]: 10}, {ACME[1]: 5, GLOBEX[1]: 5}]
 
 
-@pytest.mark.parametrize(("queue_at_call", "lands_in"), [(0, 1), (2, 2)])
+@pytest.mark.parametrize(
+    ("queue_at_call", "lands_in"),
+    [
+        pytest.param(0, 1, id="during-the-batch-that-drained-it"),
+        pytest.param(2, 2, id="during-a-later-batch"),
+    ],
+)
 async def test_an_org_drained_in_the_turn_has_chunks_it_queues_since_picked_in_the_next_batch(
     world: _World,
     base: _Base,
@@ -755,10 +761,11 @@ async def test_an_org_drained_in_the_turn_has_chunks_it_queues_since_picked_in_t
     queue_at_call: int,
     lands_in: int,
 ) -> None:
-    """Globex is drained in the first batch, which makes a call of each org, and queues 5
-    chunks during call 0, the first batch's, or call 2, the second batch's for acme alone.
-    The next pick reads globex again above the newest row it found, and its new chunks share
-    the batch after that call with acme's backlog."""
+    """The first batch drains globex's one chunk and makes one call per org, calls 0 and 1.
+    Globex then queues 5 chunks during call 0, in that first batch, or during call 2, acme's
+    lone call in the second batch. The next pick reads globex again above the newest row it
+    found, so its new chunks share the batch after the one they were queued in with acme's
+    backlog."""
     monkeypatch.setattr(settings, "content_embed_drain_batch_chunks", 10)
     monkeypatch.setattr(settings, "content_embed_drain_read_chunks", 100)
     monkeypatch.setattr(settings, "content_embed_drain_quantum_tokens", 2)

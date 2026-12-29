@@ -305,6 +305,12 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "backs up content shards whole to an object store and deletes old backups there; "
             "it writes no table",
         ),
+        "content_embed_drain": (
+            "no_content",
+            "sends content shards' queued chunks to the embedder and returns their vectors to "
+            "their namespaces' writers; it writes vectors and token meters and deletes queue "
+            "rows, no labelled table",
+        ),
         "content_recall": (
             "no_content",
             "writes a content slice's probes mark from its recall counts, no labelled table",
