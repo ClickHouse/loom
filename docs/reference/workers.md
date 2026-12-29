@@ -90,8 +90,9 @@ starts one asyncio task per enabled spec and owns its loop:
   so a worker whose work arrives in bursts polls often while there is work and
   seldom while there is none.
 - **Shutdown.** Stopping the server cancels each task (a pass in flight is
-  cancelled, not finished), waits up to 10 s for the tasks to exit
-  (`WorkerSupervisor.stop_all`), then flushes pending status rows.
+  cancelled, not finished), waits for every task to exit, logging a warning
+  past a sixth of the lease TTL, at most 10 s (`WorkerSupervisor.stop_all`),
+  then flushes pending status rows.
 
 Every pass runs in the `background` traffic class (lower ClickHouse priority
 and capped threads, so a pass never competes with production reads on equal

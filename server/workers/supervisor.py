@@ -189,9 +189,9 @@ class WorkerSupervisor:
     def start_all(self, *, sharded_only: bool = False) -> None:
         """Boot all enabled workers, or with `sharded_only` the sharded ones alone (a
         workers pod that does not lead, `leader.runs_shards()`). Idempotent: a worker whose
-        task still runs (one that did not drain when a lost lease stopped them) is not
-        started a second time; it starts again once that task ends. A sharded worker
-        kept running across a lost lease (`stop_all(keep_sharded=True)`) runs on."""
+        task still runs is not started a second time; it starts again once that task ends.
+        A sharded worker kept running across a lost lease (`stop_all(keep_sharded=True)`)
+        runs on."""
         self._tasks = [t for t in self._tasks if not t.done()]
         running = {t.get_name(): t for t in self._tasks}
         kept = {_task_name(spec) for spec in self._workers if _runs_sharded(spec)}
@@ -248,13 +248,14 @@ class WorkerSupervisor:
         self._spawn(spec)
 
     async def stop_all(self, drain_timeout_s: float = 10.0, *, keep_sharded: bool = False) -> None:
-        """Cancel every supervised task and wait (bounded) for graceful exit; with
-        `keep_sharded` (a lost lease on a workers pod) the sharded workers run on.
+        """Cancel every supervised task and wait until each has ended; with `keep_sharded`
+        (a lost lease on a workers pod) the sharded workers run on.
 
-        After cancellation, each worker's `asyncio.CancelledError` should
-        bubble through the inner try/except so the supervised loop exits
-        cleanly. drain_timeout_s caps how long we wait — beyond that,
-        we log a warning but return so the lifespan exit can proceed.
+        A cancelled worker's `asyncio.CancelledError` bubbles through its loop, which queues
+        the cut pass's row on the way out, and the queue is flushed before this returns, so
+        a start after it reads that row. A pass that ignores cancellation holds the wait:
+        past `drain_timeout_s` the tasks are cancelled again, and a warning is logged once
+        they have ended.
         """
         kept = {_task_name(s) for s in self._workers if keep_sharded and _runs_sharded(s)}
         stopping = [t for t in self._tasks if t.get_name() not in kept]
@@ -271,13 +272,8 @@ class WorkerSupervisor:
                 timeout=drain_timeout_s,
             )
         except TimeoutError:
-            still_running = [t.get_name() for t in stopping if not t.done()]
-            log.warning(
-                "WorkerSupervisor: %d tasks did not drain within %ss — %s",
-                len(still_running),
-                drain_timeout_s,
-                still_running,
-            )
+            # Raised once every task has ended: `wait_for` waits out the gather it cancels.
+            log.warning("WorkerSupervisor: the workers took over %ss to drain", drain_timeout_s)
         # A process that lost the lease runs no more passes, so it stops exporting a
         # streak, a tier sweep, a shipped-index backlog or a count of unsafe live sources
         # the new holder's passes would never clear. A workers pod keeps its sharded
@@ -311,7 +307,7 @@ class WorkerSupervisor:
             metrics_gauges.clear_code_paths_apply_backlog()
         # The last pass of a stopping colour reaches the store.
         await status_store.drain()
-        # One that did not drain stays tracked: a restart must not run it twice.
+        # Drop the ended tasks; the sharded workers a workers pod keeps run on.
         self._tasks = [t for t in self._tasks if not t.done()]
 
     def publish_llm_holds(self) -> None:

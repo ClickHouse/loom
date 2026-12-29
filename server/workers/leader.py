@@ -735,9 +735,9 @@ async def _stop(on_lost: Callable[[], Awaitable[None]]) -> None:
 
 
 async def shutdown(lease: SupervisorLease, supervisor: Any) -> None:
-    """Stop the workers whatever `held` says (one that did not drain after a
-    lost lease still runs; a no-op when none do), then give the lease up, even
-    when the shutdown budget cuts the stop short (a workers child is killed then)."""
+    """Stop the workers whatever `held` says (a workers pod's sharded workers run on
+    after a lost lease; a no-op when none run), then give the lease up, even when the
+    shutdown budget cuts the stop short (a workers child is killed then)."""
     try:
         await supervisor.stop_all(drain_timeout_s=drain_timeout_s())
     finally:
