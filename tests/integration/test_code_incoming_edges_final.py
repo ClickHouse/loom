@@ -3,10 +3,10 @@ newest version of each call site. Its key filters run as PREWHERE ahead of FINAL
 the tombstone, confidence and revision checks after it, so a site whose newest version
 fails one of them stays out while an older version that passes sits in another part.
 
-Each insert below is a part of its own. A background merge that joins two of them
-before the reads end leaves only the newest versions, which the reads must answer the
-same way; the case then checks the answers and skips, since the order of the filters
-and FINAL went untested."""
+Each insert below is a part of its own. A background merge drops the superseded
+versions in the parts it joins, and the reads must answer the same way; when the row
+count after the reads shows such a merge, the case skips after its checks, since the
+order of the filters and FINAL may have gone untested."""
 
 from __future__ import annotations
 
@@ -33,7 +33,6 @@ OLD, NEW = "a" * 40, "b" * 40
 HUB, TWO = "t-hub", "t-two"
 # Sorts right after HUB, so its rows share HUB's granule: read by key, not returned.
 NEIGHBOUR = "t-hub-x"
-ROWS_WRITTEN = 16  # the three inserts of `_write`
 
 
 @asynccontextmanager
@@ -73,10 +72,10 @@ def _site(
     )
 
 
-async def _write(repo: CodeRepo, org: str) -> None:
+async def _write(repo: CodeRepo, org: str) -> int:
+    """Three inserts, so three parts; returns the number of rows written."""
     gone = naive_utc_now()
-    await repo.insert_rows(
-        "code_edges",
+    parts = [
         [
             _site(org, HUB, "a", "src/a.py", 10, 1, from_qualified_name="pkg::old_a"),
             _site(org, HUB, "b", "src/b.py", 20, 1),
@@ -88,9 +87,6 @@ async def _write(repo: CodeRepo, org: str) -> None:
             _site(org, TWO, "h", "src/h.py", 80, 1),
             _site(org, NEIGHBOUR, "x", "src/x.py", 90, 1),
         ],
-    )
-    await repo.insert_rows(
-        "code_edges",
         [
             _site(org, HUB, "a", "src/a.py", 10, 2, site_ranges=[(11, 12)]),
             _site(org, HUB, "b", "src/b.py", 20, 2, tombstoned_at=gone),
@@ -98,15 +94,15 @@ async def _write(repo: CodeRepo, org: str) -> None:
             _site(org, HUB, "d", "src/d.py", 40, 2, tombstoned_at=gone),
             _site(org, HUB, "g", "src/g.py", 70, 2, indexed_commit=NEW),
         ],
-    )
-    await repo.insert_rows(
-        "code_edges",
         [
             _site(org, HUB, "d", "src/d.py", 40, 3, from_qualified_name="pkg::revived_d"),
             # The same site, newer and live, in another namespace.
             _site(org, HUB, "b", "src/b.py", 20, 9, namespace="elsewhere"),
         ],
-    )
+    ]
+    for rows in parts:
+        await repo.insert_rows("code_edges", rows)
+    return sum(len(rows) for rows in parts)
 
 
 def _expected(
@@ -152,7 +148,7 @@ async def test_the_newest_version_of_each_site_answers_the_incoming_read() -> No
     org = unique_org("incoming-final")
     async with _client() as client:
         repo = CodeRepo(client)
-        await _write(repo, org)
+        written = await _write(repo, org)
 
         async def read(ids: list[str], **options: Any) -> list[dict[str, Any]]:
             options = {"min_confidence": 0.8, "limit": 100, **options}
@@ -174,12 +170,15 @@ async def test_the_newest_version_of_each_site_answers_the_incoming_read() -> No
         assert await read([HUB, TWO], caller_revision=OLD) == [A, D, H, E]
         assert await read([HUB], caller_revision=NEW) == [G]
 
-        # Merging two of the three parts drops a superseded version, so all 16 rows
-        # still there after the reads mean every read saw every version.
+        # Merging two of the three parts drops a superseded version, so every row still
+        # there after the reads means every read saw every version.
         row = await client.query_one(
             "SELECT count() AS n FROM loom.code_edges WHERE org = {org:String}", {"org": org}
         )
         assert row is not None  # an aggregate with no GROUP BY answers one row
         left = int(row["n"])
-        if left < ROWS_WRITTEN:
-            pytest.skip(f"a merge left {left} of {ROWS_WRITTEN} rows before the reads ended")
+        if left < written:
+            pytest.skip(
+                f"a merge joined two of the parts ({left} of {written} rows remained "
+                "when counted after the reads)"
+            )
