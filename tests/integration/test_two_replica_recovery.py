@@ -306,6 +306,9 @@ def test_the_stopped_replica_recovers_alone_after_the_live_one_is_lost(
         for r in (*made.values(), *late)
         if r.record_id not in records or records[r.record_id]["status"] == "re-issue"
     }
+    if not in_postgres:
+        # Without it, nothing below writes a removal on the one replica left.
+        assert "memory.delete" in again, records
     # The returning server can infer the replicated layout from the existing ledger.
     recovered = {**stack.env, **_ON_B, "LOOM_ENV_FILE": "", "LOOM_SETTINGS_FILE": ""}
     recovered.pop("LOOM_CH_REPLICATED_MERGETREE")

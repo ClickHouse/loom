@@ -155,7 +155,9 @@ Inside `ch.quorum_writes()`:
   the missing markers under the same cutoff and quorum, up to three attempts in all.
 - The purge of a document that a label's item set holds retires the set under an automatic
   quorum of its own (`document_purge._retire_item_sets`), so on one replica that purge
-  fails until a second one joins.
+  fails until a second one joins. Closing a deleted row's open publication requests
+  (`publication_requests.close`) asks for the same quorum: on one replica the request can
+  stay open, with a warning in the log, and the deletion stands.
 - A mutation sent with `mutations_sync = 2` that raises `UNFINISHED` (341) because some
   replicas are inactive answers as done: every active replica applied it, and the
   replicated log carries it to the inactive one when it returns. One warning per table a

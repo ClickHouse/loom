@@ -216,7 +216,8 @@ async def mark(
             return
         starts = [start, *_slice_starts(hours)]
         for lo, hi in zip(starts, [*starts[1:], None], strict=True):
-            # Include receipts that land during the replica read. Retries keep this bound.
+            # The bound follows the replica read, so receipts stamped in a second before it
+            # are in the slice. Retries keep it.
             quorum = await removal_quorum(ch, MARKERS)
             piece = {**bound, "marker_from": lo, "marker_to": hi or _now()}
             unmarked = await _mark_slice(ch, table, where, piece, quorum)

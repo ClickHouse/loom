@@ -67,6 +67,7 @@ def _clean(monkeypatch) -> Any:
     monkeypatch.setattr(ch_mod.CHClient, "_guard_schema", _no_guard)
     ch_mod.describe_cache_clear()
     ch_mod._INACTIVE_WARNED.clear()
+    ch_mod._UNCOUNTED_WARNED.clear()
     yield
     ch_mod.describe_cache_clear()
 
@@ -115,8 +116,9 @@ async def test_only_dropping_the_other_replica_makes_a_quorum_of_one(monkeypatch
     ]
 
 
-async def test_a_failed_replica_count_keeps_the_automatic_quorum(monkeypatch):
-    """Fails when a refused count stops a removal, or lets one replica acknowledge it."""
+async def test_a_failed_replica_count_keeps_the_automatic_quorum(monkeypatch, caplog):
+    """Fails when a refused count stops a removal, lets one replica acknowledge it, or logs a
+    warning for every batch."""
     driver = _Driver()
     c = _client(driver, monkeypatch)
 
@@ -124,10 +126,12 @@ async def test_a_failed_replica_count_keeps_the_automatic_quorum(monkeypatch):
         raise RuntimeError("system.replicas refused")
 
     monkeypatch.setattr(c, "query_one", refused)
-    with ch_mod.quorum_writes():
+    with caplog.at_level(logging.WARNING, logger="server.core.ch"), ch_mod.quorum_writes():
         await c.insert("loom.t", [{"a": 1}])
-    [sent] = driver.inserts
-    assert sent["settings"]["insert_quorum"] == "auto"
+        await c.insert("loom.t", [{"a": 2}])
+    assert [i["settings"]["insert_quorum"] for i in driver.inserts] == ["auto", "auto"]
+    warned = [r.getMessage() for r in caplog.records if "replicas not counted" in r.getMessage()]
+    assert len(warned) == 1 and warned[0].startswith("loom.t: ")
 
 
 async def test_a_callers_quorum_wins(monkeypatch):
