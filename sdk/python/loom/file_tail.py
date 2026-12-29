@@ -5,9 +5,9 @@ from __future__ import annotations
 import ast
 import re
 from hashlib import sha256
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
-from loom.file_intent import sentences
+from loom.file_intent import paired_locations, sentences
 from loom.file_intervals import _plain_fields
 from loom.file_lookups import _body, _params
 from loom.file_string_parts import _writes
@@ -15,6 +15,7 @@ from loom.file_validators import _bindings, _name
 
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog, _Declaration
+    from loom.file_links import Link
 
 
 def _key(field: str) -> bytes:
@@ -34,9 +35,67 @@ _TRANSFORM = re.compile(
 _RESULT = re.compile(rf"I get ({_VALUE}) from (\w+) when I give it ({_VALUE})")
 
 
-def tail_request(query: str) -> tuple[str, bytes] | None:
-    if len(query) > 256 or "trailing " not in query or "loop" not in query:
+# A report can identify the operand class in place of a function name.
+_FORMAT = re.compile(
+    r"(?:[Oo]ur |[Tt]he |[Aa] )?[a-z]+ (?:formats|normalizes|canonicalizes|converts) "
+    rf"(?:the )?([a-z]+) (?:string|value|number) ({_VALUE}) (?:to|as|into) ({_VALUE})"
+)
+_CHOICE = re.compile(
+    r"(?:[Ww]here|[Hh]ow) does the (?:formatter|normalizer|converter) "
+    r"(?:decide|choose) whether to (?:trim|strip|remove|drop) trailing (?:zeroe?s|0s)"
+)
+_KEEP = re.compile(
+    r"(?:how|where) does ([A-Z][a-zA-Z]+) (?:avoid (?:removing|stripping|dropping) every "
+    r"|(?:keep|retain|preserve) (?:at least )?one )([a-z]+) (?:component|part|element)"
+)
+
+
+class Request(NamedTuple):
+    caller: str
+    owner: str
+    field: bytes
+
+    def candidate(self, link: Link) -> bool:
+        if (
+            link.kind != "calls"
+            or link.target.kind not in ("function", "method")
+            or link.target.path == link.caller.path
+        ):
+            return False
+        if self.caller:
+            return link.caller.name == self.caller
+        parts = link.target.qualified.split("::")
+        return len(parts) == 3 and parts[1] == self.owner
+
+    def matches(self, name: str, retained: tuple[str, bytes] | None) -> bool:
+        if not retained or retained[1] != self.field:
+            return False
+        return name == self.caller if self.caller else retained[0] == self.owner
+
+
+def _reduced(before: str, after: str) -> bool:
+    values = before.split(".")
+    while len(values) > 1 and values[-1] == "0":
+        values.pop()
+    return before != after and ".".join(values) == after
+
+
+def _owner(query: str) -> Request | None:
+    pair = paired_locations(query)
+    if not pair or not _CHOICE.fullmatch(pair.first) or not (keep := _KEEP.fullmatch(pair.second)):
         return None
+    if pair.report:
+        report = _FORMAT.fullmatch(pair.report)
+        if not report or report[1] != keep[1].lower() or not _reduced(report[2], report[3]):
+            return None
+    return Request("", keep[1], _key(keep[2]))
+
+
+def tail_request(query: str) -> Request | None:
+    if len(query) > 256 or "trailing " not in query:
+        return None
+    if "loop" not in query:
+        return _owner(query)
     parts = sentences(query)
     if len(parts) not in (1, 2):
         return None
@@ -55,13 +114,10 @@ def tail_request(query: str) -> tuple[str, bytes] | None:
             if name and origin and name != origin:
                 return None
             name = name or origin
-            values = before.split(".")
-            while len(values) > 1 and values[-1] == "0":
-                values.pop()
-            if before == after or ".".join(values) != after:
+            if not _reduced(before, after):
                 return None
         if name:
-            return name, _key(trace[2])
+            return Request(name, "", _key(trace[2]))
     return None
 
 
@@ -309,7 +365,7 @@ class TailIndex:
         ):
             self._fields[row] = _key(field.lstrip("_"))
 
-    def field(self, caller: _Declaration, target: _Declaration) -> bytes:
-        if self._targets.get(caller) != target.qualified:
-            return b""
-        return self._fields.get(target, b"")
+    def field(self, caller: _Declaration, target: _Declaration) -> tuple[str, bytes] | None:
+        if self._targets.get(caller) != target.qualified or not (field := self._fields.get(target)):
+            return None
+        return target.qualified.split("::")[-2], field
