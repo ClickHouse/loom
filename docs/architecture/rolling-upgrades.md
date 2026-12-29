@@ -11117,8 +11117,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      - Under Postgres, N-1 reads the key of `memory.update_by_id`, which it declares
        idempotent, and answers a `committed` key in `memory.set`'s shape, with no
        `updated` or `new_version`. So N commits an update's key with its revision only
-       once every replica runs migration 286 (`machines.fleet_at`); until then it stores
-       the answer as `done`, which both builds replay as it was sent.
+       once every replica runs migration 286 (`instances.fleet_at_cached`); until then
+       it stores the answer as `done`, which both builds replay as it was sent.
 
      A rollback leaves the column, which N-1 carries and never reads. Within a key's 24
      hours of a rollback, a resent `memory.update_by_id` whose answer was lost after N
@@ -12604,7 +12604,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      embeds the text; N-1 screens none, so a document N-1 writes while both serve holds
      its text as sent. N-1 rewrites a controls row without the two columns, which resets
      them, so N changes a source's `secret_policy` or `secret_allow_patterns` only once
-     `machines.fleet_at` says every live replica runs the migration: until then
+     `instances.fleet_at_cached` says every live replica runs the migration: until then
      `knowledge.source.update` answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
      `retry_after_s` 30) and writes nothing; N-1 names both fields in `ignored_args`.
      Until the gate N also writes nothing N-1 cannot read: `hold` masks as `redact`
