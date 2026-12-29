@@ -747,7 +747,7 @@ def quotas(monkeypatch: pytest.MonkeyPatch) -> Iterator[Quotas]:
 
 def _committed(documents: int, wrote: int) -> None:
     """A batch of acme's that committed with no read landing while it did."""
-    content_quotas.committed("acme", documents, wrote, content_quotas.last_read("acme"))
+    content_quotas.committed("acme", documents, wrote, read_before=content_quotas.last_read("acme"))
 
 
 async def test_an_orgs_usage_is_read_once_an_hour_and_a_batch_never_waits_for_it(
@@ -814,21 +814,24 @@ async def test_a_batch_adds_nothing_to_a_read_that_landed_while_it_committed(
     quotas: Quotas,
 ) -> None:
     """A read that lands after the batch took `last_read`, before its first insert, may
-    count the batch already, so the batch adds nothing to it; the next batch adds to it. A
-    read's number names it also after its org left the cache and came back."""
+    count the batch already, so the batch adds no document or byte to it, and a deletion
+    still takes its document off: either errs toward admitting. The next batch adds to it.
+    A read's number names it also after its org left the cache and came back."""
     content_quotas.seed("acme", cm.Usage(documents=9))
     before = content_quotas.last_read("acme")
     quotas.usage = cm.Usage(documents=10, written_bytes=25)
     quotas.clock.advance(3600)
     await content_quotas.prime("acme")
-    content_quotas.committed("acme", 1, 25, before)
+    content_quotas.committed("acme", 1, 25, read_before=before)
     assert content_quotas._of("acme").usage == cm.Usage(documents=10, written_bytes=25)
+    content_quotas.committed("acme", -1, 0, read_before=before)
+    assert content_quotas._of("acme").usage == cm.Usage(documents=9, written_bytes=25)
     _committed(1, 25)
-    assert content_quotas._of("acme").usage == cm.Usage(11, 25, 50)
+    assert content_quotas._of("acme").usage == cm.Usage(10, 25, 50)
     before = content_quotas.last_read("acme")
     content_quotas._orgs.clear()
     content_quotas.seed("acme", cm.Usage(documents=1))
-    content_quotas.committed("acme", 1, 0, before)
+    content_quotas.committed("acme", 1, 0, read_before=before)
     assert content_quotas._of("acme").usage == cm.Usage(documents=1)
 
 

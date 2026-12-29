@@ -178,18 +178,21 @@ def last_read(org: str) -> int:
     return _of(org).read
 
 
-def committed(org: str, documents: int, wrote: int, read_before: int) -> None:
+def committed(org: str, documents: int, wrote: int, *, read_before: int) -> None:
     """Add what a committed batch changed to this process's view of `org`'s usage, kept
     until the next read: `documents` more live documents (fewer when negative) and `wrote`
     more text bytes, stored and written this hour. `read_before` is `last_read` as the batch
     took it before its first insert: a read that landed since may count the batch already,
-    so then nothing is added, which errs toward admitting. A batch that raises adds nothing,
-    so its retry is checked as it was; whatever of it landed counts from the next read."""
+    so then only fewer documents are counted, and no added ones or bytes, which errs toward
+    admitting either way. A batch that raises adds nothing, so its retry is checked as it
+    was; whatever of it landed counts from the next read."""
     state = _of(org)
     hour = store.this_hour()
     usage = _usage_in(state, hour)
-    if usage is None or state.read != read_before:
+    if usage is None:
         return
+    if state.read != read_before:
+        documents, wrote = min(documents, 0), 0
     state.usage = cm.Usage(
         usage.documents + documents, usage.stored_bytes + wrote, usage.written_bytes + wrote
     )
