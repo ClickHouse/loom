@@ -253,22 +253,27 @@ async def test_an_ask_over_memory_rows_alone_is_cached(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("turn", [True, False], ids=["turn_candidate", "memory_candidates"])
-async def test_the_deep_selector_is_uncached_when_a_candidate_is_a_raw_turn(
-    prec_env: Any, cache: _Cache, monkeypatch: pytest.MonkeyPatch, turn: bool
+@pytest.mark.parametrize(
+    "path",
+    ["waiting_batch", "source_passage", ""],
+    ids=["turn_candidate", "passage_candidate", "memory_candidates"],
+)
+async def test_the_deep_selector_is_uncached_when_a_candidate_is_a_turn_or_a_passage(
+    prec_env: Any, cache: _Cache, monkeypatch: pytest.MonkeyPatch, path: str
 ) -> None:
-    """The selector's prompt lists each candidate's excerpt, a turn hit's too. Fails when
-    a selection over a turn is cached, or when one over memory rows alone is not."""
+    """The selector's prompt lists each candidate's excerpt, a turn hit's and the source
+    passage a fact is shown as too. Fails when a selection over one is cached, or when one
+    over memory rows alone is not."""
     monkeypatch.setattr(deep_evidence, "fetch_raw_evidence", _no_source_turns)
-    if turn:
-        _a_waiting_batch(monkeypatch)
+    asked = _PATHS[path](monkeypatch) if path else {}
+    held = bool(path)
     _replies(prec_env, '{"picks": [0]}', ANSWER)
-    out = await _ask(depth="raw", deep_select="llm", precedents=False)
+    out = await _ask(depth="raw", deep_select="llm", precedents=False, **asked)
     await settle()
     selection, synthesis = (user for _system, user in prec_env.llm.calls)
-    assert selection.startswith("Question: ") and (TURN in selection) is turn
-    assert out.deep_selector == "llm" and (TURN in synthesis) is turn
-    assert (cache.reads, len(cache.rows)) == ((0, 0) if turn else (2, 2))
+    assert selection.startswith("Question: ") and (TURN in selection) is held
+    assert out.deep_selector == "llm" and (TURN in synthesis) is held
+    assert (cache.reads, len(cache.rows)) == ((0, 0) if held else (2, 2))
 
 
 @pytest.mark.asyncio

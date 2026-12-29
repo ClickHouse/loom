@@ -981,9 +981,10 @@ is not served again, nor one served before retrieval whose window holds a typed 
 that probation holds or that can no longer be classed. A chunk of the window is not
 classed again before retrieval: an answer stored from one is served there until a write
 to a namespace it read, or `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS`, ends it. An
-ask that shows source passages (`bodies: "source"`) neither serves a stored answer nor
-stores one, whatever the setting, and neither does an ask for an audience that narrows
-the read
+ask that shows source passages (`bodies: "source"`), sends recent turns
+(`recent_messages`) or names a run that has notes neither serves a stored answer nor
+stores one, whatever the setting, and neither does an ask for an audience that narrows the
+read
 ([reading for an audience](../../architecture/sharing.md#reading-for-an-audience)), with
 `precedents: true` in the request too: a stored answer names no audience. A stored answer
 is served only to an ask made under the setting it was stored under. An `external` turn
