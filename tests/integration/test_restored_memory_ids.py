@@ -45,6 +45,7 @@ def _set(ns: str, value: str) -> dict[str, Any]:
         "memory_key": "k",
         "memory_type": "semantic",
         "value": value,
+        "labels": [],
     }
 
 
@@ -59,6 +60,38 @@ async def _restored_copy(call: Any, source: str) -> str:
     return copy
 
 
+async def test_a_restored_id_follows_the_newest_live_key(call: Any) -> None:
+    """A restore can carry a different creation time for the same ID and a new key."""
+    ns = f"src-{uuid.uuid4().hex[:8]}"
+    value = "The backup runs each Tuesday."
+    saved = await call("memory.set", {**_set(ns, value), "wait_for_verdict": True})
+    assert saved.status_code == 200, saved.text
+    by_id = {"memory_id": saved.json()["memory_id"]}
+
+    async def restore(key: str, created: str) -> None:
+        snapshot = await call("namespace.snapshot", {"namespace": ns})
+        assert snapshot.status_code == 200, snapshot.text
+        payload = snapshot.json()
+        (memory,) = payload["memories"]
+        memory.update(memory_key=key, created_at=created)
+        restored = await call("namespace.restore", {"target_namespace": ns, "payload": payload})
+        assert restored.status_code == 200 and restored.json()["restored"], restored.text
+        head = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": key})
+        assert head.status_code == 200 and head.json()["memory_id"] == by_id["memory_id"], head.text
+        got = await call("memory.get_by_id", by_id)
+        assert got.status_code == 200 and got.json()["found"], got.text
+        row = got.json()
+        assert row["memory_key"] == key and row["value"] == value, got.text
+        assert row["created_at"].startswith(created) and row["version"] == head.json()["version"]
+
+    await restore("k", "2025-08-12T09:00:00")
+    await restore("schedule", "2025-08-05T09:00:00")
+    gone = await call("memory.delete", {"namespace": ns, "agent": "a", "memory_key": "schedule"})
+    assert gone.status_code == 200, gone.text
+    remaining = await call("memory.get_by_id", by_id)
+    assert remaining.json()["found"] and remaining.json()["memory_key"] == "k", remaining.text
+
+
 async def test_a_deleted_copy_leaves_the_source_addressable_by_id(call: Any) -> None:
     source = f"src-{uuid.uuid4().hex[:8]}"
     out = (await call("memory.set", _set(source, "the deploy window is tuesday"))).json()
@@ -70,7 +103,7 @@ async def test_a_deleted_copy_leaves_the_source_addressable_by_id(call: Any) -> 
     assert got.json()["found"] is True and got.json()["namespace"] == source, got.text
     updated = await call(
         "memory.update_by_id",
-        {"memory_id": out["memory_id"], "value": "the deploy window is wednesday"},
+        {"memory_id": out["memory_id"], "value": "the deploy window is wednesday", "labels": []},
     )
     assert updated.json()["updated"] is True, updated.text
     head = await call("memory.get", {"namespace": source, "agent": "a", "memory_key": "k"})
@@ -111,7 +144,7 @@ async def test_a_soft_deleted_copy_leaves_the_source_addressable_by_id(call: Any
 
     got = await _answers(call, "memory.get_by_id", by_id, "found", True)
     assert got["namespace"] == source, got
-    revised = {**by_id, "value": "the release train leaves on tuesday"}
+    revised = {**by_id, "value": "the release train leaves on tuesday", "labels": []}
     await _answers(call, "memory.update_by_id", revised, "updated", True)
     head = await call("memory.get", {"namespace": source, "agent": "a", "memory_key": "k"})
     assert head.json()["value"] == "the release train leaves on tuesday", head.text

@@ -892,55 +892,25 @@ async def _row_by_id(
         return None  # a text that is no id names no row, as under the other authority
     params: dict[str, Any] = {"mid": mid, "org": org}
     label = await label_scope.scope(org, [namespace])
-    # the namespace names alone
     names = label_scope.key_sql(label, params, own_actor=own_actor, table="loom.memory")
-    org_pred = f"AND org = {{org:String}} AND {names}" + scope_and(scope, params)
-    # Discover the row's created_at and memory_key without FINAL, then read by them.
-    # loom.memory is sorted by (org, namespace, agent, user_id, session_id, memory_key);
-    # memory_id is not in the sort key and is found by its bloom-filter skip index, but
-    # under FINAL the skip-index selection is re-expanded to every granule that shares
-    # the primary-key range (PrimaryKeyExpand): every column of most granules, ~300 MiB
-    # for one row. The key columns never change across a memory's versions, so any
-    # version answers phase 1 (an id under two keys of the namespace comes from a restore,
-    # which keeps `created_at`); phase 2 reads under FINAL where the key leaves nothing
-    # to expand (2 granules).
-    key = await _point_lookup(
-        ch,
-        f"""
-        SELECT created_at, memory_key
-        FROM loom.memory
-        WHERE memory_id = {{mid:UUID}} {org_pred}
-        LIMIT 1
-        """,
-        params,
-        fresh=fresh,
-        strong=strong,
-    )
-    if key is None:
-        return None
-    # The sort-key columns go in PREWHERE (per part, before the FINAL merge), the read
-    # scope's and the namespace names among them: phase 2 picks the newest of the id's
-    # rows on the key, in scope as phase 1 was. The label condition, created_at,
-    # memory_id and the tombstone are not key columns and stay in WHERE.
-    prewhere = [
-        "org = {org:String}",
-        names,
-        "memory_key = {k:String}",
-        *scope_where(scope, params),
-    ]
+    keys = f"org = {{org:String}} AND {names}" + scope_and(scope, params)
+    # FINAL expands skip-index hits to whole key ranges. Find every key the ID
+    # has held without FINAL, then merge only those keys. A restore can change
+    # created_at or move the ID. Check the ID, label and tombstone on the merged rows.
     where = [
         label_scope.namespaces_sql(label, params, own_actor=own_actor, table="loom.memory"),
-        "created_at = {ca:DateTime}",
         "memory_id = {mid:UUID}",
     ]
     if not include_tombstoned:
         where.append("tombstoned_at IS NULL")
-    params = {**params, "ca": key["created_at"], "k": str(key["memory_key"])}
-
     row = await _point_lookup(
         ch,
         f"""{_MEMORY_FINAL_PROJECTION}
-        PREWHERE {" AND ".join(prewhere)}
+        PREWHERE {keys}
+          AND (namespace, agent, user_id, session_id, memory_key) IN (
+              SELECT namespace, agent, user_id, session_id, memory_key
+              FROM loom.memory
+              WHERE {keys} AND memory_id = {{mid:UUID}})
         WHERE {" AND ".join(where)}
         ORDER BY version DESC
         LIMIT 1
@@ -1040,7 +1010,7 @@ async def heads_by_ids_for_write(
     rows calls `heads_by_ids`. A person erasure's added rows read through it too
     (`id_namespace.heads_with_admission`), which judges each head's admission itself. On
     ClickHouse, a statement per slice of ids locates their keys and one per slice of keys
-    reads those keys' heads under FINAL, instead of two per id."""
+    reads those keys' heads under FINAL."""
     canonical: dict[str, str] = {}  # each spelling given -> the id
     for mid in map(str, memory_ids):
         try:

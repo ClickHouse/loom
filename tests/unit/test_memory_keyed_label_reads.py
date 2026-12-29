@@ -25,7 +25,7 @@ from fastapi import HTTPException
 from server.core import label_scope, naming, pg
 from server.core.hashing import sha256_value
 from server.core.label_scope import LabelScope
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import conflicts
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS
@@ -87,16 +87,19 @@ async def test_a_key_read_tests_the_removals_after_the_merge(
 async def test_an_id_read_locates_by_names_and_tests_the_removals_on_the_head(
     hiding: list[tuple[str, tuple[str, ...]]],
 ) -> None:
-    ch = RecordingCH().on(
-        "SELECT created_at, memory_key", [{"created_at": "2026-01-01 00:00:00", "memory_key": "k"}]
-    )
-    ch.on("PREWHERE", [])
-    got = await memory_reads.get_by_id(MID, scope=WHOLE_NAMESPACE, org=ORG, namespace=NS, ch=ch)
+    ch = RecordingCH().on("PREWHERE", [])
+    session = ReadFilters(scope="own_session", user_id="owner", session_id="here")
+    got = await memory_reads.get_by_id(MID, scope=session, org=ORG, namespace=NS, ch=ch)
     assert got is None
-    locate, head = ch.calls
-    assert NAMES in locate.sql and "reach_removed" not in locate.sql
+    (head,) = ch.calls
     before, after = _before_and_after(head.sql)
-    assert NAMES in before and "reach_removed" not in before and TESTS in after
+    assert before.count(NAMES) == 2 and "reach_removed" not in before
+    assert before.count("user_id = {scope_uid:String}") == 2
+    assert before.count("session_id = {scope_sid:String}") == 2
+    assert head.params["scope_uid"] == "owner" and head.params["scope_sid"] == "here"
+    assert TESTS in after and "memory_id = {mid:UUID}" in after
+    assert head.params["lk_n"] == [NS] and head.params["ls_u0"] == [ENTRY]
+    assert hiding == [(ORG, (NS,))]
 
 
 async def test_a_bulk_key_read_fetches_its_located_versions_by_names_alone(
