@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -97,6 +98,38 @@ def _head_row(
         "updated_at": None,
         **extra,
     }
+
+
+def _postgres_stores(
+    monkeypatch: pytest.MonkeyPatch,
+    blobs: dict[tuple[str, str, str], dict[str, Any]],
+    head: Callable[[str], dict[str, Any]],
+    written: Callable[[dict[str, Any]], Any] = lambda row: None,
+) -> None:
+    """The stores a compaction uses under the Postgres authority, faked: `blobs` keeps each
+    archive under (org, namespace, blob key) as `offload_heads.offload` receives it and
+    serves it as `offload_heads.fetch` does, and the block's transaction decides over
+    `head(block_key)` and hands the row it stores to `written`, which may raise as a
+    commit does."""
+    from types import SimpleNamespace
+
+    from server.memory.app import offload_heads
+
+    async def write(identity: Any, block_key: str, decide: Any, *, actor: str = "") -> Any:
+        decided = decide([head(block_key)])
+        written(decided.row)
+        return decided
+
+    async def offload(identity: Any, **kwargs: Any) -> None:
+        blobs[identity["org"], identity["namespace"], kwargs["blob_key"]] = kwargs
+
+    async def fetch(org: str, namespace: str, blob_key: str) -> Any:
+        row = blobs.get((org, namespace, blob_key))
+        return (SimpleNamespace(**row), row["text"]) if row else None
+
+    monkeypatch.setattr(pg_working_memory, "write", write)
+    monkeypatch.setattr(offload_heads, "offload", offload)
+    monkeypatch.setattr(offload_heads, "fetch", fetch)
 
 
 # ── Input validation ─────────────────────────────────────────────────────────
@@ -511,10 +544,6 @@ async def test_a_slice_over_the_offload_limit_is_refused_beside_an_archive_it_co
     """Fails when an overflowing append sent with `on_overflow="compact"` adopts a stored
     archive of a slice over `context_offload_max_bytes`, or reads that archive before it
     answers 413."""
-    from types import SimpleNamespace
-
-    from server.memory.app import offload_heads
-
     # No room for a tail beside the pointer and the addition: the slice is the whole block.
     head = _head_row("x" * 190, char_limit=200)
     ch = StubCH()
@@ -524,23 +553,11 @@ async def test_a_slice_over_the_offload_limit_is_refused_beside_an_archive_it_co
     stored = context_offload._stored
     reads: list[str] = []
 
-    async def write(identity: Any, block_key: str, decide: Any, *, actor: str = "") -> Any:
-        return decide([head])
-
-    async def offload(identity: Any, **kwargs: Any) -> None:
-        ch.blobs[identity["org"], identity["namespace"], kwargs["blob_key"]] = kwargs
-
-    async def fetch(org: str, namespace: str, blob_key: str) -> Any:
-        row = ch.blobs.get((org, namespace, blob_key))
-        return (SimpleNamespace(**row), row["text"]) if row else None
-
     async def read(request: ContextFetchInput) -> Any:
         reads.append(request.blob_key)
         return await stored(request)
 
-    monkeypatch.setattr(pg_working_memory, "write", write)
-    monkeypatch.setattr(offload_heads, "offload", offload)
-    monkeypatch.setattr(offload_heads, "fetch", fetch)
+    _postgres_stores(monkeypatch, ch.blobs, lambda key: head)
     monkeypatch.setattr(context_offload, "_stored", read)
     append = WorkingMemoryAppendInput(
         **_ident(), addition="y" * 20, on_overflow="compact", ttl_seconds=60
@@ -1207,30 +1224,16 @@ async def test_second_block_adopts_archive_before_first_is_refused(monkeypatch) 
 
 @pytest.mark.asyncio
 async def test_postgres_lost_commit_ack_keeps_bookmark_fetchable(monkeypatch) -> None:
-    from types import SimpleNamespace
-
-    from server.memory.app import offload_heads
-
     monkeypatch.setattr(wm_handlers.pg, "enabled", lambda: True)
-    blobs: dict[str, Any] = {}
     stored = []
 
-    async def offload(identity, **kwargs: Any) -> None:
-        blobs[kwargs["blob_key"]] = (SimpleNamespace(**kwargs), kwargs["text"])
-
-    async def fetch(org, namespace, blob_key):
-        return blobs.get(blob_key)
-
-    async def write(identity, block_key, decide, *, actor=""):
-        result = decide([_head_row("prefix\ntail")])
-        stored.append(result.row)
+    def lost(row: dict[str, Any]) -> None:
+        stored.append(row)
         raise wm_handlers.pg.PostgresUnavailableError(
             "lost commit acknowledgement", outcome_unknown=True
         )
 
-    monkeypatch.setattr(offload_heads, "offload", offload)
-    monkeypatch.setattr(offload_heads, "fetch", fetch)
-    monkeypatch.setattr(pg_working_memory, "write", write)
+    _postgres_stores(monkeypatch, {}, lambda key: _head_row("prefix\ntail"), lost)
 
     with pytest.raises(wm_handlers.pg.PostgresUnavailableError) as exc:
         await wm_handlers.handle_working_memory_compact(
@@ -1253,9 +1256,6 @@ async def test_overlapping_compactions_keep_later_expiry(
     monkeypatch, postgres: bool, first_ttl: int, second_ttl: int
 ) -> None:
     from datetime import timedelta
-    from types import SimpleNamespace
-
-    from server.memory.app import offload_heads
 
     prefix = "0123456789abcdef"
     first_read = asyncio.Event()
@@ -1278,18 +1278,6 @@ async def test_overlapping_compactions_keep_later_expiry(
     monkeypatch.setattr(wm_handlers.pg, "enabled", lambda: postgres)
     monkeypatch.setattr(wm_handlers, "_admission_wait_s", lambda: 5.0)
 
-    async def write(identity, block_key, decide, *, actor=""):
-        result = decide([_head_row(prefix + block_key, block_key=block_key)])
-        writes.append(result.row)
-        return result
-
-    async def offload(identity, **kwargs):
-        ch.blobs[identity["org"], identity["namespace"], kwargs["blob_key"]] = kwargs
-
-    async def fetch(org, namespace, blob_key):
-        row = ch.blobs.get((org, namespace, blob_key))
-        return (SimpleNamespace(**row), row["text"]) if row else None
-
     async def pause_first_miss(request):
         value = await stored(request)
         if not first_read.is_set():
@@ -1303,9 +1291,12 @@ async def test_overlapping_compactions_keep_later_expiry(
         resume.set()
         return await pause(*args)
 
-    monkeypatch.setattr(pg_working_memory, "write", write)
-    monkeypatch.setattr(offload_heads, "offload", offload)
-    monkeypatch.setattr(offload_heads, "fetch", fetch)
+    _postgres_stores(
+        monkeypatch,
+        ch.blobs,
+        lambda key: _head_row(prefix + key, block_key=key),
+        writes.append,
+    )
     monkeypatch.setattr(context_offload, "_stored", pause_first_miss)
     monkeypatch.setattr(lease_writes, "_pause_before_retry", on_contention)
 
@@ -1344,10 +1335,6 @@ async def test_overlapping_compactions_keep_later_expiry(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
 async def test_ordinary_offload_cannot_shorten_committed_archive(monkeypatch, postgres) -> None:
-    from types import SimpleNamespace
-
-    from server.memory.app import offload_heads
-
     prefix = "0123456789abcdef"
     head = _head_row(prefix + "keep")
     ch = StubCH()
@@ -1355,19 +1342,7 @@ async def test_ordinary_offload_cannot_shorten_committed_archive(monkeypatch, po
     _patch_ch(monkeypatch, ch)
     monkeypatch.setattr(wm_handlers.pg, "enabled", lambda: postgres)
 
-    async def write(identity, block_key, decide, *, actor=""):
-        return decide([head])
-
-    async def offload(identity, **kwargs):
-        ch.blobs[identity["org"], identity["namespace"], kwargs["blob_key"]] = kwargs
-
-    async def fetch(org, namespace, blob_key):
-        row = ch.blobs.get((org, namespace, blob_key))
-        return (SimpleNamespace(**row), row["text"]) if row else None
-
-    monkeypatch.setattr(pg_working_memory, "write", write)
-    monkeypatch.setattr(offload_heads, "offload", offload)
-    monkeypatch.setattr(offload_heads, "fetch", fetch)
+    _postgres_stores(monkeypatch, ch.blobs, lambda key: head)
     identity = {k: v for k, v in _ident().items() if k != "block_key"}
     digest, ordinary_key = context_offload.content_key(prefix)
     custom_key = f"wmar/{digest[:20]}"
