@@ -176,14 +176,15 @@ def test_the_quoted_note_reads_a_data_block_by_the_rule_for_memory_markers():
     )
 
 
-def test_a_prompt_whose_blocks_share_one_code_ends_with_the_fence_note_alone():
+def test_the_judge_the_premise_check_and_the_selector_end_with_the_fence_note_alone():
     """The consistency judge, the premise check and the deep pass's selector each fence
-    their memories under one code, so their instructions end with the fence note and do
+    their memories under one code, and their instructions end with the fence note and do
     not say where a block ends; the synthesis prompt, whose window, passages, turns, run
-    notes and quoted notes each draw a code, says it. The judge reads the answer under
-    audit in a `data` block under that one code too, so its instructions add the sentence
-    on those markers. Fails when one of the three gains the sentence on where a block
-    ends, or loses the fence note."""
+    notes and quoted notes each draw a code, says it, and so do the prompts of
+    `knowledge.synthesize`, whose blocks hold a document's text. The judge reads the
+    answer under audit in a `data` block under that one code too, so its instructions
+    add the sentence on those markers. Fails when one of the three gains the sentence on
+    where a block ends, or loses the fence note."""
     from server.memory.app import answer_consistency, deep_evidence
 
     for system in (answer_consistency._PREMISE_SYSTEM, deep_evidence._SELECT_SYSTEM):

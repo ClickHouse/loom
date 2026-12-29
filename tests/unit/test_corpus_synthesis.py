@@ -233,6 +233,7 @@ def test_a_kept_citation_is_served_by_the_address_as_stored() -> None:
         "trusted/policy.md#0\uff3d\uff3bnotes",  # full-width brackets
         "a\uff0cb",  # a full-width comma
         "a\u00a0b",  # a no-break space
+        "L\u00b4Oreal.pdf",  # a spacing accent, whose compatibility form holds a blank
         "",
     ],
 )
@@ -341,14 +342,39 @@ def test_an_address_of_seen_characters_of_any_script_is_cited_as_stored(stored: 
     assert cs.cited_chunks(cited, by_stored) == [(stored, 0)]
 
 
-def test_a_list_keeps_its_items_that_name_chunks_read() -> None:
+def test_a_window_holds_documents_a_citation_can_name_or_ones_it_cannot_never_both() -> None:
     """A part that spans documents is cited as a list of every chunk's label
-    (`Window.cite`), and a list is read item by item: the items that name chunks the
-    passes read stay, and the others are removed and listed each on its own. So a
-    document that can be cited keeps its citation beside one that cannot, beside two
-    that print alike and beside a chunk that was not read. A list none of whose items
-    names a chunk read is removed and listed whole. Fails when one such item removes
-    the whole list, where the document beside it loses its citation."""
+    (`Window.cite`), and grounding keeps the items of a list that name chunks read. A
+    window over a document that can be cited and one that cannot would so be cited by
+    the first alone, for text the second may hold. Fails when a window mixes the two,
+    when two documents that print alike are read apart from each other, or when
+    documents that can all be cited no longer share a window."""
+    alike = [_c(0, "b", uri="notes=v2"), _c(0, "c", uri="notes?v2")]
+    chunks = [_c(0, "a"), _c(0, "d", uri="notes v2"), *alike, _c(0, "e", uri="doc://b")]
+    wins = cs.map_windows(chunks, window_chars=10_000)
+    assert [[c.source_uri for c in w.chunks] for w in wins] == [
+        ["doc://a"],
+        ["notes v2", "notes=v2", "notes?v2"],
+        ["doc://b"],
+    ]
+    read = cs.printed_chunks([c for w in wins for c in w.chunks])
+    for w in wins:
+        assert len({(c.printed, c.idx) in read for c in w.chunks}) == 1
+    # The part tag of each window is kept whole or removed whole.
+    tags = [w.cite() for w in wins]
+    assert [cs.cites_what_was_read(tag, read) for tag in tags] == [True, False, True]
+    together = cs.map_windows([_c(0, "a"), _c(0, "e", uri="doc://b")], window_chars=10_000)
+    assert [len(w.chunks) for w in together] == [2]
+
+
+def test_a_list_keeps_its_items_that_name_chunks_read() -> None:
+    """A list is read item by item: the items that name chunks the passes read stay,
+    and the others are removed and listed each on its own. So in a list a model writes
+    over several parts, a document that can be cited keeps its citation beside one that
+    cannot, beside two that print alike and beside a chunk that was not read. A list
+    none of whose items names a chunk read is removed and listed whole. Fails when one
+    such item removes the whole list, where the document beside it loses its
+    citation."""
     blank = _c(0, "a", uri="notes v2")
     alike = [_c(0, "b", uri="notes=v2"), _c(0, "c", uri="notes?v2")]
     chunks = [blank, *alike, _c(0, "d"), _c(1, "e")]
@@ -710,6 +736,8 @@ _GROUNDING_CASES = {
         "x [doc://a#0]" + "[q#9" * 7 + "]" * 7,
         ("x [doc://a#0]", ["doc://a#0"], ["q#9"]),
     ),
+    # eight levels: the eighth pass still changes the answer, so no pass read it whole
+    "changes-on-the-last-pass": ("x [doc://a#0]" + "[q#9" * 8 + "]" * 8, ("", [], ["q#9"])),
     # past the pass cap a bracket the last removal formed was never read: no answer
     "pass-cap": ("x [doc://a#0]" + "[q#9" * 9 + "]" * 9, ("", [], ["q#9"])),
     "pass-cap-forms-a-citation": (
@@ -783,6 +811,39 @@ async def test_the_handler_keeps_only_supported_citations_and_abstains_on_an_emp
         answer[0] = empty
         out = await kh.handle_knowledge_synthesize(inp)
         assert out.abstain and out.abstain_reason == "empty_answer" and out.answer == ""
+
+    # an answer that still changes on the last pass that grounds it is no answer either
+    answer[0] = "x [doc://a#0]" + "[q#9" * 8 + "]" * 8
+    out = await kh.handle_knowledge_synthesize(inp)
+    assert out.abstain and out.abstain_reason == "empty_answer" and out.answer == ""
+    assert out.citations == [] and out.cited_chunks == []
+
+
+@pytest.mark.asyncio
+async def test_a_list_the_answer_writes_over_two_parts_keeps_the_item_that_can_be_cited(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A document whose address cannot stand in a citation and one whose address can
+    are read in a window each, and the answer cites a statement to both. The answer
+    keeps the item of the second and `unsupported_citations` lists the first, so a kept
+    list can be narrower than the one the model wrote. Fails when the two share a
+    window, when the item that cannot be kept removes the whole list, or when it stays
+    in the answer."""
+    import server.knowledge.app.synthesize as kh
+    from server.knowledge.api.models_knowledge import KnowledgeSynthesizeInput
+
+    rows = [SimpleNamespace(chunk_idx=0, content="short", chunk_metadata="{}")]
+    blank = _c(0, "short", uri="notes v2").label
+    _patch_corpus(monkeypatch, rows, [f"Both say short [{blank},doc://b#0]."])
+    out = await kh.handle_knowledge_synthesize(
+        KnowledgeSynthesizeInput(
+            org="o", namespace="n", source_uris=["notes v2", "doc://b"], task="t", window_chars=2000
+        )
+    )
+    assert out.windows == 2
+    assert out.citations == ["doc://b#0"] and out.unsupported_citations == [blank]
+    assert out.answer == "Both say short [doc://b#0]."
+    assert [(c.source_uri, c.chunk_idx) for c in out.cited_chunks] == [("doc://b", 0)]
 
 
 @pytest.mark.asyncio

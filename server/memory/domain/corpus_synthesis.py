@@ -27,6 +27,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import groupby
 from typing import Any, Final
 
 from server.memory.domain.prompt_fence import (
@@ -195,20 +196,38 @@ def map_chunk_chars(chunk: CorpusChunk) -> int:
     return len(fence(chunk.label, "", NO_NONCE)) + len(chunk.text)
 
 
+def cited_addresses(printed: Mapping[str, str]) -> set[str]:
+    """The addresses of a call whose chunks a citation can name, of `printed` (each
+    address and the form it prints as): one that can stand in a citation (`citable`) and
+    prints as no other address of the call does."""
+    forms = Counter(printed.values())  # the addresses that print as each form
+    return {uri for uri, form in printed.items() if forms[form] == 1 and citable(uri)}
+
+
 def map_windows(chunks: Sequence[CorpusChunk], *, window_chars: int) -> list[Window]:
     """The windows `knowledge.synthesize` maps (`windows`), each chunk counted as its map
     prompt prints it (`map_chunk_chars`) with the break between two chunks, so
     `window_chars` bounds what a map prompt prints of its window after the part line.
     A window's chunks hold their document's printed address (`CorpusChunk.printed`),
     computed here once for each address: an address is text of any length, and every
-    prompt, bound and citation of the call reads the form the chunk holds."""
+    prompt, bound and citation of the call reads the form the chunk holds. A window
+    holds chunks of documents a citation can name (`cited_addresses`) or of documents
+    one cannot, never both: a part that spans documents is cited as a list
+    (`Window.cite`), and grounding keeps the items of a list that can be cited, so a
+    list over both would name the documents that can be cited for the text of one that
+    cannot."""
     printed = {uri: printed_source(uri) for uri in {c.source_uri for c in chunks}}
-    return windows(
-        [replace(c, printed=printed[c.source_uri]) for c in chunks],
-        window_chars=window_chars,
-        chunk_chars=map_chunk_chars,
-        break_chars=len(_BLOCK_BREAK),
-    )
+    cited = cited_addresses(printed)
+    held = (replace(c, printed=printed[c.source_uri]) for c in chunks)
+    out: list[Window] = []
+    for _, run in groupby(held, key=lambda c: c.source_uri in cited):
+        out += windows(
+            list(run),
+            window_chars=window_chars,
+            chunk_chars=map_chunk_chars,
+            break_chars=len(_BLOCK_BREAK),
+        )
+    return out
 
 
 def _notes_block(position: int, note: str, nonce: str) -> str:
@@ -341,9 +360,7 @@ def printed_chunks(chunks: Sequence[CorpusChunk]) -> dict[tuple[str, int], tuple
     an address that cannot stand in one could only be served in its printed form, and a
     document can be stored at that text. Either citation is read as naming a chunk the
     passes did not read, and never as naming one document's text by another's address."""
-    printed = {c.source_uri: c.printed for c in chunks}
-    addresses = Counter(printed.values())  # the addresses that print as each form
-    cite = {uri for uri, form in printed.items() if addresses[form] == 1 and citable(uri)}
+    cite = cited_addresses({c.source_uri: c.printed for c in chunks})
     return {(c.printed, c.idx): (c.source_uri, c.idx) for c in chunks if c.source_uri in cite}
 
 
@@ -384,10 +401,11 @@ def ground_citations(answer: str, read: ReadChunks) -> tuple[str, list[str], lis
     kept, the ones removed, each in the order found). A model can cite a part it was
     never shown; a caller that follows it would read something the answer did not come
     from. A list is read item by item: the items that name chunks read stay, joined by
-    `, `, and the others are removed and listed each on its own, so a part that spans
-    documents (`Window.cite`) keeps its citations of the documents that can be cited. A
+    `, `, and the others are removed and listed each on its own, so a list a fold writes
+    over the notes of several parts keeps its citations of the chunks that were read. A
     list none of whose items names a chunk read is removed and listed whole. An answer
-    whose brackets nest past `_MAX_PASSES` is returned empty, with nothing kept."""
+    that still changes on the last of `_MAX_PASSES` passes is returned empty, with
+    nothing kept."""
     kept: list[str] = []
     removed: list[str] = []
     seen: set[str] = set()

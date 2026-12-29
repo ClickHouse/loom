@@ -9859,8 +9859,12 @@ Search finds a passage; three other reads cover the rest of the work with a long
   another document) is removed from `answer` and listed in `unsupported_citations`,
   since following it would read something the answer did not come from.
   Of a list, the items that name chunks read stay, and each other item is removed and
-  listed. A chunk's text is data in its window's prompt: it stands between markers that
-  carry the chunk's label, and each note is data in the prompt that folds it
+  listed, so a kept list can be narrower than the one the model wrote; a list none of
+  whose items names a chunk read is removed and listed whole. A window holds documents
+  whose citations are kept or documents whose citations are not, never both, so the list
+  a window is cited by is kept whole or removed whole. A chunk's text is data in its
+  window's prompt: it stands between markers that carry the chunk's label, and each note
+  is data in the prompt that folds it
   ([prompt safety](../architecture/security.md#prompt-safety)). `window_chars` counts
   each chunk with its markers, and the notes of one fold the same way. The label is the
   document's address as the model reads it, then `#` and the chunk's index: a character
@@ -9872,16 +9876,16 @@ Search finds a passage; three other reads cover the rest of the work with a long
   chunk of `wiki/Refunds?rev=3`, which the model reads as `wiki/Refunds_rev_3#0`, is
   cited as `[wiki/Refunds?rev=3#0]`. An address cannot stand in a citation when it holds
   a blank, `,`, `;`, `[` or `]`, which end a citation's source, a character whose
-  compatibility form is one of them (a full-width comma or bracket), or a character a
-  reader does not see (such as a control or format character, the zero-width joiners
-  among them, a variation selector or a letter that renders as a blank). No citation of
-  its chunks is kept: each is removed from `answer` and listed in
-  `unsupported_citations`, so a citation an answer keeps holds the stored address of a
-  document the call read. A document that should be cited takes an address without those
-  characters, such as a URL with each of them percent-encoded, a blank as `%20`. An
-  address that holds `#` is cited as stored, and a citation's index or range is its last
-  `#` field: `[guide#3#0]` cites chunk 0 of `guide#3`.
-  `unsupported_citations` holds each removed citation as the model wrote it.
+  compatibility form holds one of them (a full-width comma or bracket, or a spacing
+  accent such as `´`, whose form holds a blank), or a character a reader does not see
+  (such as a control or format character, the zero-width joiners among them, a variation
+  selector or a letter that renders as a blank). No citation of its chunks is kept: each
+  is removed from `answer` and listed in `unsupported_citations`, so a citation an
+  answer keeps holds the stored address of a document the call read. A document that
+  should be cited takes an address without those characters, such as a URL with each of
+  them percent-encoded, a blank as `%20`. An address that holds `#` is cited as stored,
+  and a citation's index or range is its last `#` field: `[guide#3#0]` cites chunk 0 of
+  `guide#3`. `unsupported_citations` holds each removed citation as the model wrote it.
   `cited_chunks` lists each chunk the kept citations name by its address as stored, with
   the document `revision` the chunk was written as and, for an ingested file, its
   `locator`. Two documents of one call whose addresses read alike reach the model under
@@ -9889,8 +9893,8 @@ Search finds a passage; three other reads cover the rest of the work with a long
   listed in `unsupported_citations`, as a citation of a chunk that was not read is. A
   bracket holding anything else, or naming a source with a blank, comma or semicolon, is
   prose and stays as written (of nested brackets, the innermost is read). An answer that
-  is empty (no letter or digit) as written or once those citations are removed, or whose
-  brackets nest deeper than the eight levels grounding reads, abstains with
+  is empty (no letter or digit) as written or once those citations are removed, or that
+  still changes on the eighth pass that grounds its brackets, abstains with
   `abstain_reason="empty_answer"`. A call sent again with the same idempotency key runs
   again and answers from the documents its caller may read at that time.
   With `datasets` (up to four, `source_uri`, `dataset_id` and an `alias`, as

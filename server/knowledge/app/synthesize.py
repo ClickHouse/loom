@@ -68,7 +68,7 @@ async def handle_knowledge_synthesize(
     before any read), there is nothing to read, the namespace is capped, a dataset's
     schema needs an answer, the model would need to ask first or proposes no plan that
     holds, or the answer is empty as written or once citations of what it did not read
-    are removed."""
+    are removed, or still changes on the last pass that grounds it."""
     if any(d.kind == "documents" for d in input.datasets):
         raise ValidationError("count documents with knowledge.query", reason="documents_not_served")
     if any(d.kind == "facets" for d in input.datasets):  # before any read
@@ -200,7 +200,9 @@ def _grounded(
     citations take no room, and written by the stored addresses before it too, so the
     bound holds for what is returned; a kept citation the cut halves is no longer one,
     so the kept ones are read again from what is returned. Punctuation or list markers
-    left by the removed citations are no answer."""
+    left by the removed citations are no answer, and neither is one that still changes on
+    the last pass that grounds it (`corpus_synthesis.ground_citations` returns it
+    empty)."""
     from server.memory.domain import corpus_synthesis as cs
 
     answer, cited, unsupported = cs.ground_citations(answer, read)
