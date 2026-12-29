@@ -164,7 +164,29 @@ export function auditRef(ref: string): { source: string; extractor: string } | n
 /** The address of one correction's record: the Review queue's Corrections tab at it. */
 const correctionQuery = (id: string) => ({ tab: "corrections", correction: id });
 
+/** A due source's state in words: due before its deadline, withheld from it. */
+const ACK_STATE: Record<string, string> = {
+  ack_due: "Acknowledgement due",
+  declaration_due: "Declaration due",
+  withheld: "Withheld",
+};
+
+/** A source due an acknowledgement or a declaration: the Library's document sources, where
+ *  an admin renews the acknowledgement on the source's card or declares in its Edit
+ *  assignment. Its label names the deadline. */
+const dueSource = (label: string, act: string): KindSpec => ({
+  label,
+  link: (e) => ({
+    view: "knowledge",
+    query: { sources: "open" },
+    name: `Open Document sources to ${act} ${e.target_key}`,
+  }),
+  stateWords: (state) => ACK_STATE[state] ?? state,
+  fact: (e) => `source ${e.target_key}`,
+});
+
 const KINDS: Record<string, KindSpec> = {
+  acknowledgement_due: dueSource("Sources due an acknowledgement", "acknowledge"),
   // A chat channel a source's follow item found that waits for its notice, or a read one
   // that waits for the notice that names decision mining: the Library's document sources,
   // where an admin confirms it in the source's details.
@@ -242,6 +264,7 @@ const KINDS: Record<string, KindSpec> = {
     }),
     stateWords: decisionState,
   },
+  declaration_due: dueSource("Sources due a declaration", "declare the upstream rights of"),
   // A person who left with open decisions they own, named by the entry's label: the
   // Decisions tab filtered to every decision whose owner left.
   decision_owner_inactive: {

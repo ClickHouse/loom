@@ -27,7 +27,7 @@ from typing import Any, Final, cast
 
 from server.auth import authz, reach, scim, sharing
 from server.auth.context import current_auth
-from server.auth.reader_identity import resolve_reader
+from server.auth.reader_identity import reader_subject, resolve_reader
 from server.auth.sessions import is_primary_session
 from server.core import request_work
 from server.core.ch import sequential_reads, set_query_tag
@@ -310,8 +310,11 @@ def presenter_set_audit_namespace(_input: Any, response: Any) -> str:
 async def list_presentable(input: KnowledgeSourceListInput) -> KnowledgeSourceListOutput:
     """`knowledge.source.list` with `presentable`: the org's active observed sources on
     the collections the caller reads, each with the caller's presenter state, by namespace
-    and name. Only a person's own session holds presenter rows: any other caller reads
-    every state as ''. A sent `unresolved` is named in `applied`."""
+    and name. The state is that of the person the call reads observed copies as
+    (`reader_subject`): their own session, a token that reads as its creator, or a bot's
+    token under their consent, whose reads their presenter rows decide. Any other caller,
+    an acting-for call among them, reads every state as ''. A sent `unresolved` is named
+    in `applied`."""
     org = input.org
     found = await source_store.active_with_access(org, OBSERVED_ACCESS)
     sources = [s for s in found if is_observed(s)]
@@ -325,8 +328,9 @@ async def list_presentable(input: KnowledgeSourceListInput) -> KnowledgeSourceLi
     )
     rows: dict[str, store.PresenterRow] = {}
     auth = current_auth()
-    if shown and auth is not None and is_primary_session(auth) and auth.org == org:
-        person = await reach.login_handle(org, auth.subject)
+    reader = reader_subject(auth) if auth is not None and auth.org == org else ""
+    if shown and reader:
+        person = await reach.login_handle(org, reader)
         rows = await store.own_rows(org, [s.source_id for s in shown], [person])
     # No source entry is listed, so none carries an unresolved report.
     applied = (

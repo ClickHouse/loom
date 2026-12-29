@@ -378,7 +378,9 @@ def _chunking(monkeypatch: pytest.MonkeyPatch, ch: KeptCH) -> None:
 
 
 def _capture(user: str) -> SimpleNamespace:
-    return SimpleNamespace(org="o", namespace=SHADOW, agent="a", user_id=user, session_id="s1")
+    return SimpleNamespace(
+        org="o", namespace=SHADOW, agent="a", user_id=user, session_id="s1", source_class=None
+    )
 
 
 def _turn(text: str) -> list[dict[str, str]]:

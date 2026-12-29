@@ -35,7 +35,7 @@ import contextvars
 import inspect
 import math
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
-from typing import Any, Literal, overload
+from typing import Any, Literal, cast, overload
 
 _registered_tasks: set[asyncio.Task[Any]] = set()
 _buffer_drainers: dict[str, Callable[[], Awaitable[None]]] = {}
@@ -125,6 +125,12 @@ async def gather_or_cancel[T](*aws: Awaitable[T]) -> list[T]:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def gather_pair_or_cancel[A, B](first: Awaitable[A], second: Awaitable[B]) -> tuple[A, B]:
+    """`gather_or_cancel` of two awaitables, each result typed as its own awaitable's."""
+    one, two = await gather_or_cancel(first, second)
+    return cast(A, one), cast(B, two)
 
 
 class _NotStarted(Exception):

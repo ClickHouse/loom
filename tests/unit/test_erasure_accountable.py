@@ -261,7 +261,7 @@ def test_a_row_whose_admission_does_not_read_fails_the_step_once_the_rest_is_era
             _unread(_elsewhere("ops", "wiki", ())),
         ]
     )
-    with pytest.raises(ValueError, match="the audience admissions of ops/wiki did not read"):
+    with pytest.raises(ValueError, match="the audience admissions of 'ops'/'wiki' did not read"):
         _step()
     # The readable row is rewritten and its older version deleted; the other is left.
     assert registry.naming(SPELLINGS) == [("ops", "wiki", 2)]

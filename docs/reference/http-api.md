@@ -96,6 +96,19 @@ does not return it.
 `sender_constrained` is true for a token bound to a proof key (its `cnf.jkt` claim), which
 is served only with `Authorization: DPoP` and a proof of that key
 ([tokens bound to the bot's key](../operations/sso.md#tokens-bound-to-the-bots-key-dpop)).
+With `?delegation=true` a bot's own token (an `sa:` subject, not minted from another token,
+not acting for anyone and not an agent of a workload trust) also gets `delegation`,
+whether the bot can ask people for consent to read as them: `deployment_enabled`, whether
+the deployment can issue consent links, that is `LOOM_AUTH_DELEGATION_ENABLED` is on and a
+public address names the consent page (`LOOM_OAUTH_ISSUER` or `LOOM_PUBLIC_BASE_URL`, or
+the org's own host); `registered`, true when it can and the bot is registered with
+`delegation: consented`; `redirect_uris`, the registration's redirect URIs when it is
+registered and otherwise empty; and `unread`, true when the registration could not be
+read, which answers `registered: false`. While `deployment_enabled` is false the
+registration is not read, so `registered` is false whatever the bot holds and the fix is a
+deployment setting. Any other bearer gets no such key, and a server that predates it
+returns none
+([bots that read as a person](../architecture/delegation.md#the-consent)).
 
 The whoami answer is a [stable route](./operations.md#stable-contracts) at contract 1: a
 field it answers is neither removed nor retyped without a new contract number.

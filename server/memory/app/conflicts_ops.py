@@ -6,7 +6,8 @@ import asyncio
 import itertools
 import logging
 import time
-from contextlib import AbstractAsyncContextManager, nullcontext
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime
 from typing import Any, Final, Literal
 
@@ -635,17 +636,30 @@ async def handle_conflicts_resolve(input: ConflictsResolveInput) -> ConflictsRes
     return await _resolve_conflict(input)
 
 
-def _hold_for_allow(input: ConflictsResolveInput, target: Any) -> AbstractAsyncContextManager[None]:
-    """Keep a resolver out between accepting a settlement and recording its exception."""
+@asynccontextmanager
+async def _hold_for_allow(
+    input: ConflictsResolveInput, target: Any, peers: dict[str, Any]
+) -> AsyncIterator[None]:
+    """Keep the resolver and any merge out until the exception is visible."""
+    from server.core.ch import get_client
     from server.memory.store import conflict_resolver as resolver_queue
-    from server.memory.store.key_write_lock import key_write_locks
+    from server.memory.store import write_fence
+    from server.memory.store.key_write_lock import KeyBusy, key_write_locks
 
     if input.decision != "allow":
-        return nullcontext()
-    # Every pair includes the target. The resolver takes both keys.
-    return key_write_locks.hold(
-        input.org, input.namespace, *resolver_queue.key_identity(target), for_review=True
-    )
+        yield
+        return
+    # The resolver takes both keys. A merge may see only one of the peers.
+    keys = [str(row.memory_key) for row in (target, *peers.values())]
+    async with (
+        key_write_locks.hold(
+            input.org, input.namespace, *resolver_queue.key_identity(target), for_review=True
+        ),
+        write_fence.merge_keys(input.org, input.namespace, keys, ch=get_client()) as held,
+    ):
+        if not held:
+            raise KeyBusy()
+        yield
 
 
 async def _resolve_conflict(
@@ -722,7 +736,7 @@ async def _resolve_conflict(
         # A new flag after the peer read needs a fresh decision.
         return bool(head.version != heads[str(head.memory_id)].version)
 
-    async with _hold_for_allow(input, target):
+    async with _hold_for_allow(input, target, peers):
         retired = await conflicts_repo.settle(
             input.org,
             namespace=input.namespace,

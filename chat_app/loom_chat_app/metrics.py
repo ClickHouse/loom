@@ -166,3 +166,11 @@ DELETIONS = counter("loom.chat_app.deletions", ("result",))
 # Charts posted as their rows, by reason: off, spec, series, values, render, timeout or
 # upload.
 CHART_FALLBACKS = counter("loom.chat_app.chart_fallbacks", ("reason",))
+# Direct-message turns of a person, by how the answer read: delegated, under the asker's
+# own token; consent_needed, acting for them while they have not consented; unavailable,
+# acting for them as the exchange or the store failed; not_ready, acting for them while
+# readiness finds delegation not ready.
+DELEGATION = counter("loom.chat_app.delegation", ("outcome",))
+# Lines sent to an asker alone after an answer, by kind: consent, renewal or connect. A
+# line the interval held back is not counted.
+PRIVATE_LINES = counter("loom.chat_app.private_lines", ("kind",))

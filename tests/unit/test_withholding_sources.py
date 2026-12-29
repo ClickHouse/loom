@@ -67,14 +67,19 @@ class World:
         self.sources: list[KnowledgeSource] = []
         self.clocks: dict[tuple[str, str], tuple[datetime, str]] = {}
         self.fail: set[str] = set()
+        # The native sources holding an acknowledgement deadline (`store.ack_due_in`).
+        self.due: list[KnowledgeSource] = []
         self.asked: dict[str, list[Any]] = {"sources": [], "clocks": []}
         self.decision: list[bool] = []
+        # Whether each read of the sources due an acknowledgement was sequential.
+        self.sequential: list[bool] = []
         self.ch = RecordingCH().on(CARDS, self._card_rows)
         self.clock = ManualClock(t=1000.0)
         monkeypatch.setattr(copy_freshness.time, "monotonic", self.clock.monotonic)
         monkeypatch.setattr(copy_freshness, "utc_now", lambda: NOW)
         monkeypatch.setattr(copy_freshness.store, "coverage_sources_in", self._sources_in)
         monkeypatch.setattr(copy_freshness.catalog_store, "newest_clocks_of", self._clocks_of)
+        monkeypatch.setattr(copy_freshness.store, "ack_due_in", self._due_in)
         degradations.begin()
 
     def card(self, name: str, source_id: str, namespace: str = NS) -> None:
@@ -100,6 +105,13 @@ class World:
             raise ConnectionError("store down")
         return {k: v for k, v in self.clocks.items() if k[0] in namespaces and k[1] in source_ids}
 
+    async def _due_in(self, org: str, namespaces: list[str], **kw: Any) -> Any:
+        self.decision.append(ch.decision_reads_var.get())
+        self.sequential.append(ch.sequential_reads_active())
+        if "due" in self.fail:
+            raise ConnectionError("store down")
+        return [s for s in self.due if s.namespace in namespaces][: kw["limit"]]
+
     async def withheld(self, *namespaces: str) -> Withheld:
         return await copy_freshness.withheld(ORG, list(namespaces or (NS,)), ch=self.ch)
 
@@ -117,7 +129,115 @@ async def test_with_no_withhold_card_only_the_card_read_runs(world: World) -> No
     assert card.params["ns"] == [NS] and card.params["flag"] == "flag"
     assert "{org:String}" in card.sql and "'flag'" not in card.sql
     assert world.asked == {"sources": [], "clocks": []}
-    assert world.decision == [True] and not ch.decision_reads_var.get()
+    # The card read and the read of the sources due an acknowledgement, both decisions.
+    assert world.decision == [True, True] and not ch.decision_reads_var.get()
+
+
+def _due(name: str, hours: float, kind: str = "gdrive", **more: Any) -> KnowledgeSource:
+    """A native source read collection-wide whose acknowledgement deadline is `hours`
+    from now."""
+    at = (NOW + timedelta(hours=hours)).isoformat()
+    return KnowledgeSource(
+        ORG,
+        NS,
+        name,
+        kind,
+        f"s-{name}",
+        items=[{"type": "folder", "id": "f1"}],
+        credential_mode="shared",
+        ack_due_at=at,
+        **more,
+    )
+
+
+async def test_a_native_source_past_its_acknowledgement_deadline_is_withheld(
+    world: World,
+) -> None:
+    """Fails when a native source past the deadline of an acknowledgement it lacks, or one
+    a grant widened past the count it acknowledged, serves a document, is not named to
+    the reader or is counted, or when one whose deadline is ahead, or one that takes no
+    acknowledgement, is withheld or the one ahead is not named as due."""
+    world.due = [
+        _due("drive", -1),
+        _due("ahead", 24),
+        _due("renew", -1, collection_wide_ack={"at": "2030-01-01T00:00:00+00:00"}),
+        _due("chat", -1, kind="slack"),
+    ]
+    held = await world.withheld()
+    assert held.tagged == {(NS, "source:drive"), (NS, "source:renew")}
+    assert held.ack_sources == {(NS, "drive"), (NS, "renew")}
+    assert held.hides_address(NS, "drive:doc", tags=("source:drive",))
+    assert not held.hides_address(NS, "drive:doc", tags=("source:ahead",))
+    assert held.due == {copy_freshness.DueSource(NS, "ahead", "ack_due", world.due[1].ack_due_at)}
+    # A native withhold is counted by no statement.
+    assert not held.holds_copies
+    # A source due with its deadline ahead alone leaves nothing out and is still named.
+    world.due = [_due("ahead", 24)]
+    world.clock.advance(copy_freshness.WITHHOLD_FRESH_S + 1)
+    held = await world.withheld()
+    assert not held and held.due == {
+        copy_freshness.DueSource(NS, "ahead", "ack_due", world.due[0].ack_due_at)
+    }
+
+
+async def test_a_failed_due_read_withholds_like_a_failed_card_read(world: World) -> None:
+    """Fails when the read of the sources due an acknowledgement fails and a native source
+    past its deadline is served, or the failure keeps an answer: with no kept answer the
+    namespace's native sources are withheld; a kept answer keeps withholding its source."""
+    world.due = [_due("drive", -1)]
+    assert (await world.withheld()).ack_sources == {(NS, "drive")}
+    world.fail.add("due")
+    world.clock.advance(copy_freshness.WITHHOLD_FRESH_S + 1)
+    held = await world.withheld()
+    assert held.tagged == {(NS, "source:drive")} and not held.unread_native
+    world.clock.advance(copy_freshness.WITHHOLD_CARDS_STALE_S)
+    assert (await world.withheld()).unread_native == {NS}
+
+
+async def test_a_deadline_stored_here_withholds_at_the_next_read(world: World) -> None:
+    """Fails when this process serves a native source it just stored past its deadline
+    (`forget_due`, after a grant's stamp) from the answer it kept, or from its last good
+    answer when the next read fails; when the read after it is not sequential, so a
+    replica behind the write answers from before it; when a read that fails spends that;
+    or when a later read keeps paying for it."""
+    world.due = [_due("drive", 24)]
+    assert not await world.withheld()
+    world.due = [_due("drive", -1)]
+    assert not await world.withheld()
+    copy_freshness.forget_due(ORG, NS)
+    world.fail.add("due")
+    assert (await world.withheld()).unread_native == {NS}
+    world.fail.clear()
+    assert (await world.withheld()).ack_sources == {(NS, "drive")}
+    world.clock.advance(copy_freshness.WITHHOLD_FRESH_S)
+    await world.withheld()
+    assert world.sequential == [False, True, True, False]
+
+
+async def test_a_read_under_way_at_a_stored_deadline_keeps_no_last_good_answer(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read that began before `forget_due` keeps what it saw as the last good
+    answer: a read that fails next would serve the source the write left past its
+    deadline."""
+    world.due = [_due("drive", 24)]
+    read_due, seen, release = world._due_in, asyncio.Event(), asyncio.Event()
+
+    async def held_open(org: str, namespaces: list[str], **kw: Any) -> Any:
+        rows = await read_due(org, namespaces, **kw)
+        seen.set()
+        await release.wait()
+        return rows
+
+    monkeypatch.setattr(copy_freshness.store, "ack_due_in", held_open)
+    read = asyncio.create_task(world.withheld())
+    await seen.wait()
+    world.due = [_due("drive", -1)]
+    copy_freshness.forget_due(ORG, NS)
+    release.set()
+    assert not await read
+    world.fail.add("due")
+    assert (await world.withheld()).unread_native == {NS}
 
 
 async def test_a_withhold_card_past_its_bound_withholds_its_sources_documents(
@@ -132,7 +252,7 @@ async def test_a_withhold_card_past_its_bound_withholds_its_sources_documents(
     assert held.org == ORG and not held.unread_native and not held.holds_copies
     # The clocks read asks only the card's namespace and source id.
     assert world.asked["clocks"] == [([NS], [WIKI])]
-    assert world.decision == [True, True, True]
+    assert world.decision == [True, True, True, True]
 
 
 async def test_a_withhold_card_within_its_bound_is_served(world: World) -> None:

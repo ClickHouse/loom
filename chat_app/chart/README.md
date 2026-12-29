@@ -90,6 +90,11 @@ gets the unavailable sentence. The failing checks are the `failures` in the file
 `readiness_changed` log line and the `loom_chat_app_not_ready{check}` series
 ([readiness](../../docs/operations/chat-app.md#readiness)).
 
+The app's session protection capsule, `loom.session_protection_dir`, is on a volume of
+its own: a 1 MiB memory-backed `emptyDir` at `/run/chat-app/session-protection`, so its
+state never fills the status volume the probes read
+([Loom](../../docs/operations/chat-app.md#loom)).
+
 ## Examples
 
 `examples/embedded-values.yaml`, `examples/postgres-values.yaml` and

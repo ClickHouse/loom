@@ -2595,9 +2595,11 @@ last sync, the opt-out line of a Slack source and the documents it wrote) and **
 archive, and the four clocks and the quality tier from one catalogue read of the source,
 the details' only clocks; a failed read says "Clocks could not be read" with its request
 id. The place's administrator also sees **Contract**, **Access** (who reads its copies,
-the principals its bot mapping reads them as under **Bots read as**, with a person target,
-and one Loom could not check, marked as admitting nothing, its legal holds, its retention,
-a mirrored source's [disclosure setting](knowledge.md#who-reads-a-sources-copies) under
+the [acknowledgement](knowledge.md#acknowledging-a-collection-wide-source) of a
+collection-wide source that takes one under **Acknowledgement**, with **Renew**, the
+principals its bot mapping reads them as under **Bots read as**, with a person target, and
+one Loom could not check, marked as admitting nothing, its legal holds, its retention, a
+mirrored source's [disclosure setting](knowledge.md#who-reads-a-sources-copies) under
 **Disclosure** and the **Excluded** list), **Content** (the source's [decision
 mining](knowledge.md#a-sources-mining-state) and the files a required regression suite
 holds) and **Jobs**, in **Coverage** a Slack source's channels with **Read again…** and
@@ -4042,11 +4044,14 @@ The To decide tabs, in order:
   for one agent, its near-duplicates. **Review all duplicate memories** previews which
   memory to keep in each complete group. Keep the canonical memory or the newest
   by first write time. Uncheck any group to leave it alone. This needs no model.
-  **Preview merges** asks the model for the merged
-  text of each cluster and writes nothing; under `LOOM_LLM_PROVIDER=none` it is
+  **Preview merges** skips memories in open conflicts and values kept with
+  **Allow both**. It asks the model for the text of each group and writes nothing.
+  Under `LOOM_LLM_PROVIDER=none` it is
   unavailable and says why. **Merge selected** then merges the ticked clusters as
   previewed, with no model call, and a cluster whose memories changed since
-  the preview is skipped until it is previewed again. The preview of one agent's
+  the preview is skipped until it is previewed again. When several sources share a
+  key, open each one by its memory ID. If only some copies were retired, Loom
+  checks the chosen ID before opening it. The preview of one agent's
   near-duplicates takes a **User**; left empty, it reads the agent's memories that belong
   to no user. A duplicate memory's key opens its text beside the text of the memory it
   duplicates, each read by its id (`memory.get_by_id`) when it opens. A sensitive memory

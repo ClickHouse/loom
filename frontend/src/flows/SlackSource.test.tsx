@@ -901,6 +901,50 @@ describe("a slack source's stopped channels", () => {
     expect(screen.queryByText(/#leadership became private/)).toBeNull();
   });
 
+  // Fails when the list read a channel's Read again started, answering after the list read
+  // a later removal started, draws the channels as they were before the removal: the
+  // removed channel would show again.
+  it("keeps a removed channel removed over a list read that started before the removal", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(STOPPED);
+    vi.mocked(updateKnowledgeSource)
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 422,
+          code: "BAD_CONFIG",
+          message: "members_notified: …",
+          detail: { reason: "members_not_notified", notice: NOTICE },
+        }),
+      )
+      .mockResolvedValue(UPDATED);
+    const now = "2026-12-15T12:00:00+00:00";
+    // The channels once #leadership is read again, then once the deleted one is removed too.
+    const read = STOPPED.channels!.map((c) => (c.id === ENG ? channel(ENG, "leadership", "ok", now) : c));
+    const kept = read.filter((c) => c.id !== GONE);
+    const list = vi.mocked(listKnowledgeSources);
+    list.mockResolvedValue({ enabled: true, sources: [{ ...SOURCE, channels: kept }] });
+    details();
+    // The Content section's read of the source's extractors.
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+    // The list read that Read again starts stays in flight.
+    let answer: (listed: Awaited<ReturnType<typeof listKnowledgeSources>>) => void = () => {};
+    list.mockImplementationOnce(() => new Promise((resolve) => void (answer = resolve)));
+    await userEvent.click(await screen.findByRole("button", { name: "Read #leadership again" }));
+    const dialog = await screen.findByRole("dialog", { name: "Read #leadership again" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Check" }));
+    await userEvent.click(await within(dialog).findByRole("checkbox"));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Read again" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Read #leadership again" })).toBeNull());
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    await userEvent.click(screen.getByRole("button", { name: `Remove ${GONE} from this source` }));
+    await waitFor(() => expect(screen.queryByText(GONE)).toBeNull());
+    expect(list).toHaveBeenCalledTimes(3);
+    // It answers the channels the source held when it started: before the removal.
+    await act(async () => answer({ enabled: true, sources: [{ ...SOURCE, channels: read }] }));
+    expect(screen.queryByText(GONE)).toBeNull();
+    expect(screen.getByText(`Reading since ${listTimeTitle(now)}`)).toBeInTheDocument();
+    expect(screen.queryByText(/#leadership became private/)).toBeNull();
+  });
+
   it("focuses the Channels heading when opened to read a channel again", async () => {
     vi.mocked(inspectKnowledgeSource).mockResolvedValue(STOPPED);
     details(ADMIN, true);

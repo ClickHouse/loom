@@ -11,13 +11,17 @@ A defect these fail on: a count that reaches past the served head, a held row se
 crowded head served short instead of read again, a stale copy counted as unverified, a
 statement whose text changes when nothing is counted, a count read after the ranking
 instead of beside it, a count left running when its ranking fails or failing the page
-it counts for, and a count taken outside a tally."""
+it counts for, a count taken outside a tally, and a counted statement, or one sent after
+it on the same parameters, that reads the copies of a source withheld for an
+acknowledgement."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import dataclasses
 import struct
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -36,7 +40,10 @@ from tests.unit.ch_fake import RecordingCH
 
 ONE = "11111111-1111-4111-8111-111111111111"
 TWO = "22222222-2222-4222-8222-222222222222"
+THREE = "33333333-3333-4333-8333-333333333333"
 HELD = Withheld(pairs=frozenset({("team", ONE), ("team", TWO)}), stale=frozenset({("team", TWO)}))
+# HELD, and the copies of THREE withheld for an acknowledgement.
+ACKED = dataclasses.replace(HELD, held_copies=frozenset({("team", THREE)}))
 
 
 def _row(uri: str, *, held: bool = False, stale: bool = False) -> dict[str, Any]:
@@ -400,3 +407,90 @@ async def test_a_text_ranking_counts_only_the_copies_ahead_of_its_last_hit(
         lexical_leg._count_ahead(_query(), got.held, got)
     assert [hit.lexical_score for hit in got.hits] == [5.0, 4.0]
     assert tally.counts() == {"unverified_copy": 1}
+
+
+def _withheld_as(monkeypatch: pytest.MonkeyPatch, held: Withheld) -> None:
+    async def withheld(org: str, namespaces: Any, *, ch: Any = None) -> Withheld:
+        return held
+
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+
+
+def _leaves_out_the_acked_copies(statement: Any) -> None:
+    """The statement's WHERE leaves THREE's copies out, and binds the copies past the
+    bound as the withheld term does."""
+    assert "{wh_acked:Array(Tuple(String, String))}" in statement.sql
+    assert statement.params["wh_acked"] == [("team", THREE)]
+    assert statement.params["wh_pairs"] == sorted(HELD.pairs)
+
+
+async def test_the_date_order_leaves_the_copies_withheld_for_an_acknowledgement_out_of_its_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the counted order statement of a search by date reads the copies of a
+    source withheld for an acknowledgement: its `held` column does not name them, so the
+    statement would serve them."""
+    _withheld_as(monkeypatch, ACKED)
+    ch = RecordingCH(strict=False)
+    q = dataclasses.replace(_query(), tokens=["deploy"])
+    with coverage_tally.collect():
+        await search.recent_order(q, ch=ch)
+    [counted] = [call for call in ch.calls if " AS held" in call.sql]
+    _leaves_out_the_acked_copies(counted)
+
+
+async def test_a_text_rankings_tie_group_leaves_out_the_copies_withheld_for_an_acknowledgement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the tie group statement, sent with the ranking's WHERE on the dict the
+    counted ranking bound its terms in, serves the copies of a source withheld for an
+    acknowledgement: a parameter the counted terms bound again would drop them from its
+    WHERE."""
+
+    async def page(ch: Any, plan: Any, **kw: Any) -> lexical_leg.LexicalPage:
+        await kw["group"]()
+        return _page(5.0)
+
+    _withheld_as(monkeypatch, ACKED)
+    monkeypatch.setattr(lexical_leg, "_page", page)
+    ranking = [_scored_row("a", 5.0), _scored_row(_copy(ONE, 1), 4.5, held=True)]
+    ch = RecordingCH(strict=False).on("AS held", ranking)
+    q = dataclasses.replace(_query(top_k=1), tokens=["deploy"], idfs=[1.0], avgdl=3.0)
+    with coverage_tally.collect():
+        await lexical_leg._text_page(q, ch)
+    counted, tied = (call for call in ch.calls if "AS held" in call.sql or "bits" in call.params)
+    _leaves_out_the_acked_copies(counted)
+    _leaves_out_the_acked_copies(tied)
+
+
+def _reads_counted(node: ast.AST) -> bool:
+    """Whether `node` names `copy_freshness.counted_read` or `copy_freshness.counted_rows`."""
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr in {"counted_read", "counted_rows"}
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "copy_freshness"
+    )
+
+
+def test_every_counted_read_leaves_out_the_copies_withheld_for_an_acknowledgement() -> None:
+    """Fails when a function that hands a statement to `counted_read` or `counted_rows`
+    does not take the counted WHERE from `Withheld.counted_where`: its counted statement
+    would read, and serve, the copies of a source withheld for an acknowledgement, which
+    `held_sql` does not name as held."""
+    app = Path(copy_freshness.__file__).parent
+    readers: dict[str, set[str]] = {}
+    for path in sorted(app.glob("*.py")):
+        if path.name == "copy_freshness.py":
+            continue
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                called = {n.attr for n in ast.walk(node) if isinstance(n, ast.Attribute)}
+                if any(_reads_counted(n) for n in ast.walk(node)):
+                    readers[f"{path.name}:{node.name}"] = called
+    assert set(readers) == {
+        "search.py:_scanned",
+        "search.py:recent_order",
+        "lexical_leg.py:_text_page",
+    }
+    assert all("counted_where" in called for called in readers.values())

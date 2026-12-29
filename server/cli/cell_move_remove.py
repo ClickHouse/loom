@@ -37,7 +37,7 @@ row.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -46,13 +46,16 @@ from server.cli import cell_move as move
 from server.cli import cell_move_copy
 from server.cli import cell_move_fence as fence
 from server.cli import cell_move_inventory as inventory
-from server.core import ch_names, org_move
+from server.core import ch_names, org_move, pg_mirrors
+from server.core.ch import decision_reads
 from server.core.sql_literal import sql_string
 from server.settings import settings
 
 MOVE_OUT = "org.move_out"
 # Rows one Postgres delete batch takes.
 BATCH = 5000  # not a setting: bounds one transaction's locks
+# Orgs one statement of a residue read names.
+ORGS_PER_READ = 1000  # not a setting: bounds one statement's list
 # Deleted after the other Postgres tables and the ClickHouse statements: while they remain,
 # the cell's SQL surface still leaves out the org's restricted namespaces.
 _LAST = ("code_repos", "namespaces")
@@ -179,12 +182,11 @@ async def _ch_tables(store: Store) -> dict[str, cell_move_copy.ChTarget]:
     return tables
 
 
-async def _ch_count(store: Store, physical: str, org: str, *, every: bool) -> int:
-    source = store.every_replica(physical) if every else physical
+async def _ch_count(store: Store, physical: str, org: str) -> int:
     row = await store.one(
-        f"SELECT count() AS n FROM (SELECT 1 FROM {source} WHERE org = {{org:String}} LIMIT 1)",
+        f"SELECT count() AS n FROM (SELECT 1 FROM {physical} WHERE org = {{org:String}} LIMIT 1)",
         {"org": org},
-        every=every,
+        every=False,
     )
     return int(row["n"])
 
@@ -217,7 +219,7 @@ async def empty(store: Store, the: cell_move_copy.Move, guard: Guard) -> dict[st
         await _pg(name)
     for name in inventory.removed(inventory.CLICKHOUSE):
         table = ch_found.get(name)
-        if table is None or not await _ch_count(store, table.physical, org, every=False):
+        if table is None or not await _ch_count(store, table.physical, org):
             continue
         await guard()
         await cell_move_copy.clear_ch(store.ch, table, org)
@@ -244,35 +246,64 @@ async def _move_records(store: Store, the: cell_move_copy.Move) -> None:
 
 
 async def residue(store: Store, org: str) -> list[str]:
-    """Each table at `store` that still holds a row of the org on some replica: a table
-    removal empties, a table whose rows would have refused the move, or one the inventory
-    does not name. The ClickHouse tables are read on every replica; one that does not
-    answer fails the read."""
+    """`residues` of one org."""
+    return (await residues(store, [org])).get(org, [])
+
+
+async def residues(store: Store, orgs: Sequence[str]) -> dict[str, list[str]]:
+    """The tables at `store` that still hold a row of each of `orgs` on some replica, by
+    org: a table removal empties, a table whose rows would have refused the move, or one the
+    inventory does not name. The catalog is read once, then each table once for each batch
+    of `ORGS_PER_READ` orgs. The ClickHouse tables are read on every replica; one that does
+    not answer fails the read."""
     pg_found, ch_found = await _pg_tables(store), await _ch_tables(store)
-    left: list[str] = []
-    for names, why in (
-        (inventory.removed(inventory.POSTGRES), ""),
-        (inventory.refused(inventory.POSTGRES), " (refused at plan)"),
-        (sorted(pg_found - inventory.POSTGRES.keys()), _UNNAMED),
-    ):
-        for name in names:
-            if name in pg_found and await _pg_holds(store.pg, name, org):
-                left.append(f"postgres loom.{name}{why}")
-    unnamed = [
-        n
-        for n in sorted(ch_found)
-        if n not in inventory.CLICKHOUSE and not n.split(".", 1)[1].startswith(".inner")
-    ]
-    for names, why in (
-        (inventory.removed(inventory.CLICKHOUSE), ""),
-        (inventory.refused(inventory.CLICKHOUSE), " (refused at plan)"),
-        (unnamed, _UNNAMED),
-    ):
-        for name in names:
-            table = ch_found.get(name)
-            if table is not None and await _ch_count(store, table.physical, org, every=True):
-                left.append(f"clickhouse {name}{why}")
+    pg_read = _residue_tables(pg_found, inventory.POSTGRES)
+    outer = {n for n in ch_found if not n.split(".", 1)[1].startswith(".inner")}
+    ch_read = _residue_tables(outer, inventory.CLICKHOUSE)
+    left: dict[str, list[str]] = {}
+    for i in range(0, len(orgs), ORGS_PER_READ):
+        batch = list(orgs[i : i + ORGS_PER_READ])
+        for name, why in pg_read:
+            for org in await _pg_orgs(store.pg, name, batch):
+                left.setdefault(org, []).append(f"postgres loom.{name}{why}")
+        for name, why in ch_read:
+            for org in await _ch_orgs(store, ch_found[name].physical, batch):
+                left.setdefault(org, []).append(f"clickhouse {name}{why}")
     return left
+
+
+def _residue_tables(
+    found: set[str], tables: Mapping[str, inventory.Table]
+) -> list[tuple[str, str]]:
+    """The tables of `found` (a store's tables with an `org` column) a residue reads, each
+    with what its report adds to the table's name."""
+    named = [(name, "") for name in inventory.removed(tables)]
+    named += [(name, " (refused at plan)") for name in inventory.refused(tables)]
+    named += [(name, _UNNAMED) for name in sorted(found - tables.keys())]
+    return [(name, why) for name, why in named if name in found]
+
+
+async def _pg_orgs(conn: Any, name: str, orgs: list[str]) -> list[str]:
+    """Those of `orgs` with a row in `loom.<name>`, each found by one probe of its own."""
+    rows = await conn.fetch(
+        "SELECT o.org FROM unnest($1::text[]) AS o(org) "
+        f"WHERE EXISTS (SELECT 1 FROM loom.{name} t WHERE t.org = o.org)",
+        orgs,
+    )
+    return [str(r["org"]) for r in rows]
+
+
+async def _ch_orgs(store: Store, physical: str, orgs: list[str]) -> list[str]:
+    """Those of `orgs` with a row in `physical` on some replica. A security mirror is read
+    for these orgs alone."""
+    with pg_mirrors.reading(pg_mirrors.orgs(orgs)), decision_reads():
+        rows = await store.ch.query_all(
+            f"SELECT DISTINCT org FROM {store.every_replica(physical)} "
+            "WHERE org IN {orgs:Array(String)}",
+            {"orgs": orgs},
+            settings=store.read_settings,
+        )
+    return [str(r["org"]) for r in rows]
 
 
 async def delete_ledger(store: Store, the: cell_move_copy.Move, guard: Guard) -> int:

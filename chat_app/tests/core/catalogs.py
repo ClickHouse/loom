@@ -1,5 +1,5 @@
-"""The catalogue answers the command and Home tests serve, a clock they move, and the
-text of the replies they read."""
+"""The catalogue and observed-source answers the command, Home and connect-line tests
+serve, a clock they move, and the text of the replies they read."""
 
 from __future__ import annotations
 
@@ -51,6 +51,20 @@ def waiting(channel: str, name: str, since: datetime, **fields: Any) -> dict[str
 
 def answer(*cards: dict[str, Any]) -> dict[str, Any]:
     return {"sources": list(cards)}
+
+
+def observed(
+    sid: str, name: str, *, kind: str = "wiki", namespace: str = "handbook", state: str = ""
+) -> dict[str, Any]:
+    """A row of the presentable listing: an observed source and the asker's state."""
+    return {
+        "id": sid,
+        "name": name,
+        "kind": kind,
+        "namespace": namespace,
+        "presenter_state": state,
+        "notice_version": 1,
+    }
 
 
 class At:
