@@ -28,6 +28,9 @@ MAX_CONTENT_CHARS = 8_000_000
 MAX_FETCH_CHARS = 64_000
 DEFAULT_FETCH_CHARS = 4_000
 DEFAULT_TTL_SECONDS = 7 * 86_400
+# The shortest and the longest time a blob stays fetchable, a minute and 90 days.
+MIN_TTL_SECONDS = 60  # not a setting: the generated wire schema holds it
+MAX_TTL_SECONDS = 90 * 86_400  # not a setting: the generated wire schema holds it
 
 
 class ContextOffloadInput(_Identity, PerItemInput, AudienceInput):
@@ -42,7 +45,7 @@ class ContextOffloadInput(_Identity, PerItemInput, AudienceInput):
     # the first 200 characters, flattened. No LLM call is made.
     summary: str = Field(default="", max_length=2000)
     # How long the blob stays fetchable, in seconds (1 minute to 90 days).
-    ttl_seconds: int = Field(default=DEFAULT_TTL_SECONDS, ge=60, le=90 * 86_400)
+    ttl_seconds: int = Field(default=DEFAULT_TTL_SECONDS, ge=MIN_TTL_SECONDS, le=MAX_TTL_SECONDS)
 
 
 class ContextOffloadOutput(AudienceEcho):

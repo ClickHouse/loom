@@ -236,7 +236,7 @@ async def test_the_truth_reads_around_the_cache_and_is_logged_without_its_text(
     slices, queries, rescored = await _search(entry, _query(entry, 2, 3))
     assert await _offer(entry, "rc-log-1", slices, queries, rescored) == 1
     client = await content_directory.search_client(entry.shard_of_bucket(0))
-    await client.execute("SYSTEM FLUSH LOGS")
+    await client.execute("SYSTEM FLUSH LOGS query_log")
     database = shards.databases[shards.pooled.index(entry.shard_of_bucket(0))]
     rows = await client.query_all(
         "SELECT query, formatted_query, log_comment, "

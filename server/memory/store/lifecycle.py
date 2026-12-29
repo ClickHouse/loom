@@ -663,9 +663,9 @@ async def insert_versions_over_heads(
     not. `documents`, under Postgres: every documented row's search document, whose
     vectors the commit stages for the lanes, which send it after the rows; no settle read
     runs. `sources`: the revisions the rows copy (`Admission.sources`). With
-    `live_source_matches` each must still be its key's live head. Postgres checks the
-    revision in the commit. On ClickHouse two heads can tie at one version, so also
-    check the predicate before fencing the exact heads. `on_commit` is called once
+    `live_source_matches` each must still match its live head even if versions tie.
+    Postgres checks the predicate at commit. ClickHouse checks it before
+    fencing the exact heads. `on_commit` is called once
     the rows are in, before holder cleanup or publication can fail. A commit whose
     publication is pending is done. `caused`, under Postgres: jobs enqueued in the rows'
     commit, so both land or neither does. `reinstates`: the rows bring back older versions
@@ -702,7 +702,7 @@ async def insert_versions_over_heads(
         recheck=pg_memory.heads_unchanged(heads),
         head_keys=tuple(heads),
         sources=sources,
-        live_sources=live_source_matches is not None,
+        live_source_matches=live_source_matches,
         copies={
             identity_key(r): e
             for r, e in zip(rows, read, strict=True)

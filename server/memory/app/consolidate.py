@@ -955,7 +955,7 @@ def _merged_label(cluster: list[dict[str, Any]]) -> LabelSet | None:
 
 def _held_since(row: memory_repo.MemoryRow, member: Mapping[str, Any]) -> bool:
     """The same text can come under review or change scope, and two concurrent
-    copies on ClickHouse can share a version. Check all members before saving
+    writes can share a version. Check all members before saving
     the summary and before retiring a member."""
     return (
         hash_text(row.content_sha256) != hash_text(member.get("content_sha256"))

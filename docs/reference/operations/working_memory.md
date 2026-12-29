@@ -29,7 +29,7 @@ Append text to a working-memory block, creating it when missing.
 | `block_key` | `str` | `'scratchpad'` | The block to append to; a missing block is created with the default size cap. |
 | `addition` | `str` | required | Text added at the end of the block. |
 | `separator` | `str` | `'\n'` | Put between the existing text and `addition`; unused when either is empty. |
-| `on_overflow` | `Literal['error', 'compact']` | `'error'` | What an append that would pass the block's `char_limit` does: `error` (the default) refuses it with 422; `compact` archives the block's oldest text, leaves a pointer to it in the block and appends. |
+| `on_overflow` | `Literal['error', 'compact']` | `'error'` | What an append past `char_limit` does: `compact` archives the block's oldest text, leaves a pointer to it and appends; `error` (the default) refuses it with 422 `WORKING_MEMORY_LIMIT_EXCEEDED`. |
 | `compact_summary` | `str` | `''` | One line on the text an overflowing append archives under `on_overflow: compact`, written after its pointer; empty (the default) takes the start of that text. |
 | `ttl_seconds` | `int` | `604800` | How long the text an overflowing append archives under `on_overflow: compact` stays fetchable, in seconds: 60 to 7,776,000 (90 days), 604,800 (7 days) by default. |
 
