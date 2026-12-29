@@ -69,6 +69,34 @@ class FileSelection:
         preview commit. The pair guides inspection and may reach outside
         the preview. It leaves the original shortlist and replies intact.
         """
+        from loom.file_linked_preview import suggest
+
+        preview = self._catalog_preview(query, sources, expected_commit)
+        return suggest(query.strip(), sources, preview) if preview else None
+
+    def candidate_lines(
+        self, query: str, *, sources: SourceCatalog, texts: Mapping[str, str], expected_commit: str
+    ) -> tuple[tuple[str, tuple[int, ...]], ...]:
+        """Compare local implementation candidates on an open preview.
+
+        Supply the same authorized text used for the source catalog. Each
+        candidate has up to three one-based line numbers. The set can
+        include new files. Inspect them before making a selection.
+        """
+        from loom.file_candidate_lines import suggest
+
+        if not isinstance(texts, Mapping):
+            return ()
+        preview = self._catalog_preview(query, sources, expected_commit, test_hits=True)
+        if not preview or not self.preview:
+            return ()
+        openings = {row["path"]: dict(row) for row in self.preview["results"]}
+        return suggest(query.strip(), sources, preview, texts, openings)
+
+    def _catalog_preview(
+        self, query: str, sources: SourceCatalog, expected_commit: str, *, test_hits: bool = False
+    ) -> dict[str, str]:
+        from loom.file_preview_lines import _display_files
         from loom.file_sources import SourceCatalog, _digest
 
         if (
@@ -85,25 +113,28 @@ class FileSelection:
             or self._namespace != sources.catalog.namespace
             or sources.catalog.commit != expected_commit
         ):
-            return None
+            return {}
         query = query.strip()
         if not 1 <= len(query) <= 256 or not query.isprintable():
-            return None
+            return {}
         if self._request != (sources.catalog.org, _digest(query)):
-            return None
-        files = _checked_files(self._namespace, self.preview)
+            return {}
+        files = _display_files(
+            self._namespace,
+            self.preview,
+            expected_commit,
+            org=sources.catalog.org,
+            test_hits=test_hits,
+        )
+        if test_hits and files and all(_TEST_PATH.search(p) for p in files):
+            return files
         if (
             not files
-            or self.preview["as_of"]["commit"] != expected_commit
-            or any(
-                row.get("org", sources.catalog.org) != sources.catalog.org
-                for row in self.preview["results"]
-            )
+            or any(not p.endswith(sources.catalog.extension) for p in files)
+            or not files.keys() <= {m.path for m in sources.catalog._modules}
         ):
-            return None
-        from loom.file_linked_preview import suggest
-
-        return suggest(query, sources, files)
+            return {}
+        return files
 
     def preview_lines(
         self,
@@ -595,8 +626,7 @@ def preview_opening(row: Mapping[str, Any]) -> list[str] | None:
 
 
 def _preview_files(rows: list[Any], namespace: str, commit: str) -> dict[str, str]:
-    candidates: dict[str, str] = {}
-    seen: set[str] = set()
+    files: dict[str, str] = {}
     for row in rows:
         if not isinstance(row, Mapping):
             return {}
@@ -607,15 +637,13 @@ def _preview_files(rows: list[Any], namespace: str, commit: str) -> dict[str, st
             or len(path) > 1024
             or not repository_path(path)
             or not isinstance(symbol, str)
-            or path in seen
+            or path in files
             or not preview_opening(row)
             or row.get("next") != f"code.read expected_commit={commit}"
         ):
             return {}
-        seen.add(path)
-        if implementation_path(path):
-            candidates[path] = symbol.replace("::", ".")
-    return candidates
+        files[path] = symbol.replace("::", ".")
+    return files
 
 
 def _ordered_anchors(query: str) -> tuple[str, ...]:
@@ -662,7 +690,9 @@ def _declarations(
     return (path,) if ("." + symbol).endswith("." + next(iter(anchors))) else ()
 
 
-def _checked_files(namespace: str, preview: Mapping[str, Any]) -> dict[str, str]:
+def _checked_files(
+    namespace: str, preview: Mapping[str, Any], *, test_hits: bool = False
+) -> dict[str, str]:
     state = preview.get("as_of")
     rows = preview.get("results")
     if (
@@ -685,7 +715,10 @@ def _checked_files(namespace: str, preview: Mapping[str, Any]) -> dict[str, str]
     commit = state.get("commit")
     if not isinstance(commit, str) or not re.fullmatch("[0-9a-f]{40}", commit):
         return {}
-    return _preview_files(rows, namespace, commit)
+    files = _preview_files(rows, namespace, commit)
+    if test_hits and all(_TEST_PATH.search(p) for p in files):
+        return files
+    return {p: symbol for p, symbol in files.items() if implementation_path(p)}
 
 
 _WHERE = re.compile(
@@ -729,6 +762,7 @@ def _requested_count(query: str) -> tuple[str, str] | None:
     return requested
 
 
+_ONE_LOCATION = re.compile(r"\b(?:single|same|one|1) (?:[\w-]+ ){0,2}(?:files?|paths?)\b", re.I)
 _OTHER_INTENT = re.compile(
     r"\b(?:tests?|testing|fixtures?|examples?|docs?|documentation|guides?|tutorials?|manuals?)\b",
     re.I,

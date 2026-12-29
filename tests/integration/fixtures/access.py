@@ -38,7 +38,13 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._resources import register_rows, seed_namespaces, unique_org
+from tests.integration._resources import (
+    grant_row,
+    register_rows,
+    seed_grants,
+    seed_namespaces,
+    unique_org,
+)
 from tests.integration.test_source_worker_turn_ch import (
     HOME,
     POLL,
@@ -413,11 +419,7 @@ def session(
                 }
             ],
         )
-        ch_client.insert(
-            "loom.namespace_grants",
-            [[org, namespace, principal.name, principal.roles[0], WORKER, 1]],
-            column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
-        )
+        seed_grants(ch_client, [grant_row(org, namespace, principal.name, principal.roles[0])])
         if seeded is not None:
             seeded.add((org, principal.name))
     return mint(

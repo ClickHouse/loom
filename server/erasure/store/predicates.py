@@ -46,7 +46,7 @@ from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.delete_marks import MOVE_MARK, PROVEN_TRACE
 from server.memory.domain.entity_kinds import PERSON_KEYS_SQL, USER_RECORD_SQL
 from server.memory.domain.memory_types import PROVEN_QUERY
-from server.memory.domain.run_reads import BEGIN, INCOMPLETE, ITEM_INCOMPLETE, PARENT
+from server.memory.domain.run_reads import BEGIN, INCOMPLETE, ITEM, ITEM_INCOMPLETE, PARENT
 from server.memory.domain.set_chunk_session import CAPTURE_SOURCE
 from server.memory.domain.trust import ACTOR_SUBJECT, PRINCIPAL_KINDS, fold_principal, names_user
 from server.tasks.domain.questions import KEPT_FOR, PRIVATE_ANSWER, QUESTION_KIND
@@ -618,8 +618,20 @@ SEARCH_TRACE_READER_UP_TO = f"({SEARCH_TRACE_READER} AND ts <= {{recorded_at:Dat
 # `user_bloom` serves the step and the census.
 RUN_READ_READER = "hasAny(subjects, {spellings:Array(String)})"
 # What a census counts of them: the reads recorded up to the second the erasure was
-# recorded in, as for `RECEIPT_READER_UP_TO`.
-RUN_READ_READER_UP_TO = f"({RUN_READ_READER} AND first_read_at <= {{recorded_at:DateTime}})"
+# recorded in, as for `RECEIPT_READER_UP_TO`; the column holds milliseconds, so it is cut to
+# its second.
+_READ_BY_THEN = "toStartOfSecond(first_read_at) <= {recorded_at:DateTime}"
+RUN_READ_READER_UP_TO = f"({RUN_READ_READER} AND {_READ_BY_THEN})"
+# The same of a namespace's and of a session's, whose readers may go on asking: a read
+# after the step records a row again, also where it finds nothing. Every item row of a
+# namespace counts: it holds an address, and no read serves an item once the documents and
+# mirrors went.
+RUN_READ_NS_UP_TO = f"({NS_EQ} AND (kind = '{ITEM}' OR {_READ_BY_THEN}))"
+RUN_READ_SESSION_UP_TO = f"({table_session_pred('loom.run_reads')} AND {_READ_BY_THEN})"
+# What a census counts of a namespace's latency readings (`loom.events`): those of the
+# requests answered up to that second. A slow read of an erased namespace records one more,
+# which names the namespace, the op, the agent, the client and the request, no content.
+EVENT_NS_UP_TO = f"({NS_EQ} AND toStartOfSecond(ts) <= {{recorded_at:DateTime}})"
 # A ledger row whose answer reached the user: its `audience` is `user:<s>` for one of the
 # user's spellings. A read records a person audience under their login handle,
 # whichever spelling the request sent.

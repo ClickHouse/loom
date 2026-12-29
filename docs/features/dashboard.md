@@ -2552,23 +2552,28 @@ The panel has three tabs. The address records the open tab in `sources_tab`.
   them.
 - **Catalogue**: each source's [catalogue card](knowledge.md#catalogue) as the server
   answers the reader, read each time the tab opens and on **Refresh**, never on the
-  Library's load: the name, kind and type, the mode, the quality tier, the state and the
-  authority grade in words (each with what it means in a tooltip), then the description,
-  tags, document count, the four clocks (each "`<Clock>`: `<state>` · at `<time>` · within
-  `<bound>`"), capability words, archive, the first 10 items (**Show all** lists the rest),
-  the summary line of a source that follows more channels than it lists, waiting
+  Library's load. A line above the cards, in every state, says that each source has a
+  card telling what the source holds and how current it is, and that agents read the
+  catalogue, each source's example questions included, to choose where to look before
+  they search. Once a source's card is shown, a namespace admin's line adds what only
+  their cards show, unless the server ignored the request for lint findings. Each card
+  shows the name, kind and type, the mode, the quality tier, the state and the authority
+  grade in words (each with what it means in a tooltip), then the description, tags,
+  document count, the four clocks (each "`<Clock>`: `<state>` · at `<time>` · within
+  `<bound>`"), capability words, archive, the first 10 items (**Show all** lists the
+  rest), the summary line of a source that follows more channels than it lists, waiting
   channels, a warning when the card's examples failed or its fields are no longer
   provided (to a namespace admin, each failing example's question and why, such as
   "found fewer than 2 hits"; to anyone else, the counts), and "Hit@1 3 of 5", how many
   examples find the card first among the catalogue hits for their question. The
-  repository document sets and the pushed sets follow. A namespace admin's cards add
-  the spend over 30 days, the upstream rate and the card's lint findings, and **Edit
-  card…** on a source's card; the tab shows only what the answer carries, so a reader
-  sees what the API answers them. When the Catalogue is empty, readers who can add a
-  source see **Show Sources**. It opens the Sources tab and moves focus there. Other
-  readers see who can add sources to the current namespace or collection. The tab
-  omits these instructions when adding sources is off, when the namespace or collection
-  takes no new sources, and until the Sources list has been read.
+  repository document sets and the pushed sets follow. A namespace admin's cards add the
+  spend over 30 days, the upstream rate and the card's lint findings, and **Edit card…**
+  on a source's card; the tab shows only what the answer carries, so a reader sees what
+  the API answers them. When the Catalogue is empty, readers who can add a source see
+  **Show Sources**. It opens the Sources tab and moves focus there. Other readers see
+  who can add sources to the current namespace or collection. The tab omits these
+  instructions when adding sources is off, when the namespace or collection takes no new
+  sources, and until the Sources list has been read.
   Past 20 pages of cards it says more exist and names `loom sources catalog`; a failed
   read shows the error with its request id, and a server without the catalogue has no
   Catalogue tab. A card with

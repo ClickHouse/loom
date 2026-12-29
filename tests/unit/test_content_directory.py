@@ -500,13 +500,16 @@ WRITER = "writer.internal:8443"
 SEARCH = "search.internal:8443"
 
 
-def _warehouse_row(services: list[str], replicas: tuple[int, int] = (1, 1)) -> dict[str, Any]:
+def _warehouse_row(
+    services: list[str], replicas: tuple[int, int] = (1, 1), cloud_service: str = ""
+) -> dict[str, Any]:
     least, most = replicas
     return {
         "warehouse": "w1",
         "services": services,
         "search_replicas_min": least,
         "search_replicas_max": most,
+        "cloud_service": cloud_service,
     }
 
 
@@ -516,7 +519,7 @@ async def test_register_warehouse_writes_the_writer_service_then_the_search_serv
         content_directory.Writing(conn), "w1", WRITER, SEARCH, search_replicas=(2, 8)
     )
     assert row == Warehouse("w1", WRITER, SEARCH, (2, 8))
-    assert conn.inserted[0] == ("w1", [WRITER, SEARCH], 2, 8)
+    assert conn.inserted[0] == ("w1", [WRITER, SEARCH], 2, 8, "")
     # The registry reads the row back as written.
     assert content_directory._warehouse(_warehouse_row([WRITER, SEARCH], (2, 8))) == row
 
@@ -527,7 +530,18 @@ async def test_a_single_service_warehouse_registers_its_one_endpoint_in_both_rol
         content_directory.Writing(conn), "w1", WRITER, WRITER
     )
     assert row == Warehouse("w1", WRITER, WRITER, (1, 1))
-    assert conn.inserted[0] == ("w1", [WRITER, WRITER], 1, 1)
+    assert conn.inserted[0] == ("w1", [WRITER, WRITER], 1, 1, "")
+
+
+async def test_a_warehouse_registers_the_cloud_service_whose_backups_hold_it() -> None:
+    conn = _Conn()
+    row = await content_directory.register_warehouse(
+        content_directory.Writing(conn), "w1", WRITER, SEARCH, cloud_service="svc-1"
+    )
+    assert row == Warehouse("w1", WRITER, SEARCH, (1, 1), "svc-1")
+    assert conn.inserted[0] == ("w1", [WRITER, SEARCH], 1, 1, "svc-1")
+    read = content_directory._warehouse(_warehouse_row([WRITER, SEARCH], cloud_service="svc-1"))
+    assert read == row
 
 
 @pytest.mark.parametrize(
@@ -828,6 +842,7 @@ CALLER_ROLES = {
     ("server/core/content_placement.py", "_found"): "search",
     ("server/core/schema/content_migrate.py", "apply_shard"): "writer",
     ("server/erasure/app/content_compaction.py", "compact_shard"): "writer",
+    ("server/knowledge/app/content_backups.py", "back_up"): "writer",
     ("server/erasure/app/content_masking.py", "mask_shard"): "writer",
     ("server/knowledge/app/content_erasure.py", "_erase_user_on"): "writer",
     ("server/knowledge/app/content_erasure.py", "_mark_dropping"): "writer",

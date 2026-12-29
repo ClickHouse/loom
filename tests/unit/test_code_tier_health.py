@@ -696,7 +696,7 @@ async def test_a_lost_lease_records_nothing() -> None:
     repo = _StateRepo()
 
     async def lost(*_: Any) -> None:
-        raise EntryLockLost("entry lease lost")
+        raise EntryLockLost("scip_entry:o/n")
 
     await _run_tier("server.code.workers.scip_delta", repo, lost)
     assert repo.writes == []
@@ -990,7 +990,7 @@ async def test_scip_full_records_the_full_run(
             "4.0 GiB free at /cache, at or below the 5 GiB reserve (LOOM_CODE_MIN_FREE_DISK_GB)"
         ),
         "error": recorder.ToolOutputError("git submodule failed: Could not resolve host: h"),
-        "lease_lost": EntryLockLost("entry lease lost"),
+        "lease_lost": EntryLockLost("scip_entry:o/n"),
     }.get(outcome)
 
     async def full_index(*_: Any, **__: Any) -> Any:

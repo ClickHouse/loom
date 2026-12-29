@@ -169,6 +169,8 @@ def runner(monkeypatch, tmp_path):
     monkeypatch.setattr(mig, "_record", record)
     # the table holds the wanted merge exclusion (test_chunks_text_index_merges.py)
     monkeypatch.setattr(mig.chunks_text_index_merges, "pending", lambda ch: None)
+    # and every quorum table keeps its empty parts (test_quorum_parts.py)
+    monkeypatch.setattr(mig.quorum_parts, "pending", lambda ch: [])
     monkeypatch.setattr(pg, "enabled", lambda: True)
     state.run = lambda: mig.main(["--migrations-dir", str(tmp_path)], check_server=False)
     return state
