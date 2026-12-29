@@ -1012,12 +1012,18 @@ async def _queue_for_embedding(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory import store as M
-    from server.memory.app import link_ends
+    from server.memory.api.models_evidence_transfer import MemoryExportEvidenceInput
+    from server.memory.app import evidence_transfer, link_ends
     from server.memory.store import operator_edges, reads, shared
 
     # memory.keys' one read of the namespace, and the write fence's reads before an insert:
     # the versions above, then the column hashes of a copy and the row it copies
     await M.live_keys(ORG, NS, scope=WHOLE_NAMESPACE, limit=10, ch=ch)
+    # A chunk page, from the beginning and past one user's copy of a shared position.
+    for cursor in ("", evidence_transfer._encode_cursor("s", 0, "u1", "a" * 64)):
+        await evidence_transfer.handle_memory_export_evidence(
+            MemoryExportEvidenceInput(org=ORG, namespace=NS, cursor=cursor)
+        )
     # memory.export_evidence's reads of the rows its links and chunks name, by key and by a
     # chunk's writer and parent key
     await M.hidden_keys(ORG, NS, ["k1", "k2"], ch=ch)

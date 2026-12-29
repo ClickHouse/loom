@@ -476,6 +476,8 @@ def test_a_bundle_that_left_rows_behind_opens_and_its_plan_counts_them(tmp_path:
     _finish(w, {"source": {"deployment_id": SOURCE}, "left_behind": left})
     bundle = Bundle.open(tmp_path / "b")
     lines = plan_lines(bundle, _plan([]), {"acme": EMPTY})
+    assert "memory history, conversations and tasks stay on the source" in lines[0]
+    assert "loom instance absorb" in lines[0]
     for line in (
         "  left behind: code_repos: 1 to register again",
         "  left behind: knowledge_sources: 1 to register again",
@@ -483,6 +485,18 @@ def test_a_bundle_that_left_rows_behind_opens_and_its_plan_counts_them(tmp_path:
         "  left behind: suites: 2",
     ):
         assert line in lines, lines
+
+
+def test_a_plan_with_no_counted_omissions_still_leaves_history_on_the_source(
+    tmp_path: Path,
+) -> None:
+    from server.cli.instance_import import plan_lines
+
+    _finish(BundleWriter(tmp_path / "b"), {"source": {"deployment_id": SOURCE}})
+    plan = _plan([])
+    lines = plan_lines(Bundle.open(tmp_path / "b"), plan, {"acme": EMPTY})
+    assert "memory history" in lines[0] and "keep the source" in lines[0]
+    assert lines[-1] == f"plan {plan.digest}"
 
 
 def test_the_plan_says_who_owns_a_namespace_whose_owner_does_not_land() -> None:

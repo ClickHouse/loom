@@ -72,7 +72,7 @@ from server.knowledge.api.models_decision_strata import (
     SampleRuleIn,
     SourceFigures,
 )
-from server.knowledge.app import copy_freshness, item_links_read
+from server.knowledge.app import copy_freshness, item_links_read, source_windows
 from server.knowledge.app.document_reads import copy_name, known_documents
 from server.knowledge.domain import addresses, rolling
 from server.knowledge.domain import decision_strata as ds
@@ -191,11 +191,14 @@ async def draw(input: DecisionSampleInput) -> DecisionSampleOutput:
         rule = resolve_rule(input.rule or SampleRuleIn(), [s.name for s in sources])
         # An assigned source's switch is in its controls row.
         controls = await read_controls(org, namespace, [s.name for s in sources if is_assigned(s)])
+        windows = await source_windows.windows(sources)
         mining = [
             s.name
             for s in sources
             if drawn_from(
-                s, mining_json_of(controls.get(s.name), kind=s.kind, source_id=s.source_id)
+                s,
+                windows[s.source_id],
+                mining_json_of(controls.get(s.name), kind=s.kind, source_id=s.source_id),
             )
             and (not rule.sources or s.name in rule.sources)
         ]
@@ -205,13 +208,13 @@ async def draw(input: DecisionSampleInput) -> DecisionSampleOutput:
     return await get(input, rows[0])
 
 
-def drawn_from(src: KnowledgeSource, mining_json: str) -> bool:
-    """A source whose items a stratum draws, as `rule_text` states it: one that is not
-    rolling (`rolling.rolling_of`), and either the miner mines it (`mining.mines`, with
-    `mining_json`, its stored mining options) or it is mirrored, so the per-item
-    documents a mirror holds are measured too. A rolling copy's expiry would take its
-    labels with it."""
-    return rolling.rolling_of(src) is None and (
+def drawn_from(src: KnowledgeSource, window: rolling.Rolling | None, mining_json: str) -> bool:
+    """A source whose items a stratum draws, as `rule_text` states it: one under no window
+    (`window`, its own as `source_windows.window` reads it), and either the miner mines it
+    (`mining.mines`, with `mining_json`, its stored mining options) or it is mirrored, so
+    the per-item documents a mirror holds are measured too. A rolling copy's expiry would
+    take its labels with it."""
+    return window is None and (
         mines(src, mining_json) or src.access == source_rules.MIRRORED_ACCESS
     )
 

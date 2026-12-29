@@ -242,6 +242,7 @@ FIXED_ORDER = [
     "review",
     "discussion_decision",
     "decision_owner_inactive",
+    "decision_orphaned",
     "proposal",
     "link_suggestion",
     "change_request",
@@ -1374,6 +1375,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "stale_verification",
         "discussion_decision",
         "decision_owner_inactive",
+        "decision_orphaned",
         "proposal",
         "link_suggestion",
         "change_request",
@@ -1496,6 +1498,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("stale_verification", 0),
         ("discussion_decision", 0),
         ("decision_owner_inactive", 0),
+        ("decision_orphaned", 0),
         ("proposal", 1),
         ("link_suggestion", 0),
         ("change_request", 0),
@@ -1747,6 +1750,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("review", 0),
         ("discussion_decision", 0),
         ("decision_owner_inactive", 0),
+        ("decision_orphaned", 0),
         ("proposal", 0),
         ("link_suggestion", 0),
         ("change_request", 0),
@@ -2270,6 +2274,7 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
                 "listing_role": "writer",
                 "code": "",
             },
+            {"kind": "decision_orphaned", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "duplicate", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "curator_draft", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "live_operation", "cause": "role", "listing_role": "admin", "code": ""},
@@ -2304,14 +2309,15 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
         assert out.entries == []
     assert reads == []
     # A writer is listed the skill drafts and not the entity suggestions, the possibly
-    # stale terms, the reports, the duplicates, the curator's drafted answers or the suites
-    # whose draft cases wait, or the people who left with kept memories, which an admin
-    # lists.
+    # stale terms, the reports, the orphaned decisions, the duplicates, the curator's
+    # drafted answers or the suites whose draft cases wait, or the people who left with kept
+    # memories, which an admin lists.
     withheld_below_admin = [
         "entity_suggestion",
         "stale_term",
         "report",
         "answer_report",
+        "decision_orphaned",
         "duplicate",
         "curator_draft",
         "live_operation",
@@ -2409,6 +2415,7 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         "discussion_decision": ("viewer", "decision.review", "writer", 1),
         # The open decisions of an owner who left are a writer's to see and to review.
         "decision_owner_inactive": ("writer", "decision.review", "writer", 1),
+        "decision_orphaned": ("admin", "decision.purge_orphaned", "admin", 1),
         # A seeder's candidate is every reader's to see, as learnings.list shows it, and
         # its admins' to decide.
         "learning": ("viewer", "learnings.review", "admin", 1),
@@ -3043,6 +3050,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
         "acknowledgement_due": 0,
         "declaration_due": 0,
         "curator_draft": 1,
+        "decision_orphaned": 0,
         "definition_dispute": 1,
         "discussion_decision": 1,
         "document_draft": 0,
@@ -3365,6 +3373,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("review", 0),
         ("discussion_decision", 0),
         ("decision_owner_inactive", 0),
+        ("decision_orphaned", 0),
         ("proposal", 1),
         ("link_suggestion", 0),
         ("change_request", 0),
@@ -3548,6 +3557,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "review",
         "discussion_decision",
         "decision_owner_inactive",
+        "decision_orphaned",
         "proposal",
         "link_suggestion",
         "change_request",

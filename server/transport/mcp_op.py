@@ -495,6 +495,9 @@ _INSTEAD: dict[str, str] = {
         "`loom worklist` prints",
         "the CLI's `loom call` with this operation",
     ),
+    "decision.purge_orphaned": person_decision(
+        "the Review queue's Decisions tab", "loom review purge-orphaned"
+    ),
     "governance.labelled_list": operator_read(
         "on the dashboard's Review queue → Labelled outputs",
         "the CLI's `loom call` with this operation",

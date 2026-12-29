@@ -5,11 +5,13 @@ and the sync writes a mirrored source's documents into one
 import asyncio
 import dataclasses
 from collections.abc import Awaitable, Callable, Iterable, Sequence
+from typing import Final
 
 from server.auth.directory import directory
 from server.core.ch import sequential_reads
 from server.core.errors import BackendUnavailableError
 from server.core.naming import is_mirror_name, new_mirror_name
+from server.core.ttl_cache import TtlCache
 from server.knowledge.app.sources import sources_lease
 from server.knowledge.domain.sources import MIRROR_ACCESS, MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import mirror_latch
@@ -22,6 +24,14 @@ from server.knowledge.store.mirrors import (
 )
 
 _sleep = asyncio.sleep  # the wait a test replaces
+
+# not a setting: how late a read in this process finds a mirror another process registered
+SINGLE_MIRROR_TTL_S: Final = 10.0
+# (org, namespace) -> its one live mirror, '' for none or several (`single_live_mirror`). A
+# mirror this process registers drops its namespace's entry.
+_single: TtlCache[tuple[str, str], str] = TtlCache(
+    SINGLE_MIRROR_TTL_S, name="knowledge.single_mirrors", maxsize=10_000
+)
 
 
 async def homed(src: KnowledgeSource) -> KnowledgeSource:
@@ -110,6 +120,19 @@ async def single_live_mirrors(org: str, namespaces: Iterable[str]) -> dict[str, 
     return {ns: mirrors[0] for ns, mirrors in found.items() if len(mirrors) == 1}
 
 
+async def single_live_mirror(org: str, namespace: str) -> str:
+    """The namespace's one live mirror (`single_live_mirrors`), '' for none or several,
+    kept for `SINGLE_MIRROR_TTL_S`: a read of a namespace's per-item decisions asks on
+    every request, and most namespaces have none."""
+    key = (org, namespace)
+    if (kept := _single.get(key)) is not None:
+        return kept
+    generation = _single.generation
+    mirror = (await single_live_mirrors(org, [namespace])).get(namespace, "")
+    _single.put(key, mirror, generation=generation)
+    return mirror
+
+
 async def home_of(org: str, namespace: str) -> str:
     """The namespace `namespace` is the mirror of, by its registry row whether or not the
     mirror was since forgotten: the namespace whose speaker keep-out entries hold its
@@ -182,6 +205,7 @@ async def _register_mirror(org: str, namespace: str) -> str:
     while await directory().in_use(org, mirror):
         mirror = new_mirror_name()
     await add_mirror(org, namespace, mirror)
+    _single.pop((org, namespace))
     return mirror
 
 
@@ -196,4 +220,5 @@ __all__ = [
     "live_mirror",
     "live_mirrors",
     "mirrors_of",
+    "single_live_mirror",
 ]

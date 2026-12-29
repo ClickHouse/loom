@@ -358,7 +358,9 @@ async def with_keys(org: str, refs: Sequence[SeedRef]) -> list[SeedRef]:
     asserts whose canonical address is its stored one or, for a mirrored copy, its
     `address` without the suffix. One alias read serves every item a form field holds; an
     item at an address no link can name keeps no key."""
-    own = [_keys(org, (r.address, *document_addresses(r.address))) for r in refs]
+    own = [
+        _keys(org, (r.address, *document_addresses(r.address), *_stored_decision(r))) for r in refs
+    ]
     names: dict[Address, set[str]] = {}
     for r, keys in zip(refs, own, strict=True):
         if keys:
@@ -376,6 +378,14 @@ async def with_keys(org: str, refs: Sequence[SeedRef]) -> list[SeedRef]:
 
 def _at(ref: SeedRef) -> Address:
     return (ref.namespace, ref.source_uri)
+
+
+def _stored_decision(ref: SeedRef) -> tuple[str, ...]:
+    """The stored address of a per-item decision, which its links name, where its node shows
+    its collection's (`_decision_end`); none for any other item."""
+    if ref.source_uri != ref.address and parse_decision_address(ref.source_uri) is not None:
+        return (ref.source_uri,)
+    return ()
 
 
 def stored_pairs(
@@ -554,6 +564,8 @@ class Resolved:
     # address or names by an alias of it (`resolve`). The link's edge is masked under
     # them too (`masked_under`)
     also_found: tuple[Address, ...] = ()
+    # `per_item` for a per-item decision, which its node names (`GraphNode.access`)
+    access: str = ""
 
 
 def _alias_rank(r: Mapping[str, Any]) -> tuple[Any, ...]:
@@ -804,9 +816,11 @@ async def resolve[K: Hashable](
     # its decisions.
     decision_namespaces = [ns for ns in scope.namespaces if not scope.labels.leaves_out(ns)]
     named = [*(e.address for e in ends.values()), *(u for _, u in owners)]
+    # A per-item decision lives in the mirror of the collection whose copies admit it.
+    homes = {m: ns for (m, _), ns in scope.plan.sources.items() if m in scope.mirrors}
     records, decisions = await asyncio.gather(
         findings.resolve_records(org, scope.namespaces, named),
-        decision_ends.resolve(org, decision_namespaces, named),
+        decision_ends.resolve(org, decision_namespaces, named, mirrors=homes),
     )
     for k, end in ends.items():
         if (entity := parse_entity(end.address)) is not None:
@@ -815,10 +829,10 @@ async def resolve[K: Hashable](
             out[k] = Resolved(end.address, "", "", "", "unresolved", kind=github_boards.NODE_KIND)
         elif end.address in records:
             if (node := records[end.address]) is not None:
-                out[k] = _node_end(end.address, node, "record")
+                out[k] = _record_end(end.address, node)
         elif end.address in decisions:
             if (decision := decisions[end.address]) is not None:
-                out[k] = _node_end(end.address, decision, "decision")
+                out[k] = _decision_end(end.address, decision)
         else:
             items[k] = end
     # A finding's links are owned by its record, and a decision's lineage by the decision:
@@ -893,12 +907,9 @@ def _with_places(
     return replace(hit, also_found=tuple(also)) if also else hit
 
 
-def _node_end(
-    address: str, node: findings.RecordNode | decision_ends.DecisionEnd, kind: str
-) -> Resolved:
-    """A finding's record (`record`), or a decision or one of its versions (`decision`),
-    as a link end: live in the namespace that stores it, titled with its own text, of its
-    class."""
+def _record_end(address: str, node: findings.RecordNode) -> Resolved:
+    """A finding's record as a link end: live in the namespace that stores it, titled with
+    its own text, of its class."""
     return Resolved(
         address,
         node.namespace,
@@ -906,8 +917,26 @@ def _node_end(
         address,
         "live",
         node.title,
-        kind=kind,
+        kind="record",
         source_class=node.source_class,
+    )
+
+
+def _decision_end(address: str, node: decision_ends.DecisionEnd) -> Resolved:
+    """A decision or one of its versions, stored at `address`, as a link end: live in the
+    namespace that stores it, titled with its outcome, of its class. A per-item decision
+    is shown under its collection at its address there, never its mirror's, and its links
+    are read at the stored address (`with_keys`)."""
+    return Resolved(
+        node.shown_address or address,
+        node.namespace,
+        node.shown or node.namespace,
+        address,
+        "live",
+        node.title,
+        kind="decision",
+        source_class=node.source_class,
+        access=node.access,
     )
 
 
@@ -1720,6 +1749,7 @@ def _node(end: Resolved, found: Iterable[LogicalLink], hop: int) -> GraphNode:
         state=_state(end, found),
         hop=hop,
         moved_from=end.moved_from,
+        access=end.access or None,
     )
     if end.namespace:
         node._stored_at = (end.namespace, end.source_uri)

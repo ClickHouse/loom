@@ -810,6 +810,42 @@ async def _written(w: Writing, rows: Sequence[Mapping[str, Any]]) -> list[Entry]
     return written
 
 
+# Every active namespace of the cell that switches models or retires one, with its org's id.
+_SWITCHING_ROWS = (
+    "SELECT n.org, o.org_id, "
+    + ", ".join(f"n.{c}" for c in _ENTRY_COLUMNS.split(", "))
+    + " FROM loom.content_namespaces AS n JOIN loom.content_orgs AS o ON o.org = n.org "
+    f"WHERE n.state = 'active' AND ({_SWITCHING}) ORDER BY n.org, n.namespace"
+)
+
+
+async def switching() -> list[Entry]:
+    """The cell's active namespaces that switch models or retire one, read from Postgres."""
+    rows = await pg.fetch(_SWITCHING_ROWS)
+    return [_entry(str(r["org"]), int(r["org_id"]), r) for r in rows]
+
+
+# The org's id, and each shard its namespaces' rows name, a move's target shards included,
+# with the namespace ids it holds.
+_ORG_PLACES = (
+    "SELECT (SELECT org_id FROM loom.content_orgs WHERE org = $1) AS org_id, "
+    "ARRAY(SELECT DISTINCT ARRAY[(e->>'shard')::bigint, n.ns_id] "
+    "FROM loom.content_namespaces AS n, jsonb_array_elements(n.shard || n.target) AS e "
+    "WHERE n.org = $1) AS places"
+)
+
+
+async def org_places(org: str) -> tuple[int | None, dict[int, list[int]]]:
+    """`org`'s id, None when it has no content namespace, and each shard that holds its
+    namespaces with their ids, read from Postgres."""
+    row = await pg.fetchrow(_ORG_PLACES, org)
+    org_id = row["org_id"]
+    places: dict[int, list[int]] = {}
+    for shard, ns_id in sorted(row["places"] or []):
+        places.setdefault(int(shard), []).append(int(ns_id))
+    return (None if org_id is None else int(org_id)), places
+
+
 async def serving_models() -> list[str]:
     """The models the cell's content namespaces serve."""
     rows = await pg.fetch(

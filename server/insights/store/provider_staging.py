@@ -364,11 +364,11 @@ async def session_chunks(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The live memory chunks of one session with `first <= chunk_index <= last`, by
-    primary key: each one's `chunk_index`, `content` and `embedding_dim`, every live text
+    primary key: each one's `user_id`, `chunk_index`, `content` and `embedding_dim`, every live text
     at an index."""
     client = ch or _default_client()
     return await client.query_all(
-        "SELECT chunk_index, content, embedding_dim FROM loom.memory_chunks FINAL "
+        "SELECT user_id, chunk_index, content, embedding_dim FROM loom.memory_chunks FINAL "
         "WHERE org = {org:String} AND namespace = {namespace:String} "
         "AND session_id = {session_id:String} "
         "AND chunk_index BETWEEN {first:UInt32} AND {last:UInt32} AND tombstoned_at IS NULL",

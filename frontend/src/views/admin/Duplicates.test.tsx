@@ -150,6 +150,9 @@ describe("DuplicatesPanel", () => {
     vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({ clusters });
     render(<DuplicatesPanel />);
     const button = await screen.findByRole("button", { name: `Review the ${clusters.length} largest groups` });
+    expect(screen.getByText(/The Duplicates tab counts copies of memories across all groups/)).toHaveTextContent(
+      `${clusters.length * 2} copies in ${clusters.length} loaded groups. The Duplicates tab counts copies of memories across all groups. Originals, documents and suggested merges are separate.`,
+    );
     expect(screen.queryByRole("button", { name: "Review all duplicate memories" })).toBeNull();
     await userEvent.click(button);
     const dialog = within(await screen.findByRole("dialog"));
@@ -384,11 +387,13 @@ describe("DuplicatesPanel", () => {
     });
     render(<DuplicatesPanel />);
     expect(await screen.findAllByText("original")).toHaveLength(2);
+    expect(screen.getByText(/11 copies in 2 loaded groups/)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Review all duplicate memories" })).toBeNull();
   });
 
   it("settles a memory pair with the canonical named again", async () => {
     render(<DuplicatesPanel />);
+    expect(await screen.findByText(/1 copy in 1 loaded group\./)).toBeVisible();
     await userEvent.click(await screen.findByRole("button", { name: "Keep both: user_city" }));
     await waitFor(() =>
       expect(api.resolveMemoryDuplicate).toHaveBeenCalledWith(
@@ -415,7 +420,7 @@ describe("DuplicatesPanel", () => {
     const texts = document.getElementById(compare.getAttribute("aria-controls") ?? "") as HTMLElement;
     expect(await within(texts).findByText("Lives in Berlin")).toBeVisible();
     expect(await within(texts).findByText("The user lives in Berlin, Germany")).toBeVisible();
-    expect(within(texts).getByText("Canonical")).toBeInTheDocument();
+    expect(within(texts).getByText("Original")).toBeInTheDocument();
     expect(within(texts).getByText("Duplicate")).toBeInTheDocument();
     expect(vi.mocked(api.getMemoryById).mock.calls.map(([org, id, opts]) => [org, id, opts?.omit_high_value])).toEqual([
       ["acme", "c1", true],
@@ -532,26 +537,50 @@ describe("DuplicatesPanel", () => {
     vi.mocked(confirmAction).mockResolvedValueOnce(false);
     render(<DuplicatesPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for user_city" }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "Keep this one, delete home_city" }));
-    const restorable = "It can be restored for 14 days from Memories → Recently deleted.";
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Delete original…" }));
+    const restorable = "Restore the deleted memory within 14 days from Memories → Recently deleted.";
     expect(confirmAction).toHaveBeenCalledWith({
-      title: "Delete home_city?",
-      message: restorable,
+      title: "Delete the original?",
+      message: "Delete home_city (claude-code, ID c1). Keep user_city (cursor, ID d1). " + restorable,
       confirmLabel: "Delete",
       danger: true,
     });
     expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Actions for user_city" }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "Keep home_city, delete this one" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Delete this copy…" }));
     expect(confirmAction).toHaveBeenLastCalledWith({
-      title: "Delete user_city?",
-      message: restorable,
+      title: "Delete this copy?",
+      message: "Delete user_city (cursor, ID d1). Keep home_city (claude-code, ID c1). " + restorable,
       confirmLabel: "Delete",
       danger: true,
     });
     await waitFor(() =>
       expect(api.resolveMemoryDuplicate).toHaveBeenCalledWith(scope, expect.anything(), "d1", "keep_canonical"),
     );
+  });
+
+  it("names both IDs before deleting a duplicate with the same key and writer", async () => {
+    vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({
+      clusters: [
+        {
+          canonical_id: "first-id",
+          canonical_key: "city",
+          canonical_agent: "desk",
+          dup_count: 1,
+          duplicates: [{ memory_id: "second-id", memory_key: "city", agent: "desk" }],
+        },
+      ],
+    });
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    render(<DuplicatesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for city" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Delete this copy…" }));
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining("Delete city (desk, ID second-id). Keep city (desk, ID first-id)."),
+      }),
+    );
+    expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
   });
 
   // Fails if the page says a memory was deleted that the server kept.
@@ -562,7 +591,7 @@ describe("DuplicatesPanel", () => {
     });
     render(<DuplicatesPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for user_city" }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "Keep this one, delete home_city" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Delete original…" }));
     await waitFor(() =>
       expect(toast).toHaveBeenCalledWith("home_city changed or was deleted meanwhile; this did not delete it", "error"),
     );
@@ -574,10 +603,10 @@ describe("DuplicatesPanel", () => {
     vi.mocked(confirmAction).mockResolvedValueOnce(false);
     render(<DuplicatesPanel />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for user_city" }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "Keep this one, delete home_city" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Delete original…" }));
     expect(confirmAction).toHaveBeenCalledWith(
       expect.objectContaining({
-        title: "Delete home_city?",
+        title: "Delete the original?",
         message: expect.stringContaining("6 memories rest on this and will be flagged."),
       }),
     );
@@ -675,9 +704,9 @@ describe("DuplicatesPanel", () => {
     expect(screen.getByText(/Open a copy/)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Keep both: old_city" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Actions for home_1" }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "Keep this one, delete home" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Delete original…" }));
     expect(confirmAction).toHaveBeenCalledWith(
-      expect.objectContaining({ message: expect.stringContaining("The other duplicate of it loses its canonical") }),
+      expect.objectContaining({ message: expect.stringContaining("The other copy loses its link to the original") }),
     );
   });
 

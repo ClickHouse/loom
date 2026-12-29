@@ -3455,7 +3455,19 @@ Catalogue → Composite reads → **Add from file**, which refuses a file whose 
 another than the open one: **Check** sends the dry run and lists each part's check, and
 **Save** stores the version. The section lists each approved composite read to every
 reader of the namespace, and each pending version to its admins with **Approve** and
-**Discard this version**; an approved one has **Remove**.
+**Discard this version**; an approved one has **Remove**. The pending versions and these
+actions show only when both the Catalogue's read (it did not ignore `lint`) and the list's
+own answer (it did not name `include_pending` in `applied`) took the caller as the
+namespace's admin. The two differ for a platform admin who lacks the admin role on the
+namespace, such as a restricted namespace without their admin grant: the Catalogue counts
+every platform admin as the namespace's admin, while the list serves pending versions, and
+the composite ops act, only for a caller with the admin role there. The section then says
+"Changing composite reads needs the admin role on this namespace, which this read did not
+find for you.", and shows even when the list is empty. When the Catalogue's read ignored
+`lint` and no source's card is on the tab, the tab says "This read did not confirm you as
+an admin of this namespace, so the admin actions are hidden. Refresh to ask again."; with a
+source's card, it says that lint findings show only to an admin. Each of these lines says
+"collection" in a collection, and the section's never shows beside the tab's.
 
 Without `dry_run` a declaration whose parts all pass is stored as `pending` under its
 digest: the hash of its description and its declaration, without the name, so the same
@@ -6072,8 +6084,20 @@ controls. A source whose documents are never mined (a person's connected account
 mirrored or observed rolling Drive source) takes no default, stores off and refuses `true`
 (`BAD_CONFIG`). A native rolling Drive source defaults off whatever its origin, with reason
 `rolling`: its decisions are removed with its window, so turning it on is an admin's act.
-The setting is live (`loom settings set knowledge_mine_decisions_default_origins
-meeting,chat`), and changing it changes no stored source.
+A source assigned to a worker subject has a window once its terms in force bound its
+copies (the contract its worker declared, tightened by the card's terms), which its first
+assignment may not know yet: from then on a switch no admin set, its origin's default
+included, mines nothing and reads off with reason `rolling`, until an admin sets it:
+`mine_decisions: true` on `knowledge.source.update` or on a later assignment sets it, also
+when its default stored it on. A mirrored one under such a window mines nothing whatever
+its switch, its mining view says why in `not_mined`, and turning it on is refused
+(`BAD_CONFIG`), at an assignment and its preview too: its decisions live in the
+namespace's mirror, where the window's purge removes none of them. Decisions it mined
+there before a window bounded its copies stay: once a copy is purged, the decision cascade
+hands each to an item of the list that still cites it, or keeps it with no governing item.
+The setting is live (`loom settings set
+knowledge_mine_decisions_default_origins meeting,chat`), and changing it changes no stored
+source.
 
 A switch sent to `knowledge.source.worker_assign` is stored once every live process runs
 the decision mining worker (`OVERLOADED`, `rollout_incomplete` before). Before then the
@@ -7305,7 +7329,13 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   or changed: its `audio_hours_per_window` and `window_days` are null, `fits` is true,
   and only the first sync is projected. A read that fails otherwise answers no
   `transcription` and `transcription_unread: true`; the dry run or check answers as it
-  would without it. A connected source answers none.
+  would without it. A connected source's probe lists as its owner and answers no count
+  of what it lists ([access follows the source](../architecture/document-sources.md#access-follows-the-source)),
+  so its media are never counted: its dry run and its owner's check answer `transcription`
+  only when `route` is `none` (no transcriber takes them) or `unpriced` (the files a
+  remote route with no price takes are not transcribed), with no file counted and 0
+  hours, and none on any other route. An administrator's check of another person's connected source
+  answers none.
   `loom knowledge source add --dry-run` prints it as sentences on standard error after
   the answer, `loom knowledge source check` after its text, and the dashboard under the
   check's result, a quota the window passes as a warning.

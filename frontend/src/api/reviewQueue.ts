@@ -1,7 +1,8 @@
 // The Review queue's Decisions tab reads: the decisions that wait for a person, from every
 // source the extractor mines (meetings, chats, email threads, issues and documents) and
 // recorded decisions whose owner or decision maker no person confirmed, and those marked
-// wrong. Mirrors DecisionReviewQueueInput and DecisionReviewQueueOutput in
+// wrong, and the purge of a collection's decisions no one can read. Mirrors
+// DecisionReviewQueueInput, DecisionReviewQueueOutput and DecisionPurgeOrphanedOutput in
 // server/memory/api/models_decision.py; imported by path, so it rides in the Review queue's
 // chunk.
 import {
@@ -141,8 +142,12 @@ export async function listReviewQueue(
 }
 
 /** The worklist kinds whose entries the Decisions tab lists above its rows: one entry per
- *  person who left with open decisions they own. */
-export const DECISION_ENTRY_KINDS = ["decision_owner_inactive"];
+ *  person who left with open decisions they own, and, for an admin, one for the collection
+ *  when it holds decisions no one can read. */
+export const DECISION_ENTRY_KINDS = ["decision_owner_inactive", "decision_orphaned"];
+/** The entry of a collection whose per-item decisions no one can read: the item each came
+ *  from is no longer listed. Its `open_count` counts them. */
+export const ORPHANED_KIND = "decision_orphaned";
 /** The most entries of each such kind the tab lists; the rest are counted. */
 export const DECISION_ENTRY_LIMIT = 20;
 
@@ -174,4 +179,28 @@ export async function listDecisionEntries(
   const entries = (r.entries ?? []).filter((e) => ours(e.kind));
   const total = (r.kinds ?? []).reduce((n, k) => n + (ours(k.kind) ? k.total : 0), 0);
   return { entries, more: Math.max(0, total - entries.length) };
+}
+
+/** decision.purge_orphaned's answer: the collection's decisions no one can read (`count`,
+ *  the first `ORPHANS_MAX` by id when `capped`), the hash a purge of them takes and, on a
+ *  purge, how many were handed to the background delete. */
+export interface OrphanedPurge {
+  count: number;
+  capped: boolean;
+  preview_sha256: string;
+  queued: number;
+}
+
+/** Counts the collection's orphaned decisions (no `previewSha256`), or deletes the set a
+ *  count hashed: a set that changed since is refused `preview_changed`, and a deployment
+ *  that runs no decision cascade refuses both `cascade_off`. */
+export async function purgeOrphanedDecisions(
+  id: { org: string; namespace: string },
+  previewSha256 = "",
+): Promise<OrphanedPurge> {
+  return post<OrphanedPurge>("/v1/decision.purge_orphaned", {
+    org: id.org,
+    namespace: id.namespace,
+    ...(previewSha256 ? { preview_sha256: previewSha256 } : {}),
+  });
 }
