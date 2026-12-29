@@ -2053,8 +2053,8 @@ def _items_memo_apart() -> Iterator[None]:
     request's other reads load nor depend on how many those loaded first. The memo shares
     the request's `ApartLoads` alone. A request with no memo keeps none."""
     bound = items_memo.get()
-    apart = None if bound is None else (bound[0], ItemMemo(apart=bound[1].apart))
-    token = items_memo.set(apart)
+    memo = None if bound is None else (bound[0], ItemMemo(apart=bound[1].apart))
+    token = items_memo.set(memo)
     try:
         yield
     finally:
