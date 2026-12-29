@@ -849,6 +849,8 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_recount.py", "recount"): "writer",
     ("server/knowledge/app/content_term_stats.py", "_turn"): "writer",
     ("server/knowledge/app/content_writer.py", "_heads"): "writer",
+    ("server/knowledge/app/embed_drain.py", "_spent"): "writer",
+    ("server/knowledge/app/embed_drain.py", "_turn"): "writer",
     ("server/knowledge/app/content_writer.py", "_shard"): "writer",
     ("server/knowledge/app/model_switch.py", "_covered"): "writer",
     ("server/knowledge/app/model_switch.py", "_retire"): "writer",

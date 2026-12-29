@@ -53,13 +53,26 @@ def _member_words(name: str) -> str:
     return " ".join(parts) if len(parts) >= 2 and "".join(parts) == name.replace("_", "") else ""
 
 
+def _spellings(text: str, keys: set[bytes]) -> set[tuple[bytes, int, int]]:
+    # The parser normalizes identifiers. Compare the original spelling
+    # at the byte offset used by the syntax tree.
+    if not keys:
+        return set()
+    found = set()
+    for number, content in enumerate(text.encode().split(b"\n"), 1):
+        for word in re.finditer(rb"\b[A-Z_]\w*\b", content):
+            if word[0].isupper() and (name := _digest(word[0].decode("ascii"))) in keys:
+                found.add((name, number, word.start()))
+    return found
+
+
 def _body_site(
     row: _Declaration,
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
-    keys: set[bytes],
+    spellings: set[tuple[bytes, int, int]],
     targets: set[str],
 ) -> Site:
-    if not keys and not targets:
+    if not spellings and not targets:
         return Site(row, ())
     loads = []
     calls = set()
@@ -70,7 +83,11 @@ def _body_site(
             continue
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id.isupper():
             symbol = _digest(node.id)
-            if symbol in keys and node.end_col_offset == node.col_offset + len(node.id):
+            if (
+                symbol,
+                node.lineno,
+                node.col_offset,
+            ) in spellings and node.end_col_offset == node.col_offset + len(node.id):
                 loads.append((symbol, node.lineno))
         if isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute)):
             name = node.func.id if isinstance(node.func, ast.Name) else node.func.attr
@@ -85,7 +102,7 @@ def _definitions(
     tree: ast.Module | ast.ClassDef,
     scope: str,
     rows: Mapping[str, _Declaration],
-    keys: set[bytes],
+    spellings: set[tuple[bytes, int, int]],
     targets: Mapping[str, set[str]],
 ) -> Iterator[tuple[str, Site]]:
     bindings = _bindings(tree, namespace_only=True)
@@ -105,9 +122,40 @@ def _definitions(
         if isinstance(node, ast.ClassDef):
             if isinstance(tree, ast.Module) and row.kind == "class":
                 yield name, Site(row, ())
-                yield from _definitions(path, node, name, rows, keys, targets)
+                yield from _definitions(path, node, name, rows, spellings, targets)
         elif row.kind == "function" or (isinstance(tree, ast.ClassDef) and row.kind == "method"):
-            yield name, _body_site(row, node, keys, targets.get(name, set()))
+            yield name, _body_site(row, node, spellings, targets.get(name, set()))
+
+
+def _section_start(row: _Declaration, first: int) -> int:
+    return max(row.start, min(first, row.end - file_passages.SECTION_LINES + 1))
+
+
+def _check_reads(
+    spellings: set[tuple[bytes, int, int]], keys: set[bytes], sites: dict[str, Site]
+) -> None:
+    # A link records a section, not the token that made it. Require the
+    # checked name to be the only spelling there, including dotted names,
+    # imports and unindexed scopes. Count the displayed lines too.
+    if not keys:
+        return
+    counts = Counter((name, line) for name, line, _ in spellings)
+    size = file_passages.SECTION_LINES
+    ambiguous: set[bytes] = set()
+    for site in sites.values():
+        for name, line in site.loads:
+            if name not in keys:
+                continue
+            first = (line - 1) // size * size + 1
+            start = _section_start(site.declaration, first)
+            span = range(min(first, start), max(first, start) + size)
+            if sum(counts[name, i] for i in span) != 1:
+                ambiguous.add(name)
+    # Discard the entire association. Removing just one conflicting
+    # load could make a second site appear unique.
+    if ambiguous:
+        for key, site in sites.items():
+            sites[key] = site._replace(loads=tuple(x for x in site.loads if x[0] not in ambiguous))
 
 
 def sites(
@@ -144,12 +192,14 @@ def sites(
     }
     paths: set[str] = set()
     keys: dict[str, set[bytes]] = defaultdict(set)
+    reads: dict[str, set[bytes]] = defaultdict(set)
     for group in links.values():
         for link in group:
             a, b = (link.a, link.b) if link.from_left else (link.b, link.a)
             if link.kind == "state" and (a, link.symbol) in names:
                 keys[a].add(link.symbol)
                 keys[b].add(link.symbol)
+                reads[b].add(link.symbol)
             elif link.kind in ("typed", "construct") and (a, b, link.symbol) in calls:
                 paths.update((a, b))
     paths.update(keys)
@@ -167,7 +217,10 @@ def sites(
         for path in sorted(paths):
             module = path[:-3].replace("/", ".") if "/" in path else "/" + path
             tree = source_tree(path, sources, trees)
-            verified.update(_definitions(path, tree, module, rows, keys[path], targets))
+            spellings = _spellings(sources[path], keys[path])
+            sites_by_name = dict(_definitions(path, tree, module, rows, spellings, targets))
+            _check_reads(spellings, reads[path], sites_by_name)
+            verified.update(sites_by_name)
     except (SyntaxError, ValueError, OverflowError, RecursionError):
         return {}
     return verified
@@ -338,22 +391,26 @@ def _keys(sources: SourceCatalog, owner: _Declaration) -> tuple[DeclarationEvide
     loads = sources._declaration_sites[owner.qualified].loads
     if sum(symbol == edge.symbol for symbol, _ in loads) != 1:
         return ()
-    result = []
+    result: list[DeclarationEvidence] = []
     # A one-line site's exclusive upper window bound identifies its section.
     for _, end in reads:
         first, last = (end - 1) * size + 1, end * size
+        # Anchor on the checked load. The section can start in the
+        # previous method or extend beyond the end of the file.
         readers = [
-            row
-            for group in sources.catalog._owners.values()
-            for row in group
-            if row.path == related
-            and row.kind in ("function", "method")
-            and row.start <= first <= last <= row.end
+            site.declaration
+            for site in sources._declaration_sites.values()
+            if site.declaration.path == related
+            for symbol, line in site.loads
+            if symbol == edge.symbol and first <= line <= last
         ]
-        if len(readers) != 1 or not _supported(sources, readers[0]):
+        if len(readers) != 1:
             return ()
-        loads = sources._declaration_sites[readers[0].qualified].loads
-        if sum(symbol == edge.symbol and first <= line <= last for symbol, line in loads) != 1:
+        row = readers[0]
+        # Keep a full section of context, even at a method boundary.
+        first = _section_start(row, first)
+        last = first + size - 1
+        if last > row.end or (result and result[-1].related.end_line >= first):
             return ()
         result.append(
             DeclarationEvidence(

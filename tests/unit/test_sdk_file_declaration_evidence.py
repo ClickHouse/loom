@@ -77,6 +77,107 @@ def test_key_spelling_reports_the_declaration_and_bounded_sections() -> None:
     )
 
 
+@pytest.mark.parametrize("padding", range(8))
+@pytest.mark.parametrize("read_first", [True, False])
+def test_a_key_section_stays_inside_the_reader(padding: int, read_first: bool) -> None:
+    read = "    item = table[SAVE_CHANGES]\n"
+    body = "    pass\n" * 5
+    files = {
+        _BATCH: _DECLARATION,
+        _DRIVER: (
+            "def previous():\n    return None\n"
+            + "\n" * padding
+            + "def flush(table):\n"
+            + (read + body if read_first else body + read)
+            + "    return item\ndef following():\n    return None\n"
+        ),
+    }
+    local = _local(files, ())
+    start = padding + 3
+    assert local.declaration_evidence(_KEY, expected_commit=_REV) == (
+        ("matching_key_spelling", (_BATCH, 2, 16), (_DRIVER, start, start + 7)),
+    )
+    assert not local.shortlist(_KEY, expected_commit=_REV)
+
+
+@pytest.mark.parametrize(
+    "previous",
+    [
+        "def before(obj):\n    return obj.SAVE_CHANGES\n",
+        "\n" * 6 + "def before(obj):\n    return (obj\n        .SAVE_CHANGES)\n",
+        "def before(obj):\n    obj.SAVE_CHANGES *= 2\n",
+        "def before(obj):\n    del obj.SAVE_CHANGES\n",
+        "from obj.SAVE_CHANGES import other\n",
+    ],
+)
+@pytest.mark.parametrize("item", ["log(SAVE_CHANGES)", "table[SAVE_CHANGES]"])
+def test_a_neighboring_member_cannot_lend_its_link_to_a_bare_name(previous: str, item: str) -> None:
+    reader = (
+        previous
+        + f"def flush(table):\n    item = {item}\n"
+        + "    pass\n" * 5
+        + "    return item\n"
+    )
+    local = _local({_BATCH: _DECLARATION, _DRIVER: reader}, ())
+    assert not local.declaration_evidence(_KEY, expected_commit=_REV)
+
+
+@pytest.mark.parametrize("same_line", [True, False])
+def test_a_normalized_identifier_does_not_borrow_another_occurrences_spelling(
+    same_line: bool,
+) -> None:
+    # The Roman numeral and the three letters have the same UTF-8 byte count.
+    literal = "obj.SAVE_III"
+    normalized = "log(SAVE_\N{ROMAN NUMERAL THREE})"
+    previous = "" if same_line else f"def before(obj):\n    return {literal}\n"
+    value = f"{literal} or {normalized}" if same_line else normalized
+    reader = (
+        previous + f"def flush(obj):\n    item = {value}\n" + "    pass\n" * 5 + "    return item\n"
+    )
+    writer = _DECLARATION.replace("CHANGES", "III").replace("changes", "iii")
+    local = _local({_BATCH: writer, _DRIVER: reader}, ())
+    assert not local.declaration_evidence(_KEY.replace("changes", "iii"), expected_commit=_REV)
+
+
+def test_a_shifted_section_cannot_include_a_second_load_in_a_closure() -> None:
+    reader = (
+        "\n" * 5
+        + "def flush(table):\n    item = table[SAVE_CHANGES]\n"
+        + "\n" * 4
+        + "    other = lambda: log(SAVE_CHANGES)\n    return item\n"
+    )
+    local = _local({_BATCH: _DECLARATION, _DRIVER: reader}, ())
+    assert not local.declaration_evidence(_KEY, expected_commit=_REV)
+
+
+def test_a_shifted_section_cannot_overlap_another_read() -> None:
+    reader = "def flush(table):\n    item = table[SAVE_CHANGES]\n" + "\n" * 6
+    files = {_BATCH: _DECLARATION, _DRIVER: reader + "    return table[SAVE_CHANGES]\n"}
+    assert not _local(files, ()).declaration_evidence(_KEY, expected_commit=_REV)
+
+
+@pytest.mark.parametrize(
+    "reader",
+    [
+        "def other(table):\n    return table[SAVE_CHANGES]\n",
+        "result = table[SAVE_CHANGES]\n",
+        "# previous reader uses SAVE_CHANGES\n",
+        "def outer(table):\n    def nested():\n        return table[SAVE_CHANGES]\n",
+        "def outer(table):\n    return lambda: table[SAVE_CHANGES]\n",
+        "def outer(table, key=SAVE_CHANGES):\n    return table[key]\n",
+    ],
+)
+def test_two_reads_in_a_key_section_leave_the_reader_unknown(reader: str) -> None:
+    files = {
+        _BATCH: _DECLARATION,
+        _DRIVER: reader
+        + "def flush(table):\n    item = table[SAVE_CHANGES]\n"
+        + "\n" * 5
+        + "    return item\n",
+    }
+    assert not _local(files, ()).declaration_evidence(_KEY, expected_commit=_REV)
+
+
 @pytest.mark.parametrize(
     "query",
     [

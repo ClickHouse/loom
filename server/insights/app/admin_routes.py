@@ -55,6 +55,8 @@ from server.insights.app.admin_models import (
     ConsumersOutput,
     ConsumersWindow,
     ConsumerTaggingRow,
+    ContentEmbeddingSetInput,
+    ContentEmbeddingSetOutput,
     EventsTailInput,
     EventsTailOutput,
     FleetCostInput,
@@ -1150,6 +1152,42 @@ async def admin_tenant_inflight_set(
         previous=previous,
         applied=tenant_slots.inflight_cap(input.org),
     )
+
+
+@admin_router.post("/v1/admin/content_embedding.set")
+async def admin_content_embedding_set(
+    input: ContentEmbeddingSetInput, info: Annotated[Any, Depends(require_admin)] = None
+) -> ContentEmbeddingSetOutput:
+    """Set or clear an org's content embedding controls on every server process.
+
+    Body shapes:
+      {org, weight?, daily_tokens?, window_days?, sources?}  — install: the org's share of
+                             each shard's embedding drain, its daily token budget, and its
+                             embedding cap (documents changed within `window_days`, of
+                             `sources`); a control left out takes its default
+      {org, clear: true}   — remove: every control takes its default again
+
+    The controls bind content namespaces under the Postgres authority only.
+    """
+    from server.core import embed_controls
+    from server.core import runtime_overrides as ro
+
+    set_query_tag("admin.content_embedding_set")
+    await admit_org(info, input.org, "set embedding controls for")
+    # The stored row, not this process's view: another process may have changed it.
+    stored = (await ro.load()).get(ro.CONTENT_EMBEDDING, {}).get((input.org,))
+    previous = stored if isinstance(stored, dict) else {}
+    default = embed_controls.DEFAULT.as_value()
+    controls = input.controls()
+    if input.clear or controls == embed_controls.DEFAULT:
+        await ro.clear(ro.CONTENT_EMBEDDING, (input.org,), default=default)
+        embed_controls.clear_controls(input.org)
+        value: dict[str, Any] = {}
+    else:
+        value = controls.as_value()
+        await ro.put(ro.CONTENT_EMBEDDING, (input.org,), value, default=default)
+        embed_controls.set_controls(input.org, controls)
+    return ContentEmbeddingSetOutput(ok=True, org=input.org, controls=value, previous=previous)
 
 
 @admin_router.post("/v1/admin/settings.list")

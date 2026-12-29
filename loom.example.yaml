@@ -4751,6 +4751,39 @@ settings:
   # time, with their int8 vectors. [live]
   # content_relist_page_rows: 10000
 
+  # Seconds between passes of the embedding drain, which sends each content shard's
+  # queued chunks to the content embedder and steps the namespaces that change model
+  # (docs/architecture/content-shards.md#the-embedding-drain). [restart]
+  # content_embed_drain_interval_seconds: 10
+
+  # Seconds one embedding drain pass may run: each shard's turn takes an even share of
+  # what is left. [restart]
+  # content_embed_drain_pass_seconds: 300
+
+  # Seconds a shard's embedding drain lease, and the lease of the model switches' steps,
+  # live past their last renewal. [restart]
+  # content_embed_drain_lease_ttl_seconds: 30
+
+  # Most chunks one drain batch sends to the embedder, whose keys it unwraps in one
+  # statement. [live]
+  # content_embed_drain_batch_chunks: 1000
+
+  # Queued chunks a shard's drain reads ahead: its round-robin runs over as many orgs as
+  # this holds a batch of, reads each an even share at a time, at least a batch, and
+  # moves on to the next orgs once it picked this many. [live]
+  # content_embed_drain_read_chunks: 10000
+
+  # Tokens a round of the drain's round-robin gives each org with queued chunks, times
+  # its weight (`/v1/admin/content_embedding.set`): with a chunk, the most an org takes
+  # ahead of its share. [live]
+  # content_embed_drain_quantum_tokens: 8192
+
+  # Seconds the drain keeps its read of the tokens an org with a daily embedding budget
+  # was sent today, beside the tokens it sent since: each process draining one of the
+  # org's shards may send what was left at its read, so P of them may pass the budget by
+  # P - 1 times that, plus a batch each. [live]
+  # content_embed_budget_read_seconds: 60.0
+
   # --- outbound screen (answers bound for an audience wider than the asker) ---
 
   # Screen assistant answers bound for an audience wider than the asker, with the email,

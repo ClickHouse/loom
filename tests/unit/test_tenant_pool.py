@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import gc
 import random
 import threading
 import time
@@ -19,11 +20,13 @@ from typing import Any
 
 import pytest
 
+from server.auth import attempts
 from server.code.app import index_status
 from server.core import admission, ch, object_store, pg, retirement, tenant_pool, tenant_slots
 from server.core.admission import Admission, PayloadTooLargeError, ServerBusyError
 from server.core.errors import OverloadedError, RateLimitedError
 from server.core.tenant_pool import TenantPool
+from server.identity.app import invites
 from server.memory.api.models_curator import CuratorStatusInput
 from server.memory.app import curator_status
 from server.settings import settings
@@ -55,6 +58,7 @@ def _pools(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(pg, "_class_places_by_loop", weakref.WeakKeyDictionary())
     for registry in ("_TRANSFERS", "_STREAMS", "_LISTINGS"):
         monkeypatch.setattr(object_store, registry, weakref.WeakKeyDictionary())
+    monkeypatch.setattr(attempts, "_SLOTS", weakref.WeakKeyDictionary())
     yield
     # Every request gave back what it held, however it ended.
     assert admission.reading()["in_use"] == dict.fromkeys(admission.POOLS, 0)
@@ -1061,6 +1065,254 @@ async def test_a_status_a_ttl_old_takes_a_free_slot_and_is_refused_where_its_org
     assert slots.in_use == 0 and slots.held == {}
 
 
+# ---------------------------------------------------------------- auth check slots
+
+
+async def _check(key: str | None, leave: asyncio.Event, inside: list[str | None]) -> None:
+    """An auth check handed `key`, which holds its slot until `leave` is set."""
+    async with attempts.slot(key):
+        inside.append(key)
+        await leave.wait()
+
+
+@contextmanager
+def _after_its_wait() -> Iterator[None]:
+    """Fails when its block ends before an auth check's wait for a slot could have."""
+    t0 = time.perf_counter()
+    yield
+    assert time.perf_counter() - t0 >= attempts._SLOT_WAIT_S / 2
+
+
+async def _no_check_slot(key: str | None = None) -> None:
+    """An auth check handed `key` gets no slot, and is refused after its wait."""
+    with _after_its_wait(), pytest.raises(attempts.Busy):
+        async with attempts.slot(key):
+            pass
+
+
+def _check_slots() -> tuple[int, dict[str, int], int]:
+    """The running loop's auth check slots: how many are in use, how many each key holds
+    and how many checks wait for one."""
+    pool = attempts._slots()
+    return pool.in_use, dict(pool.held), pool.waiters
+
+
+def _held_at_each_count(monkeypatch: pytest.MonkeyPatch, table: Any) -> list[dict[str, int]]:
+    """What the auth check slots hold at each count of `loom.auth_attempts` in memory, in
+    the order the counts are sent."""
+    seen: list[dict[str, int]] = []
+    count = table.query_all
+
+    async def counted(sql: str, params: Any = None) -> list[dict[str, Any]]:
+        seen.append(dict(attempts._slots().held))
+        return await count(sql, params)
+
+    monkeypatch.setattr(table, "query_all", counted)
+    return seen
+
+
+@pytest.mark.usefixtures("reserve")
+async def test_the_mail_limits_of_an_op_take_a_check_slot_under_the_org_of_its_request(
+    monkeypatch: pytest.MonkeyPatch, auth_attempts: Any
+) -> None:
+    """A quarter keeps two of the eight auth check slots. Fails when the checks that run
+    before a token is verified, which count under "-", hold a seventh slot, or when a mail
+    limit of an op takes its slot under another key than the tenant key of its request."""
+    monkeypatch.setattr(attempts, "_SLOT_WAIT_S", 0.05)
+    held_at = _held_at_each_count(monkeypatch, auth_attempts)
+    leave = asyncio.Event()
+    inside: list[str | None] = []
+
+    async def before_a_token() -> bool:
+        try:
+            async with attempts.slot():
+                inside.append(None)
+                await leave.wait()
+        except attempts.Busy:
+            return False
+        return True
+
+    with _after_its_wait():
+        checks = [asyncio.create_task(before_a_token()) for _ in range(8)]
+        await _until(lambda: sum(check.done() for check in checks) == 2)
+    assert len(inside) == 6 and [check.done() for check in checks] == [False] * 6 + [True] * 2
+    with _as("org-a"):
+        assert await invites._may_mail("org-a", "u1", "u2@example.com") is True
+    assert len(auth_attempts.rows) == 3
+    assert held_at and all(held == {"-": 6, "org-a": 1} for held in held_at), held_at
+    leave.set()
+    assert await asyncio.gather(*checks) == [True] * 6 + [False] * 2
+    assert _check_slots() == (0, {}, 0)
+
+
+@pytest.mark.usefixtures("reserve")
+@pytest.mark.parametrize(
+    ("heavy", "light"),
+    [(None, ("org-a", "org-b")), ("org-a", (None, "org-b"))],
+    ids=["before-a-token", "one-org"],
+)
+async def test_a_key_runs_six_auth_checks_at_once_and_each_slot_past_that_goes_to_a_key_that_holds_none(
+    monkeypatch: pytest.MonkeyPatch, heavy: str | None, light: tuple[str | None, str]
+) -> None:
+    """A quarter keeps two of the eight auth check slots. Fails when the checks of one key,
+    "-" for those that run before a token is verified or an org, take a seventh slot, when
+    the seventh is refused before its wait, when a key that holds none is refused the next
+    slot or takes a second, or when a check that ended leaves its slot counted."""
+    monkeypatch.setattr(attempts, "_SLOT_WAIT_S", 0.05)
+    leave = asyncio.Event()
+    inside: list[str | None] = []
+    checks = [asyncio.create_task(_check(heavy, leave, inside)) for _ in range(6)]
+    await _until(lambda: len(inside) == 6)
+    await _no_check_slot(heavy)
+    checks.append(asyncio.create_task(_check(light[0], leave, inside)))
+    await _until(lambda: len(inside) == 7)
+    await _no_check_slot(light[0])  # with one slot free: its key holds one already
+    checks.append(asyncio.create_task(_check(light[1], leave, inside)))
+    await _until(lambda: len(inside) == 8)
+    held = {heavy or "-": 6} | {key or "-": 1 for key in light}
+    assert _check_slots() == (8, held, 0)
+    await _no_check_slot(light[0])
+    await _no_check_slot("org-c")
+    leave.set()
+    await asyncio.gather(*checks)
+    assert _check_slots() == (0, {}, 0)
+
+
+async def test_an_auth_check_counts_under_the_key_it_is_handed_else_under_the_tenant_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an auth check handed a key counts under another, when one handed none,
+    or an empty one, counts under anything but the tenant key of its request, "-" for a
+    request that holds no tenant slot, or when a check gives its slot back under another
+    key than the one it took it under."""
+    monkeypatch.setattr(attempts, "_SLOT_WAIT_S", 0.05)
+    async with attempts.slot():
+        assert _check_slots() == (1, {"-": 1}, 0)
+    async with attempts.slot(""):
+        assert _check_slots() == (1, {"-": 1}, 0)
+    with _as("org-a"):
+        async with attempts.slot():
+            assert _check_slots() == (1, {"org-a": 1}, 0)
+        async with attempts.slot(""):
+            assert _check_slots() == (1, {"org-a": 1}, 0)
+        async with attempts.slot("org-b"):
+            assert _check_slots() == (1, {"org-b": 1}, 0)
+        async with attempts.slot():
+            tenant_pool.set_key("org-b")
+            assert _check_slots() == (1, {"org-a": 1}, 0)
+        assert _check_slots() == (0, {}, 0)
+    assert _check_slots() == (0, {}, 0)
+
+
+def test_each_running_loop_has_auth_check_slots_of_its_own() -> None:
+    """Fails when two loops share their auth check slots, as slots kept for the process
+    would be, or when a pool refers to its loop, which keeps the slots of a loop that
+    ended in the registry."""
+
+    async def one_check() -> tuple[TenantPool, dict[str, int]]:
+        async with attempts.slot("org-a"):
+            pool = attempts._slots()
+            return pool, dict(pool.held)
+
+    (first, held_first), (second, held_second) = asyncio.run(one_check()), asyncio.run(one_check())
+    assert first is not second
+    assert held_first == held_second == {"org-a": 1}
+    gc.collect()
+    assert len(attempts._SLOTS) == 0
+
+
+@pytest.mark.parametrize(
+    ("share", "server", "traffic"), [(0.0, True, True), (0.25, False, True), (0.25, True, False)]
+)
+async def test_without_a_reserve_eight_auth_checks_run_at_once_in_arrival_order(
+    monkeypatch: pytest.MonkeyPatch, share: float, server: bool, traffic: bool
+) -> None:
+    """At a reserve of 0, in a process that is no server process and in one that serves no
+    traffic, the checks of one key take all eight auth check slots and a freed slot goes to
+    the oldest waiter. Fails when the pool keeps a slot back there, when a freed slot goes
+    to another waiter than the oldest, or when a check is refused before its wait."""
+    monkeypatch.setattr(tenant_pool, "serving", lambda: server)
+    monkeypatch.setattr(settings, "serves_traffic", traffic)
+    monkeypatch.setattr(settings, "tenant_pool_reserve", share)
+    monkeypatch.setattr(attempts, "_SLOT_WAIT_S", 2.0)  # each waiter enters well inside it
+    leave = [asyncio.Event() for _ in range(4)]  # the first three holders, then the rest
+    inside: list[str | None] = []
+    checks = [asyncio.create_task(_check(None, leave[min(i, 3)], inside)) for i in range(8)]
+    await _until(lambda: len(inside) == 8)
+    assert _check_slots() == (8, {"-": 8}, 0)
+    for n, key in enumerate((None, "org-a", "org-b"), 1):
+        checks.append(asyncio.create_task(_check(key, leave[3], inside)))
+        await _until(lambda n=n: attempts._slots().waiters == n)
+    for n, left in enumerate(leave[:3], 1):
+        left.set()
+        await _until(lambda n=n: len(inside) == 8 + n)
+    assert inside[8:] == [None, "org-a", "org-b"]
+    assert _check_slots() == (8, {"-": 6, "org-a": 1, "org-b": 1}, 0)
+    monkeypatch.setattr(attempts, "_SLOT_WAIT_S", 0.05)
+    await _no_check_slot()
+    leave[3].set()
+    await asyncio.gather(*checks)
+    assert _check_slots() == (0, {}, 0)
+
+
+async def test_an_auth_check_that_raises_or_is_cancelled_gives_its_slot_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a check whose block raised or was cancelled leaves its slot counted, or
+    when a check cancelled in its wait for a slot stays queued for one or is counted as
+    holding one."""
+    monkeypatch.setattr(attempts, "_SLOT_WAIT_S", 0.05)
+    with pytest.raises(RuntimeError, match="made up"):
+        async with attempts.slot("org-a"):
+            raise RuntimeError("made up")
+    assert _check_slots() == (0, {}, 0)
+    leave = asyncio.Event()
+    inside: list[str | None] = []
+    holder = asyncio.create_task(_check("org-a", leave, inside))
+    await _until(lambda: inside == ["org-a"])
+    assert _check_slots() == (1, {"org-a": 1}, 0)
+    holder.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await holder
+    assert _check_slots() == (0, {}, 0)
+    full = [asyncio.create_task(_check("org-b", leave, inside)) for _ in range(8)]
+    await _until(lambda: len(inside) == 9)
+    monkeypatch.setattr(attempts, "_SLOT_WAIT_S", 5.0)  # cancelled long before it ends
+    waiting = asyncio.create_task(_check("org-a", leave, inside))
+    await _until(lambda: attempts._slots().waiters == 1)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    assert _check_slots() == (8, {"org-b": 8}, 0)
+    leave.set()
+    await asyncio.gather(*full)
+    assert _check_slots() == (0, {}, 0)
+
+
+@pytest.mark.usefixtures("reserve")
+async def test_a_mail_limit_that_gets_no_check_slot_for_its_org_sends_no_mail_and_counts_nothing(
+    monkeypatch: pytest.MonkeyPatch, auth_attempts: Any
+) -> None:
+    """Fails when a mail limit whose org is handed no check slot answers that the mail may
+    be sent, sends a statement or records a row."""
+    monkeypatch.setattr(attempts, "_SLOT_WAIT_S", 0.05)
+    held_at = _held_at_each_count(monkeypatch, auth_attempts)
+    leave = asyncio.Event()
+    inside: list[str | None] = []
+    checks = [asyncio.create_task(_check("org-a", leave, inside)) for _ in range(6)]
+    await _until(lambda: len(inside) == 6)
+    with _as("org-a"):
+        with _after_its_wait():
+            assert await attempts.Attempts("k", 1, 60).blocked("x") is True
+        with _after_its_wait():
+            assert await invites._may_mail("org-a", "u1", "u2@example.com") is False
+    assert auth_attempts.rows == [] and held_at == []
+    assert _check_slots() == (6, {"org-a": 6}, 0)
+    leave.set()
+    await asyncio.gather(*checks)
+    assert _check_slots() == (0, {}, 0)
+
+
 # ---------------------------------------------------------------- census
 
 # The per-process gates outside the reserve, and why each stays outside it: a file and
@@ -1094,12 +1346,6 @@ OUTSIDE_RESERVE = {
     "pass judges at once (`_Pass`): one worker pass's own gate",
     ("server/cli/code_backfill.py", "args.concurrency"): "the files one process of a "
     "backfill command ingests at once: one command's own gate",
-    # Taken with or without a verified org, for one check.
-    ("server/auth/attempts.py", "_sem = (loop,"): "the attempt checks a process runs at once "
-    "(`auth_attempts_concurrency`): a sign-up or sign-in route takes one before a token is "
-    "verified, with no org to count under; a token exchange, once its bot or workload is "
-    "proved (`oauth._admit_exchange`), and an op's mail limits (`invites._may_mail`) take "
-    "the same slots, one for each check; its own limits are a key's attempts",
     # Taken before an org is verified.
     ("server/router/directory.py", "_lookups"): "the directory lookups a router replica runs "
     "at once (LOOKUP_SLOTS): a lookup carries no verified org",
@@ -1252,13 +1498,13 @@ def _own_connections() -> list[str]:
 def test_every_per_process_pool_keeps_the_reserve(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails on a pool a request takes from that bypasses `TenantPool`: an admission pool,
     the ClickHouse slots, their share or the stream slots, the Postgres places, the
-    document bucket's transfer, stream or listing slots, the code index status slots or
-    the turns of `curator.status`; on a semaphore kept past one call anywhere under
-    `server/` that OUTSIDE_RESERVE does not name with its reason, on an entry that names
-    no such line or more than one, and on a line two entries name; and on a connection
-    beside the Postgres pool that OWN_CONNECTIONS does not name with its reason. The
-    finder does not see a semaphore built as a function's plain local and stored or
-    returned afterwards, one built from the class handed uncalled as a factory
+    document bucket's transfer, stream or listing slots, the code index status slots, the
+    turns of `curator.status` or the auth check slots; on a semaphore kept past one call
+    anywhere under `server/` that OUTSIDE_RESERVE does not name with its reason, on an
+    entry that names no such line or more than one, and on a line two entries name; and on
+    a connection beside the Postgres pool that OWN_CONNECTIONS does not name with its
+    reason. The finder does not see a semaphore built as a function's plain local and
+    stored or returned afterwards, one built from the class handed uncalled as a factory
     (`defaultdict(asyncio.Semaphore)`) or called under another name, nor a bound that is
     not a semaphore (a counter, a lock, a queue, a thread pool)."""
     monkeypatch.setattr(settings, "ch_pool_maxsize", 8)
@@ -1280,6 +1526,7 @@ def test_every_per_process_pool_keeps_the_reserve(monkeypatch: pytest.MonkeyPatc
             ("listings", object_store._LISTINGS, object_store.LISTING_SLOTS),
         ):
             pools[f"bucket {name}"] = object_store._slots(registry, size)
+        pools["auth check slots"] = attempts._slots()
 
     asyncio.run(of_a_loop())
     for name, pool in pools.items():

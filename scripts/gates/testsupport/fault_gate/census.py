@@ -399,6 +399,21 @@ MECHANISMS: tuple[Mechanism, ...] = (
         leases=("content-writer",),
         owner="content-writers",
     ),
+    # The embedding drain's shard leases and its worker, whose cases (cases.PLAN) land with
+    # the content profile; the worker also steps the model switches under a lease.
+    Mechanism(
+        name="content embedding drain",
+        protects=(
+            "one process drains a shard's queue at a time, and a vector reaches its writer only"
+            " for a version whose head is still live"
+        ),
+        code=("server/knowledge/app/embed_drain.py",),
+        tests=(),
+        cases={},
+        leases=("content-drain", "content-model-switch"),
+        workers=("content_embed_drain",),
+        owner="ingest-pipeline-at-scale",
+    ),
     # The content shard tables no case covers yet, each with the change whose cases will.
     *(
         Mechanism(
