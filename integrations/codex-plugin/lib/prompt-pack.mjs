@@ -203,7 +203,8 @@ const TEST_REQUEST =
 
 function compactLookup(prompt, query, token) {
   if (/```|~~~/u.test(prompt) || historyCue(prompt) || memoryRequested(query)) return null;
-  const chain = definitionPath(query, token);
+  // Answer instructions can reverse the requested order or limit the files.
+  const chain = definitionPath(oneLine(requestBody(prompt)), token);
   if (chain !== undefined) return chain;
   const flow = FLOW.exec(query);
   if (flow) {
@@ -1058,6 +1059,26 @@ export function checkPointer(pointers, prompt) {
   return /\.py$/.test(path) && !TEST_PATH_RE.test(path) ? path : "";
 }
 
+function flowNames(symbol, token) {
+  const { name, path } = symbol;
+  if (typeof name !== "string" || name.length > 512) return [];
+  const parts = name.split("::");
+  if (parts[0].startsWith("/")) {
+    if (parts[0] !== "/" + path || path.includes("/") || !path.endsWith(".py")) return [];
+    parts[0] = path.slice(0, -3);
+  }
+  if (!parts.every((p) => validName(p, token))) return [];
+  const forms = [parts.join("::")];
+  if (path.endsWith(".py") && parts.length > 1) {
+    forms.push(parts.join("."));
+    // The package initializer is implicit only at module scope.
+    if (path.endsWith("/__init__.py") && parts[0].endsWith(".__init__")) {
+      forms.push([parts[0].slice(0, -9), ...parts.slice(1)].join("."));
+    }
+  }
+  return forms;
+}
+
 // A single call site does not identify all definitions. Check the
 // entire chain before copying any location into the prompt.
 export function definitionPathPointer(lookup, response, token) {
@@ -1102,12 +1123,14 @@ export function definitionPathPointer(lookup, response, token) {
       return "";
     ids.add(s.id);
     const endpoint = i === 0 ? lookup.name : i === hops.length ? lookup.flowTo : "";
+    const names = flowNames(s, token);
     if (
-      endpoint &&
-      (typeof s.name !== "string" ||
-        !(s.name === endpoint || s.name.endsWith("." + endpoint) || s.name.endsWith("::" + endpoint)))
+      !names.length ||
+      (endpoint &&
+        !names.some((name) => name === endpoint || name.endsWith("." + endpoint) || name.endsWith("::" + endpoint)))
     )
       return "";
+    const label = names[0].split(/::|\./u).at(-1);
     if (i < hops.length) {
       const step = hops[i];
       if (
@@ -1120,9 +1143,10 @@ export function definitionPathPointer(lookup, response, token) {
       )
         return "";
     }
-    locations.push(s.path + ":" + s.start_line);
+    const site = i < hops.length ? " (calls at " + hops[i].line + ")" : "";
+    locations.push(label + " " + s.path + ":" + s.start_line + site);
   }
-  return "Loom candidate definitions on a static call path, in order. Verify locally.\n- " + locations.join(" -> ");
+  return "Loom static call path in order. Each location is a candidate definition.\n- " + locations.join(" -> ");
 }
 
 // Only a local-read card can supply a range. An older server might

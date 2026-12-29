@@ -2519,7 +2519,7 @@ Read one in full with loom_memory_get (namespace and key are in the brackets).
   asks for a static path and points at its first call site if the server returns one.
   To see definitions in call order, ask “Which functions are on the call path
   from open_cart to save_item?” The hook asks for a path without source text.
-  It gives the start line of each definition only if both endpoints and every
+  It gives names, definition lines and call sites only if both endpoints and every
   call site agree with the returned path and all locations fit the same budget.
   A static path is a candidate to verify in the checkout. Runtime dispatch
   can differ.
