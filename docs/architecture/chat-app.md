@@ -353,7 +353,8 @@ Loom marks a source fed by a namespace the audience cut, the asker alone reads
 `withheld_for_audience` beside the answer: they may read more in a direct message. That
 includes what matched the question in a namespace of the answer's candidates, named or
 from the default set, that the audience cut, and a ready live source in such a namespace
-whether or not it matched
+whether or not it matched, unless the request sent `live: false` or the answer's `live`
+leg fell short for another reason
 ([what the audience cut](answer-sets.md#what-the-audience-cut)). The coverage counts only
 what the asker may read, so it never tells them of anything they could not read.
 

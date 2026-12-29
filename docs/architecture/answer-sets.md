@@ -143,11 +143,11 @@ searched it whole, unless the request sent `live: false`. A `live` leg in any ot
 state and reason, and the legs of `live.query`, each named for its source, stay as they
 read. No live source is read for the cut, so this note says that such a source exists,
 not that it matched the question: where the answer's `live` leg is absent, searched
-whole or skipped for the audience, it is the one note an asker whose cut matched nothing
-still gets. Either note tells the asker that the audience withheld something
-(`loom.audience.asker_note`), and neither names a namespace, source or title. The count
-makes the coverage incomplete, and its summary says only that an empty result is no
-evidence of absence.
+whole, or already skipped or partly searched for the audience, it is the one note an
+asker whose cut matched nothing still gets. Either note tells the asker that the
+audience withheld something (`loom.audience.asker_note`), and neither names a namespace,
+source or title. The count makes the coverage incomplete, and its summary says only that
+an empty result is no evidence of absence.
 
 A name whose check was refused, failed or could not run is never cut. A count that the
 pool has no free slot for, that fails or that runs past `coverage_tally.COUNT_WAIT_S`

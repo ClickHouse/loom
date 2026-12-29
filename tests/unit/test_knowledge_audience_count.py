@@ -1488,23 +1488,24 @@ async def test_a_count_apart_reads_the_per_item_rows_its_request_serves(
     """The count reads under the scope the request's `include_per_item` resolves to, its
     items, rows and limits, so it reads no per-item row the request leaves out; it checks
     items as a read that serves none, which marks no mirrored read
-    (`PerItemScope.checks_rows`), and counts none it leaves out, which no answer carries.
-    Fails when the count reads every row the item check admits whatever the request
-    serves."""
+    (`PerItemScope.checks_rows`), and runs no item check only to count what it leaves out,
+    which no answer carries (`namespace_labels._counts_items`). Fails when the count reads
+    every row the item check admits whatever the request serves, or checks items to count
+    for a request that serves none."""
     facts = per_item_scope.RequestFacts(
         op="knowledge.search", transport="http", automatic=automatic
     )
     request = per_item_scope.resolve(per_item_scope.CensusClass.READ, sent, facts)
     assert bool(request.clamp) is automatic
 
-    async def read() -> PerItemScope:
-        return per_item_scope.current()
+    async def read() -> tuple[PerItemScope, bool]:
+        return per_item_scope.current(), namespace_labels._counts_items(Rows.OWN)
 
     per_item_scope.bind(request)
     seen = await coverage_tally.apart(read())
-    assert seen == dataclasses.replace(request, counts=False, checks_rows=True)
-    assert (seen.items, seen.rows, seen.clamp) == (request.items, request.rows, request.clamp)
+    assert seen == (dataclasses.replace(request, counts=False, checks_rows=True), False)
     assert per_item_scope.current() is request
+    assert namespace_labels._counts_items(Rows.OWN) is (sent is not True)
 
 
 async def test_a_count_of_the_answers_cut_that_could_not_verify_counts_nothing(
