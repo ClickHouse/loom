@@ -370,8 +370,8 @@ class EvidenceRef:
 
     @property
     def text(self) -> str:
-        """The reference as the write sends it. Its audit row keeps it, except a
-        document's when the write's label carries per-item items (`audited_refs`)."""
+        """The reference as the write sends it. Its audit row keeps a memory key's, and a
+        document's only as `audited_refs` says."""
         return f"{self.kind}:{self.namespace}/{self.key}"
 
 
@@ -438,8 +438,8 @@ class Declared:
 
     @property
     def sent(self) -> tuple[str, ...]:
-        """The items as references, which the write's audit row keeps
-        (`audited_refs`)."""
+        """The items as references, each as sent: what a write with auth off keeps for its
+        audit row, since it reads none of them (`_kept_refs` for any other write)."""
         return tuple(r.text for r in self.derived_from)
 
     @classmethod
@@ -632,7 +632,7 @@ async def _read_label(
     if declared.complete and not await declares_derivation(ctx, p):
         raise ValidationError(DECLARES_DERIVATION_TEXT, reason="declares_derivation_required")
     try:
-        ev, facts, found = await _evidence(ctx, p, declared, items=per_item)
+        ev, facts, found, kept = await _evidence(ctx, p, declared, items=per_item)
     except (run_reads.RunReadsUnavailable, LabelStateUnavailable) as e:
         raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
     if found.cited and not per_item:
@@ -672,7 +672,7 @@ async def _read_label(
         raise machines.rollout_refusal()
     act = p.act if p.kind == "public_client" else ""
     label = dataclasses.replace(
-        out, derived_from_run=declared.derived_from_run, derived_from=declared.sent, act=act
+        out, derived_from_run=declared.derived_from_run, derived_from=kept, act=act
     )
     return label, found
 
@@ -1946,12 +1946,13 @@ def _listed(names: Sequence[str]) -> tuple[tuple[str, ...], str]:
 
 async def _evidence(
     ctx: WriteContext, p: Principal, declared: Declared, *, items: bool
-) -> tuple[Evidence, TargetFacts, rules.ItemEvidence]:
-    """The write's evidence, what holds for its target over the namespaces it names, and
-    the per-item reads that attribute it, for an op that stores content (`items`); for
-    another op, the items its `derived_from` cites alone, which refuse it. For a person's
-    write, whether the target labels people's writes is read first, from the org's cached
-    settings (`namespace_labels.label_person_writes`). The run records, the items, the
+) -> tuple[Evidence, TargetFacts, rules.ItemEvidence, tuple[str, ...]]:
+    """The write's evidence, what holds for its target over the namespaces it names, the
+    per-item reads that attribute it, for an op that stores content (`items`), or for
+    another op the items its `derived_from` cites alone, which refuse it, and the
+    references its label keeps (`_kept_refs`). For a person's write, whether the target
+    labels people's writes is read first, from the org's cached settings
+    (`namespace_labels.label_person_writes`). The run records, the items, the
     writer's reach on the declared namespaces and the declared person entries are read at
     once, the first failure cancelling the rest; then the label state of the declared
     namespaces and of the items' targets in one read (`run_reads.label_state`), and the
@@ -2029,7 +2030,8 @@ async def _evidence(
     names = {entry_namespace(e) for e in evidence if not is_person_entry(e)}
     facts = await target_facts(ctx, names, person_reads=person_reads)
     found = await item_evidence(ctx, raw, tok, cit) if items else rules.ItemEvidence()
-    return ev, facts, dataclasses.replace(found, cited=await _cited_items(ctx.org, rows))
+    found = dataclasses.replace(found, cited=await _cited_items(ctx.org, rows))
+    return ev, facts, found, _kept_refs(declared.derived_from, rows)
 
 
 async def _labels_person_writes(ctx: WriteContext) -> bool:
@@ -2163,6 +2165,25 @@ async def _item_rows(ctx: WriteContext, refs: Sequence[EvidenceRef]) -> list[Map
         ),
     )
     return [row for rows in read for row in rows]
+
+
+def _kept_refs(refs: Sequence[EvidenceRef], rows: Sequence[Mapping[str, Any]]) -> tuple[str, ...]:
+    """The references of `refs` a write's label keeps for its audit row (`audited_refs`):
+    each memory key, and a document only where `rows`, what the write's own read of its
+    items found (`_item_rows`), hold the cited namespace's own document at the address.
+    A document that read left out is left out too: one missing, one in a namespace the
+    writer does not read, and one the namespace holds no version of that its label scope
+    admits, such as the copy of an item whose list does not admit the writer or that a
+    read under an audience is not served. So is one read as a mirrored copy, which the
+    label carries as an item. Its address was judged by no read of the write, and it can
+    be a per-item item's and end in an upstream title's words, while `loom.audit_log`
+    outlives the item and every erasure."""
+    own = {
+        (naming.target_of(str(r["namespace"])), str(r["source_uri"]))
+        for r in rows
+        if r.get("source_uri")
+    }
+    return tuple(r.text for r in refs if r.kind == "memory" or (r.namespace, r.key) in own)
 
 
 def evidence_of(row: Any) -> tuple[str, ...]:
@@ -3266,7 +3287,7 @@ def count_stored(op: str, label: LabelSet) -> None:
 def audit_fields(label: LabelSet | None) -> dict[str, Any]:
     """The label fields of a write's audit row, when its wire handler computed a label:
     the writer rule and kind, whether the label was computed, the declaration it rests on,
-    the run it cites, and, when there are any, the `derived_from` references it sent
+    the run it cites, and, when there are any, the `derived_from` references it keeps
     (`audited_refs`), the namespaces only a bot's token run read (`token_run_excluded`),
     those a declared-complete label leaves out (`excluded_reads`) and a public client's bot
     (`act`)."""
@@ -3291,16 +3312,17 @@ def audit_fields(label: LabelSet | None) -> dict[str, Any]:
 
 
 def audited_refs(label: LabelSet) -> list[str]:
-    """The `derived_from` references of `label` its write's audit row keeps: every one,
-    unless the label carries per-item items, when its documents' (`knowledge:`) are left
-    out. A stored write whose own read resolves a citation to a per-item item carries that
-    item (`resolve_outcome`); one it does not resolve, as of an item whose list no longer
-    admits the writer, adds no item, as a missing document adds none. A reference names
-    its document by an address, which can end in an upstream title's words, while
-    `loom.audit_log` outlives the item and every erasure. The label does not say which
+    """The `derived_from` references of `label` its write's audit row keeps: those the
+    label keeps, each memory key and each document the write's own read found as the cited
+    namespace's own (`_kept_refs`), without the documents (`knowledge:`) when the label
+    carries per-item items. A reference names its document by an address, which can be a
+    per-item item's and end in an upstream title's words, while `loom.audit_log` outlives
+    the item and every erasure. A stored write whose own read resolves a citation to a
+    per-item item carries that item (`resolve_outcome`), and the label does not say which
     reference reached which item, so every document reference of such a write is left
     out; one of any other write stays, for the cited items of `governance.labelled_list`
-    (`declassify.cited`). A memory key stays."""
+    (`declassify.cited`). With auth off a write reads none of its references, and its row
+    keeps every one it sent."""
     if not label.items:
         return list(label.derived_from)
     return [r for r in label.derived_from if parse_ref(r).kind != "knowledge"]

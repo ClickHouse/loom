@@ -951,11 +951,17 @@ def test_audit_fields_carry_the_label_and_the_sent_references() -> None:
     assert labels.audit_fields(None) == {}
 
 
-async def test_the_label_keeps_the_references_the_write_sent(world: World) -> None:
+async def test_the_label_keeps_each_memory_key_and_the_documents_its_read_found(
+    world: World,
+) -> None:
+    """Fails when the label drops a memory key the write sent, read or not, or keeps a
+    document its read did not find, which its audit row would then keep
+    (`labels.audited_refs`). With auth off no reference is read, and every one stays."""
     world.reach["r1"] = False
-    refs = ("memory:r1/k", "knowledge:c/a.md")
+    world.documents[("c", "b.md")] = {**_row("c"), "source_uri": "b.md"}
+    refs = ("memory:r1/k", "knowledge:c/a.md", "knowledge:c/b.md")
     got = await _label(refs=refs)
-    assert (got.declaration, got.derived_from) == ("external", refs)
+    assert (got.declaration, got.derived_from) == ("external", ("memory:r1/k", "knowledge:c/b.md"))
     declared = labels.Declared(tuple(labels.parse_ref(r) for r in refs))
     assert (await labels.label_for_write(_ctx(None), declared)).derived_from == refs
 
@@ -1136,6 +1142,7 @@ async def test_a_stored_upsert_leaves_one_audit_row_with_its_label(
         labels=[],
     )
     world.reach["r1"] = False
+    world.documents[("c", "b.md")] = {**_row("c"), "source_uri": "b.md"}
     out = await writes.handle_knowledge_upsert_op(body)
     assert out.label_checked is True
     assert len(emitted) == rows
@@ -1151,7 +1158,8 @@ async def test_a_stored_upsert_leaves_one_audit_row_with_its_label(
             "label_checked": True,
             "declaration": "external",
             "derived_from_run": "",
-            "derived_from": ["knowledge:c/b.md", "knowledge:r1/d.md"],
+            # The document the writer reads and found; not the one it does not read.
+            "derived_from": ["knowledge:c/b.md"],
             # Stored in the target with no label set: no row label, and none stored.
             "row_labels": [],
         }

@@ -512,7 +512,8 @@ class LabelSet:
     (`external` for content from outside Loom, `implicit` for an ingest write whose runs
     recorded no read, `complete` for one built from its declarations alone), whether a
     write computed it (`checked`; false for a stored label that a server-internal write
-    keeps), and the run and items it cites (`memory:<ns>/<key>`, `knowledge:<ns>/<uri>`).
+    keeps), and the run and items it cites (`memory:<ns>/<key>`, `knowledge:<ns>/<uri>`),
+    a document only where the write's own read found the cited namespace's own document.
     The write's audit row keeps those, except a document reference when the label carries
     `items` (`labels.audited_refs`), with the namespaces only the bot's token run read,
     left out because its run recorded reads (`token_run_excluded`), those its runs read
