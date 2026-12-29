@@ -201,6 +201,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
+from server.knowledge.app.source_governance import PassReads
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.audience_admission import Binding, Enrolment
@@ -2798,26 +2799,7 @@ async def _lineage_set(client: _SettingsRecorder) -> None:
 async def _unlinked(client: _SettingsRecorder) -> None:
     """Which decisions a mined document states run no `decided_in` from it yet, which a
     run compares with its link scopes again."""
-    edge = LineageEdge(
-        org="acme",
-        key=_DECISION,
-        doc_namespace="docs",
-        source_uri="design/retries.md",
-        memory_id="00000000-0000-0000-0000-0000000000d1",
-        section="",
-        doc_revision=1,
-        origin="document",
-        item_type="",
-        item_time=None,
-        quotes=(),
-        outcome_quote_sha256="",
-        check_flags=(),
-        state="live",
-        cause="",
-        kept_by="",
-        pass_id="",
-    )
-    await decision_lineage_links.unlinked("acme", _DECISION[0], {_DECISION[4]: edge})
+    await decision_lineage_links.unlinked("acme", _DECISION[0], {_DECISION[4]: _EDGE})
 
 
 async def _link_scopes(client: _SettingsRecorder) -> None:
@@ -2829,8 +2811,28 @@ async def _link_scopes(client: _SettingsRecorder) -> None:
 
 _LABEL_ITEM = LabelItem("acl-" + "a" * 24, "https://docs.example.com/a")
 
-# A mined decision of the extractor, and a document placing a candidate onto it.
+# A mined decision of the extractor, a live edge of it citing a document, and a document
+# placing a candidate onto it.
 _DECISION = ("team", "loom-decisions", "-", "-", "decision:" + "a" * 32)
+_EDGE = LineageEdge(
+    org="acme",
+    key=_DECISION,
+    doc_namespace="docs",
+    source_uri="design/retries.md",
+    memory_id="00000000-0000-0000-0000-0000000000d1",
+    section="",
+    doc_revision=1,
+    origin="document",
+    item_type="",
+    item_time=None,
+    quotes=(),
+    outcome_quote_sha256="",
+    check_flags=(),
+    state="live",
+    cause="",
+    kept_by="",
+    pass_id="",
+)
 _PLACING = decision_lineage_write.PlaceContext(
     org="acme",
     scope=scope_of("team"),
@@ -3168,27 +3170,7 @@ async def _rolling_stamp(client: _SettingsRecorder) -> None:
     read of those of the addresses a hold left, and its write's read back, which decide
     what is stamped and whether the stamping is complete. The first page answers one live
     edge, which the recorder's read back finds unwritten."""
-    edge = LineageEdge(
-        org="acme",
-        key=_DECISION,
-        doc_namespace="docs",
-        source_uri="https://example.com/a",
-        memory_id="00000000-0000-0000-0000-0000000000d1",
-        section="",
-        doc_revision=1,
-        origin="document",
-        item_type="",
-        item_time=None,
-        quotes=(),
-        outcome_quote_sha256="",
-        check_flags=(),
-        state="live",
-        cause="",
-        kept_by="",
-        pass_id="",
-        source_name="notes",
-        version=1,
-    )
+    edge = dataclasses.replace(_EDGE, source_name="notes", version=1)
     real = decision_sources.edges_of_source
 
     async def page(*args: Any, **kwargs: Any) -> list[LineageEdge]:
@@ -4934,6 +4916,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         lambda c: source_windows.fed_windows("acme", [(_ASSIGNED, {})])
     ),
     "sources' windows": _sequential(lambda c: source_windows.windows([_ASSIGNED])),
+    # The governance pass's active sources, read once for its legs: a source it misses is
+    # neither governed nor swept in the pass, and the rolling leg does not count it overdue.
+    "governance pass's active sources": _sequential(lambda c: PassReads().active_sources()),
     # The rolling leg's reads of a source's sync state, which decide its window, whether it
     # is swept and what the sweep removes and stamps: the pass's read of them all, and each
     # sweep's read again under its leases, at sequential consistency.

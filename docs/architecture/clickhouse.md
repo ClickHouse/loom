@@ -5210,8 +5210,16 @@ commands require, its reads are Postgres statements), a mirror's per-row permiss
 and its admission of the access lists a catalogue count is kept by (`ReadPlan.admits`),
 the source retirement listing, the reads that decide which namespaces' vector indexes a
 user or session erasure drops and the listing of the partitions it drops, a document
-source's reads of its stored copies, every read
-of an admin's link check (`knowledge.source.locate`), its mirror copy stream included, the
+source's reads of its stored copies, the rolling leg's reads that pick the sources it
+sweeps and the copies it removes and stamps (the governance pass's active sources, read
+once at sequential consistency for every leg of the pass, the sources' sync states, which
+each sweep reads again at sequential consistency, the removed sources, the live mirrors its
+sources' copies are in, the older builds' heartbeats, the edges
+`decision_lineage.mark_source` stamps with each stamp's read back, the heads of the
+addresses it removes or purges versions below, their removal records and the copies a legal
+hold deferred, in `server/knowledge/app/rolling_sweep.py`; the source, sync-state and
+mirror reads are Postgres statements under the Postgres authority), every read of an
+admin's link check (`knowledge.source.locate`), its mirror copy stream included, the
 tracker feed's checks of a bound repository's rows and its retirement pages, the reads
 of a namespace's withhold cards, their sources and clocks, and of the tags of the
 addresses a read holds while a native source is withheld, every statement a task sends
