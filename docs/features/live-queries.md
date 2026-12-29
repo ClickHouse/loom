@@ -397,13 +397,15 @@ the transport's ceiling. Each call needs what its rows add to the reply, measure
 were read and, over MCP, as they are sent: a row copied from outside Loom with the fences
 around its text, a `table` row with those around the `constants` fenced beside it, and
 the reply with the line before the text that says what they mean. The budget left after
-the reply's other fields is shared in equal parts. Over MCP those fields are measured as
-the reply writes them: each cut's `next` as the connection calls it (through `loom_op` it
-is longer than its dump), the coverage sentence on its line before the JSON and what the
-reply adds from the request, with room kept for a hint. A part a call does not need goes
-back to the others: a call within its share answers whole beside a large one, which
-answers the rest. A call larger than its share answers the whole rows that fit, a
-preview, never a row cut in two, with:
+the reply's other fields is shared in equal parts. Among those fields each call's time
+(`stats.elapsed_ms`, and `ms` in its coverage leg) is counted as long as the longest
+deadline, so the same call sent again is fitted alike whatever time it takes. Over MCP
+those fields are measured as the reply writes them: each cut's `next` as the connection
+calls it (through `loom_op` it is longer than its dump), the coverage sentence on its
+line before the JSON and what the reply adds from the request, with room kept for a hint.
+A part a call does not need goes back to the others: a call within its share answers
+whole beside a large one, which answers the rest. A call larger than its share answers
+the whole rows that fit, a preview, never a row cut in two, with:
 
 - `truncated` and `cut`: `reason` is `reply_budget`, or `transport_ceiling` when the
   transport's own ceiling (over MCP, `mcp_reply_max_chars`) is the bound, and

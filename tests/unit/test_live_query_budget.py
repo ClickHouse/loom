@@ -964,3 +964,35 @@ async def test_over_mcp_a_refusal_s_least_is_larger_by_the_markers_its_first_row
     written, wrapped = sent["calls"][0]["constants"], fenced["calls"][0]["constants"]
     markers = units.reply_chars(wrapped) - units.reply_chars(written)
     assert leasts["first"] - leasts["later"] == markers > 0
+
+
+async def test_over_mcp_a_refusal_s_least_serves_the_first_row_whatever_time_the_call_takes(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
+) -> None:
+    """A reply holds the time each call took, in its `stats.elapsed_ms` and in its
+    coverage leg's `ms`, and that time differs from run to run. A call refused in a run
+    of a few milliseconds names the least a run of any time names, and sent again with
+    it, in a run whose time is longer by four digits, answers its first row. Fails when
+    the reply with no rows is measured with the time of the refused run in either place:
+    the same call is then refused again, by the digits its time grew."""
+    took = {"ms": 7}
+    stats = query._stats
+
+    def timed(r: Any) -> Any:
+        found = stats(r)
+        return found and found.model_copy(update={"elapsed_ms": took["ms"]})
+
+    monkeypatch.setattr(query, "_stats", timed)
+    _serve_shared_columns(monkeypatch, engine, shared="texts_beside_a_copied_second_row")
+    calls = [_call("shared", format="table")]
+    out, _ = await _ask_over_mcp(calls, 2000)
+    [refused] = out.calls
+    assert refused.stats is not None and refused.stats.elapsed_ms == 7
+    assert refused.rewrite is not None
+    took["ms"] = 70_000
+    out, _ = await _ask_over_mcp(calls, 2000)
+    assert out.calls[0].rewrite == refused.rewrite
+    out, _ = await _ask_over_mcp(calls, refused.rewrite["min_reply_chars"])
+    [c] = out.calls
+    assert (c.status, c.row_count) == ("ok", 1), (c.status, c.row_count, c.rewrite)
+    assert c.stats is not None and c.stats.elapsed_ms == 70_000

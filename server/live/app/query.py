@@ -73,6 +73,7 @@ from server.core.read_envelope import (
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.live.api.models import (
+    DEADLINE_MS_WIRE_MAX,
     PAGE_LIMIT_DEFAULT,
     LiveCallEstimate,
     LiveCallIn,
@@ -179,6 +180,10 @@ _TRIMS: Final = 3
 # reply before its handles are stored (`_plan`).
 _PLACEHOLDER_ID: Final = "lh_" + "z" * 10 + "_" + "0" * 32
 _PLACEHOLDER_EXPIRY: Final = datetime(9999, 12, 31, 23, 59, 59, 999_999, tzinfo=UTC)
+# The time a call took, as long as any run reports it, for the same measure: the longest
+# deadline a request can name. A call's time differs from run to run, and the least budget
+# a refusal names must hold for the call sent again.
+_PLACEHOLDER_ELAPSED_MS: Final = DEADLINE_MS_WIRE_MAX
 # The wait a reduce call whose rows were not stored asks for: the fleet cache's refresh,
 # after which a replica that finished its migration is seen. A store refused for the
 # org's handle bytes, or one that failed, answers the same wait: no shorter one is known
@@ -1308,8 +1313,10 @@ async def _plan(
     a table that it wraps only beside a row (`_add_fences`). The reply with no rows at all
     (the skeleton) is measured once, with each call that can store its rows answered as a
     cut whose handle and `next` are as long as any it is given, so the cuts never take the
-    reply past the budget, and with the line that says what the fences mean when a row a
-    reply can hold is fenced, has a constant fenced or holds a marker (`_needs_note`). A
+    reply past the budget, with each call's time as long as any run reports it
+    (`_longest_times`), so the measure is the same for the call sent again, and with the
+    line that says what the fences mean when a row a reply can hold is fenced, has a
+    constant fenced or holds a marker (`_needs_note`). A
     refusal's least budget is the skeleton and the call's first row as it is sent, the
     markers around the constants fenced beside that row alone among them, and counts that
     line too when a row a reply of that least can hold needs it, so the least serves the
@@ -1346,7 +1353,9 @@ async def _plan(
     # call's, never a planner that raises.
     bound_by = budget.bound_by or "call"
     skeleton = _measure(
-        _fill(out, done, reason, placeholder=store is not None), budget, noted=noted
+        _longest_times(_fill(out, done, reason, placeholder=store is not None)),
+        budget,
+        noted=noted,
     ) + _margin(budget)
     available = max(0, budget.chars - skeleton)
     for d in done:
@@ -1387,6 +1396,26 @@ async def _plan(
         await _store_cuts(done, store)
         fitted = _fill(out, done, reason)
     return fitted
+
+
+def _longest_times(out: LiveQueryOutput) -> LiveQueryOutput:
+    """`out` with each time a call reports written as long as any run reports it
+    (`_PLACEHOLDER_ELAPSED_MS`), for the measure of the reply with no rows: a call's
+    `stats.elapsed_ms`, which its coverage leg repeats as `ms`, and the `elapsed_ms` of
+    each part of a composite call. The same call sent again takes another time, and a
+    number one digit longer would put a reply that fitted its budget over it. A time
+    inside a part's own answer is measured as the run reports it."""
+    longest = {"elapsed_ms": _PLACEHOLDER_ELAPSED_MS}
+    calls = [
+        c.model_copy(
+            update={
+                "stats": c.stats and c.stats.model_copy(update=longest),
+                "parts": c.parts and [p.model_copy(update=longest) for p in c.parts],
+            }
+        )
+        for c in out.calls
+    ]
+    return out.model_copy(update={"calls": calls, "coverage": _coverage(calls)})
 
 
 def _trim(done: Sequence[_Done], over: int) -> bool:
