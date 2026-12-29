@@ -38,6 +38,7 @@ RESERVED_TAGS = {
     "decision:maker:": "names a decision maker",
     "private-to:": "is a private note",
     "clean-up:": "was already reviewed for cleanup",
+    "window-expires:": "expires with the source it was decided in",
 }
 
 
