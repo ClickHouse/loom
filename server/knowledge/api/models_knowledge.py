@@ -134,7 +134,7 @@ from server.knowledge.api.models_query import (
     QueryDataset,
 )
 from server.knowledge.domain.anchor_grammar import ScopeVia
-from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
+from server.knowledge.domain.answer_plan import CALCULATION_SOURCE, names_calculation
 from server.knowledge.domain.datasets import DatasetType
 from server.knowledge.domain.decision_links import DECISIONS_MAX, ChangeKind
 from server.knowledge.domain.deleted_reasons import DeletedReason
@@ -1915,7 +1915,7 @@ class KnowledgeSynthesizeInput(PerItemInput, AudienceInput):
     # Named user whose synthesis spend is checked; a token's user pin takes precedence.
     user_id: str = "-"
     # The documents to read in full (up to 50; this, `datasets` or both); unknown URIs
-    # contribute nothing.
+    # contribute nothing, and an address named again is read once.
     source_uris: list[str] = Field(default_factory=list, max_length=50)
     # Up to four ingested datasets. The server checks the proposed plan against their
     # schemas and runs it over every row. Only knowledge.query counts documents or facets.
@@ -1943,8 +1943,9 @@ class KnowledgeSynthesizeInput(PerItemInput, AudienceInput):
     def _documents_and_datasets_hold(self) -> KnowledgeSynthesizeInput:
         if not self.source_uris and not self.datasets:
             raise ValueError("name source_uris, datasets or both")
-        # With a dataset, a document by that name would cite as the calculation does.
-        if self.datasets and CALCULATION_SOURCE in self.source_uris:
+        # With a dataset, a document by that name would cite as the calculation does, and
+        # so would one whose address normalizes to it.
+        if self.datasets and any(names_calculation(uri) for uri in self.source_uris):
             raise ValueError(f"{CALCULATION_SOURCE!r} names the calculation, not a document")
         aliases = [d.alias for d in self.datasets]
         if len(set(aliases)) != len(aliases):
@@ -1983,10 +1984,11 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     # stored, the index after the last `#`, and the calculation as `[knowledge.query#1]`;
     # empty when it abstained. An index can be a range, and `[guide#3#0]` cites chunk 0 of
     # `guide#3`. No citation is kept of an address that cannot stand in one: one that holds
-    # a blank, `,`, `;`, `[` or `]` or a character whose compatibility form holds one (a
-    # full-width comma), or a character a reader does not see (such as a control or format
-    # character, a joiner among them, a variation selector or a letter that renders
-    # blank). `cited_chunks` names each chunk by its address as stored.
+    # a blank, `,`, `;`, `[` or `]`, a character whose compatibility form holds `,`, `;`,
+    # `[` or `]` (a full-width comma), or a character a reader does not see (such as a
+    # control or format character, a joiner among them, a variation selector or a letter
+    # that renders blank), and one whose compatibility form starts with a blank (a spacing
+    # accent first). `cited_chunks` names each chunk by its address as stored.
     answer: str
     # How many windows were read (one LLM map call each).
     windows: int
@@ -2005,13 +2007,20 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     # stored, its revision and its locator, so a caller can open the passage the answer
     # came from.
     cited_chunks: list[_CitedChunk] = Field(default_factory=list)
-    # Citations removed from `answer`: of a chunk the passes did not read, an address two of
-    # the documents named print alike, an address that holds a blank, `,`, `;`, `[`, `]` or
-    # a character a reader does not see, or a calculation not run. An address whose
-    # compatibility form holds one of those characters counts as holding it, and two
-    # documents print alike only where each serves the call a chunk. Each as the model
-    # wrote it, which is text and no address to open; of a list that keeps some of its
-    # items, the items removed, and a list that keeps none as one entry.
+    # Citations removed from `answer`: of a chunk the passes did not read, a range that
+    # holds one, an address two documents named print alike or share once normalized
+    # (NFKC), an address that cannot stand in a citation, or a calculation not run. An
+    # address cannot stand in one when it holds a blank, `,`, `;`, `[`, `]` or a character
+    # a reader does not see, or when its compatibility form holds `,`, `;`, `[` or `]` or
+    # starts with a blank, and two documents print alike only where each serves the call a
+    # chunk. Also the text of each bracket removed because it reads as a citation and is
+    # none as written: in its compatibility form (full-width brackets, `#` or digits),
+    # without a character a reader does not see, or, where it names a document of the
+    # call or the calculation, without the blanks between an item's parts. Each as the
+    # model wrote it, which is text and no address to open; of a list that keeps some of
+    # its items, the items removed, and a list that keeps none as one entry. An entry can
+    # equal one of `citations`: the text of a removed bracket whose citation `answer`
+    # also keeps as written.
     unsupported_citations: list[str] = Field(default_factory=list)
     # True when the documents needed more than `max_windows` windows and only the first were read.
     truncated: bool = False

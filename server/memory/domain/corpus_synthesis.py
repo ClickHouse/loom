@@ -15,8 +15,11 @@ fence's label rule, and each notes block stands in a `data` block (`prompt_fence
 pass cites a chunk by its label, so its citations are read against the printed addresses
 (`printed_chunks`), and the answer then names each kept one by the address as stored
 (`stored_citations`). No citation is kept of an address that cannot stand in one
-(`citable`), so a citation the answer keeps names the stored address of a document the
-passes read, and no other text.
+(`citable`) or that reads as another address of the call (`cited_addresses`), and a
+bracket that is no citation as written is removed where it reads as one in its
+compatibility form, without a character a reader does not see or without the blanks
+between an item's parts (`ground_citations`), so a citation the answer keeps names the
+stored address of a document the passes read, and no other text.
 """
 
 from __future__ import annotations
@@ -25,7 +28,7 @@ import hashlib
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import groupby
 from typing import Any, Final
@@ -59,13 +62,18 @@ _SOURCE_MAX_CHARS: Final = LABEL_MAX_CHARS - 1 - _MAX_INDEX_DIGITS
 # What a citation's source holds: no blank, comma, semicolon or bracket, which end it.
 _SOURCE: Final = r"[^\s,;\[\]]+"
 _SOURCE_TEXT: Final = re.compile(_SOURCE)
+# The characters that split a citation wherever they stand in the compatibility form
+# (NFKC) of its source: a client that normalizes text reads them there.
+_SPLITS: Final = re.compile(r"[,;\[\]]")
 # The characters a reader does not see that `str.isprintable` takes as printable: the
 # letters that render as a blank, the marks that print nothing by default (the grapheme
-# joiner, the Khmer inherent vowels, the variation selectors), the Braille blank, the
-# Khitan filler and the null notehead.
+# joiner, the Khmer inherent vowels, the variation selectors), the marks a script joins
+# two of its signs with, which draw nothing of their own (the Tifinagh consonant joiner,
+# the Brahmi number joiner, the Zanabazar Square and Soyombo subjoiners and the Kawi
+# conjoiner), the Braille blank, the Khitan filler and the null notehead.
 _UNSEEN: Final = re.compile(
-    rf"[{BLANK_LETTERS}\u034f\u17b4\u17b5\u180b-\u180d\u180f\u2800\ufe00-\ufe0f"
-    r"\U00016fe4\U0001d159\U000e0100-\U000e01ef]"
+    rf"[{BLANK_LETTERS}\u034f\u17b4\u17b5\u180b-\u180d\u180f\u2800\u2d7f\ufe00-\ufe0f"
+    r"\U0001107f\U00011a47\U00011a99\U00011f42\U00016fe4\U0001d159\U000e0100-\U000e01ef]"
 )
 # not a setting: the hex characters of its SHA-256 that end the printed form of an address
 # that prints with them (`printed_source`), so that two such addresses print apart; two
@@ -73,20 +81,35 @@ _UNSEEN: Final = re.compile(
 _DIGEST_CHARS = 16
 
 
+def _compatibility_form(text: str) -> str:
+    """`text` in its compatibility form (NFKC), the one form of every text that is equal
+    to it in any Unicode normalization."""
+    return unicodedata.normalize("NFKC", text)
+
+
 def citable(source_uri: str) -> bool:
     """Whether an address can stand in a citation as stored: text a citation's source
     can hold (`_SOURCE`), every character of it one a reader sees. A blank, a comma, a
     semicolon or a bracket ends a citation's source, and so does a character whose
-    compatibility form (NFKC) holds one of them, as a client that normalizes text reads
-    it: a full-width comma or bracket, the Greek question mark, a spacing accent. A
-    character that prints nothing (a control, format, private-use or unassigned one,
-    which `str.isprintable` refuses, and one of `_UNSEEN`) is lost when the citation is
-    read or copied, and the address then names another document. A joiner is a format
-    character, so an address spelled with one is refused too; a combining mark is seen
-    and stays, composed or not. An item's index or range is its last `#` field, so
-    `[guide#3#0]` names chunk 0 of the address `guide#3`."""
+    compatibility form (NFKC) holds a comma, a semicolon or a bracket (`_SPLITS`), where
+    a client that normalizes text splits the citation: a full-width comma or bracket,
+    the Greek question mark. A blank that only the compatibility form holds ends
+    nothing as written, so a character that is no blank itself stays: a spacing accent
+    such as `´`. It stays after the first character only: a blank that starts the
+    compatibility form is skipped where a citation is read, so a client that normalizes
+    text would read a citation of the rest of the address. A character that prints
+    nothing (a control, format, private-use or unassigned one, which `str.isprintable`
+    refuses, and one of `_UNSEEN`) is lost when the citation is read or copied, and the
+    address then names another document. A joiner is a format character or one of
+    `_UNSEEN`, so an address spelled with one is refused too; a combining mark is seen
+    and stays, composed or not, and so does a virama that puts the next consonant under
+    the one before it. An item's index or range is its last `#` field, so `[guide#3#0]`
+    names chunk 0 of the address `guide#3`."""
+    form = _compatibility_form(source_uri)
     return (
-        _SOURCE_TEXT.fullmatch(unicodedata.normalize("NFKC", source_uri)) is not None
+        _SOURCE_TEXT.fullmatch(source_uri) is not None
+        and _SPLITS.search(form) is None
+        and not form[:1].isspace()
         and source_uri.isprintable()
         and _UNSEEN.search(source_uri) is None
     )
@@ -145,13 +168,18 @@ class Window:
 
     def cite(self) -> str:
         """The tag a map prompt names the window's part by, each address as printed:
-        `source#first-last` for the chunks of one document, else every chunk's label."""
-        if not self.chunks:
-            return ""
-        uris = {c.source_uri for c in self.chunks}
-        if len(uris) == 1:
-            return f"{self.chunks[0].label}-{self.chunks[-1].idx}"
-        return ",".join(c.label for c in self.chunks)
+        for the chunks of one document `source#first-last`, one such range for each run
+        of indexes that follow one another, since a range names every index between its
+        ends and a document's served chunks can skip one; else every chunk's label."""
+        if len({c.source_uri for c in self.chunks}) > 1:
+            return ",".join(c.label for c in self.chunks)
+        runs: list[list[CorpusChunk]] = []
+        for c in self.chunks:
+            if runs and c.idx == runs[-1][-1].idx + 1:
+                runs[-1].append(c)
+            else:
+                runs.append([c])
+        return ",".join(f"{run[0].label}-{run[-1].idx}" for run in runs)
 
 
 def _text_chars(chunk: CorpusChunk) -> int:
@@ -207,10 +235,21 @@ def map_chunk_chars(chunk: CorpusChunk) -> int:
 
 def cited_addresses(printed: Mapping[str, str]) -> set[str]:
     """The addresses of a call whose chunks a citation can name, of `printed` (each
-    address and the form it prints as): one that can stand in a citation (`citable`) and
-    prints as no other address of the call does."""
-    forms = Counter(printed.values())  # the addresses that print as each form
-    return {uri for uri, form in printed.items() if forms[form] == 1 and citable(uri)}
+    address and the form it prints as): one that can stand in a citation (`citable`),
+    prints as no other address of the call does and reads as no other one once text is
+    normalized. Both are counted over compatibility forms (NFKC): of the printed forms,
+    which the model reads and cites, and of the addresses, which the answer serves. Two
+    addresses equal in any Unicode normalization share that form, so a client that
+    normalizes a citation reads neither as the other document's."""
+    forms = Counter(_compatibility_form(form) for form in printed.values())
+    stored = Counter(_compatibility_form(uri) for uri in printed)
+    return {
+        uri
+        for uri, form in printed.items()
+        if forms[_compatibility_form(form)] == 1
+        and stored[_compatibility_form(uri)] == 1
+        and citable(uri)
+    }
 
 
 def map_windows(chunks: Sequence[CorpusChunk], *, window_chars: int) -> list[Window]:
@@ -335,8 +374,9 @@ def reduce_prompt(task: str, notes: Sequence[str], *, final: bool) -> str:
 # A citation is a bracket holding one or more `source#idx` / `source#a-b` items, separated
 # by `,` or `;` (a window spanning documents is cited as a comma list, `Window.cite`). A
 # source holds no blank, comma, semicolon or bracket; a bracket with anything else in it
-# is prose (`[PR #42]`, `[see doc#1]`) and is left as written. Of nested brackets, the
-# innermost is the one read. An index is ASCII digits; one past nine digits names no chunk.
+# is prose (`[PR #42]`, `[see doc#1]`) and is left as written, unless it reads as a
+# citation (`_reads_as_citation`), which is removed. Of nested brackets, the innermost is
+# the one read. An index is ASCII digits; one past nine digits names no chunk.
 # One item, as (source, first index, last index); a citation is a list of them. A source
 # is an address as a prompt printed it (`printed_source`) in what a pass writes, and as
 # the answer serves it (`stored_citations`) in what the op returns.
@@ -347,6 +387,18 @@ _SEPARATOR = re.compile(r"\s*([,;])\s*")
 # A removed citation goes with the blanks before it; the lookbehind starts the blanks at
 # the start of their run, so a long run is scanned once.
 _SPACED_CITATION = re.compile(rf"(?<![ \t])[ \t]*\[\s*({_ITEMS.pattern})\s*\]")
+# The brackets a reader takes for a citation's: `[` and `]` and the characters whose
+# compatibility form (NFKC) is one of them, full-width and vertical.
+_OPENS: Final = r"\[\uff3b\ufe47"
+_CLOSES: Final = r"\]\uff3d\ufe48"
+# An innermost bracket in any of those spellings, with the blanks before it: (the opening
+# bracket, the text inside, the closing one). The text stops at the next bracket, so a
+# scan of text with no closing one is linear.
+_ANY_BRACKET = re.compile(rf"(?<![ \t])[ \t]*([{_OPENS}])([^{_OPENS}{_CLOSES}]*)([{_CLOSES}])")
+# An item, and a list of them, written with blanks between the item's parts: its source
+# captured.
+_LOOSE_ITEM = re.compile(rf"({_SOURCE})\s*#\s*[0-9]+(?:\s*-\s*[0-9]+)?")
+_LOOSE_ITEMS = re.compile(rf"{_LOOSE_ITEM.pattern}(?:\s*[,;]\s*{_LOOSE_ITEM.pattern})*")
 # An answer that still changes on the last of this many passes is not served: a removal
 # can form a citation no pass has read, a model writes no such nesting, and each level
 # is one more pass over the answer.
@@ -362,41 +414,63 @@ ReadChunks = Mapping[tuple[str, int], tuple[str, int] | None]
 
 def printed_chunks(chunks: Sequence[CorpusChunk]) -> dict[tuple[str, int], tuple[str, int] | None]:
     """`chunks`, as `map_windows` holds them, as the passes were shown them
-    (`ReadChunks`), in their order, less the chunks of every address that prints as
-    another address of `chunks` does and of every address that cannot stand in a
-    citation (`citable`). Two addresses that print alike reach the model under one
-    label, so a citation of that form cannot say which document it names. A citation of
-    an address that cannot stand in one could only be served in its printed form, and a
-    document can be stored at that text. Either citation is read as naming a chunk the
-    passes did not read, and never as naming one document's text by another's address.
+    (`ReadChunks`), in their order, less the chunks of every address that prints or
+    reads as another address of `chunks` does (`cited_addresses`) and of every address
+    that cannot stand in a citation (`citable`). Two addresses that print alike reach
+    the model under one label, so a citation of that form cannot say which document it
+    names, and two that are equal once text is normalized are one address to a client
+    that normalizes a citation. A citation of an address that cannot stand in one could
+    only be served in its printed form, and a document can be stored at that text. Each
+    such citation is read as naming a chunk the passes did not read, and never as naming
+    one document's text by another's address.
     The handler passes every chunk of the call, and keeps of what this returns the
     chunks its windows read: the chunks a cut read keeps are not decided over again."""
     cite = cited_addresses({c.source_uri: c.printed for c in chunks})
     return {(c.printed, c.idx): (c.source_uri, c.idx) for c in chunks if c.source_uri in cite}
 
 
-def cites_what_was_read(tag: str, read: ReadChunks) -> bool:
-    """Whether `source#idx` (or `source#a-b`, a <= b, or a `,`/`;` list of them) names
-    chunks in `read`, the chunks the passes were shown by their printed address
-    (`printed_chunks`). A range needs both of its ends read, a list every part
-    (`ground_citations` keeps the read items of a list); a tag that is not such a list
-    names nothing read."""
+def _run_ends(read: ReadChunks) -> dict[tuple[str, int], int]:
+    """For each chunk of `read`, the last index of the run of indexes read that follow
+    one another from its own. A range names only chunks read when it starts at one of
+    them and ends within its run, so a tag is read in one step for each of its items,
+    however long a range is: grounding reads every bracket of an answer more than once,
+    between two awaits of its handler."""
+    ends: dict[tuple[str, int], int] = {}
+    for source, idx in sorted(read, reverse=True):
+        ends[source, idx] = ends.get((source, idx + 1), idx)
+    return ends
+
+
+def _names_chunks_read(tag: str, ends: Mapping[tuple[str, int], int]) -> bool:
+    """`cites_what_was_read`, over the run ends of the chunks read (`_run_ends`), which
+    a caller that reads many tags against the same chunks computes once."""
     if not _ITEMS.fullmatch(tag):
         return False
     for m in _ITEM_PARTS.finditer(tag):
         if max(len(m.group(2)), len(m.group(3) or "")) > _MAX_INDEX_DIGITS:
             return False
         source, a, b = m.group(1), int(m.group(2)), int(m.group(3) or m.group(2))
-        if not (a <= b and (source, a) in read and (source, b) in read):
+        if not a <= b <= ends.get((source, a), -1):
             return False
     return True
+
+
+def cites_what_was_read(tag: str, read: ReadChunks) -> bool:
+    """Whether `source#idx` (or `source#a-b`, a <= b, or a `,`/`;` list of them) names
+    chunks in `read`, the chunks the passes were shown by their printed address
+    (`printed_chunks`). A range needs every chunk from its first index to its last
+    read, since a document's served chunks can skip an index, and a list every part
+    (`ground_citations` keeps the read items of a list); a tag that is not such a list
+    names nothing read."""
+    return _names_chunks_read(tag, _run_ends(read))
 
 
 def cited_chunks(tags: Sequence[str], read: ReadChunks) -> list[tuple[str, int]]:
     """The chunks the grounded citation `tags` (`ground_citations`' kept ones) name, each
     once as (the address read, idx), in the order first cited: every chunk of a
-    `source#a-b` range the passes read. A tag names a chunk by the address `read` is
-    keyed by, and the answer's `cited_chunks` name it by the address it was read at."""
+    `source#a-b` range, all of which the passes read. A tag names a chunk by the address
+    `read` is keyed by, and the answer's `cited_chunks` name it by the address it was
+    read at."""
     out: dict[tuple[str, int], None] = {}
     for tag in tags:
         for m in _ITEM_PARTS.finditer(tag):
@@ -407,33 +481,79 @@ def cited_chunks(tags: Sequence[str], read: ReadChunks) -> list[tuple[str, int]]
     return list(out)
 
 
-def ground_citations(answer: str, read: ReadChunks) -> tuple[str, list[str], list[str]]:
+def _stays_as_written(ch: str) -> bool:
+    """Whether `ch` is no blank and holds one in its compatibility form (NFKC): a
+    spacing accent, which an address that can stand in a citation holds (`citable`)."""
+    if ch.isascii() or ch.isspace():
+        return False
+    return any(part.isspace() for part in _compatibility_form(ch))
+
+
+def _as_read(text: str) -> str:
+    """`text` as a reader takes it: in its compatibility form (NFKC), less the
+    characters a reader does not see (`citable`). A character that is no blank and
+    holds one in that form stays as written (`_stays_as_written`), as a citation of an
+    address that holds it does, so the blank of its form ends no source."""
+    if text.isascii() and text.isprintable():
+        return text  # its own compatibility form, every character seen
+    form = "".join(
+        "".join(run) if written else _compatibility_form("".join(run))
+        for written, run in groupby(text, key=_stays_as_written)
+    )
+    return "".join(
+        ch for ch in form if ch.isspace() or (ch.isprintable() and _UNSEEN.match(ch) is None)
+    )
+
+
+def _reads_as_citation(written: str, sources: Collection[str]) -> bool:
+    """Whether the text of a bracket that is no citation as written (`_ITEMS`) reads as
+    one: as a reader takes it (`_as_read`), or so less the blanks between the parts of
+    its items where one of them names a source of `sources`, each as a reader takes it.
+    A blank alone tells nothing: `[PR #42]` is prose unless a document of the call is
+    `PR`."""
+    seen = _as_read(written).strip()
+    if _ITEMS.fullmatch(seen):
+        return True
+    return _LOOSE_ITEMS.fullmatch(seen) is not None and any(
+        item.group(1) in sources for item in _LOOSE_ITEM.finditer(seen)
+    )
+
+
+def ground_citations(
+    answer: str, read: ReadChunks, sources: Collection[str] = ()
+) -> tuple[str, list[str], list[str]]:
     """(the answer without its citations of chunks the passes did not read, the citations
     kept, the ones removed, each in the order found). A model can cite a part it was
     never shown; a caller that follows it would read something the answer did not come
     from. A list is read item by item: the items that name chunks read stay, joined by
     `, `, and the others are removed and listed each on its own, so a list a fold writes
     over the notes of several parts keeps its citations of the chunks that were read. A
-    list none of whose items names a chunk read is removed and listed whole. An answer
-    that still changes on the last of `_MAX_PASSES` passes is returned empty, with
-    nothing kept."""
-    kept: list[str] = []
-    removed: list[str] = []
-    seen: set[str] = set()
+    list none of whose items names a chunk read is removed and listed whole. A bracket
+    that is no citation as written and reads as one (`_reads_as_citation`) is removed
+    and listed too, by the text inside it, whatever it names: no label a pass read is
+    written so, and a reader would take it for a citation that was grounded. `sources`
+    are the sources such a bracket can name a document of the call by beside those of
+    `read`: each address as stored and as printed, and the calculation's source. A
+    citation is listed once in what is kept and once in what is removed, so a text can
+    stand in both: a citation kept as written beside a bracket of the same text that
+    only reads as one. An answer that still changes on the last of `_MAX_PASSES` passes
+    is returned empty, with nothing kept."""
+    # Each list by the tag less the blanks around its separators, so a tag is listed once.
+    kept: dict[str, str] = {}
+    removed: dict[str, str] = {}
+    named = {_as_read(source) for source in {*sources, *(s for s, _ in read)}}
+    ends = _run_ends(read)
 
-    def note(tag: str, into: list[str]) -> None:
-        key = _SEPARATOR.sub(r"\1", tag)
-        if key not in seen:
-            seen.add(key)
-            into.append(tag)
+    def note(tag: str, into: dict[str, str]) -> None:
+        into.setdefault(_SEPARATOR.sub(r"\1", tag), tag)
 
     def check(m: re.Match[str]) -> str:
         tag = m.group(1)
-        if cites_what_was_read(tag, read):
+        if _names_chunks_read(tag, ends):
             note(tag, kept)
             return m.group(0)
         items = [item.group(0) for item in _ITEM_PARTS.finditer(tag)]
-        held = [item for item in items if cites_what_was_read(item, read)]
+        held = [item for item in items if _names_chunks_read(item, ends)]
         if not held:
             note(tag, removed)
             return ""
@@ -444,16 +564,26 @@ def ground_citations(answer: str, read: ReadChunks) -> tuple[str, list[str], lis
         at = m.start(1) - m.start()
         return m.group(0)[:at] + ", ".join(held) + m.group(0)[at + len(tag) :]
 
+    def check_reading(m: re.Match[str]) -> str:
+        written = m.group(2).strip()
+        as_written = m.group(1) == "[" and m.group(3) == "]" and _ITEMS.fullmatch(written)
+        # A citation as written was judged by `check`.
+        if as_written or not _reads_as_citation(written, named):
+            return m.group(0)
+        note(written, removed)
+        return ""
+
     # Removing an inner citation can close an outer bracket into a new one
     # (`[a#7[b#0]]`), so the pass repeats until it removes nothing; each nesting level
-    # takes one pass. Past the bound a bracket the last removal formed was never read,
-    # so there is no answer: every citation of a served answer was read by a pass.
+    # takes one pass, or shares one where the two kinds of bracket alternate. Past the
+    # bound a bracket the last removal formed was never read, so there is no answer:
+    # every citation of a served answer was read by a pass.
     for _ in range(_MAX_PASSES):
-        grounded = _SPACED_CITATION.sub(check, answer)
+        grounded = _ANY_BRACKET.sub(check_reading, _SPACED_CITATION.sub(check, answer))
         if grounded == answer:
-            return answer.strip(), kept, removed
+            return answer.strip(), list(kept.values()), list(removed.values())
         answer = grounded
-    return "", [], removed
+    return "", [], list(removed.values())
 
 
 def stored_citations(
@@ -472,6 +602,7 @@ def stored_citations(
     for (printed, _), chunk in read.items():
         if printed not in sources:
             sources[printed] = printed if chunk is None else chunk[0]
+    ends = _run_ends(read)
 
     def as_stored(tag: str) -> str:
         return _ITEM_PARTS.sub(
@@ -480,7 +611,7 @@ def stored_citations(
 
     def citation(m: re.Match[str]) -> str:
         tag = m.group(1)
-        if not cites_what_was_read(tag, read):
+        if not _names_chunks_read(tag, ends):
             return m.group(0)
         at = m.start(1) - m.start()
         return m.group(0)[:at] + as_stored(tag) + m.group(0)[at + len(tag) :]
