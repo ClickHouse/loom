@@ -5812,7 +5812,7 @@ def _held_under_results(
     names: list[str], rows: list[dict[str, Any]], lifted: Collection[str]
 ) -> tuple[Any, Any]:
     """Hits as a list under `results` and as a table held under that key. No shaped reply
-    holds a table there: the form holds that a table's rows are read by its columns
+    holds a table there: the form checks that a table's rows are read by its columns
     (`_items_key`), whatever key holds the table."""
     kept, arrays, constants = _as_table(names, rows, lifted)
     return {"results": rows}, {"results": {"columns": kept, "rows": arrays, "constants": constants}}
@@ -6031,6 +6031,20 @@ def test_a_record_in_a_dotted_cell_of_a_typed_table_is_read_as_in_its_objects_fo
     objects = _fenced_strings(fence_untrusted(as_objects, NONCE)[0])
     assert objects == {("owner", _MINED_MAKER)}
     assert _fenced_strings(fence_untrusted(as_table, NONCE)[0]) == objects
+
+
+def test_a_record_in_a_split_cell_of_a_table_of_hits_is_read_as_the_hit_s_own_json() -> None:
+    """In a table of hits a `<field>.<key>` column whose first part names a field whose
+    keys a writer chooses (`value.x`) holds a key split from that field, so a record in
+    its cell is the hit's own JSON: a decision's person in it is left as written on a hit
+    of Loom's own class, as under `value` in the hit under `results`. Fails when the
+    table reads the cell by its whole name, as a typed table does, and fences the
+    person."""
+    inner = {"scenario": "Ship on Friday", "owner": _MINED_MAKER}
+    hits = {"results": [{"id": "a", "value": {"x": inner}}]}
+    table = {"columns": ["id", "value.x"], "rows": [["a", inner]]}
+    assert fence_untrusted(hits, NONCE) == (hits, 0)
+    assert fence_untrusted(table, NONCE) == (table, 0)
 
 
 def test_a_row_longer_than_its_columns_names_no_class_by_a_cell_past_them() -> None:

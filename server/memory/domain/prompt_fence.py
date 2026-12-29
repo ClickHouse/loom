@@ -1227,7 +1227,7 @@ def _fenced_cells(
     count = 0
     for i, (name, cell) in enumerate(zip(names, cells, strict=False)):
         if label := labels.get(name):
-            new, n = _fenced_text(cell, label, nonce, _names_keyed(name) or None)
+            new, n = _fenced_text(cell, label, nonce, _names_keyed(name))
         elif isinstance(cell, Mapping | list | tuple):
             field = name.partition(".")[0] if key == _HITS_KEY else name
             own = not untrusted and field in UNTRUSTED_KEYED_FIELDS
