@@ -656,7 +656,7 @@ def test_the_journal_files() -> None:
         "522_content_batch_logs_ttl.sql",
         "523_evidence_import_user.sql",
         "524_evidence_import_keys.sql",
-        "523_mail_terms_gate.sql",
+        "525_mail_terms_gate.sql",
     ]
 
 
