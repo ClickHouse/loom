@@ -880,6 +880,7 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
             "rejected_7d": 0,
             "accepted_30d": 0,
             "rejected_30d": 0,
+            "decided_unavailable": "",
             "overridden_30d": 0,
             "overridden_since": None,
             "overridden_unavailable": "",
@@ -4107,6 +4108,7 @@ async def test_the_report_runs_its_statements_and_cites_the_hash_a_read_serves(
         "rejected_7d": 1,
         "accepted_30d": 0,
         "rejected_30d": 1,
+        "decided_unavailable": "",
         # No pass row holds an opinion, so no decision row is read for the count.
         "overridden_30d": 0,
         "overridden_since": None,
@@ -5147,18 +5149,15 @@ async def test_the_lookback_is_read_once_a_call(monkeypatch: pytest.MonkeyPatch)
 
 async def test_the_scheduled_pass_counts_no_override(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the counts a scheduled pass stores read the stored opinions or a
-    decision row: the pass stores how many proposals wait, and nothing of an opinion.
-    The decision counts are not read either, so their bound, which marks the op's
-    section `too_large`, leaves the pending count the pass publishes on in place."""
+    decision row: the pass stores how many proposals wait, and nothing of an opinion."""
     _store(monkeypatch, queue=(4, 2), passes=[_opined(DAY, (1, "fits"))])
 
     async def unread(*_: Any, **__: Any) -> Any:
-        raise AssertionError("the scheduled pass read the stored opinions or the decisions")
+        raise AssertionError("the scheduled pass read the stored opinions")
 
     monkeypatch.setattr(run, "pass_rows", unread)
     monkeypatch.setattr(run, "request_rows", unread)
     monkeypatch.setattr(store, "decisions_by_people", unread)
-    monkeypatch.setattr(store, "proposal_decisions", unread)
     assert await curator_status.count_sections(ORG, NS, ["proposals"], 20) == {"proposals": (4, "")}
 
 
@@ -5377,8 +5376,8 @@ async def test_decisions_under_more_labels_than_the_bound_are_not_counted(
     the decisions under the rest, here those of the label the caller is served, which
     sorts after the labels it is not, and gives a count low with no word of it; or when
     the decisions at the bound are not all counted, the unlabelled ones and the served
-    label's. Past the bound the section says `too_large`, its decision counts are 0 and
-    the queue's counts are served."""
+    label's. Past the bound `decided_unavailable` says `too_large` and the decision
+    counts are 0, while the section stays available with the queue's counts."""
     _scoped(monkeypatch, _READS_SET)
     # The labels the caller is not served: label sets of the shadow its scope does not
     # read, besides the unlabelled group and the label it is served. Their ids begin
@@ -5418,10 +5417,41 @@ async def test_decisions_under_more_labels_than_the_bound_are_not_counted(
     p = out.proposals
     decided = (p.decided_7d, p.accepted_7d, p.rejected_7d, p.accepted_30d, p.rejected_30d)
     if hidden:
-        assert (p.unavailable, decided) == ("too_large", (0, 0, 0, 0, 0))
+        assert (p.decided_unavailable, decided) == ("too_large", (0, 0, 0, 0, 0))
     else:
-        assert (p.unavailable, decided) == ("", (2, 1, 1, 1, 1))
-    assert (p.pending, p.oldest_days, p.filed_7d) == (4, 2, 3)
+        assert (p.decided_unavailable, decided) == ("", (2, 1, 1, 1, 1))
+    assert (p.unavailable, p.pending, p.oldest_days, p.filed_7d) == ("", 4, 2, 3)
+
+
+async def test_decisions_past_the_label_bound_leave_the_section_available(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when decisions under more labels than one count reads mark the whole
+    `proposals` section unavailable, which every reader takes for a section with no
+    figure (the dashboard's card and actions list, the CLI's line, a pass's stored
+    count), or when the decision counts are served as figures or `decided_unavailable`
+    stays empty. The queue's counts and `overridden_30d` are served, and a scheduled pass
+    still stores the pending count."""
+    _store(monkeypatch, queue=(4, 2), filed=3, passes=[_opined(DAY, (1, "fits"))])
+
+    async def past_the_bound(org: str, ns: str, **_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(store, "proposal_decisions", past_the_bound)
+    out = await _status(sections=["proposals"])
+    assert out.proposals is not None
+    p = out.proposals
+    assert p.unavailable == ""
+    assert p.decided_unavailable == "too_large"
+    assert (p.decided_7d, p.accepted_7d, p.rejected_7d, p.accepted_30d, p.rejected_30d) == (
+        0,
+        0,
+        0,
+        0,
+        0,
+    )
+    assert (p.pending, p.oldest_days, p.filed_7d, p.overridden_unavailable) == (4, 2, 3, "")
+    assert await curator_status.count_sections(ORG, NS, ["proposals"], 20) == {"proposals": (4, "")}
 
 
 @needs_clickhouse

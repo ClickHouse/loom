@@ -982,6 +982,11 @@ is due. The next is the namespace's newest pass, when it has one: its run id, it
 start, how it ended and what it counted. Against a server on a build without the state,
 neither line is printed.
 
+Decisions the server did not count, because they carry more labels than one count reads,
+print `decided: not computed (too_large)` in place of the counts, and the proposals line
+leaves out its decided count; the queue's figures are printed as always
+([the `proposals` section](../architecture/curator.md#proposals)).
+
 A fact with an open report that it is incorrect or outdated leads the flagged facts,
 with the id of its newest report. Under them the command prints a line for each reported
 document the namespace holds, then the namespace's open reports of each kind with the

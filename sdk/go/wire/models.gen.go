@@ -8207,6 +8207,7 @@ type CuratorProposals struct {
 	Rejected7D            *int64           `json:"rejected_7d,omitempty"`
 	Accepted30D           *int64           `json:"accepted_30d,omitempty"`
 	Rejected30D           *int64           `json:"rejected_30d,omitempty"`
+	DecidedUnavailable    *string          `json:"decided_unavailable,omitempty"`
 	Overridden30D         *int64           `json:"overridden_30d,omitempty"`
 	OverriddenSince       Optional[string] `json:"overridden_since,omitempty"`
 	OverriddenUnavailable *string          `json:"overridden_unavailable,omitempty"`

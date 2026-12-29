@@ -8020,6 +8020,9 @@ fn default_curator_proposals_accepted_30d() -> Integer {
 fn default_curator_proposals_rejected_30d() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_curator_proposals_decided_unavailable() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_curator_proposals_overridden_30d() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
