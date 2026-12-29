@@ -1069,9 +1069,11 @@ evidence, so it adds no statement to the cached reads. An entry lapses when:
 | a collection moved out from under a parent granted to everyone                   | its `everyone` entries                                                           |
 | `public` revoked on a collection                                                 | its `public` entries                                                             |
 | `public` dropped from a repository's audience grants                             | its `public` entries, and those of each branch that takes its readers            |
+| the org's public grants turned off                                               | every `public` entry of the places the org's public grants reach                 |
 | a code namespace no longer org-readable                                          | its `org_readable` entries                                                       |
 | `public` granted on the target, or added to its repository's audience grants     | the target's `everyone` and `org_readable` entries                               |
 | `public` granted on every namespace of a working target's default label          | the target's `everyone` and `org_readable` entries                               |
+| the org's public grants turned on                                                | the `everyone` and `org_readable` entries of each target the public then reaches |
 | the target's default label narrowed                                              | its `default_label` entries for the names it left out                            |
 | the target made a working namespace whose whole default label the public reaches | the target's `everyone` and `org_readable` entries                               |
 | the removed namespace erased                                                     | every entry of the earlier incarnation                                           |
@@ -1082,7 +1084,10 @@ The same rule over the primitives before and after a change (`label_scope.with_c
 `public`, the dry run of a grant to `public`, whose confirm hashes the entries
 (`lapse_entries`), the default label's dry run, and `code.repo.set_access`'s dry run of
 a change that adds or drops `public` in a repository's audience grants, over the
-repository and each branch that takes its readers. A preview reads the summary entries
+repository and each branch that takes its readers. Unlike those, the org's public grants
+switch (`org.set_public_grants`) has no dry run and reads no `lapse_preview`: the
+confirm the dashboard asks before turning it on or off warns instead that labels resting
+on what the public reads may apply again. A preview reads the summary entries
 that name the namespaces the change reaches, or those of the targets it changes, at most
 `ENTRIES_READ_MAX` (100,000) or one more than `label_removals_max`, the larger. A read
 that meets the bound logs the org and refuses 503 rather than undercount; only an org

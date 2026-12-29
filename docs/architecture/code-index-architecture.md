@@ -664,7 +664,7 @@ graded:
 | Confidence | Rule                                                                    |
 | ---------- | ----------------------------------------------------------------------- |
 | 1.0        | Unique definition in the same file                                      |
-| 0.9        | Typed receiver or verified static call on an imported Java class        |
+| 0.9        | Typed receiver, verified Java static call or verified Rust module call  |
 | 0.8        | Method of the enclosing class                                           |
 | 0.6        | Unique match in the repository-wide symbol name table                   |
 | none       | Ambiguous or unknown: no edge; recorded in `code_call_sites_unresolved` |
@@ -709,6 +709,22 @@ The check probes up to nine exact paths per class in the pinned Git tree. A comp
 Java, Kotlin or Scala file or an incomplete probe leaves the original grade in place.
 The cache holds method ids by revision.
 
+For Rust, ingest can raise a 0.6 call to 0.9 in two cases. In `src/lib.rs`,
+`mod checks;` can bind `checks::valid(x)`. In a direct child module,
+`use crate::checks::valid;` can bind `valid(x)`. A grouped import can name
+the same function. The check requires one call site, plain module declarations
+in the library root and a matching public free function in `src/checks.rs`.
+The function's argument count, symbol id, path and span must agree with
+the syntax and the live parser row. A possible shadow, conditional declaration,
+inner attribute on the caller, implementation or target, competing module layout
+or missing Git revision leaves the call at 0.6.
+Pull request overlays lack this pinned sibling proof.
+
+Each caller up to 128 KiB checks at most 64 candidate sites and three target
+modules. One Git probe checks up to ten paths. Ingest reads up to four sibling
+files of at most 64 KiB each and checks owners in one indexed lookup.
+The Rust lane uses the targeted backfill above.
+
 `code.callers` and `code.impact` expand a method to its base declarations through
 indexed `overrides` edges or a bounded `inherits` walk from its class. A matching
 method name or signature on an unrelated class does not establish virtual dispatch.
@@ -732,12 +748,18 @@ Loom follows live `includes` edges back to importers of each changed file. This 
 an importer after a body-only edit. A changed JVM source also triggers one lookup for
 the Java file of the same name in the corresponding source root. Java calls keep their
 original grade when the possible owners would require different reverse lookups.
-With dependent repair on, an unresolved Java call whose name gains a definition goes
-through the parser so it can check the import and overloads.
+A Rust call checked through a named `crate::` import records an `includes` edge
+to `src/lib.rs` when the pinned tree contains the caller and the indexed root.
+That dependency survives a failed binding check so a later module edit can
+restore the call's grade.
+A change to `src/checks/mod.rs` checks importers of both `src/checks.rs` and the
+library root. A change to `src/main.rs` also checks importers of the library root.
+With dependent repair on, unresolved calls in Java and eligible Rust files go
+through the parser when a definition appears so it can check the import.
 
 Reverse lookups cannot find an import that never resolved to a file. If the first pass
 or the cached path list missed the owner, run `loom code backfill --paths-file` on the
-Java callers after the owner is indexed.
+Java or Rust callers after the owner is indexed.
 
 `server/code/app/index/dependent_pages.py` looks up the paths of live edges for up to 1,000
 targets at a time. The ambiguous targets, every definition of a name the commit adds that

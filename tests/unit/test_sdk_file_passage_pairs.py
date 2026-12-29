@@ -9,9 +9,11 @@ from hashlib import sha256
 import pytest
 from loom import file_linked_preview as preview
 from loom.file_passage_links import Link, Links
-from loom.file_passage_pairs import select
+from loom.file_passage_pairs import Evidence, select
 from loom.file_passage_terms import Document
 from loom.file_passages import Layout, Match, _score
+
+from tests.unit.test_sdk_file_handoffs import _REV, _catalog
 
 _A, _B, _C = "a.py", "b.py", "c.py"
 _SAVE = sha256(b"save").digest()
@@ -26,6 +28,13 @@ def _rank(a: float, b: float, c: float) -> list[Match]:
         for p, s in ((_A, a), (_B, b), (_C, c))
     ]
     return sorted(rows, key=lambda m: (-m.score, m.path))
+
+
+def _action_rank(word: bytes, scores: tuple[int, int, int]) -> list[Match]:
+    rows = _rank(*scores)
+    rows[0] = replace(rows[0], local=1, code_terms=frozenset({word}))
+    rows[1] = replace(rows[1], local=2, code_terms=frozenset({word, _SHARED}))
+    return rows
 
 
 def _call(source: str, target: str, symbol: bytes) -> Link:
@@ -305,6 +314,7 @@ def test_shared_words_in_a_comment_cannot_repeat_an_executable_match() -> None:
     doc = Document(_A, layout, {_SAVE: (0, 4, 8), _SEND: (1, 5, 9)}, b"", bytes(6))
     match = _score(doc, {_SAVE: 1.0, _SEND: 1.0}, code_only=False)
     assert match.local == 2
+    assert match.code_terms == frozenset({_SAVE, _SEND})
     assert match.supported == frozenset({0, 3, 4})
     assert match.windows[1] > 0 and match.windows[2] > 0
 
@@ -320,6 +330,81 @@ def test_a_distant_second_action_cannot_pull_in_an_unrelated_caller() -> None:
     assert select(whole, left, right, whole, _TERMS, _links(edge)) == (_A,)
     right[0] = replace(right[0], windows={0: 5, 8: 10})
     assert not select(whole, left, right, whole, _TERMS, _links(edge))
+
+
+@pytest.mark.parametrize("target,caller", [(_A, _B), (_B, _A)])
+def test_a_caller_matching_only_elsewhere_cannot_veto_a_coherent_target(
+    target: str, caller: str
+) -> None:
+    def hit(path: str, score: float, start: int, *words: bytes, at_call: float = 0) -> Match:
+        windows = {start: score}
+        if at_call:
+            windows[0] = at_call
+        return Match(
+            path,
+            score,
+            len(words),
+            windows,
+            supported=frozenset({start}),
+            code_terms=frozenset(words),
+        )
+
+    symptom = sha256(b"retry").digest()
+    edge = _call(caller, target, sha256(b"process").digest())
+    # The report matches the definition. Both actions occur together farther
+    # down in the same file. The caller's strongest passages all miss the call.
+    whole = [
+        hit(target, 10, 0, symptom, _SAVE),
+        hit(caller, 6, 2, symptom, _SAVE, _SHARED, at_call=5),
+    ]
+    left = [hit(target, 10, 4, _SAVE, _SHARED), hit(caller, 5, 2, _SAVE, _SHARED)]
+    right = [hit(caller, 10, 7, _SEND, _SHARED, at_call=5), hit(target, 6, 4, _SEND)]
+    links = _links(edge)
+    caller_doc = Document(
+        caller, Layout((1,), b"\x01", frozenset()), {symptom: (0,)}, b"", bytes(1)
+    )
+    evidence = Evidence((caller_doc,), {symptom, _SAVE, _SEND, _SHARED})
+    assert select(whole, left, right, whole, _TERMS, links, evidence=evidence) == (target,)
+    assert select(whole, right, left, whole, _TERMS[::-1], links, evidence=evidence) == (target,)
+    assert not select(
+        whole,
+        left,
+        right,
+        whole,
+        _TERMS,
+        _links(_call(target, caller, edge.symbol)),
+        evidence=evidence,
+    )
+    assert not select(whole, left, right, whole, _TERMS, links)
+    novel = sha256(b"retry_elsewhere").digest()
+    unique = replace(caller_doc, positions={novel: (0,)})
+    assert not select(
+        whole, left, right, whole, _TERMS, links, evidence=Evidence((unique,), {novel})
+    )
+    tied_report = [whole[0], replace(whole[1], score=10)]
+    assert not select(whole, left, right, tied_report, _TERMS, links, evidence=evidence)
+    nearby = [whole[0], hit(caller, 6, 0, symptom, _SEND)]
+    assert not select(nearby, left, right, whole, _TERMS, links, evidence=evidence)
+
+    # A match on another link, even in the opposite direction, still counts.
+    other = _call(target, caller, sha256(b"prepare").digest())
+    sites = ((7, 8),)
+    other = replace(other, left=sites, right=sites)
+    assert not select(whole, left, right, whole, _TERMS, _links(edge, other), evidence=evidence)
+    separate = [right[0], hit(target, 6, 6, _SEND)]
+    assert not select(whole, left, separate, whole, _TERMS, links, evidence=evidence)
+    shared = [right[0], hit(target, 6, 4, _SHARED)]
+    assert not select(whole, left, shared, whole, _TERMS, links, evidence=evidence)
+    away = [hit(target, 10, 5, symptom, _SAVE, at_call=8), whole[1]]
+    assert not select(away, left, right, whole, _TERMS, links, evidence=evidence)
+    tied = [replace(right[0], windows={0: 6, 7: 10}), right[1]]
+    assert not select(whole, left, tied, whole, _TERMS, links, evidence=evidence)
+
+    # Another plausible partner makes the single-file answer ambiguous.
+    whole.append(hit(_C, 6, 1, symptom, _SEND))
+    left.insert(1, hit(_C, 9, 1, _SAVE))
+    right.insert(1, hit(_C, 8, 1, _SEND))
+    assert not select(whole, left, right, whole, _TERMS, links, evidence=evidence)
 
 
 @pytest.mark.parametrize("peak", [3.0, 3.0000000000000004])
@@ -367,3 +452,85 @@ def test_a_stronger_state_link_does_not_hide_an_incoming_call(reverse: bool) -> 
     assert select(
         whole, left, right, whole, _TERMS, _links(state, replace(caller, weight=0.1))
     ) == (_A,)
+
+
+def test_a_repeated_subject_at_the_call_does_not_explain_either_action() -> None:
+    files = {
+        "lib/front.py": "from .send import process\n\ndef retry(parcel):\n    return process(parcel)\n",
+        "lib/send.py": (
+            "def process(data):\n"
+            "    if duplicate(data):\n"
+            "        raise ValueError()\n"
+            "    archive(data)\n"
+            "    return publish(data)\n"
+        ),
+        **{f"lib/other{n}.py": f"def routine{n}(): return {n}\n" for n in range(3)},
+    }
+    sources = _catalog(files).with_sources(files, expected_commit=_REV)
+    assert sources is not None
+    ask = (
+        "We get duplicate notifications after a retry. "
+        "Where does it archive the parcel and how does it publish the parcel?"
+    )
+    assert sources.shortlist(ask, expected_commit=_REV) == ("lib/send.py",)
+
+
+def test_one_term_per_question_cannot_settle_a_choice_against_an_incoming_call() -> None:
+    whole = _rank(10, 6, 1)
+    left, right = _action_rank(_SAVE, (10, 7, 0)), _action_rank(_SEND, (10, 7, 0))
+    caller = _links(_call(_B, _A, _SHARED))
+    outgoing = _links(_call(_A, _B, _SHARED))
+    assert not select(whole, left, right, whole, _TERMS, caller)
+    assert select(whole, left, right, whole, _TERMS, outgoing) == (_A,)
+    assert select(whole, left, right, _rank(9, 0, 2), _TERMS, caller) == (_A,)
+    # Either question can match only the shared subject.
+    for action in (left, right):
+        original = action[1]
+        action[1] = replace(original, local=1, code_terms=frozenset({_SHARED}))
+        assert select(whole, left, right, whole, _TERMS, caller) == (_A,)
+        action[1] = original
+    # A comment matching one question does not support both actions in code.
+    original = right[1]
+    right[1] = replace(original, local=0, code_terms=frozenset(), supported=frozenset())
+    assert select(whole, left, right, whole, _TERMS, caller) == (_A,)
+    right[1] = original
+    left[0] = replace(left[0], local=2, code_terms=_TERMS[0])
+    assert select(whole, left, right, whole, _TERMS, caller) == (_A,)
+
+
+@pytest.mark.parametrize("lead", [_A, _C])
+def test_a_shared_passage_needs_a_comparable_witness_at_the_call(lead: str) -> None:
+    scores = (10, 7, 0) if lead == _A else (0, 7, 10)
+    whole = _rank(*scores)
+    left, right = _action_rank(_SAVE, scores), _action_rank(_SEND, scores)
+    whole[1] = replace(whole[1], windows={2: 7}, supported=frozenset({2}))
+    edge = _call(_B, lead, _SHARED)
+    site = ((2, 4),)
+    calls = _links(replace(edge, left=site) if edge.from_left else replace(edge, right=site))
+    # One question has only a weaker match at the call. The winning terms
+    # occur in another routine, even though the whole file scores well.
+    left[1] = replace(left[1], windows={2: 5, 7: 7}, supported=frozenset({7}))
+    right[1] = replace(right[1], windows={2: 7}, supported=frozenset({2}))
+    assert select(whole, left, right, whole, _TERMS, calls) == (lead,)
+    # Two windows overlap the call. Only one has to support both questions.
+    left[1] = replace(left[1], windows={2: 5, 3: 7}, supported=frozenset({3}))
+    assert select(whole, left, right, whole, _TERMS, calls) == (lead,)
+    left[1] = replace(left[1], supported=frozenset({2, 3}))
+    assert not select(whole, left, right, whole, _TERMS, calls)
+
+
+@pytest.mark.parametrize("topic", ["transfer", "invoice transfer"])
+def test_a_call_site_can_contain_the_only_send_even_when_another_passage_wins(topic: str) -> None:
+    files = {
+        "lib/outbox.py": "from .incoming import process\nfrom . import gateway\n\ndef retry(data):\n    return gateway.send(process(data))\n"
+        + "\n" * 17
+        + "def archive_logs(logs):\n    return gateway.archive(logs)\n"
+        + "\n" * 17
+        + "def send_receipt(receipt):\n    if receipt:\n        return gateway.send(receipt)\n",
+        "lib/incoming.py": "from .store import archive_invoice, MissingReceipt\n\ndef process(original_invoice):\n    if original_invoice:\n        archive_invoice(original_invoice)\n    receipt = original_invoice.receipt()\n    if not receipt or receipt.expired:\n        raise MissingReceipt()\n    return receipt\n",
+        **{f"lib/other{n}.py": f"def routine{n}(): return {n}\n" for n in range(3)},
+    }
+    sources = _catalog(files).with_sources(files, expected_commit=_REV)
+    assert sources
+    query = f"We had to retry a stalled {topic}. Where does it archive the original invoice? How does it send the receipt?"
+    assert not sources.shortlist(query, expected_commit=_REV)

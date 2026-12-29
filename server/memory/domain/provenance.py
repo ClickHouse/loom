@@ -31,6 +31,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Final, Literal, NamedTuple, TypeGuard, get_args
 
+from server.core.document_formats import MAIL_FORMAT
 from server.core.errors import ValidationError
 from server.core.ifc import UNKNOWN, UNTRUSTED_CLASSES, copied_class
 from server.memory.domain.delete_marks import AMEND_TRACE, trace_body
@@ -476,17 +477,24 @@ def is_okf_trace(source_trace: str | None) -> bool:
     return trace_body(source_trace).startswith(OKF_TRACE_PREFIX)
 
 
+# The formats a file is ingested as whose text is other people's words as received, never
+# the uploader's own statement: a mail upload's threads hold every sender's messages.
+IMPORTED_FORMATS: Final[frozenset[str]] = frozenset({MAIL_FORMAT})
+
+
 def source_class_for(
     *,
     default: str,
     requested: str | None = None,
     source_trace: str = "",
+    ingested_format: str = "",
 ) -> str:
     """Decide the stored class for one write.
 
     Precedence: a caller-declared downgrade (`external` / `imported` / `derived`) wins;
-    then the class the source_trace convention implies; then the operation's
-    default. Any other requested value is a 422 — the body may not promote.
+    then the class the source_trace convention implies; then `imported` for a file
+    ingested as one of `IMPORTED_FORMATS`; then the operation's default. Any other
+    requested value is a 422 — the body may not promote.
     """
     req = (requested or "").strip()
     if req:
@@ -501,6 +509,8 @@ def source_class_for(
     implied = class_from_trace(source_trace)
     if implied:
         return implied
+    if ingested_format in IMPORTED_FORMATS:
+        return "imported"
     if default not in SOURCE_CLASSES:
         raise ValueError(f"bad default source_class {default!r}")
     return default

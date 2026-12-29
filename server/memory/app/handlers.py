@@ -866,7 +866,10 @@ async def handle_memory_get(
     with own_write_reads():  # the value a set/update just wrote
         out = await _handle_memory_get(input, fallback_at_once=fallback_at_once)
     out._projection = keep
-    if out.found and not out.unchanged:  # an unchanged poll exposes no body
+    # An unchanged poll exposes no body. A per-item decision is recorded in no exposure
+    # row, since the namespace's admins read the ledger's counts, and its item's list may
+    # leave them out.
+    if out.found and not out.unchanged and out.access != decision_mirror.PER_ITEM:
         from server.memory.app.query import _record_read_exposure
 
         _record_read_exposure("memory.get", input, [input.memory_key])

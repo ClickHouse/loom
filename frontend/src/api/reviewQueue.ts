@@ -19,9 +19,18 @@ import type { LowConfidenceSpan } from "../lib/discussion";
 import type { WorklistEntry } from "./assistant";
 
 /** What a decision waits for, as the queue's `kind` filter names it: a pending proposed
- *  revision, a mined decision no person confirmed, an owner or decision maker no person
- *  confirmed, or an open decision whose owner left (listed only under that filter). */
-export type ReviewKind = "proposed_revision" | "unconfirmed" | "people_lead" | "owner_inactive";
+ *  revision, a kept version re-derived from the collection's other sources when its
+ *  source stopped being read by the whole collection, a mined decision no person
+ *  confirmed, an owner or decision maker no person confirmed, or an open decision whose
+ *  owner left (listed only under that filter). */
+export type ReviewKind = "proposed_revision" | "returned" | "unconfirmed" | "people_lead" | "owner_inactive";
+
+/** Who had confirmed a version a narrowing re-derived: the actor, as the review history
+ *  names it ("" when it was kept for another reason), and whether it was you. */
+export interface ReturnedOut {
+  confirmed_by: string;
+  by_you: boolean;
+}
 
 /** The item a queued decision was mined from. Its title, topic and link are '' when the
  *  caller may not read the document's namespace. */
@@ -82,6 +91,9 @@ export interface QueueRow extends DecisionPeople {
   kinds?: string[];
   /** The pending proposed revision, while `kinds` holds `proposed_revision`. */
   proposed_revision?: DecisionProposedRevision | null;
+  /** While `kinds` holds `returned`: who had confirmed the version re-derived. Absent from
+   *  an older server. */
+  returned?: ReturnedOut | null;
 }
 
 export interface ReviewQueuePage {

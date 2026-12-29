@@ -1,6 +1,8 @@
 """decision.review_queue: the decisions of a namespace that wait for a reviewer, newest
 first, each with every kind it waits for (`review_state.REVIEW_KINDS`): a pending proposed
-revision, a mined decision of any origin no person confirmed, an owner or decision maker
+revision, a version a narrowing stated again from the collection's sources while the kept
+text moved to a decision of the mirror (`returned`, at every date, with who had confirmed
+it), a mined decision of any origin no person confirmed, an owner or decision maker
 no person confirmed, and to a writer an open decision whose owner left, which only
 `kind` owner_inactive lists; and with `marked_wrong` the decisions whose mark stands,
 newest mark first (docs/features/tasks-and-decisions.md, "Review queue").
@@ -15,8 +17,9 @@ edge, which it is served by, falls outside the filters the page applied to the e
 lists it by, so a page can be short and `total` is an upper bound. A row's kinds are every
 one its reads find, whatever the filter. The records and the heads are what a row's state
 and actions are judged on, so a failed read of either fails the request; a failed read of
-the items' facts, of the caller's roles or of the turns around a quote serves the rows
-without what it decides, named in `degraded`.
+the items' facts, of the caller's roles, of the turns around a quote or of the memory
+versions that name who confirmed a `returned` version serves the rows without what it
+decides, named in `degraded`.
 
 A decision whose remaining sources are stating a version again after a privacy removal
 leaves every view and count but its `memory_key` filter, which lists it with every review
@@ -32,7 +35,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any, Final, NamedTuple, cast
@@ -60,6 +63,7 @@ from server.memory.api.models_decision import (
     QueueItem,
     QueueQuote,
     QueueRow,
+    ReturnedOut,
 )
 from server.memory.api.models_trust import Origin, QuoteOut
 from server.memory.app import decision_owners
@@ -101,10 +105,10 @@ from server.memory.app.provenance import deciding_actor
 from server.memory.domain import trust
 from server.memory.domain.decision_people import People, PeopleAddresses, key_tags
 from server.memory.domain.lineage import (
-    EXTRACTOR_AGENT,
     LineageEdge,
     MemoryKey,
     Quote,
+    extractor_key,
     parse_citation,
 )
 from server.memory.domain.review_copy import OPEN_TO_REVIEW
@@ -112,6 +116,7 @@ from server.memory.domain.review_state import (
     DEFAULT_KINDS,
     HASHED_ACTIONS,
     MINED_ORIGINS,
+    PERSON_ACTIONS,
     SENSITIVE,
     WRITER_REQUIRED,
     Confirmation,
@@ -119,6 +124,7 @@ from server.memory.domain.review_state import (
     RowFacts,
     adopted,
     derive_confirmation,
+    live_reviews,
     own_standing,
     people_lead,
     row_kinds,
@@ -126,11 +132,16 @@ from server.memory.domain.review_state import (
     unconfirmed_kind,
 )
 from server.memory.domain.use_guidance import UseGuidance
-from server.memory.store import decision_proposals, decision_reviews, decision_sources
+from server.memory.store import (
+    decision_proposals,
+    decision_rederivations,
+    decision_reviews,
+    decision_sources,
+)
 from server.memory.store import review_queue as store
 from server.memory.store.decision_proposals import Proposal
 from server.memory.store.reads import heads_by_ids
-from server.memory.store.records import active_decision_records
+from server.memory.store.records import active_decision_records, writer_versions
 from server.memory.store.rows import MemoryRow
 from server.observability import degradations
 from server.observability.budgets import request_time_left_s
@@ -190,6 +201,9 @@ class _Kept:
     page_item: DocAddress | None = None  # the item S-Q1 listed it by
     kinds: tuple[str, ...] = ()  # what it waits for, the first the one its row names
     proposal: Proposal | None = None  # its pending proposed revision
+    # The memory versions that held the words of its active version before a narrowing
+    # stated it again (`returned`); () for any other row.
+    held_versions: tuple[int, ...] = ()
 
     @property
     def high(self) -> bool:
@@ -241,6 +255,9 @@ class _Context(NamedTuple):
     # refused, read under the `memory_key` filter alone: every other view leaves them
     # out. None when that read failed, which leaves the rows it lists without actions.
     rederiving: frozenset[str] | None
+    # memory_id -> the content hashes its active version stated before a narrowing stated
+    # it again (`_confirmed_hashes`), for a `returned` row; none when that read failed
+    confirmed_hashes: Mapping[str, frozenset[str]]
 
 
 class _Position(NamedTuple):
@@ -423,12 +440,13 @@ async def _waiting_rows(
     keys: Sequence[store.QueueKey],
 ) -> list[QueueRow]:
     """The served rows of a waiting page: one round of keyed reads, the rows whose reads
-    still find a kind the page listed them for, each with every kind they find, then the
-    turns around their quotes and the documents of their proposed revisions. The page
-    selected and counted its rows by the edge it lists them by; a row is served by the
-    edge that speaks for it, so `origin`, `has_check_flags` and `participant_mine` are
-    judged again on that edge, and a row that edge leaves out is dropped, as a settled
-    one is."""
+    still find a kind the page listed them for, each with every kind they find whatever
+    kind the page listed it for (`returned` from the narrowings' rows that stated their
+    active records again), then the turns around their quotes and the documents of their
+    proposed revisions. The page selected and counted its rows by the edge it lists them
+    by; a row is served by the edge that speaks for it, so `origin`, `has_check_flags` and
+    `participant_mine` are judged again on that edge, and a row that edge leaves out is
+    dropped, as a settled one is."""
     org, ns = input.org, input.namespace
     cited: dict[str, set[str]] = {}
     for k in keys:
@@ -436,9 +454,10 @@ async def _waiting_rows(
             cited.setdefault(k.doc_namespace, set()).add(k.source_uri)
     mids = [k.memory_id for k in keys]
     names = [k.memory_key for k in keys]
-    (edges, heads, parts, read), (docs, grants, pending) = await asyncio.gather(
+    mined_keys = [extractor_key(ns, key) for key in names]
+    (edges, heads, parts, read), (docs, grants, pending, restated) = await asyncio.gather(
         asyncio.gather(
-            decision_sources.edges_of_decisions(org, [_mined_key(ns, key) for key in names]),
+            decision_sources.edges_of_decisions(org, mined_keys),
             heads_by_ids(org, ns, mids),
             _statement_parts(org, ns, names),
             decision_reviews.records_of(org, [(ns, mid) for mid in mids]),
@@ -447,6 +466,7 @@ async def _waiting_rows(
             _documents(org, ns, cited),
             _grants(org, ns),
             decision_proposals.pending_of(org, ns, names),
+            decision_rederivations.returned_of(org, mined_keys),
         ),
     )
     # An owner who left is named only to a writer, who settles it, as memory.get names it.
@@ -458,7 +478,7 @@ async def _waiting_rows(
     kept: list[_Kept] = []
     for k in keys:
         head = heads.get(k.memory_id)
-        mined = _mined_key(ns, k.memory_key)
+        mined = extractor_key(ns, k.memory_key)
         key_edges = edges.get(mined, [])
         if head is None or head.status != "active" or _purge_pending(key_edges):
             continue
@@ -489,7 +509,15 @@ async def _waiting_rows(
             continue
         proposal = _proposal_of(head, pending)
         held = parts.get(_writer(head))
-        row.kinds = _row_kinds(row, origin, held, proposal, owner_left=k.memory_id in left)
+        active = held.active if held is not None else None
+        # The memory versions that held its active version's words before a narrowing
+        # stated it again; None for a version no narrowing stated again.
+        before = restated.get(mined, {}).get(active.record_id) if active is not None else None
+        returned = before is not None
+        row.kinds = _row_kinds(
+            row, origin, held, proposal, owner_left=k.memory_id in left, returned=returned
+        )
+        row.held_versions = before or ()
         if set(k.kinds).isdisjoint(row.kinds):
             continue  # settled since the page was read
         if input.needs_evidence not in (None, row.confirmation.needs_evidence):
@@ -516,17 +544,39 @@ def _proposal_of(head: MemoryRow, pending: Mapping[str, list[Proposal]]) -> Prop
 
 
 def _row_kinds(
-    row: _Kept, origin: str, parts: _Parts | None, proposal: Proposal | None, *, owner_left: bool
+    row: _Kept,
+    origin: str,
+    parts: _Parts | None,
+    proposal: Proposal | None,
+    *,
+    owner_left: bool,
+    returned: bool = False,
 ) -> tuple[str, ...]:
     """Every kind the reads find the decision waiting for, whatever kind the page asked
-    for, as memory.get names them: a pending proposal, a mined decision its records read
-    unconfirmed, a people lead on its active record, an owner who left (`owner_left`)."""
+    for, as memory.get names them but for `returned`, the queue's alone, since memory.get
+    reads no re-derivation row: a pending proposal, an active version a narrowing stated
+    again (`returned`) that its records read unconfirmed, a mined decision its records
+    read unconfirmed, a people lead on its active record, an owner who left
+    (`owner_left`)."""
     return row_kinds(
         unconfirmed=unconfirmed_kind(origin, row.confirmation.state) != "",
         lead=people_lead(parts.people if parts is not None else None),
         proposed=proposal is not None,
         owner_inactive=owner_left,
+        returned=returned and row.confirmation.state == "unconfirmed",
     )
+
+
+def _returned(records: Sequence[ReviewRecord], hashes: Collection[str], caller: str) -> ReturnedOut:
+    """Who had confirmed or corrected the version a narrowing stated again: the newest
+    standing confirmation or correction made at content that version stated before
+    (`hashes`), never one of another version; '' when none stands, the version kept for
+    another reason, or its content could not be read."""
+    stood = [
+        r for r in live_reviews(records) if r.action in PERSON_ACTIONS and r.sha256_after in hashes
+    ]
+    actor = stood[-1].actor if stood else ""
+    return ReturnedOut(confirmed_by=actor, by_you=bool(actor) and actor == caller)
 
 
 def _mine(
@@ -596,7 +646,7 @@ async def _marked_rows(
         r.cite = parse_citation(r.head.source_resource_id or "")
         if r.cite is not None:
             cited.setdefault(r.cite[0], set()).update(r.cite[1])
-    keys: list[MemoryKey] = [_mined_key(ns, r.head.memory_key) for r in mined]
+    keys: list[MemoryKey] = [extractor_key(ns, r.head.memory_key) for r in mined]
     edges, parts, docs, grants = await asyncio.gather(
         decision_sources.edges_of_decisions(org, keys),
         _statement_parts(org, ns, [r.head.memory_key for r in kept]),
@@ -605,7 +655,7 @@ async def _marked_rows(
     )
     versions = await edge_versions(org, edges, _active(ns, parts))
     for r in mined:
-        mid, key = str(r.head.memory_id), _mined_key(ns, r.head.memory_key)
+        mid, key = str(r.head.memory_id), extractor_key(ns, r.head.memory_key)
         r.edge = versions.edge(mid, key, edges.get(key, []))
         r.stating = versions.edge(mid, key, edges.get(key, []), stated=True)
         # A mined decision is never `recorded`, edge or none.
@@ -615,10 +665,6 @@ async def _marked_rows(
     speaking = [r.edge for r in shown if r.edge is not None]
     quoted = await speaking_documents(org, speaking, cited, docs, {ns}, for_emails=True)
     return await _served(input, caller, ids, shown, quoted, parts, grants, {})
-
-
-def _mined_key(namespace: str, memory_key: str) -> MemoryKey:
-    return (namespace, EXTRACTOR_AGENT, "-", "-", memory_key)
 
 
 def _active(namespace: str, parts: Mapping[_Writer, _Parts]) -> dict[MemoryKey, str]:
@@ -773,7 +819,8 @@ async def _served(
             people[mid] = part.people
     left = request_time_left_s(_OP)
     guided = min(GUIDANCE_TIMEOUT_S, left)
-    (maps, texts), guidance, addresses, rederiving = await asyncio.gather(
+    returned = [r for r in kept if "returned" in r.kinds]
+    (maps, texts), guidance, addresses, rederiving, confirmed = await asyncio.gather(
         _turn_context(input.org, wanted) if wanted else skipped(({}, {})),
         decision_guidance(input.org, [r.head for r in kept], trusted, timeout_s=guided, op=_OP),
         served_addresses(
@@ -782,6 +829,9 @@ async def _served(
         rederiving_of(input.org, [r.head for r in kept])
         if input.memory_key
         else skipped(frozenset[str]()),
+        _confirmed_hashes(input.org, input.namespace, returned)
+        if returned
+        else skipped(dict[str, frozenset[str]]()),
     )
     ctx = _Context(
         caller,
@@ -798,8 +848,31 @@ async def _served(
         dict(zip(people, addresses, strict=True)),
         revisions,
         rederiving,
+        confirmed,
     )
     return [_queue_row(r, ctx, include_quotes=input.include_quotes) for r in kept]
+
+
+async def _confirmed_hashes(
+    org: str, namespace: str, rows: Sequence[_Kept]
+) -> dict[str, frozenset[str]]:
+    """memory_id -> the content hashes of the memory versions that held the words of each
+    of `rows`' active version before a narrowing stated it again (`_Kept.held_versions`):
+    what a person who confirmed that version confirmed. One read of the rows' keys'
+    versions; none, named in `degraded`, when it fails, so each row names no confirmer."""
+    try:
+        versions = await writer_versions(org, namespace, {_writer(r.head) for r in rows})
+    except Exception as e:  # noqa: BLE001 — a row without its confirmer is still a row to review
+        degradations.partial("decision_trust", "confirmer_unread", e)
+        return {}
+    out: dict[str, frozenset[str]] = {}
+    for r in rows:
+        held = set(r.held_versions)
+        stated = versions.get(_writer(r.head), [])
+        out[str(r.head.memory_id)] = frozenset(
+            v.content_sha256 for v in stated if v.version in held
+        )
+    return out
 
 
 def _facts_of(r: _Kept, docs: CitedDocs) -> _Facts:
@@ -870,6 +943,9 @@ def _queue_row(r: _Kept, ctx: _Context, *, include_quotes: bool) -> QueueRow:
         use_guidance=ctx.guidance.get(mid),
         kind=r.kinds[0] if r.kinds else "",
         kinds=list(r.kinds),
+        returned=_returned(r.records, ctx.confirmed_hashes.get(mid, frozenset()), ctx.caller)
+        if "returned" in r.kinds
+        else None,
     )
     if not high:  # a high decision's people are its words, blanked as its outcome is
         row.set_people(parts.people, ctx.addresses.get(mid))

@@ -1027,3 +1027,145 @@ async def test_an_unread_rule_refuses_the_proposers_batch(
     with over_http():
         [theirs] = await bench.decide("accept", {"theirs": _BOTH["theirs"]})
     assert theirs.decided and rule.asked == 1
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    "case", ["usual", "regraded", "scheduled", "bounded", "ambiguous", "untagged"]
+)
+async def test_graded_copy_is_published_once_across_member_keys(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Exercise grouping, reading and committing the exact row on the memory table."""
+    from contextlib import nullcontext
+    from unittest.mock import AsyncMock
+
+    from server.core.ch import sequential_reads_active
+    from server.memory.app import team_promotion as team
+    from server.memory.domain.delete_marks import copy_rule_trace
+
+    single = case in ("ambiguous", "untagged")
+    policy = pp.ProposalPolicy(
+        promotion=pp.TeamPromotion(
+            key_prefix="tips/", topic="lesson", min_contributors=1 if single else 2
+        )
+    )
+    keys = ["tips/a", "tips/b", "tips/c", "tips/d"]
+    consent = set()
+    for n, key in enumerate(keys, 1):
+        if single and n in (2, 4):
+            continue
+        origin = copy_rule_trace(f"member-{n}", 1)
+        consent.add((origin, f"notes-{n}", f"member-{n}"))
+        value = "Check replica lag before the rollout." if n <= 2 else "Check the replica queue."
+        row = _row(n, key, value, actor=f"human:member-{n}").replace("'a',", "'-',", 1)
+        await bench.ch.execute(
+            f"INSERT INTO loom.memory ({_COLUMNS}, memory_type, tags, source_trace, "
+            "cross_promoted_from_namespace, cross_promoted_from_memory_id) VALUES "
+            f"{row[:-1]}, 'semantic', ['share-with-team','auto-publish','lesson'], "
+            f"'{origin}', 'notes-{n}', '{_id(n + 20)}')"
+        )
+    no_text_history(monkeypatch)
+    grades = {k: p.GradedCounts(passes=2) for k in keys}
+    reads = []
+
+    async def read_grades(*args: Any, **kwargs: Any) -> dict[str, p.GradedCounts]:
+        # A replica could still show a pass after a run was regraded as a failure.
+        assert sequential_reads_active()
+        reads.append({k: kwargs["floors"][k] for k in args[3]})
+        if case == "regraded" and len(reads) == 2:
+            return {keys[0]: p.GradedCounts(passes=1, fails=1)}
+        return {k: grades[k] for k in args[3]}
+
+    async def permitted(*args: Any) -> bool:
+        # A change to the team's mode must also reach the final permission check.
+        assert sequential_reads_active()
+        return True
+
+    monkeypatch.setattr(p, "policy_for", AsyncMock(return_value=policy))
+    monkeypatch.setattr(p, "graded_counts", read_grades)
+    monkeypatch.setattr(team, "permitted", permitted)
+
+    monkeypatch.setattr(team.leases, "holding", lambda *a, **kw: nullcontext(True))
+    monkeypatch.setattr(team, "_consents", AsyncMock(return_value=consent))
+    # A harm report on the second group must leave the first group eligible.
+    monkeypatch.setattr(team.usage, "usage_totals", AsyncMock(return_value={_id(4): (0, 1, 0)}))
+    if single or case in ("scheduled", "bounded"):
+        monkeypatch.setattr(team.settings, "memory_proposals_scan_cap", 2)
+    if case == "ambiguous":
+        # Another identity holds a pending proposal on the second key.
+        await bench.seed(_row(5, keys[2], "An unrelated proposal."))
+        assert await p.apply_policy(
+            "o", "n", publication_page={keys[0]: 1, keys[2]: 1}, ch=bench.ch
+        ) == [(keys[0], "accept", grades[keys[0]])]
+        heads = await bench.table()
+        assert heads[(keys[0], _id(1))][0] == "active"
+        for n in (3, 5):
+            assert heads[(keys[2], _id(n))] == ("proposed", 1)
+        return
+    if case in ("scheduled", "untagged"):
+        from server.core import ch
+        from server.memory.workers import curator as worker
+
+        monkeypatch.setattr(ch, "get_client", lambda: bench.ch)
+        monkeypatch.setattr(worker.store, "_default_client", lambda: bench.ch)
+        monkeypatch.setattr(worker.gates, "mode_on", AsyncMock(return_value=True))
+        if case == "untagged":
+            # An identical untagged copy holds its own group without using the other slot.
+            await bench.seed(_row(5, "tips/z", "Check replica lag before the rollout."))
+            assert await worker._publish("o", "n", 0) == (1, 0)
+            assert await worker._publish("o", "n", 0) == (0, 0)
+            assert bench.mirrored == [keys[2]]
+            assert (await bench.table())[(keys[0], _id(1))] == ("proposed", 1)
+            return
+        # The newer pair has a harm report. The next pass reaches the older pair.
+        published, offset = await worker._publish("o", "n", 0)
+        assert published == 0 and offset == 1
+        assert await worker._publish("o", "n", offset) == (1, 0)
+        assert (await bench.table())[(keys[0], _id(1))][0] == "active"
+        assert bench.mirrored == [keys[0]]
+        return
+    judged = [keys[0], keys[2]] if case == "bounded" else keys
+    decisions = await p.apply_policy("o", "n", judged, ch=bench.ch)
+    if case == "regraded":
+        assert decisions == [] and not bench.audits
+        assert reads[1] == {keys[0]: reads[0][keys[0]]}
+        assert (await bench.table())[(keys[0], _id(1))] == ("proposed", 1)
+        return
+    assert decisions == [(keys[0], "accept", grades[keys[0]])]
+    assert await p.apply_policy("o", "n", keys, ch=bench.ch) == []
+    heads = await bench.table()
+    assert heads[(keys[0], _id(1))][0] == "active"
+    for n in (2, 3, 4):
+        assert heads[(keys[n - 1], _id(n))] == ("proposed", 1)
+    assert bench.mirrored == [keys[0]] and bench.audits[0][0]["policy_accepted"]
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("status", ["proposed", "active", "rejected", "collision"])
+async def test_publication_rechecks_identical_copies_under_the_claim(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    """A second publisher may already have accepted a newly arrived earlier key."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from server.memory.app import team_promotion as team
+
+    value = "Check replica lag before the rollout."
+    digest = sha256_value(value)
+    await bench.seed(_row(1, "tips/b", value))
+    first = SimpleNamespace(memory_id=_id(1), memory_key="tips/b", content_sha256=digest)
+    selected = {"tips/b": [first]}
+    monkeypatch.setattr(team.leases, "holding", lambda *a, **kw: nullcontext(True))
+    monkeypatch.setattr(team, "permitted", AsyncMock(return_value=True))
+    monkeypatch.setattr(team, "_supported", AsyncMock(return_value={first.memory_id}))
+    async with team.publication("o", "n", selected, bench.ch) as guards:
+        assert guards == {}
+    if status == "collision":
+        await bench.seed(_row(2, "tips/b", "Different text.", user="member"))
+    else:
+        await bench.seed(_row(2, "tips/a", value, status=status))
+    async with team.publication("o", "n", selected, bench.ch) as guards:
+        assert guards is None
