@@ -53,6 +53,7 @@ from server.auth import (
     identity_index,
     jit,
     local_orgs,
+    machines,
     namespace_labels,
     namespace_rows,
     org_claims,
@@ -177,6 +178,7 @@ from server.knowledge.app import (
     audience_admission,
     copy_freshness,
     decision_strata,
+    document_state,
     findings,
     hold_release,
     item_check,
@@ -185,6 +187,7 @@ from server.knowledge.app import (
     recording_summaries,
     restore_reconcile,
     revocation_purge,
+    rolling_sweep,
     source_access,
     source_locate,
     source_search,
@@ -198,6 +201,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
+from server.knowledge.app.source_governance import PassReads
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.audience_admission import Binding, Enrolment
@@ -206,7 +210,7 @@ from server.knowledge.domain.item_links import ItemRef, Writer
 from server.knowledge.domain.legal_holds import EMPTY, HeldSet, held_params
 from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.source_controls import Controls
-from server.knowledge.domain.sources import GroupEvidence, KnowledgeSource
+from server.knowledge.domain.sources import MIRRORED_ACCESS, GroupEvidence, KnowledgeSource
 from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.domain.vector_copy import CopyRows
 from server.knowledge.store import (
@@ -280,6 +284,7 @@ from server.memory.app import (
     decision_current,
     decision_ends,
     decision_gates,
+    decision_lineage,
     decision_lineage_links,
     decision_lineage_write,
     decision_mirror,
@@ -2794,26 +2799,7 @@ async def _lineage_set(client: _SettingsRecorder) -> None:
 async def _unlinked(client: _SettingsRecorder) -> None:
     """Which decisions a mined document states run no `decided_in` from it yet, which a
     run compares with its link scopes again."""
-    edge = LineageEdge(
-        org="acme",
-        key=_DECISION,
-        doc_namespace="docs",
-        source_uri="design/retries.md",
-        memory_id="00000000-0000-0000-0000-0000000000d1",
-        section="",
-        doc_revision=1,
-        origin="document",
-        item_type="",
-        item_time=None,
-        quotes=(),
-        outcome_quote_sha256="",
-        check_flags=(),
-        state="live",
-        cause="",
-        kept_by="",
-        pass_id="",
-    )
-    await decision_lineage_links.unlinked("acme", _DECISION[0], {_DECISION[4]: edge})
+    await decision_lineage_links.unlinked("acme", _DECISION[0], {_DECISION[4]: _EDGE})
 
 
 async def _link_scopes(client: _SettingsRecorder) -> None:
@@ -2825,8 +2811,28 @@ async def _link_scopes(client: _SettingsRecorder) -> None:
 
 _LABEL_ITEM = LabelItem("acl-" + "a" * 24, "https://docs.example.com/a")
 
-# A mined decision of the extractor, and a document placing a candidate onto it.
+# A mined decision of the extractor, a live edge of it citing a document, and a document
+# placing a candidate onto it.
 _DECISION = ("team", "loom-decisions", "-", "-", "decision:" + "a" * 32)
+_EDGE = LineageEdge(
+    org="acme",
+    key=_DECISION,
+    doc_namespace="docs",
+    source_uri="design/retries.md",
+    memory_id="00000000-0000-0000-0000-0000000000d1",
+    section="",
+    doc_revision=1,
+    origin="document",
+    item_type="",
+    item_time=None,
+    quotes=(),
+    outcome_quote_sha256="",
+    check_flags=(),
+    state="live",
+    cause="",
+    kept_by="",
+    pass_id="",
+)
 _PLACING = decision_lineage_write.PlaceContext(
     org="acme",
     scope=scope_of("team"),
@@ -3114,6 +3120,114 @@ async def _audience_read_lists(client: _SettingsRecorder) -> None:
             bound_s=60,
             identities=known,
         )
+
+
+async def _rolling_pass_states(client: _SettingsRecorder) -> None:
+    """The rolling leg's read, once a pass, of its sources' sync states, which decide each
+    one's window and whether it is swept (`rolling_sweep.run_once`). The fleet gate and the
+    removed sources are stood in, and the pass starts past its deadline, so it sweeps
+    nothing. The one statement is checked to be the sync-state read by its text: the count
+    alone holds only because the unit suite stands in for the card read
+    (`catalog.read_cards`, `tests/unit/conftest.py`), and would pass for a pass that sent
+    the card read in its place."""
+    reads: Any = SimpleNamespace(active_sources=AsyncMock(return_value=[_ASSIGNED]))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(rolling_sweep, "get_client", lambda: client)
+        patch.setattr(machines, "fleet_at", AsyncMock(return_value=True))
+        patch.setattr(source_store, "removed_sources", AsyncMock(return_value=[]))
+        await rolling_sweep.run_once(stop_at=0.0, reads=reads)
+    states = f"SELECT state_key, state_value, detail FROM {source_store.STATE_TABLE} FINAL"
+    assert [sql.startswith(states) for sql, _ in client.sent] == [True], client.sent
+
+
+async def _rolling_homes(client: _SettingsRecorder) -> None:
+    """The rolling pass's read of the live mirror a mirrored source's copies live in
+    (`rolling_sweep._homed`): a mirror it misses leaves the source with no home, neither
+    swept nor counted overdue."""
+    src = KnowledgeSource("acme", "docs", "drive", "gdrive", "s3", access=MIRRORED_ACCESS)
+    assert await rolling_sweep._homed([src]) == [src]
+    assert len(client.sent) == 1 and "FROM loom.knowledge_mirrors FINAL" in client.sent[0][0]
+
+
+async def _rolling_heartbeats(client: _SettingsRecorder) -> None:
+    """The rolling leg's read of the older builds' heartbeats
+    (`rolling_sweep._Heartbeats.older_until`), which decides whether a source's decisions
+    are stamped by revision or once a window, and which reads of its edges count. The
+    recorder's row names a live older process."""
+    now = datetime(2026, 6, 1, tzinfo=UTC)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(rolling_sweep, "get_client", lambda: client)
+        bounds = await rolling_sweep._Heartbeats().older_until(now)
+    assert bounds is not None and bounds[0] > now
+    assert len(client.sent) == 1 and "AS newest_age_ms" in client.sent[0][0]
+
+
+async def _rolling_stamp(client: _SettingsRecorder) -> None:
+    """The rolling leg's stamp of the decisions citing a source's copies
+    (`decision_lineage.mark_source`): its read of the source's edges a page at a time, its
+    read of those of the addresses a hold left, and its write's read back, which decide
+    what is stamped and whether the stamping is complete. The first page answers one live
+    edge, which the recorder's read back finds unwritten."""
+    edge = dataclasses.replace(_EDGE, source_name="notes", version=1)
+    real = decision_sources.edges_of_source
+
+    async def page(*args: Any, **kwargs: Any) -> list[LineageEdge]:
+        await real(*args, **kwargs)
+        return [edge]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(decision_sources, "edges_of_source", page)
+        for uris in (None, [edge.source_uri]):
+            marked = await decision_lineage.mark_source(
+                "acme",
+                "docs",
+                "notes",
+                cause=rolling_sweep.CAUSE,
+                pass_id="p1",
+                held=lambda _uri: False,
+                uris=uris,
+            )
+            assert marked.marked == 0
+    # The page, the rewrite, its read back, and the addresses' edges.
+    assert len(client.sent) == 4
+
+
+# A rolling sweep's budget with time left, and an address of its source.
+_OPEN_BUDGET: Any = SimpleNamespace(exhausted=lambda: False)
+_ROLLED = "https://example.com/a"
+
+
+async def _rolling_retired_heads(client: _SettingsRecorder) -> None:
+    """The rolling sweep's read of the heads of the addresses its stale chunks hold with no
+    live copy (`rolling_sweep._retired_heads`): a deleted head it misses keeps that retired
+    copy past the window. The recorder answers no head, so no removal is read."""
+    found = await rolling_sweep._retired_heads(
+        "acme", "docs", [_ROLLED], _OPEN_BUDGET, rolling_sweep.Tally()
+    )
+    assert found == [] and len(client.sent) == 1
+
+
+async def _rolling_retired_removals(client: _SettingsRecorder) -> None:
+    """The rolling sweep's read of the removals of the addresses whose head is deleted
+    (`rolling_sweep._retired_heads`), which leaves those a privacy removal took to its own
+    purge. The head read is stood in with a deleted head."""
+    gone = document_state.HeadFacts(1, True, None, "-", "d1", 1, {}, ())
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(document_state, "head_facts", AsyncMock(return_value={_ROLLED: gone}))
+        found = await rolling_sweep._retired_heads(
+            "acme", "docs", [_ROLLED], _OPEN_BUDGET, rolling_sweep.Tally()
+        )
+    assert found == [_ROLLED] and len(client.sent) == 1
+
+
+async def _rolling_version_heads(client: _SettingsRecorder) -> None:
+    """The rolling sweep's read of the heads of the live copies whose versions below are
+    past the window (`rolling_sweep._purge_versions`): the head's revision is the floor
+    the purge removes below. The recorder answers no head, so nothing is purged."""
+    await rolling_sweep._purge_versions(
+        _ASSIGNED, "docs", "tag", [_ROLLED], EMPTY, _OPEN_BUDGET, rolling_sweep.Tally()
+    )
+    assert len(client.sent) == 1
 
 
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
@@ -4799,6 +4913,28 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         [("notes", "s1")],
         ch=c,  # type: ignore[arg-type]
     ),
+    # The list a mail source's upload is stored with: its mailbox's newest thread's.
+    "newest thread list of a mailbox": lambda c: source_store.mailbox_access(
+        "acme",
+        "docs",
+        "s1",
+        "help@example.com",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The copies mail uploads wrote for a mailbox whose list a turn's end renews, those off
+    # its entries first, then the oldest, read after the turn's own writes.
+    "uploaded threads of a mailbox, those off its entries first, then the oldest": _sequential(
+        lambda c: source_store.uploaded_threads(
+            "acme",
+            "docs",
+            "s1",
+            "a" * 64,
+            "{}",
+            0,
+            500,
+            ch=c,  # type: ignore[arg-type]
+        )
+    ),
     # A worker-fed source's terms in force, which decide its rolling window: a purge, a
     # release, a refused pin, a draw and whether a put derives its copy again. Read at
     # sequential consistency, so a card or a declared contract written moments ago bounds it.
@@ -4807,6 +4943,31 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         lambda c: source_windows.fed_windows("acme", [(_ASSIGNED, {})])
     ),
     "sources' windows": _sequential(lambda c: source_windows.windows([_ASSIGNED])),
+    # The governance pass's active sources, read once for its legs: a source it misses is
+    # neither governed nor swept in the pass, and the rolling leg does not count it overdue.
+    "governance pass's active sources": _sequential(lambda c: PassReads().active_sources()),
+    # The rolling leg's reads of a source's sync state, which decide its window, whether it
+    # is swept and what the sweep removes and stamps: the pass's read of them all, and each
+    # sweep's read again under its leases, at sequential consistency.
+    "rolling pass's sync states": _rolling_pass_states,
+    "rolling sweep's sync state": _sequential(lambda c: rolling_sweep._read_state(_ASSIGNED)),
+    # The rolling leg's other reads that decide what it sweeps and stamps: the removed
+    # sources, the mirrors its sources' copies live in, the older builds' heartbeats, and
+    # the edges it stamps.
+    "rolling leg's removed sources": lambda c: source_store.removed_sources(
+        rolling_sweep.ROLLING_KINDS,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "rolling pass's mirrors": _rolling_homes,
+    "rolling leg's heartbeats": _rolling_heartbeats,
+    "rolling stamp's edges": _rolling_stamp,
+    # The sweep's reads that pick the copies it removes: the heads and removals of retired
+    # addresses, the heads its version purge reads its floors from, and the addresses a
+    # hold deferred, which it leaves to the hold's release.
+    "rolling sweep's retired heads": _rolling_retired_heads,
+    "rolling sweep's retired removals": _rolling_retired_removals,
+    "rolling sweep's version heads": _rolling_version_heads,
+    "rolling sweep's deferred copies": lambda c: rolling_sweep._deferred(_ASSIGNED, "docs"),
     # A declassification's confirm widens exactly the rows its selection reads, and a
     # reviewed confirm settles the writes these read.
     "declassify selection": lambda c: declassify_store.select(
@@ -4846,6 +5007,7 @@ _STOOD_IN: dict[str, pytest.MarkDecorator | tuple[pytest.MarkDecorator, ...]] = 
     "worker-fed source's card terms": pytest.mark.source_controls,
     "worker-fed sources' cards": pytest.mark.source_controls,
     "sources' windows": pytest.mark.source_controls,
+    "rolling sweep's deferred copies": pytest.mark.legal_holds,
 }
 
 

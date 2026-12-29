@@ -13594,6 +13594,9 @@ type KnowledgeIngestInput struct {
 	Agent            *string                                `json:"agent,omitempty"`
 	SessionID        *string                                `json:"session_id,omitempty"`
 	SourceClass      Optional[string]                       `json:"source_class,omitempty"`
+	Mailbox          *string                                `json:"mailbox,omitempty"`
+	MailSource       *string                                `json:"mail_source,omitempty"`
+	OwnMail          *bool                                  `json:"own_mail,omitempty"`
 	RecheckHidden    *bool                                  `json:"recheck_hidden,omitempty"`
 }
 

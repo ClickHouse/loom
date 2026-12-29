@@ -876,7 +876,7 @@ Every line of the namespace's documents that matches a pattern, in path and line
 
 ## `knowledge.ingest`
 
-Extract an uploaded file (the extractor service parses it, the server checks what it returns; the server converts a transcript upload, `.vtt` or `.transcript.json`, itself) and publish it as a…
+Extract an uploaded file (the extractor service parses it, the server checks what it returns; the server converts a transcript upload, `.vtt` or `.transcript.json`, itself, and threads a `.eml` or…
 
 `POST /v1/knowledge.ingest` · MCP `loom_knowledge_ingest` · role `writer` · write · not listed under the MCP `all` toolset · experimental
 
@@ -899,6 +899,9 @@ Extract an uploaded file (the extractor service parses it, the server checks wha
 | `agent` | `str` | `''` | The agent writing the document; an end-user token's signed agent takes its place. |
 | `session_id` | `str` | `''` | The session the document was written in. |
 | `source_class` | `str \| None` | `None` | `derived`, `external` or `imported` when the content is not the writer's own. |
+| `mailbox` | `str` | `''` | For a `.eml` or `.mbox` upload by a namespace admin: the mailbox the mail came from, written as the threads of the mail source `mail_source`, which must name it. |
+| `mail_source` | `str` | `''` | The name of the mail source that names `mailbox`; required with `mailbox`. |
+| `own_mail` | `bool` | `False` | For a `.eml` or `.mbox` upload, in place of `mailbox`: true writes each thread one of the caller's verified addresses sent or received as the caller's own, which only the caller reads. |
 | `recheck_hidden` | `bool` | `False` | Re-extract this live document from its stored original to check it for hidden text, in place of an upload: nothing is published when the extracted text differs from the live revision (the job fails `text_changed`). |
 
 | Output field | Type | Meaning |
@@ -907,11 +910,11 @@ Extract an uploaded file (the extractor service parses it, the server checks wha
 | `state` | `str` | `pending` until a worker takes it; `failed` for an audio or video upload this deployment does not transcribe: no transcriber takes it, or it is past the byte bound (`knowledge.ingest_status` says why). |
 | `source_uri` | `str` |  |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `ignored_args` | `list[str]` | Arguments sent that have no effect on this upload (`transcription` on a file that is not audio or video). |
+| `ignored_args` | `list[str]` | Arguments sent that have no effect on this upload (`transcription` on a file that is not audio or video, `mailbox`, `mail_source` and `own_mail` on a file that is not mail, and on a mail file those its job reads nothing of). |
 
 ## `knowledge.ingest_cancel`
 
-A pending job is cancelled at once; a running one stops before it publishes; a finished one, or one that published and waits only to write its turn map, stays as it is.
+A pending job is cancelled at once; a running one stops before it publishes, a mail upload before its next thread, keeping the threads it wrote; a finished or published one stays as it is.
 
 `POST /v1/knowledge.ingest_cancel` · MCP `loom_knowledge_ingest_cancel` · role `writer` · idempotent · not listed under the MCP `all` toolset · experimental
 

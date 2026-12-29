@@ -335,6 +335,13 @@ option while iterating over entries for that key. This compares source
 lines. Check the registration and the reader before inferring which
 handlers run.
 
+With the optional parser grammars in the `scip` extra, a Go or JavaScript
+preview can compare a field assignment in a caller with the read and a
+guarded action in the target. This requires two related questions and one
+matching indexed call between files. A conflicting assignment can rule
+out the comparison. Inspect both excerpts before deciding whether the
+field has that value at runtime.
+
 A quoted message can score higher than the code that produces it. When
 that happens, the comparison can reserve a slot for the strongest match
 in code. For two related questions, it can also show alternatives if

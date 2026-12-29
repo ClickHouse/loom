@@ -2280,7 +2280,7 @@ withholds nothing for them, so a withheld source serves again while it runs. Suc
 source reads as never acknowledged, a worker source as `declaration_due`, until its admin
 declares and renews it after the next upgrade.
 
-Migration 526 adds the source card's `acl_columns`, where a table source's worker records
+Migration 528 adds the source card's `acl_columns`, where a table source's worker records
 what its profile does with the table's access columns ([acknowledging a collection-wide
 source](../features/knowledge.md#acknowledging-a-collection-wide-source)). Servers and
 workers upgrade in either order. A table source read collection-wide that declares
