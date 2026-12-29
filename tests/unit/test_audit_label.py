@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -576,43 +577,38 @@ def test_a_snapshot_tail_withholds_the_documents_a_write_cited() -> None:
 CITED_ITEM = "https://tracker.example.com/acme/issue/IT-42/offboard-ada-at-example-com#source-1"
 
 
-def test_a_writes_audit_row_stores_no_document_it_cited() -> None:
-    """Fails when the audit row of a stored write keeps a `knowledge:` reference its write
-    sent, in a single write's fields or in an entry of a bulk write's: a reference names a
-    document by its address, which can be a per-item item's and end in an upstream title's
-    words, while `loom.audit_log` outlives the item and every erasure. A memory key it cites
-    stays, a subject that cites no document is stored as given, and the caller's fields
-    are not changed."""
+def test_a_per_item_writes_audit_row_stores_no_document_it_cited() -> None:
+    """Fails when the audit row of a stored write whose label carries per-item items keeps
+    a `knowledge:` reference its write sent, in a single write's fields or in an entry of a
+    bulk write's: a reference names a document by its address, which can be a per-item
+    item's and end in an upstream title's words, while `loom.audit_log` outlives the item
+    and every erasure. A memory key it cites stays. Fails too when a write whose label
+    carries no item loses a reference: the cited items of `governance.labelled_list` are
+    read from the row (`declassify.cited`). The snapshot's tail serves no document
+    reference of either."""
     from server.memory.app import labels
     from server.memory.domain.labels import LabelSet
 
-    label = LabelSet(
-        (),
-        (),
-        "person",
-        "agent",
-        derived_from=(f"knowledge:eng/{CITED_ITEM}", "memory:eng/notes/a"),
-    )
-    single = {"memory_key": "plan", **labels.audit_fields(label)}
-    stored = json.loads(audit_row("memory.set", ORG, TARGET, "sa:writer", single)["subject"])
-    assert stored["derived_from"] == ["memory:eng/notes/a"]
-    bulk = {"count": 2, **labels.bulk_audit_fields([("a", label), ("b", label)])}
+    refs = (f"knowledge:eng/{CITED_ITEM}", "memory:eng/notes/a")
+    plain = LabelSet((), (), "person", "agent", derived_from=refs)
+    drawn = replace(plain, items=(label_scope.ItemRef(MIRROR, CITED_ITEM),), item_set_id=7)
+    single = {"memory_key": "plan", **labels.audit_fields(drawn)}
+    stored = audit_row("memory.set", ORG, TARGET, "sa:writer", single)["subject"]
+    assert json.loads(stored)["derived_from"] == ["memory:eng/notes/a"]
+    assert "knowledge:" not in stored and "offboard-ada" not in stored
+    bulk = {"count": 2, **labels.bulk_audit_fields([("a", drawn), ("b", plain)])}
     stored_bulk = audit_row("memory.bulk_set", ORG, TARGET, "sa:writer", bulk)["subject"]
     assert {k: e["derived_from"] for k, e in json.loads(stored_bulk)["labels"].items()} == {
         "a": ["memory:eng/notes/a"],
-        "b": ["memory:eng/notes/a"],
+        "b": list(refs),
     }
-    for subject in (json.dumps(stored), stored_bulk):
-        assert "knowledge:" not in subject and "offboard-ada" not in subject
-    # The fields the write built are left as they were.
-    assert single["derived_from"] == [f"knowledge:eng/{CITED_ITEM}", "memory:eng/notes/a"]
-    # What is stored is what the snapshot's tail would serve of the subject as sent.
-    served = audit_label.without_items(json.dumps(single, sort_keys=True))
-    assert json.loads(served) == stored
-    plain = {"memory_key": "plan", "derived_from": ["memory:eng/notes/a"]}
-    assert audit_row("memory.set", ORG, TARGET, "sa:writer", plain)["subject"] == json.dumps(
-        plain, sort_keys=True
-    )
+    kept = {"memory_key": "plan", **labels.audit_fields(plain)}
+    stored_kept = audit_row("memory.set", ORG, TARGET, "sa:writer", kept)["subject"]
+    assert stored_kept == json.dumps(kept, sort_keys=True)
+    assert json.loads(stored_kept)["derived_from"] == list(refs)
+    for subject in (stored_kept, stored_bulk):
+        served = audit_label.without_items(subject)
+        assert "knowledge:" not in served and "offboard-ada" not in served
 
 
 @pytest.mark.parametrize(

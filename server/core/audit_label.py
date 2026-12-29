@@ -46,10 +46,10 @@ item rides a label entry so that a build that does not read `ITEMS` judges it by
 columns, which no label scope admits, serves the row to nobody, and serves no reader the
 entry (`without_labels`).
 
-The audit row of a write keeps the `derived_from` references the write sent, but no
-reference to a document (`knowledge:`), which may name a per-item item by its address:
-`stored_subject` leaves them out, as `without_items` does for a subject that leaves the
-server.
+A subject keeps no `source_resource_id` that cites a document (`knowledge:`), which may
+name a per-item item by its address (`stored_subject`). The `derived_from` references of a
+write's row are chosen where its label is known (`labels.audited_refs`), and a subject that
+leaves the server keeps no document reference of either (`without_items`).
 """
 
 from __future__ import annotations
@@ -237,15 +237,19 @@ def _named(value: Any, out: set[str], depth: int = 0) -> set[str]:
 
 def stored_subject(org: str, namespace: str, subject: Any) -> Any:
     """`subject` as an audit row of `org` and `namespace` stores it. An object subject
-    keeps no document its write cited (`_without_documents`), which may name a per-item item
-    by its address, so the row stores what `without_items` would serve. One that sets
-    `FIELD` keeps the labels it sets and drops the field when it sets none, so the row of
-    an unlabelled write is stored as it was before labels. One that does not set it takes
-    the labels the current request noted of the rows of `namespace`'s target that it names
-    by a value. Any other subject as given."""
+    keeps no `source_resource_id` that cites a document (`_cites_document`), as the
+    transport's row of `decision.record` and `memory.move` and the decision miner's would
+    from the op's input: a citation names its document by an address, which can be a
+    per-item item's and end in an upstream title's words, while the row outlives the item.
+    No reader reads the field and no op resolves it, so every such citation is left out.
+    One that sets `FIELD` keeps the labels it sets and drops the field when it sets none,
+    so the row of an unlabelled write is stored as it was before labels. One that does not
+    set it takes the labels the current request noted of the rows of `namespace`'s target
+    that it names by a value. Any other subject as given."""
     if not isinstance(subject, dict):
         return subject
-    subject = _without_documents(subject) or subject
+    if _cites_document(subject.get(_RESOURCE)):
+        subject = {k: v for k, v in subject.items() if k != _RESOURCE}
     if FIELD in subject:
         return subject if subject[FIELD] else {k: v for k, v in subject.items() if k != FIELD}
     noted = request_work.row_labels()
@@ -433,17 +437,25 @@ async def _items_admitted(org: str, named: Sequence[NamedItem]) -> frozenset[Nam
 # What starts a write's reference to a document (`derived_from`, `source_resource_id`),
 # which may name a per-item item.
 _DOCUMENT_REF: Final = "knowledge:"
+# The field of an op's input that cites what a write came from (`decision.record`,
+# `memory.move`).
+_RESOURCE: Final = "source_resource_id"
+
+
+def _cites_document(value: Any) -> bool:
+    return isinstance(value, str) and value.startswith(_DOCUMENT_REF)
 
 
 def without_items(subject: str) -> str:
-    """A stored subject without the documents its write cited: a `knowledge:`
-    `source_resource_id` and each `knowledge:` reference of a `derived_from` list, at its
-    top level and under each entry of its `labels`, any of which may name a per-item item
-    (`_without_documents`), for a subject that leaves the
-    server in a file no per-item check reads. A row is stored without them
-    (`stored_subject`), but a row written by an earlier build, a build N-1 during a rolling
-    upgrade among them, still holds them. A subject that names none is returned as stored,
-    byte for byte."""
+    """A stored subject without the documents its write cited, for a subject that leaves
+    the server in a file no per-item check reads: a `knowledge:` `source_resource_id` and
+    each `knowledge:` reference of a `derived_from` list, at its top level and under each
+    entry of its `labels`, any of which may name a per-item item (`_without_documents`). A
+    row is stored without such a `source_resource_id` (`stored_subject`) and, for a write
+    whose label carries per-item items, without such a reference (`labels.audited_refs`);
+    a row of another write, and one written by an earlier build, a build N-1 during a
+    rolling upgrade among them, may hold them. A subject that names none is returned as
+    stored, byte for byte."""
     if _DOCUMENT_REF not in subject:
         return subject
     try:
@@ -460,19 +472,17 @@ def _without_documents(fields: Mapping[str, Any]) -> dict[str, Any] | None:
     a `knowledge:` citation, dropped, and each `knowledge:` reference of a `derived_from`
     list, at its top level and under each entry of its `labels`, a per-item item's
     (`knowledge:<mirror>/<address>`, or `knowledge:<collection>/<served address>` as a
-    reader of the collection is served it) among them. A write's references are the
-    caller's to send and the server's to resolve, so every document reference is dropped,
-    not only one that resolves to a per-item item. None when `fields` holds none, which
-    leaves it as given."""
+    reader of the collection is served it) among them. Nothing here tells which reference
+    reached a per-item item, so every document reference is dropped. None when `fields`
+    holds none, which leaves it as given."""
     out: dict[str, Any] | None = None
     cited = fields.get("derived_from")
     if isinstance(cited, list):
         kept = [r for r in cited if not (isinstance(r, str) and r.startswith(_DOCUMENT_REF))]
         if len(kept) != len(cited):
             out = {**fields, "derived_from": kept}
-    resource = fields.get("source_resource_id")
-    if isinstance(resource, str) and resource.startswith(_DOCUMENT_REF):
-        out = {k: v for k, v in (out or fields).items() if k != "source_resource_id"}
+    if _cites_document(fields.get(_RESOURCE)):
+        out = {k: v for k, v in (out or fields).items() if k != _RESOURCE}
     entries = fields.get("labels")
     if isinstance(entries, dict):
         changed = {

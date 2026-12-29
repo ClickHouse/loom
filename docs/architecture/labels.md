@@ -1341,19 +1341,21 @@ A write whose label is empty is stored in its target, with the label's removals 
 `label_checked`, the declaration (`external` for content from outside Loom, `complete` for
 one built from its declarations alone) and the cited run, with `token_run_excluded`,
 `excluded_reads`, a public client's bot (`act`) and the `derived_from` references the
-write sent (`@me` read as the namespace) when there are any, never content. The row stores
-no reference to a document (`knowledge:`): such a reference names the document by its
-address, a per-item item's among them (`knowledge:<mirror>/<address>`), which can end in an
-upstream title's words, a person's name among them, while the audit log outlives the item
-and every erasure. The audit writer leaves these references out of every subject
-(`audit_label.stored_subject`): each `knowledge:` reference of `derived_from`, at the top
-level and in each entry of a bulk write's `labels`, and a `source_resource_id` that is one,
-as `decision.record` and `memory.move` take it and the decision miner writes it, by the
-test a namespace snapshot's audit tail applies (`audit_label.without_items`), so a row
-stores what any reader could be served of it; the tail still applies it to a row an
-earlier build wrote. An op that names a document by its address in an input field
-(`source_uri`, `source_uris`) keeps the address as sent, as an input subject keeps every
-naming field (`audit.input_subject`). `loom doctor --rollback-to` reads the
+write sent (`@me` read as the namespace) when there are any, never content. A reference to
+a document (`knowledge:`) names it by its address, a per-item item's among them, which can
+end in an upstream title's words, a person's name among them, while the audit log outlives
+the item and every erasure. So the row of a write whose label carries per-item items, which
+every stored write that cites a per-item item does, keeps its memory keys and no document
+reference (`labels.audited_refs`), at the top level and in each entry of a bulk write's
+`labels`: the label does not say which reference reached which item. The row of any other
+write keeps every reference it sent, which the cited items of
+[labelled outputs](#labelled-outputs) are read from. No row keeps a `source_resource_id`
+that cites a document (`knowledge:`), as `decision.record` and `memory.move` take it and
+the decision miner writes it (`audit_label.stored_subject`). A namespace snapshot's audit
+tail serves no document reference of either field (`audit_label.without_items`), for a
+row of any write and any build. An op that names a document by its address in an input
+field (`source_uri`, `source_uris`) keeps the address as sent, as an input subject keeps
+every naming field (`audit.input_subject`). `loom doctor --rollback-to` reads the
 writer rule of these rows, those of the bulk ops and of source uploads included, to find
 the bots that wrote.
 

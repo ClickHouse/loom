@@ -115,9 +115,10 @@ value, for example a `memory.set` receipt's `content_sha256` below `high`, the
 `tests/unit/test_ledger_withheld_text.py` lists each one an op's declared `audit_subject`
 keeps, with its reason. An op whose input carries a credential (a tracker source's
 password, a repository's access token) declares an `audit_subject` that leaves it out.
-Every row is stored without a write's citation of a document (`knowledge:`), each one of
-its `derived_from` and a `source_resource_id` that is one, since a citation can name a
-per-item item by an address that ends in an upstream title's words
+A row keeps no `source_resource_id` that cites a document (`knowledge:`), and the row of a
+write whose label carries per-item items keeps no document reference of its
+`derived_from`, since a citation can name a per-item item by an address that ends in an
+upstream title's words
 ([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)).
 Grant `loom.audit_log` like the data it describes.
 
