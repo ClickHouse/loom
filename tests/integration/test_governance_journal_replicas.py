@@ -24,8 +24,8 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -194,32 +194,25 @@ def _drainer(shape: ReplicaStack, log: Path) -> Iterator[None]:
         **shape.env,
         "PYTHONPATH": os.pathsep.join([str(ROOT), str(ROOT / "sdk/python")]),
     }
-    with log.open("w") as out:
+    with ExitStack() as cleanup, log.open("w") as out:
+        cleanup.callback(lambda: print(f"=== drainer log (tail) ===\n{_tail(log)}"))
+        prepare = [*_DRAINER, "--prepare"]
         subprocess.run(
-            [*_DRAINER, "--prepare"],
-            env=env,
-            cwd=ROOT,
-            stdout=out,
-            stderr=out,
-            timeout=_PREPARE_S,
-            check=True,
+            prepare, env=env, cwd=ROOT, stdout=out, stderr=out, timeout=_PREPARE_S, check=True
         )
         proc = subprocess.Popen(
             [*_DRAINER, "--seconds", "3600"], env=env, cwd=ROOT, stdout=out, stderr=out
         )
-    try:
+        cleanup.callback(proc.wait)
+        cleanup.callback(proc.kill)
         wait_until(
-            lambda: _journal_begun(shape.env), max_wait=60, interval=1, description="the genesis"
+            lambda: journal.started(shape.env), max_wait=60, interval=1, description="the genesis"
         )
         yield
-    finally:
-        proc.kill()
-        proc.wait()
-        print(f"=== drainer log (tail) ===\n{redact(log.read_text(errors='replace')[-4000:])}")
 
 
-def _journal_begun(env: Mapping[str, str]) -> bool:
-    return bool(journal.pg_rows(env, "SELECT seq FROM loom.governance_journal LIMIT 1"))
+def _tail(log: Path) -> str:
+    return redact(log.read_text(errors="replace")[-4000:])
 
 
 def test_with_a_replica_stopped_removals_are_acknowledged_in_force_and_journalled(

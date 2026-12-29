@@ -14,8 +14,7 @@ with LOOM_GOVERNANCE_JOURNAL_LOAD_S=600, and it skips without that setting):
 
 On the document bucket (`two_replica_shape`, with an object-lock bucket of its own on
 LOOM_TEST_S3_ENDPOINT) the outbox is ClickHouse's. In Postgres (`two_replica_shape_pg`) the
-outbox and the journal are Postgres's, no replica is behind, and the stack's server drains
-beside the two.
+outbox and the journal are Postgres's, and no replica is behind.
 """
 
 from __future__ import annotations
