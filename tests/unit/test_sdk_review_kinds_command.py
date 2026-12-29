@@ -7,7 +7,8 @@ leaves out what settles a stale one, or sends or replays another kind than `--ki
 proposed revision; when `correct` sends other people fields than its flags give, takes a
 due date that is not one, or both sets and clears a field; when a sent correction does
 not print the people it stored; and when `accept` or `decline` sends no revision id, or
-`accept` no hash."""
+`accept` no hash; and when a returned decision does not say whose kept version was
+re-derived, or tells another writer it was theirs."""
 
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from loom import cli
 from loom.cli_review import ACCEPTED, DECLINED, STALE_REVISION
 from loom.decision import DecisionClient
 
-from server.memory.api.models_decision import QueueItem
+from server.memory.api.models_decision import QueueItem, ReturnedOut
 from server.memory.api.models_trust import (
     Confirmation,
     DecisionPeopleOut,
@@ -103,6 +104,39 @@ def test_list_names_what_each_decision_waits_for_with_its_people_and_revision(
         "m2  unconfirmed  recorded  -  -  check flags: none  owner left",
         "    Ship on Friday",
         "    Owner: Cy",
+    ]
+
+
+def test_a_returned_decision_says_whose_kept_version_was_rederived(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mine = _recorded(
+        kind="returned",
+        kinds=["returned"],
+        returned=ReturnedOut(confirmed_by="human:ana@acme.com", by_you=True),
+    )
+    theirs = _recorded(
+        kind="returned",
+        kinds=["returned"],
+        returned=ReturnedOut(confirmed_by="human:ana@acme.com", by_you=False),
+    )
+    theirs.memory_id = "m2"
+    unnamed = _recorded(kind="returned", kinds=["returned"], returned=ReturnedOut())
+    unnamed.memory_id = "m3"
+    server.queue.append(_page(mine, theirs, unnamed))
+    assert _list_cmd() == 0
+    rederived = "was re-derived from the collection's other sources."
+    moved = "moved to a decision only its document's readers see."
+    assert capsys.readouterr().out.splitlines() == [
+        f"{MID}  unconfirmed  recorded  -  -  check flags: none  returned",
+        "    Ship on Friday",
+        f"    A version you confirmed {rederived} Your confirmed text {moved}",
+        "m2  unconfirmed  recorded  -  -  check flags: none  returned",
+        "    Ship on Friday",
+        f"    A version ana@acme.com confirmed {rederived} The confirmed text {moved}",
+        "m3  unconfirmed  recorded  -  -  check flags: none  returned",
+        "    Ship on Friday",
+        f"    A kept version {rederived} The kept text {moved}",
     ]
 
 

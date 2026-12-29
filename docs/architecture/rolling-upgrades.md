@@ -21204,10 +21204,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      (rule 598). `tests/unit/test_public_grant.py` checks N's refusals, the fleet gate
      and the stored subjects; the mixed-version gate checks N-1's refusals of a grant to
      `public` and of its dry run, N's 503 while a base build without migration 347
-     serves, and beside one with it N's grant, which the base build's read for the
-     audience `public` serves on the collection and never on its child, and the base
-     build's `audit.list` of the dry run's record, which holds no field the caller's
-     reach, read scope or removal entries decide and not the hash N answered.
+     serves, and beside one with it N's grant, in an org whose public grants N turned on
+     (rule 1079), which the base build's read for the audience `public` serves on the
+     collection and never on its child, and the base build's `audit.list` of the dry
+     run's record, which holds no field the caller's reach, read scope or removal entries
+     decide and not the hash N answered.
 
 868. **A person erasure shows a per-item row only to a requester every item's list
      admits, once every process tells such rows apart**
@@ -27130,19 +27131,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       terms, which N-1's closed terms model refuses, and a commit's `mailbox_members`, each
       thread's list from its own listing of the mailbox, which N-1's commit model ignores,
       so no N-1 process would check a thread against it; below it N's worker sends neither.
-      N holds a mirrored thread's put to its mailbox's member report and answers
-      `mailbox_members_unknown`, `access_mismatch` and `acl_too_large` only past the gate,
-      since below it no worker reports members, and only on a turn whose claim lists
-      `mail_members` among its `features`, which N's worker sends and N's claim records in
-      the sync state (`mail_access.MEMBERS_TURN_KEY`); it refuses such a put 503
-      `fleet_unread` while it cannot read the live processes rather than skip the check. A
-      worker deploys apart from the servers and the gate does not count it, so an N-1
-      worker may run turns past the gate: it lists no `mail_members`, reports no members
-      and fails its turn on a put status it does not know, so N writes each of its threads
-      as below the gate, with the list its mapping's fetch names unchecked, answers a list
-      past the cap `access_missing`, and a thread written so keeps that list until N's
-      worker sends it again, when the thread changes or its list comes due. The card
-      fields `external_senders`, `sender_exclusions`, `automated_senders` and
+      N holds a mirrored thread's put to its mailbox's latest member report, when that
+      listing was complete, and answers `mailbox_members_unknown`, `access_mismatch` and
+      `acl_too_large` only past the gate, since below it no worker reports members, and
+      only on a turn whose claim listed `mail_members` among its `features`, which N's
+      worker sends and N's claim records in the sync state (`mail_access.MEMBERS_TURN_KEY`);
+      it refuses such a put 503 `fleet_unread` while it cannot read the live processes
+      rather than skip the check. A worker deploys apart from the servers and the gate does
+      not count it, so an N-1 worker may run turns past the gate. It lists no
+      `mail_members`, so N checks none of its threads and answers it none of those statuses,
+      any of which would end its turn with the last commit's error `internal`. N writes
+      each of its threads as below the gate, with the list its mapping's fetch names
+      unchecked, answers a list past the cap `access_missing`, and a thread written so keeps
+      that list until N's worker sends it again, when the thread changes or its list comes
+      due. The card fields `external_senders`, `sender_exclusions`, `automated_senders` and
       `attachment_names`, and terms that state `outside_bodies`, are taken on
       `knowledge.source.worker_assign`, its preview and `knowledge.source.update` only past
       the gate (503 `OVERLOADED`, `reason: "rollout_incomplete"`): N-1 reads the mail
@@ -27168,53 +27170,52 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       nothing, so its acknowledgement stands for a mailbox N-1 added during the roll. On a
       turn N does not check, below the gate or from an N-1 worker past it, a mirrored mail
       source writes no thread while its puts carry no list, and one whose mapping's fetch
-      names access paths writes that list unchecked, as N-1 writes it.
-      N's rolling leg sweeps a worker-fed source whose terms in force bound its copies,
-      purging each copy past its expire age with no fetch, and N writes a put of such a
-      copy past its re-derive age anew; N-1's leg skips worker-fed sources and N-1 answers
-      such a put `unchanged`, so a copy N-1 kept is purged by N's next sweep and written
-      again by the worker's next put. A copy N-1 writes carries no rolling stamp, as does
-      one written before the source's terms bound its copies: N judges a suite pin of a
-      copy, `loom decisions extract` of one and the decision mining worker's pass over one
-      by the window of the source that wrote it whatever its stamp, reading the active
-      source a copy's address names, and puts a copy whose source it does not find, a
-      removed source's included, under the default window.
-      N-1 reads no window for a worker-fed source and publishes such a pin and its mining
-      worker mines such a copy, and its `loom decisions extract` refuses a copy stamped
-      while its source's terms bound its copies once they bind none, which N mines. N also
-      counts such an unstamped copy as rolling while its source's terms bound its copies
-      or once its source is removed, reading the source's window only where text derived
-      from the copy would be kept and never on a search, so an ask over one skips the
-      response cache and stores no precedent, the curator drafts nothing from one and the
-      restatement search of a decision mined from one stores no statement. N-1 still
-      judges a copy by its stamp and kind alone, so an ask, a curator pass or a
-      restatement search N-1 serves during the roll keeps text derived from an unstamped
-      one as from any other document: a response cache row until the cache's 7-day TTL, a
-      precedent until its 30-day TTL, the restatement's query in the search trace log
-      until its 180-day TTL and in a query node with no TTL, and a curator draft with no
-      TTL, which its review keeps; an erasure of their namespace removes any of them
-      sooner. A copy of such a source a legal hold kept gets a deferred record from N's
-      sweep, which N's release leg judges by the source's window and N-1's removes
-      whatever the copy's age, since N-1 reads no window for a worker-fed source; the
-      worker's next put writes it again. N mines a worker-fed source under a window only
-      on a switch an admin set, and a mirrored one not at all, refusing its switch on
-      (`BAD_CONFIG` naming `mine_decisions`); N-1 reads no window when it mines, so during
-      the roll it mines a namespace one on its origin's default and a mirrored one on its
-      switch, into the mirror, and records no copy range for either.
-      While an N-1 process may write, judged by the heartbeats of processes below the
-      gate, kept once they stop, plus the live window and the shutdown drain, N's sweep
-      counts no read of a worker-fed source's edges as complete, so a read that reaches
-      the last edge, in the namespace or the mirror, is followed by another from the
-      first, and N stamps those decisions due at once, since no range keeps them: model
-      calls spent on decisions N removes. A switch on that N-1
-      takes over that default writes nothing, so N mines the source only once an admin
-      sends it to N. N's sweep also stamps the decisions a mirrored source mined into the
-      mirror before a window bounded its copies, and the decision cascade purges them with
-      the window. The answer fields `mail_terms_line`, `external_senders_effective`,
-      the `applied` of `knowledge.source.update`, which names the stamp of a card edit that
-      adds a mailbox and which N-1 leaves out, and, on list and inspect, the stored sender
-      fields, the commit counts and a thread part's `omitted_bodies`, `external_left_out`
-      and `excluded_left_out` are additive. A rollback leaves the sender fields and
+      names access paths writes that list unchecked, as N-1 writes it. N's rolling leg
+      sweeps a worker-fed source whose terms in force bound its copies, purging each copy
+      past its expire age with no fetch, and N writes a put of such a copy past its
+      re-derive age anew; N-1's leg skips worker-fed sources and N-1 answers such a put
+      `unchanged`, so a copy N-1 kept is purged by N's next sweep and written again by the
+      worker's next put. A copy N-1 writes carries no rolling stamp, as does one written
+      before the source's terms bound its copies: N judges a suite pin of a copy,
+      `loom decisions extract` of one and the decision mining worker's pass over one by
+      the window of the source that wrote it whatever its stamp, reading the active source
+      a copy's address names, and puts a copy whose source it does not find, a removed
+      source's included, under the default window. N-1 reads no window for a worker-fed
+      source and publishes such a pin and its mining worker mines such a copy, and its
+      `loom decisions extract` refuses a copy stamped while its source's terms bound its
+      copies once they bind none, which N mines. N also counts such an unstamped copy as
+      rolling while its source's terms bound its copies or once its source is removed,
+      reading the source's window only where text derived from the copy would be kept and
+      never on a search, so an ask over one skips the response cache and stores no
+      precedent, the curator drafts nothing from one and the restatement search of a
+      decision mined from one stores no statement. N-1 still judges a copy by its stamp
+      and kind alone, so an ask, a curator pass or a restatement search N-1 serves during
+      the roll keeps text derived from an unstamped one as from any other document: a
+      response cache row until the cache's 7-day TTL, a precedent until its 30-day TTL,
+      the restatement's query in the search trace log until its 180-day TTL and in a query
+      node with no TTL, and a curator draft with no TTL, which its review keeps; an
+      erasure of their namespace removes any of them sooner. A copy of such a source a
+      legal hold kept gets a deferred record from N's sweep, which N's release leg judges
+      by the source's window and N-1's removes whatever the copy's age, since N-1 reads no
+      window for a worker-fed source; the worker's next put writes it again. N mines a
+      worker-fed source under a window only on a switch an admin set, and a mirrored one
+      not at all, refusing its switch on (`BAD_CONFIG` naming `mine_decisions`); N-1 reads
+      no window when it mines, so during the roll it mines a namespace one on its origin's
+      default and a mirrored one on its switch, into the mirror, and records no copy range
+      for either. While an N-1 process may write, judged by the heartbeats of processes
+      below the gate, kept once they stop, plus the live window and the shutdown drain,
+      N's sweep counts no read of a worker-fed source's edges as complete, so a read that
+      reaches the last edge, in the namespace or the mirror, is followed by another from
+      the first, and N stamps those decisions due at once, since no range keeps them:
+      model calls spent on decisions N removes. A switch on that N-1 takes over that
+      default writes nothing, so N mines the source only once an admin sends it to N. N's
+      sweep also stamps the decisions a mirrored source mined into the mirror before a
+      window bounded its copies, and the decision cascade purges them with the window. The
+      answer fields `mail_terms_line`, `external_senders_effective`, the `applied` of
+      `knowledge.source.update`, which names the stamp of a card edit that adds a mailbox
+      and which N-1 leaves out, and, on list and inspect, the stored sender fields, the
+      commit counts and a thread part's `omitted_bodies`, `external_left_out` and
+      `excluded_left_out` are additive. A rollback leaves the sender fields and
       `outside_bodies` stored, which N-1 ignores and drops at its next write of the card,
       the member reports in the sync state, which N-1's commit keeps or replaces, and a
       claim's `mail_members_turn` record, which N-1 reads nowhere. N-1 ignores the whole
@@ -27269,22 +27270,42 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `frontend/src/api.sessionRefresh.test.ts` check N's side; the mixed-version gate does
       not check this rule.
 
-1076. **The audit row of a per-item decision's read names the item it governs from** (no
-      migration; a stored form: a `row_labels` entry with `items`). N's
-      `memory.sensitive_read` row of a read of a per-item decision by key, by id or
-      through its history, filed under the collection, carries in `row_labels` an entry
-      of the collection's shadow with no label set and, under `items`, the mirror and the
-      address of the item the decision governs from
-      ([labels](labels.md#audit-rows-of-labelled-rows)). N's `audit.list`,
-      `erasure.export`, namespace snapshot audit tail and `memory.lineage` audit chain
-      serve that row only to a caller the item's current list admits, and never the
-      entry. N-1 writes the row with no entry, which both builds serve to every reader of
-      the collection, as N-1 serves its own rows. N-1 judges N's entry by its columns
-      alone, which no label scope admits: it serves N's row to nobody and never the entry,
-      so no reader reads on N-1 a row N refuses it, and a reader N admits finds the row on
-      N alone. A rollback leaves N's rows stored, which N-1 serves to nobody until N serves
-      again. `tests/unit/test_audit_label.py` checks both readings of the entry; the
-      mixed-version gate does not check this rule.
+1076. **The audit row of a per-item decision's read names the item it governs from, and that
+      of a write drawn from per-item reads keeps no document it cited** (no migration; a
+      stored form: a `row_labels` entry with `items`). N's `memory.sensitive_read` row of a
+      read of a per-item decision by key, by id or through its history, filed under the
+      collection, carries in `row_labels` an entry of the collection's shadow with no label
+      set and, under `items`, the mirror and `address_hmac`, a hash keyed by the root secret
+      of the address of the item the decision governs from
+      ([labels](labels.md#audit-rows-of-labelled-rows)). N's `audit.list`, `erasure.export`,
+      namespace snapshot audit tail and `memory.lineage` audit chain serve that row only to
+      a caller the decision's own check admits through the collection's live mirror while
+      the decision governs from that item, and never the entry. Until
+      `decision_gates.per_item_ready` holds, the collection has no live mirror read through
+      its items (`decision_mirror.item_mirror` answers ''), so N serves the row to nobody,
+      as it answers the decision as missing. N-1 writes the row with no entry, which both
+      builds serve to every reader of the collection, as N-1 serves its own rows. N-1 judges
+      N's entry by its columns alone, which no label scope admits: it serves N's row to
+      nobody and never the entry, so no reader reads on N-1 a row N refuses it, and a reader
+      N admits finds the row on N alone. N reads an entry that names its item by anything
+      but `address_hmac` as unreadable and serves its row to nobody. Both builds share the
+      root secret; a row written before a rotation of it, or brought by an absorb from a
+      deployment under another root secret, is served to nobody. N's audit row of a write
+      whose label carries per-item items keeps the `derived_from` references to memory keys
+      and none to a document (`knowledge:`; `labels.audited_refs`), and no N row keeps a
+      `source_resource_id` that cites a document (`audit_label.stored_subject`), the
+      transport's row of `decision.record` and `memory.move` and the decision miner's row
+      included. The row of any other write keeps every reference on both builds, and
+      labelled outputs list its cited items on both. N-1 keeps them all, and both builds
+      serve its rows to a reader the row's labels admit; a write N-1 stored from per-item
+      reads lists its cited documents in labelled outputs, which a write N stored does not.
+      A namespace snapshot's audit tail leaves out every `knowledge:` reference of
+      `derived_from` on both builds (`audit_label.without_items`); a `knowledge:`
+      `source_resource_id` of an N-1 row it leaves out on N and keeps on N-1. N-1 serves N's
+      write rows as stored. A rollback leaves N's rows stored: N-1 serves N's read rows to
+      nobody until N serves again, and N's write rows without the references N never stored.
+      `tests/unit/test_audit_label.py` checks both readings of the entry and the stored form
+      of both rows; the mixed-version gate does not check this rule.
 
 1077. **A `.eml` or `.mbox` upload is threaded into one document a thread**
       (`526_mail_upload_gate.sql`, no statement; `mail_ingest.MAIL_UPLOAD_MIGRATION`). N's
@@ -27357,6 +27378,237 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and keeps its line. `tests/unit/test_knowledge_reports.py` and
       `tests/integration/test_corrections_apply.py` check N's side; the mixed-version
       gate does not check this rule.
+
+1079. **An org's public grants switch** (`527_org_public_grants.sql`, the table
+      `loom.org_public_grants`, backed up with the governance group at backup layout
+      2, the path tag `-g2`; `backup_groups.MOVES`). N serves a grant to `public` only
+      while the org's switch is on, and an org with no row is off, so after the
+      upgrade every org's public grants open nothing on N until an org admin turns
+      them on (`org.set_public_grants`). Meanwhile N refuses a new one sent through an
+      op with 403 `public_grants_off`, and stores a `public` a repository's operator
+      entry names, which opens nothing. N-1 neither reads nor writes the table and
+      serves every public grant, so while both builds run a public grant stays served
+      on N-1 whatever the switch says; the switch takes effect fleet-wide once no N-1
+      process is live, and N asks for no fleet mark, since N-1 serving a grant it
+      always served widens nothing. A grant N-1 makes while the switch is off is
+      stored and opens nothing on N. A rollback leaves the table in place; N-1 ignores
+      it and N reads it again on the next upgrade. N's `loom backup run` backs the
+      table up with the governance group as well as the content group and tags its
+      paths `-g2`; N-1's, at layout 1, backs it up with content alone and tags `-g1`,
+      so N's restore takes it from a governance path tagged `-g2`, else from the
+      content path, and until every `loom backup run` is N's its recovery point stays
+      the content group's 24 hours. N-1's `loom backup restore` refuses a path tagged
+      `-g2` as a layout newer than its own: restore such a set with N, also after a
+      rollback. The switch is one row per org, written whole by its builder
+      (`tests/unit/test_org_public_grants.py`); the mixed-version gate turns the
+      switch on before it checks rule 867, and does not check this rule.
+
+1080. **A cached response of `memory.ask` lists the memory keys its hits quote, and the
+      premise check prints a trusted row from the window's hit of that row** (no
+      migration; no wire field added or removed; a cache row keeps its shape). On N an ask
+      publishes one list of keys when its window is settled, and every row of
+      `loom.llm_response_cache` it stores from then on lists it (`window_keys`): the keys
+      of each row of the window and of each ranked row the window leaves out. A hit is
+      listed under its own key and, where it carries them, under the keys of the memories
+      it quotes: a chunk's parent memory (`parent_memory_key`), the memories a session
+      digest compressed, and the memory a current-state observation repeats. A synthesis
+      prompt stands for the ranked rows the window leaves out with one line (their count,
+      a date span and some of their keys), the choice of the facts whose source turns to
+      open prints them as candidates, and the consistency judge reads an answer written
+      from such a prompt. A hit that carries no key of a memory row (an entity summary, a
+      computed row, a typed record or a session passage with no parent memory) is listed
+      under its own key. N-1 lists a hit's own key only, and no ranked row the window
+      leaves out. A user erasure and `memory.redact` delete a cache row by the memory keys
+      it lists, by the same predicates on both builds, and the cache key of a call does
+      not change, so each build reads, serves and deletes the rows the other stored. A
+      delete by a memory's key finds a row N-1 wrote from a chunk, an observation or a
+      digest of that memory, or from a ranked row the window left out, only through the
+      other keys the row lists, on either build; otherwise the row expires by the table's
+      TTL, at a merge once 7 days have passed since it was written. N's premise check
+      prints each pinned or human-verified row from the window's hit of that same stored
+      row (namespace, agent, user, session and key), and leaves out a chunk, a
+      current-state observation, a governed definition's shared copy, a hit whose leg read
+      no identity or no namespace of its row, and a hit whose own row the trust read did
+      not return. N-1 matches the trust read to the window by key, so an ask can name a
+      premise conflict on an N-1 replica that N does not where the window holds a hit of a
+      trusted row's key that is not that row (another row of the key, a chunk, an
+      observation, a governed definition's shared copy, or a typed record keyed by it), or
+      that is that row while its leg read no identity or no namespace of it. No operator
+      step is needed. After a rollback N-1 lists a hit's own key in the rows it stores,
+      and serves and deletes the rows N stored by the keys they list; a rollback needs no
+      step. `tests/unit/test_ask_cache_window_keys.py` and
+      `tests/unit/test_ask_premise_check.py` check N's side, and the mixed-version gate
+      does not check this rule.
+
+1081. **A per-item decision is reviewed only by people its item's list admits** (no
+      migration; `decision_review_rights`). N reviews a per-item decision by id, offers it to
+      an admitted writer of the collection or a person who took part in the item it governs
+      from, refuses every action `no_reviewer` when no one the list admits may review it, and
+      serves an owner the list no longer admits as a name alone. N-1 answers a review of a
+      per-item id as missing and lists no per-item decision in `decision.review_queue`, so a
+      review that lands on N-1 refuses rather than acts. N-1 does not know the queue kind
+      `owner_unadmitted`, which it refuses 422, nor the worklist kind
+      `decision_owner_unadmitted`, which it names in `unknown_kinds`: the dashboard counts it
+      as unknown and shows its line, whose button sends the kind, only from N's answer. N-1
+      sends no `review_rule`, `access`, `no_reviewer_count` or `no_reviewer_capped`, and each
+      reads as its default.
+      N-1 lists `decision_owner_inactive` to writers alone, so a reader below writer whose
+      call lands there finds it in `not_listed` with `cause: role`. An N-1 write of a per-item
+      decision stores its owner's person keys whatever the list says. N does not trust a
+      stored owner: it checks the list at every read and serves such an owner as a name alone,
+      so nothing an N-1 write stored reaches a person the list refuses through N. A rollback
+      leaves nothing behind, since N writes no new column or row.
+      `tests/unit/test_decision_review_rights.py` checks the rules and the owner on write and
+      read; the mixed-version gate does not check this rule.
+
+1082. **A source's collection-wide acknowledgement follows what its upstream keeps per
+      item** (`528_knowledge_source_card_acl_columns.sql`; wire change:
+      `table_contract.acl_columns` on `knowledge.source.worker.commit`,
+      `access_rule.acknowledgement_needed` on the source list, inspect and assignment
+      preview answers, and the `applied` of `knowledge.source.update` (rule 1074) names an
+      attestation's stamp). N asks the acknowledgement of rule 1044 of a shared github
+      source only once a person attested its private repositories (`github.attested`), of
+      a worker source that runs a mapped spec (`mcp_mapped`, `http_mapped`) whatever it
+      declared, and of a table source whose profile reads none of its table's access
+      columns (`acl_columns: ignore`), which the worker reports in the `table_contract` of
+      each commit, the first sent before any upload, and N keeps in the source card's
+      `acl_columns` column (`exposure.card_needs_ack`). N-1 takes that first commit as any
+      progress commit. N-1 keeps that column through its card writes (`rmt_carry`, rule 2)
+      and none of its decisions reads it, so its assignment of such a source from any
+      caller, or a person's declaration of `none` on it, can clear the due stamp N stored
+      (`_unneeded_cleared`, `collection_wide_ack.acknowledge`), and N stamps the source
+      again at its next commit that N serves. On N only a person's call over HTTP clears a
+      due stamp the card no longer needs: the same assignment sent again by a bot, a
+      service account or an agent over MCP is applied and keeps the stamp, as does their
+      switch of the source to `mirrored`, where the stamp withholds nothing, so their
+      switch back to namespace access finds the source withheld (`_unneeded_cleared`); N-1
+      clears the stamp on each of those calls. N's access rule states in
+      `acknowledgement_needed`, which N-1 leaves out, whether the source needs the
+      acknowledgement as it stands, its card counted, and N's source card names the
+      declaration of `none` again, in place of Renew in its banner, only for a due source
+      that declares `none` whose rule says false, where Renew's refusal reads as nothing
+      to acknowledge. A rule N-1 answers names no declaration, so the card never offers
+      one that N-1 would take for a source whose card still needs the acknowledgement, and
+      a person who follows it while N-1 serves clears on N-1 a stamp N clears too. N-1's
+      commit model ignores `table_contract.acl_columns` and does not name it in
+      `ignored_args`, which lists top-level keys only, and N-1 stores the contract of a
+      turn's last commit alone, as N does without that key. An N-1 worker reports nothing,
+      and N reads an empty `acl_columns` as nothing reported (`table_reported`): the card
+      keeps what an N worker last recorded, and a source whose card records nothing is
+      decided by its declaration. A commit whose report stamps the source
+      (`collection_wide_ack.table_reported`) and an update that attests private
+      repositories (`sources._acknowledged_update`, through `register`) read the mark of
+      rule 1044 (`keeping`, `instances.fleet_state_cached`): before it the source is due
+      with no deadline (a table source's row unchanged and only its card saying so, from
+      which a stamp pass after the mark stores the grace deadline, until its next such
+      commit withholds it), and from it the source is withheld at once with no grace
+      period, and a person's update without the dry run's hash is refused 422
+      `acknowledgement_required`. Before an N worker's first report, N takes no
+      acknowledgement of a table source that declares `none` (an update's dry run 422
+      `nothing_to_preview`, a hash 422 `nothing_to_acknowledge`), so from the mark such a
+      source whose profile reads none of the access columns is withheld from that worker's
+      first commit until a person with the admin role renews it on its card; one declared
+      `per_item` beforehand holds the acknowledgement stored with that declaration, by the
+      update of a person with the admin role, sent with the dry run's hash
+      (`collection_wide_ack.acknowledge`), or by a person's assignment of a source that
+      person assigned (`collection_wide_ack.register`), and the report stamps nothing
+      (`_unacknowledged`). Builds that cannot be read refuse such a commit, and such an
+      update without a valid hash, with a retryable 503 (`fleet_unread`), and nothing is
+      written. N-1 reports `514_collection_wide_ack_gate.sql`, so the mark holds while N-1
+      and N serve, and N-1 withholds a source N stamped too: it takes any worker source
+      holding a due stamp and every shared github source. A mapped-spec source that holds
+      no acknowledgement and no deadline serves on N and reads `ack_due`, and a stamp pass
+      N runs (`stamp_due`) stores now plus `knowledge_collection_wide_ack_grace_days`; a
+      deadline an N-1 rewrite clears is stored again by a later pass. N-1 still asks a
+      mapped spec's assignment for `upstream_rights` and stores it, which N reads as
+      nothing; N names one sent in `applied` (`mapped_spec`) and refuses it on an update
+      (422 `upstream_rights`). N's dashboard sends no declaration for a mapped spec, which
+      N-1 refuses from a person (422 `upstream_rights_missing`), and offers Renew to such
+      a source withheld while it declares `none`, whose dry run N-1 answers 422
+      `nothing_to_preview`, as it takes no acknowledgement of it: the person saves or
+      renews again. N's source card names the declaration of an undeclared source as its
+      dry run and then the same command with the hash, or `none` alone where the rule says
+      `acknowledgement_needed` false; for a table source whose card says it ignores the
+      access columns, N-1 counts no card column but mail, so it answers the dry run of
+      `none` 422 `nothing_to_preview` and the hash N printed 422 `nothing_to_acknowledge`,
+      and writes nothing: the person runs the steps again until N answers them. A github
+      source of public repositories that was due or withheld serves on N, which checks and
+      stamps no grant against it, while N-1 still withholds it past its deadline and
+      stamps it at a grant write. N answers a github add's dry run with the
+      acknowledgement once its probe finds a private repository (`sources._as_attested`)
+      and without one otherwise, and N-1 asks it of every shared github add, so a person's
+      add N checked without one that reaches N-1 is refused 422 `acknowledgement_required`
+      and is checked again. N-1 answers an update that sends
+      `private_repositories_attested` beside `collection_wide_ack` with 422
+      `collection_wide_ack_alone`, and beside `dry_run` with 422 `nothing_to_preview`, and
+      writes nothing; it stores the attestation sent without them and asks no
+      acknowledgement of its own. N's dashboard sends either only after N answered 422
+      `acknowledgement_required`, so when the follow-up reaches N-1, Edit items shows
+      N-1's refusal and the person saves again, and N's CLI prints the refusal and exits
+      with status 1. N-1's CLI refuses `--dry-run` or `--collection-wide-ack` beside
+      `--private-repositories-attested` before any call (exit 2), and N-1's Edit items
+      shows the 422 `acknowledgement_required` N answers its statement. N's update answer
+      always carries `applied`, `[]` when the update stored nothing due, and names there
+      the stamp an attestation from a bot or a service token stored; N-1's answer has none
+      (rule 1074), and an attestation N-1 stores stamps nothing. A rollback leaves the
+      column and every due stamp N stored: N-1 withholds those sources past their
+      deadline, a person ends the stamp of a table or mapped-spec source with a
+      declaration (`none`, or `per_item` with Renew) and that of a github source with
+      Renew, and a github source of public repositories takes the acknowledgement again,
+      one with no deadline getting the grace of N-1's next stamp pass; N reads the column
+      again on the next upgrade. `tests/unit/test_collection_wide_ack.py` checks what
+      needs the acknowledgement, the mark and an unread fleet for both stamps, the
+      mapped-spec grace, that only a person's assignment clears a stamp the card no longer
+      needs, a switch to `mirrored` and back included, and `acknowledgement_needed` on the
+      list, inspect and preview answers, `tests/unit/test_source_worker_ops.py` the
+      commit's report and the stored contract without it,
+      `tests/unit/test_card_columns.py` and `tests/unit/test_catalog_store.py` the column
+      through card writes and the dump, `tests/unit/test_mcp_person_fields.py` and
+      `tests/unit/test_cli_knowledge_source.py` the declaration and the CLI,
+      `tests/unit/test_collection_wide_ack_stamp.py` the stamp pass's read of the config
+      and the card, `tests/unit/test_knowledge_source_github.py` the attestation through
+      the update op, `frontend/src/flows/EditSourceItemsDialog.test.tsx` the dashboard's
+      follow-up, `frontend/src/flows/AssignedSourceEdit.test.tsx` and
+      `frontend/src/flows/sourceDetail/Acknowledgement.test.tsx` a mapped spec's forms and
+      Renew, the card's declaration of `none` for a source whose rule says it needs no
+      acknowledgement and Renew's words there, and the undeclared source's update command,
+      and `source_worker/tests/test_table_reader.py` and
+      `source_worker/tests/test_table_contract.py` the worker's report in every commit and
+      before the first upload; the mixed-version gate does not check this rule.
+
+1083. **A review of a per-item decision stores text drawn from its own item, and a
+      correction previews with `dry_run`** (no migration;
+      `labels.refuse_drawn_from_other_items`). N stores a correction, note or reason for
+      a per-item decision in place when the reviewer's per-item reads hold only its own
+      item, and refuses text drawn from any other item 422 `derived_from_mirror` with
+      `items` and `items_total`. N-1 refuses such text from a reviewer with any per-item read
+      (`labels.refuse_drawn_from_items`), or answers the id as missing (rule 1081), so a
+      review that lands on N-1 refuses where N stores: it writes nothing, and neither
+      build stores text drawn from an item the decision's reads do not check. N-1 has no
+      `dry_run` on `decision.review` and refuses the key 422 `UNKNOWN_ARGUMENT`
+      (`arg_check.DRY_RUN_KEYS`) rather than correct for real; N echoes it
+      (`APPLIED_FIELDS`). The dashboard's editor says nothing for a refusal of its dry run
+      other than `derived_from_mirror`, so one that lands on N-1 shows nothing and the save
+      answers for itself. A rollback leaves nothing behind: N writes no new column or row,
+      and a correction it stored is a version N-1 reads.
+      `tests/unit/test_decision_review_item_text.py`, `tests/unit/test_per_item_write.py`
+      and `tests/integration/test_mined_decision_review.py` check N's half; the
+      mixed-version gate does not check this rule.
+
+1084. **A text printed on one line with its fence markers holds no line break of any
+      kind** (no migration, no setting, no wire field; `one_line` in
+      `server/memory/domain/prompt_fence.py`). In a text printed on one line with its
+      markers through `data_on_line` or as a document owner's path (a copied hit's line in
+      an MCP text, a copied row's line and a document's title and path in a file hook's
+      block, a copied hit's type in a reader block), N writes as a blank every character
+      that ends a line (a carriage return, a next-line control and a line or paragraph
+      separator among them), where N-1 writes a line feed alone, so a text that holds one
+      prints on one line on N and, to a reader that ends a line at that character, on
+      several on N-1. A line that splits its text on blanks before it is fenced (a check's
+      line, the candidate lines of a deep ask) is the same on both builds. Nothing stored
+      changes, and a client reads either line. A rollback needs no step.
+      `tests/unit/test_prompt_fence.py` checks N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 
@@ -27599,15 +27851,16 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   writes a class and a role change it writes keeps it, and once the base build serves
   again a grant it revokes and writes again lists no class (`grant_field_classes_across`,
   rule 777; skipped where the base build has the column);
-- a grant of a collection to `public` is refused by a base build as a grant to the
-  reserved subject, 422 `public_reserved`, and its dry run with a 422; while a base build
-  without the audience gate serves, this build refuses the dry run with a 503
-  `rollout_incomplete` and a 30-second retry, and beside one with the gate it grants the
-  collection after its dry run, which the base build serves, and never its child, to a
-  read for the audience `public`, and the base build's `audit.list` answers the dry run's
-  record with no field the caller's reach, read scope or removal entries decide and not
-  the hash this build answered (`public_grant_across`, rule 867; a base build that
-  answers the dry run itself is printed and not judged);
+- in an org whose public grants this build turned on, a grant of a collection to `public`
+  is refused by a base build as a grant to the reserved subject, 422 `public_reserved`,
+  and its dry run with a 422; while a base build without the audience gate serves, this
+  build refuses the dry run with a 503 `rollout_incomplete` and a 30-second retry, and
+  beside one with the gate it grants the collection after its dry run, which the base
+  build serves, and never its child, to a read for the audience `public`, and the base
+  build's `audit.list` answers the dry run's record with no field the caller's reach,
+  read scope or removal entries decide and not the hash this build answered
+  (`public_grant_across`, rule 867; a base build that answers the dry run itself is
+  printed and not judged);
 - an assistant chat answer whose `loom` object names a namespace its asker cannot read
   is answered by this build over the home namespace, with `namespaces_read` and the
   name counted in `namespaces_unread_count`, and by a base build that does not read the

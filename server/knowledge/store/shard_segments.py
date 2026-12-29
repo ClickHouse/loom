@@ -24,7 +24,7 @@ import base64
 from collections.abc import Mapping
 from typing import Any
 
-from server.core import ch_params, content_directory, pg
+from server.core import ch, ch_params, content_directory, pg
 from server.core.content_directory import Entry
 from server.knowledge.domain import content_seal, segments
 from server.knowledge.domain.sealed_documents import PREVIEW_BYTES
@@ -81,9 +81,15 @@ async def _rows(
 ) -> list[dict[str, Any]]:
     client = await content_directory.search_client(shard)
     found: list[dict[str, Any]] = []
-    for part in ch_params.chunks(versions):
-        params = {"org_id": entry.org_id, "ns_id": entry.ns_id, "versions": part, "before": before}
-        found += await client.query_all(_SEGMENTS, params)
+    with ch.namespaces_tag([entry.ns_id]):
+        for part in ch_params.chunks(versions):
+            params = {
+                "org_id": entry.org_id,
+                "ns_id": entry.ns_id,
+                "versions": part,
+                "before": before,
+            }
+            found += await client.query_all(_SEGMENTS, params)
     return found
 
 

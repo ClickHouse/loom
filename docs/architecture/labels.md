@@ -826,7 +826,11 @@ leave its watermark where it was. A `total` or `today` the list remembers can be
 after a write stored under a version below the newest its key holds for it (the namespace's
 for a row of the namespace, the newest the request reads of the shadow for a shadow row it
 reads, the whole shadow's for any other shadow row), or after such a hard delete, for the
-rest of its UTC day at most.
+rest of its UTC day at most. The total a list counts again under a scope serving every
+per-item row its caller's check admits ([access lists](access-lists.md)), from which it
+takes its `left_out`, is remembered under the request's own two versions: a per-item row the
+request leaves out is a shadow row it does not read, so one stored under a version below the
+whole shadow's newest leaves `left_out` short for the rest of the UTC day at most.
 
 The agent list skips `FINAL` while the condition names the namespaces alone, which every
 version of a row matches alike; once it reads a label column (`LabelScope.reads_labels`)
@@ -1069,9 +1073,11 @@ evidence, so it adds no statement to the cached reads. An entry lapses when:
 | a collection moved out from under a parent granted to everyone                   | its `everyone` entries                                                           |
 | `public` revoked on a collection                                                 | its `public` entries                                                             |
 | `public` dropped from a repository's audience grants                             | its `public` entries, and those of each branch that takes its readers            |
+| the org's public grants turned off                                               | every `public` entry of the places the org's public grants reach                 |
 | a code namespace no longer org-readable                                          | its `org_readable` entries                                                       |
 | `public` granted on the target, or added to its repository's audience grants     | the target's `everyone` and `org_readable` entries                               |
 | `public` granted on every namespace of a working target's default label          | the target's `everyone` and `org_readable` entries                               |
+| the org's public grants turned on                                                | the `everyone` and `org_readable` entries of each target the public then reaches |
 | the target's default label narrowed                                              | its `default_label` entries for the names it left out                            |
 | the target made a working namespace whose whole default label the public reaches | the target's `everyone` and `org_readable` entries                               |
 | the removed namespace erased                                                     | every entry of the earlier incarnation                                           |
@@ -1082,7 +1088,10 @@ The same rule over the primitives before and after a change (`label_scope.with_c
 `public`, the dry run of a grant to `public`, whose confirm hashes the entries
 (`lapse_entries`), the default label's dry run, and `code.repo.set_access`'s dry run of
 a change that adds or drops `public` in a repository's audience grants, over the
-repository and each branch that takes its readers. A preview reads the summary entries
+repository and each branch that takes its readers. Unlike those, the org's public grants
+switch (`org.set_public_grants`) has no dry run and reads no `lapse_preview`: the
+confirm the dashboard asks before turning it on or off warns instead that labels resting
+on what the public reads may apply again. A preview reads the summary entries
 that name the namespaces the change reaches, or those of the targets it changes, at most
 `ENTRIES_READ_MAX` (100,000) or one more than `label_removals_max`, the larger. A read
 that meets the bound logs the org and refuses 503 rather than undercount; only an org
@@ -1336,10 +1345,26 @@ A write whose label is empty is stored in its target, with the label's removals 
 `label_checked`, the declaration (`external` for content from outside Loom, `complete` for
 one built from its declarations alone) and the cited run, with `token_run_excluded`,
 `excluded_reads`, a public client's bot (`act`) and the `derived_from` references the
-write sent (`@me` read as the namespace) when there are any, never content. `loom doctor
---rollback-to` reads the
-writer rule of these rows, those of the bulk ops and of source uploads included, to find
-the bots that wrote.
+write sent (`@me` read as the namespace) when there are any, never content. A reference to
+a document (`knowledge:`) names it by its address, a per-item item's among them, which can
+end in an upstream title's words, a person's name among them, while the audit log outlives
+the item and every erasure. So the row of a write whose label carries per-item items, as a
+write's does whose own read resolves a citation to a per-item item, keeps its memory keys
+and no document reference (`labels.audited_refs`), at the top level and in each entry of a
+bulk write's `labels`: the label does not say which reference reached which item. The row
+of any other write keeps every reference it sent, which the cited items of [labelled
+outputs](#labelled-outputs) are read from. A citation the write's read does not resolve
+(an item whose list no longer admits the writer, or a read under an audience other than a
+bot's bound group audience, which reads no mirror) adds no item, as a missing document
+adds none, and stays unless another read of the write puts an item on the label. No row
+keeps a `source_resource_id` that cites a document (`knowledge:`), as `decision.record`
+and `memory.move` take it and the decision miner writes it (`audit_label.stored_subject`).
+A namespace snapshot's audit tail serves no document reference of either field
+(`audit_label.without_items`), for a row of any write and any build. An op that names a
+document by its address in an input field (`source_uri`, `source_uris`) keeps the address
+as sent, as an input subject keeps every naming field (`audit.input_subject`). `loom
+doctor --rollback-to` reads the writer rule of these rows, those of the bulk ops and of
+source uploads included, to find the bots that wrote.
 
 ### Each entry of a bulk write
 
@@ -2125,7 +2150,27 @@ the current list of the item it governs from admits reads it
 without a time field, `memory.history`) is filed under the collection. So that row's
 `row_labels` carries, beside the decision's own label, the entry of that item
 (`audit_label.item_entry`): the collection's shadow, no label set, and under `items` the
-item's mirror and its address there.
+item's mirror and `address_hmac`, a keyed hash of its address there: the hex HMAC-SHA-256
+of the compact JSON `[mirror, address]` under a key that is the HMAC-SHA-256 of the label
+`per-item-read-audit` under the root secret (`LOOM_JWT_SECRET`;
+`decision_mirror.item_hmac`). The row stores no address: an address can end in an upstream
+title's words, a person's name among them, and the audit log outlives the item and every
+erasure. Without the root secret a reader of `loom.audit_log` can neither reverse the value
+nor confirm a guessed address. No op serves `row_labels` and no caller chooses the item, so
+the value binds no org, and an absorb under another org name keeps the row's item when the
+deployment it comes from has the same root secret. A reader
+is served the row only while it would be served the decision the subject names by
+`memory_key`: the audit readers run the decision's own check for the caller
+(`decision_mirror.admitted_item_hmacs`, installed by `server.wiring`) through the
+collection's live mirror, as a read of the decision finds it (`decision_mirror.item_mirror`),
+reading the records of every decision a page names in that mirror together (one statement,
+its keys bound a slice at a time), and serve the row only when the check admits the caller
+and the item the decision governs from has the keyed hash the row holds. The check notes no
+item as served, so the reader's run records no read of the item. A decision purged or moved
+out of the mirror, one that governs from another item now, a mirror the collection's reads
+no longer fold in, a check that fails, and a row written before a rotation of the root
+secret, which gives every item another value, or brought by an absorb from a deployment
+under another root secret, serve the row to nobody.
 
 Every other audit row of a request or a worker pass, the transport's row of an audited op
 among them, takes the entries of the rows the request noted that its subject names. The
@@ -2168,26 +2213,24 @@ own audit row of the key or address is listed as it would be with no such versio
 namespace snapshot's audit tail, `erasure.export` and the audit chain of `memory.lineage`
 serve such a row only when the caller's label scope of each entry's target admits the
 entry, as it would admit the row (`label_scope.admits`), and serve no subject with
-`row_labels` in it. An entry that names `items` is judged by them alone: the row is served
-only when the current list of each item admits the caller, checked as a label's per-item
-entries are (`label_scope.item_check`), once for the items of a page, and only to a request
-whose per-item scope serves the rows its check admits (a namespace snapshot only with
-`include_per_item: true`; a compliance report, whose route binds no per-item scope,
-never) and that is its caller's own read under no audience, the one read a per-item
-decision is served to (`source_access.serves_copies`, installed as
-`audit_label.install_copies_check`): a bot's read under a group audience, which the item
-check admits when every person its bindings name is on the list, is served no such row.
-No role reaches past the item's list: an admin of the collection the list leaves out is
-served neither the decision nor the row. The check marks nothing and runs as private
-work, so a refusal adds nothing to the answer's `Server-Timing`, and the answer is marked
-as one that read a mirror once an item is admitted. A check that cannot verify its
-answer, or fails, admits none. A build that does not read `items` judges the entry by its
-columns, which no label scope admits, and so serves the row to nobody. An entry that
-cannot be read serves the row to nobody, and a scope that cannot be loaded fails the
-call. A request with no caller reads the plain filter, so it is served no row whose entry
-names a shadow. A page of `audit.list` is paged by the rows it read, served or not, so it
-keeps its cursor when the caller is served none of its rows, and `erasure.export` counts
-the rows it serves.
+`row_labels` in it. An entry that names `items` is judged by the decision its subject
+names, as [the read of a per-item decision](#audit-rows-of-labelled-rows) above says: the
+row is served only to a caller the decision's own check admits while the decision governs
+from the item the entry names, and only to a request whose per-item scope serves the rows
+its check admits (a namespace snapshot only with `include_per_item: true`; a compliance
+report, whose route binds no per-item scope, never) and that is its caller's own read
+under no audience, the one read a per-item decision is served to
+(`source_access.serves_copies`, installed as `audit_label.install_copies_check`). No role
+reaches past the item's list: an admin of the collection the list leaves out is served
+neither the decision nor the row. The check runs as private work, so a refusal adds
+nothing to the answer's `Server-Timing`, and the answer is marked as one that read a
+mirror once a decision is admitted. A check that fails admits none. A build that does not
+read `items` judges the entry by its columns, which no label scope admits, and so serves
+the row to nobody. An entry that cannot be read serves the row to nobody, and a scope that
+cannot be loaded fails the call. A request with no caller reads the plain filter, so it is
+served no row whose entry names a shadow. A page of `audit.list` is paged by the rows it
+read, served or not, so it keeps its cursor when the caller is served none of its rows,
+and `erasure.export` counts the rows it serves.
 
 ### The request ledger of labelled rows
 
@@ -3199,6 +3242,24 @@ own words. The decisions Loom records itself take their own paths: `question.ans
 records one only for an answer that carries no item, and keeps one that does on its
 question's line, and a mined decision is labelled from its document.
 
+A per-item decision, stored in its collection's access mirror and read only by the
+people the list of its own item admits, takes its reviews' text by another check
+(`labels.refuse_drawn_from_other_items`). The reads that attribute the text are the same.
+An entry of the decision's own item is dropped, since every read of the decision checks
+that item's list as it stands; the item is read from the decision's active record only
+once the reads hold an entry. The text is stored in place when no entry is left. An
+entry of any other item refuses it 422 `derived_from_mirror`, whatever that item's list
+admits now: neither the decision nor its review records keep the item, so no later read
+would check its list again, and no removal of it would find the text. The refusal says
+the decision is served by its own item's list alone, and `items` names the first
+`write_label_max_items` of the other items, with `items_total` counting them all, only to
+a caller every one of their lists admits (`labels._caller_admitted`). Nothing is kept or
+labelled: the decision has one row, read by one list. A correction's `dry_run`
+runs this check and what the correction changes (`decision_review._dry_correct`: no
+change, a key change, the people-field rollout gate) without the review lease, the
+served-row note or any write; the blacklist and the version's other checks run on the
+save alone. Neither text check counts a dry run's refusal.
+
 A user correction (`loom.memory_user_corrections`, [user
 corrections](../features/memory/user-corrections.md)) is recorded by the session capture,
 which stores what it extracts with no computed label (`memory.set_from_messages` in the
@@ -3892,7 +3953,9 @@ namespace, from at most 90 days back: one target, a page's targets, or the revie
 the `namespaces` view lists. The `namespaces` view runs a fixed number of statements
 whatever it lists. Its `pending` counts what each role reviews: a label namespace's runs
 of labelled rows, a target's runs of Declared complete writes. A row's cited items are
-those its last `memory.set` or `knowledge.upsert` sent. They are read from the page's
+those its last `memory.set` or `knowledge.upsert` sent and its audit row keeps: a write
+whose label carries per-item items keeps no document, so such a row lists and counts none
+of the documents it cited, only the memory keys. They are read from the page's
 oldest version, then, for the rows whose write that read did not find, from when what they
 hold was first written (a memory's key, a document's revision), so a later version of the
 row, such as a declassify, keeps them; a row last written by either op more than 90 days

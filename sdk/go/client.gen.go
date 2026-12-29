@@ -59,6 +59,9 @@ type AdminUsersInput = wire.AdminUsersInput
 // AdminUsersOutput is the response from admin.users.
 type AdminUsersOutput = wire.AdminUsersOutput
 
+// AffectedDecision is a model used by Loom operations.
+type AffectedDecision = wire.AffectedDecision
+
 // AgentUseNote is a model used by Loom operations.
 type AgentUseNote = wire.AgentUseNote
 
@@ -5741,6 +5744,12 @@ type OrgPlatformGrantsInput = wire.OrgPlatformGrantsInput
 // OrgPlatformGrantsOutput is the response from org.platform_grants.
 type OrgPlatformGrantsOutput = wire.OrgPlatformGrantsOutput
 
+// OrgPublicGrantsInput is the request to org.public_grants.
+type OrgPublicGrantsInput = wire.OrgPublicGrantsInput
+
+// OrgPublicGrantsOutput is the response from org.public_grants.
+type OrgPublicGrantsOutput = wire.OrgPublicGrantsOutput
+
 // OrgRegisterOntologyInput is the request to org.register_ontology.
 type OrgRegisterOntologyInput = wire.OrgRegisterOntologyInput
 
@@ -5782,6 +5791,12 @@ type OrgSetModelCallsInput = wire.OrgSetModelCallsInput
 
 // OrgSetModelCallsOutput is the response from org.set_model_calls.
 type OrgSetModelCallsOutput = wire.OrgSetModelCallsOutput
+
+// OrgSetPublicGrantsInput is the request to org.set_public_grants.
+type OrgSetPublicGrantsInput = wire.OrgSetPublicGrantsInput
+
+// OrgSetPublicGrantsOutput is the response from org.set_public_grants.
+type OrgSetPublicGrantsOutput = wire.OrgSetPublicGrantsOutput
 
 // OrgSetRetentionInput is the request to org.set_retention.
 type OrgSetRetentionInput = wire.OrgSetRetentionInput
@@ -6550,6 +6565,9 @@ type RetentionValues = wire.RetentionValues
 
 // RetirementCount is a model used by Loom operations.
 type RetirementCount = wire.RetirementCount
+
+// ReturnedOut is a model used by Loom operations.
+type ReturnedOut = wire.ReturnedOut
 
 // ReviewEntry is a model used by Loom operations.
 type ReviewEntry = wire.ReviewEntry
@@ -15246,6 +15264,16 @@ func (s OrgService) PlatformGrants(ctx context.Context, opts ...Option[OrgPlatfo
 	return callOperation[OrgPlatformGrantsOutput](s.client, ctx, "org.platform_grants", in)
 }
 
+// PublicGrants calls org.public_grants.
+// Use WithInput to supply additional request fields.
+func (s OrgService) PublicGrants(ctx context.Context, opts ...Option[OrgPublicGrantsInput]) (*OrgPublicGrantsOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgPublicGrantsOutput](s.client, ctx, "org.public_grants", in)
+}
+
 // RegisterOntology calls org.register_ontology.
 func (s OrgService) RegisterOntology(ctx context.Context, in OrgRegisterOntologyInput) (*OrgRegisterOntologyOutput, error) {
 	if in.Org == "" {
@@ -15314,6 +15342,17 @@ func (s OrgService) SetModelCalls(ctx context.Context, enabled bool, opts ...Opt
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[OrgSetModelCallsOutput](s.client, ctx, "org.set_model_calls", in)
+}
+
+// SetPublicGrants calls org.set_public_grants.
+// Use WithInput to supply additional request fields.
+func (s OrgService) SetPublicGrants(ctx context.Context, enabled bool, opts ...Option[OrgSetPublicGrantsInput]) (*OrgSetPublicGrantsOutput, error) {
+	in := applyOptions(opts)
+	in.Enabled = enabled
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgSetPublicGrantsOutput](s.client, ctx, "org.set_public_grants", in)
 }
 
 // SetRetention calls org.set_retention.
@@ -17491,6 +17530,7 @@ var operationPolicies = map[string]operationPolicy{
 	"org.owner.set":                          {idempotent: true, readOnly: false, replays: true},
 	"org.plan_ontology":                      {idempotent: true, readOnly: false, replays: true},
 	"org.platform_grants":                    {idempotent: true, readOnly: false, replays: true},
+	"org.public_grants":                      {idempotent: true, readOnly: false, replays: true},
 	"org.register_ontology":                  {idempotent: true, readOnly: false, replays: true},
 	"org.retention":                          {idempotent: true, readOnly: false, replays: true},
 	"org.scim.issue":                         {idempotent: false, readOnly: false, replays: false},
@@ -17498,6 +17538,7 @@ var operationPolicies = map[string]operationPolicy{
 	"org.set_identity_source":                {idempotent: true, readOnly: false, replays: true},
 	"org.set_inherited_ontology":             {idempotent: true, readOnly: false, replays: true},
 	"org.set_model_calls":                    {idempotent: true, readOnly: false, replays: true},
+	"org.set_public_grants":                  {idempotent: true, readOnly: false, replays: true},
 	"org.set_retention":                      {idempotent: true, readOnly: false, replays: true},
 	"org.sso.delete":                         {idempotent: true, readOnly: false, replays: true},
 	"org.sso.get":                            {idempotent: true, readOnly: false, replays: true},
@@ -17728,6 +17769,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"cost.summary":                           {{"measures", ""}, {"reply_offset", ""}},
 	"decision.precedents":                    {{"decision_maker", ""}, {"origin", ""}, {"owner", ""}, {"since", ""}, {"until", ""}, {"namespaces", ""}, {"page", ""}, {"audience", "audience"}},
 	"decision.record":                        {{"depends_on", ""}, {"due", "people"}, {"evidence", ""}, {"owner", "people"}, {"supersedes", ""}, {"audience", "audience"}},
+	"decision.review":                        {{"dry_run", "dry_run"}, {"audience", "audience"}},
 	"delegation.consent_link":                {{"audiences", "audiences"}, {"client_state", ""}, {"code_challenge", ""}, {"platform_user_hint", ""}, {"return_url", ""}},
 	"erasure.list":                           {{"person_email", ""}, {"reply_offset", ""}},
 	"facts.list":                             {{"object_type", ""}, {"subject_type", ""}, {"reply_offset", ""}, {"audience", "audience"}},
@@ -17888,7 +17930,6 @@ var appliedFieldOperations = map[string][]appliedField{
 	"curator.status":                         {{"audience", "audience"}},
 	"decision.outcome":                       {{"audience", "audience"}},
 	"decision.pr_block":                      {{"reply_offset", ""}, {"audience", "audience"}},
-	"decision.review":                        {{"audience", "audience"}},
 	"decision.review_queue":                  {{"reply_offset", ""}, {"audience", "audience"}},
 	"delegation.list":                        {{"reply_offset", ""}, {"bot", ""}, {"cursor", ""}, {"limit", ""}, {"person", ""}, {"reply_chars", ""}, {"reply_item_offset", ""}, {"reply_set", ""}, {"scope", ""}},
 	"entity.decide":                          {{"audience", "audience"}},
@@ -18038,9 +18079,11 @@ var appliedFieldOperations = map[string][]appliedField{
 	"org.list_ontology":                      {{"reply_offset", ""}, {"audience", "audience"}},
 	"org.model_calls":                        {{"audience", "audience"}},
 	"org.plan_ontology":                      {{"audience", "audience"}},
+	"org.public_grants":                      {{"audience", "audience"}},
 	"org.register_ontology":                  {{"audience", "audience"}},
 	"org.set_inherited_ontology":             {{"audience", "audience"}},
 	"org.set_model_calls":                    {{"audience", "audience"}},
+	"org.set_public_grants":                  {{"audience", "audience"}},
 	"policy.check":                           {{"reply_offset", ""}},
 	"policy.decisions":                       {{"reply_offset", ""}},
 	"policy.list":                            {{"reply_offset", ""}, {"audience", "audience"}},

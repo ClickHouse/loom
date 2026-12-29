@@ -547,6 +547,47 @@ async def _export_shadow_probe(ch: RecordingCH, c: dict[str, Any]) -> None:
     await instance_export.refuse_shadow_refusals(ch, {ORG: [NS]})
 
 
+async def _export_history(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The head scan in both modes and the history lookup for a revised key."""
+    from collections.abc import AsyncIterator
+    from unittest.mock import patch
+
+    from server.cli import instance_export
+    from server.cli.instance_bundle import TransferRefused
+
+    async def stream(
+        client: RecordingCH, sql: str, params: dict[str, Any]
+    ) -> AsyncIterator[dict[str, Any]]:
+        for row in await client.query_all(sql, params):
+            yield row
+
+    with patch.object(instance_export, "stream_rows", stream):
+        async for _ in instance_export.memory_heads(ch, ORG, NS, history=c["history"]):
+            pass
+    if c["history"]:
+        head = {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": "key"}
+        try:
+            await instance_export._revisions(ch, ORG, NS, head)
+        except TransferRefused:
+            pass  # the recorder's empty answer has no head
+
+
+async def _import_history(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.cli import instance_import
+
+    head = {
+        "org": ORG,
+        "namespace": NS,
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "key",
+        "memory_id": "00000000-0000-0000-0000-000000000001",
+        "version": 2,
+    }
+    await instance_import._verify_history(ch, [head, {**head, "version": 1}], retry=True)
+
+
 async def _reextract_sessions(ch: RecordingCH, c: dict[str, Any]) -> None:
     """`loom reextract`'s read of a namespace's stored transcripts, each turn with the
     class it was stored with, and of the classes of the facts linked to the turns stored
@@ -1548,6 +1589,13 @@ def cases() -> list[Case]:
         Case("boot.authority_record", "server.core.pg_profile", _authority_record, {}),
         Case("boot.registry_columns", "server.core.pg_code_repos", _registry_columns, {}),
         Case("cli.export_shadow_probe", "server.cli.instance_export", _export_shadow_probe, {}),
+        Case("cli.import_history", "server.cli.instance_import", _import_history, {}),
+        Case(
+            "cli.export_history",
+            "server.cli.instance_export",
+            _export_history,
+            {"history": [False, True]},
+        ),
         Case(
             "cli.reextract_sessions",
             "server.memory.app.reextract",

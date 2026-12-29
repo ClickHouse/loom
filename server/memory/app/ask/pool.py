@@ -820,7 +820,10 @@ async def _settle_window(run: _AskRun, *, token_budget: int | None) -> bool:
     search_input, _settings = run.search_input, run.settings
     # Grounding can prepend code records after retrieval restored this order.
     run.synth_pool = governed_after_computed(run.synth_pool, str(search_input.namespace))
-    run.memories = _publish_window_keys(run.synth_pool)  # The cache's key axis
+    run.memories = run.synth_pool
+    # The cache's key axis, published once for every model call that follows: the pool and
+    # the ranked rows outside it. No later step adds a row to either.
+    _publish_window_keys(run.memories, _omitted_rows(run))
 
     # Synthesis-window token budget (memory.domain.ask_budget): the caller fixes the
     # INPUT the synthesizer reads instead of a count of fifteen excerpts. Applied

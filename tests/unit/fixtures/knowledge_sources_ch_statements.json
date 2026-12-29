@@ -445,7 +445,7 @@
  "ack_due_in": [
   [
    "query_all",
-   "SELECT org, namespace, name, source_id, kind, source_kind, access, credential_mode, worker_subject, options_json, active FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active AND access = 'namespace' AND JSONHas(options_json, 'ack_due_at') ORDER BY namespace, name LIMIT {limit:UInt32}",
+   "SELECT org, namespace, name, source_id, kind, source_kind, access, credential_mode, worker_subject, options_json, active, if(credential_mode = 'worker' AND length(config_json) <= 24601, config_json, '') AS config_json FROM loom.knowledge_sources FINAL WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active AND access = 'namespace' AND JSONHas(options_json, 'ack_due_at') ORDER BY namespace, name LIMIT {limit:UInt32}",
    "",
    {
     "limit": 5,
@@ -459,7 +459,7 @@
  "collection_wide_page": [
   [
    "query_all",
-   "SELECT org, namespace, name, source_id, kind, source_kind, access, credential_mode, worker_subject, options_json, active FROM loom.knowledge_sources FINAL WHERE active AND access = 'namespace' AND NOT JSONHas(options_json, 'ack_due_at') AND (org, namespace, name) > ({org:String}, {ns:String}, {name:String}) ORDER BY org, namespace, name LIMIT {limit:UInt32}",
+   "SELECT org, namespace, name, source_id, kind, source_kind, access, credential_mode, worker_subject, options_json, active, if(credential_mode = 'worker' AND length(config_json) <= 24601, config_json, '') AS config_json FROM loom.knowledge_sources FINAL WHERE active AND access = 'namespace' AND NOT JSONHas(options_json, 'ack_due_at') AND (org, namespace, name) > ({org:String}, {ns:String}, {name:String}) ORDER BY org, namespace, name LIMIT {limit:UInt32}",
    "",
    {
     "limit": 5,
@@ -472,7 +472,7 @@
  "collection_wide_page_stamped": [
   [
    "query_all",
-   "SELECT org, namespace, name, source_id, kind, source_kind, access, credential_mode, worker_subject, options_json, active FROM loom.knowledge_sources FINAL WHERE active AND access = 'namespace' AND JSONHas(options_json, 'ack_due_at') AND (org, namespace, name) > ({org:String}, {ns:String}, {name:String}) ORDER BY org, namespace, name LIMIT {limit:UInt32}",
+   "SELECT org, namespace, name, source_id, kind, source_kind, access, credential_mode, worker_subject, options_json, active, if(credential_mode = 'worker' AND length(config_json) <= 24601, config_json, '') AS config_json FROM loom.knowledge_sources FINAL WHERE active AND access = 'namespace' AND JSONHas(options_json, 'ack_due_at') AND (org, namespace, name) > ({org:String}, {ns:String}, {name:String}) ORDER BY org, namespace, name LIMIT {limit:UInt32}",
    "",
    {
     "limit": 5,

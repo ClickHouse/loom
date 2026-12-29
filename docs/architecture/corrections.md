@@ -1019,12 +1019,17 @@ in `people`, the user id and `decided_by`, lower-cased, which every write of a r
 read stays on that index whatever share of the table names the user. The Postgres row is the
 newest version alone, and a stage only adds to `people`, so the row names everyone a
 correction rests on. A cleared correction keeps its version. A correction whose keys name
-the user while none of its names does would match every page of the user: the page that
-reads one deletes and clears its other corrections, and then the step fails. The erasure's
-`failure_reason` counts such corrections of the page and names none, and the server log
-names each by its namespace and id, as many as one line holds, with a count of the rest.
-Every later run fails the same way after its page: the erasure completes only after an
-operator has repaired the correction, so that its keys name the people its names do.
+the user while none of its names does (a newer build's, under a name this build does not
+read, or a corrupt one) would match every page of the user: the page that reads one deletes
+and clears its other corrections, and then the step fails. The erasure's `failure_reason`,
+its `erasure.failed` audit row and, once the saga is abandoned, the `last_error` of its
+`erasure.abandoned` audit row count such corrections of the page and name none, and the
+server log names each by its namespace and id, as many as one line holds, with a count of
+the rest. A run on a build that reads a newer build's correction reaches it. A corrupt one
+fails every later run the same way after its page, until an operator sets its `person_keys`
+to the keys of the people its names name. Either way the erasure completes when the recovery
+worker runs it again, or `loom erasure-re-verify --id <id> --resume` does once recovery has
+stopped retrying it.
 
 ## Rolling upgrades
 

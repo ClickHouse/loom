@@ -1080,17 +1080,20 @@ namespace that follows the org's default), nor `extraction_policy.set` and
 `extraction_policy.clear` (every extraction model call of the org runs under the rules as
 the operator's text, so text an agent read must not become them), nor
 `org.set_model_calls` (on sends the org's data to a model, and off drops queued extraction
-work past `LOOM_MODEL_CALLS_OFF_MAX_WAIT_DAYS`): `loom_op` and the tool name answer
-`OP_NOT_ON_MCP`. The reads of what an org trusts are hidden with their writes, since they
-answer its identity provider, its admin group, the claims a token must carry and the
-source whose directory it trusts (`org.identity_source`), which no agent's step needs. So
+work past `LOOM_MODEL_CALLS_OFF_MAX_WAIT_DAYS`), nor `org.set_public_grants` (on serves
+every grant of the org to `public`): `loom_op` and the tool name answer `OP_NOT_ON_MCP`.
+The reads of what an org trusts are hidden with their writes, since they answer its
+identity provider, its admin group, the claims a token must carry and the source whose
+directory it trusts (`org.identity_source`), which no agent's step needs. So
 are `admin.users` (every account's contact email, admin flags and aliases) and the repair
 queue of failed projections (`ops.projection_failures.list`, `.resolve` and `.retry`,
 whose rows carry other namespaces' keys and payloads). `blacklist.add` stays on MCP for a
 namespace's pattern, and a call with `scope` `org` or `global` answers `OP_NOT_ON_MCP`
 naming the field (`Operation.person_fields`): such a pattern refuses writes, and its sweep
 tombstones rows, in namespaces the session does not work in. `org.retention`,
-`org.model_calls` and `extraction_policy.get` stay callable: each reads one setting.
+`org.model_calls`, `org.public_grants` and `extraction_policy.get` stay callable: each
+reads one setting, and `org.public_grants` also counts the org's collections and
+repositories that hold a grant to `public`.
 `delegation.admin_consent.list` stays callable too: it lists the org's group consents cut
 to the admin's view, and granting or ending one is hidden. The cost is that an org
 admin's agent shows nothing of the org's sign-in connection, issuers, domains, identity
@@ -3632,6 +3635,19 @@ platform admin switches the org off locked, and the org's cached query vectors e
 30 days. Changes to one org's switch are serialized, so an org admin's write never carries
 an old lock state over a new one.
 
+**An org's public grants switched off** (`server/core/public_grants.py`). A grant to
+`public` serves only while the org's switch (`org.set_public_grants`,
+`loom.org_public_grants`) is on, and an org with no row is off. While it is off the public
+principal's grant map holds nothing and no repository is served to `public`, so no read,
+label rule or audience reads through a stored public grant. A new one sent through an op
+is refused 403 `public_grants_off`, and a `public` a repository's operator entry names is
+stored and opens nothing. Each process keeps the switch as a grant-cache value, dropped
+where it changes and within `LOOM_ACL_WATERMARK_POLL_SECONDS` elsewhere; a switch that
+cannot be read counts as off for the grants a caller reads through and is never kept, and
+a grant to `public` or a count of who reads a place refuses with 503 on it. Turning it on
+takes the authority a public grant takes (`authz.org_wide_admin`); any org admin turns it
+off.
+
 **Unauthenticated routes.** Sign-up and password sign-in are rate-limited
 (`server/auth/attempts.py`) per client address (the connection's peer, which uvicorn
 replaces with the `X-Forwarded-For` client only when the peer is in
@@ -4802,28 +4818,29 @@ Everything an agent stores is untrusted input to later prompts. Two mechanisms b
   shape of a marker, an opening or a closing one of any kind under any code, has its
   code written `_`, so no such text stays in a block's body. Text of another shape
   (other digits, case or spacing) is left as written, and the block's own code decides
-  where it ends. A text printed on one line with its markers has its line breaks written
-  as blanks before it is fenced, so no text of a marker's shape forms where the line is
-  joined. The consolidation prompts, which nothing caches, draw a random nonce, and a
-  merge whose reply holds text shaped like a marker is refused. The synthesis prompt of
-  `memory.ask` wraps the same way each knowledge passage, each raw conversation turn,
-  each turn of the request's `recent_messages` and each working-memory block it quotes,
-  the last under a `run:` label, and wraps in `<<data LABEL NONCE>>` blocks the text its
-  instructions quote: the names of amount candidates and a premise check's premise and
-  correction. Its blocks draw several codes, so its instructions add that a block ends
-  only at the closing marker that repeats the code of its opening marker. The record of
-  a pull request or of a GitHub item that the code leg read carries the words
-  `read from the code index` in its label, outside its fence, and the instructions on
-  the code plane's records name rows by those words; no other row carries them. The
-  consistency judge reads the answer under audit in a `data` block under its memories'
-  code ([provenance](../features/provenance.md)). In the map, reduce and plan prompts of
-  `knowledge.synthesize` ([knowledge](../features/knowledge.md#reading-a-document)) each
-  chunk a pass reads is wrapped the same way, under its document's address and its
-  index, and `data` blocks hold the notes it folds, the dataset and column names it
-  plans a calculation from, and a refused plan with its reason; the instructions of each
-  say where a block ends. The assistant's system block wraps each namespace guide under
-  a code of its own, beside the catalogue's block under another, and says where a block
-  ends.
+  where it ends. A text printed on one line with its markers has each of its line breaks
+  (a carriage return and a line or paragraph separator among them) written as a blank
+  before it is fenced, so the text stays on its line and no text of a marker's shape
+  forms where the line is joined. The consolidation prompts, which nothing caches, draw
+  a random nonce, and a merge whose reply holds text shaped like a marker is refused.
+  The synthesis prompt of `memory.ask` wraps the same way each knowledge passage, each
+  raw conversation turn, each turn of the request's `recent_messages` and each
+  working-memory block it quotes, the last under a `run:` label, and wraps in
+  `<<data LABEL NONCE>>` blocks the text its instructions quote: the names of amount
+  candidates and a premise check's premise and correction. Its blocks draw several
+  codes, so its instructions add that a block ends only at the closing marker that
+  repeats the code of its opening marker. The record of a pull request or of a GitHub
+  item that the code leg read carries the words `read from the code index` in its label,
+  outside its fence, and the instructions on the code plane's records name rows by those
+  words; no other row carries them. The consistency judge reads the answer under audit
+  in a `data` block under its memories' code ([provenance](../features/provenance.md)).
+  In the map, reduce and plan prompts of `knowledge.synthesize`
+  ([knowledge](../features/knowledge.md#reading-a-document)) each chunk a pass reads is
+  wrapped the same way, under its document's address and its index, and `data` blocks
+  hold the notes it folds, the dataset and column names it plans a calculation from, and
+  a refused plan with its reason; the instructions of each say where a block ends. The
+  assistant's system block wraps each namespace guide under a code of its own, beside
+  the catalogue's block under another, and says where a block ends.
 - **Capped priors.** `LOOM_MEMORY_PRIOR_CAP` (0.08) caps `memory.search`'s metadata
   priors (confidence, soft tags, categories), so a writer's self-declared confidence only
   breaks ties. A request's `prior_cap` overrides it.

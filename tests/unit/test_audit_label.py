@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -552,8 +553,9 @@ async def test_an_export_serves_and_counts_only_the_audit_rows_the_scope_admits(
 def test_a_snapshot_tail_withholds_the_documents_a_write_cited() -> None:
     """The tail leaves the server in a file no per-item check reads: a `knowledge:`
     reference names a document, which may be a mirrored item, in a single write's fields
-    and in each entry of a bulk write's. A memory key stays, and a subject that cites no
-    document is served byte for byte."""
+    and in each entry of a bulk write's. A row is stored without them, but a row an earlier
+    build wrote still holds them. A memory key stays, and a subject that cites no document
+    is served byte for byte."""
     cited = {
         "memory_key": "plan",
         "derived_from": ["knowledge:docs/https://docs.example.com/plan", "notes/a"],
@@ -570,14 +572,91 @@ def test_a_snapshot_tail_withholds_the_documents_a_write_cited() -> None:
     assert audit_label.without_items('"knowledge:"') == '"knowledge:"'
 
 
+# A per-item item's address in a collection's mirror, which a write cites by the namespace
+# it read it under: a tracker issue's link, which ends in the words of its title.
+CITED_ITEM = "https://tracker.example.com/acme/issue/IT-42/offboard-ada-at-example-com#source-1"
+
+
+def test_a_per_item_writes_audit_row_stores_no_document_it_cited() -> None:
+    """Fails when the audit row of a stored write whose label carries per-item items keeps
+    a `knowledge:` reference its write sent, in a single write's fields or in an entry of a
+    bulk write's: a reference names a document by its address, which can be a per-item
+    item's and end in an upstream title's words, while `loom.audit_log` outlives the item
+    and every erasure. A memory key it cites stays. Fails too when a write whose label
+    carries no item loses a reference: the cited items of `governance.labelled_list` are
+    read from the row (`declassify.cited`). The snapshot's tail serves no document
+    reference of either."""
+    from server.memory.app import labels
+    from server.memory.domain.labels import LabelSet
+
+    refs = (f"knowledge:eng/{CITED_ITEM}", "memory:eng/notes/a")
+    plain = LabelSet((), (), "person", "agent", derived_from=refs)
+    drawn = replace(plain, items=(label_scope.ItemRef(MIRROR, CITED_ITEM),), item_set_id=7)
+    single = {"memory_key": "plan", **labels.audit_fields(drawn)}
+    stored = audit_row("memory.set", ORG, TARGET, "sa:writer", single)["subject"]
+    assert json.loads(stored)["derived_from"] == ["memory:eng/notes/a"]
+    assert "knowledge:" not in stored and "offboard-ada" not in stored
+    bulk = {"count": 2, **labels.bulk_audit_fields([("a", drawn), ("b", plain)])}
+    stored_bulk = audit_row("memory.bulk_set", ORG, TARGET, "sa:writer", bulk)["subject"]
+    assert {k: e["derived_from"] for k, e in json.loads(stored_bulk)["labels"].items()} == {
+        "a": ["memory:eng/notes/a"],
+        "b": list(refs),
+    }
+    kept = {"memory_key": "plan", **labels.audit_fields(plain)}
+    stored_kept = audit_row("memory.set", ORG, TARGET, "sa:writer", kept)["subject"]
+    assert stored_kept == json.dumps(kept, sort_keys=True)
+    assert json.loads(stored_kept)["derived_from"] == list(refs)
+    for subject in (stored_kept, stored_bulk):
+        served = audit_label.without_items(subject)
+        assert "knowledge:" not in served and "offboard-ada" not in served
+
+
+@pytest.mark.parametrize(
+    ("op", "fields"),
+    [
+        (
+            "decision.record",
+            {"category": "access", "scenario": "s", "reasoning": "r", "outcome": "o"},
+        ),
+        ("memory.move", {"from_key": "plan", "to_key": "plan-b"}),
+    ],
+)
+def test_an_ops_audit_row_stores_no_document_its_input_cites(
+    op: str, fields: dict[str, str]
+) -> None:
+    """Fails when the audit row the transport writes for an op that declares no
+    `audit_subject` keeps a `source_resource_id` citing a document: the input subject keeps
+    an `_id` field as sent (`audit.input_subject`), and a citation names a document by its
+    address, which can be a per-item item's as a reader of its collection is served it and
+    end in an upstream title's words. Another resource id stays, and the snapshot's tail
+    serves a stored citation as the row would now store it."""
+    from server.observability import audit
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    spec = OPERATIONS_BY_NAME[op]
+    assert spec.audit and spec.audit_subject is None
+    common = {"org": ORG, "namespace": TARGET, "agent": "bot", **fields}
+    cited = spec.input_model(**common, source_resource_id=f"knowledge:eng/{CITED_ITEM}")
+    subject = audit.op_subject(spec, cited, None)
+    assert subject["source_resource_id"] == f"knowledge:eng/{CITED_ITEM}"
+    stored = audit_row(op, ORG, TARGET, "sa:writer", subject)["subject"]
+    assert "source_resource_id" not in json.loads(stored) and "offboard-ada" not in stored
+    assert audit_label.without_items(json.dumps(subject, sort_keys=True)) == stored
+    other = audit.op_subject(spec, spec.input_model(**common, source_resource_id="ticket-9"), None)
+    kept = json.loads(audit_row(op, ORG, TARGET, "sa:writer", other)["subject"])
+    assert kept["source_resource_id"] == "ticket-9"
+
+
 # --- the read of a per-item decision ------------------------------------------------------
 
 # A collection's mirror, which opens to no token, and the address there of the item a
-# per-item decision is read through (`decision_mirror.governing_item`).
+# per-item decision is read through (`decision_mirror.governing_item`): a tracker issue's
+# link, which ends in the words of its title.
 COLLECTION, MIRROR = "eng", "acl-0123456789abcdef01234567"
-ITEM = "chat://acme/general/1700000000.000100#source-1"
+ITEM = CITED_ITEM
 OTHER_ITEM = "chat://acme/random/1700000000.000200#source-1"
 DECISION_KEY, DECISION_ID = "decision:plan~0123456789abcdef", "33333333-3333-3333-3333-333333333333"
+OTHER_KEY, OTHER_ID = "decision:ship~0123456789abcdef", "44444444-4444-4444-4444-444444444444"
 # The decision's row in the mirror: stored there with no label set and no removal.
 MIRROR_ROW = {
     "org": ORG,
@@ -587,14 +666,24 @@ MIRROR_ROW = {
     "label_set_id": 0,
     "reach_removed": [],
 }
-# The entry the audit row of its read carries.
-ITEM_ENTRY = {
-    "namespace": f"{COLLECTION}~derived",
-    "input_namespaces": [],
-    "label_set_id": 0,
-    "reach_removed": [],
-    "items": [{"mirror": MIRROR, "source_uri": ITEM}],
-}
+
+
+def _hmac(item: str) -> str:
+    """The keyed hash an entry names `item` of the mirror by (`decision_mirror.item_hmac`)."""
+    from server.memory.app import decision_mirror
+
+    return decision_mirror.item_hmac(MIRROR, item)
+
+
+def _entry(item: str) -> dict[str, Any]:
+    """The entry the audit row of a read through `item` carries."""
+    return {
+        "namespace": f"{COLLECTION}~derived",
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [],
+        "items": [{"mirror": MIRROR, "address_hmac": _hmac(item)}],
+    }
 
 
 def _read_subject(key: str, memory_id: str, row: Any, *items: str) -> str:
@@ -602,9 +691,9 @@ def _read_subject(key: str, memory_id: str, row: Any, *items: str) -> str:
     decision of the mirror read through each of `items`, or of an ordinary row."""
     labels = audit_label.subject_field(row)
     for item in items:
-        labels[audit_label.FIELD] += audit_label.per_item_field(row, COLLECTION, MIRROR, item)[
-            audit_label.FIELD
-        ]
+        labels[audit_label.FIELD] += audit_label.per_item_field(
+            row, COLLECTION, MIRROR, _hmac(item)
+        )[audit_label.FIELD]
     fields = {"memory_key": key, "memory_id": memory_id, **labels}
     stored = audit_row("memory.sensitive_read", ORG, COLLECTION, "sa:member", fields)
     return str(stored["subject"])
@@ -612,6 +701,7 @@ def _read_subject(key: str, memory_id: str, row: Any, *items: str) -> str:
 
 PER_ITEM_READ = _read_subject(DECISION_KEY, DECISION_ID, MIRROR_ROW, ITEM)
 TWO_ITEMS_READ = _read_subject(DECISION_KEY, DECISION_ID, MIRROR_ROW, ITEM, OTHER_ITEM)
+OTHER_READ = _read_subject(OTHER_KEY, OTHER_ID, {**MIRROR_ROW, "memory_key": OTHER_KEY}, OTHER_ITEM)
 ORDINARY_READ = _read_subject("plain", MEMORY_ID, PLAIN)
 # A collection scope that reads every label set its shadow holds.
 READS_EVERY_SET = LabelScope(
@@ -632,30 +722,36 @@ def audit_read() -> Iterator[request_work.RequestWork]:
         yield work
 
 
-def _lists(
-    monkeypatch: pytest.MonkeyPatch, admitted: set[str] | None, *, fails: bool = False
-) -> list[tuple[list[Any], bool, bool]]:
-    """Install the per-item check: the current list of each item of the mirror in
-    `admitted` admits the caller, None for a check that could not verify its answer; each
-    call's items, whether it ran bound to check rows alone (marking no mirror read) and as
-    private work. The request is its caller's own read under no audience."""
+def _decisions(
+    monkeypatch: pytest.MonkeyPatch, governs: dict[str, str], *, fails: bool = False
+) -> list[tuple[str, str, list[str], bool, bool]]:
+    """Install the decisions' own check: the caller is admitted to the per-item decision at
+    each key of `governs`, which governs from the item there, and to none other; each
+    call's collection, mirror and keys, whether it ran bound to check rows alone and as
+    private work. As the decision's check does, a call that admits a decision marks the
+    request as one that read a mirror, and admits none outside a request, where no answer
+    can be marked. The request is its caller's own read under no audience."""
     from server.core import diagnostics, per_item_scope
-    from server.core.label_scope import ItemRef, ItemsChecked
 
-    calls: list[tuple[list[Any], bool, bool]] = []
+    calls: list[tuple[str, str, list[str], bool, bool]] = []
 
-    async def check(org: str, items: Any) -> ItemsChecked | None:
+    async def decisions(org: str, collection: str, mirror: str, keys: Any) -> dict[str, str]:
         assert org == ORG
         calls.append(
-            (sorted(items), per_item_scope.current().checks_rows, diagnostics.codes_only())
+            (
+                collection,
+                mirror,
+                list(keys),
+                per_item_scope.current().checks_rows,
+                diagnostics.codes_only(),
+            )
         )
         if fails:
-            raise RuntimeError("lists unread")
-        if admitted is None:
-            return None
-        return ItemsChecked(frozenset(ItemRef(MIRROR, i) for i in admitted))
+            raise RuntimeError("records unread")
+        found = {k: _hmac(governs[k]) for k in keys if k in governs}
+        return found if found and request_work.mark_mirrored() else {}
 
-    monkeypatch.setattr(label_scope, "_item_check", check)
+    monkeypatch.setattr(audit_label, "_decision_items", decisions)
     monkeypatch.setattr(audit_label, "_copies_check", lambda names: list(names) == [COLLECTION])
     return calls
 
@@ -680,15 +776,51 @@ def _reads_page(*subjects: str) -> list[AuditRow]:
 def test_the_read_of_a_per_item_decision_names_its_item_and_serves_it_to_no_reader() -> None:
     """Fails when the audit row of a per-item decision's read is stored without the entry
     of the item it is read through, or when a reader is served the entry, which names the
-    mirror and the item. The row of an ordinary read carries none."""
-    assert json.loads(PER_ITEM_READ)[audit_label.FIELD] == [ITEM_ENTRY]
+    mirror and the item. Fails, too, when the stored row holds the item's address, which
+    can end in the words of an upstream title, a person's name or email address among
+    them, while the audit trail outlives the item and every erasure. The row of an
+    ordinary read carries none."""
+    assert json.loads(PER_ITEM_READ)[audit_label.FIELD] == [_entry(ITEM)]
+    assert "offboard-ada" not in PER_ITEM_READ and "issue/IT-42" not in PER_ITEM_READ
     served = caller_audit_subject("memory.sensitive_read", PER_ITEM_READ, org=ORG)
     assert json.loads(served) == {"memory_key": DECISION_KEY, "memory_id": DECISION_ID}
-    assert MIRROR not in served and ITEM not in served
+    assert MIRROR not in served and _hmac(ITEM) not in served
     assert audit_label.FIELD not in ORDINARY_READ
     # The entry rides beside the row's own label.
-    field = audit_label.per_item_field(LABELLED, COLLECTION, MIRROR, ITEM)
-    assert field == {audit_label.FIELD: [LABEL, ITEM_ENTRY]}
+    field = audit_label.per_item_field(LABELLED, COLLECTION, MIRROR, _hmac(ITEM))
+    assert field == {audit_label.FIELD: [LABEL, _entry(ITEM)]}
+    assert audit_label.per_item_field(LABELLED, COLLECTION, MIRROR, "") == {
+        audit_label.FIELD: [LABEL]
+    }
+
+
+def test_the_item_entry_names_the_item_by_a_keyed_hash_of_its_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the entry names the item by its address or by a hash anyone can compute
+    from a guessed address (a bare SHA-256): it is the HMAC-SHA-256 of the compact JSON
+    `[mirror, address]` under a key derived from the root secret and the label
+    `per-item-read-audit`, so one address gives another value in another mirror and under
+    another root secret. The value binds no org, so an absorb under another org name keeps
+    the row's item."""
+    import hashlib
+    import hmac
+
+    from server.memory.app import decision_mirror
+    from server.settings import settings
+
+    def expected(secret: str, mirror: str) -> str:
+        key = hmac.new(secret.encode(), b"per-item-read-audit", hashlib.sha256).digest()
+        value = json.dumps([mirror, ITEM], separators=(",", ":"), ensure_ascii=False)
+        return hmac.new(key, value.encode(), hashlib.sha256).hexdigest()
+
+    digest = decision_mirror.item_hmac(MIRROR, ITEM)
+    assert digest == expected(settings.jwt_secret, MIRROR)
+    assert digest != hashlib.sha256(ITEM.encode()).hexdigest()
+    assert decision_mirror.item_hmac("acl-fedcba9876543210fedcba98", ITEM) != digest
+    assert decision_mirror.item_hmac(MIRROR, "") == ""
+    monkeypatch.setattr(settings, "jwt_secret", "a-rotated-root-secret-of-32-characters")
+    assert decision_mirror.item_hmac(MIRROR, ITEM) != digest
 
 
 def test_a_build_that_does_not_read_items_serves_a_per_item_read_to_nobody() -> None:
@@ -696,31 +828,32 @@ def test_a_build_that_does_not_read_items_serves_a_per_item_read_to_nobody() -> 
     check judges it, is admitted by a scope of the collection that reads every label set
     of its shadow, or by one that leaves nothing of the collection out: during a rolling
     upgrade such a build would serve the row to every viewer."""
-    columns = {k: v for k, v in ITEM_ENTRY.items() if k != audit_label.ITEMS}
+    columns = {k: v for k, v in _entry(ITEM).items() if k != audit_label.ITEMS}
     for scope in (READS_EVERY_SET, NO_SHADOW, LabelScope(targets=(COLLECTION,))):
         assert not label_scope.admits(columns, scope), scope
 
 
-async def test_audit_list_names_a_per_item_read_only_to_a_caller_its_items_list_admits(
+async def test_audit_list_names_a_per_item_read_only_to_a_caller_the_decision_admits(
     monkeypatch: pytest.MonkeyPatch, audit_read: request_work.RequestWork
 ) -> None:
-    """Fails when `audit.list` serves a viewer of the collection whom the item's list does
-    not admit the audit row of a member's read of a per-item decision, or its key or id. A
-    caller the list admits is served it without the entry, under its stored hash, and the
-    answer is marked as one that read a mirror; an ordinary `high` read is served to both,
-    with no check asked."""
+    """Fails when `audit.list` serves a viewer of the collection whom the decision's own
+    check refuses the audit row of a member's read of a per-item decision, or its key or
+    id. A caller the check admits to the decision, which still governs from the item the
+    row names, is served it without the entry, under its stored hash, and the answer is
+    marked as one that read a mirror; an ordinary `high` read is served to both, with no
+    check asked."""
     from server.insights.app import audit as handler
 
     _scope(monkeypatch, READS_EVERY_SET)
     page = _reads_page(PER_ITEM_READ, ORDINARY_READ)
-    calls = _lists(monkeypatch, set())
+    calls = _decisions(monkeypatch, {})
     rows = await handler._caller_rows(ORG, page)
     assert [r.subject for r in rows] == [ORDINARY_READ]
     assert [r.row_hash for r in rows] == [page[1].row_hash]
     assert DECISION_KEY not in rows[0].model_dump_json()
-    assert calls == [([label_scope.ItemRef(MIRROR, ITEM)], True, True)]
+    assert calls == [(COLLECTION, MIRROR, [DECISION_KEY], True, True)]
     assert not request_work.mirror_marked()
-    _lists(monkeypatch, {ITEM})
+    _decisions(monkeypatch, {DECISION_KEY: ITEM})
     rows = await handler._caller_rows(ORG, page)
     assert [json.loads(r.subject) for r in rows] == [
         {"memory_key": DECISION_KEY, "memory_id": DECISION_ID},
@@ -729,7 +862,7 @@ async def test_audit_list_names_a_per_item_read_only_to_a_caller_its_items_list_
     assert [r.row_hash for r in rows] == [p.row_hash for p in page]
     assert [r.actor for r in rows] == ["sa:member", "sa:member"]
     assert request_work.mirror_marked()
-    calls = _lists(monkeypatch, set())
+    calls = _decisions(monkeypatch, {})
     ordinary = await handler._caller_rows(ORG, _reads_page(ORDINARY_READ))
     assert [r.subject for r in ordinary] == [ORDINARY_READ]
     assert calls == []
@@ -738,37 +871,44 @@ async def test_audit_list_names_a_per_item_read_only_to_a_caller_its_items_list_
 async def test_a_per_item_read_is_served_only_where_every_item_it_names_is_admitted(
     monkeypatch: pytest.MonkeyPatch, audit_read: request_work.RequestWork
 ) -> None:
-    """One check for every item of the page, each once, whatever the label scope reads; a
-    row whose own label the scope refuses stays refused."""
+    """One check for every decision of the page, each key once, whatever the label scope
+    reads; a row that names an item its decision does not govern from is refused, and so
+    is a row whose own label the scope refuses."""
     asked = _scope(monkeypatch, NO_SHADOW)
-    calls = _lists(monkeypatch, {ITEM})
+    calls = _decisions(monkeypatch, {DECISION_KEY: ITEM, OTHER_KEY: OTHER_ITEM})
     labelled = _subject(
         memory_key=DECISION_KEY,
-        row_labels=[LABEL, audit_label.item_entry(COLLECTION, MIRROR, ITEM)],
+        row_labels=[LABEL, audit_label.item_entry(COLLECTION, MIRROR, _hmac(ITEM))],
     )
-    subjects = [PER_ITEM_READ, TWO_ITEMS_READ, PER_ITEM_READ, ORDINARY_READ, labelled]
-    assert await audit_label.served(ORG, subjects) == [True, False, True, True, False]
-    both = sorted([label_scope.ItemRef(MIRROR, ITEM), label_scope.ItemRef(MIRROR, OTHER_ITEM)])
-    assert calls == [(both, True, True)]
+    subjects = [PER_ITEM_READ, TWO_ITEMS_READ, OTHER_READ, PER_ITEM_READ, ORDINARY_READ, labelled]
+    assert await audit_label.served(ORG, subjects) == [True, False, True, True, True, False]
+    assert calls == [(COLLECTION, MIRROR, [DECISION_KEY, OTHER_KEY], True, True)]
     # The item entries load no label scope; the row's own label loads its target's.
     assert asked == [(ORG, (TARGET,))]
 
 
-@pytest.mark.parametrize("check", ["unverified", "fails", "none_installed", "no_copies_check"])
-async def test_a_per_item_read_whose_item_cannot_be_checked_is_served_to_nobody(
+@pytest.mark.parametrize(
+    "check", ["refuses", "fails", "none_installed", "no_copies_check", "another_item"]
+)
+async def test_a_per_item_read_whose_decision_is_not_served_is_served_to_nobody(
     monkeypatch: pytest.MonkeyPatch, audit_read: request_work.RequestWork, check: str
 ) -> None:
-    """Fails when a check that could not verify its answer, one that fails, no item check
-    at all, or no check of whether the request reads per-item decisions serves the audit
-    row of a per-item read, or fails the page's ordinary rows."""
+    """Fails when the audit row of a per-item read is served though the decision's own
+    check refuses the caller (a purged or moved decision, whose record the mirror no longer
+    holds, among them), fails, or is not installed, though no check says whether the
+    request reads per-item decisions, or though the decision governs from another item
+    than the one the row names now; or when any of them fails the page's ordinary rows. A
+    refusal leaves the answer unmarked; a caller the check admits to the decision, which it
+    reads, gets the mark."""
     _scope(monkeypatch, READS_EVERY_SET)
-    _lists(monkeypatch, None if check != "no_copies_check" else {ITEM}, fails=check == "fails")
+    governs = {DECISION_KEY: OTHER_ITEM if check == "another_item" else ITEM}
+    _decisions(monkeypatch, {} if check == "refuses" else governs, fails=check == "fails")
     if check == "none_installed":
-        monkeypatch.setattr(label_scope, "_item_check", None)
+        monkeypatch.setattr(audit_label, "_decision_items", None)
     if check == "no_copies_check":
         monkeypatch.setattr(audit_label, "_copies_check", None)
     assert await audit_label.served(ORG, [PER_ITEM_READ, ORDINARY_READ]) == [False, True]
-    assert not request_work.mirror_marked()
+    assert request_work.mirror_marked() == (check == "another_item")
 
 
 async def test_a_per_item_read_is_served_only_to_a_request_that_serves_per_item_rows(
@@ -782,7 +922,7 @@ async def test_a_per_item_read_is_served_only_to_a_request_that_serves_per_item_
     from server.core.per_item_scope import CensusClass, RequestFacts
 
     _scope(monkeypatch, READS_EVERY_SET)
-    calls = _lists(monkeypatch, {ITEM})
+    calls = _decisions(monkeypatch, {DECISION_KEY: ITEM})
     facts = RequestFacts(op="namespace.snapshot", transport="http")
     for sent in (None, False, "own"):
         scope = per_item_scope.resolve(CensusClass.BULK, sent, facts)
@@ -799,10 +939,9 @@ async def test_a_bots_read_under_a_group_audience_is_served_no_per_item_read(
     monkeypatch: pytest.MonkeyPatch, audit_read: request_work.RequestWork
 ) -> None:
     """A bot's read under a group audience reads no per-item decision
-    (`source_access.serves_copies`), though the item check admits it when every person
-    its bindings name is on the item's list. Fails when such a read is served the audit
-    row of a per-item decision's read, or asks the check, or when the bot's own read under
-    no audience is not served it."""
+    (`source_access.serves_copies`). Fails when such a read is served the audit row of a
+    per-item decision's read, or asks the check, or when the bot's own read under no
+    audience is not served it."""
     from server.auth import reach
     from server.auth.reach import Audience, Reach
     from server.knowledge.app import source_access
@@ -811,7 +950,7 @@ async def test_a_bots_read_under_a_group_audience_is_served_no_per_item_read(
 
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda _: True)
     _scope(monkeypatch, READS_EVERY_SET)
-    calls = _lists(monkeypatch, {ITEM})
+    calls = _decisions(monkeypatch, {DECISION_KEY: ITEM})
     monkeypatch.setattr(audit_label, "_copies_check", source_access.serves_copies)
     group = Reach(org=ORG, bot="desk-bot", audience=Audience("group", name="eng", sent="group:eng"))
     bot = principal("viewer", org=ORG, namespaces=(COLLECTION,), subject="sa:desk-bot")
@@ -826,17 +965,38 @@ async def test_a_bots_read_under_a_group_audience_is_served_no_per_item_read(
 async def test_an_unreadable_item_entry_serves_the_row_to_nobody(
     monkeypatch: pytest.MonkeyPatch, audit_read: request_work.RequestWork
 ) -> None:
+    """An entry that names no item, names one by its address (as a previous build writes
+    it) or by a hash of another form, or rides a subject that names no decision by its
+    key, serves the row to nobody, whatever the check would answer."""
+    import hashlib
+
     _scope(monkeypatch, READS_EVERY_SET)
-    _lists(monkeypatch, {ITEM})
-    entry = {k: v for k, v in ITEM_ENTRY.items() if k != audit_label.ITEMS}
+    _decisions(monkeypatch, {DECISION_KEY: ITEM})
+    entry = {k: v for k, v in _entry(ITEM).items() if k != audit_label.ITEMS}
+    digest = _hmac(ITEM)
     unreadable = [
         {**entry, "items": "acl-0123"},
         {**entry, "items": []},
         {**entry, "items": [{"mirror": MIRROR}]},
-        {**entry, "items": [{"mirror": "", "source_uri": ITEM}]},
-        {**entry, "items": [[MIRROR, ITEM]]},
+        {**entry, "items": [{"mirror": "", "address_hmac": digest}]},
+        {**entry, "items": [{"mirror": MIRROR, "address_hmac": digest.upper()}]},
+        {**entry, "items": [{"mirror": MIRROR, "address_hmac": digest[:63]}]},
+        # The address itself, which a previous build writes, names no item.
+        {**entry, "items": [{"mirror": MIRROR, "source_uri": ITEM}]},
+        {
+            **entry,
+            "items": [
+                {"mirror": MIRROR, "address_sha256": hashlib.sha256(ITEM.encode()).hexdigest()}
+            ],
+        },
+        {**entry, "items": [[MIRROR, digest]]},
     ]
     subjects = [_subject(memory_key=DECISION_KEY, row_labels=[e]) for e in unreadable]
+    subjects += [
+        _subject(memory_id=DECISION_ID, row_labels=[_entry(ITEM)]),
+        _subject(memory_key="", row_labels=[_entry(ITEM)]),
+        _subject(memory_key=[DECISION_KEY], row_labels=[_entry(ITEM)]),
+    ]
     assert await audit_label.served(ORG, subjects) == [False] * len(subjects)
 
 
@@ -856,7 +1016,145 @@ async def test_an_export_names_a_per_item_read_only_as_audit_list_does(
     ]
     ordinary = {"memory_key": "plain", "memory_id": MEMORY_ID}
     decision = {"memory_key": DECISION_KEY, "memory_id": DECISION_ID}
-    for admitted, served in ((set(), [ordinary]), ({ITEM}, [decision, ordinary])):
-        _lists(monkeypatch, admitted)
+    for governs, served in (({}, [ordinary]), ({DECISION_KEY: ITEM}, [decision, ordinary])):
+        _decisions(monkeypatch, governs)
         _, audit_rows = await handlers._as_the_caller_reads(ORG, [], rows)
         assert [json.loads(str(r["subject"])) for r in audit_rows] == served
+
+
+def test_wire_installs_what_a_per_item_read_is_checked_through(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the composition root leaves out the check of whether a request reads
+    per-item decisions or the decisions' own check: with either missing, every per-item
+    read's audit row is served to nobody, its reader included."""
+    from server import wiring
+    from server.core import pg
+    from server.knowledge.app import source_access
+    from server.memory.app import decision_mirror
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(audit_label, "_copies_check", None)
+    monkeypatch.setattr(audit_label, "_decision_items", None)
+    wiring.wire()
+    assert audit_label._copies_check is source_access.serves_copies
+    assert audit_label._decision_items is decision_mirror.admitted_item_hmacs
+
+
+class _Records:
+    """A ClickHouse client that holds the active decision records of the mirror, each key
+    governing from an item, and counts the statements that read them."""
+
+    def __init__(self, governs: dict[str, str]) -> None:
+        self.governs = governs
+        self.asked: list[list[str]] = []
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        assert "loom.memory_records" in sql
+        self.asked.append(list(params["keys"]))
+        record = {
+            "rid": "55555555-5555-5555-5555-555555555555",
+            "created_at": datetime(2030, 1, 1),
+            "valid_at": datetime(2030, 1, 1),
+            "identity_agent": "loom-decisions",
+            "user_id": "-",
+            "session_id": "-",
+            "source_class": "derived",
+            "version": 1,
+            "proposed": 0,
+        }
+        return [
+            {
+                **record,
+                "memory_key": k,
+                "record_json": json.dumps({"scope": "IT-42", "origin_item": self.governs[k]}),
+            }
+            for k in params["keys"]
+            if k in self.governs
+        ]
+
+
+async def test_a_page_reads_the_records_of_its_decisions_in_one_statement(
+    monkeypatch: pytest.MonkeyPatch, audit_read: request_work.RequestWork
+) -> None:
+    """Fails when the check of a page's per-item reads reads a decision's record once per
+    row rather than once for every key of the page, or serves a row whose decision the
+    mirror no longer holds (purged, or moved out of it), whose decision governs from
+    another item now, or whose item's list refuses the caller. A served row marks the
+    answer as one that read a mirror, as the decision's read does."""
+    from server.memory.app import decision_mirror
+
+    gone_key, refused_key = "decision:gone~0123456789abcdef", "decision:held~0123456789abcdef"
+    client = _Records({DECISION_KEY: ITEM, OTHER_KEY: ITEM, refused_key: OTHER_ITEM})
+    admitted_items: list[set[str]] = []
+
+    async def plan(org: str, collection: str, *, counting: bool) -> object:
+        assert (collection, counting) == (COLLECTION, False)
+        return SimpleNamespace(sources={("s1", MIRROR): COLLECTION}, failed=False, unread=False)
+
+    async def open_keys(plan: object, collection: str, mirror: str, items: Any) -> set[str]:
+        admitted_items.append(set(items.values()))
+        return {key for key, item in items.items() if item == ITEM}
+
+    async def item_mirror(org: str, collection: str) -> str:
+        assert collection == COLLECTION
+        return MIRROR
+
+    monkeypatch.setattr(decision_mirror, "get_client", lambda: client)
+    monkeypatch.setattr(decision_mirror, "item_mirror", item_mirror)
+    monkeypatch.setattr(decision_mirror, "_plan", plan)
+    monkeypatch.setattr(decision_mirror, "_open_keys", open_keys)
+    monkeypatch.setattr(audit_label, "_decision_items", decision_mirror.admitted_item_hmacs)
+    monkeypatch.setattr(audit_label, "_copies_check", lambda names: list(names) == [COLLECTION])
+    _scope(monkeypatch, READS_EVERY_SET)
+    row = {**MIRROR_ROW, "memory_key": gone_key}
+    subjects = [
+        PER_ITEM_READ,
+        # read through OTHER_ITEM, but the decision governs from ITEM now
+        OTHER_READ,
+        _read_subject(gone_key, OTHER_ID, row, ITEM),
+        _read_subject(refused_key, OTHER_ID, {**row, "memory_key": refused_key}, OTHER_ITEM),
+        ORDINARY_READ,
+    ]
+    # Inside a content read, as `audit.list`, `erasure.export` and `memory.lineage` run.
+    with request_work.collect_served() as served:
+        assert await audit_label.served(ORG, subjects) == [True, False, False, False, True]
+    assert client.asked == [sorted([DECISION_KEY, OTHER_KEY, gone_key, refused_key])]
+    assert admitted_items == [{ITEM, OTHER_ITEM}]
+    assert request_work.mirror_marked()
+    # The check serves no item, so the run's record takes none from it.
+    assert served.items == set()
+
+
+@pytest.mark.parametrize("live", ["", "acl-fedcba9876543210fedcba98"])
+async def test_a_per_item_read_whose_mirror_the_collection_no_longer_reads_is_served_to_nobody(
+    monkeypatch: pytest.MonkeyPatch, audit_read: request_work.RequestWork, live: str
+) -> None:
+    """Fails when the audit row of a per-item read is served though a read of the
+    collection no longer folds in the mirror the row names (`decision_mirror.item_mirror`
+    answers no live mirror, before every server reads per-item decisions or with several,
+    or another one), so the decision itself answers as missing, even with its record in
+    the mirror and its item's list admitting the caller; such a check reads no record."""
+    from server.memory.app import decision_mirror
+
+    client = _Records({DECISION_KEY: ITEM})
+
+    async def item_mirror(org: str, collection: str) -> str:
+        return live
+
+    async def plan(org: str, collection: str, *, counting: bool) -> object:
+        return SimpleNamespace(sources={("s1", MIRROR): COLLECTION}, failed=False, unread=False)
+
+    async def open_keys(plan: object, collection: str, mirror: str, items: Any) -> set[str]:
+        return set(items)
+
+    monkeypatch.setattr(decision_mirror, "get_client", lambda: client)
+    monkeypatch.setattr(decision_mirror, "item_mirror", item_mirror)
+    monkeypatch.setattr(decision_mirror, "_plan", plan)
+    monkeypatch.setattr(decision_mirror, "_open_keys", open_keys)
+    monkeypatch.setattr(audit_label, "_decision_items", decision_mirror.admitted_item_hmacs)
+    monkeypatch.setattr(audit_label, "_copies_check", lambda names: list(names) == [COLLECTION])
+    _scope(monkeypatch, READS_EVERY_SET)
+    assert await audit_label.served(ORG, [PER_ITEM_READ, ORDINARY_READ]) == [False, True]
+    assert client.asked == []
+    assert not request_work.mirror_marked()

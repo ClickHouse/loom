@@ -31,28 +31,38 @@ that takes every row of such a leg, or that would end the listing short of it, r
 quadrupling it each time up to `MIRROR_FETCH_MAX` rows a page, in three reads on at most,
 never a scan. A caller whose read plan binds no source reads no leg, and a leg under a
 plan whose read failed raises (`read_leg`) rather than answer an empty one, as does a
-check that counts (`counting_plan`, `counted_copies`, `counted_records`). Such a check
-admits no copy past its source's recheck age that gets no live answer, and names it
-unchecked rather than refused.
+check that counts (`counting_plan`, `counted_copies`, `counted_records`). A list that
+reads the mirror only to admit its rows reads nothing for a request no per-item decision
+can be served to (`serves_items`), and its check raises the same way (`admit`'s
+`listing`). A check that counts admits no copy past its source's recheck age that gets no
+live answer, and names it unchecked rather than refused.
 
 A per-item decision is served with the words of its governing item alone, the one document
 its check admitted: its outcome quote and check flags only when the quote was read said
 there, and a source's title, speaker, link and place in a recording only for a source
-there (`said_in_item`, `withhold_words`).
+there (`said_in_item`, `withhold_words`; `decision_trust.keep_item_words` for a read that
+serves its quote and its proposed revision).
 
 Every read made for that check runs as private work (`diagnostics.private_work`), its
 statements counted nowhere, so an answer that serves no per-item decision, its
 `Server-Timing` included, is the same whether refused decisions match the read or not: the
 request is marked as one that read a mirror only once a decision is admitted.
+
+The audit row of a read of a per-item decision names the item it governs from by a keyed
+hash of its address (`item_hmac`), never the address, and the audit readers serve the row
+only to a caller the decision's own check admits while the decision governs from that item
+(`admitted_item_hmacs`, installed by `server.wiring`).
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final, Protocol
 
+from server.auth import namespace_labels, reach
 from server.core import per_item_scope, request_work
 from server.core.ch import get_client
 from server.core.diagnostics import private_work
@@ -67,6 +77,7 @@ from server.memory.domain.decision_schema import is_item_key
 from server.memory.domain.decision_scope import scope_value
 from server.memory.domain.lineage import citation_prefix
 from server.memory.store import DecisionRecord, active_decision_records, any_decision_record
+from server.observability import audit
 from server.operations.base import Role
 
 # The `access` a per-item decision is served with.
@@ -82,6 +93,10 @@ MIRROR_FETCH_MAX: Final = 1_000
 # not a setting: the fewest mirror rows a read on reads (`read_on_size`), so a page of a
 # small limit reaches `MIRROR_FETCH_MAX` in three reads on at most
 READ_ON_MIN: Final = 64
+# The label of the keyed hash the audit row of a per-item decision's read names the item it
+# governs from by (`item_hmac`): a protocol constant, since another label gives every stored
+# row another value and every row written before matches no item.
+ITEM_AUDIT_LABEL: Final = b"per-item-read-audit"
 
 
 class _Keyed(Protocol):
@@ -108,6 +123,18 @@ async def item_mirror(org: str, collection: str) -> str:
     if is_mirror_name(collection) or not await decision_gates.per_item_ready():
         return ""
     return await mirrors.single_live_mirror(org, collection)
+
+
+async def collection_of(org: str, mirror: str) -> str:
+    """The collection `mirror` mirrors (`mirrors.home_of`; `mirror` itself for a namespace
+    that is no mirror), read once per request as private work: the review rights, the
+    trust fields and a read by id each judge a mirror's decisions by it."""
+    memo = request_work.memo("decision_mirror.collection_of")
+    if (org, mirror) not in memo:
+        with private_work():
+            memo[(org, mirror)] = await mirrors.home_of(org, mirror)
+    collection: str = memo[(org, mirror)]
+    return collection
 
 
 def governing_item(record: Mapping[str, Any]) -> str:
@@ -144,11 +171,13 @@ def said_in_item(address: tuple[str, str] | None, mirror: str, item: str) -> boo
 
 
 def withhold_words(model: Any) -> None:
-    """Clear the outcome quote and the check flags `model` serves for a per-item decision
-    whose quote was not read said in its governing item (`said_in_item`), as a listing's
-    row, whose read reads no quoted document."""
+    """Clear the outcome quote, the other quotes beside it and the check flags `model`
+    serves for a per-item decision whose quote was not read said in its governing item
+    (`said_in_item`), as a listing's row, whose read reads no quoted document."""
     if getattr(model, "quote", None) is not None:
         model.quote = None
+    if getattr(model, "more_quotes_count", 0):
+        model.more_quotes_count, model.more_quotes = 0, []
     if getattr(model, "check_flags", None):
         model.check_flags = []
 
@@ -278,13 +307,23 @@ async def first_admitted[H: _Keyed](
 
 
 async def admit(
-    org: str, collection: str, mirror: str, records: Mapping[str, Mapping[str, Any]]
+    org: str,
+    collection: str,
+    mirror: str,
+    records: Mapping[str, Mapping[str, Any]],
+    *,
+    listing: bool = False,
 ) -> set[str]:
     """The keys of `records` (key -> its active record in `mirror`, the live mirror of
     `collection`) whose governing item's copy the caller's access list admits now, for the
     request's audience, from metadata alone: no text is read. None for a request the plan
     serves no copy (an audience, a request of no per-item scope), and none when the plan's
-    read failed, as every mirror read fails closed.
+    read failed, as every mirror read fails closed; the check of a list (`listing`) then
+    raises BackendUnavailableError instead, as `read_leg` does, so no list that left out
+    the decisions it could not check reads as one that holds none. Each item is checked
+    once per principal of the request (`namespace_labels.principal_memo`), under its
+    per-item scope and audience: the worklist's listers and a request's other reads judge
+    the same items, and a failed check is made again.
 
     The check itself marks nothing (`PerItemScope.checks_rows`) and its reads are counted
     nowhere (`_plan`): the request is marked as one that read a mirror
@@ -293,10 +332,35 @@ async def admit(
     items = _items(records)
     if not items:
         return set()
-    plan = await _plan(org, collection, counting=False)
-    if plan is None or _unread(plan) or not plan.sources:
-        return set()
-    return await _admitted(plan, collection, mirror, items, counting=False) or set()
+    known: dict[str, bool] = namespace_labels.principal_memo("decision_mirror.admit").setdefault(
+        (org, collection, mirror, namespace_labels.item_view(), reach.narrowed()), {}
+    )
+    asked = {key: item for key, item in items.items() if item not in known}
+    opened: set[str] = set()
+    if asked:
+        plan = await _plan(org, collection, counting=False)
+        if listing and plan is not None and _unread(plan):
+            raise _unchecked()
+        if plan is None or _unread(plan) or not plan.sources:
+            return set()
+        if (found := await _admitted(plan, collection, mirror, asked, counting=False)) is None:
+            if listing:
+                raise _unchecked()
+            return set()
+        known.update({item: key in found for key, item in asked.items()})
+        opened = found
+    judged = {key: item for key, item in items.items() if key not in asked and known[item]}
+    return opened | _marked(mirror, judged)
+
+
+def serves_items(collection: str) -> bool:
+    """Whether the request's own read may be admitted to any per-item decision of
+    `collection`, decided before any read as `admit` decides it (`_plan`,
+    `source_access.serves_copies`): a reader that reads the mirror only to admit its rows
+    reads nothing of it while this is false, so its answer is the same whatever the mirror
+    holds. False under an audience, under a scope that serves no per-item content and
+    outside a request."""
+    return source_access.serves_copies([collection])
 
 
 def _items(records: Mapping[str, Mapping[str, Any]]) -> dict[str, str]:
@@ -345,13 +409,18 @@ async def _admitted(
     keys = await _open_keys(plan, collection, mirror, items)
     if _unread(plan):
         return None
-    if counting:
-        return keys
-    if not (keys and request_work.mark_mirrored()):
+    return keys if counting else _marked(mirror, {key: items[key] for key in keys})
+
+
+def _marked(mirror: str, admitted: Mapping[str, str]) -> set[str]:
+    """The keys of `admitted` (key -> its governing item in `mirror`), each admitted by a
+    check that serves them: the request is marked once one is, and none is served outside
+    a request, where no answer can be marked."""
+    if not (admitted and request_work.mark_mirrored()):
         return set()
-    for key in keys:
-        request_work.note_served_item(mirror, items[key])
-    return keys
+    for item in admitted.values():
+        request_work.note_served_item(mirror, item)
+    return set(admitted)
 
 
 def leg_size(limit: int) -> int:
@@ -489,12 +558,16 @@ async def _records(org: str, mirror: str, keys: Sequence[str]) -> dict[str, dict
 class Leg[R]:
     """A bounded read of a collection's mirror in a listing's order (`read_leg`): its rows,
     whether more follow them, the keys of the per-item decisions among them the caller is
-    admitted to, and the plan that checked them, which a read past them reuses (`read_on`)."""
+    admitted to, the active record of each of those, and the plan that checked them, which
+    a read past them reuses (`read_on`)."""
 
     rows: Sequence[R] = ()
     full: bool = False
     admitted: frozenset[str] = frozenset()
     plan: ReadPlan | None = field(default=None, repr=False, compare=False)
+    records: Mapping[str, Mapping[str, Any]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
 
 def _unchecked() -> BackendUnavailableError:
@@ -569,13 +642,15 @@ async def _read_past[R](
     with private_work():
         rows = await read(size + 1)
     full, rows = len(rows) > size, rows[:size]
-    items = _items(await _records(org, mirror, [k for r in rows if (k := key_of(r))]))
+    records = await _records(org, mirror, [k for r in rows if (k := key_of(r))])
+    items = _items(records)
     admitted = (
         await _admitted(plan, collection, mirror, items, counting=counting) if items else set()
     )
     if admitted is None:
         raise _unchecked()
-    return Leg([*leg.rows, *rows], full, leg.admitted | admitted, plan)
+    held = {**leg.records, **{key: records[key] for key in admitted}}
+    return Leg([*leg.rows, *rows], full, leg.admitted | admitted, plan, held)
 
 
 async def by_key(org: str, collection: str, memory_key: str) -> tuple[str, str] | None:
@@ -599,12 +674,54 @@ async def by_key(org: str, collection: str, memory_key: str) -> tuple[str, str] 
 
 async def admitted_item(org: str, collection: str, mirror: str, memory_key: str) -> str:
     """The item of `mirror` the per-item decision at `memory_key` governs from, when the
-    caller is admitted to it (`admit`); '' for any other key, its record read in one
-    statement as private work."""
-    records = await _records(org, mirror, [memory_key])
-    if memory_key not in await admit(org, collection, mirror, records):
+    caller is admitted to it (`admitted_items`); '' for any other key."""
+    return (await admitted_items(org, collection, mirror, [memory_key])).get(memory_key, "")
+
+
+async def admitted_items(
+    org: str, collection: str, mirror: str, keys: Sequence[str]
+) -> dict[str, str]:
+    """{key: the item of `mirror` its decision governs from} for each of `keys` whose
+    per-item decision in `mirror`, the live mirror of `collection`, the caller is admitted
+    to (`admit`), every key's record read in one statement as private work."""
+    records = await _records(org, mirror, keys)
+    admitted = await admit(org, collection, mirror, records)
+    return {key: governing_item(records[key]) for key in sorted(admitted)}
+
+
+def item_hmac(mirror: str, item: str) -> str:
+    """The keyed hash the audit row of a read of a per-item decision names `item`, the
+    address in `mirror` of the item it governs from, by (`audit_label.item_entry`):
+    `audit.keyed` of the compact JSON `[mirror, item]` under the label `ITEM_AUDIT_LABEL`.
+    An address can end in an upstream title's words, a person's name among them, and the
+    row outlives the item and every erasure, so it holds no address; without the root
+    secret a reader of the row can neither reverse the value nor confirm a guessed
+    address. No op answers the value (`audit_label.without_labels`) and no caller chooses
+    the item, so the value binds no org: an absorb under another org name keeps the row's
+    item when the deployment it comes from has the same root secret. A rotated root
+    secret gives every item another value, so a row written before the rotation, like one
+    an absorb brings from a deployment under another root secret, matches no item and is
+    served to nobody. '' for no item."""
+    if not item:
         return ""
-    return governing_item(records[memory_key])
+    scoped = json.dumps([mirror, item], separators=(",", ":"), ensure_ascii=False)
+    return audit.keyed(ITEM_AUDIT_LABEL, scoped)
+
+
+async def admitted_item_hmacs(
+    org: str, collection: str, mirror: str, keys: Sequence[str]
+) -> dict[str, str]:
+    """{key: `item_hmac` of the item its decision governs from} for each of `keys` whose
+    per-item decision in `mirror` a read of `collection` serves the caller now: `mirror` is
+    the collection's one live mirror read through its items (`item_mirror`), as `by_key`
+    and `collection_of_id` find it, and the decision's own check admits the caller
+    (`admitted_items`). What the audit row of a read of one is served by
+    (`audit_label.install_decision_items`); none, with no record read, for a mirror the
+    collection's reads no longer fold in."""
+    if await item_mirror(org, collection) != mirror:
+        return {}
+    items = await admitted_items(org, collection, mirror, keys)
+    return {key: item_hmac(mirror, item) for key, item in items.items()}
 
 
 async def collection_of_id(org: str, memory_id: str) -> tuple[str, str] | None:
@@ -621,7 +738,7 @@ async def collection_of_id(org: str, memory_id: str) -> tuple[str, str] | None:
 
     with private_work():
         for mirror in [n for n in await read_holders(org, memory_id) if is_mirror_name(n)]:
-            collection = await mirrors.home_of(org, mirror)
+            collection = await collection_of(org, mirror)
             if collection == mirror or await item_mirror(org, collection) != mirror:
                 continue
             if await one_reached_holder(org, [collection], Role.VIEWER):
@@ -714,6 +831,7 @@ def reads_on(leg: Leg[Any], folded: Folded[Any]) -> bool:
 
 __all__ = [
     "DROPPED",
+    "ITEM_AUDIT_LABEL",
     "MIRROR_FETCH_MAX",
     "PER_ITEM",
     "POOL_MAX",
@@ -725,6 +843,8 @@ __all__ = [
     "Leg",
     "admit",
     "admitted_item",
+    "admitted_item_hmacs",
+    "admitted_items",
     "admitted_keys",
     "by_key",
     "collection_of_id",
@@ -734,6 +854,7 @@ __all__ = [
     "first_admitted",
     "fold",
     "governing_item",
+    "item_hmac",
     "item_mirror",
     "item_mirrors",
     "leg_size",
@@ -744,5 +865,6 @@ __all__ = [
     "said_in_item",
     "served_address",
     "served_citation",
+    "serves_items",
     "withhold_words",
 ]

@@ -291,46 +291,54 @@ async def test_same_window_hits_and_a_changed_memory_misses(monkeypatch) -> None
 
     ch = _CH()
     window = [_mem("k1", "The dose is 20 mg."), _mem("k2", "Taken at breakfast.")]
+    # As an ask does before it synthesizes: a synthesis of memory rows with no keys
+    # published stays outside the cache.
+    synthesis._publish_window_keys(window, [])
+    try:
+        inner1 = _Inner()
+        await synthesis._synthesize(
+            CachedLLMClient(inner1, org="o", ch=ch, table="loom.t"),
+            "what is the dose?",
+            list(window),
+        )
+        await _settle()
+        assert len(inner1.calls) == 1 and len(ch.inserts) == 1
 
-    inner1 = _Inner()
-    await synthesis._synthesize(
-        CachedLLMClient(inner1, org="o", ch=ch, table="loom.t"), "what is the dose?", list(window)
-    )
-    await _settle()
-    assert len(inner1.calls) == 1 and len(ch.inserts) == 1
+        inner2 = _Inner(text="never used")
+        await synthesis._synthesize(
+            CachedLLMClient(inner2, org="o", ch=ch, table="loom.t"),
+            "what is the dose?",
+            list(window),
+        )
+        assert inner2.calls == [], "an unchanged window is served from the cache"
 
-    inner2 = _Inner(text="never used")
-    await synthesis._synthesize(
-        CachedLLMClient(inner2, org="o", ch=ch, table="loom.t"), "what is the dose?", list(window)
-    )
-    assert inner2.calls == [], "an unchanged window is served from the cache"
+        changed = [_mem("k1", "The dose is 40 mg."), _mem("k2", "Taken at breakfast.")]
+        inner3 = _Inner(text="fresh")
+        await synthesis._synthesize(
+            CachedLLMClient(inner3, org="o", ch=ch, table="loom.t"), "what is the dose?", changed
+        )
+        assert len(inner3.calls) == 1, "a changed memory misses"
+        assert "<<memory k1 " in inner3.calls[0][1]
+        assert inner3.calls[0][1] != inner1.calls[0][1]
 
-    changed = [_mem("k1", "The dose is 40 mg."), _mem("k2", "Taken at breakfast.")]
-    inner3 = _Inner(text="fresh")
-    await synthesis._synthesize(
-        CachedLLMClient(inner3, org="o", ch=ch, table="loom.t"), "what is the dose?", changed
-    )
-    assert len(inner3.calls) == 1, "a changed memory misses"
-    assert "<<memory k1 " in inner3.calls[0][1]
-    assert inner3.calls[0][1] != inner1.calls[0][1]
+        arrived = window + [_mem("k3", "Switched to 10 mg in May.")]
+        inner4 = _Inner(text="fresh")
+        await synthesis._synthesize(
+            CachedLLMClient(inner4, org="o", ch=ch, table="loom.t"), "what is the dose?", arrived
+        )
+        assert len(inner4.calls) == 1, "a memory that entered the window misses"
 
-    arrived = window + [_mem("k3", "Switched to 10 mg in May.")]
-    inner4 = _Inner(text="fresh")
-    await synthesis._synthesize(
-        CachedLLMClient(inner4, org="o", ch=ch, table="loom.t"), "what is the dose?", arrived
-    )
-    assert len(inner4.calls) == 1, "a memory that entered the window misses"
+        inner5 = _Inner(text="fresh")
+        await synthesis._synthesize(
+            CachedLLMClient(inner5, org="o", ch=ch, table="loom.t"),
+            "what is the dose now?",
+            list(window),
+        )
+        assert len(inner5.calls) == 1, "a different question misses"
 
-    inner5 = _Inner(text="fresh")
-    await synthesis._synthesize(
-        CachedLLMClient(inner5, org="o", ch=ch, table="loom.t"),
-        "what is the dose now?",
-        list(window),
-    )
-    assert len(inner5.calls) == 1, "a different question misses"
-
-
-# ---- the fence nonce ----------------------------------------------------------
+    # ---- the fence nonce ----------------------------------------------------------
+    finally:
+        lc.set_window_keys([])
 
 
 def test_fence_nonce_is_keyed_on_the_prompt_and_unpredictable_without_the_secret(

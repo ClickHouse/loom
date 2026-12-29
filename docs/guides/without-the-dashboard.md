@@ -183,6 +183,7 @@ are on `agent.account` and `agent.deployment`.
 | Settings: never save (remove)           | `loom guardrails never-save remove <pattern_id> --namespace <ns>`, `loom guardrails never-save sweep <pattern_id> --namespace <ns>`, both dry runs until `--apply`; `blacklist.remove`, `blacklist.sweep`                                                                                                                                                                                                                                                       | `agent.blacklist.remove(...)`, `agent.client.blacklist.sweep(...)`                                                                                                 |
 | Settings: structure, ontology terms     | `loom ontology list --namespace <ns>` (`--kind`, `--status`), `loom ontology show <name>`, `loom ontology set <name> --usage-notes "<text>"`, `loom ontology retire <name>`, `loom ontology restore <name>` (`set`, `retire` and `restore` are dry runs until `--apply`), `loom ontology try "<prompt>" [--file PATH]`; `namespace.list_ontology`, `namespace.register_ontology`, `namespace.try_ontology` ([team vocabulary](../features/team-vocabulary.md))  | `agent.client.namespace.list_ontology(...)`, `.register_ontology(...)`, `.try_ontology(...)`                                                                       |
 | Guardrails: model calls of an org       | `loom call org.model_calls`, `loom call org.set_model_calls enabled=false reason="<why>"`, as an org admin                                                                                                                                                                                                                                                                                                                                                      | `agent.client.org.model_calls()`, `.set_model_calls(...)`                                                                                                          |
+| Guardrails: public grants of an org     | `loom call org.public_grants`, `loom call org.set_public_grants enabled=true reason="<why>"`, as an org admin                                                                                                                                                                                                                                                                                                                                                   | `agent.client.org.public_grants()`, `.set_public_grants(...)`                                                                                                      |
 | Join a namespace                        | `loom namespace join <ns>` (viewer unless `--role` names another); `namespace.browse`, `namespace.join`, `namespace.leave`                                                                                                                                                                                                                                                                                                                                      | `agent.client.namespace.join(...)`                                                                                                                                 |
 | Approve join requests                   | `loom namespace requests`, then `loom namespace approve <ns> <subject>` (`--role` gives another role) or `loom namespace deny <ns> <subject>`; `grants.pending_for_me`, `grants.approve`                                                                                                                                                                                                                                                                        | `agent.client.grants.pending_for_me()`, `agent.client.grants.approve(...)`                                                                                         |
 | Members and grants                      | `grants.list`, `grants.resolve` (the live grant each spelling of a person folds onto), `grants.invite` (a person), `grants.create` (anyone else; a grant of a collection to `public` takes `dry_run:=true`, then `preview_sha256=<hash>`, each a person's act that asks at a terminal before it sends ([public grants](../features/namespaces-and-sharing.md#public-grants))), `grants.revoke`                                                                  | `agent.grants.*`, `agent.client.grants.invite(...)`                                                                                                                |
@@ -1248,7 +1249,7 @@ review: 2 waiting, settled by writer (stewardship.review)
   An admin scheduled a check of this memory or document. The review owner follows up. Any signed-in writer or admin with access can record a review. A service account cannot. Open Owners & review dates to see why a review is due. The item may be new, changed, overdue or unavailable. A previous reviewer may have requested a correction or evidence. An admin can stop the schedule if the item is gone.
   read one with `loom stewardship show --kind KIND REF --namespace support` (REF: a row's first cell, listed with `--kind review`; KIND: its target's kind, memory or document; a memory also takes `--agent AGENT`, the agent in its brackets)
 discussion_decision: 2 waiting, settled by writer (decision.review)
-  A decision of the last 30 days waits for a person: a later statement proposed a revision of it, it was mined from a source and no person confirmed it (readers are served it as unconfirmed), or no person confirmed its owner or decision maker. A writer of the namespace confirms it, corrects it, marks it wrong or accepts or declines its revision, and a person who took part in the item it was mined from confirms it with read access. The count can hold a decision a review settled moments ago.
+  A decision of the last 30 days waits for a person: a later statement proposed a revision of it, it was mined from a source and no person confirmed it (readers are served it as unconfirmed), or no person confirmed its owner or decision maker. So does one of any date whose confirmed version was stated again from the collection's other sources when its source stopped being read by the whole collection. A writer of the namespace confirms it, corrects it, marks it wrong or accepts or declines its revision, and a person who took part in the item it was mined from confirms it with read access. A private decision counts only for the people its item's list admits, and for no one while none of them may review it. The count can hold a decision a review settled moments ago.
   read one with `loom review show REF --namespace support` (REF: a row's first cell, listed with `--kind discussion_decision`)
 proposal: 3 waiting, settled by admin (memory.proposal_decide)
   The row was written as a proposal and waits for a person to accept or reject it. A signed-in admin of the namespace who did not propose it accepts it, and an admin rejects it; in a namespace that is its writer's own, the writer keeps or drops a session memory it wrote. Outside the caller's own namespace a session memory another writer captured waits unseen for its writer and is not counted, as memory.proposals leaves it out. Its served count holds the reads of every live copy of its key; 0 means no read returned the key, and a read returns a proposal only when it asks for proposals.
@@ -1295,7 +1296,7 @@ labelled_output: 1 waiting, settled by viewer (governance.declassify)
 names_replaced: 12 waiting on 1 decision, settled by writer (memory.verify)
   The memory names something a replaced or set-aside decision was about. Read the decision, then correct the memory; if a person says it still holds, confirm it with memory.verify.
   read one with `loom call memory.get_by_id memory_id=REF` (REF: a row's first cell, listed with `--kind names_replaced`; its names_replaced says what was replaced)
-nothing waiting in the other 15 kinds (-v prints each)
+nothing waiting in the other 16 kinds (-v prints each)
 $ loom worklist --namespace support --kind conflict --limit 2
 ...
 conflict: 2 of 12 listed
@@ -1327,8 +1328,9 @@ said first, from `decision.review_queue`. Each decision takes a block. The first
 holds seven fields separated by two spaces: the `memory_id`, the confirmation state, the
 origin, the item's title and date, who said the quote and where in the recording, the
 open check flags, and what the decision waits for; an empty field prints `-`. What it
-waits for is one or more of `proposed revision`, `unconfirmed`, `people lead` and
-`owner left`. The second line is the outcome, indented four spaces. A decision whose owner
+waits for is one or more of `proposed revision`, `returned`, `unconfirmed`, `people lead`
+and `owner left`. The second line is the outcome, indented four spaces. A returned
+decision adds a line saying whose kept version was re-derived. A decision whose owner
 or decision maker waits adds a line with its people and how each is known; a proposed
 revision adds its id, the title of the item that stated it and its date, then one line
 per field it changes, and for a revision proposed before the decision changed again, what
@@ -1351,20 +1353,27 @@ $ loom review list --namespace eng
     Keep raw transcripts 30 days
     Owner: Ana Diaz (Not confirmed)
 Cy Park left: 2 open decisions need a new owner; loom review list --namespace eng --kind owner_inactive
+2 private decisions have an owner who can no longer read them; loom review list --namespace eng --kind owner_unadmitted
 Next page: loom review list --namespace eng --cursor eyJ0Ijo
 ```
 
-The list prints no hash: a review names the hash `loom review show --save` writes, or the
-`content_sha256` of `--json`. `--kind` keeps one of `proposed_revision`, `unconfirmed`
-and `people_lead`, or lists the open decisions whose owner left (`owner_inactive`, at
-every date). `--mine` keeps the decisions from items you took part in, those whose owner
-or decision maker is linked to you, and those you confirmed; `--origin` (`meeting`, `chat`, `email`, `issue` or `document`), `--source`,
-`--with-check-flags` and `--needs-evidence` narrow the list, and `--quotes` adds each
-decision's other quotes to `--json`. Without `--origin`, `--source` or `--source-uri`
-the list also holds recorded decisions whose owner or decision maker no person confirmed;
-proposed revisions belong to mined decisions. The list holds the last 30 days
-(`--window-days`), and `--all-dates` lists every date. An empty page says where the rest
-wait:
+The list prints no hash: a review names the hash `loom review show --save` writes, or
+the `content_sha256` of `--json`. `--kind` keeps one of `proposed_revision`, `returned`
+(at every date), `unconfirmed` and `people_lead`, or lists the open decisions whose owner
+left (`owner_inactive`, at every date) or the private decisions whose owner can no longer
+read them (`owner_unadmitted`, at every date). For an admin, the list ends with a line
+counting the private decisions that no person their item's list admits may review, which
+the list leaves out ([who reviews
+them](../features/tasks-and-decisions.md#reviewing-per-item-decisions)). `--mine` keeps
+the decisions from items you took part in, those whose owner or decision maker is linked
+to you, and those you confirmed; `--origin` (`meeting`, `chat`, `email`, `issue` or
+`document`), `--source`, `--with-check-flags` and `--needs-evidence` narrow the list,
+and `--quotes` adds each decision's other quotes to `--json`. Without `--origin`,
+`--source` or `--source-uri` the list also holds recorded decisions whose owner or
+decision maker no person confirmed; proposed revisions belong to mined decisions. The
+list holds the last 30 days (`--window-days`), and `--all-dates` lists every date. An
+empty page that ends with `Next page:` says that this part of the list holds none, and
+the next page reads on; any other empty page says where the rest wait:
 
 ```console
 $ loom review list --namespace eng

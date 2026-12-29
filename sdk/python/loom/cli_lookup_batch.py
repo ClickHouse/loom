@@ -90,6 +90,11 @@ class _Result:
     searched: bool = False
 
 
+@dataclass(frozen=True)
+class _Comparison(_Result):
+    symbols: tuple[tuple[str, ...], ...] = ()
+
+
 async def _inspect(
     agent: Agent, index: SourceCatalog, texts: Mapping[str, str], question: str, search: bool
 ) -> _Result:
@@ -117,6 +122,18 @@ async def _inspect(
     if lines:
         return _Result(
             "compare", tuple(p for p, _ in lines), tuple(n for _, n in lines), searched=True
+        )
+    if question.count("?") == 2 and (
+        evidence := choice.preview_evidence(
+            question, sources=index, texts=texts, expected_commit=commit
+        )
+    ):
+        return _Comparison(
+            "compare",
+            tuple(h.path for h in evidence),
+            tuple(h.lines for h in evidence),
+            searched=True,
+            symbols=tuple(h.names for h in evidence),
         )
     # Keep low-risk alternatives for inspection even when no rule chooses them.
     if shown:
@@ -176,6 +193,12 @@ async def run(
         for i, result in enumerate(results, 1):
             print(f"{i}\t{result.basis}")
             for j, path in enumerate(result.files):
-                suffix = ":" + ",".join(map(str, result.lines[j])) if result.lines else ""
+                suffix = (
+                    ":" + ",".join(map(str, result.lines[j]))
+                    if result.lines and result.lines[j]
+                    else ""
+                )
+                if isinstance(result, _Comparison) and result.symbols[j]:
+                    suffix += "\t" + ", ".join(result.symbols[j])
                 print(f"\t{path}{suffix}")
     return NOTHING if any(not r.files for r in results) else 0

@@ -208,7 +208,10 @@ bug leaves.
    more active than a build takes, every such entry is refused 503 `HOLDS_UNREADABLE`. An
    entry whose key was not read, its source's keys deleted, is refused `DocumentErased`
    alone: a write's sealing key, or the stored version's key a sealed head change seals
-   again.
+   again. Then an entry that would take its org past its documents limit or its byte
+   limits is refused `QUOTA_EXCEEDED` with the unit it passes, checked against the org's
+   usage as this process last read it plus what its batches committed since, so the check
+   sends no statement ([quotas](content-shards.md#quotas)).
 3. **Batch log.** The batch's row of `loom.content_batch_logs`, written and acknowledged
    before any shard insert ([the batch log](#the-batch-log)), each attempt only while the
    lease is held. A log that fails stops the batch with an error: while the cell's
@@ -221,7 +224,9 @@ bug leaves.
    this process caches it at the batch, none for a document outside its org's embedding cap
    ([the embedding drain](content-shards.md#the-embedding-drain)); the `metering` rows of
    the namespace's counts of chunks without a vector ([unembedded
-   chunks](content-shards.md#unembedded-chunks)); the live versions' vectors are read at
+   chunks](content-shards.md#unembedded-chunks)), of its live documents and of the text
+   bytes the batch writes, under the batch's token ([metering](content-shards.md#metering));
+   the live versions' vectors are read at
    once; the `access_groups`, `access_members` and `access_principal_groups` rows of every
    group the batch names ([bitmaps](content-shards.md#bitmaps)); a `vector_codes` row for
    each `vectors` row and for each stored vector of a version the batch narrows, widens or

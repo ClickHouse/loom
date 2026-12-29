@@ -297,6 +297,21 @@ const KINDS: Record<string, KindSpec> = {
           ? null
           : `${fmtInt(e.open_count)} decision${e.open_count === 1 ? "" : "s"}`,
   },
+  // A collection's private decisions whose owner its item's list no longer admits, named by
+  // no one: the Decisions tab filtered to them, where a reviewer reassigns each owner.
+  decision_owner_unadmitted: {
+    label: "Decisions whose owner lost access",
+    link: () => ({
+      view: "admin:review_queue",
+      query: { tab: "meetings_chat", kind: "owner_unadmitted" },
+      name: "Open the decisions whose owner lost access in the Review queue",
+    }),
+    stateWords: () => "Owner can't read them",
+    fact: (e) =>
+      e.open_count === undefined
+        ? null
+        : `${e.state === "capped" ? "At least " : ""}${fmtInt(e.open_count)} decision${e.open_count === 1 ? "" : "s"}`,
+  },
   // A row stored as a duplicate: the Duplicates tab holds its pair and settles it.
   duplicate: { label: "Duplicates", opens: "duplicate" },
   evidence_changed: { label: "Evidence changed", opens: "drawer" },

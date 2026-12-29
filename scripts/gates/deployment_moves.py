@@ -1170,6 +1170,7 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
             "--merged",
         )
         scenario("verify", central.url, mint(CENTRAL_SECRET), "--expect", str(own))
+        _verify_merged_history(central)
         for org, exp in expected.items():
             token = mint(CENTRAL_SECRET, org=org)
             rename = ["--rename", f"{ORG}={org}"] if org == "globex" else []
@@ -1414,7 +1415,58 @@ def _merge_one(central: Deployment, stores: Stores, work: Path) -> Path:
     if (work / "merge-massive").exists():
         raise GateFailed("the merge left its work directory behind after it applied")
     team.stop()
+    _merge_with_history(central, team, work, "massive")
     return exp
+
+
+def _merge_with_history(central: Deployment, team: Deployment, work: Path, org: str) -> None:
+    """Bring a namespace into an org that already holds the source namespace's name."""
+    bundle = work / "history-bundle"
+    team.loom(
+        "instance",
+        "export",
+        "--org",
+        org,
+        "--namespace",
+        "team",
+        "--with-memory-history",
+        "--out",
+        str(bundle),
+    )
+    mapping = work / "history-map.yaml"
+    mapping.write_text(
+        f"namespaces:\n  {org}/team: {{rename: team-west}}\n"
+        f"subjects:\n  {org}/viewer-m: drop\n  {org}/moves-gate: drop\n"
+    )
+    merge = [
+        "instance",
+        "merge",
+        "--from-bundle",
+        str(bundle),
+        "--org",
+        f"{org}={ORG}",
+        "--map",
+        str(mapping),
+        "--work",
+        str(work / "history-merge"),
+    ]
+    planned = central.loom(*merge)
+    digest = re.search(r"^plan (\S+)$", planned, re.M)
+    if digest is None:
+        raise GateFailed(f"the history import named no plan: {planned[-800:]}")
+    print(central.loom(*merge, "--apply", "--expect-plan", digest.group(1))[-1500:])
+
+
+def _verify_merged_history(central: Deployment) -> None:
+    history = _call(
+        central.url,
+        mint(CENTRAL_SECRET),
+        "memory.history",
+        {"org": ORG, "namespace": "team-west", "agent": "agent-m", "memory_key": "fact-m-0"},
+    )
+    if not all(f"revision {n}" in json.dumps(history) for n in (1, 2)):
+        raise GateFailed(f"the namespace merge lost a memory revision: {history}")
+    print("✓ the existing org serves the imported namespace's earlier revision")
 
 
 def _released_absorbed(d: Deployment, secret: str) -> None:

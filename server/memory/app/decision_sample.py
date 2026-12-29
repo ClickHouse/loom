@@ -4,8 +4,10 @@ fields each mined version states when it draws, which sampled decisions a reader
 returns when a reply names them, each sampled decision's standing review by a person once
 it is drawn, and the mined decisions that quote the documents it labelled: the
 namespace's own, and the per-item decisions of its mirror a caller's list admits. A review
-and a mined decision of the namespace's own say whether the row the read judged carries a
-label (`audit_label.label_of`), so a report can count apart what every admin reads."""
+says whether the head its read judged carries a label (`audit_label.label_of`), and a
+mined decision of the namespace's own whether the record its key is judged by, read
+whatever the caller reads, carries one, so a report can count apart what every admin
+reads."""
 
 from __future__ import annotations
 
@@ -79,7 +81,8 @@ class MinedOn:
     maker: str = ""
     owner: str = ""
     due: date | None = None
-    # Whether its record carries a label (`records.DecisionRecord.carries_label`); False
+    # Whether a report's stored figures leave it out: the active record its key is judged
+    # by (`records.judged_record_labels`), which the caller reads, carries a label. False
     # for a per-item decision, which is counted apart.
     carries_label: bool = False
 
@@ -94,20 +97,30 @@ class PerItemOn:
     unchecked: int = 0
 
 
-async def _active(
-    org: str, refs: Iterable[_Ref], *, labels: bool = False
-) -> dict[_Ref, records.DecisionRecord]:
+async def _active(org: str, refs: Iterable[_Ref]) -> dict[_Ref, records.DecisionRecord]:
     """The active record of each `(namespace, memory_key)` of `refs` that the request
-    reads, each saying whether it carries a label with `labels`; a key with no active
-    record the request's label condition keeps is absent."""
+    reads in the namespace itself, none of its derived shadow's, as the draw reads its
+    candidates; a key with no active record the request's label condition keeps is absent.
+    Of a key's several writers' records, the extractor's, else the first by writer
+    (`_preferred`), so the record a decision's people fields come from does not depend on
+    the order the read returns them in."""
     by_namespace: dict[str, list[str]] = defaultdict(list)
     for namespace, key in refs:
         by_namespace[namespace].append(key)
     out: dict[_Ref, records.DecisionRecord] = {}
     for namespace, keys in by_namespace.items():
-        for r in await records.active_decision_records(org, namespace, keys, labels=labels):
-            out[(namespace, r.memory_key)] = r
+        for r in await records.active_decision_records(org, namespace, keys, own_rows=True):
+            ref = (namespace, r.memory_key)
+            if ref not in out or _preferred(r) < _preferred(out[ref]):
+                out[ref] = r
     return out
+
+
+def _preferred(r: records.DecisionRecord) -> tuple[bool, tuple[str, str, str], int, str]:
+    """The order `_active` takes a key's record in: the extractor's first, then by writer,
+    and of one writer's racing records the newest version, as `records.judged_record_labels`
+    orders them in its statement."""
+    return (r.identity != EXTRACTOR_WRITER, r.identity, -r.version, r.record_id)
 
 
 async def _people(org: str, refs: Iterable[_Ref]) -> dict[_Ref, People]:
@@ -145,17 +158,36 @@ async def mined_on_items(
 ) -> list[MinedOn]:
     """The extractor's decisions of `namespace` with a live edge on one of `items`
     (doc_namespace, source_uri, revision) at that revision, each with those edges' located
-    quotes, the people fields its active record states under a stated basis, and whether
-    that record carries a label. A quote with no offsets is left out, and so is a decision
-    with no located quote, or with no active record the request's label condition keeps:
-    as a draw leaves it out of its sample, a report counts no decision its caller's read
-    hides. A per-item decision, which the namespace's mirror holds, is not read here
-    (`per_item_on_items`)."""
+    quotes and the people fields its active record states under a stated basis. A quote
+    with no offsets is left out, and so is a decision with no located quote, or with no
+    active record the request's label condition keeps: as a draw leaves it out of its
+    sample, a report counts no decision its caller's read hides. A per-item decision,
+    which the namespace's mirror holds, is not read here (`per_item_on_items`).
+
+    A decision is judged by one record of its key, the same whoever reports: the
+    extractor's, else the first by writer (`records.judged_record_labels`), read whatever
+    the caller reads, its id and label columns alone, as private work. A decision is kept
+    only while the record the caller's read takes (`_active`) is that one, and says
+    whether it carries a label (`MinedOn.carries_label`), which a report's stored figures
+    leave out. An admin who reads only another writer's record at a key whose record
+    carries a label is answered as if no record of it were read: counting it through the
+    other record would tell that admin the hidden record exists and carries a label. A
+    record that carries no label every admin reads, so each one's people fields come
+    from it."""
     quotes = _located(await edges_on_items(org, [namespace], items))
-    held = await _active(org, quotes, labels=True)
+    held = await _active(org, quotes)
+    with private_work():
+        judged = await records.judged_record_labels(
+            org, namespace, sorted({key for _, key in quotes})
+        )
+    kept = {
+        ref: r
+        for ref, r in held.items()
+        if (j := judged.get(ref[1])) is not None and j.record_id == r.record_id
+    }
     return [
-        replace(d, carries_label=held[(d.namespace, d.memory_key)].carries_label)
-        for d in _mined_on(quotes, {ref: _people_of(r) for ref, r in held.items()})
+        replace(d, carries_label=judged[d.memory_key].carries_label)
+        for d in _mined_on(quotes, {ref: _people_of(r) for ref, r in kept.items()})
     ]
 
 

@@ -35,7 +35,10 @@ _SECTION_TABLES = {
     "revoked": "loom.revoked_tokens",
 }
 # Read with a section: the documents' originals, located through their catalogue.
-_READ_WITH = {"loom.document_blobs": "documents"}
+_READ_WITH = {
+    "loom.document_blobs": "documents",
+    "loom.memory_versions": "memories",  # --with-memory-history
+}
 # A section that carries no table's rows: each namespace the carried memories' label
 # entries and removals name, with its incarnation, which places those entries on import.
 _PLACEMENT = frozenset({"labels"})
@@ -59,6 +62,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.chunks",
             "loom.code_hnsw",
             "loom.code_hnsw_staging",
+            "loom.content_org_lists",
             "loom.content_term_stats",
             "loom.conversation_embeddings",
             "loom.conversations_hnsw",
@@ -281,7 +285,6 @@ _OUTSIDE: dict[str, frozenset[str]] = {
         {
             "loom.document_marks",
             "loom.memory_record_versions",
-            "loom.memory_versions",
             "loom.session_brief_revisions",
             "loom.shared_versions",
         }

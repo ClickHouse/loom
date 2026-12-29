@@ -40,6 +40,7 @@ from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.review_state import CORRECTABLE_FIELDS, ReviewOutcome, ReviewRecord
 from server.memory.store import decision_reviews as review_store
 from server.memory.store import decision_sample as sample_store
+from server.memory.store.records import JudgedRecord
 from server.memory.store.rows import MemoryRow
 from server.observability import otel_probes
 from tests.unit.ch_fake import RecordingCH
@@ -1385,12 +1386,15 @@ def _real_checks(
             memory_key=key,
             record_json=json.dumps(body),
             identity=(EXTRACTOR_AGENT, "-", "-"),
-            carries_label=False,
+            record_id=f"r-{key}",
         )
 
     async def own_records(org: str, ns: str, keys: list[str], **_: Any) -> list[Any]:
         seen.reads.append(("people", ns, codes_only()))
         return [record(k, {}) for k in keys]
+
+    async def own_labels(org: str, ns: str, keys: list[str]) -> dict[str, Any]:
+        return {k: JudgedRecord(f"r-{k}", False) for k in keys}
 
     async def mirror_records(org: str, ns: str, keys: list[str], **_: Any) -> list[Any]:
         seen.reads.append(("records", ns, codes_only()))
@@ -1416,6 +1420,7 @@ def _real_checks(
 
     monkeypatch.setattr(decision_sample, "edges_on_items", edges_on_items)
     monkeypatch.setattr(decision_sample.records, "active_decision_records", own_records)
+    monkeypatch.setattr(decision_sample.records, "judged_record_labels", own_labels)
     monkeypatch.setattr(decision_mirror, "active_decision_records", mirror_records)
     monkeypatch.setattr(decision_mirror.source_access, "prepare", prepare)
     monkeypatch.setattr(decision_mirror.source_access, "serves_copies", lambda names: True)
@@ -1592,10 +1597,11 @@ async def test_the_stored_report_is_the_same_whichever_admin_reports(world: Worl
 async def test_an_answer_adds_what_carries_a_label_only_for_an_admin_whose_condition_admits_it(
     world: World,
 ) -> None:
-    """Fails when a report's answer leaves out an item, a sampled decision's review or a
-    mined decision that carries a label the caller's label condition admits, or does not
-    count them in `caller_counted`; or when it adds one for an admin whose condition
-    leaves it out, whose answer is the stored report's."""
+    """Fails when a report's answer leaves out an item or a sampled decision's review that
+    carries a label the caller's label condition admits, or a mined decision whose judged
+    record carries one and is read by the caller, or does not count them in
+    `caller_counted`; or when it adds one for an admin whose condition leaves it out, whose
+    answer is the stored report's."""
     _carrying_task(world)
 
     out = await app.handle_decision_sample(_input("report"))
@@ -1617,15 +1623,138 @@ async def test_an_answer_adds_what_carries_a_label_only_for_an_admin_whose_condi
     assert "doc://a1" not in [u for uris in world.texts_read[read:] for u in uris]
 
 
+def _two_writers(
+    world: World, monkeypatch: pytest.MonkeyPatch, *, labelled: str
+) -> list[tuple[list[str], bool]]:
+    """m9, a meeting both labellers gave one gold decision, quoted by the decision k9,
+    whose key holds two active records: the extractor's, which the key is judged by, and
+    another writer's. The `labelled` one ("extractor" or "other") carries ENTRY, so an
+    admin who does not hold it reads the other record alone. Each read of the record the
+    key is judged by is noted with its keys and whether it ran as private work."""
+    from server.core.diagnostics import codes_only
+
+    m9 = _row("item", "m9")
+    world.add(m9)
+    world.rows += _labelled(m9, dict.fromkeys((ANA, BO), [_gold("d9", "m9", ds.Span(0, 0, 9))]))
+    monkeypatch.setattr(decision_sample, "mined_on_items", MINED_ON_ITEMS)
+    quote = json.dumps([{"text": "ship", "char_start": 2, "char_end": 6}])
+    judged_read: list[tuple[list[str], bool]] = []
+
+    async def edges_on_items(
+        org: str, namespaces: Sequence[str], items: Sequence[Any]
+    ) -> list[dict[str, Any]]:
+        return [
+            {"namespace": NS, "memory_key": "decision:k9", "doc_namespace": NS,
+             "source_uri": "doc://m9", "quotes": quote},
+        ]  # fmt: skip
+
+    def record(who: str) -> Any:
+        identity = (EXTRACTOR_AGENT, "-", "-") if who == "extractor" else ("reviewer", "bo", "-")
+        return SimpleNamespace(
+            memory_key="decision:k9",
+            record_json="{}",
+            identity=identity,
+            version=1,
+            record_id=f"r-{who}",
+        )
+
+    async def active_decision_records(
+        org: str, ns: str, keys: list[str], *, own_rows: bool = False
+    ) -> list[Any]:
+        assert own_rows, "the namespace's own records alone"
+        return [
+            record(who)
+            for who in ("extractor", "other")
+            if who != labelled or ENTRY not in world.unheld
+        ]
+
+    async def judged_record_labels(org: str, ns: str, keys: list[str]) -> dict[str, Any]:
+        judged_read.append((keys, codes_only()))
+        return {"decision:k9": JudgedRecord("r-extractor", labelled == "extractor")}
+
+    monkeypatch.setattr(decision_sample, "edges_on_items", edges_on_items)
+    monkeypatch.setattr(decision_sample.records, "active_decision_records", active_decision_records)
+    monkeypatch.setattr(decision_sample.records, "judged_record_labels", judged_record_labels)
+    return judged_read
+
+
+async def test_the_stored_report_judges_a_decision_by_the_extractors_record_of_its_key(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a report judges a mined decision by whichever active record of its key
+    the read returns last. The extractor's record carries no label and another writer's at
+    the key carries a removal: an admin who holds it reads both records, one who does not
+    reads the extractor's alone, and the stored report would count the decision for the
+    second and leave it out for the first."""
+    _two_writers(world, monkeypatch, labelled="other")
+
+    world.unheld = {ENTRY}
+    await app.handle_decision_sample(_input("report"))
+    refused = _stored(world)
+    world.unheld = set()
+    out = await app.handle_decision_sample(_input("report"))
+    assert _stored(world) == refused
+    assert _recall(refused["figures"], "meeting") == (1, 1)
+    assert out.caller_counted == 0
+
+
+async def test_the_stored_report_leaves_out_a_decision_whose_extractor_record_carries_a_label(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the stored report judges a mined decision by the record the reporting
+    admin reads. The extractor's record carries a removal and another writer's at the key
+    carries none: an admin who does not hold the removal reads the other writer's record
+    alone, and would store the decision as one every admin reads, where an admin who holds
+    it reads the extractor's and leaves it out. Fails too when the answer of the admin who
+    reads the extractor's record does not count the decision in `caller_counted`, or when
+    the other admin's answer counts it: that admin reads no record the key is judged by."""
+    judged_read = _two_writers(world, monkeypatch, labelled="extractor")
+
+    world.unheld = {ENTRY}
+    refused = await app.handle_decision_sample(_input("report"))
+    stored = _stored(world)
+    world.unheld = set()
+    held = await app.handle_decision_sample(_input("report"))
+    assert _stored(world) == stored
+    assert _recall(stored["figures"], "meeting") == (0, 1)
+    assert (_recall(held.figures, "meeting"), held.caller_counted) == ((1, 1), 1)
+    assert (_recall(refused.figures, "meeting"), refused.caller_counted) == ((0, 1), 0)
+    # The same read of the key's record for both, as private work.
+    assert judged_read == [(["decision:k9"], True)] * 2
+
+
+async def test_an_admin_who_reads_another_writers_record_alone_is_answered_the_stored_report(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a report counts, for its caller, a mined decision through another
+    writer's record at a key whose judged record carries a label the caller does not read:
+    its answer and `caller_counted` would differ from the stored report's, which would tell
+    the caller that a record it cannot read exists and carries a label."""
+    _two_writers(world, monkeypatch, labelled="extractor")
+
+    world.unheld = {ENTRY}
+    out = await app.handle_decision_sample(_input("report"))
+    got = await app.handle_decision_sample(_input("get", task_id=TASK))
+    assert out.caller_counted == 0
+    assert (out.figures, out.by_source, out.below_gate) == (
+        got.figures,
+        got.by_source,
+        got.below_gate,
+    )
+
+
 @pytest.mark.parametrize("unread", ["removals", "shadow sets", "items", "grant", "past the bound"])
 async def test_a_report_whose_label_state_could_not_be_read_refuses_and_stores_nothing(
     world: World, monkeypatch: pytest.MonkeyPatch, unread: str
 ) -> None:
-    """Fails when a report answers, or stores a report, while the caller's label condition
-    rests on a read that failed (the org's removals, a shadow's label sets, an item's list,
-    a grant): its answer would leave out what carries a label the caller reads, and read
-    their gold as missed. An org past the removals bound reads every row carrying one as
-    left out whatever is read, and is answered under that condition."""
+    """Fails when a report answers, or stores a report, or reads the task's rows, while the
+    caller's label condition over the rows it reads rests on a read that failed (the org's
+    removals, a grant): its answer would leave out what carries a label the caller reads,
+    and read their gold as missed. Fails too when it refuses for state no read of it
+    depends on: a report reads no derived shadow, so neither unread label sets nor an
+    unchecked item list changes what it counts. An org past the removals bound reads every
+    row carrying one as left out whatever is read, and is answered under that
+    condition."""
     from server.auth import fail_closed
     from server.auth.namespace_labels import LabelStateUnavailable
     from server.core.label_scope import LabelScope
@@ -1645,13 +1774,13 @@ async def test_a_report_whose_label_state_could_not_be_read_refuses_and_stores_n
 
     monkeypatch.setattr(app.label_scope, "scope", scope)
     monkeypatch.setattr(app.namespace_labels, "removals_unread", lambda org: unread == "removals")
-    if unread == "past the bound":
+    if unread not in ("removals", "grant"):
         out = await app.handle_decision_sample(_input("report"))
         assert out.reported_at is not None and len(world.inserted) == 1
         return
     with pytest.raises(LabelStateUnavailable):
         await app.handle_decision_sample(_input("report"))
-    assert world.inserted == []
+    assert (world.inserted, world.sets_read) == ([], 0), "refused before the task's rows"
 
 
 async def test_an_item_carries_no_label_only_when_its_head_read_at_its_revision_carries_none(
@@ -1727,56 +1856,67 @@ async def test_a_review_says_whether_its_decisions_head_carries_a_label(
     }
 
 
-async def test_a_records_read_says_which_carries_a_label_only_when_asked(
+async def test_the_record_a_key_is_judged_by_is_read_whatever_the_caller_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the active decision records read with `labels` does not select the
-    columns the label condition tests, under either authority, or reads a record of the
-    namespace's shadow, or one carrying a removal or a label set, as one every reader
-    reads; or when a read that does not ask selects them."""
+    """Fails when the read of the record each key is judged by takes the request's label
+    condition (its statement would differ by who reports, and leave out a record the
+    caller does not read), selects a record's content, answers more than one record a key
+    or not the record's id, takes another order than `_active` (the extractor's record
+    first, then by writer, the newest of one writer's), or reads a record carrying a
+    removal or a label set as one every reader reads; under either authority."""
     from server.core import pg
     from server.memory.store import records
 
-    base = {"record_json": "{}", "created_at": T0, "proposed": 0, "valid_at": None,
-            "identity_agent": EXTRACTOR_AGENT, "user_id": "-", "session_id": "-"}  # fmt: skip
-    rows = [
-        base | {"memory_key": "free", "rid": "r1", "namespace": NS},
-        base | {"memory_key": "removed", "rid": "r2", "namespace": NS, "reach_removed": [ENTRY]},
-        base | {"memory_key": "shadow", "rid": "r3", "namespace": f"{NS}~derived",
-                "label_set_id": 7},
-    ]  # fmt: skip
-    ch = RecordingCH().on("FROM loom.memory_records", lambda sql, params: rows)
-    found = await records.active_decision_records(ORG, NS, ["free"], labels=True, ch=ch)
-    assert {r.memory_key: r.carries_label for r in found} == {
-        "free": False,
-        "removed": True,
-        "shadow": True,
-    }
-    assert "label_set_id, reach_removed" in ch.calls[-1].sql
-    plain = await records.active_decision_records(ORG, NS, ["free"], ch=ch)
-    assert not any(r.carries_label for r in plain)
-    assert "reach_removed" not in ch.calls[-1].sql
+    async def no_scope(org: str, targets: Any) -> Any:
+        raise AssertionError("the read takes no label condition")
 
-    # Under Postgres a head is judged by its writer's memory row at the key.
-    sent: list[str] = []
+    monkeypatch.setattr(records.label_scope, "scope", no_scope)
+    rows = [
+        {"memory_key": "free", "rid": "r1"},
+        {"memory_key": "removed", "rid": "r2", "reach_removed": [ENTRY]},
+        {"memory_key": "set", "rid": "r3", "label_set_id": 7},
+    ]
+    ch = RecordingCH().on("FROM loom.memory_records", lambda sql, params: rows)
+    found = await records.judged_record_labels(ORG, NS, ["free", "removed", "set"], ch=ch)
+    assert found == {
+        "free": JudgedRecord("r1", False),
+        "removed": JudgedRecord("r2", True),
+        "set": JudgedRecord("r3", True),
+    }
+    [call] = ch.calls
+    assert "record_json" not in call.sql and "LIMIT 1 BY memory_key" in call.sql
+    order = " ".join(call.sql.split("ORDER BY", 1)[1].split())
+    assert order.startswith(
+        "memory_key, NOT (identity_agent = {agent:String} AND user_id = {user_id:String} "
+        "AND session_id = {session_id:String}), identity_agent, user_id, session_id, "
+        "version DESC, toString(record_id)"
+    )
+    assert [call.params[k] for k in ("ns", "agent", "user_id", "session_id")] == [
+        NS,
+        EXTRACTOR_AGENT,
+        "-",
+        "-",
+    ]
+
+    # Under Postgres a decision key holds one head, judged by its writer's memory row.
+    sent: list[tuple[str, tuple[Any, ...]]] = []
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
-        sent.append(sql)
+        sent.append((sql, args))
         writer = {"input_namespaces": None, "label_set_id": None, "derived_from_run": None}
         return [
-            base | {"memory_key": "free", "rid": "r1", "version": 1} | writer
-            | {"reach_removed": None},
-            base | {"memory_key": "removed", "rid": "r2", "version": 1} | writer
-            | {"reach_removed": [ENTRY]},
-        ]  # fmt: skip
+            {"memory_key": "free", "rid": "h1", "reach_removed": None} | writer,
+            {"memory_key": "removed", "rid": "h2", "reach_removed": [ENTRY]} | writer,
+        ]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)
-    found = await records.active_decision_records(ORG, NS, ["free", "removed"], labels=True)
-    assert {r.memory_key: r.carries_label for r in found} == {"free": False, "removed": True}
-    assert "LEFT JOIN LATERAL" in sent[-1]
-    await records.active_decision_records(ORG, NS, ["free", "removed"])
-    assert "LATERAL" not in sent[-1]
+    found = await records.judged_record_labels(ORG, NS, ["free", "removed"])
+    assert found == {"free": JudgedRecord("h1", False), "removed": JudgedRecord("h2", True)}
+    [(sql, args)] = sent
+    assert "LEFT JOIN LATERAL" in sql and "record_json" not in sql
+    assert args == (ORG, NS, "decision", ["free", "removed"])
 
 
 async def test_the_head_and_text_reads_bind_a_form_field_of_addresses_at_a_time(
@@ -1998,12 +2138,20 @@ async def test_with_no_task_a_report_answers_none(
 async def test_mined_decisions_on_items_keep_located_quotes_and_stated_people(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when a mined decision loses a located quote or a stated person, keeps a quote
+    with no offsets, or is kept while the caller reads another record of its key than the
+    one it is judged by (k3, whose judged record the caller does not read)."""
+    from server.core.diagnostics import codes_only
+
     quotes = [{"text": "we ship", "char_start": 4, "char_end": 11}, {"text": "later"}]
+    located = json.dumps([{"text": "ship", "char_start": 0, "char_end": 4}])
     edges = [
         {"namespace": NS, "memory_key": "decision:k1", "doc_namespace": NS,
          "source_uri": "doc://m1", "quotes": json.dumps(quotes)},
         {"namespace": NS, "memory_key": "decision:k2", "doc_namespace": NS,
          "source_uri": "doc://m1", "quotes": json.dumps([{"text": "no offsets"}])},
+        {"namespace": NS, "memory_key": "decision:k3", "doc_namespace": NS,
+         "source_uri": "doc://m1", "quotes": located},
     ]  # fmt: skip
     record = {"owner": "Bo", "owner_basis": "stated", "decision_maker": "Ana",
               "decision_maker_basis": "asserted", "due": "2027-05-01", "due_basis": "field"}  # fmt: skip
@@ -2016,23 +2164,36 @@ async def test_mined_decisions_on_items_keep_located_quotes_and_stated_people(
         return edges
 
     async def active_decision_records(
-        org: str, ns: str, keys: list[str], *, labels: bool = False
+        org: str, ns: str, keys: list[str], *, own_rows: bool = False
     ) -> list[Any]:
-        assert labels, "the read says which record carries a label"
+        assert own_rows, "the namespace's own records alone"
         return [
             SimpleNamespace(
                 memory_key=k,
                 record_json=json.dumps(record),
                 identity=(EXTRACTOR_AGENT, "-", "-"),
-                carries_label=True,
+                version=1,
+                record_id=f"r-{k}",
             )
             for k in keys
         ]
 
+    async def judged_record_labels(org: str, ns: str, keys: list[str]) -> dict[str, Any]:
+        assert codes_only(), "read as private work"
+        asked.append((ns, keys))
+        return {
+            "decision:k1": JudgedRecord("r-decision:k1", True),
+            "decision:k3": JudgedRecord("r-unread", False),
+        }
+
     monkeypatch.setattr(decision_sample, "edges_on_items", edges_on_items)
     monkeypatch.setattr(decision_sample.records, "active_decision_records", active_decision_records)
+    monkeypatch.setattr(decision_sample.records, "judged_record_labels", judged_record_labels)
     found = await decision_sample.mined_on_items(ORG, NS, [(NS, "doc://m1", 3)])
-    assert asked == [([NS], [(NS, "doc://m1", 3)])]
+    assert asked == [
+        ([NS], [(NS, "doc://m1", 3)]),
+        (NS, ["decision:k1", "decision:k3"]),
+    ]
     [k1] = found
     assert (k1.namespace, k1.memory_key, k1.quotes) == (
         NS,
@@ -2041,7 +2202,7 @@ async def test_mined_decisions_on_items_keep_located_quotes_and_stated_people(
     )
     # Asserted is not stated: the maker is left out.
     assert (k1.maker, k1.owner, str(k1.due)) == ("", "Bo", "2027-05-01")
-    assert k1.carries_label, "a stored report leaves it out"
+    assert k1.carries_label, "the extractor's record carries a label: a stored report leaves it out"
 
 
 async def test_the_edge_read_binds_a_form_field_of_items_at_a_time() -> None:
