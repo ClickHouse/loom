@@ -125,7 +125,11 @@ def test_a_saga_resumed_past_a_step_that_deletes_jobs_records_no_count(
         ran.append(step_name)
         return saga._ErasureStepResult(step=step_name, rows_affected=0)
 
+    async def no_mark(*_: Any) -> None:
+        return None
+
     monkeypatch.setattr(saga, "_do_step", do_step)
+    monkeypatch.setattr("server.core.namespace_write_marks.bump", no_mark)
     monkeypatch.setattr(saga.erasure_backends, "all_backends", lambda: [])
     row: Any = {}
     asyncio.run(
