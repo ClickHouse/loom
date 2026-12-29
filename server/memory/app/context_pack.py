@@ -2714,7 +2714,8 @@ class _MemoryLines:
         for hit, item, detail, lead, claims in zip(
             self.hits, self.items, details, leads, under, strict=True
         ):
-            line = replace(item, text=f"{lead} {item.text}") if lead else item
+            # A pointer showing only the lead would count the unseen claim as printed.
+            line = replace(item, text=f"{lead} {item.text}", whole=True) if lead else item
             if detail is not None and disputed(detail):
                 listed = tuple(
                     cited.get(o.memory_key) or f"memory:{home}/{o.memory_key}"

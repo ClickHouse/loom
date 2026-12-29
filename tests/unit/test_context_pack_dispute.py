@@ -100,6 +100,7 @@ async def _memories(
     hits: list[_MemorySearchHit],
     *,
     tokens: int = 750,
+    overflow_pointers: bool = False,
     writers: dict[str, str] | None = None,
 ) -> _PackState:
     """The pack state after its `memories` section printed `hits`, the search's answer
@@ -133,6 +134,7 @@ async def _memories(
             agent="bot",
             query="active user",
             section_token_budgets={"memories": tokens},
+            overflow_pointers=overflow_pointers,
         ),
         _DEFAULT_SECTION_TOKENS["task"],
     )
@@ -410,6 +412,20 @@ async def test_a_claim_that_is_also_a_hit_is_printed_once_with_the_lead(
     # A hit of another namespace under the claim's key is not the claim.
     leads, under = place_dispute_items([(A, _detail(_other(B))), ("", None)])
     assert leads == ["", ""] and [item.memory_key for item in under[0]] == [B]
+
+
+@pytest.mark.parametrize("state", ["suspected", "alternatives"])
+async def test_overflow_leaves_out_a_claim_whose_lead_alone_fits(
+    monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    detail = _detail(_other(B, applies_to={"team": "Sales Ops"}), state=state)
+    hits = [_hit(A, detail), _hit(B, text="Ninety days. " + "b" * 500)]
+    tight = await _memories(monkeypatch, hits, tokens=85, overflow_pointers=True)
+    section = tight.sections["memories"]
+    assert "[memory:n/definition/b" not in section
+    if state == "suspected":
+        assert DISPUTE_READ in section and DISPUTE_UNSHOWN in section
+    assert tight.item_receipts["memories"] == [Item(MEMORY, "n", A, 1)]
 
 
 async def test_a_lead_is_measured_as_the_section_stores_it(
