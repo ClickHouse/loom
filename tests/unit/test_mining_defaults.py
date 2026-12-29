@@ -519,9 +519,8 @@ def test_a_mirrored_assignment_under_bounded_terms_refuses_mining_before_any_wri
     registry: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when `mine_decisions: true` on an assignment that leaves a source mirrored
-    under terms that bound its copies is taken, or refused only after the call wrote: its
-    decisions would live in the namespace's mirror, where the window's purge removes none
-    of them. The preview refuses it the same way."""
+    under terms that bound its copies is taken, or refused only after the call wrote
+    (`mining.window_refuses`). The preview refuses it the same way."""
     kept = _assigned_controls(monkeypatch, registry)
     week = {"storage": "bounded", "bounded_days": 7}
     assert _refusal(access="mirrored", mine_decisions=True, terms=week) == (422, "BAD_CONFIG")

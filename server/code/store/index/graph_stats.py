@@ -124,9 +124,8 @@ class GraphStatsMixin(CodeRepoBase):
         called symbol, its live in-edge count, the same count with call sites
         under noise paths (tests/, examples/, fuzzers, ci, contrib, vendor)
         excluded, and the distinct caller files. Liveness is argMax(version)
-        over the edge key, as edges_for_symbols does; plain WHERE (module
-        header). Reads 6 of 15 code_edges columns once a week. Symbols outside
-        the repo are dropped by the caller (is_external_symbol), not here."""
+        over the edge key. Runs once a week. Symbols outside the repo are
+        dropped by the caller (is_external_symbol), not here."""
         return await self._ch.query_all(
             """
             SELECT to_symbol_id AS symbol_id,

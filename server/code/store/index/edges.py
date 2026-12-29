@@ -661,7 +661,12 @@ class EdgesMixin(CodeRepoBase):
 
         Incoming edges match the table key. FINAL keeps the newest row for
         each site without holding an aggregate per caller of a popular symbol.
-        Keep the revision, confidence and tombstone checks after replacement.
+        The filters on key columns run as PREWHERE, before FINAL: every version
+        of a site shares the sort key, so they keep or drop its versions
+        together. The granules an IN list selects hold mostly other symbols'
+        rows, and the PREWHERE drops them before the other columns are read.
+        Keep the revision, confidence and tombstone checks in WHERE, after
+        replacement.
 
         Outgoing edges match the by_from projection. That read needs argMax
         and HAVING to keep using the projection. FINAL there would scan
@@ -741,14 +746,13 @@ class EdgesMixin(CodeRepoBase):
             per_match_sql = "LIMIT {caller_sites:UInt32} BY from_symbol_id"
         incoming = direction == "callers"
         values = _edge_values(incoming, with_revision, with_sites)
-        final = "FINAL" if incoming else ""
-        live = (
-            "AND"
-            if incoming
-            else "GROUP BY tier, edge_kind, to_symbol_id, from_symbol_id, path, line HAVING"
-        )
-        # A filter pushed ahead of FINAL could let an older live row through.
-        settings = "SETTINGS optimize_move_to_prewhere_if_final = 0" if incoming else ""
+        # Only key columns go ahead of FINAL: a filter on another column there could pass
+        # an older version of a site whose newest version fails it.
+        if incoming:
+            final, key_filter, live = "FINAL", "PREWHERE", "WHERE"
+        else:
+            final, key_filter = "", "WHERE"
+            live = "GROUP BY tier, edge_kind, to_symbol_id, from_symbol_id, path, line HAVING"
         tests_sql = "AND match(path, {test_path_pattern:String})" if tests_only else ""
         if production_only:
             tests_sql = "AND NOT match(path, {test_path_pattern:String})"
@@ -774,7 +778,7 @@ class EdgesMixin(CodeRepoBase):
             SELECT tier, edge_kind, to_symbol_id, from_symbol_id, path, line,
                    {values}{own_sql}
             FROM loom.code_edges {final}
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+            {key_filter} org = {{org:String}} AND namespace = {{ns:String}}
               AND {match_col} IN {{ids:Array(String)}}
               AND edge_kind IN {{kinds:Array(String)}}
               {tests_sql}
@@ -783,7 +787,6 @@ class EdgesMixin(CodeRepoBase):
             {order}
             {per_match_sql}
             LIMIT {{limit:UInt32}}
-            {settings}
             """,
             {
                 "org": org,

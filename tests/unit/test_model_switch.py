@@ -7,8 +7,9 @@ deletes the old model's space of that namespace only, a step follows the row and
 process's content model, a boot points every switching row at the configured model, each
 step that frees a switch starts the next, a `metering` count that drifted holds no switch
 open, two steps at once write the flip's count once, a chunk outside its org's embedding cap
-is never queued and holds no flip, each drain pass steps every switching namespace, and a
-deployment with no content namespace reads nothing.
+is never queued and holds no flip, a chunk queued under a serving model this process cannot
+embed is queued under the new one at the step's time, each drain pass steps every switching
+namespace, and a deployment with no content namespace reads nothing.
 tests/integration/test_content_vectors_shard.py runs the statements on Postgres and a
 shard."""
 
@@ -313,10 +314,12 @@ async def test_a_switch_names_both_models_until_the_new_one_covers_every_live_ch
     assert model_switch.serving_model(team) == OLD
     assert model_switch.queued_models(team) == (OLD, NEW)
 
-    # `metering` counts nothing yet: the exact read finds the three chunks and queues them.
+    # `metering` counts nothing yet: the exact read finds the three chunks and queues them,
+    # beside a row under OLD where one is queued, as the drain embeds OLD.
     assert await model_switch.advance(team) == team
     assert shard.queued[NEW] == {(1, 1, 1, c) for c in range(3)}
     assert shard.counted(1, NEW) == 3
+    assert [s[1]["beside"] for s in shard.sent("/* content:requeue_chunks */")] == [True]
     # While a chunk is queued under NEW and not under OLD, a step reads the queue alone, in
     # key order.
     shard.statements.clear()
@@ -865,20 +868,26 @@ async def test_a_cell_with_content_namespaces_refuses_a_content_model_it_cannot_
 @pytest.mark.parametrize("old", ["prefix:1024:text-embedding-3-large", "org/embed-1024@rev1"])
 async def test_a_boot_switches_a_namespace_serving_a_model_it_cannot_embed_with(
     directory: _Directory,
+    shard: _Shard,
     configured: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     old: str,
 ) -> None:
     """A change of `embedding_model`, or a move off the endpoint's model, leaves a namespace
     serving a model no embedder of this process can embed a query or a queued chunk with:
-    the boot logs it and starts its switch to the configured model, and the process
-    boots."""
+    the boot logs it and starts its switch to the configured model, and the process boots.
+    A chunk queued under that model, whose row the drain never takes, is queued under the
+    new one at the step's time, not beside that row."""
     directory.place("team", 1, old)
+    shard.write((1, 1, 1, 0), old)
     with caplog.at_level("WARNING", logger=model_switch.__name__):
         (team,) = await model_switch.start_at_boot()
     assert team.models == (old, NEW) and directory.models("team") == (old, NEW)
     (record,) = caplog.records
     assert old in record.getMessage() and "no vector leg" in record.getMessage()
+    await model_switch.advance(team)
+    assert shard.queued[NEW] == {(1, 1, 1, 0)}
+    assert [s[1]["beside"] for s in shard.sent("/* content:requeue_chunks */")] == [False]
 
 
 async def test_a_namespace_serving_the_previous_model_switches_and_logs_nothing(

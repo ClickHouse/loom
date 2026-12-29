@@ -21,8 +21,9 @@ session-content calls are refused with the header on them. A client whose reques
 process does not send through httpx declares itself. In a process a case starts, a plain
 httpx client sends `DECLARED` as its headers, and an SDK client binds a session
 protection family and declares through the SDK's option (`declare_session_protection`,
-`declareSessionProtection`). A call of a transport's function with no request around it
-runs inside `declared_request()`.
+`declareSessionProtection`, `DeclareSessionProtection`). A call of a server function
+that reads the request's declaration, with no request around it, runs inside
+`declared_request()`.
 """
 
 from __future__ import annotations
@@ -36,7 +37,8 @@ HEADER = "X-Loom-Session-Protection"
 ENV = "LOOM_SESSION_PROTECTION"
 _OPT_OUT = "X-Loom-Test-Undeclared"
 UNDECLARED = {_OPT_OUT: "1"}
-# The headers of a plain httpx client in a process a case starts, where nothing adds the header.
+# The headers of a plain httpx client in a process a case starts, where nothing adds the
+# header.
 DECLARED = {HEADER: "v1"}
 
 _off = 0
@@ -65,8 +67,8 @@ def declare(request: httpx.Request) -> None:
 
 @contextlib.contextmanager
 def declared_request() -> Iterator[None]:
-    """A call of a transport's function with no request around it runs inside the block as
-    inside the request of a client that declares."""
+    """A call of a server function that reads the request's declaration, with no request
+    around it, runs inside the block as inside the request of a client that declares."""
     from server.auth.session_protection import request_declaration
 
     with request_declaration({"headers": [(HEADER.lower().encode(), b"v1")]}):

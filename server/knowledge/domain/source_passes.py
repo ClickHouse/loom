@@ -434,11 +434,26 @@ def _tracker(detail: Mapping[str, Any], src: KnowledgeSource) -> KindProgress:
     return KindProgress(sum(read), len(read)) if read else KindProgress()
 
 
+# The sync-state key of a Drive source's reconciliation in a content namespace while it runs
+# (`source_sync_content`): a listing over as many turns as it takes.
+CONTENT_RECONCILE = "content_reconcile"
+
+
+def _folder(detail: Mapping[str, Any], src: KnowledgeSource) -> KindProgress:
+    """A Drive source's items: of one in a content namespace, its reconciliation, not done
+    while it runs (CONTENT_RECONCILE), so its listing ends with its last turn; any other
+    names none."""
+    if isinstance(detail.get(CONTENT_RECONCILE), Mapping):
+        return KindProgress(0, 1)
+    return KindProgress()
+
+
 # Each native kind's own progress signal; a kind without one shows its documents alone.
 PROGRESS_SIGNALS: Mapping[str, Callable[[Mapping[str, Any], KnowledgeSource], KindProgress]] = {
     "slack": _chat,
     "notion": _wiki,
     "linear": _tracker,
+    "gdrive": _folder,
 }
 
 

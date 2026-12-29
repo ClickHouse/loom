@@ -603,8 +603,8 @@ def test_a_mirrored_sources_rolling_line_says_no_decisions_are_mined(
     declared: Terms | None, admin: Terms | None, line: str
 ) -> None:
     """Fails when a mirrored source's rolling line says mined decisions purge with its
-    copies: under a window it mines nothing (`mining.window_refuses`), and decisions it
-    mined into the mirror before stay there."""
+    copies: under a window it mines nothing (`mining.window_refuses`), so no decision is
+    mined from the copies the line speaks of."""
     assert rules.terms_line(declared, admin, mirrored=True) == line
 
 
