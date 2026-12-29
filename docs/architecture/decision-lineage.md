@@ -1686,6 +1686,13 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   left) naming the old and new item by their addresses' SHA-256. A key whose lease is held
   is left for the next pass. With none left, `origin_item` is emptied and the decision is
   orphaned: no reader is admitted to it. A later version carries `origin_item` forward.
+- **Rolling window.** A per-item source whose copies a rolling window bounds mines nothing
+  (`mining.refusal`). The decisions it mined into the mirror before the window applied,
+  while an org admin's terms attestation held, say, are stamped `rolling_expired` by the
+  governance pass's rolling leg, as a rolling source's decisions in its namespace are: the
+  leg reads the mirror's edges of the source's name whose address ends in its id, and the
+  cascade decides each by the rules of [terms causes](#terms-causes), which purge it
+  ([rolling sources](source-governance.md#rolling-sources)).
 - **Chat notices.** A per-item chat source's channels are held to the notice its
   members were told as any chat source's are: its notice names mining by the switch in
   its controls, and turning that switch on holds each read channel told a notice without

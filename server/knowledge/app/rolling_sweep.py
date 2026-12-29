@@ -12,8 +12,10 @@ go to its sync state (`rolling.EXPIRED_KEY`), which no turn fetches again.
 
 The leg also sweeps each removed rolling source, which no turn reaches again, until one
 complete sweep past the removal's expire age found every copy it left due. It stamps the
-extractor's decisions citing the source with the privacy cause, which the decision cascade
-then decides by its own rules. Once no process of a build that keeps a decision under a
+extractor's decisions citing the source's copies with the privacy cause where the copies
+live: in its namespace, or for a mirrored source in its namespace's mirror, which holds
+what a per-item source mined before a window bounded its copies. The decision cascade
+then decides each by its own rules. Once no process of a build that keeps a decision under a
 provider's terms may still write (`ROLLING_MINING_MIGRATION`), each edge is stamped when
 the copy revision it cites comes due (`rolling.stamp_at`), so a decision mined from a
 rolling copy, confirmed or not, is purged before the copy's window ends; before that,
@@ -60,6 +62,7 @@ from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.source_controls import new_pass_id
 from server.knowledge.domain.sources import (
     GDRIVE_ROLLING_MIGRATION,
+    MIRROR_ACCESS,
     ROLLING_MINING_MIGRATION,
     SYNC_WORKER_ACTOR,
     TURN_LEASE_TTL_S,
@@ -68,6 +71,7 @@ from server.knowledge.domain.sources import (
     home,
     is_worker_source,
     json_object,
+    mirror_uri_suffix,
     turn_lease_name,
 )
 from server.knowledge.store import document_purge, documents
@@ -554,19 +558,14 @@ async def _decisions(
     changes: dict[str, Any],
     out: Tally,
 ) -> bool:
-    """Stamp the extractor's decisions citing the source with the privacy cause, from
+    """Stamp the extractor's decisions in `ns`, where the source's copies live (its
+    namespace, or its mirror), citing its copies with the privacy cause, from
     `FORCED_SWEEP_EVERY` after the clock's start: by revision (`_stamp_due`) once no
     process of an older build may write, else once a window (`_stamp_once`). The edges are
     judged under the source's mining lease, under which the mining worker records a copy's
     range before it mines it; a turn holding it leaves the step for later and the pass
     behind (`rolling.STAMP_WANTED_KEY`). Whether the step is done
     (docs/architecture/source-governance.md#rolling-sources)."""
-    if ns != src.namespace:
-        # No extractor mines a mirrored source (`mining.refusal`): an edge citing its name
-        # in its namespace is another source's, under holds this sweep did not read.
-        if detail.get(rolling.DECISIONS_DONE_KEY) is not True:
-            changes[rolling.DECISIONS_DONE_KEY] = True
-        return True
     if (
         clock.now < clock.since + FORCED_SWEEP_EVERY
         or src.name in held.sources
@@ -589,8 +588,10 @@ async def _decisions(
             if (plan := _step(src, detail, older, clock)) is not _Plan.READ:
                 return plan is _Plan.DONE
             if older > clock.now:
-                return await _stamp_once(src, detail, held, pass_id, budget, changes, out)
-            return await _stamp_due(src, detail, older, clock, held, pass_id, budget, changes, out)
+                return await _stamp_once(src, ns, detail, held, pass_id, budget, changes, out)
+            return await _stamp_due(
+                src, ns, detail, older, clock, held, pass_id, budget, changes, out
+            )
     except leases.LeaseBusy:
         changes[rolling.STAMP_WANTED_KEY] = clock.now.isoformat()
         out.behind = True
@@ -672,8 +673,17 @@ def _step(
     return plan
 
 
+def _copy_suffix(src: KnowledgeSource) -> str:
+    """The end of the address of each of the source's copies: in a mirror its id's
+    (`mirror_uri_suffix`), by which a mirror's copies are their source's, so the edges
+    citing those of another source of its name, an earlier one removed, stay that
+    source's; none in its namespace."""
+    return mirror_uri_suffix(src.source_id) if src.access in MIRROR_ACCESS else ""
+
+
 async def _stamp_once(
     src: KnowledgeSource,
+    ns: str,
     detail: Mapping[str, Any],
     held: HeldSet,
     pass_id: str,
@@ -681,21 +691,21 @@ async def _stamp_once(
     changes: dict[str, Any],
     out: Tally,
 ) -> bool:
-    """Stamp every edge once a window (`rolling.DECISIONS_DONE_KEY`): an older build's
-    cascade keeps a decision a person stood behind and releases it once its documents
-    are live, so a stamp at every sweep would keep it again each time. An address a hold
-    covers is left and kept for the next sweeps (`rolling.DECISIONS_HELD_KEY`), which read
-    only those once every page is stamped. A stamp that lost a race to another write, or
-    that the deadline cut between two pages, leaves the rest of the step for the next
-    sweep, which resumes past the last page stamped whole (`rolling.DECISIONS_AFTER_KEY`).
-    Whether the step is done."""
+    """Stamp every edge in `ns`, where the source's copies live, once a window
+    (`rolling.DECISIONS_DONE_KEY`): an older build's cascade keeps a decision a person
+    stood behind and releases it once its documents are live, so a stamp at every sweep
+    would keep it again each time. An address a hold covers is left and kept for the next
+    sweeps (`rolling.DECISIONS_HELD_KEY`), which read only those once every page is
+    stamped. A stamp that lost a race to another write, or that the deadline cut between
+    two pages, leaves the rest of the step for the next sweep, which resumes past the last
+    page stamped whole (`rolling.DECISIONS_AFTER_KEY`). Whether the step is done."""
     kept = _held_addresses(detail)
     after = _position(detail.get(rolling.DECISIONS_AFTER_KEY))
     # With no stamping under way, the addresses a hold left are read alone.
     narrow = after is None and bool(kept)
     marked = await decision_lineage.mark_source(
         src.org,
-        src.namespace,
+        ns,
         src.name,
         cause=CAUSE,
         pass_id=pass_id,
@@ -703,6 +713,7 @@ async def _stamp_once(
         uris=kept if narrow else None,
         after=after or ("", ""),
         stop=lambda: _cut(budget, out),
+        uri_suffix=_copy_suffix(src),
     )
     out.decisions_marked = marked.marked
     still = marked.held if narrow else sorted({*kept, *marked.held})
@@ -719,6 +730,7 @@ async def _stamp_once(
 
 async def _stamp_due(
     src: KnowledgeSource,
+    ns: str,
     detail: Mapping[str, Any],
     older: datetime,
     clock: rolling.Clock,
@@ -728,10 +740,10 @@ async def _stamp_due(
     changes: dict[str, Any],
     out: Tally,
 ) -> bool:
-    """Stamp each edge once the range it is judged by is due (`rolling.stamp_at`), and turn
-    live each kept edge the terms reach, judging the edges against `detail`, the state read
-    under the source's mining lease the caller holds. Whether the step is done: nothing
-    left to read again and no range recorded
+    """Stamp each edge in `ns`, where the source's copies live, once the range it is judged
+    by is due (`rolling.stamp_at`), and turn live each kept edge the terms reach, judging
+    the edges against `detail`, the state read under the source's mining lease the caller
+    holds. Whether the step is done: nothing left to read again and no range recorded
     (docs/architecture/source-governance.md#rolling-sources)."""
     ranges, kept = rolling.mined_map(detail), _held_addresses(detail)
     window, now = clock.rolling, clock.now
@@ -753,7 +765,7 @@ async def _stamp_due(
 
     marked = await decision_lineage.mark_source(
         src.org,
-        src.namespace,
+        ns,
         src.name,
         cause=CAUSE,
         pass_id=pass_id,
@@ -762,6 +774,7 @@ async def _stamp_due(
         after=after or ("", ""),
         stop=lambda: _cut(budget, out),
         due=due,
+        uri_suffix=_copy_suffix(src),
     )
     out.decisions_marked, out.decisions_restated = marked.marked, marked.restated
     found = {*marked.held, *marked.pending}

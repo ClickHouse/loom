@@ -380,13 +380,13 @@ extractor's retire step stamps an edge it would drop, which purges the decision 
 ([retiring one source](decision-lineage.md#retiring-one-source-of-a-decision)), the
 cascade keeps a person's delete's edges `retired` for the stamp (R4w), and `memory.move`
 refuses such a decision, since no edge would name its new key.
-The leg stamps the markable edges of the extractor's decisions in the source's namespace
-that cite its documents with the privacy cause `rolling_expired`, state and keeper
-unchanged ([decision lineage](decision-lineage.md)), each once the revision it cites is
-due: 30 hours before the copy's expire age (`decision_due`: the decision cascade's forced
-sweep, the purge's bound and one sweep, with an hour to spare for a stamp put off while a
-mining turn holds the lease), so the cascade has deleted the decision and its vectors
-before the window ends. An edge whose revision no range holds was mined before mining was
+The leg stamps the markable edges of the extractor's decisions that cite the source's
+copies, in the namespace the copies live in, with the privacy cause `rolling_expired`,
+state and keeper unchanged ([decision lineage](decision-lineage.md)), each once the
+revision it cites is due: 30 hours before the copy's expire age (`decision_due`: the
+decision cascade's forced sweep, the purge's bound and one sweep, with an hour to spare
+for a stamp put off while a mining turn holds the lease), so the cascade has deleted the
+decision and its vectors before the window ends. An edge whose revision no range holds was mined before mining was
 turned on, or its range was dropped once due, so it is stamped at once; a decision a later
 mining moved to a fresher copy's revision is not. An edge the decision cascade's backfill
 wrote cites revision 0, since the extractor's write left it out. One first written since
@@ -433,9 +433,23 @@ that came due or merged into an older one during the read stays, since its first
 judged edges at those revisions before it was due, and the next sweep reads every edge
 again. A hold on the source defers the step; an address a document hold covers is left,
 for the stamp and for the kept edge alike, and done by the first sweep after the release.
-A source that leaves rolling and comes back is read whole in its new window. No extractor
-mines a mirrored source, so its step is done at once: the edges citing its name in its
-namespace are another source's.
+A source that leaves rolling and comes back is read whole in its new window.
+
+A mirrored or observed source's copies live in its namespace's mirror, and so do the
+decisions a per-item source mined from them
+([per-item decisions](decision-lineage.md#per-item-decisions)): none once a window bounds
+the copies (`mining.refusal`), but those mined before it did, while an org admin's terms
+attestation held, say, would outlive the window. So the step reads the edges in the
+mirror by the rules above: its state keys are kept in the source's state in the mirror
+(by its id), and the mining lease and the gate on older builds' heartbeats are the
+same. In a mirror a copy is its source's by the id its address ends in
+(`mirror_uri_suffix`), never by its name, so the step reads only the edges of the
+source's name whose address ends in its id: another source of that name, an earlier one
+removed included, keeps its decisions. The edges in the namespace that cite the name are
+another source's, and the step leaves them. The holds read for the mirror are its
+namespace's source targets, so a hold on the source defers the step there as in the
+namespace. The cascade then purges each stamped decision in the mirror under the terms
+cause, as it does in the namespace.
 
 Until no process of a build that keeps a decision under the terms may still write (rule
 1049), the step stamps every edge once a window (`rolling_decisions_done`): an older
