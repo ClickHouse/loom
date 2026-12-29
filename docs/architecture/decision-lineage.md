@@ -1857,16 +1857,23 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   walk reads the decision's own links at its stored address. A chain does not walk past
   such a decision, and serves no outcome of its versions.
 - **Counts.** No figure counts a per-item decision for a reader of the namespace its
-  item's list leaves out, an admin included. No read records one it serves in the exposure
-  ledger (`memory.get`, `memory.list`, `decision.precedents`, `search.query`), so
-  `memory.exposure_summary` and a `breadth_within` leaf, `policy.check`'s included, count
-  none. A call that serves one is marked as one that read a mirror, so a breadth rule
-  reads it as it reads every marked call: as history it cannot count. A decision stratum
-  report reads the decisions of the mirror a read of the namespace folds in, and counts
-  one only while its item's list admits the caller now (`decision_sample.mined_on_items`,
-  through `decision_mirror.admitted_keys` with `counting`, which serves and marks
-  nothing); a refused one pairs with no gold and counts in no figure
-  ([decision strata](../features/memory/decision-strata.md#the-report)).
+  item's list leaves out, an admin included. No read names one it serves in an exposure
+  row (`memory.get`, `memory.list`, `decision.precedents`, `search.query`): the call files
+  its row of the other keys it served, so `memory.exposure_summary` and a
+  `breadth_within` leaf, `policy.check`'s included, count none. A call that serves one is
+  marked as one that read a mirror, and a breadth rule reads it as it reads every marked
+  call, as history it cannot count: an enforcing rule refuses while one is in its window.
+  A decision stratum report stores figures that count no per-item decision and no
+  per-item item, the items drawn from a mirror's documents, so `get`, the gauge and the
+  alert read the same figures for every admin. Its answer adds, for its caller alone, the
+  per-item items whose copy the caller's list admits now (`decision_mirror.counted_copies`)
+  and the per-item decisions of the namespace's one live mirror that quote them and that
+  their item's list admits the caller to (`decision_sample.per_item_on_items`, through
+  `decision_mirror.counted_records`), and says how many in `per_item_counted`. Those
+  checks serve and mark nothing, and every read of the mirror they make is private work:
+  the edges in a statement of their own, then, once, the records the check and the people
+  fields read. A check whose read failed refuses the report (503) before it stores
+  anything ([decision strata](../features/memory/decision-strata.md#per-item-items)).
 - **Item gone.** When the item a decision governs from leaves every read (its head in the
   mirror is deleted, a worker's copy included), the cascade hands the decision to the
   newest live item of its lineage with the same list origin, by said time, and rewrites

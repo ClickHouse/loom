@@ -9,6 +9,7 @@ and check flags only when said in the item it governs from."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -263,6 +264,81 @@ async def test_a_row_read_by_id_in_a_mirror_is_served_only_as_an_admitted_decisi
     assert await handlers._per_item_admitted(ORG, COLLECTION, MIRROR, decision) == f"item-{KEY}"
     refused = SimpleNamespace(memory_type="decision", memory_key=KEY + "0")
     assert await handlers._per_item_admitted(ORG, COLLECTION, MIRROR, refused) == ""
+
+
+def _checked_plan(
+    monkeypatch: pytest.MonkeyPatch, *, unread: bool = False
+) -> list[tuple[str, bool, bool]]:
+    """The real `_plan` over a stubbed registry: a plan that binds a source of the
+    collection (its read failed when `unread`), a decision at KEY governing from ITEM, and
+    a check that admits ITEM's copy. Each read's name, whether it ran as private work, and
+    whether its scope checks rows alone (`PerItemScope.checks_rows`)."""
+    from server.core.diagnostics import codes_only
+
+    reads: list[tuple[str, bool, bool]] = []
+
+    def note(name: str) -> None:
+        reads.append((name, codes_only(), per_item_scope.current().checks_rows))
+
+    async def prepare(org: str, namespaces: list[str], **_: Any) -> Any:
+        note("plan")
+        return SimpleNamespace(sources={("s1", MIRROR): COLLECTION}, failed=False, unread=unread)
+
+    async def active_decision_records(org: str, mirror: str, keys: list[str], **_: Any) -> Any:
+        note("records")
+        body = json.dumps({"scope": "C0456", "origin_item": ITEM})
+        return [SimpleNamespace(memory_key=k, record_json=body) for k in keys]
+
+    async def admitted_copies(plan: Any, collection: str, copies: Any) -> list[Any]:
+        # The check runs its own reads as private work, under the scope the plan holds.
+        reads.append(("copies", True, True))
+        return [SimpleNamespace(document={"namespace": m, "source_uri": u}) for m, u in copies]
+
+    monkeypatch.setattr(decision_mirror.source_access, "prepare", prepare)
+    monkeypatch.setattr(decision_mirror.source_access, "serves_copies", lambda names: True)
+    monkeypatch.setattr(decision_mirror, "active_decision_records", active_decision_records)
+    monkeypatch.setattr(decision_mirror.source_documents, "admitted_copies", admitted_copies)
+    return reads
+
+
+@pytest.mark.parametrize("scope", [DEFAULT, DASHBOARD], ids=["serves none", "serves them"])
+async def test_a_count_of_admitted_decisions_marks_nothing_and_notes_no_item(
+    monkeypatch: pytest.MonkeyPatch, scope: per_item_scope.PerItemScope
+) -> None:
+    """Through the real `_plan`. Fails when a check that counts the per-item decisions a
+    caller is admitted to (`admitted_keys` with `counting`) marks the request as one that
+    read a mirror, notes a governing item as served, which would attribute the caller's
+    later writes to it, reads outside private work, or checks only under a scope that
+    serves per-item content."""
+    from server.core import request_work
+
+    reads = _checked_plan(monkeypatch)
+    per_item_scope.bind(scope)
+    with request_work.bind(request_work.RequestWork()), request_work.collect_served():
+        found = await decision_mirror.admitted_keys(ORG, COLLECTION, MIRROR, [KEY], counting=True)
+        assert found == {KEY}
+        assert not request_work.mirror_marked()
+        assert request_work.served_items() == []
+    assert reads == [("records", True, False), ("plan", True, True), ("copies", True, True)]
+
+
+async def test_a_failed_plan_fails_a_count_and_admits_none_to_a_read_that_serves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a check that counts reads a plan whose read failed as one that admits
+    nothing, which a report would store as a refusal, or when a read that serves the
+    decisions answers anything but none for it, as every mirror read fails closed."""
+    from server.core.errors import BackendUnavailableError
+
+    _checked_plan(monkeypatch, unread=True)
+    per_item_scope.bind(DASHBOARD)
+    with pytest.raises(BackendUnavailableError):
+        await decision_mirror.admitted_keys(ORG, COLLECTION, MIRROR, [KEY], counting=True)
+    with pytest.raises(BackendUnavailableError):
+        await decision_mirror.counted_records(ORG, COLLECTION, MIRROR, [KEY])
+    with pytest.raises(BackendUnavailableError):
+        await decision_mirror.counted_copies(ORG, COLLECTION, [ITEM_AT])
+    assert await decision_mirror.admitted_keys(ORG, COLLECTION, MIRROR, [KEY]) == set()
 
 
 @pytest.mark.parametrize("past", [False, True])

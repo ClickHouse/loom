@@ -94,7 +94,8 @@ and its state, never an item.
   closed one), with its stored [report](#the-report). With `include_items` it lists the
   sampled items, a page at a time. A namespace that never drew answers `state: "none"`.
 - `report` computes the task's figures, open or closed, stores them as its latest report
-  and answers as `get` does.
+  and answers as `get` does, with the per-item items and decisions the caller's access
+  list admits added for the caller alone ([per-item items](#per-item-items)).
 - `close` closes the task and keeps its rule, expiry and report. Closing a closed task
   answers it unchanged.
 
@@ -270,26 +271,55 @@ pinned revision, are first made relative to the turn that holds their start. Gol
 documents within one set only, so a mined decision that quotes documents of several sets
 is matched in each set apart. A mined decision whose record the caller's reads do not
 return pairs with no gold and counts in no figure, as the draw leaves it out of the
-precision sample. That includes a per-item decision, which the namespace's mirror holds,
-while the list of the item it governs from leaves the caller out, an admin included: a
-report counts one only while a read would serve it to the caller
-([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)). A
-person a gold span marks, such as the owner `owner_recall` compares, is read from the
-item's text as two labels' names are, so none is read from a hidden passage.
+precision sample. A person a gold span marks, such as the owner `owner_recall` compares,
+is read from the item's text as two labels' names are, so none is read from a hidden
+passage.
 
 A figure is `pass`, `fail` (below the gate) or `too_few`. A figure over fewer than 30
 items, none included, reads `too_few` and never fails, so a fresh task, or an origin with
 no reviews or settled labels, is below nothing. `below_gate` lists the origins with a
 figure that fails, and `by_source` gives decision precision and recall per source, gated
-the same way. A per-item document counts in the figures and is never named.
+the same way.
 
 The latest report is stored with the task, and `get` answers it as it was computed, with
 `reported_at`; before the first report the figures are empty and `reported_at` is null.
 Neither action changes a setting, a source or a default: whether a namespace keeps mining
 an origin is its admin's call. Per origin, the gauge `loom.decision.stratum.below_gate`
-counts the namespaces whose open task's latest report has that origin below the gate, and
+counts the namespaces whose open task's latest stored report has that origin below the
+gate, and
 [LoomDecisionQualityBelowGate](../../operations/alerts.md#loomdecisionqualitybelowgate)
 fires on it; closing the task, or its expiry, takes its namespace out of the count.
+
+### Per-item items
+
+A per-item item is one drawn from a mirror's document: a labelling item of a per-item
+copy, or a precision item first said in one. A per-item decision is one the namespace's
+mirror holds, mined from a per-item document. The stored report counts neither: a
+per-item item's gold counts neither as found nor as missed, its review counts in no
+precision figure, and no per-item decision pairs with any gold. So the figures `get`
+answers, the gauge and the alert read are the same for every admin of the namespace, and
+count nothing an admin's access list could refuse.
+
+The answer to `report` adds, for its caller alone, the per-item items whose copy the
+caller's access list admits now, by the check a get of the copy runs, and the per-item
+decisions the list of the item each governs from admits the caller to
+([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)). It
+names how many items and decisions it added in `per_item_counted`: while that is above 0,
+its figures, `by_source` and `below_gate` count them and differ from the stored report's.
+Those checks count and serve nothing: they mark no answer, and their reads, the mirror's
+decisions included, are counted in no part of `Server-Timing`, so every caller the lists
+refuse gets the same answer whatever per-item decisions quote the task's documents. A
+check whose read fails answers 503 and stores no report: a count it did not take would
+read as a refusal. No reply names a per-item item's address.
+
+The answer adds per-item items only from the namespace's one live mirror, the one whose
+per-item decisions a read of the namespace folds in, and per-item decisions only from
+it. With several live mirrors, or until every live server reads per-item decisions, it
+adds none and counts no per-item decision, so its figures are the stored ones: with no
+decision read, a per-item item's gold would read as missed. A per-item item drawn from
+another mirror is not added either. A draw takes the per-item documents of every live
+mirror in each state, so their items count in no figure until the namespace has one live
+mirror again.
 
 ## From a terminal
 
@@ -408,10 +438,12 @@ it needs.
   per origin, each figure as its value and interval with its state, the per-source
   table, and the origins Loom's public stratum passed. A value and an interval's low end
   are rounded down to a whole percent and a high end up, so a figure below the gate never
-  prints on it. The stored latest report shows with when it was computed. For the
-  namespace's admins, the **Decision quality** card
-  under **This namespace's memory** on the Health page shows the stored report's
-  decision precision and recall per origin, and never computes one.
+  prints on it. The stored latest report shows with when it was computed. A report that
+  added per-item items and decisions the admin's access list admits says how many,
+  and that the stored report leaves them out. For the namespace's admins, the
+  **Decision quality** card under **This namespace's memory** on the Health page shows
+  the stored report's decision precision and recall per origin, which count no per-item
+  item or decision, and never computes one.
 
 A writer reaches Decision labelling from **Decision labelling** in a shared collection's
 menu on the Documents page, and from Sample mode's **Label documents**. Decision
