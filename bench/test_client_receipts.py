@@ -65,6 +65,9 @@ def context(tmp_path: Path) -> Row:
     (tmp_path / "twin.py").write_text(SOURCE)
     (tmp_path / "indent.py").write_text("    w = 1\n")
     (tmp_path / "wide.py").write_text("x" * 200 + "\n" + "x" * 201 + "\n")
+    (tmp_path / "bare.py").write_text("one")
+    (tmp_path / "blank.py").write_text("one\n\n")
+    (tmp_path / "empty.py").write_text("")
     git("add", ".")
     revision = git("commit-tree", git("write-tree"), "-m", "fixture")
     git("update-ref", "HEAD", revision)
@@ -183,6 +186,64 @@ def test_windows_and_real_numbered_reads_respect_resets(tmp_path: Path, context:
     assert row["spans"].count({"kind": "reset"}) == 2
     assert row["hooks"] is None and row["pointers_delivered"] is None
     assert "private" not in json.dumps(row)
+
+
+def test_native_read_terminal_row_has_no_source_coordinate(tmp_path: Path, context: Row) -> None:
+    from bench.code_clients import Location
+    from bench.code_launch import Observed
+
+    for line in (1, 2):
+        observed = Observed(tmp_path, context, Location(path="indent.py", line=line))
+        observed.result("Read", {"file_path": "indent.py"}, "1\t    w = 1\n2\t")
+        assert observed.unknown == 0
+        assert observed.events[0]["start"] == observed.events[0]["end"] == 1
+        assert (observed.first is not None) == (line == 1)
+
+
+def test_terminal_row_preserves_real_blanks_and_overlap(tmp_path: Path, context: Row) -> None:
+    events = [
+        *call("a", READ, answer(context)),
+        *call("b", "Read", "2\tδ-private\n3\tthree\n4\t", file_path=PATH),
+        *call("c", "Read", "1\tone\n2\t", file_path="blank.py"),
+        *call("d", "Read", "2\t\n3\t", file_path="blank.py"),
+        *call("e", "Read", "1\tone", file_path="bare.py"),
+    ]
+    row = collect(stream(INIT, *events, END), context, tmp_path, codex=False)
+    assert row["rereads"] == 1
+    assert [(e["start"], e["end"]) for e in row["spans"][1:]] == [(2, 3), (1, 2), (2, 2), (1, 1)]
+    assert navigation_run(tmp_path, *events, END)["overlap"] == {"Read": 1, "Grep": 0}
+
+
+@pytest.mark.parametrize(
+    ("path", "content"),
+    [
+        ("bare.py", "1\tone\n2\t"),
+        ("empty.py", "1\t"),
+        (PATH, "4\t"),
+        (PATH, "3\tthree\n4\t\n5\t"),
+        (PATH, "3\tthree\n5\t"),
+        (PATH, "3\tthree\n4\t "),
+        (PATH, "2\tδ-private\n3\t"),
+        (PATH, "3\tthree\r\n4\t"),
+        ("indent.py", "1\tw = 1\n2\t"),
+    ],
+)
+def test_native_read_needs_exact_source_through_eof(
+    tmp_path: Path, context: Row, path: str, content: str
+) -> None:
+    report = navigation_run(tmp_path, *call("a", "Read", content, file_path=path), END)
+    assert not report["verified"] and report["overlap"] is None
+
+
+def test_only_native_read_can_add_a_terminal_row(tmp_path: Path, context: Row) -> None:
+    forged = json.loads(answer(context))
+    forged["results"][0]["windows"] = [{"start_line": 3, "end_line": 4, "text": "three\n\n"}]
+    for events in (
+        call("a", READ, json.dumps(forged)),
+        call("b", "Bash", "three\n\n", command=f"sed -n 3,4p {PATH}"),
+        call("c", "Grep", f"{PATH}:3:three\n{PATH}:4:", output_mode="content"),
+    ):
+        assert navigation_run(tmp_path, *events, END)["overlap"] is None
 
 
 def test_exec_stream_counts_completed_tools_and_separates_cache(
