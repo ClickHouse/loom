@@ -41,6 +41,40 @@ def hook(monkeypatch: pytest.MonkeyPatch) -> Any:
     return module
 
 
+def test_lite_verifies_icu_data_and_includes_its_license(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+    import io
+    import urllib.request
+    import zipfile
+
+    interface = types.ModuleType("hatchling.builders.hooks.plugin.interface")
+    interface.BuildHookInterface = object  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, interface.__name__, interface)
+    spec = importlib.util.spec_from_file_location("icu_build", LITE / "icu_build.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("icudt78l.dat", b"dictionary")
+        bundle.writestr("LICENSE", b"license")
+        bundle.writestr("other", b"extra")
+    raw = archive.getvalue()
+    monkeypatch.setattr(urllib.request, "urlopen", lambda url, timeout: io.BytesIO(raw))
+    with pytest.raises(ValueError, match="SHA-256"):
+        module.stage(tmp_path)
+    assert not list(tmp_path.iterdir())
+    monkeypatch.setattr(module, "SHA256", hashlib.sha256(raw).hexdigest())
+    module.stage(tmp_path)
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == {
+        "icudt78l.dat": b"dictionary",
+        "LICENSE": b"license",
+    }
+
+
 def test_a_platform_extra_adds_its_pins_under_its_marker(
     hook: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

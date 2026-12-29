@@ -666,7 +666,14 @@ Two wheels, both pure Python:
   `help.search` reads, the agent guide, the code calibration probes;
   `server.core.paths.SHIPPED_ROOT`). The build hook (`hatch_build.py`) adds them; a
   release build sets `LOOM_WHEEL_SHIPPED=require`, under which a missing one fails it.
-- **`clickhouse-loom-lite`**: metadata alone. It requires the server with its
+- **`clickhouse-loom-lite`** carries the ICU word-break dictionaries for chDB and their
+  license. The build hook (`lite/icu_build.py`) checks the SHA-256 digest of the
+  [ICU 78.3 data archive](https://github.com/unicode-org/icu/releases/tag/release-78.3)
+  before it reads the files. Some engine wheels omit the dictionaries. Before the
+  first connection, Loom points `ICU_DATA` at the installed directory unless the
+  operator set it. No dictionary download runs at startup. From a checkout, install
+  the data with `uv pip install --no-deps ./lite` alongside the server and engine.
+  The package requires the server with its
   `extractor`, `code` and `aws` extras and `chdb-core` at or above
   `server.core.chdb.MIN_CHDB_CORE`. The build hook reads the `local-embedder`
   dependencies from `uv.lock` too. The server image builds Pillow from patched source.
