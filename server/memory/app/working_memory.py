@@ -1495,10 +1495,12 @@ async def render_run_blocks(
     A block's key and content are its writer's text. The content is fenced, as a memory's
     text is in the window, under a heading that prints the block's label: `run:` and then
     the key, by the fence's label rule (`prompt_fence.fence_label`). The marker carries
-    the same label, so a block that takes the key of a memory in the window opens under
-    a label of its own kind and not as that memory does. `max_chars` bounds the blocks'
-    content, which is cut before it is fenced, so the bound cuts no marker; the nonce is
-    drawn from the blocks carried, so the same blocks render the same text."""
+    the same label. The label shares the key space of memory keys: a memory's key is any
+    string, so a memory whose key is `run:` and then a block's key opens under the same
+    label as that block. The heading the synthesis prompt prints over the blocks
+    (`ask.rendering._SCRATCHPAD_HEAD`) says what they are. `max_chars` bounds the
+    blocks' content, which is cut before it is fenced, so the bound cuts no marker; the
+    nonce is drawn from the blocks carried, so the same blocks render the same text."""
     if not run_id or run_id == "-":
         return ""
     request_scope()  # a refusal is the caller's error, not a failed read

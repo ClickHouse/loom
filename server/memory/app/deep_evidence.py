@@ -40,7 +40,6 @@ import asyncio
 import json
 import logging
 import re
-from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
@@ -62,6 +61,7 @@ from server.memory.domain.prompt_fence import (
     NO_NONCE,
     fence,
     new_nonce,
+    one_line,
     printed_key,
     turn_role,
 )
@@ -135,7 +135,7 @@ def candidate_lines(memories: list[Any], *, excerpt_chars: int = 200) -> str:
     for i, (m, excerpt) in enumerate(zip(memories, excerpts, strict=True)):
         date = str(getattr(m, "temporal_anchor", "") or getattr(m, "valid_at", "") or "")[:10]
         key = printed_key(str(getattr(m, "memory_key", "") or ""))
-        fenced = fence(key, excerpt, nonce).replace("\n", " ")
+        fenced = one_line(fence(key, excerpt, nonce))
         lines.append(f"[{i}] {date} {key}: {fenced}")
     return "\n".join(lines)
 
@@ -275,17 +275,16 @@ def _evidence_sql(in_scope: str) -> str:
 """
 
 
-# The rows of one memory the caps read (`_first_rows_of_each_memory`).
 _RAW_EVIDENCE_ROW_CAP = 400
 
 
 def join_links_to_evidence(
-    links: list[dict[str, Any]], evidence: list[dict[str, Any]]
+    links: list[dict[str, Any]], evidence: list[dict[str, Any]], *, cap: int = _RAW_EVIDENCE_ROW_CAP
 ) -> list[dict[str, Any]]:
     """The rows a one-statement FINAL JOIN FINAL would return, built from the two
     keyed reads: one row per live link whose evidence row is live and
     non-empty, ordered by memory (its key, then its id), scoped support types first, a
-    real span before a (0,0) one, then oldest first."""
+    real span before a (0,0) one, then oldest first, capped at `cap` rows."""
 
     by_id = {str(e.get("evidence_id") or ""): e for e in evidence}
     out: list[dict[str, Any]] = []
@@ -318,23 +317,7 @@ def join_links_to_evidence(
             r["observed_at"],
         )
     )
-    return out
-
-
-def _first_rows_of_each_memory(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    """`rows` less those past the first `_RAW_EVIDENCE_ROW_CAP` of their memory, in the
-    rows' order. One extraction call links a memory to every turn of its window, and a
-    memory later calls restate gains their links, so one memory can hold more links than
-    the cap; the cap is taken for each memory, so the memory that sorts first leaves the
-    others their rows. The memories are the few the pass opens, which bounds the rows
-    the character caps read."""
-    taken: Counter[str] = Counter()
-    out: list[dict[str, Any]] = []
-    for row in rows:
-        if taken[row["memory_id"]] < _RAW_EVIDENCE_ROW_CAP:
-            taken[row["memory_id"]] += 1
-            out.append(row)
-    return out
+    return out[:cap]
 
 
 def _shown_keys(link: Mapping[str, Any], cited: Mapping[str, Sequence[str]]) -> tuple[str, ...]:
@@ -468,9 +451,8 @@ async def fetch_raw_evidence(
     256-row granules keep the read to the rows asked for). The join is done
     here, and rows are ranked per memory with scoped support types first and a real span
     before a (0,0) one, then oldest first — the order a one-statement FINAL JOIN FINAL
-    gives, so the caps below see the same rows: the first rows of each memory
-    (`_first_rows_of_each_memory`), then the per-memory cap and the total cap, which
-    both count a turn as the block the turns render to holds it, applied in Python
+    gives, so the caps below see the same rows. The per-memory cap and the total cap, which
+    both count a turn as the block the turns render to holds it, are applied in Python
     (`_bounded_turns`) so the statements stay simple and the caps are exact.
     """
 
@@ -507,7 +489,7 @@ async def fetch_raw_evidence(
         return []
     # Every link joined once: the scoped-first rule reads them all, and the hold and the
     # row cap follow it.
-    joined = join_links_to_evidence(links, evidence)
+    joined = join_links_to_evidence(links, evidence, cap=len(links))
     # A memory that has any scoped row never opens its window rows: the
     # window is the fallback and only worth reading when it is all
     # there is. A scoped row the hold leaves out is one too.
@@ -516,7 +498,7 @@ async def fetch_raw_evidence(
         for r in joined
         if str(r.get("support_type") or "") in _SCOPED_SUPPORT and bool(r.get("scoped_span"))
     }
-    rows = _first_rows_of_each_memory(_unheld_rows(joined, hits, cited) if held_out else joined)
+    rows = (_unheld_rows(joined, hits, cited) if held_out else joined)[:_RAW_EVIDENCE_ROW_CAP]
     # A turn that reads as high never reaches the synthesis prompt. The check reads
     # each turn whole, so it runs in a thread, off the event loop.
     rows = await asyncio.to_thread(

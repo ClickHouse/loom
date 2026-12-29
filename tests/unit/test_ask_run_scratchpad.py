@@ -169,13 +169,14 @@ async def test_the_synthesis_prompt_holds_the_run_blocks_fenced(
 
 
 @pytest.mark.asyncio
-async def test_a_run_block_keyed_as_a_memory_is_opens_under_a_label_of_its_own_kind(
+async def test_a_run_block_keyed_as_a_memory_opens_under_the_run_label(
     env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A block's key is its writer's choice, as a memory's is, and a block can take the key
     of a memory the window holds. The block's heading and opening marker print `run:`
-    before the key, so the two open under different labels. Fails when a run block
-    opens as the memory of its key does."""
+    before the key, so those two open under different labels; the label shares the key
+    space of memory keys, so it is no kind of its own. Fails when a run block opens as
+    the memory of its key does."""
     import server.memory.app.working_memory as wm
 
     async def rows(_ch: Any, org: str, namespace: str, run_id: str, *, limit: int):

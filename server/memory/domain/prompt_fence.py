@@ -14,7 +14,9 @@ This module gives every prompt site one way to mark memory text as data:
 * `fence(label, text, nonce)` wraps a body in start/end markers that carry
   a per-request nonce, so text inside a memory cannot forge a closing
   marker it has not seen, and writes `_` for the code of any text in the body
-  shaped like a marker, so none reads as the start or the end of a block;
+  of the exact shape of a marker, so no such text stays in a body. Text of
+  another shape is left as written: a block ends at the closing marker that
+  carries its own code;
 * `turn_role(stored)` names a raw conversation turn's role, which a prompt prints
   outside the turn's fence, from a closed set;
 * `FENCE_NOTE` is the one sentence a system prompt adds to say what the
@@ -101,15 +103,21 @@ def new_nonce(*parts: str) -> str:
 
 # The characters a fence marker's label keeps (`fence_label`).
 _LABEL_CHARS: Final = r"\w.:/#@+-"
-# not a setting: the address a prompt prints for a document's chunk is cut to fit this
-# many characters of a label (`corpus_synthesis.printed_source`), and a citation is read
-# against that address
+# The letters that render as a blank (the Hangul fillers). `\w` takes them as letters; a
+# label prints each as `_`, as it prints a blank.
+_BLANK_LETTERS: Final = "\u115f\u1160\u3164\uffa0"
+_NOT_LABEL_CHAR: Final = re.compile(rf"[^{_LABEL_CHARS}]|[{_BLANK_LETTERS}]")
+# not a setting: the address a prompt prints for a document's chunk is held to fit this
+# many characters of a label with its index (`corpus_synthesis.printed_source`), and a
+# citation is read against that address
 LABEL_MAX_CHARS: Final = 200
 
 
 def fence_label(label: str) -> str:
-    """`label` reduced to the characters a fence marker keeps, at most `LABEL_MAX_CHARS`."""
-    return re.sub(rf"[^{_LABEL_CHARS}]", "_", str(label or "memory"))[:LABEL_MAX_CHARS]
+    """`label` reduced to the characters a fence marker keeps, at most `LABEL_MAX_CHARS`:
+    any other character, and a letter that renders as a blank (`_BLANK_LETTERS`), prints
+    `_`."""
+    return _NOT_LABEL_CHAR.sub("_", str(label or "memory"))[:LABEL_MAX_CHARS]
 
 
 def printed_key(key: str) -> str:
@@ -136,10 +144,12 @@ def fence_block(kind: str, label: str, text: str, nonce: str) -> str:
     """`<<KIND LABEL NONCE>>\\nTEXT\\n<</KIND NONCE>>`, `kind` reduced to at most 16 lower
     case letters (`data` when none is left). Text in the body shaped like a marker
     (`_MARKER_SHAPED`) has its code written `_`, and so has the block's own closing
-    marker under a `nonce` of any other shape: nothing inside a block reads as the start
-    or the end of one. What is written is no longer than what it replaces, a nonce being
-    no shorter than `_`, so a bound that counts a body whole bounds what the block
-    prints, and a body that holds no such text is printed byte for byte."""
+    marker under a `nonce` of any other shape: no text of the exact shape of a marker
+    stays in a block's body. Text of another shape (other digits, another case or
+    spacing) is left as written, and the block's own code decides where it ends. What
+    is written is no longer than what it replaces, a nonce being no shorter than `_`,
+    so a bound that counts a body whole bounds what the block prints, and a body that
+    holds no such text is printed byte for byte."""
     safe_kind = re.sub(r"[^a-z]", "", kind)[:16] or "data"
     body = _MARKER_SHAPED.sub(r"<<\1 _>>", text or "")
     body = body.replace(f"<</{safe_kind} {nonce}>>", f"<</{safe_kind} _>>")
@@ -729,7 +739,7 @@ def fenced_line(label: str, text: str, chars: int | None = None) -> str:
     markers = len(fence_block("data", label, "", NO_NONCE))
     room = len(flat) if chars is None else chars - markers
     body = flat if len(flat) <= room else flat[: room - 1].rstrip() + "…"
-    return fence_data(label, body, new_nonce(body)).replace("\n", " ")
+    return one_line(fence_data(label, body, new_nonce(body)))
 
 
 def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:

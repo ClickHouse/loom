@@ -194,7 +194,10 @@ async def knowledge_passages(
         return AskKnowledge()
 
 
-# The label a recent turn's words are fenced under: a turn has no key.
+# The label a recent turn's words are fenced under: a turn has no key. The label shares
+# the key space of memory keys: a memory's key is any string, so a memory keyed
+# `recent_turn` opens under the same label, and the block's heading over the turns says
+# what they are.
 _RECENT_TURN_LABEL: Final = "recent_turn"
 
 

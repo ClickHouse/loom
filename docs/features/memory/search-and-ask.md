@@ -1005,8 +1005,6 @@ with its date, keys, role and markers. The bound on those turns
 (`LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_CHARS`) and the bound on one memory's turns
 (`LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_CHARS_PER_MEMORY`) count them the same way, so the
 block they form stays inside the first and a memory of many short turns does not fill it.
-The read opens at most 400 linked turns of each memory, its scoped turns first, so a
-memory linked to more leaves the memories after it their turns.
 The prompt names the role of a source turn or a dated turn as `user`, `assistant` or
 `tool`, and as `turn` for any other role its row stores, `system` included; a dated turn
 that stores no role is named `user`.

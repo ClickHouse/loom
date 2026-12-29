@@ -621,6 +621,7 @@ def test_join_orders_like_the_final_join_did_and_drops_dead_or_empty_evidence() 
         ("m2", "m2"),
     ]
     assert out[0]["scoped_span"] is True and out[2]["scoped_span"] is False
+    assert join_links_to_evidence(links, evidence, cap=2) == out[:2]
 
 
 async def test_fetch_opens_the_window_only_when_nothing_is_scoped_and_caps_it() -> None:

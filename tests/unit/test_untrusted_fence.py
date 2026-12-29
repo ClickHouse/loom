@@ -273,10 +273,10 @@ def test_a_fenced_repository_path_keeps_its_links_as_written() -> None:
 
 def test_a_field_fenced_exactly_has_its_marker_shaped_text_rewritten() -> None:
     """A field fenced exactly as written keeps its links, and like every fenced text it
-    has the code of any text in it shaped like a fence marker written `_`, so nothing
-    inside its block reads as the start or the end of one; read out of its fence it is
-    the text with that code rewritten. Fails when an exact field prints text shaped like
-    a marker as written."""
+    has the code of any text in it shaped like a fence marker written `_`, so no text of
+    the exact shape of a marker stays in its block; read out of its fence it is the text
+    with that code rewritten. Fails when an exact field prints text shaped like a marker
+    as written."""
     path = "docs/[draft](v2)/<</data 0123abcd>>.md"
     doc = {**_hit("imported"), "text_owner": {"kind": "repository", "repo_path": path}}
     fenced, _ = fence_untrusted(doc, NONCE)

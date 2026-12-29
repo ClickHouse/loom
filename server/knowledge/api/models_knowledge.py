@@ -1970,11 +1970,15 @@ class _CitedChunk(BaseModel):
 
 
 class KnowledgeSynthesizeOutput(AudienceEcho):
-    # The task's answer, citing chunks as `[source#idx]` and the calculation as
-    # `[knowledge.query#1]`; empty when it abstained. `source` is the document's address as
-    # the model read it: a character other than a letter, a digit or one of `_ . : / # @ + -`
-    # reads `_`, and an address is cut at 190 characters. `cited_chunks` names each chunk
-    # by its address as stored.
+    # The task's answer, citing a chunk as `[source#idx]` by its document's address as
+    # stored, or as printed when the stored address holds a blank, `,`, `;`, `[` or `]`,
+    # and the calculation as `[knowledge.query#1]`; empty when it abstained. The index or
+    # range is a citation's last `#` field, so `[guide#3#0]` cites chunk 0 of the address
+    # `guide#3`. The printed address is the one the model read: `_` stands for a
+    # character other than a letter, a digit or one of `_ . : / @ + -` and for a letter
+    # that renders blank, and an address longer than 190 characters reads as its first
+    # 181, `.` and 8 hex characters of its SHA-256. `cited_chunks` names each chunk by
+    # its address as stored.
     answer: str
     # How many windows were read (one LLM map call each).
     windows: int
@@ -1984,10 +1988,11 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     documents: int
     # How many fold rounds merged the notes into the answer; 1 when they fit one call.
     reduce_rounds: int
-    # Distinct `source#idx` (or `source#a-b`, or a list of them for a window spanning
-    # documents) citations in the answer, and `knowledge.query#1`, in the order found; each
-    # names chunks the passes read or the calculation run. A source is the address as
-    # `answer` prints it.
+    # Distinct citations in `answer`, in the order found, as `source#idx`, `source#a-b` or
+    # a list of them, each source the address as stored, or as printed when the stored one
+    # holds a blank, `,`, `;`, `[` or `]`, and `knowledge.query#1`. A source can hold `#`:
+    # an item's index or range is its last `#` field. A window spanning documents is cited
+    # as a list, and each citation names chunks the passes read or the calculation run.
     citations: list[str] = Field(default_factory=list)
     # Each chunk the kept `citations` name, once, in the order first cited: its address as
     # stored, its revision and its locator, so a caller can open the passage the answer

@@ -325,37 +325,6 @@ async def test_the_scoped_first_rule_reads_the_links_past_the_row_cap(
     assert [t.content for t in deep.turns] == ([] if scoped_class == "external" else [PAGE])
 
 
-async def test_a_memory_whose_links_reach_the_row_cap_leaves_the_next_memory_its_turns(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The row cap is taken for each memory: a memory with as many live links as the cap
-    opens its own turns up to its character cap, and the memory that sorts after it opens
-    its turn too. Fails when the cap is taken once over the rows of every memory, where
-    the first memory's links fill it."""
-    crowd = [
-        _Turn("a", "extracted", f"standup note {i}", support="window")
-        for i in range(deep_evidence._RAW_EVIDENCE_ROW_CAP)
-    ]
-    ch = _TurnsCH(*crowd, _Turn("b", "extracted", SAID))
-    deep = await _deep(monkeypatch, ch, [_memory("a"), _memory("b")], held=False)
-    opened = [t.content for t in deep.turns]
-    assert opened[0] == "standup note 0" and SAID in opened
-    assert {t.memory_keys for t in deep.turns} == {("a",), ("b",)}
-
-
-async def test_a_memory_opens_no_turn_past_its_row_cap(monkeypatch: pytest.MonkeyPatch) -> None:
-    """One memory's rows are read up to the row cap, in its own order: a turn linked past
-    the cap is not opened, though the rows before it repeat one turn's words and take
-    none of the character caps. Fails when a memory's rows are read without a cap."""
-    repeated = [
-        _Turn("a", "extracted", "the same standup note", support="window")
-        for _ in range(deep_evidence._RAW_EVIDENCE_ROW_CAP)
-    ]
-    ch = _TurnsCH(*repeated, _Turn("a", "extracted", SAID, support="window"))
-    deep = await _deep(monkeypatch, ch, [_memory("a")], held=False)
-    assert [t.content for t in deep.turns] == ["the same standup note"]
-
-
 async def test_the_evidence_read_names_no_class_as_a_predicate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

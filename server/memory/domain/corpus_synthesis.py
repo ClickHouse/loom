@@ -12,16 +12,18 @@ not fit in one call.
 A chunk's text, its document's address and a pass's notes are data in every prompt here:
 each chunk stands between a memory's markers under its label, the address printed by the
 fence's label rule, and each notes block stands in a `data` block (`prompt_fence`). A
-citation names a chunk by its label, so it is read against the printed addresses
-(`printed_chunks`) and answered with the addresses read.
+pass cites a chunk by its label, so its citations are read against the printed addresses
+(`printed_chunks`), and the answer then names each kept one by the address as stored
+(`stored_citations`).
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
 from server.memory.domain.prompt_fence import (
@@ -36,13 +38,27 @@ from server.memory.domain.prompt_fence import (
 
 # not a setting: longer than any chunk index, short enough for int() to parse safely
 _MAX_INDEX_DIGITS = 9
+# The characters a printed address holds at most: with `#` and an index of
+# `_MAX_INDEX_DIGITS` digits after it, a chunk's label fits a marker whole.
+_SOURCE_MAX_CHARS: Final = LABEL_MAX_CHARS - 1 - _MAX_INDEX_DIGITS
+# not a setting: the hex characters of its SHA-256 that end the printed form of an address
+# longer than `_SOURCE_MAX_CHARS`; two addresses that share them and their head print
+# alike, and a citation of that form names neither (`printed_chunks`)
+_DIGEST_CHARS = 8
 
 
 def printed_source(source_uri: str) -> str:
     """A document's address as a prompt prints it: by the fence's label rule
-    (`prompt_fence.fence_label`), cut so that a chunk's label (the address, `#` and an
-    index of `_MAX_INDEX_DIGITS` digits) fits a marker whole."""
-    return fence_label(source_uri)[: LABEL_MAX_CHARS - 1 - _MAX_INDEX_DIGITS]
+    (`prompt_fence.fence_label`), a `#` printed `_` too, so that a chunk's label holds
+    one `#`, before its index. An address longer than `_SOURCE_MAX_CHARS` prints its
+    head, `.` and `_DIGEST_CHARS` hex characters of the SHA-256 of the whole address,
+    within that length: two long addresses that share their head print apart, and one
+    address prints the same in every process."""
+    printed = fence_label(source_uri).replace("#", "_")
+    if len(source_uri) <= _SOURCE_MAX_CHARS:
+        return printed
+    digest = hashlib.sha256(source_uri.encode("utf-8", "surrogatepass")).hexdigest()
+    return f"{printed[: _SOURCE_MAX_CHARS - 1 - _DIGEST_CHARS]}.{digest[:_DIGEST_CHARS]}"
 
 
 @dataclass(frozen=True)
@@ -62,12 +78,15 @@ class CorpusChunk:
     # the chunk records no place: only a chunk with a section path records one.
     char_start: int = -1
     char_end: int = -1
+    # The document's address as a prompt prints it (`printed_source`). `map_windows` sets
+    # it, once for each address of its call; a chunk no map prompt names holds none.
+    printed: str = ""
 
     @property
     def label(self) -> str:
-        """The chunk as a prompt names it and a citation cites it: its document's address
-        as printed (`printed_source`), `#` and its index."""
-        return f"{printed_source(self.source_uri)}#{self.idx}"
+        """The chunk as a prompt names it and a pass cites it: its document's address as
+        printed (`printed`), `#` and its index."""
+        return f"{self.printed}#{self.idx}"
 
 
 @dataclass
@@ -139,9 +158,13 @@ def map_chunk_chars(chunk: CorpusChunk) -> int:
 def map_windows(chunks: Sequence[CorpusChunk], *, window_chars: int) -> list[Window]:
     """The windows `knowledge.synthesize` maps (`windows`), each chunk counted as its map
     prompt prints it (`map_chunk_chars`) with the break between two chunks, so
-    `window_chars` bounds what a map prompt prints of its window after the part line."""
+    `window_chars` bounds what a map prompt prints of its window after the part line.
+    A window's chunks hold their document's printed address (`CorpusChunk.printed`),
+    computed here once for each address: an address is text of any length, and every
+    prompt, bound and citation of the call reads the stored form."""
+    printed = {uri: printed_source(uri) for uri in {c.source_uri for c in chunks}}
     return windows(
-        chunks,
+        [replace(c, printed=printed[c.source_uri]) for c in chunks],
         window_chars=window_chars,
         chunk_chars=map_chunk_chars,
         break_chars=len(_BLOCK_BREAK),
@@ -152,6 +175,11 @@ def _notes_block(position: int, note: str, nonce: str) -> str:
     """The notes block at `position` of a reduce prompt, from 1: `note` in a `data` block
     (`prompt_fence.fence_block`)."""
     return fence_block("data", f"notes_{position}", note, nonce)
+
+
+def _note_chars(position: int, note: str) -> int:
+    """The characters a reduce prompt prints of `note` at `position` of its batch."""
+    return len(_notes_block(position, "", NO_NONCE)) + len(note)
 
 
 def fold(notes: Sequence[str], *, limit_chars: int) -> list[list[str]]:
@@ -173,11 +201,6 @@ def fold(notes: Sequence[str], *, limit_chars: int) -> list[list[str]]:
     if cur:
         batches.append(cur)
     return batches
-
-
-def _note_chars(position: int, note: str) -> int:
-    """The characters a reduce prompt prints of `note` at `position` of its batch."""
-    return len(_notes_block(position, "", NO_NONCE)) + len(note)
 
 
 MAP_SYSTEM = (
@@ -246,8 +269,10 @@ def reduce_prompt(task: str, notes: Sequence[str], *, final: bool) -> str:
 # is prose (`[PR #42]`, `[see doc#1]`) and is left as written. Of nested brackets, the
 # innermost is the one read. An index is ASCII digits; one past nine digits names no chunk.
 # One item, as (source, first index, last index); a citation is a list of them. A source
-# is an address as a prompt printed it (`printed_source`).
-_ITEM_PARTS = re.compile(r"([^\s,;\[\]]+)#([0-9]+)(?:-([0-9]+))?")
+# is an address as a prompt printed it (`printed_source`) in what a pass writes, and as
+# the answer serves it (`stored_citations`) in what the op returns.
+_SOURCE: Final = r"[^\s,;\[\]]+"
+_ITEM_PARTS = re.compile(rf"({_SOURCE})#([0-9]+)(?:-([0-9]+))?")
 _ITEMS = re.compile(rf"{_ITEM_PARTS.pattern}(?:\s*[,;]\s*{_ITEM_PARTS.pattern})*")
 # The blanks around a list's separators, which do not make it another citation.
 _SEPARATOR = re.compile(r"\s*([,;])\s*")
@@ -267,18 +292,15 @@ ReadChunks = Mapping[tuple[str, int], tuple[str, int] | None]
 
 
 def printed_chunks(chunks: Sequence[CorpusChunk]) -> dict[tuple[str, int], tuple[str, int] | None]:
-    """`chunks` as the passes were shown them (`ReadChunks`), in their order, less the
-    chunks of every address that prints as another address of `chunks` does. Two such
-    addresses reach the model under one label, so a citation of that form cannot say
-    which document it names: it is read as naming a chunk the passes did not read, and
-    never as naming one document's text by the other's address."""
-    printed = {uri: printed_source(uri) for uri in {c.source_uri for c in chunks}}
+    """`chunks`, as `map_windows` holds them, as the passes were shown them
+    (`ReadChunks`), in their order, less the chunks of every address that prints as
+    another address of `chunks` does. Two such addresses reach the model under one
+    label, so a citation of that form cannot say which document it names: it is read as
+    naming a chunk the passes did not read, and never as naming one document's text by
+    the other's address."""
+    printed = {c.source_uri: c.printed for c in chunks}
     addresses = Counter(printed.values())  # the addresses that print as each form
-    return {
-        (printed[c.source_uri], c.idx): (c.source_uri, c.idx)
-        for c in chunks
-        if addresses[printed[c.source_uri]] == 1
-    }
+    return {(c.printed, c.idx): (c.source_uri, c.idx) for c in chunks if addresses[c.printed] == 1}
 
 
 def cites_what_was_read(tag: str, read: ReadChunks) -> bool:
@@ -300,8 +322,8 @@ def cites_what_was_read(tag: str, read: ReadChunks) -> bool:
 def cited_chunks(tags: Sequence[str], read: ReadChunks) -> list[tuple[str, int]]:
     """The chunks the grounded citation `tags` (`ground_citations`' kept ones) name, each
     once as (the address read, idx), in the order first cited: every chunk of a
-    `source#a-b` range the passes read. A tag names a chunk by its printed address, and
-    the answer names it by the address it was read at."""
+    `source#a-b` range the passes read. A tag names a chunk by the address `read` is
+    keyed by, and the answer's `cited_chunks` name it by the address it was read at."""
     out: dict[tuple[str, int], None] = {}
     for tag in tags:
         for m in _ITEM_PARTS.finditer(tag):
@@ -339,3 +361,46 @@ def ground_citations(answer: str, read: ReadChunks) -> tuple[str, list[str], lis
             break
         answer = grounded
     return answer.strip(), kept, removed
+
+
+# An address that stands in a citation as stored: text a citation's source can hold.
+# An item's index or range is its last `#` field, so `[guide#3#0]` names chunk 0 of the
+# address `guide#3`.
+_CITABLE: Final = re.compile(_SOURCE)
+
+
+def stored_citations(
+    answer: str, kept: Sequence[str], read: ReadChunks
+) -> tuple[str, list[str], dict[tuple[str, int], tuple[str, int] | None]]:
+    """A grounded answer, its kept citations (`ground_citations`) and `read`, each naming
+    a document by its address as stored where the passes named it as printed: what the
+    op returns, so a caller reads a cited document by the address the citation holds.
+    An address that cannot stand in a citation (`_CITABLE`) keeps its printed form, and a
+    calculation's source is no address. Both ends of a range and every item of a list
+    are rewritten; a bracket that cites nothing read is left as written. One printed
+    address names one document of `read`, and a stored address equal to another
+    document's printed one prints as itself, so `printed_chunks` holds neither: the
+    returned keys name the same chunks."""
+    sources: dict[str, str] = {}  # the source the answer serves, by the printed one
+    for (printed, _), chunk in read.items():
+        if printed not in sources:
+            stored = printed if chunk is None else chunk[0]
+            sources[printed] = stored if _CITABLE.fullmatch(stored) else printed
+
+    def as_stored(tag: str) -> str:
+        return _ITEM_PARTS.sub(
+            lambda m: sources.get(m.group(1), m.group(1)) + m.group(0)[len(m.group(1)) :], tag
+        )
+
+    def citation(m: re.Match[str]) -> str:
+        tag = m.group(1)
+        if not cites_what_was_read(tag, read):
+            return m.group(0)
+        at = m.start(1) - m.start()
+        return m.group(0)[:at] + as_stored(tag) + m.group(0)[at + len(tag) :]
+
+    return (
+        _SPACED_CITATION.sub(citation, answer),
+        [as_stored(tag) for tag in kept],
+        {(sources[printed], idx): chunk for (printed, idx), chunk in read.items()},
+    )

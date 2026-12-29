@@ -413,8 +413,8 @@ def _cmd_demo(args: argparse.Namespace) -> int:
         f"   [{synth.get('chunks_read', '?')} chunks read, {synth.get('windows', '?')} window(s)"
         f"{', ' + model if model else ''}]"
     )
-    # `citations` names an address as the answer prints it, which can differ from the
-    # stored one a hit carries, and a range names several chunks: `cited_chunks` names
+    # A citation names an address in its printed form when the stored one a hit carries
+    # cannot stand in a citation, and a range names several chunks: `cited_chunks` names
     # each chunk by its stored address.
     cited = {f"{c.get('source_uri')}#{c.get('chunk_idx')}" for c in synth.get("cited_chunks") or []}
     print("\nEvidence (* = cited by the answer):")

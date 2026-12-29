@@ -9588,9 +9588,17 @@ Search finds a passage; three other reads cover the rest of the work with a long
   ([prompt safety](../architecture/security.md#prompt-safety)). `window_chars` counts
   each chunk with its markers, and the notes of one fold the same way. The label is the
   document's address as the model reads it, then `#` and the chunk's index: a character
-  of the address other than a letter, a digit or one of `_ . : / # @ + -` reads `_`, and
-  an address is cut at 190 characters. A citation in `answer` and in `citations` names
-  that form, so a chunk of `wiki/Refunds?rev=3` is cited as `[wiki/Refunds_rev_3#0]`.
+  of the address other than a letter, a digit or one of `_ . : / @ + -` reads `_`, as
+  does a letter that renders as a blank, and an address longer than 190 characters reads
+  as its first 181, `.` and 8 hexadecimal characters of the SHA-256 of the whole
+  address. The model cites a chunk by its label, and `answer` and `citations` name it by
+  its document's address as stored: a chunk of `wiki/Refunds?rev=3`, which the model
+  reads as `wiki/Refunds_rev_3#0`, is cited as `[wiki/Refunds?rev=3#0]`. An address that
+  holds a blank, `,`, `;`, `[` or `]` cannot stand in a citation, so a citation of its
+  chunks keeps the form the model read: a chunk of `notes v2` is cited as
+  `[notes_v2#0]`. An address that holds `#` is cited as stored, and a citation's index
+  or range is its last `#` field: `[guide#3#0]` cites chunk 0 of `guide#3`.
+  `unsupported_citations` holds each removed citation as the model wrote it.
   `cited_chunks` lists each chunk the kept citations name by its address as stored, with
   the document `revision` the chunk was written as and, for an ingested file, its
   `locator`. Two documents of one call whose addresses read alike reach the model under
@@ -9618,9 +9626,8 @@ namespace, a collection with the collections inside it, and appends the passages
 citable block, each named by its namespace when they come from several (per request
 `knowledge=false` opts out). It routes a summary-shaped question to
 `knowledge.synthesize` when the knowledge search concentrates on a few documents of one
-namespace, and reads them there; the answer then cites a chunk as that read does, by its
-document's address as the model reads it. See
-[search and ask](./memory/search-and-ask.md).
+namespace, and reads them there; the answer then cites a chunk as that read's `answer`
+does. See [search and ask](./memory/search-and-ask.md).
 
 ### Reading an item's links
 

@@ -4476,11 +4476,12 @@ Everything an agent stores is untrusted input to later prompts. Two mechanisms b
   `<</memory NONCE>>` (`fence` in `server/memory/domain/prompt_fence.py`). The nonce is
   an HMAC over `LOOM_PROMPT_FENCE_SECRET` (`LOOM_JWT_SECRET` when empty) and the prompt
   parts. An identical prompt renders identically, so the response cache still works, but
-  a memory author cannot predict the closing marker. Text in a fenced body that is
-  shaped like a marker, an opening or a closing one of any kind under any code, has its
-  code written `_`, so nothing inside a block reads as the start or the end of one; any
-  other body prints as it is. A text printed on one line with its markers has its line
-  breaks written as blanks before it is fenced, so no such text forms where the line is
+  a memory author cannot predict the closing marker. Text in a fenced body of the exact
+  shape of a marker, an opening or a closing one of any kind under any code, has its
+  code written `_`, so no such text stays in a block's body. Text of another shape
+  (other digits, case or spacing) is left as written, and the block's own code decides
+  where it ends. A text printed on one line with its markers has its line breaks written
+  as blanks before it is fenced, so no text of a marker's shape forms where the line is
   joined. The consolidation prompts, which nothing caches, draw a random nonce, and a
   merge whose reply holds text shaped like a marker is refused. The synthesis prompt of
   `memory.ask` wraps the same way each knowledge passage, each raw conversation turn,

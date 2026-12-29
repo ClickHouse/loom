@@ -236,18 +236,19 @@ def test_demo_real_llm_prints_answer_and_evidence(repo: Path, serve, capsys) -> 
 
 
 def test_demo_marks_cited_chunks_by_their_stored_address(repo: Path, serve, capsys) -> None:
-    """The answer cites a chunk by its document's address as the model read it, where a
-    character such as `~` reads `_`, and a range cites several chunks at once; a hit
-    carries the address as stored. The `*` marks follow `cited_chunks`, which names each
-    cited chunk by its stored address. Fails when the marks are read from `citations`,
-    where a checkout path holding such a character marks no row."""
-    stored = "file:///r/~work/AGENTS.md"
+    """The answer cites a chunk by its document's address as stored, or as the model
+    read it where the stored address cannot stand in a citation: a blank reads `_`. A
+    range cites several chunks at once, and a hit carries the address as stored. The `*`
+    marks follow `cited_chunks`, which names each cited chunk by its stored address.
+    Fails when the marks are read from `citations`, where a checkout path that holds a
+    blank, or a range, marks no row."""
+    stored = "file:///r/my work/AGENTS.md"
     serve(
         fake_llm=False,
         hits=[{**h, "source_uri": stored} for h in HITS],
         synth={
-            "answer": "Rows carry the identity tuple [file:///r/_work/AGENTS.md#4-9].",
-            "citations": ["file:///r/_work/AGENTS.md#4-9"],
+            "answer": "Rows carry the identity tuple [file:///r/my_work/AGENTS.md#4-9].",
+            "citations": ["file:///r/my_work/AGENTS.md#4-9"],
             "cited_chunks": [{"source_uri": stored, "chunk_idx": idx} for idx in range(4, 10)],
             "chunks_read": 12,
             "windows": 1,

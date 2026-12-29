@@ -30,8 +30,8 @@ _MARKED_BODY = (
 def test_the_fence_rewrites_every_text_in_a_body_shaped_like_a_marker():
     """A body can hold text shaped like a marker the fence writes: an opening or a closing
     one, of any kind, under its block's code or another. The fence writes the code of
-    each as `_`, so no text inside a block reads as the start or the end of one. Fails
-    when only the closing marker under the block's own code is rewritten."""
+    each as `_`, so no text of the exact shape of a marker stays in a block's body.
+    Fails when only the closing marker under the block's own code is rewritten."""
     blocks = {
         "memory": pf.fence("k1", _MARKED_BODY, "abcd1234"),
         "data": pf.fence_block("data", "k1", _MARKED_BODY, "abcd1234"),
@@ -119,6 +119,30 @@ def test_fence_label_is_sanitised_and_nonces_differ():
     out = pf.fence("weird label <x>", "t", "0000ffff")
     assert "<<memory weird_label__x_ 0000ffff>>" in out
     assert pf.new_nonce() != pf.new_nonce() and len(pf.new_nonce()) == 8
+
+
+# The Hangul fillers: letters to `\w`, drawn as a blank.
+_BLANK_LETTERS = ("\u115f", "\u1160", "\u3164", "\uffa0")
+
+
+def test_a_label_prints_a_letter_that_renders_blank_as_an_underscore():
+    """A label stands between two blanks in its marker and prints a blank as `_`. A
+    letter that renders as a blank prints `_` too, in a marker's label and in a key
+    printed outside a fence, and the letters of every script keep their own form. Fails
+    when a label keeps a letter that draws as a blank, or rewrites another letter."""
+    for letter in _BLANK_LETTERS:
+        assert letter.isalpha()  # the rule for a character that is no letter misses it
+        assert pf.fence_label(f"a{letter}b") == pf.printed_key(f"a{letter}b") == "a_b"
+        assert pf.fence(f"k{letter}1", "t", "0000ffff").startswith("<<memory k_1 0000ffff>>\n")
+    assert pf.fence_label("".join(_BLANK_LETTERS)) == "____"
+    for word in (
+        "r\u00e9sum\u00e9",
+        "\u6771\u4eac",
+        "\ud55c\uad6d\uc5b4",
+        "\u0434\u0430\u043d\u043d\u044b\u0435",
+    ):
+        assert pf.fence_label(word) == word
+    assert pf.fence_label("\ud55c\u3164\uad6d") == "\ud55c_\uad6d"
 
 
 def test_the_fence_note_says_what_the_markers_mean():

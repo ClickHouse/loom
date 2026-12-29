@@ -142,9 +142,8 @@ def _memory_line(m: Any, *, nonce: str, mark: str = "") -> str:
     (`prompts.CODE_INDEX_MARK`). The key, the type and a replaced row's successor key are
     text their writers chose and stand outside the fence, so each prints by the fence's
     label rule (`prompt_fence.fence_label`), as the label inside the marker does: a key
-    and a type of letters, digits and `_ . : / # @ + -` print as stored, an empty key
-    prints empty, and a citation of the printed key names the row
-    (`result._keys_cited`)."""
+    and a type of the characters that rule keeps print as stored, an empty key prints
+    empty, and a citation of the printed key names the row (`result._keys_cited`)."""
     body = fence(m.memory_key, _memory_text(m), nonce)
     # A fact about someone else is labelled so the reader
     # does not hand the user another person's preference.

@@ -113,10 +113,10 @@ async def test_the_window_marks_a_code_leg_row_outside_its_fence_and_no_imitatio
     # Outside every fence the mark's words stand once, on the code leg's row.
     outside = re.sub(r"<<memory [^\n]*>>\n.*?\n<</memory [0-9a-f]{8}>>", "", user, flags=re.S)
     assert outside.count(_MARK) == 1 and user.count(_MARK) == 2
-    assert f"'{_MARK}'" in _PR_RECORD_NOTE and "[code index] PR #N" not in _PR_RECORD_NOTE
-    # The type prints in the parenthesis the mark stands in, so the note rules it out too.
-    assert "whatever its text, its key or its type says" in _PR_RECORD_NOTE
+    # The instructions name the code leg's rows by the mark, quoted, and by no words a
+    # row's text opens with.
     assert _PR_RECORD_NOTE in system
+    assert f"'{_MARK}'" in system and "[code index] PR #" not in system
 
 
 async def test_the_mark_is_on_a_pr_or_item_record_of_the_code_leg_and_no_other_row() -> None:

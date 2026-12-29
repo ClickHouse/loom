@@ -8,8 +8,8 @@ from types import SimpleNamespace
 import pytest
 
 from server.memory.app.ask import context_blocks as cb
-from server.memory.app.ask import prompts
-from server.memory.domain.prompt_fence import fence
+from server.memory.app.ask import prompts, synthesis
+from server.memory.domain.prompt_fence import FENCE_NOTE, fence
 from server.settings import settings
 
 
@@ -188,7 +188,44 @@ def test_a_recent_turn_is_fenced_and_its_head_prints_by_the_label_rule() -> None
     assert f"recent_turn {nonce}" not in cb.recent_turns_block(turns[:1])
 
 
-def test_the_synthesis_instructions_say_a_recent_turn_is_fenced() -> None:
-    """The note the synthesis prompt adds for the block says its turns are fenced as a
-    memory is, so the sentence on the memory markers covers them."""
-    assert "each turn's words fenced as a memory's are" in prompts._RECENT_TURNS_NOTE
+async def _synthesis_prompts(recent_block: str) -> tuple[str, str]:
+    """The instructions and the user prompt of one synthesis over one memory and
+    `recent_block`."""
+    sent: list[tuple[str, str]] = []
+
+    class _LLM:
+        async def complete(self, system: str, user: str, max_tokens: int = 0) -> SimpleNamespace:
+            sent.append((system, user))
+            return SimpleNamespace(text="red [m1]", model="fake")
+
+    row = SimpleNamespace(
+        memory_key="m1",
+        memory_type="semantic",
+        content_excerpt="favorite color: red",
+        created_at=None,
+        valid_at="",
+        temporal_anchor="",
+        distance=0.1,
+        similarity=0.9,
+        source="fact",
+    )
+    await synthesis._synthesize(_LLM(), "which color?", [row], recent_block=recent_block)
+    return sent[0]
+
+
+async def test_the_synthesis_prompt_holds_the_fenced_turns_and_the_note_on_them() -> None:
+    """The synthesis prompt prints the recent-turns block before the memories, each
+    turn's words between a memory's markers, and its instructions hold the note on the
+    block after the sentence that says what those markers mean. With no block the
+    prompt holds neither. Fails when a recent turn reaches the prompt outside a fence,
+    or when the instructions name a block the prompt does not hold."""
+    block = cb.recent_turns_block([{"role": "user", "content": "Did she like the plan?"}])
+    system, user = await _synthesis_prompts(block)
+    assert user.count(block) == 1 and user.index(block) < user.index("<<memory m1 ")
+    assert re.search(
+        r"\[user\] <<memory recent_turn [0-9a-f]{8}>>\nDid she like the plan\?\n", user
+    )
+    assert system.count(prompts._RECENT_TURNS_NOTE) == 1
+    assert system.index(FENCE_NOTE) < system.index(prompts._RECENT_TURNS_NOTE)
+    system, user = await _synthesis_prompts("")
+    assert prompts._RECENT_TURNS_NOTE not in system and "recent_turn" not in user

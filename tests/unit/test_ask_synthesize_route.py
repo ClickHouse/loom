@@ -262,3 +262,43 @@ async def test_a_collections_route_reads_the_document_where_it_sits(monkeypatch)
     )
     assert await handler._maybe_route_to_synthesize(ask, await route_scope(ask)) is None
     assert read == []
+
+
+@pytest.mark.asyncio
+async def test_a_routed_answer_cites_a_document_by_its_address_as_stored(monkeypatch):
+    """The route returns the whole-document read's answer as that read returns it. The
+    read's prompts print a document's address by the fence's label rule, which the model
+    cites, and the routed answer names the address as stored, the one a read of the
+    document takes. Fails when the routed answer keeps the form the prompt printed."""
+    import server.knowledge.app.knowledge_search as search
+    import server.llm.client as llm_client
+    from server.memory.api.models_ask import MemoryAskInput
+    from server.memory.app.ask import handler
+    from tests.unit.test_corpus_synthesis import _patch_reads
+
+    stored = "wiki/Refunds?rev=3"
+    prompts: list[str] = []
+
+    async def find(_request, _plan):
+        return checked_reply(SimpleNamespace(results=_hits(stored, stored)))
+
+    class _LLM:
+        model = "fake-synth"
+
+        async def complete(self, system, user, max_tokens=1024, **kw):
+            prompts.append(user)
+            if "Answer the task from these notes" in user:
+                return SimpleNamespace(text="Refunds take two weeks [wiki/Refunds_rev_3#0].")
+            return SimpleNamespace(text="Refunds take two weeks [wiki/Refunds_rev_3#0-0]")
+
+    rows = [SimpleNamespace(chunk_idx=0, content="Refunds take two weeks.", chunk_metadata="{}")]
+    _patch_reads(monkeypatch, lambda uri: rows if uri == stored else [])
+    monkeypatch.setattr(search, "run_checked_search", find)
+    monkeypatch.setattr(llm_client, "get_llm_client", _LLM)
+    input = MemoryAskInput(org="o", namespace="n", query="summarize the refunds page")
+    result = await handler._maybe_route_to_synthesize(input, await route_scope(input))
+    assert result is not None
+    assert result.answer == "Refunds take two weeks [wiki/Refunds?rev=3#0]."
+    assert result.route_reason == "knowledge_synthesize:1_docs"
+    # The model read the address as printed, in the map prompt's marker.
+    assert "<<memory wiki/Refunds_rev_3#0 " in prompts[0] and stored not in prompts[0]
