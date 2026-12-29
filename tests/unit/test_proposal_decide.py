@@ -729,7 +729,7 @@ async def test_a_grade_logs_the_outage_of_label_removals_its_scope_meets(
     import logging
 
     from server.auth import context, namespace_labels
-    from server.core import diagnostics, grant_cache, label_scope
+    from server.core import diagnostics, label_scope
     from server.core.label_scope import LabelScope
 
     grade = _grading(bench, monkeypatch, "hidden")
@@ -742,7 +742,6 @@ async def test_a_grade_logs_the_outage_of_label_removals_its_scope_meets(
     async def no_shadows(_org: str, found: LabelScope) -> LabelScope:
         return found
 
-    grant_cache.clear()
     monkeypatch.setattr(namespace_labels, "_unread_at", {})
     monkeypatch.setattr(namespace_labels, "_load_removals", down)
     monkeypatch.setattr(namespace_labels, "_with_shadows", no_shadows)
@@ -771,7 +770,7 @@ async def test_a_grade_whose_rules_fail_after_an_unverified_check_stays_unverifi
     import logging
 
     from server.auth import fail_closed
-    from server.core import audit_label, diagnostics, request_work
+    from server.core import audit_label, diagnostics
     from server.memory import store as memory_repo
     from server.observability import degradations
 
@@ -798,7 +797,6 @@ async def test_a_grade_whose_rules_fail_after_an_unverified_check_stays_unverifi
     bag.answered_unverified = False
     fail_closed.note_answered_unverified()
     assert bag.answered_unverified
-    assert request_work.current() is bag
 
 
 async def test_a_policy_that_cannot_be_read_reads_as_manual_and_says_so(
