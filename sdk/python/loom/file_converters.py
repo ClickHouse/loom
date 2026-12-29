@@ -121,6 +121,14 @@ def request(catalog: FileCatalog, query: str, terms: _Terms) -> Request | None:
     return Request(owner, literal, required, frozenset(words), guard, scale)
 
 
+_SCALED = re.compile(r"\b(?:before|after) (?:rescaling|scaling|conversion|converting)\b", re.I)
+
+
+def requested(query: str) -> bool:
+    """A guard placed around a conversion is a converter request in any order or unit."""
+    return bool(_REJECT.search(query) and _SCALED.search(query))
+
+
 class Entry(NamedTuple):
     owner: str
     key: bytes

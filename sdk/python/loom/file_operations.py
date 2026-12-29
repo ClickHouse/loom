@@ -179,6 +179,23 @@ def _request(query: str) -> _Request | None:
     return None
 
 
+_INHERITED = re.compile(rf"\b(?:shares|uses the same)\b|\b{_READ} {_OWNER}'s ")
+_ATTACHED = re.compile(
+    r"\bis .*\b(?:attached|stored|added|registered|appended|set up|established|made|created)\b"
+)
+_APPLIED = re.compile(r"\b(?:is|are) .*[a-z]ed\b")
+
+
+def requested(query: str) -> bool:
+    """An inherited field, its link and a copy form one request, whoever owns the field."""
+    if _request(query):
+        return True
+    if not (pair := paired_locations(query)):
+        return False
+    report, first, second = (part.lower() for part in pair)
+    return bool(_INHERITED.search(report) and _ATTACHED.search(first) and _APPLIED.search(second))
+
+
 def _candidate(link: Link, request: _Request) -> bool:
     words = _spelling(link.caller.name)
     return bool(

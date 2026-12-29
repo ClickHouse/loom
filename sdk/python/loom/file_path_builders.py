@@ -151,6 +151,12 @@ def needs_join(catalog: FileCatalog, query: str) -> bool:
     )
 
 
+def requested(query: str) -> bool:
+    """Joining two operands to a default path needs the join check, however they are named."""
+    text = query.lower()
+    return bool(_PATH.search(text) and re.search(r"\b(?:combine|join|merge) .+ with ", text))
+
+
 def paths(
     catalog: FileCatalog, query: str, evidence: Mapping[Link, bytes] | None = None
 ) -> tuple[str, ...] | None:

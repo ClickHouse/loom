@@ -131,7 +131,9 @@ _LIMITED = re.compile(
     r"without (?:opening|using|mentioning|checking|searching|reading|inspecting)"
     r" (?:the|this|that|your|my|our|their|an?)|"
     r"\w+\.(?:py|java|go|rs|[cm]?[jt]sx?))\b|"
-    r"(?:\b(?:not|never)|n['’]t) (?:open|search|check|include|want|need|show|list|"
+    # "The record does not include a stamp" reports a result. It limits nothing.
+    r"(?:(?<!\bdoes )(?<!\bdid )\b(?:not|never)|(?<!\bdoes)(?<!\bdid)n['’]t) "
+    r"(?:open|search|check|include|want|need|show|list|"
     r"look|mention|consider|access|inspect|touch|use)\b",
     re.I,
 )

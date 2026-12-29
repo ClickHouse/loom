@@ -111,6 +111,18 @@ def request(query: str, terms: _Terms) -> Request | None:
     return Request(frozenset((_digest(v), _digest(noun)) for v in variants), _digest(facet))
 
 
+_KEPT_THEN_FILTERED = re.compile(
+    r"\bwhere (?:is|are) .+ (?:(?:cached|stored|saved|kept|retained)|for (?:later )?reuse)\b"
+    r".* (?:before|after) .*\bfilter(?:s|ed|ing)?\b",
+    re.I,
+)
+
+
+def requested(query: str) -> bool:
+    """The order of the save and the filter identifies the request, whatever either names."""
+    return _KEPT_THEN_FILTERED.search(query) is not None
+
+
 def _refill(expr: ast.expr) -> str:
     """A miss must load the whole entry, with an empty collection as the default."""
     match expr:
