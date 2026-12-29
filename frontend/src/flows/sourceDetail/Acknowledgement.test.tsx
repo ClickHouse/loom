@@ -7,7 +7,7 @@ import { MetaList } from "../../components/ui";
 import { ApiError } from "../../lib/errors";
 import { listTimeTitle } from "../../lib/format";
 import type { AccessRule } from "../../lib/knowledgeSources";
-import { Acknowledgement, declarationDueWords } from "./Acknowledgement";
+import { Acknowledgement } from "./Acknowledgement";
 
 vi.mock("../../api/knowledgeSources", () => ({ updateKnowledgeSource: vi.fn() }));
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
@@ -134,7 +134,11 @@ describe("Acknowledgement", () => {
         `Declaration due by ${listTimeTitle(DUE)}: from then it serves nothing until its assigner declares its upstream rights in Edit assignment, or a person with the admin role ${STEPS}.`,
       ),
     ).toBeInTheDocument();
-    expect(screen.getByText(declarationDueWords(STEPS, ` by ${listTimeTitle(DUE)}`))).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        `Upstream rights not declared · due by ${listTimeTitle(DUE)}: its assigner declares them in Edit assignment, or a person with the admin role ${STEPS}`,
+      ),
+    ).toBeInTheDocument();
     cleanup();
     // A due source with no deadline yet serves on: a reader is told nothing.
     card({ ...due, acknowledgement_due_at: null }, false);

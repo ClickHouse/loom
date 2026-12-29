@@ -27485,7 +27485,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       refuses from a person (422 `upstream_rights_missing`), and offers Renew to such a
       source withheld while it declares `none`, whose dry run N-1 answers 422
       `nothing_to_preview`, as it takes no acknowledgement of it: the person saves or
-      renews again. A github source of public repositories that was due or withheld serves
+      renews again. N's source card names the declaration of an undeclared source as its
+      dry run and then the same command with the hash, or `none` alone where the rule says
+      `acknowledgement_needed` false; for a table source whose card says it ignores the
+      access columns, N-1 counts no card column but mail, so it answers that dry run 422
+      `nothing_to_preview` and the hash N printed 422 `nothing_to_acknowledge`, and writes
+      nothing: the person runs the steps again until N answers them. A github source of
+      public repositories that was due or withheld serves
       on N, which checks and stamps no grant against it, while N-1 still withholds it past
       its deadline and stamps it at a grant write. N answers a github add's dry run with
       the acknowledgement once its probe finds a private repository

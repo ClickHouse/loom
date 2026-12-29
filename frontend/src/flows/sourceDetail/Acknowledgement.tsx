@@ -140,7 +140,7 @@ function declarationWords(rule: AccessRule): string {
 /** A worker source with no declaration, due `by` a deadline ("" for none): its assigner
  *  declares it in Edit assignment, or a person with the admin role as `declare` says
  *  (`declareSteps`). */
-export function declarationDueWords(declare: string, by = ""): string {
+function declarationDueWords(declare: string, by = ""): string {
   const due = by ? ` · due${by}` : "";
   return `Upstream rights not declared${due}: its assigner declares them in Edit assignment, or a person with the admin role ${declare}`;
 }
