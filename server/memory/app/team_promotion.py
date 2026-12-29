@@ -55,6 +55,22 @@ async def _consents(org: str, namespace: str, ch: Any) -> set[tuple[str, str, st
     return consent
 
 
+async def _supported(org: str, namespace: str, rows: list[Any], ch: Any) -> set[str]:
+    """Read consent and harm per copy at selection and again under the rule claim."""
+    from server.memory.app import run_feedback
+
+    if not await run_feedback.labels_landed("run.grade"):
+        return set()
+    consent = await _consents(org, namespace, ch)
+    used = await usage.usage_totals(org, namespace, [r.memory_id for r in rows], ch=ch)
+    return {
+        r.memory_id
+        for r in rows
+        if (r.source_trace, r.cross_promoted_from_namespace, trust.subject_of(r.actor)) in consent
+        and not used.get(r.memory_id, (0, 0, 0))[1]
+    }
+
+
 async def candidates(
     org: str,
     namespace: str,
@@ -78,7 +94,6 @@ async def candidates(
         if not await permitted(org, namespace, ch):
             return {}
         async with pg_validation.published_reads(org, [namespace]):
-            consent = await _consents(org, namespace, ch)
             groups = await proposals.promotion_groups(ch, org, namespace, hashes)
             keys = sorted({key for members in groups.values() for key in members})
             cap = settings.memory_proposals_scan_cap
@@ -89,14 +104,14 @@ async def candidates(
                 return {}
             counts = Counter(h["memory_key"] for h in current)
             whole = await memory.whole_rows(org, namespace, current, ch=ch)
+            supported = await _supported(org, namespace, list(whole.values()), ch)
 
     valid = {
         row.memory_key: row
         for row in whole.values()
         if counts[row.memory_key] == 1
         and team_contribution.qualifies(row, rule)
-        and (row.source_trace, row.cross_promoted_from_namespace, trust.subject_of(row.actor))
-        in consent
+        and row.memory_id in supported
     }
     selected = {}
     for digest, members in groups.items():
@@ -125,25 +140,14 @@ async def publication(
         yield {}
         return
 
-    from server.memory.app import run_feedback
-
-    if not await run_feedback.labels_landed("run.grade"):
-        yield None
-        return
     async with leases.holding(copy_rules.rules_claim(org, namespace), ttl_s=60) as held:
         if not held or not await permitted(org, namespace, ch):
             yield None
             return
+        rows = [r for group in groups.values() for r in group]
         with decision_reads(), sequential_reads():
-            consent = await _consents(org, namespace, ch)
-            rows = [r for group in groups.values() for r in group]
-            used = await usage.usage_totals(org, namespace, [r.memory_id for r in rows], ch=ch)
-        if any(
-            (r.source_trace, r.cross_promoted_from_namespace, trust.subject_of(r.actor))
-            not in consent
-            or used.get(r.memory_id, (0, 0, 0))[1]
-            for r in rows
-        ):
+            supported = await _supported(org, namespace, rows, ch)
+        if any(r.memory_id not in supported for r in rows):
             yield None
             return
         with proposal_review.automatic():
