@@ -63,8 +63,10 @@ CITATIONS = citation_pointer.wrap(
         }
     ]
 )
-# The columns a pin that restates an unpinned row writes anew; every other column of the
-# new version holds what the live row held.
+# The columns a pin that restates an unpinned row writes anew. A pin is a revision, so it
+# also resets the columns of `REVISION_RESETS` its write does not set, `temporal_anchor`
+# and `temporal_confidence` among them, which the rows of these cases hold at their reset
+# values. Every other column of the new version holds what the live row held.
 PIN_MOVES = {
     "version",
     "updated_at",

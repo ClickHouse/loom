@@ -167,15 +167,39 @@ async def _coverage_and_marks(
     )
 
 
+async def _compiler_evidence(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    paths: list[str],
+    rows: list[dict[str, Any]],
+    edges: list[Any],
+) -> tuple[set[str], set[str]]:
+    """Only a served compiler edge or a compiler-covered seed can be stale here."""
+    served = {e.path for e in edges if e.tier == "scip"}
+    coverage = _scip_coverage(repo, org, ns, paths, rows)
+    if served or scip_coverage_from_rows(rows):
+        # At least one file needs the watermark. Overlap the two reads.
+        covered, stale = await asyncio.gather(coverage, _scip_stale(repo, org, ns, edges, paths))
+        return covered, stale & (covered | served)
+    # A parser seed can still have compiler symbols elsewhere in the file.
+    # With no proof, the parser-only cause already withholds an exact answer.
+    covered = await coverage
+    if not covered:
+        return covered, set()
+    return covered, await _scip_stale(repo, org, ns, [], sorted(covered))
+
+
 async def _coverage_marks_and_stale(
     repo: CodeRepo, org: str, ns: str, paths: list[str], rows: list[dict[str, Any]]
 ) -> tuple[set[str], set[str], RepairGap]:
     """Compiler coverage, all stale marks and pending repairs for an incoming answer."""
-    (covered, marked, gap), stale = await asyncio.gather(
-        _coverage_and_marks(repo, org, ns, paths, rows),
-        _scip_stale(repo, org, ns, [], paths),
+    (covered, stale), marked, gap = await asyncio.gather(
+        _compiler_evidence(repo, org, ns, paths, rows, []),
+        _marked_stale(repo, org, ns),
+        repair_gap(repo, org, ns),
     )
-    return covered, marked | (stale & covered), gap
+    return covered, marked | stale, gap
 
 
 async def _expanded_stale(repo: CodeRepo, org: str, ns: str, symbol_ids: list[str]) -> set[str]:
@@ -194,15 +218,18 @@ async def _expanded_stale(repo: CodeRepo, org: str, ns: str, symbol_ids: list[st
         logger.debug("expanded-symbol paths read skipped: %s", e)
         degradations.partial("code_index", "compiler_freshness_unread", e)
         return {EXPANDED_UNREAD}
-    stale = await _scip_stale(repo, org, ns, [], [str(r.get("path") or "") for r in rows])
-    unproven = stale - scip_coverage_from_rows(rows)
+    paths = {str(r["path"]) for r in rows if r.get("path")}
+    unproven = paths - scip_coverage_from_rows(rows)
     if unproven:
         try:
-            stale -= unproven - await repo.scip_covered_paths(org, ns, sorted(unproven))
+            # A parser-only file needs no compiler watermark. Unlike a seed, an
+            # expanded file has no other coverage cause. Keep it if the read fails.
+            covered = await repo.scip_covered_paths(org, ns, sorted(unproven))
+            paths -= unproven - covered
         except Exception as e:  # noqa: BLE001 — the unproven files stay counted
             logger.debug("scip coverage read skipped: %s", e)
             degradations.partial("code_index", "compiler_coverage_unread", e)
-    return stale
+    return await _scip_stale(repo, org, ns, [], sorted(paths))
 
 
 def _graph_paths(paths: list[str], rows: list[dict[str, Any]]) -> tuple[list[str], list[str]]:

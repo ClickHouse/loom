@@ -678,6 +678,22 @@ async def count_batch_logs(
     return {ids[int(r["org_id"])]: int(r["n"]) for r in rows if int(r["n"])}
 
 
+async def deletion_tables() -> list[str]:
+    """The ClickHouse tables an org's deletion counts before it closes: every class `org`
+    table (`org_tables`) and the instance transfers' org rows."""
+    return [*await org_tables(), "loom.instance_transfer_orgs"]
+
+
+async def count_left(table: str, orgs: Sequence[str]) -> dict[str, int]:
+    """The rows each of `orgs` holds in `table`, one of `deletion_tables`; orgs with none
+    left out. `BATCH_LOGS` is read by the orgs' ids in the content directory, every other
+    table by its `org` column."""
+    if table != BATCH_LOGS:
+        return await count_orgs(table, orgs)
+    ids = await content_org_ids(orgs)
+    return await count_batch_logs(ids) if ids else {}
+
+
 async def _delete_batch_logs(orgs: Sequence[str], ch: _CHClient, wait_s: float) -> None:
     """One lightweight delete of every batch-log row of `orgs`, whose payloads hold their
     documents' rows (docs/architecture/content-writers.md#the-batch-log), waited for up to

@@ -251,31 +251,21 @@ async def ingest_file(
     run_edge = (scope is None or "edge" in scope) and not is_reference
     run_guard = (scope is None or "guard" in scope) and not (is_reference or is_sql)
 
-    # chunking can parse again (a host file's shell, a TLA+ spec): off the event loop
-    try:  # A declared-only file has no chunks (the reconcile retires any)
-        layout = None
-        if pf.lang == "python" and not declared_only:
-            present = await _live_paths(repo, org, ns, pf)
-            if present is not None:
-                layout = await _py_layout(repo, org, ns, present)
-        chunks, structural_prefixes, facets, contracts = (
-            ([], {}, [], [])
-            if declared_only
-            else await off_loop(
-                chunks_and_facets, pf, path, source, max_chunk_chars, layout, stats.error
-            )
-        )
-    except Exception as chunk_exc:  # noqa: BLE001 — one bad file must not sink the commit
-        # E.g. a RecursionError on a 10K-line generated table: the file row
-        # records WHY it has no chunks and the rest of the commit indexes.
-        # Existing chunks/symbols for the path are left live until a
-        # successful re-ingest replaces them.
-        logger.warning("code ingest: chunking failed for %s: %s", path, chunk_exc)
-        stats.error = error_text("chunk", chunk_exc)
-        await _write_error_row(
-            repo, org, ns, path=path, pf=pf, source=source, commit_sha=commit_sha, error=stats.error
-        )
+    cut = await _cut_chunks(
+        repo,
+        org,
+        ns,
+        pf,
+        path=path,
+        source=source,
+        commit_sha=commit_sha,
+        max_chunk_chars=max_chunk_chars,
+        declared_only=declared_only,
+        stats=stats,
+    )
+    if cut is None:
         return stats
+    chunks, structural_prefixes, facets, contracts = cut
 
     # ---- chunks ----------------------------------------------------------
     wrote_chunks = run_chunk and await _chunk_stage(
@@ -353,6 +343,46 @@ async def ingest_file(
         ],
     )
     return stats
+
+
+async def _cut_chunks(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    pf: ParsedFile,
+    *,
+    path: str,
+    source: bytes,
+    commit_sha: str,
+    max_chunk_chars: int,
+    declared_only: bool,
+    stats: FileIngestStats,
+) -> tuple[list[Chunk], dict[int, str], list[Facet], list[Facet]] | None:
+    """The file's chunks, their structural prefixes, its facets and its contract facts:
+    all empty for a declared-only file, which has no chunks (the reconcile retires any).
+    None when the layout read or the chunking failed: the file row then records why the
+    file has no chunks and the rest of the commit indexes, and the path's live chunks and
+    symbols stay until a successful ingest replaces them."""
+    if declared_only:
+        return [], {}, [], []
+    try:
+        layout = None
+        if pf.lang == "python":
+            present = await _live_paths(repo, org, ns, pf)
+            if present is not None:
+                layout = await _py_layout(repo, org, ns, present)
+        # chunking can parse again (a host file's shell, a TLA+ spec): off the event loop
+        return await off_loop(
+            chunks_and_facets, pf, path, source, max_chunk_chars, layout, stats.error
+        )
+    except Exception as chunk_exc:  # noqa: BLE001 — one bad file must not sink the commit
+        # E.g. a RecursionError on a 10K-line generated table.
+        logger.warning("code ingest: chunking failed for %s: %s", path, chunk_exc)
+        stats.error = error_text("chunk", chunk_exc)
+        await _write_error_row(
+            repo, org, ns, path=path, pf=pf, source=source, commit_sha=commit_sha, error=stats.error
+        )
+        return None
 
 
 async def _refused(

@@ -671,7 +671,9 @@ def test_a_handler_whose_function_is_gone_fails_the_census() -> None:
     in its module or one it imports: the census would then guard a name no module can
     import; or when a handler whose function is in a module its own imports whole is
     refused; or when a value an imported module holds under the name counts as the
-    function, or hides the function a later module holds."""
+    function, or hides the function a later module holds; or when a handler whose own
+    module holds a value that is no function under the name passes for a function a
+    module it imports holds."""
     with pytest.raises(AssertionError, match="_lonely_op: no function _lonely in its module"):
         _handlers([SimpleNamespace(handler=_lonely_op)])
     assert _handlers([SimpleNamespace(handler=_paired_op)]) == {"_paired_op", "_paired"}
@@ -681,4 +683,5 @@ def test_a_handler_whose_function_is_gone_fails_the_census() -> None:
     assert _function(_handler_among({"a": value}), "far") is None
     assert _function(_handler_among({"a": value, "b": function}), "far") is _paired
     # The handler's own module decides first, whatever it holds under the name.
-    assert _function(_handler_among({"far": 1, "b": function}), "far") == 1
+    with pytest.raises(AssertionError, match="far_op: no function far in its module"):
+        _handlers([SimpleNamespace(handler=_handler_among({"far": 1, "b": function}))])

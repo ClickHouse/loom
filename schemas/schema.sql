@@ -6023,7 +6023,8 @@ CREATE TABLE IF NOT EXISTS loom.memory_chunks
     `source_url` String DEFAULT '',
     `source_local_path` String DEFAULT '',
     `label_set_id` UInt64 DEFAULT 0,
-    `reach_removed` Array(String) DEFAULT []
+    `reach_removed` Array(String) DEFAULT [],
+    `source_class` LowCardinality(String) DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(created_at)
 PARTITION BY toYYYYMM(created_at)

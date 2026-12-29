@@ -713,7 +713,8 @@ async def test_a_pass_counts_a_whole_namespace_build_in_flight_while_it_may_be_l
     the memory index's units (`state.budget_extras`): while a process that builds
     namespaces whole is live, its build in flight holds a slot, which an `ivf` build of
     this one then waits for; once none is, the namespace's `ivf` build in flight holds
-    one."""
+    one. A build the plane runs apart from its units (`IndexSpec.side_builds`) holds one
+    in both."""
     unit = vi.index_state({"org": "o", "namespace": "n", "scope": PRIVATE, "method": vi.IVF})
     whole = vi.index_state({"org": "w", "namespace": "n", "method": vi.HNSW, "build": vi.BUILDING})
     copy = vi.index_state({"org": "o", "namespace": "n", "method": vi.IVF, "build": vi.CLUSTERING})
@@ -727,12 +728,17 @@ async def test_a_pass_counts_a_whole_namespace_build_in_flight_while_it_may_be_l
     async def copy_states(spec: IndexSpec, **_: Any) -> list[vi.IndexState]:
         return [copy]
 
+    async def read_slots(spec: IndexSpec, slots: Any, **_: Any) -> list[dict[str, Any]]:
+        assert tuple(slots) == tuple(MEMORY_INDEX.side_builds)
+        return [{"org": "s", "namespace": "n", "value": vi.CLUSTERING}]
+
+    monkeypatch.setattr(index_state, "read_slots", read_slots)
     monkeypatch.setattr(index_state, "whole_builds_live", whole_builds_live)
     monkeypatch.setattr(index_state, "whole_build_states", whole_build_states)
     monkeypatch.setattr(index_state, "copy_states", copy_states)
     monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
     flights = await engine.pass_flights(memory_build.MEMORY, [unit], {}, [], [])
-    assert dict(flights.by_org) == ({"w": 1} if live else {"o": 1})
+    assert dict(flights.by_org) == {"s": 1, **({"w": 1} if live else {"o": 1})}
 
 
 def test_the_graph_sums_read_the_method_and_build_rows_alone() -> None:

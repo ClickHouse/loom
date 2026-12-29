@@ -26,6 +26,7 @@ _MOVE_COPIES = "the tables a move copies or clears, no security mirror among the
 # or why the statement never reads a mirror's rows through the guard.
 SITES = {
     # Declared scopes.
+    "server/cli/cell_move_remove.py::_ch_orgs": "orgs",
     "server/erasure/store/org_scope.py::count_orgs": "orgs",
     "server/identity/store/namespace_census.py::in_use": "orgs",
     "server/identity/store/namespace_census.py::_org_probe": "orgs",
@@ -74,6 +75,7 @@ SITES = {
     "server/cli/cell_move_remove.py::_insert_row": "the `org.move_out` row of audit_log, no mirror",
     "server/cli/cell_move_remove.py::_move_records": "a Postgres statement",
     "server/cli/cell_move_remove.py::_pg_holds": "a Postgres statement",
+    "server/cli/cell_move_remove.py::_pg_orgs": "a Postgres statement",
     "server/cli/cell_move_remove.py::audit_days": "audit_log, no mirror",
     "server/cli/cell_move_remove.py::write_move_out": "audit_log, no mirror",
     "server/cli/cell_scan.py::reverse_clickhouse": "DESCRIBE reads no rows",

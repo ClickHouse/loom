@@ -1229,6 +1229,30 @@ async def test_a_listings_page_that_lists_more_sources_than_its_list_holds_store
     assert following.coverage.sources_more == 2 and following.coverage.complete is False
 
 
+async def test_a_listings_page_restates_no_part_it_reads_no_count_of(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """A list another build parked can hold under `incomplete` only a part this build
+    reads no count of. Fails when its page fails, answers a count or answers complete;
+    or when the list that page stores for the page after it holds the key, which holds
+    the counts a page answers alone: the part is not restated after the page that read
+    it."""
+    _Listing(monkeypatch)
+    held = {**_blob([]), "incomplete": {"a_part_of_another_build": 3}}
+    page = await parked.search_query_recent_page(_call(coverage="full"), ("page/x", 0, held))
+    assert page is not None and page.coverage is not None
+    cov = page.coverage
+    assert (cov.sources_more, cov.source_notes_more, cov.withheld) == (None, None, {})
+    assert cov.complete is False
+    [row] = blobs
+    assert _held_by(row) is None
+
+    # The page after it reads a list that holds no such key.
+    following = await parked.search_query_recent_page(_call(coverage="full"), _page_of(row))
+    assert following is not None and following.coverage is not None
+    assert following.coverage.complete is True
+
+
 async def test_a_listings_page_restates_the_legs_of_what_it_does_not_read_again(
     monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
 ) -> None:

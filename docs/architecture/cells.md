@@ -1684,11 +1684,12 @@ read-only scope, lists any tenancy row the directory does not place.
   a changed one in the directory transaction that writes `next`, through the placement API's
   gate for an org the directory does not place yet (closed cells and `placements_max`
   included), refusing, naming it, when another cell holds it, and then writes its tenancy
-  row in the cell; on a later cell, `loom cell update` refuses a configured-org change. In
-  `enforced`, a worker writes for an org only once the cell holds it (the tenancy check with
-  no principal), so a later cell indexes, imports and sweeps nothing under its configured
-  orgs until its attach holds them; in `recording`, workers run as before, and step 2's
-  snapshot and step 4's second read find every org they write under.
+  row in the cell; on a later cell it refuses a configured-org change while the cell is
+  attaching, and once it serves, an org placed nowhere or on another cell. In `enforced`, a
+  worker writes for an org only once the cell holds it (the tenancy check with no
+  principal), so a later cell indexes, imports and sweeps nothing under its configured orgs
+  until its attach holds them; in `recording`, workers run as before, and step 2's snapshot
+  and step 4's second read find every org they write under.
 - **Rows are never deleted.** A tenancy row and a placement name an org, not its memory:
   both are classified for erasure as holding no memory content, as a namespace's claim
   is, and stay after any erasure, so an org name never comes free for another cell; a
@@ -1912,9 +1913,10 @@ between cells](../operations/cell-move.md).
   sent again one org at a time, so the other orgs' rows land. The insert then raises 503
   `ORG_MOVING` naming the orgs whose rows were refused, one org's batch included, after
   marking the rows that landed as any direct write's are.
-- **A retired cell.** The router reads a cell state `retired`: such a cell's host and
-  issuers leave the routing table, `loom cell each` and the fingerprint reservations skip
-  it, and its name is never registered again.
+- **A retired cell.** `loom cell retire` writes a cell state `retired` ([retiring a
+  cell](#retiring-a-cell)): such a cell's host and issuers leave the routing table,
+  `loom cell each` and the fingerprint reservations skip it, and its name is never
+  registered again.
 
 The ClickHouse migration `502_org_move_readers.sql` (`org_move.READER_MIGRATION`) marks the
 build that reads these states: a step of a move that writes one waits until every live
@@ -1982,8 +1984,21 @@ no move route: the step's outcome is unknown (exit 4), not refused.
   build lacks (a security mirror's rows are read in its Postgres head at C1), and no upload
   job (`code_scip`, `code_paths`) whose parts are objects in C1's bucket, since only the job
   names them and a move copies and deletes no object (such a job leaves with the upload
-  jobs' 30-day retention sweep); and C2 has every table and column of C1 that a move
-  copies. `apply` checks the rows and jobs again after its delta, under the fence.
+  jobs' 30-day retention sweep); C2 has every table and column of C1 that a move copies; the
+  org is not a configured org of the first cell, which keeps them; and C2 trusts each
+  end-user issuer C1 trusts for the org, the same `LOOM_JWT_END_USER_ISSUERS_JSON` entry
+  with patterns that match it, since from the flip the router sends its tokens to C2 by
+  their `org` claim. `apply` checks the rows and jobs again after its delta, under the
+  fence, and the issuers again before its drain: either cell's entries may change while a
+  precopy keeps the move open.
+- **A later cell's configured org.** `plan` and `precopy` accept an org C1's configuration
+  names and print the step it needs: the drain, the seal and `flipping` refuse while C1's
+  current or pending fingerprint lists it, so `loom cell update` drops it from C1 before
+  `apply`, and C2's names it after the flip. A serving later cell's update may drop a
+  configured org, whose placement and `held` row stay, and add one placed on it; it refuses
+  one placed nowhere, on another cell, or moving out of it. An attaching later cell's
+  configured orgs stay as registered. While a change of them is pending, a prepare rerun
+  refuses, naming the update to finish or revert.
 - **`precopy`** refuses in this build (exit 2): an erasure at C1 would complete its receipt
   while C2 still holds a copy of the erased rows. It runs once an erasure's receipt waits
   for the move's next pass; until then no move opens, so `apply` has none to take. Its steps
@@ -2270,6 +2285,26 @@ C1 keeps its `moved` row (a call there answers 409 `WRONG_CELL` naming C2), the 
 `code_repos_changes` row, its audit trail and governance outbox, ClickHouse's erasure
 ledgers and its `usage_meter` rows to their TTL. Every step is one a re-run finds done or
 does again.
+
+### Retiring a cell
+
+`loom cell retire --cell C` (`server/cli/cell_retire.py`, run with C's own configuration)
+takes a later cell out of service once every org it held has moved away or been deleted. At
+C it refuses a `loom.tenancy` row in any state but `held` or `moved`, a `held` org the
+directory places elsewhere (a row `loom cell restore` settles), a row left of a moved org in
+the tables its removal empties or of a deleted org in the tables its deletion empties, and
+an object under such an org's prefix in C's document bucket. A deleted org's deletion
+deletes its objects. A moved org's are deleted by hand: removal deletes none, and no row
+names them, since a move refuses an org whose rows name an object in C's bucket. Then, under
+C's control claim, the router writes C `retired`
+(`POST /cells/v1/operator/cells/{cell}/retire`, audited). It refuses the first cell, a cell
+that is not serving or not closed, one that counts a placed org, one a move holds (an
+unfinished move, or an aborted one not yet released; `release` refuses an aborted move a
+restore stopped until `recover` settles it), one holding the placement of an org not
+deleted, and one whose current or pending fingerprint names a configured org. A deleted
+org's placement stays on the retired cell, so its name stays retired. Once C's processes
+stop, its Postgres service and bucket can go; its ClickHouse keeps the moved orgs' audit
+rows to their retention.
 
 ### Restoring a cell a move names
 

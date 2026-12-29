@@ -1,6 +1,7 @@
 import { useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
+import { Link } from "@clickhouse/click-ui/Link";
 import {
   collapseMemoryDuplicates,
   listDocumentDuplicates,
@@ -17,7 +18,7 @@ import {
 } from "../../api";
 import { errorLine } from "../../lib/errorWords";
 import { formatValue, SENSITIVE_READ_BY_KEY, truncate } from "../../lib/format";
-import { useIdentity } from "../../lib/state";
+import { useIdentity, useStore } from "../../lib/state";
 import { deleteAdds, restingNow } from "../../lib/upstream";
 import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { useRestingOn } from "../../lib/useRestingOn";
@@ -31,6 +32,7 @@ import { Loading, Panel, SectionHeading } from "../../components/ui";
 import { DuplicateReview } from "./DuplicateReview";
 import { queueReadSignal } from "./queueReadSignal";
 import { NearDuplicateMerges } from "./NearDuplicateMerges";
+import { MemoryKey, useMemoryLookup } from "./ReviewMemoryKey";
 
 /**
  * Duplicates — the memories stored as a duplicate of another and the documents that hold
@@ -46,6 +48,7 @@ export function DuplicatesPanel({
   wholeNamespace?: boolean;
 }) {
   const identity = useIdentity();
+  const beginLookup = useMemoryLookup(wholeNamespace);
   const scope = { org: identity.org, namespace: identity.namespace };
   const [reload, setReload] = useState(0);
   // Each decision and repair reads the lists again, and the page's counts.
@@ -61,9 +64,9 @@ export function DuplicatesPanel({
       </p>
       {wholeNamespace && (
         <>
-          <MemoryDuplicates scope={scope} reload={reload} onDone={refresh} />
+          <MemoryDuplicates beginLookup={beginLookup} scope={scope} reload={reload} onDone={refresh} />
           <Repairs scope={scope} onDone={refresh} />
-          <NearDuplicateMerges scope={scope} onDone={refresh} />
+          <NearDuplicateMerges beginLookup={beginLookup} scope={scope} onDone={refresh} />
         </>
       )}
       <DocumentDuplicates scope={scope} reload={reload} onDone={refresh} />
@@ -104,7 +107,17 @@ function CapNote({ shown }: { shown: number }) {
   );
 }
 
-function MemoryDuplicates({ scope, reload, onDone }: { scope: Scope; reload: number; onDone: () => void }) {
+function MemoryDuplicates({
+  scope,
+  reload,
+  onDone,
+  beginLookup,
+}: {
+  scope: Scope;
+  reload: number;
+  onDone: () => void;
+  beginLookup: () => AbortSignal;
+}) {
   const [visible, setVisible] = useState(5);
   const list = useDuplicateList(scope, reload, (signal) =>
     listMemoryDuplicates(scope, { signal }).then((r) => r.clusters ?? []),
@@ -143,6 +156,7 @@ function MemoryDuplicates({ scope, reload, onDone }: { scope: Scope; reload: num
           <ul className="space-y-3">
             {list.rows.slice(0, visible).map((c) => (
               <MemoryCluster
+                beginLookup={beginLookup}
                 key={c.canonical_id || c.duplicates[0]?.memory_id}
                 scope={scope}
                 cluster={c}
@@ -171,6 +185,7 @@ function MemoryDuplicates({ scope, reload, onDone }: { scope: Scope; reload: num
 }
 
 function MemoryCluster({
+  beginLookup,
   scope,
   cluster,
   held,
@@ -178,6 +193,7 @@ function MemoryCluster({
 }: {
   scope: Scope;
   cluster: MemoryDuplicateCluster;
+  beginLookup: () => AbortSignal;
   /** The list is being read again: a decided pair's buttons stay off until it answers. */
   held: boolean;
   onDone: () => void;
@@ -256,7 +272,15 @@ function MemoryCluster({
         </p>
         <ul className="mt-2 space-y-2">
           {cluster.duplicates.map((d) => (
-            <DuplicateRow key={d.memory_id} scope={scope} cluster={cluster} duplicate={d} busy={busy} decide={decide} />
+            <DuplicateRow
+              beginLookup={beginLookup}
+              key={d.memory_id}
+              scope={scope}
+              cluster={cluster}
+              duplicate={d}
+              busy={busy}
+              decide={decide}
+            />
           ))}
         </ul>
       </Panel>
@@ -267,6 +291,7 @@ function MemoryCluster({
 /** One duplicate of a pair: its key, which opens its text beside the canonical's, its agent,
  *  and the decisions on the pair. */
 function DuplicateRow({
+  beginLookup,
   scope,
   cluster,
   duplicate: d,
@@ -275,6 +300,7 @@ function DuplicateRow({
 }: {
   scope: Scope;
   cluster: MemoryDuplicateCluster;
+  beginLookup: () => AbortSignal;
   duplicate: MemoryDuplicateCluster["duplicates"][number];
   busy: boolean;
   decide: (duplicateId: string, duplicateKey: string, decision: MemoryDuplicateDecision) => Promise<void>;
@@ -330,13 +356,21 @@ function DuplicateRow({
       {comparing && (
         <div id={texts} className="mt-2 grid gap-2 sm:grid-cols-2">
           <MemoryText
+            beginLookup={beginLookup}
             scope={scope}
             memoryId={cluster.canonical_id}
             memKey={cluster.canonical_key}
             label="Canonical"
             refocus={refocus}
           />
-          <MemoryText scope={scope} memoryId={d.memory_id} memKey={d.memory_key} label="Duplicate" refocus={refocus} />
+          <MemoryText
+            beginLookup={beginLookup}
+            scope={scope}
+            memoryId={d.memory_id}
+            memKey={d.memory_key}
+            label="Duplicate"
+            refocus={refocus}
+          />
         </div>
       )}
     </li>
@@ -351,6 +385,7 @@ const COMPARED_CHARS = 600;
  *  that reads nothing, or a row of another namespace, is not this pair's to show: the read
  *  answers nothing too when more than one namespace the caller reads holds the id. */
 function MemoryText({
+  beginLookup,
   scope,
   memoryId,
   memKey,
@@ -358,6 +393,7 @@ function MemoryText({
   refocus,
 }: {
   scope: Scope;
+  beginLookup: () => AbortSignal;
   memoryId: string;
   memKey: string;
   label: string;
@@ -367,7 +403,9 @@ function MemoryText({
   return (
     <Panel tone="surface-2" padding="sm">
       <div className="text-xs text-text-muted">{label}</div>
-      <div className="mb-1 truncate font-mono text-xs">{memKey}</div>
+      <div className="mb-1">
+        <MemoryKey memoryId={memoryId} memKey={memKey} beginLookup={beginLookup} />
+      </div>
       {error ? (
         <p className="m-0 flex flex-wrap items-center gap-2 text-sm">
           <span role="alert">Couldn't read its text: {errorLine(error, { read: true })}</span>
@@ -385,7 +423,10 @@ function MemoryText({
         </p>
       ) : row === undefined ? (
         <Loading label={`Reading ${memKey}`} layout="inline" />
-      ) : row === null || row.namespace !== scope.namespace ? (
+      ) : row === null ||
+        row.namespace !== scope.namespace ||
+        row.memory_id !== memoryId ||
+        row.memory_key !== memKey ? (
         <p className="m-0 text-sm text-text-muted">Its text cannot be read here.</p>
       ) : row.sensitivity === "high" ? (
         <p className="m-0 text-sm text-text-muted">{SENSITIVE_READ_BY_KEY}</p>
@@ -418,6 +459,10 @@ function DocumentDuplicates({ scope, reload, onDone }: { scope: Scope; reload: n
         <p className="text-sm text-text-muted">No duplicate document groups to review.</p>
       ) : (
         <>
+          <p className="mb-2 text-sm text-text-muted">
+            Loom ignores differences in spacing when it groups documents. Open each one to check the formatting,
+            especially in code. Retiring a copy removes it from search.
+          </p>
           <ul className="space-y-3">
             {list.rows.map((c) => (
               <DocumentCluster key={c.content_sha256} scope={scope} cluster={c} held={list.busy} onDone={settled} />
@@ -437,6 +482,26 @@ export function keptAndCopies(docs: DocumentDuplicateCluster["docs"]) {
   const copies = new Map<string, (typeof docs)[number]>();
   for (const d of rest) if (d.source_uri !== keep.source_uri && !copies.has(d.source_uri)) copies.set(d.source_uri, d);
   return { keep, copies: [...copies.values()] };
+}
+
+function DocumentLink({ doc }: { doc: DocumentDuplicateCluster["docs"][number] }) {
+  const openDocument = useStore((s) => s.openDocument);
+  const title = doc.title && doc.title !== doc.source_uri ? doc.title : "";
+  return (
+    <Link
+      component="button"
+      type="button"
+      size="sm"
+      className="max-w-full text-left underline"
+      aria-label={title ? `Open document ${title} (${doc.source_uri})` : `Open document ${doc.source_uri}`}
+      onClick={() => openDocument(doc.source_uri)}
+    >
+      <span className="min-w-0 whitespace-normal">
+        {title && <span className="block break-words">{title}</span>}
+        <span className="block break-all font-mono text-xs">{doc.source_uri}</span>
+      </span>
+    </Link>
+  );
 }
 
 function DocumentCluster({
@@ -476,10 +541,11 @@ function DocumentCluster({
     <li>
       <Panel>
         <p className="text-xs text-text-muted">
-          Kept <span className="font-mono text-text">{keep.title || keep.source_uri}</span>
+          Stays in search
           {cluster.doc_count > cluster.docs.length &&
-            `, the oldest of the ${cluster.docs.length} of its ${cluster.doc_count} documents listed`}
+            ` · Oldest of the ${cluster.docs.length} shown out of ${cluster.doc_count} documents`}
         </p>
+        <DocumentLink doc={keep} />
         {copies.length === 0 && (
           <p className="mt-2 text-xs text-text-muted">
             Every listed copy has the kept document's address: nothing to retire.
@@ -488,8 +554,10 @@ function DocumentCluster({
         {copies.length > 0 && (
           <ul className="mt-2 space-y-2">
             {copies.map((d) => (
-              <li key={d.doc_id} className="flex flex-wrap items-center gap-2">
-                <span className="font-mono text-xs min-w-0 flex-1 truncate">{d.title || d.source_uri}</span>
+              <li key={d.doc_id} className="flex flex-col items-start gap-2 sm:flex-row sm:items-center">
+                <span className="max-w-full min-w-0 sm:flex-1">
+                  <DocumentLink doc={d} />
+                </span>
                 <Button
                   type="danger"
                   htmlType="button"

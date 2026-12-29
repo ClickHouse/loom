@@ -74,6 +74,18 @@ async def test_a_prompt_is_claimed_once_per_interval(store: Store) -> None:
     assert await live(store, "U1", t0 + WEEK)
 
 
+async def test_a_claim_given_back_lets_the_line_go_again(store: Store) -> None:
+    t0 = now()
+    assert await claim(store, "U1", t0)
+    # Only the claim made at that time goes: another time's stands.
+    later = t0 + timedelta(seconds=1)
+    await store.release_prompt(PLATFORM, WORKSPACE, "U1", "consent", "consent", later)
+    assert not await claim(store, "U1", later)
+    await store.release_prompt(PLATFORM, WORKSPACE, "U1", "consent", "consent", t0)
+    assert not await live(store, "U1", later)
+    assert await claim(store, "U1", later)
+
+
 async def test_of_claims_made_at_once_exactly_one_wins(store: Store) -> None:
     t0 = now()
     won = await asyncio.gather(*(claim(store, "U1", t0) for _ in range(8)))

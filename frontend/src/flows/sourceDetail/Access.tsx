@@ -50,8 +50,9 @@ import { RecheckAge } from "./RecheckAge";
 import { Retirements } from "./Retirements";
 import { TierSetting } from "./TierSetting";
 
-// The note an inspect answers when it could not read a mirrored source's controls: its
-// `disclosure` is then `off`, whatever the source stores.
+// The note an inspect answers when it could not read a mirrored source's controls, or
+// they store a disclosure value this build does not write: its `disclosure` is then
+// `off`, whatever the source stores.
 const DISCLOSURE_UNREAD = "knowledge.source: disclosure_unread";
 
 /** A served source's retention, read-only: what keeps or deletes its copies, an assigned
@@ -89,8 +90,8 @@ function PrivacySummary({ detail, onEdit }: { detail: KnowledgeSourceDetail; onE
  * the one list of what it excludes, with each exclusion rule and the opt-out reaction a
  * Slack source has, then how its documents were retired when the server answers it. A
  * namespace admin sets who may publish rows drawn from a mirrored source's items
- * (`DisclosureSetting`), shown with no choice when the server could not read the one
- * stored. Where the source keeps an exclusion list, an excluded document is let back in
+ * (`DisclosureSetting`), shown with no choice when the server answers the one stored as
+ * unread. Where the source keeps an exclusion list, an excluded document is let back in
  * through `letInButton`. The place's administrator, and a platform administrator, ask
  * there why a person can or cannot read an item (`ExplainAccess`). The place's
  * administrator sets there the age past which a per-item source's copies are rechecked
