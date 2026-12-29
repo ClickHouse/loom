@@ -111,6 +111,7 @@ class Leg:
     privacy: list[dict[str, Any]] = field(default_factory=list)
     reads: list[tuple[tuple[str, str], str, int]] = field(default_factory=list)
     facts_reads: list[list[str]] = field(default_factory=list)  # the addresses of each
+    handed: list[dict[str, Any]] = field(default_factory=list)  # the facts each write was handed
     param_reads: list[tuple[str, ...]] = field(default_factory=list)
     source_reads: list[str] = field(default_factory=list)
     versions: dict[tuple[str, str], int] = field(default_factory=dict)
@@ -171,9 +172,12 @@ class Leg:
         *,
         hold_ids: Sequence[int] = (),
         pass_id: str = "",
+        heads: Mapping[str, Any] | None = None,
     ) -> list[Removal]:
         for r in removals:
             assert state in TRANSITIONS[r.state]
+        if heads is not None:
+            self.handed.append(dict(heads))
         keys = {(r.address_sha256, r.removal_id) for r in removals}
         stored = self.records.get((org, ns), [])
         self.records[(org, ns)] = [
@@ -961,6 +965,39 @@ def test_under_the_clickhouse_authority_a_release_that_cancels_sends_no_facts_re
     _, result = run_ns(leg)
     assert leg.state("u1") == "cancelled" and result.cancelled == 1
     assert (leg.facts_reads, read.reads) == ([], [])
+
+
+# Fails when the release writes its records of a deleted or absent head without the facts
+# it read of them, or hands facts to a cancel or to the retirement of a page.
+def test_a_release_hands_the_write_of_its_removed_records_the_facts_it_read(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _removing(monkeypatch)
+    leg.add(
+        record("u1", "optout"),
+        record("u2", "optout"),
+        record("u3", "optout"),
+        record("u4", "copy_expired", change_id=hold_release.QUEUE),
+        record("u5"),
+    )
+    leg.head("u1", superseded_at=DEFERRED_AT)
+    leg.head("u3")
+    leg.head("u5")  # the sync worker's unchanged write: the page retires it
+    _, result = run_ns(leg)
+    assert [leg.state(u) for u in ("u1", "u2", "u3", "u4", "u5")] == [
+        "removed",
+        "removed",
+        "removed",
+        "cancelled",
+        "removed",
+    ]
+    assert [c["uris"] for c in leg.privacy] == [["u3"]] and leg.deletes == [["u5"]]
+    assert (result.released, result.cancelled) == (4, 1)
+    # One write was handed facts: the one of the records marked removed by the record alone.
+    (facts,) = leg.handed
+    assert sorted(facts) == ["u1", "u3"]
+    assert (facts["u1"].version, facts["u1"].deleted) == (OLDER, True)
+    assert (facts["u3"].version, facts["u3"].deleted) == (OLDER, False)
 
 
 def _unread_facts(monkeypatch: pytest.MonkeyPatch) -> None:
