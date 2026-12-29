@@ -27171,9 +27171,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       window only on a switch an admin set, and a mirrored one not at all, refusing its
       switch on (`BAD_CONFIG` naming `mine_decisions`); N-1 reads no window when it mines,
       so during the roll it mines a namespace one on its origin's default and a mirrored
-      one on its switch, into the mirror, and records no copy range for either, and N's
-      next sweep stamps those decisions due at once, in the namespace or the mirror, since
-      no range keeps them: model calls spent on decisions N removes. A switch on that N-1
+      one on its switch, into the mirror, and records no copy range for either. While an
+      N-1 process may write, by the heartbeats of processes below the gate, kept once they
+      stop, plus the live window and the shutdown drain, N's sweep counts no read of a
+      worker-fed source's edges as complete, so each sweep reads them all again, in the
+      namespace or the mirror, and stamps those decisions due at once, since no range
+      keeps them: model calls spent on decisions N removes. A switch on that N-1
       takes over that default writes nothing, so N mines the source only once an admin
       sends it to N. N's sweep also stamps the decisions a mirrored source mined into the
       mirror before a window bounded its copies, and the decision cascade purges them with

@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from server.core import leases
+from server.core import instances, leases
 from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.erasure.store.steps_lineage import version_at
 from server.knowledge.app import (
@@ -44,6 +44,7 @@ from server.knowledge.domain.assigned_source import (
     encode_assigned_source,
 )
 from server.knowledge.domain.legal_holds import HeldSet, Hold, HoldsUnreadable, Target, held_set_in
+from server.knowledge.domain.mail_guard import MAIL_TERMS_MIGRATION
 from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.source_contract import Terms
 from server.knowledge.domain.sources import (
@@ -133,6 +134,11 @@ class World:
         # the heartbeats keep once it stopped; None for none ever.
         self.terms: bool | None = False
         self.older_beat: datetime | None = None
+        # Whether a process of a build that reads no window of a worker-fed source (below
+        # `MAIL_TERMS_MIGRATION`) is live, and the newest beat of one, kept once it
+        # stopped; None for none ever.
+        self.unranged_live = False
+        self.unranged_beat: datetime | None = None
         self.edges: list[LineageEdge] = []
         self.short = 0
         self.calls: dict[str, list[Any]] = defaultdict(list)
@@ -145,7 +151,7 @@ class World:
         m.setattr(rolling_sweep, "utc_now", lambda: self.now)
         m.setattr(rolling_sweep, "get_client", lambda: None)
         m.setattr(rolling_sweep.machines, "fleet_at", self._fleet_at)
-        m.setattr(rolling_sweep.instances, "read_below", self._read_below)
+        m.setattr(rolling_sweep.instances, "read_below_both", self._read_below_both)
         m.setattr(store, "removed_sources", self._removed_sources)
         m.setattr(store, "read_states_across", self._read_states_across)
         m.setattr(store, "read_states", self._read_states)
@@ -223,16 +229,27 @@ class World:
     async def _fleet_at(self, ch: Any, migration: int) -> bool:
         return self.fleet
 
-    async def _read_below(self, ch: Any, migration: int) -> tuple[int, bool]:
-        assert migration == ROLLING_MINING_MIGRATION
+    async def _read_below_both(self, ch: Any, migration: int, later: int) -> instances.Below:
+        assert (migration, later) == (ROLLING_MINING_MIGRATION, MAIL_TERMS_MIGRATION)
         self.calls["read_below"].append(migration)
         if self.terms is None:
             raise RuntimeError("heartbeats unread")
         if self.terms is False:
             self.older_beat = self.now  # live: its beat is kept once it stops
-            return 0, True
-        beat = self.older_beat or datetime(1970, 1, 1, tzinfo=UTC)
-        return int((self.now - beat).total_seconds() * 1000), False
+            return instances.Below(0, 0, migration - 1)
+        if self.unranged_live:
+            self.unranged_beat = self.now
+        epoch = datetime(1970, 1, 1, tzinfo=UTC)
+        beat = self.older_beat or epoch
+        # A process below the first migration is below the second too.
+        later_beat = max(beat, self.unranged_beat or epoch)
+
+        def age(at: datetime) -> int:
+            return int((self.now - at).total_seconds() * 1000)
+
+        return instances.Below(
+            age(beat), age(later_beat), later - 1 if self.unranged_live else None
+        )
 
     async def _removed_sources(self, kinds: Sequence[str]) -> list[KnowledgeSource]:
         self.calls["removed_sources"].append(list(kinds))
@@ -1009,6 +1026,54 @@ async def test_a_worker_fed_mirrored_sources_decisions_in_its_mirror_are_stamped
         assert kw["cause"] == "rolling_expired"
     assert world.state(src)[rolling.DECISIONS_DONE_KEY] is True
     assert ("acme", MIRROR, src.source_id) not in world.states
+    assert world.failures == []
+
+
+async def test_a_worker_fed_sources_edges_are_read_whole_while_a_build_that_records_no_range_may_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, by revision, the step leaves a decision a mirrored source a worker feeds
+    mined into its mirror with no range unstamped, reads its edges anywhere but there, or
+    records the step anywhere but its state in its namespace; or when a complete read
+    counts for the window while a build that reads no window of such a source may write:
+    that build mines it under the window and records no range, so a decision it mines
+    after the read would outlive the window. A native source's read is not held to it."""
+    src, drive = replace(_fed(), access=MIRRORED_ACCESS, mirror=MIRROR), _src()
+    world = World(monkeypatch, src, drive)
+    card = (src.namespace, src.name, src.source_id)
+    terms = {"terms_override": json.dumps({"storage": "bounded", "bounded_days": 7})}
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {card: terms} if card in [tuple(k) for k in keys] else {}
+
+    monkeypatch.setattr(rolling_sweep.source_windows.catalog_store, "read_cards", read_cards)
+    for s in (src, drive):
+        world.rolling_since(s, NOW - FORCED_SWEEP_EVERY)
+    world.terms, world.unranged_live = True, True
+    in_mirror = (MIRROR, f"#{src.source_id}")
+    world.edges = [
+        _in_mirror("decision:a", copy_uri(src, "conv-1"), source_name=src.name),
+        _edge("decision:native"),
+    ]
+    tally = await world.sweep()
+    assert sorted(world.calls["edges_in"]) == [in_mirror, ("docs", "")]
+    assert _stamped(world) == ["decision:a", "decision:native"] and tally.decisions_marked == 2
+    state = world.state(src)
+    assert state[rolling.TERMS_SWEPT_KEY] is True and state[rolling.DECISIONS_DONE_KEY] is True
+    assert ("acme", MIRROR, src.source_id) not in world.states
+    # The older build mines another thread into the mirror and records no range.
+    world.edges.append(_in_mirror("decision:b", copy_uri(src, "conv-2"), source_name=src.name))
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["edges_in"] == [in_mirror] and _stamped(world) == ["decision:b"]
+    # It stops: the read after its last write is the window's, and the next reads nothing.
+    world.unranged_live = False
+    for reads in ([in_mirror], []):
+        world.now += rolling_sweep.SWEEP_EVERY
+        world.calls.clear()
+        await world.sweep()
+        assert world.calls["edges_in"] == reads
     assert world.failures == []
 
 

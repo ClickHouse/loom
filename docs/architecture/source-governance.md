@@ -506,7 +506,13 @@ heartbeats cannot be read, the step stamps nothing. The older process reads only
 `rolling_decisions_done`, which the sweep that begins a read by revision sets, under the
 turn lease the older process's sweep also takes, so it stamps none of them either. An
 older process that may have written after a read of every edge began, even one that ran
-only between two sweeps, has the next sweep read every edge again from the first.
+only between two sweeps, has the next sweep read every edge again from the first. A
+process of a build below `MAIL_TERMS_MIGRATION` (rule 1074) reads no window of a source a
+worker feeds, so it mines one under its window, a namespace one on its origin's default
+and a mirrored one on its switch, and records no range. While such a process may write,
+judged by the same heartbeats, a read of such a source's edges that began before it last
+may have written does not count as complete: each sweep reads every edge again, in the
+namespace or the mirror, and stamps at once each edge that no range judges.
 
 The window rides a tag rather than the row's `expires_at`. An expiry would have the expiry
 sweep tombstone the decision when its window ends, and it reads no legal hold. A decision
