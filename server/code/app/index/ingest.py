@@ -358,14 +358,14 @@ async def _cut_chunks(
     declared_only: bool,
     stats: FileIngestStats,
 ) -> tuple[list[Chunk], dict[int, str], list[Facet], list[Facet]] | None:
-    """The file's chunks, their structural prefixes, its facets and its contract facts. A
-    declared-only file has no chunks (the reconcile retires any). None when chunking
-    failed: the file row then records why the file has no chunks and the rest of the
-    commit indexes, and the path's live chunks and symbols stay until a successful ingest
-    replaces them."""
+    """The file's chunks, their structural prefixes, its facets and its contract facts:
+    all empty for a declared-only file, which has no chunks (the reconcile retires any).
+    None when the layout read or the chunking failed: the file row then records why the
+    file has no chunks and the rest of the commit indexes, and the path's live chunks and
+    symbols stay until a successful ingest replaces them."""
+    if declared_only:
+        return [], {}, [], []
     try:
-        if declared_only:
-            return [], {}, [], []
         layout = None
         if pf.lang == "python":
             present = await _live_paths(repo, org, ns, pf)
