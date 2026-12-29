@@ -64,6 +64,7 @@ from server.knowledge.domain.chunking import TextShape, WindowSpec, chunk_docume
 from server.knowledge.domain.content_class import ContentClass, content_class
 from server.knowledge.domain.extract import Artifact, parse_artifact
 from server.knowledge.domain.extract.structural import chunk_artifact
+from server.knowledge.domain.job_routes import job_declared_format
 from server.knowledge.store import blobs
 from server.knowledge.store import inspect as inspect_store
 from server.knowledge.store import tune as store
@@ -490,12 +491,13 @@ async def _embedder() -> Embedder:
 def _failing_formats(rows: list[dict[str, Any]]) -> dict[str, dict[str, list[str]]]:
     """format -> the URL of the service its sources go to -> the source_uris whose current
     job failed format_unavailable (no_extractor for audio and video): the format and the
-    service read as knowledge.ingest read them, from the job's name, media type and declared
-    format (an audio or video job's is its row's, so one with no file name groups too)."""
+    service read as the job's run read them, from the job's name, media type and declared
+    format (`job_declared_format`; an audio or video job's is its row's, so one with no file
+    name groups too)."""
     out: dict[str, dict[str, list[str]]] = {}
     for r in rows:
-        media = str(r["content_type"])
-        fmt = read_format(str(r["filename"]), media, str(r["declared_format"]))
+        name, media = str(r["filename"]), str(r["content_type"])
+        fmt = read_format(name, media, job_declared_format(name, media, str(r["declared_format"])))
         if not fmt:  # refused by name: unsupported_format, never format_unavailable
             continue
         url = extractors.endpoint_for(fmt, media)

@@ -1745,6 +1745,13 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   a reader of the namespace that list leaves out. The item alone is noted: noted as a
   namespace, the mirror would stand in place of the namespaces a `decision.precedents`
   answer names in the run's record (`run_reads.served_names`).
+- **Run records.** A run is read by every viewer of the namespace, so its record names no
+  per-item decision the namespace does not hold. `run.begin` and `run.complete` leave such
+  a key out of the run's row, its report, its reflection and the audit row, whoever the
+  caller is (`private_notes.split_keys`), and `run.get` and `run.list` serve none that a
+  stored row holds unless the namespace holds a row at it that the caller reads. The coding
+  plugins send no key served with `access: "per_item"` on a close: neither their stash of
+  recalled keys nor their log of likely used ones keeps it (`runMayName`).
 - **The other reads.** They check each decision through `decision_mirror.admit`, which
   plans the namespace's per-item reads (`source_access.prepare`) and admits a decision
   only while the copy of the item it governs from is admitted for the caller, and only for
@@ -1797,6 +1804,15 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   (`id_namespace.one_reached_holder`, so a soft-deleted collection or an unverified grant
   refuses) and admits the row, else answers missing. `namespace_for_id` itself is
   unchanged, so an update, verify or review by id answers a mirror decision as missing.
+- **Sensitive reads.** The `memory.sensitive_read` row of a read of a `high` per-item
+  decision by key, by id or through its history is filed under the collection, and its
+  `row_labels` names the item it governs from (`audit_label.item_entry`). `audit.list`,
+  `erasure.export`, a namespace snapshot's audit tail and the audit chain of
+  `memory.lineage` serve the row only to a caller that item's current list admits, on
+  its own read under no audience, as the decision is read, so a viewer of the collection
+  the list leaves out is served neither the row nor the decision's key or id. A page of
+  `audit.list` is still paged by the rows it read, such a row among them, as the paging
+  rule of [audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows) says.
 - **Lists.** A list reads the collection's page, then at most twice its `limit` (1,000 at
   most) of the mirror's decisions that match the same filters, from the position its
   `mirror_cursor` carries, admits them in one batch and merges them newest first, the

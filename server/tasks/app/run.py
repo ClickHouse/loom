@@ -46,6 +46,8 @@ from server.identity.app.request_scope import request_narrowed, request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.knowledge.app.readable import readable_namespaces
 from server.memory.app import (
+    decision_mirror,
+    key_holders,
     private_echo,
     private_notes,
     run_feedback,
@@ -501,6 +503,22 @@ async def _recalled_keys(ch: Any, org: str, ns: str, run_id: str) -> list[str] |
     if not settings.search_trace_log_enabled:
         return None
     return await runs_store.traced_recall_keys(ch, org, ns, run_id)
+
+
+async def _hide_item_keys(runs: list[RunRow], org: str, namespace: str) -> None:
+    """Drop from the recalled keys each of `runs` stores every per-item decision's key
+    (`decision_mirror.is_item_key`) at which the namespace holds no row the caller reads:
+    such a decision is in the namespace's mirror, served only to the people its item's list
+    admits. A begin and a close leave such a key out (`private_notes.split_keys`); a read
+    holds to the same rule whatever a row holds. No such key, no read."""
+    stored = [_key_list(run.metadata, RECALLED) for run in runs]
+    items = {k for keys in stored for k in keys if decision_mirror.is_item_key(k)}
+    if not items:
+        return
+    hidden = items - await key_holders.keys_held(org, namespace, list(items))
+    for run, keys in zip(runs, stored, strict=True):
+        if hidden.intersection(keys):
+            run.metadata[RECALLED] = [k for k in keys if k not in hidden]
 
 
 def _run_in_scope(run: RunLedgerRow) -> bool:
@@ -1308,7 +1326,8 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
     from server.tasks.app import run_progress  # run_progress imports this module
 
     # The run's row, its reflection and its credit are the team's to read: they name the
-    # team's memories, and no key that may be a person's private note.
+    # team's memories, and no key that may be a person's private note or a per-item
+    # decision of the team's mirror.
     _drop_unlisted_recall(input)
     whose = await private_notes.split_keys(
         "run.complete", input.org, input.namespace, _named_keys(input)
@@ -2238,6 +2257,7 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     (existing,) = await per_item.lines_as_read(input.org, [existing], per_item.RUN_TEXT)
     run = _row_to_model(existing)
     await hide_store_writes([run], input.org, input.namespace)
+    await _hide_item_keys([run], input.org, input.namespace)
     # run.get is refused to narrowed tokens (in neither SCOPED_OPS nor NARROW_SAFE_OPS),
     # so it always reads the whole namespace.
     written, observations, recalled, story, signals = await asyncio.gather(
@@ -2540,6 +2560,8 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     read = await per_item.lines_as_read(input.org, rows, per_item.RUN_TEXT, shown=shown)
     runs = [_row_to_model(r) for r in read]
     await hide_store_writes(runs, input.org, input.namespace)
+    if shown is None or "metadata" in shown:
+        await _hide_item_keys(runs, input.org, input.namespace)
     project_rows(runs, RunRow, input.fields, always=_RUN_LIST_ALWAYS)
     out = RunListOutput(runs=runs, total=total, coverage=coverage)
     await _list_private_signals(input, out)

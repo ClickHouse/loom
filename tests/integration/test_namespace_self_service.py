@@ -50,7 +50,6 @@ def _signup_or_skip(url: str, namespace: str) -> dict:
         "namespace": namespace,
         "email": f"{namespace}@self-service.local",
         "password": "test-pass-12345",
-        "ttl_days": 1,
     }
     r = _post(url, "/v1/auth/self-signup", body)
     if r.status_code == 404:
@@ -74,7 +73,6 @@ async def test_self_signup_refuses_collision(control_plane_url) -> None:
             "namespace": name,
             "email": f"first-{name}@x.test",
             "password": "test-pass-12345",
-            "ttl_days": 1,
         },
     )
     if first.status_code == 404:
@@ -88,7 +86,6 @@ async def test_self_signup_refuses_collision(control_plane_url) -> None:
             "namespace": name,
             "email": f"second-{name}@x.test",
             "password": "test-pass-12345",
-            "ttl_days": 1,
         },
     )
     assert second.status_code == 409, second.text

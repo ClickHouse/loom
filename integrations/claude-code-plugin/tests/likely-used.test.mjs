@@ -181,6 +181,30 @@ test("the notes a Loom tool answered count, a private one's too, and another nam
     assert.deepEqual(likelyUsed(SESSION), ["ch-port", "mine"]);
   }));
 
+test("a per-item decision a Loom tool answered never counts: a viewer its item's list leaves out reads the run", (t) =>
+  inSession(t, (later) => {
+    const decision = { memory_key: "decision:ci~864218edc82090a5", access: "per_item" };
+    const memory = {
+      results: [
+        { memory_key: "ch-port", content_excerpt: "Start it with `make ch-up`." },
+        { ...decision, content_excerpt: "Pin it with `make ch-pin`." },
+      ],
+    };
+    const search = { tool_name: "mcp__plugin_loom_loom__loom_search", tool_input: { query: "clickhouse" } };
+    noteAgentCall({ ...bash(""), ...search, tool_response: { structuredContent: { memory } }, duration_ms: 40 });
+    const freeze = { memory_key: "decision:deploy~80f1aa386b833097", access: "per_item", found: true };
+    noteAgentCall({
+      ...bash(""),
+      tool_name: "mcp__plugin_loom_loom__loom_memory_get",
+      tool_input: { memory_key: freeze.memory_key },
+      tool_response: { ...freeze, value: "Freeze with `make deploy-freeze`." },
+      duration_ms: 40,
+    });
+    later();
+    noteAgentCall(bash("make ch-up && make ch-pin && make deploy-freeze"));
+    assert.deepEqual(likelyUsed(SESSION), ["ch-port"]);
+  }));
+
 test("a log in any order gives the same keys, and holds no text", (t) =>
   inSession(t, (later) => {
     noteSpoken(SESSION, "run make migrate");

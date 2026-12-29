@@ -206,13 +206,13 @@ class Result:
 
 
 async def adjust(shards: Sequence[int] | None = None) -> Result:
-    """One daily pass over `shards`, every registered content shard by default."""
+    """One daily pass over `shards`, every content shard no restore replaced by default."""
     result = Result()
     refused = await org_registry.work_refused()
     if refused is None:
         return result
     if shards is None:
-        shards = sorted((await content_directory.registry()).shards)
+        shards = await content_directory.serving_shards()
     for shard in shards:
         pass_context.check_stop()
         try:
