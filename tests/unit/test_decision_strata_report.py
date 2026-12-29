@@ -1346,7 +1346,6 @@ def _real_checks(
     opened: set[tuple[str, str]],
     unread: bool = False,
     fails: int = 0,
-    moved: bool = False,
 ) -> _Checks:
     """The report's real checks of the per-item copies and decisions
     (`decision_mirror.counting_plan`, `counted_copies`, `decision_sample.per_item_on_items`)
@@ -1355,8 +1354,7 @@ def _real_checks(
     a plan (its read failed when `unread`) and a check that admits the copies of `opened`
     and whose read fails at its `fails`th call (none at 0). The check runs its own reads as
     private work (`source_documents.admitted_copies`), so what it is handed is the plan
-    alone. `moved`: a move copied `decision:k1` into the namespace and the mirror's copy
-    waits for its purge, so the namespace's edges also hold the copied edge on COPY."""
+    alone."""
     from server.core import per_item_scope
     from server.core.diagnostics import codes_only
 
@@ -1375,12 +1373,12 @@ def _real_checks(
     ) -> list[dict[str, Any]]:
         [ns] = namespaces
         seen.reads.append(("edges", ns, codes_only()))
-        held = [(MIRROR, COPY, "decision:k1")] if ns == MIRROR or moved else []
-        held += [] if ns == MIRROR else [(NS, "doc://m1", "decision:own")]
+        doc = MIRROR if ns == MIRROR else NS
+        uri = COPY if ns == MIRROR else "doc://m1"
+        key = "decision:k1" if ns == MIRROR else "decision:own"
         return [
             {"namespace": ns, "memory_key": key, "doc_namespace": doc, "source_uri": uri,
-             "quotes": quote}
-            for doc, uri, key in held
+             "quotes": quote},
         ]  # fmt: skip
 
     def record(key: str, body: dict[str, str]) -> Any:
@@ -1470,9 +1468,21 @@ async def test_a_moved_decision_read_from_both_stores_counts_once_through_the_re
     edge a move copied there, and the mirror's read both count the decision: the answer
     would add it as a per-item decision though the namespace holds it."""
     _per_item_task(world)
-    _real_checks(
-        monkeypatch, governing=GOVERNING, opened={(MIRROR, COPY), (MIRROR, GOVERNING)}, moved=True
-    )
+    _real_checks(monkeypatch, governing=GOVERNING, opened={(MIRROR, COPY), (MIRROR, GOVERNING)})
+    edges_on_items = decision_sample.edges_on_items
+
+    async def with_the_copy(
+        org: str, namespaces: Sequence[str], items: Sequence[Any]
+    ) -> list[dict[str, Any]]:
+        """The namespace's edges also hold the edge the move copied, which keeps the
+        mirror's document."""
+        rows = await edges_on_items(org, namespaces, items)
+        if list(namespaces) == [NS]:
+            [mirrored] = await edges_on_items(org, [MIRROR], items)
+            rows.append({**mirrored, "namespace": NS})
+        return rows
+
+    monkeypatch.setattr(decision_sample, "edges_on_items", with_the_copy)
 
     out = await app.handle_decision_sample(_input("report"))
     recall = out.figures["document"].decision_recall

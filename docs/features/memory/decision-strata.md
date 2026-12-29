@@ -280,6 +280,14 @@ precision sample. A person a gold span marks, such as the owner `owner_recall` c
 is read from the item's text as two labels' names are, so none is read from a hidden
 passage.
 
+A decision a widening moves from the namespace's mirror into the namespace is held in
+both, under one key, from its copy until the mirror's copy is purged
+([path changes](../../architecture/decision-lineage.md#path-changes)). It is matched once,
+as the namespace's decision, as a draw takes it: the stored report reads the namespace's
+decisions alone, and a report's answer adds no per-item decision
+([per-item items](#per-item-items)) at a key the namespace's read holds, so
+`per_item_counted` does not count it.
+
 A figure is `pass`, `fail` (below the gate) or `too_few`. A figure over fewer than 30
 items, none included, reads `too_few` and never fails, so a fresh task, or an origin with
 no reviews or settled labels, is below nothing. `below_gate` lists the origins with a
@@ -341,13 +349,6 @@ decision read, a per-item item's gold would read as missed. A per-item item draw
 another mirror is not added either. A draw takes the per-item documents of every live
 mirror in each state, so their items count in no figure until the namespace has one live
 mirror again.
-
-A decision a widening moves from the mirror into the namespace is held in both, under one
-key, from its copy until the mirror's copy is purged
-([path changes](../../architecture/decision-lineage.md#path-changes)). It counts once, as
-the namespace's decision, as a draw takes it: the stored report reads the namespace's
-decisions alone, and the answer adds no per-item decision at a key the namespace's read
-holds, so `per_item_counted` does not count it.
 
 ## From a terminal
 
