@@ -27439,8 +27439,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       due stamp the card no longer needs: the same assignment sent again by a bot, a
       service account or an agent over MCP is applied and keeps the stamp, as does their
       switch of the source to `mirrored`, where the stamp withholds nothing, so their
-      switch back to namespace access finds the source withheld (`_unneeded_cleared`);
-      N-1 clears the stamp on each of those calls. N's access rule states in
+      switch back to namespace access finds the source withheld (`_unneeded_cleared`); N-1
+      clears the stamp on each of those calls. N's access rule states in
       `acknowledgement_needed`, which N-1 leaves out, whether the source needs the
       acknowledgement as it stands, its card counted, and N's source card names the
       declaration of `none` again, in place of Renew in its banner, only for a due source
