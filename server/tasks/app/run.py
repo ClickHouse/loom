@@ -1966,15 +1966,37 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
     if to_write:
         await runs_store.insert_runs(ch, to_write)
     # Reapply the policy even on an unchanged grade so a newly enabled rule can act.
-    decided = await _policy_apart(input.org, input.namespace, sorted(counted), ch)
+    keys = sorted(counted)
+    label = await _grader_scope(input.org, input.namespace) if keys else None
+    decided = await _policy_apart(input.org, input.namespace, keys, ch)
     return RunGradeOutput(
         graded=len(to_write),
         run_ids=[str(r["run_id"]) for r in to_write],
         skipped_active=skipped_active,
         unchanged=unchanged,
         memories_counted=len(counted),
-        proposals_decided=await _decisions_served(input.org, input.namespace, decided),
+        proposals_decided=_decisions_served(decided, label),
     )
+
+
+async def _grader_scope(org: str, namespace: str) -> label_scope.LabelScope | None:
+    """The caller's label scope over `namespace`, which narrows the answer's decisions
+    (`_decisions_served`), read before the rules run and whatever they find: the request's
+    memo of it (`namespace_labels.scope_memo`) then answers the rules' own read, so
+    whether the request is marked unverified does not depend on a hidden proposal waiting
+    at a graded key. Read as private work, as the rules run (`_policy_apart`). None when
+    it cannot be read; that, or a scope that rests on a grant check that could not be
+    verified, marks the request unverified."""
+    try:
+        with private_work():
+            label, unverified = await noting_unverified(label_scope.scope(org, [namespace]))
+    except Exception as e:  # noqa: BLE001 — the grade landed; an unread label scope names no decision
+        log.warning("run.grade: label scope of %s unread: %s", namespace, e)
+        note_answered_unverified()
+        return None
+    if unverified:
+        note_answered_unverified()
+    return label
 
 
 async def _policy_apart(org: str, namespace: str, keys: list[str], ch: Any) -> list[PolicyDecision]:
@@ -1982,24 +2004,29 @@ async def _policy_apart(org: str, namespace: str, keys: list[str], ch: Any) -> l
     request. The rules decide for the namespace whatever the grader reads, and any writer
     grades, so nothing of their work tells the caller of a row it is not served. They run
     as private work: their statements count in no part of `Server-Timing` or of the
-    request's ledger row. The rows they decide are noted for no audit or ledger row of the
-    request (`audit_label.unnoted`); the decisions' own audit rows carry their rows' labels
-    (`proposals._audit_decisions`). Their `degraded` notes stay off the answer and are
-    logged here. A check they could not verify still marks the request unverified, and a
-    failure is logged: the grade landed, and the next grade applies the rules again."""
+    request's ledger row, and their log lines are dropped. The rows they decide are noted
+    for no audit or ledger row of the request (`audit_label.unnoted`); the decisions' own
+    audit rows carry their rows' labels (`proposals._audit_decisions`). Their `degraded`
+    notes stay off the answer and are logged once the private work ends, and so is a
+    failure, caught inside the read `noting_unverified` hears so that a check they could
+    not verify before it still marks the request unverified: the grade landed, and the
+    next grade applies the rules again."""
     from server.memory.app import proposals as _proposals
 
     if not keys:
         return []
-    notes: list[Any] = []
-    decided: list[PolicyDecision] = []
-    unverified = False
-    try:
-        with degradations.scoped() as notes, audit_label.unnoted(), private_work():
-            decided, unverified = await noting_unverified(
-                _proposals.apply_policy(org, namespace, keys, ch=ch)
-            )
-    except Exception as e:  # noqa: BLE001 — the grade landed; the policy retries on the next
+    failed: list[Exception] = []
+
+    async def rules() -> list[PolicyDecision]:
+        try:
+            return await _proposals.apply_policy(org, namespace, keys, ch=ch)
+        except Exception as e:  # noqa: BLE001 — the grade landed; the policy retries on the next
+            failed.append(e)
+            return []
+
+    with degradations.scoped() as notes, audit_label.unnoted(), private_work():
+        decided, unverified = await noting_unverified(rules())
+    for e in failed:
         log.warning("run.grade: proposal policy failed for %s: %s", namespace, e)
     if noted := [n for n in notes if isinstance(n, str)]:
         log.warning("run.grade: proposal policy of %s degraded: %s", namespace, noted)
@@ -2008,27 +2035,16 @@ async def _policy_apart(org: str, namespace: str, keys: list[str], ch: Any) -> l
     return decided
 
 
-async def _decisions_served(
-    org: str, namespace: str, decided: Sequence[PolicyDecision]
+def _decisions_served(
+    decided: Sequence[PolicyDecision], label: label_scope.LabelScope | None
 ) -> list[RunGradeProposal]:
-    """The decisions of `decided` whose row the caller's label scope admits
-    (`label_scope.admits`): a decision on a row the caller is not served is left out, with
-    its key and counts. The scope is resolved as private work, as the rules ran
-    (`_policy_apart`). A scope that cannot be read leaves out every decision, and one that
-    rests on a grant check that could not be verified leaves out the rows it hides; either
-    marks the request unverified. A labelled row the answer names is noted
-    (`audit_label.note`), as a read that serves it would note it."""
-    if not decided:
+    """The decisions of `decided` whose row the caller's label scope `label` admits
+    (`label_scope.admits`, `_grader_scope`): a decision on a row the caller is not served
+    is left out, with its key and counts, and every decision when the scope could not be
+    read (None). A labelled row the answer names is noted (`audit_label.note`), as a read
+    that serves it would note it."""
+    if label is None:
         return []
-    try:
-        with private_work():
-            label, unverified = await noting_unverified(label_scope.scope(org, [namespace]))
-    except Exception as e:  # noqa: BLE001 — the grade landed; an unread label scope names none
-        log.warning("run.grade: label scope of %s unread: %s", namespace, e)
-        note_answered_unverified()
-        return []
-    if unverified:
-        note_answered_unverified()
     served = [d for d in decided if label_scope.admits(d.row, label)]
     for d in served:
         audit_label.note(d.row)

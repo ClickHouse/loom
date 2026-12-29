@@ -176,7 +176,8 @@ async def policy_for(
     org: str, namespace: str, *, ch: Any = None, fresh: bool = False
 ) -> ProposalPolicy:
     """The namespace's policy, cached a minute per process (`fresh` skips the
-    cache: a decision path reads the owner's current rule)."""
+    cache: a decision path reads the owner's current rule). One that cannot be read reads
+    as manual, and `degraded` says so."""
     key = (org, namespace)
     hit = _POLICY_CACHE.get(key)
     now = time.monotonic()
@@ -203,6 +204,7 @@ async def policy_for(
                 )
     except Exception as e:  # noqa: BLE001 — unreadable reads as manual
         log.warning("proposals: policy read failed for %s/%s: %s", org, namespace, e)
+        degradations.partial("memory", "proposal_policy_unread", error_kind(e))
         return ProposalPolicy()
     policy = parse_policy((row or {}).get("proposal_policy"))
     _POLICY_CACHE.put(key, (now, policy), before)
@@ -1090,7 +1092,8 @@ async def _surface_conflicts(org: str, landed: list[tuple[Any, list[str]]]) -> N
     contradicts others: its row landed `conflicted` (see `decide`), and each peer it
     flags (`landed`: the row and those peers' ids) is flagged and cross-linked the way
     `mark_peers_conflicted` does. A peer that is neither live nor waiting is left as it
-    is: a retired row is never flagged back to `conflicted`."""
+    is: a retired row is never flagged back to `conflicted`. Peers that could not be
+    flagged stay as they are, and `degraded` says so."""
     import server.memory.store as memory_repo
 
     def _flag(new_id: str) -> Any:
@@ -1127,6 +1130,7 @@ async def _surface_conflicts(org: str, landed: list[tuple[Any, list[str]]]) -> N
             await _mark(row, peers)
         except Exception as e:  # noqa: BLE001 — the decision already landed
             log.warning("proposals: conflict surfacing failed for %s: %s", row.memory_key, e)
+            degradations.partial("memory", "conflict_peers_unflagged", error_kind(e))
 
 
 async def _retire_replaced(org: str, namespace: str, kept: list[tuple[Any, list[Any]]]) -> None:

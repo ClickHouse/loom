@@ -794,20 +794,25 @@ may read changes no rejection or publication. `run.grade` takes any writer, so t
 run apart from the grading request (`run._policy_apart`), and nothing of their work tells
 the grader of a row it is not served:
 
-- They run as private work, as does the read of the grader's label scope for the answer:
-  their statements count in no part of `Server-Timing` or of the request's ledger row, and
-  a grade reads the same whether or not a hidden proposal waits at the key.
+- The grader's label scope of the namespace, which narrows the answer, is read once before
+  the rules, for every grade whose runs used a memory, and the request's memo of it
+  answers the rules' own read (`whole_rows` names the namespace by it). That read and the
+  rules run as private work: their statements count in no part of `Server-Timing` or of
+  the request's ledger row, and a grade reads the same whether or not a hidden proposal
+  waits at the key.
 - The rows they decide are noted for no audit or ledger row of the request
   (`audit_label.unnoted`). Each decision's own audit row carries its row's label
   (`audit_label.subject_field`), so a reader the label hides is not served it.
-- Their `degraded` notes are logged and kept off the answer.
+- Their `degraded` notes, such as a policy that could not be read or peers an accept could
+  not flag, and a failure that stops them, are logged once the private work ends and kept
+  off the answer. The next grade applies the rules again.
 
 `proposals_decided` names only the decisions whose row the grader's scope admits (`admits`
 on each decided row), with no key or count of the others, and notes each labelled row it
 names, as a read that serves the row notes it. A scope that cannot be read names no
 decision, and one that rests on a grant check that could not be verified leaves out the
-rows it hides; either marks the request unverified, as does a check the rules could not
-verify.
+rows it hides; either marks the request unverified whether or not the rules decided
+anything, as does a check the rules could not verify, even when they then fail.
 
 A memory search computes the scope of each namespace it reads once
 (`retrieval.label.labelled`, held as `SearchQuery.label`), and every leg renders that one
@@ -2141,8 +2146,11 @@ a read presented it under. A receipt that names its rows sets the entries itself
 `memory.set`'s, `memory.set.verdict`'s (the row and each peer it names), the
 `knowledge.upsert` row, `memory.bulk_set`'s, a revision's (`memory.update`,
 `memory.update_by_id`, and the `memory.revision` row of a Postgres commit),
-`memory.unsupersede`'s, `knowledge.restore`'s, a document's protection and hidden-text rows,
-and the `memory.sensitive_read` row of a key, version, history, evidence or chunk read or of
+`memory.unsupersede`'s, `knowledge.restore`'s, the `memory.proposal_accept`,
+`memory.proposal_reject` and `memory.proposal_reopen` rows of every decision on a proposal
+(`memory.proposal_decide`, capture review, the curator's publication and the owner's rules
+under `run.grade`), a document's protection and hidden-text rows, and the
+`memory.sensitive_read` row of a key, version, history, evidence or chunk read or of
 an export. `erasure.export` reads no shadow (every export read leaves the reserved names
 out), but it reads the label columns of the memory rows it exports, so its row carries the
 entry of each `high` row there that carries a removal. A subject whose rows carry no label
@@ -2192,7 +2200,10 @@ readers, never to more, and a request that touches many labelled rows hides no o
 audit row. The versions a keyed write or delete leaves behind without serving them to its
 caller, under the other name or hidden from it (`tombstone_unannounced`, a document's
 `_remove_unserved`), are noted for no audit row (`audit_label.unnoted`), so the caller's
-own audit row of the key or address is listed as it would be with no such version.
+own audit row of the key or address is listed as it would be with no such version. The rows
+the owner's proposal rules decide under `run.grade` are noted for none either
+(`run._policy_apart`): the grade notes only the decided rows its answer names, those its
+caller's label scope admits.
 
 `audit.list` (and the audit section of a compliance report, which pages through it), a
 namespace snapshot's audit tail, `erasure.export` and the audit chain of `memory.lineage`
