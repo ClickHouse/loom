@@ -295,6 +295,7 @@ from server.memory.app import (
     decision_orphans,
     decision_people_read,
     decision_purge,
+    decision_review_rights,
     decision_sample,
     decision_versions_read,
     declassify,
@@ -2629,6 +2630,29 @@ async def _decision_sample_rows(client: _SettingsRecorder) -> None:
     assert len(client.sent) == 2, client.sent
 
 
+async def _per_item_review_reads(client: _SettingsRecorder) -> None:
+    """Who reviews a per-item decision: the active records that name the item each
+    decision governs from, and that item's recorded participants, read for a caller who
+    does not write the collection."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("server.core.pg.enabled", lambda: False)
+        records = await decision_review_rights.records_by_id(
+            "acme", "acl-mirror", {"m-1": ("decision:k", "worker:extractor")}
+        )
+        reviewing, _ = await decision_review_rights.reviewers(
+            "acme",
+            "acl-mirror",
+            {"m-1": "chat://general/1"},
+            writes=False,
+            spellings=("ada@example.com",),
+            keys=(),
+            judge=False,
+        )
+    assert (records, reviewing) == ({}, frozenset())
+    # The records, then the participants.
+    assert len(client.sent) == 2 and "record_json" in client.sent[0][0], client.sent
+
+
 async def _decision_sample_admitted_documents(client: _SettingsRecorder) -> None:
     """Whether a decision sample lists a document item, or releases a claim on it: the
     copy-freshness read and the document admission read (`decision_strata.admitted`)."""
@@ -3276,6 +3300,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "orphaned decisions": _orphaned_decisions,
     "decision sample rows": _decision_sample_rows,
     "decision sample admitted documents": _decision_sample_admitted_documents,
+    "per-item review reads": _per_item_review_reads,
     "derived purge reads": _derived_purge_reads,
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
     # a copy a person erasure left unjudged.

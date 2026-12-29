@@ -222,6 +222,15 @@ def _ref_json(ref: PersonRef) -> str:
     )
 
 
+def owner_name_only(record: Mapping[str, Any]) -> dict[str, Any]:
+    """`record` with its owner stored as a name alone: a ref with no person keys and no
+    group, so no people tag, address or person filter reaches anyone through it."""
+    ref = _ref(record, "owner")
+    if ref is None or (not ref.keys and not ref.group):
+        return dict(record)
+    return {**record, "owner_ref": _ref_json(PersonRef(ref.name))}
+
+
 def to_record(people: People) -> dict[str, Any]:
     """The record keys of `people`: a person as its name and its ref's JSON string, a
     basis as stored, the due date in ISO form; an unset field is None, which a record write

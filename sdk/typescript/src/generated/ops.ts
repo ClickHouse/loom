@@ -7248,6 +7248,7 @@ export interface DecisionReviewOutput {
   participant?: boolean;
   reopened?: boolean;
   as_admin?: boolean;
+  review_rule?: "" | "writer" | "participant";
   stored_people?: DecisionPeopleOut | null;
 }
 
@@ -7261,7 +7262,7 @@ export interface DecisionReviewQueueInput {
   org: string;
   namespace: string;
   origin?: "meeting" | "chat" | "email" | "issue" | "document" | null;
-  kind?: "proposed_revision" | "returned" | "unconfirmed" | "people_lead" | "owner_inactive" | null;
+  kind?: "proposed_revision" | "returned" | "unconfirmed" | "people_lead" | "owner_inactive" | "owner_unadmitted" | null;
   source?: string;
   has_check_flags?: boolean | null;
   needs_evidence?: boolean | null;
@@ -7312,6 +7313,7 @@ export interface QueueRow {
   kinds?: string[];
   proposed_revision?: ProposedRevisionOut | null;
   returned?: ReturnedOut | null;
+  access?: "" | "per_item";
 }
 
 export interface QueueItem {
@@ -7377,6 +7379,8 @@ export interface DecisionReviewQueueOutput {
   total: number;
   participant_items: number;
   older_total?: number;
+  no_reviewer_count?: number;
+  no_reviewer_capped?: boolean;
   next_cursor?: string;
   degraded?: string[];
 }
@@ -17758,7 +17762,7 @@ export interface KnowledgeSourceWorkerCounts {
   mailbox_refused?: number;
   /** Email threads of a mirrored source not stored because their access list names more than addresses, or hashes otherwise than the mailbox's latest member report… */
   access_mismatch?: number;
-  /** Email threads of a mirrored source not stored because no complete member report of their mailbox is stored yet: each is sent again at the next pass. */
+  /** Email threads of a mirrored source not stored because their mailbox's latest member report is missing or was of an incomplete listing, or not sent because the… */
   mailbox_members_unknown?: number;
   /** Email threads of a mirrored source not stored because their access list is past LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES, which is never truncated: to store them… */
   acl_too_large?: number;
@@ -17994,7 +17998,7 @@ export interface KnowledgeSourceWorkerCommitInput {
   dropped_elements?: Record<string, number>;
   /** With `done`, of a mail source, to a server that lists `mail_sources`: the evidence of every mailbox the worker's mapping names, those the claim withheld… */
   mailbox_evidence?: KnowledgeSourceWorkerMailboxEvidence[] | null;
-  /** With `done`, of a mail source, to a server that lists `mail_terms`: what the worker's listing of each mailbox's delegates or members found. A mirrored mail… */
+  /** With `done`, of a mail source, to a server that lists `mail_terms`: what the worker's listing of each mailbox's delegates or members found, in place of the… */
   mailbox_members?: KnowledgeSourceWorkerMailboxMembers[] | null;
   /** The upstream's estimate of the documents the turn's listing names, when it gives one; null keeps the turn's last. */
   total_estimate?: number | null;

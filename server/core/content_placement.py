@@ -231,7 +231,9 @@ async def _found(placed: Mapping[str, Entry]) -> dict[str, Placed | None]:
             by_shard.setdefault((shard_id, entry.org_id), []).append(entry)
     found: dict[str, Placed | None] = {name: None for name in placed}
     for (shard_id, org_id), entries in by_shard.items():
-        read = await rows(await search_client(shard_id), org_id, [e.ns_id for e in entries])
+        ns_ids = [e.ns_id for e in entries]
+        with ch.namespaces_tag(ns_ids):
+            read = await rows(await search_client(shard_id), org_id, ns_ids)
         for e in entries:
             # A namespace spread over shards: its newest row decides.
             row = read.get(e.ns_id)

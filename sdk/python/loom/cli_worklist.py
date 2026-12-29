@@ -55,10 +55,11 @@ prints after its key whether the document it cites changed (`source_changed`) or
 (`source_gone`). Anything else that waits prints its reference first, which is what the
 kind's command takes; then its label when that says more, its state or, for a kind that
 counts, `N open` (an entity kind's open suggestions, or under `decision_owner_inactive` the
-person's open decisions, under `decision_orphaned` the collection's orphaned decisions and
-under `kept_person_inactive`, on the person's first row, the memories kept for the person;
-`at least N open` when the server stopped counting at its cap), what it names with the
-agent of a memory, for how long it has waited, and its steward. Under each row of
+person's open decisions, under `decision_orphaned` the collection's orphaned decisions,
+under `decision_owner_unadmitted` the private decisions whose owner can no longer read them
+and under `kept_person_inactive`, on the person's first row, the memories kept for the
+person; `at least N open` when the server stopped counting at its cap), what it names with
+the agent of a memory, for how long it has waited, and its steward. Under each row of
 `label_item_gone` and `kept_person_inactive` a `settle:` line is the
 `loom call memory.delete_unreadable` that deletes that memory by its id, printed as the
 kind's command is.
@@ -153,6 +154,10 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
     "decision_owner_inactive": (
         "review list --kind owner_inactive --namespace {ns}",
         "it lists the decisions whose owner left, every departed owner's",
+    ),
+    "decision_owner_unadmitted": (
+        "review list --kind owner_unadmitted --namespace {ns}",
+        "it lists the private decisions whose owner can no longer read them",
     ),
     "decision_orphaned": (
         "review purge-orphaned --namespace {ns}",

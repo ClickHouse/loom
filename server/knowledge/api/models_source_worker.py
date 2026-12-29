@@ -248,9 +248,12 @@ class KnowledgeSourceWorkerClaimInput(BaseModel):
         description=f"What this worker runs of the turn protocol, at most {FEATURES_MAX} "
         "short lower-case words: `qualify_canary` puts the access probe a qualification "
         "turn names; `qualify_revision` qualifies a revision of a source's spec it holds "
-        "beside the assigned one; `mail_members` reports each mailbox's members and sends "
-        "each thread of a mirrored mail source with them, and the server holds the thread's "
-        "list to that report. A word this server does not know is ignored.",
+        "beside the assigned one; `mail_members` reports each mailbox's members in the "
+        "last commit and sends each thread of a mirrored mail source with its mailbox's "
+        "list once the claim answers `mail_terms`. While every live process runs the member "
+        "check, a mirrored mail source's thread of a turn whose claim listed `mail_members` "
+        "is written only when its list hashes to its mailbox's latest report, when that "
+        "listing was complete. A word this server does not know is ignored.",
     )
     kinds: list[TurnKind] = Field(
         default=["documents"],
@@ -456,9 +459,10 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # with `enumeration_complete`. `partitions`: a put and a put_batch entry take
     # `partition` and store it, a stored copy answers it, a commit takes
     # `counts.absent_by_partition`, and the absent share is judged per partition.
-    # `mail_terms`: the last commit's `mailbox_members` is stored, a mirrored mail source's
-    # thread is written only when its list hashes to its mailbox's report, and a declared
-    # contract's terms take `outside_bodies`.
+    # `mail_terms`: the last commit's `mailbox_members` is stored; while every live process
+    # runs the member check, a mirrored mail source's thread of a turn whose claim listed
+    # `mail_members` is written only when its list hashes to its mailbox's latest report,
+    # when that listing was complete; and a declared contract's terms take `outside_bodies`.
     server_features: list[str] = Field(default_factory=list, max_length=32)
     # With `claimed` and `budget_want_rps`: the turn's share of its source's upstream budget.
     budget: KnowledgeSourceWorkerBudget | None = _share()
@@ -546,8 +550,10 @@ class KnowledgeSourceWorkerCounts(BaseModel):
     mailbox_members_unknown: int = Field(
         default=0,
         ge=0,
-        description="Email threads of a mirrored source not stored because no complete "
-        "member report of their mailbox is stored yet: each is sent again at the next pass.",
+        description="Email threads of a mirrored source not stored because their mailbox's "
+        "latest member report is missing or was of an incomplete listing, or not sent "
+        "because the turn's own listing of their mailbox was incomplete: each is sent again "
+        "at the next pass.",
     )
     acl_too_large: int = Field(
         default=0,
@@ -1093,10 +1099,12 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         None,
         max_length=500,
         description="With `done`, of a mail source, to a server that lists `mail_terms`: what "
-        "the worker's listing of each mailbox's delegates or members found. A mirrored mail "
-        "source writes a thread only when its access list hashes to its mailbox's latest "
-        "complete report; a mailbox the list leaves out reads as not complete. None reports "
-        "nothing.",
+        "the worker's listing of each mailbox's delegates or members found, in place of the "
+        "mailbox's stored report; a mailbox the list leaves out reads as not complete. On a "
+        "turn whose claim listed `mail_members`, and while every live process runs the "
+        "member check, the server writes a thread of a mirrored mail source only when its "
+        "access list hashes to its mailbox's latest report, when that listing was complete. "
+        "None reports nothing.",
     )
     total_estimate: int | None = Field(
         None,
@@ -1553,10 +1561,11 @@ class KnowledgeSourceWorkerPutOutput(BaseModel):
     # with an original or a transcript `queued`, `upload_required`, `object_mismatch`,
     # `no_extractor`, `extraction_failed` or `extractor_unavailable`, with an issue or
     # email thread's record `invalid_format`, and with an email thread's
-    # `mailbox_refused`, and of a mirrored source `mailbox_members_unknown` (no complete
-    # member report of its mailbox), `access_mismatch` (a list that names more than
-    # addresses, or hashes otherwise than that report) or `acl_too_large` (a list past
-    # the deployment's entry cap, never truncated: the thread is not stored).
+    # `mailbox_refused`, and of a mirrored source's turn whose claim listed `mail_members`:
+    # `mailbox_members_unknown` (its mailbox's latest member report is missing or was of
+    # an incomplete listing), `access_mismatch` (a list that names more than addresses,
+    # or hashes otherwise than that report) or `acl_too_large` (a list past the
+    # deployment's entry cap, never truncated: the thread is not stored).
     status: str
     # With `stored` and `unchanged`: the copy's address in the namespace, or in its mirror.
     source_uri: str = ""

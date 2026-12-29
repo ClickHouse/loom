@@ -27131,19 +27131,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       terms, which N-1's closed terms model refuses, and a commit's `mailbox_members`, each
       thread's list from its own listing of the mailbox, which N-1's commit model ignores,
       so no N-1 process would check a thread against it; below it N's worker sends neither.
-      N holds a mirrored thread's put to its mailbox's member report and answers
-      `mailbox_members_unknown`, `access_mismatch` and `acl_too_large` only past the gate,
-      since below it no worker reports members, and only on a turn whose claim lists
-      `mail_members` among its `features`, which N's worker sends and N's claim records in
-      the sync state (`mail_access.MEMBERS_TURN_KEY`); it refuses such a put 503
-      `fleet_unread` while it cannot read the live processes rather than skip the check. A
-      worker deploys apart from the servers and the gate does not count it, so an N-1
-      worker may run turns past the gate: it lists no `mail_members`, reports no members
-      and fails its turn on a put status it does not know, so N writes each of its threads
-      as below the gate, with the list its mapping's fetch names unchecked, answers a list
-      past the cap `access_missing`, and a thread written so keeps that list until N's
-      worker sends it again, when the thread changes or its list comes due. The card
-      fields `external_senders`, `sender_exclusions`, `automated_senders` and
+      N holds a mirrored thread's put to its mailbox's latest member report, when that
+      listing was complete, and answers `mailbox_members_unknown`, `access_mismatch` and
+      `acl_too_large` only past the gate, since below it no worker reports members, and
+      only on a turn whose claim listed `mail_members` among its `features`, which N's
+      worker sends and N's claim records in the sync state (`mail_access.MEMBERS_TURN_KEY`);
+      it refuses such a put 503 `fleet_unread` while it cannot read the live processes
+      rather than skip the check. A worker deploys apart from the servers and the gate does
+      not count it, so an N-1 worker may run turns past the gate. It lists no
+      `mail_members`, so N checks none of its threads and answers it none of those statuses,
+      any of which would end its turn with the last commit's error `internal`. N writes
+      each of its threads as below the gate, with the list its mapping's fetch names
+      unchecked, answers a list past the cap `access_missing`, and a thread written so keeps
+      that list until N's worker sends it again, when the thread changes or its list comes
+      due. The card fields `external_senders`, `sender_exclusions`, `automated_senders` and
       `attachment_names`, and terms that state `outside_bodies`, are taken on
       `knowledge.source.worker_assign`, its preview and `knowledge.source.update` only past
       the gate (503 `OVERLOADED`, `reason: "rollout_incomplete"`): N-1 reads the mail
@@ -27419,7 +27420,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_ask_premise_check.py` check N's side, and the mixed-version gate
       does not check this rule.
 
-1081. **The `min_reply_chars` a `live.query` refusal names** (no migration, no setting, no
+1081. **A per-item decision is reviewed only by people its item's list admits** (no
+      migration; `decision_review_rights`). N reviews a per-item decision by id, offers it to
+      an admitted writer of the collection or a person who took part in the item it governs
+      from, refuses every action `no_reviewer` when no one the list admits may review it, and
+      serves an owner the list no longer admits as a name alone. N-1 answers a review of a
+      per-item id as missing and lists no per-item decision in `decision.review_queue`, so a
+      review that lands on N-1 refuses rather than acts. N-1 does not know the queue kind
+      `owner_unadmitted`, which it refuses 422, nor the worklist kind
+      `decision_owner_unadmitted`, which it names in `unknown_kinds`: the dashboard counts it
+      as unknown and shows its line, whose button sends the kind, only from N's answer. N-1
+      sends no `review_rule`, `access`, `no_reviewer_count` or `no_reviewer_capped`, and each
+      reads as its default.
+      N-1 lists `decision_owner_inactive` to writers alone, so a reader below writer whose
+      call lands there finds it in `not_listed` with `cause: role`. An N-1 write of a per-item
+      decision stores its owner's person keys whatever the list says. N does not trust a
+      stored owner: it checks the list at every read and serves such an owner as a name alone,
+      so nothing an N-1 write stored reaches a person the list refuses through N. A rollback
+      leaves nothing behind, since N writes no new column or row.
+      `tests/unit/test_decision_review_rights.py` checks the rules and the owner on write and
+      read; the mixed-version gate does not check this rule.
+
+1082. **The `min_reply_chars` a `live.query` refusal names** (no migration, no setting, no
       wire field; `_add_fences`, `widest_times` and `_with_a_row` in
       `server/live/app/query.py`, `_size` in `server/core/read_envelope.py`, `fit_entry`
       in `server/knowledge/app/composite_run.py`). Over MCP the fence wraps a value of a
