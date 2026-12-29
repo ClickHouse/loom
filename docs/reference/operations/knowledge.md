@@ -3595,14 +3595,14 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `answer` | `str` | The answer, citing a chunk as `[source#idx]` by its document's stored address (printed form when it holds a blank, `,`, `;`, `[` or `]`), the index after the last `#`, and the calculation as `[knowledge.query#1]`; empty when it abstained. |
+| `answer` | `str` | The task's answer, citing a chunk as `[source#idx]` by its document's address as stored, the index after the last `#`, and the calculation as `[knowledge.query#1]`; empty when it abstained. |
 | `windows` | `int` | How many windows were read (one LLM map call each). |
 | `chunks_read` | `int` | How many chunks the read windows covered. |
 | `documents` | `int` | How many of the named documents had chunks to read. |
 | `reduce_rounds` | `int` | How many fold rounds merged the notes into the answer; 1 when they fit one call. |
-| `citations` | `list[str]` | Distinct citations in `answer`, in the order found, as `source#idx`, `source#a-b` or a list of them, each source as `answer` names it with the index or range after its last `#`, and `knowledge.query#1`. |
+| `citations` | `list[str]` | Distinct citations in `answer`, in the order found, as `source#idx`, `source#a-b` or a list of them, each source an address as stored with the index or range after its last `#`, and `knowledge.query#1`. |
 | `cited_chunks` | `list[_CitedChunk]` | Each chunk the kept `citations` name, once, in the order first cited: its address as stored, its revision and its locator, so a caller can open the passage the answer came from. |
-| `unsupported_citations` | `list[str]` | Citations the model wrote naming a chunk the passes did not read, an address that two of the documents read print alike, or a calculation not run; removed from `answer`. |
+| `unsupported_citations` | `list[str]` | Citations the model wrote naming a chunk the passes did not read, an address that two of the documents read print alike, an address that cannot stand in a citation, or a calculation not run; removed from `answer`. |
 | `truncated` | `bool` | True when the documents needed more than `max_windows` windows and only the first were read. |
 | `abstain` | `bool` | True when there is no answer to give; `abstain_reason` says why. |
 | `abstain_reason` | `str` | Why it abstained: `budget_capped` (over the cost cap), `llm_disabled` (LOOM_LLM_PROVIDER=none), `no_chunks` (nothing to read), `needs_clarification`, `ambiguous`, `invalid_plan` (see `clarification`) or `empty_answer`. |
