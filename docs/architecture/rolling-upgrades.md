@@ -27270,22 +27270,42 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `frontend/src/api.sessionRefresh.test.ts` check N's side; the mixed-version gate does
       not check this rule.
 
-1076. **The audit row of a per-item decision's read names the item it governs from** (no
-      migration; a stored form: a `row_labels` entry with `items`). N's
-      `memory.sensitive_read` row of a read of a per-item decision by key, by id or
-      through its history, filed under the collection, carries in `row_labels` an entry
-      of the collection's shadow with no label set and, under `items`, the mirror and the
-      address of the item the decision governs from
-      ([labels](labels.md#audit-rows-of-labelled-rows)). N's `audit.list`,
-      `erasure.export`, namespace snapshot audit tail and `memory.lineage` audit chain
-      serve that row only to a caller the item's current list admits, and never the
-      entry. N-1 writes the row with no entry, which both builds serve to every reader of
-      the collection, as N-1 serves its own rows. N-1 judges N's entry by its columns
-      alone, which no label scope admits: it serves N's row to nobody and never the entry,
-      so no reader reads on N-1 a row N refuses it, and a reader N admits finds the row on
-      N alone. A rollback leaves N's rows stored, which N-1 serves to nobody until N serves
-      again. `tests/unit/test_audit_label.py` checks both readings of the entry; the
-      mixed-version gate does not check this rule.
+1076. **The audit row of a per-item decision's read names the item it governs from, and that
+      of a write drawn from per-item reads keeps no document it cited** (no migration; a
+      stored form: a `row_labels` entry with `items`). N's `memory.sensitive_read` row of a
+      read of a per-item decision by key, by id or through its history, filed under the
+      collection, carries in `row_labels` an entry of the collection's shadow with no label
+      set and, under `items`, the mirror and `address_hmac`, a hash keyed by the root secret
+      of the address of the item the decision governs from
+      ([labels](labels.md#audit-rows-of-labelled-rows)). N's `audit.list`, `erasure.export`,
+      namespace snapshot audit tail and `memory.lineage` audit chain serve that row only to
+      a caller the decision's own check admits through the collection's live mirror while
+      the decision governs from that item, and never the entry. Until
+      `decision_gates.per_item_ready` holds, the collection has no live mirror read through
+      its items (`decision_mirror.item_mirror` answers ''), so N serves the row to nobody,
+      as it answers the decision as missing. N-1 writes the row with no entry, which both
+      builds serve to every reader of the collection, as N-1 serves its own rows. N-1 judges
+      N's entry by its columns alone, which no label scope admits: it serves N's row to
+      nobody and never the entry, so no reader reads on N-1 a row N refuses it, and a reader
+      N admits finds the row on N alone. N reads an entry that names its item by anything
+      but `address_hmac` as unreadable and serves its row to nobody. Both builds share the
+      root secret; a row written before a rotation of it, or brought by an absorb from a
+      deployment under another root secret, is served to nobody. N's audit row of a write
+      whose label carries per-item items keeps the `derived_from` references to memory keys
+      and none to a document (`knowledge:`; `labels.audited_refs`), and no N row keeps a
+      `source_resource_id` that cites a document (`audit_label.stored_subject`), the
+      transport's row of `decision.record` and `memory.move` and the decision miner's row
+      included. The row of any other write keeps every reference on both builds, and
+      labelled outputs list its cited items on both. N-1 keeps them all, and both builds
+      serve its rows to a reader the row's labels admit; a write N-1 stored from per-item
+      reads lists its cited documents in labelled outputs, which a write N stored does not.
+      A namespace snapshot's audit tail leaves out every `knowledge:` reference of
+      `derived_from` on both builds (`audit_label.without_items`); a `knowledge:`
+      `source_resource_id` of an N-1 row it leaves out on N and keeps on N-1. N-1 serves N's
+      write rows as stored. A rollback leaves N's rows stored: N-1 serves N's read rows to
+      nobody until N serves again, and N's write rows without the references N never stored.
+      `tests/unit/test_audit_label.py` checks both readings of the entry and the stored form
+      of both rows; the mixed-version gate does not check this rule.
 
 1077. **A `.eml` or `.mbox` upload is threaded into one document a thread**
       (`526_mail_upload_gate.sql`, no statement; `mail_ingest.MAIL_UPLOAD_MIGRATION`). N's
@@ -27569,6 +27589,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       changes, and a client reads either line. A rollback needs no step.
       `tests/unit/test_prompt_fence.py` checks N's side; the mixed-version gate does not
       check this rule.
+
+1083. **A review of a per-item decision stores text drawn from its own item, and a
+      correction previews with `dry_run`** (no migration;
+      `labels.refuse_drawn_from_other_items`). N stores a correction, note or reason for
+      a per-item decision in place when the reviewer's per-item reads hold only its own
+      item, and refuses text drawn from any other item 422 `derived_from_mirror` with
+      `items` and `items_total`. N-1 refuses such text from a reviewer with any per-item read
+      (`labels.refuse_drawn_from_items`), or answers the id as missing (rule 1081), so a
+      review that lands on N-1 refuses where N stores: it writes nothing, and neither
+      build stores text drawn from an item the decision's reads do not check. N-1 has no
+      `dry_run` on `decision.review` and refuses the key 422 `UNKNOWN_ARGUMENT`
+      (`arg_check.DRY_RUN_KEYS`) rather than correct for real; N echoes it
+      (`APPLIED_FIELDS`). The dashboard's editor says nothing for a refusal of its dry run
+      other than `derived_from_mirror`, so one that lands on N-1 shows nothing and the save
+      answers for itself. A rollback leaves nothing behind: N writes no new column or row,
+      and a correction it stored is a version N-1 reads.
+      `tests/unit/test_decision_review_item_text.py`, `tests/unit/test_per_item_write.py`
+      and `tests/integration/test_mined_decision_review.py` check N's half; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

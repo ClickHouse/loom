@@ -39,6 +39,7 @@ from server.knowledge.app import (
     content_restore,
     content_term_stats,
     embed_drain,
+    org_lists,
     writer_client,
 )
 from server.knowledge.app import content_writer as cw
@@ -47,6 +48,7 @@ from server.knowledge.domain import content_metering as cm
 from server.knowledge.domain.access_groups import namespace_group
 from server.knowledge.domain.content_batch import Entry, Op, Read, StoredHead
 from server.knowledge.domain.content_seal import DIRECT, doc_address
+from server.knowledge.domain.org_lists import GENERATION
 from server.knowledge.domain.segments import Segment
 from server.knowledge.store import batch_logs, content_postings, embed_queue, mirrors, shard_writes
 from server.knowledge.store import content_backups as backup_store
@@ -54,6 +56,7 @@ from server.knowledge.store import content_metering as metering_store
 from server.knowledge.store import content_restores as restore_store
 from server.knowledge.store import content_term_stats as term_stats_store
 from server.knowledge.store import content_vectors as vector_store
+from server.knowledge.store import org_lists as org_lists_store
 from server.settings import settings
 from server.workers import pass_context
 from tests.integration._content_shards import Shards, refresh_term_stats, writer_shards
@@ -408,12 +411,23 @@ async def test_a_whole_shard_comes_back_as_a_new_shard_with_every_acknowledged_w
 async def test_one_orgs_namespaces_come_back_in_place_and_no_other_org_changes(
     shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A per-org run waits out the directory caches and the longest read.
+    # A per-org run waits out the directory caches and the longest read, and the org lists'
+    # readers once it dropped a set.
     monkeypatch.setattr(settings, "acl_watermark_max_stale_seconds", 0.5)
     monkeypatch.setattr(settings, "ch_timeout_read_s", 5.0)
+    monkeypatch.setattr(org_lists, "_wait_s", lambda: 0.05)
+    # No org check runs: it drops a set under a model no namespace serves, as these are.
+    monkeypatch.setattr(org_lists, "start_check", lambda _entry: None)
     shard_id = shards.pooled[0]
     a = await directory_cases.place(unique_org("cr-org-a"), "docs", shard_id)
     b = await directory_cases.place(unique_org("cr-org-b"), "docs", shard_id)
+    # Both orgs hold an org lists' set, whose sums count members of their rows here.
+    await org_lists_store.insert(
+        [
+            org_lists_store.record_row(e.org, e.org_id, "m", 1, GENERATION, lists=1, dim=4)
+            for e in (a, b)
+        ]
+    )
     for e in (a, b):
         assert await cw.submit(e, [_write(e, FIRST, "first notes")]) == [None]
     await _backed_up(monkeypatch, shard_id)
@@ -452,6 +466,8 @@ async def test_one_orgs_namespaces_come_back_in_place_and_no_other_org_changes(
     assert await _usage(c, a) == a_usage
     assert await content_postings.documents(c, a.org_id, a.ns_id) == (2, 2)
     assert await _placed(c, a) == ("active", a.generation + 2)
+    # A's set went, since its sums may count members the restored rows lack; B's stays.
+    assert await org_lists_store.holders([a.org_id, b.org_id]) == {b.org_id}
     content_directory.clear()
     back = await content_directory.read_for_write(a.org, "docs")
     assert (back.state, back.generation, back.shards) == ("active", a.generation + 2, a.shards)

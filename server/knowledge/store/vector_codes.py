@@ -1076,6 +1076,35 @@ class LegParts:
     settings: dict[str, Any]
 
 
+def _past(params: dict[str, Any], after: Candidate | None) -> str:
+    """The scan's condition past `after`, in its order, '' from the start."""
+    if after is None:
+        return ""
+    params.update(
+        a_score=after.code,
+        a_ns=after.ns_id,
+        a_doc=after.doc_key,
+        a_version=after.content_version,
+        a_chunk=after.chunk,
+    )
+    return (
+        " AND (score < {a_score:Int64} OR (score = {a_score:Int64} "
+        "AND (ns_id, doc_key, content_version, chunk) > ({a_ns:UInt64}, "
+        "{a_doc:FixedString(16)}, {a_version:UInt64}, {a_chunk:UInt32})))"
+    )
+
+
+def _scan(models: Sequence[str], table: str, lists: str, readable: Sequence[int], past: str) -> str:
+    return (
+        "SELECT ns_id, model, hex(doc_key) AS doc_key_hex, content_version, chunk, "
+        f"{_by_model(models, _code_score)} AS score FROM {table} "
+        "WHERE org_id = {org_id:UInt64} "
+        "AND (ns_id, model) IN {slices:Array(Tuple(UInt64, String))} "
+        f"AND ({lists}) AND {readable_term(readable)}{past} "
+        "ORDER BY score DESC, ns_id, doc_key, content_version, chunk LIMIT {keep:UInt32}"
+    )
+
+
 def leg_parts(
     org_id: int,
     slices: Sequence[Slice],
@@ -1085,6 +1114,7 @@ def leg_parts(
     keep: int,
     coarse: int,
     after: Candidate | None = None,
+    org_lists: Sequence[int] | None = None,
 ) -> LegParts:
     """The vector leg over `slices` of one shard: each slice's code rows the caller's
     bitmaps admit, scored against its model's query words, the best `keep` by code score,
@@ -1092,19 +1122,30 @@ def leg_parts(
     of its best `probes` lists, chosen from its newest complete generation's `coarse` best
     coarse lists' fine centres; one that does not, every code row of its newest complete
     generation, or of the untrained list while it has none. It reads `vector_codes` and
-    `vector_centres` and no table by key. The bitmaps are the composing statement's
-    (`readable_sql`), one a namespace of `readable`, in that order."""
+    `vector_centres` and no table by key. With `org_lists`, the org's lists a whole-org
+    search picked, it reads those lists of `vector_codes_org` instead, every slice under the
+    one model of the org's set: the same scan, access test and order. The bitmaps are the
+    composing statement's (`readable_sql`), one a namespace of `readable`, in that order."""
     ns_ids = [s.ns_id for s in slices]
     if len(set(ns_ids)) < len(ns_ids):
         raise ValueError("a search reads a namespace under its serving model alone")
     models = sorted({s.model for s in slices})
-    ivf = [s for s in slices if s.probes]
     params: dict[str, Any] = {
         **_query_params(models, queries),
         "org_id": org_id,
         "slices": [(s.ns_id, s.model) for s in slices],
         "keep": keep,
     }
+    if org_lists is not None:
+        if len(models) != 1:
+            raise ValueError("an org's lists hold one model")
+        params["org_lists"] = sorted(org_lists)
+        past = _past(params, after)
+        scan = _scan(
+            models, "vector_codes_org", "list IN {org_lists:Array(UInt32)}", readable, past
+        )
+        return LegParts([], scan, params, {})
+    ivf = [s for s in slices if s.probes]
     items = [_GENS]
     # Every code row of one generation: the newest complete one of a slice that does not
     # probe, or the untrained list of a slice with none.
@@ -1129,28 +1170,8 @@ def leg_parts(
             "toUInt64(0)))"
         )
         lists.insert(0, "(ns_id, model, list) IN (SELECT ns_id, model, list FROM probed)")
-    past = ""
-    if after is not None:
-        params.update(
-            a_score=after.code,
-            a_ns=after.ns_id,
-            a_doc=after.doc_key,
-            a_version=after.content_version,
-            a_chunk=after.chunk,
-        )
-        past = (
-            " AND (score < {a_score:Int64} OR (score = {a_score:Int64} "
-            "AND (ns_id, doc_key, content_version, chunk) > ({a_ns:UInt64}, "
-            "{a_doc:FixedString(16)}, {a_version:UInt64}, {a_chunk:UInt32})))"
-        )
-    scan = (
-        "SELECT ns_id, model, hex(doc_key) AS doc_key_hex, content_version, chunk, "
-        f"{_by_model(models, _code_score)} AS score FROM vector_codes "
-        "WHERE org_id = {org_id:UInt64} "
-        "AND (ns_id, model) IN {slices:Array(Tuple(UInt64, String))} "
-        f"AND ({' OR '.join(lists)}) AND {readable_term(readable)}{past} "
-        "ORDER BY score DESC, ns_id, doc_key, content_version, chunk LIMIT {keep:UInt32}"
-    )
+    past = _past(params, after)
+    scan = _scan(models, "vector_codes", " OR ".join(lists), readable, past)
     return LegParts(items, scan, params, _each_model_alone(models))
 
 

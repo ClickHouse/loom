@@ -1,10 +1,11 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import type { DecisionCheckFlag, DecisionConfirmation, DecisionOrigin, DecisionProposedRevision } from "../api";
 import { readDecision } from "../api/decisions";
 import {
+  previewCorrection,
   reviewDecision,
   type CorrectedFields,
   type ReviewAction,
@@ -15,6 +16,7 @@ import { chipLabel, flagGroups } from "../lib/checkFlags";
 import { ORIGIN_WORDS, isDiscussion } from "../lib/decisionWords";
 import { ApiError } from "../lib/errors";
 import { refusalLine } from "../lib/errorWords";
+import { drawnFromLine } from "../lib/labelWords";
 import { navigationHref } from "../lib/state";
 import { CopyButton } from "./CopyButton";
 import { BEING_UPDATED, queueQuery, reviewNotice, waitsInQueue } from "./DecisionTrust";
@@ -65,14 +67,25 @@ const REASON_MAX = 500;
 export const RECORD_UNREAD = "Couldn't read this decision's record. Reload to try again.";
 // A review's text that the person's recent reads of restricted documents may have drawn on
 // (`derived_from_mirror`): the server's sentence names API calls, so it is said here instead.
+// A decision of a namespace is shown across it, and one mined from a restricted document to
+// the people that document's list admits, whatever the lists of the documents read admit:
+// those lists may leave out some of its readers.
 export const DRAWN_FROM_ITEMS_LINE =
-  "This text may draw on restricted documents you opened recently, which only the people on their access lists may read, while a decision and its reviews are shown across this namespace. Nothing was saved: add the text as a memory instead, which stays as restricted as those documents, or try again later.";
+  "This text may draw on restricted documents you opened recently, whose access lists may leave out some of the people this decision is shown to. Nothing was saved: add the text as a memory instead, which stays as restricted as those documents, or try again later.";
+// The same before Edit and confirm…'s save, when the correction's dry run is refused so.
+export const EDIT_DRAWN_FROM_ITEMS_NOTICE =
+  "Saving will be refused: you opened restricted documents recently whose access lists may leave out some of the people this decision is shown to, and this text may draw on them. Add the text as a memory instead, which stays as restricted as those documents, or save it later.";
 // The same for a mark's reason, which the mark itself does not need.
 export const REASON_DRAWN_FROM_ITEMS_LINE =
-  "This reason may draw on restricted documents you opened recently, which only the people on their access lists may read, while a reason is shown to the writers of this namespace. Nothing was saved: mark it wrong without a reason, add the reason as a memory instead, which stays as restricted as those documents, or try again later.";
+  "This reason may draw on restricted documents you opened recently, whose access lists may leave out some of the people this reason is shown to. Nothing was saved: mark it wrong without a reason, add the reason as a memory instead, which stays as restricted as those documents, or try again later.";
 
 /** Whether `e` refuses a review's text as drawn from restricted documents. */
-const drawnFromItems = (e: unknown) => e instanceof ApiError && e.detail.reason === "derived_from_mirror";
+const drawnFromItems = (e: unknown): e is ApiError =>
+  e instanceof ApiError && e.detail.reason === "derived_from_mirror";
+/** "Drawn from: …", the documents such a refusal names (at most `write_label_max_items`,
+ *  counted in `items_total`), only to a person every one of their lists admits. */
+const refusalDrawnFrom = (e: ApiError) =>
+  drawnFromLine(e.detail.items as string[] | undefined, e.detail.items_total as number | undefined);
 
 export interface ReviewFields {
   review_actions?: string[];
@@ -303,6 +316,9 @@ export function DecisionReviewActions({
             const r = await send("correct", { fields: changed }, true);
             return r?.stored_people ?? {};
           }}
+          onPreview={(changed, signal) =>
+            previewCorrection({ org, namespace }, memoryId, contentSha256, changed, signal)
+          }
           onRefused={onReviewed}
         />
       )}
@@ -574,7 +590,11 @@ export function linkedWords(people: ReviewedPeople, name: PersonField): string {
  *  its record holds them, read when the editor opens; Save and confirm sends only the fields
  *  changed. The category and scenario stay: a new key is a new decision. After a save that
  *  sent a person, each one sent says whether it was linked, and the editor closes on Done;
- *  `onClose(saved)` reads the decision again once something was saved. */
+ *  `onClose(saved)` reads the decision again once something was saved. The first change
+ *  sends the correction's dry run (`onPreview`) once, never at open, on a later change or on
+ *  a save, since whether the text may be stored depends on what the person read, not on the
+ *  text: a dry run refused as drawn from restricted documents says so until a save succeeds,
+ *  and any other answer says nothing. */
 function EditDialog({
   org,
   namespace,
@@ -583,6 +603,7 @@ function EditDialog({
   focusOn,
   onClose,
   onSave,
+  onPreview,
   onRefused,
 }: {
   org: string;
@@ -592,12 +613,19 @@ function EditDialog({
   focusOn?: PersonField;
   onClose: (saved: boolean) => void;
   onSave: (changed: CorrectedFields) => Promise<ReviewedPeople>;
+  onPreview: (changed: CorrectedFields, signal: AbortSignal) => Promise<ReviewResult>;
   onRefused: () => void;
 }) {
   const id = useId();
   const [was, setWas] = useState<Draft | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Set once the dry run is sent; aborted when the editor closes or a save succeeds.
+  const preview = useRef<AbortController | null>(null);
+  // The dry run refused the text as drawn from restricted documents.
+  const [notice, setNotice] = useState(false);
+  // "Drawn from: …", the documents a refusal names, only to a person every list admits.
+  const [drawnFrom, setDrawnFrom] = useState<string | null>(null);
   // The people the save stored, for the person fields it sent; null until a save.
   const [saved, setSaved] = useState<{ people: ReviewedPeople; sent: PersonField[] } | null>(null);
   useEffect(() => {
@@ -625,13 +653,35 @@ function EditDialog({
   useEffect(() => {
     if (loaded && focusOn) document.getElementById(`${id}${focusOn}`)?.focus();
   }, [loaded, focusOn, id]);
+  useEffect(() => () => preview.current?.abort(), []);
   const changed = was && draft ? changedFields(was, draft) : {};
   const nothing = Object.keys(changed).length === 0;
-  const set = (name: keyof Draft) => (value: string) => setDraft((d) => (d ? { ...d, [name]: value } : d));
+  const ask = async (first: CorrectedFields) => {
+    const stop = new AbortController();
+    preview.current = stop;
+    try {
+      await onPreview(first, stop.signal);
+    } catch (e) {
+      if (stop.signal.aborted || !drawnFromItems(e)) return; // the save answers any other refusal
+      setNotice(true);
+      setDrawnFrom(refusalDrawnFrom(e));
+    }
+  };
+  const set = (name: keyof Draft) => (value: string) => {
+    if (!was || !draft) return;
+    const next = { ...draft, [name]: value };
+    setDraft(next);
+    const first = changedFields(was, next);
+    if (preview.current === null && Object.keys(first).length > 0) void ask(first);
+  };
   const save = async () => {
     setError(null);
     try {
       const people = await onSave(changed);
+      // Saved: neither what the dry run said nor an answer still to come applies.
+      preview.current?.abort();
+      setNotice(false);
+      setDrawnFrom(null);
       const sent = (["decision_maker", "owner"] as const).filter((name) => changed[name] !== undefined);
       if (sent.length === 0) onClose(true);
       else setSaved({ people, sent });
@@ -642,7 +692,10 @@ function EditDialog({
         toast(CHANGED_LINE, "info");
         onClose(false);
         onRefused();
-      } else setError(drawnFromItems(e) ? DRAWN_FROM_ITEMS_LINE : refusalLine(e));
+      } else if (drawnFromItems(e)) {
+        setError(DRAWN_FROM_ITEMS_LINE);
+        setDrawnFrom(refusalDrawnFrom(e));
+      } else setError(refusalLine(e));
     }
   };
   const personField = (name: PeopleField, label: string) => {
@@ -703,6 +756,14 @@ function EditDialog({
     <Modal open onOpenChange={(v) => !v && onClose(saved !== null)} title="Edit and confirm" className="max-w-[600px]">
       <div className="space-y-3 text-sm">
         {error && <Alert role="alert" state="danger" text={error} />}
+        {notice && !error && (
+          <div role="status">
+            <Alert state="warning" size="small" text={EDIT_DRAWN_FROM_ITEMS_NOTICE} />
+          </div>
+        )}
+        {drawnFrom && ((notice && !error) || error === DRAWN_FROM_ITEMS_LINE) && (
+          <p className="m-0 text-xs text-text-muted break-words">{drawnFrom}</p>
+        )}
         {draft && (
           <>
             <TextAreaField
