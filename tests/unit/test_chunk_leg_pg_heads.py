@@ -21,7 +21,7 @@ from server.core import pg
 from server.core.label_scope import LabelScope
 from server.memory.domain.search_types import RowKey
 from server.memory.store import pg_memory
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, RecordedCH, ddl
 from tests.unit.test_memory_search_service import StubCH, _q
 
 
@@ -732,16 +732,24 @@ async def test_both_modes_serve_the_same_chunks(monkeypatch: pytest.MonkeyPatch)
 
 
 def _copied_turn(
-    session: str, index: int, turn: int, stored: str, *, sha: str = "a", agent: str = "bot"
+    session: str,
+    index: int,
+    turn: int,
+    stored: str,
+    *,
+    sha: str = "a",
+    stored_under: tuple[str, str, str] | None = None,
 ) -> list[str]:
-    """Evidence turn `turn`, stored under the class `stored` by `agent` and the user of
-    the fixture's chunks in `session`, and the link that says the chunk
-    `chunk:<session>:<index>`, whose text hashes to `sha` repeated, copies it."""
+    """Evidence turn `turn`, stored under the class `stored`, and the link that says the
+    chunk `chunk:<session>:<index>`, whose text hashes to `sha` repeated, copies it. The
+    turn is stored under the agent, the user and the session `stored_under`: those of
+    the fixture's chunks in `session` unless a case names others."""
     evidence_id = f"00000000-0000-0000-0000-{turn:012x}"
+    agent, user, turn_session = stored_under or ("bot", _user(session), session)
     return [
         "INSERT INTO loom.memory_evidence (evidence_id, org, namespace, agent, user_id, "
         "session_id, role, content, content_sha256, source_class) VALUES "
-        f"('{evidence_id}', '{_ORG}', '{_NS}', '{agent}', '{_user(session)}', '{session}', "
+        f"('{evidence_id}', '{_ORG}', '{_NS}', '{agent}', '{user}', '{turn_session}', "
         f"'user', 'said', '', '{stored}')",
         "INSERT INTO loom.memory_chunk_sources (org, namespace, session_id, chunk_index, "
         "content_sha256, memory_key, evidence_id) VALUES "
@@ -840,52 +848,71 @@ async def test_an_external_turn_holds_each_unclassed_chunk_of_its_session_and_in
     assert [bool(r.get("parent_unattested_external")) for r in judged] == [True, False]
 
 
-def _unclassed_row(session: str, index: int, *, agent: str = "bot") -> dict[str, Any]:
-    """A chunk row without a class as the leg reads it, written by `agent` and the user
-    of the fixture's chunks in `session`."""
+def _unclassed_row(session: str, index: int, *, user: str | None = None) -> dict[str, Any]:
+    """A chunk row without a class as the leg reads it, written by the agent `bot` and
+    `user`: the user of the fixture's chunks in `session` unless a case names another."""
     return {
         "memory_key": f"chunk:{session}:{index}",
         "namespace": _NS,
-        "agent": agent,
-        "user_id": _user(session),
+        "agent": "bot",
+        "user_id": _user(session) if user is None else user,
         "parent_classes": [],
     }
 
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_a_turn_is_read_under_the_writer_of_the_chunk_s_row() -> None:
+@pytest.mark.parametrize("stored", ["external", "extracted"])
+@pytest.mark.parametrize(
+    ("stored_under", "row_user", "reads"),
+    [
+        (("bot", "u", "s9"), "u", 1),
+        (("other", "u", "s9"), "u", 2),
+        (("bot", "u", "s9:1"), "u", 2),
+        (("bot", "u", "s9"), "-", 2),
+    ],
+    ids=["its_row_s_writer", "another_agent", "a_longer_session", "a_row_under_no_user"],
+)
+async def test_a_turn_not_stored_under_its_chunk_s_row_is_read_by_its_id(
+    stored_under: tuple[str, str, str], row_user: str, reads: int, stored: str
+) -> None:
     """A capture stores a chunk and the turns it copies under one agent, user and
-    session, so the read of a chunk's turns names the writer of its row. The link at
-    `chunk:s9:0` names an `external` turn stored by `other`: the row `bot` wrote there
-    is served, and the row `other` wrote is held. The memo of one ask keeps the two
-    apart, so the read's second pass over the same rows asks nothing and answers alike.
-    Fails when a turn of another writer holds a row, when one writer's answer is
-    reused for the other, or when the second pass reads again."""
+    session, so the turns of `chunk:s9:0` are first read under the writer of its row:
+    one statement when the turn is stored there. A turn stored elsewhere is not found
+    by it and is read once more, by its id: a turn another agent's request linked at
+    the same session and index, and the turns of a chunk a retry on a build without
+    the column cut again, which stored the chunk under the first field of its session
+    (`s9` for `s9:1`) and under no user when its turns had several. Either way the
+    chunk is held when the turn stores `external` and served when it stores
+    `extracted`, and a second pass of the same ask reads nothing. Fails when a chunk
+    whose turn is stored under another writer or session than its row is served though
+    the turn is `external`, or when a chunk whose turns are all under its row's writer
+    costs the read by id."""
     from server.memory.domain import probation
     from server.memory.store import lookups
 
-    ch = LocalCH(
+    ch = RecordedCH(
         ddl("memory_chunk_sources"),
         ddl("memory_evidence"),
-        *_copied_turn("s9", 0, 1, "external", agent="other"),
+        *_copied_turn("s9", 0, 1, stored, stored_under=stored_under),
     )
+    held = stored == "external"
     with probation.holding_out(True):
         for _ in range(2):
-            rows = [_unclassed_row("s9", 0), _unclassed_row("s9", 0, agent="other")]
+            rows = [_unclassed_row("s9", 0, user=row_user)]
             judged = await lookups.held_by_copied_turns(rows, org=_ORG, namespace=_NS, ch=ch)
-            assert [bool(r.get("parent_unattested_external")) for r in judged] == [False, True]
-        assert probation.copied_turn_holds() == {
-            (_NS, "bot", "u", "s9", 0): False,
-            (_NS, "other", "u", "s9", 0): True,
-        }
+            assert [bool(r.get("parent_unattested_external")) for r in judged] == [held]
+        assert probation.copied_turn_holds() == {(_NS, "s9", 0): held}
+    assert len(ch.answers) == reads
+    assert ["writers" in params for _sql, params, _rows in ch.answers] == [True, False][:reads]
 
 
 @pytest.mark.asyncio
 async def test_a_chunk_row_that_names_no_writer_fails_the_read_of_its_turns() -> None:
     """The read of a chunk's turns is keyed on the writer of its row. A row that carries
-    none would be read under no writer and served as not held, so it fails the read,
-    and the leg drops the rows the read was for. Fails when such a row is classed."""
+    none would be read under no writer and served as not held, so it fails the read, and
+    its caller serves none of the rows the read was for or holds them. Fails when such a
+    row is classed."""
     from server.memory.domain import probation
     from server.memory.store import lookups
 
@@ -896,7 +923,8 @@ async def test_a_chunk_row_that_names_no_writer_fails_the_read_of_its_turns() ->
 
 class _CopiedTurnsCH(StubCH):
     """A `StubCH` that answers the read of the turns chunks copy with `external`, the
-    chunks that copy an `external` turn, or fails it when `external` is None."""
+    chunks that copy an `external` turn stored under the writer of their row, or fails
+    it when `external` is None."""
 
     def __init__(self, external: list[tuple[str, int]] | None) -> None:
         super().__init__()
@@ -910,7 +938,14 @@ class _CopiedTurnsCH(StubCH):
         if self.external is None:
             raise RuntimeError("down")
         return [
-            {"namespace": "ns", "session_id": session, "chunk_index": index}
+            {
+                "namespace": "ns",
+                "session_id": session,
+                "chunk_index": index,
+                "held": 1,
+                "links": 1,
+                "found": 1,
+            }
             for session, index in self.external
         ]
 

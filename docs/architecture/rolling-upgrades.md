@@ -26373,11 +26373,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       also when its memory has a live row, where N-1 reads no turn; N holds it when either
       read does, and one ask reads those turns once for a chunk. N reads them under the
       agent, the user and the session of the chunk's own row, where its capture stored
-      them, and N-1 by their ids alone, so an `external` turn another agent or user stored
-      holds a chunk whose link names it on N-1 and not on N. So while both builds serve,
-      the same question can be answered from a chunk on N-1 that N holds, and from a chunk
-      on N that N-1 holds for a link another request wrote: one of Loom's own class, or
-      one without a class whose link names another writer's turn. With stored answers on
+      them. A chunk with a turn that read did not find, and that it does not hold, N reads
+      once more by the ids of its turns alone, as N-1 reads every such chunk: a link of it
+      names a turn another writer's request stored, or N-1's retry of a failed chunk write
+      cut it again, which stores a chunk under the text of its session before the first
+      colon and under no user when its turns had several. So N holds every chunk without a
+      class that N-1 holds by its turns. While both builds serve, the same question can be
+      answered from a chunk on N-1 that N holds, and from a chunk of Loom's own class on N
+      that N-1 holds for a link another request wrote. With stored answers on
       (`LOOM_MEMORY_ASK_PRECEDENTS`, off by default), an answer an earlier build stored
       from a chunk N holds is still served by the lookup that runs before retrieval until
       a write to its namespace or its age

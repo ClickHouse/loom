@@ -239,15 +239,55 @@ async def with_parent_classes(
     return await held_by_copied_turns(out, org=org, namespace=namespace, ch=ch)
 
 
-# The chunks among `{chunks}`, those whose own row stores no class, that copy a turn whose
-# evidence row stores the class memory.ask's probation holds. A link names its chunk by
+# The chunks among `{chunks}`, those whose own row stores no class, each with what the
+# read found of the turns its links name: whether the evidence row of one of them stores
+# the class memory.ask's probation holds (`held`), how many of its links name a turn
+# (`links`) and how many of those turns were found (`found`). A link names its chunk by
 # the lead of its table's sorting key and is read under FINAL, where a retired link's
-# tombstone wins. A capture stores its turns under the agent, the user and the session of
-# its chunks, which lead the evidence table's sorting key after the namespace, so the
+# tombstone wins. A capture stores its turns under the agent, the user and the session
+# of its chunks, which lead the evidence table's sorting key after the namespace, so the
 # turns are read by id under `{writers}`, those three of each chunk's own row: the read
 # opens the granules of those sessions, where an id alone would read the id of every
 # turn of the namespace. They are read with no FINAL, each by the class of its latest
-# version, and no text column is read: the statement serves no row.
+# version. No text column is read: the statement serves no row.
+_COPIED_TURNS_SQL = f"""
+    SELECT s.namespace AS namespace, s.session_id AS session_id,
+           s.chunk_index AS chunk_index, max(t.held) AS held,
+           count() AS links, countIf(t.evidence_id = s.evidence_id) AS found
+    FROM (
+        SELECT namespace, session_id, chunk_index, assumeNotNull(evidence_id) AS evidence_id
+        FROM loom.memory_chunk_sources FINAL
+        WHERE org = {{org:String}}
+          AND namespace IN {{nss:Array(String)}}
+          AND (session_id, chunk_index) IN {{chunks:Array(Tuple(String, UInt32))}}
+          AND tombstoned_at IS NULL
+          AND evidence_id IS NOT NULL
+    ) AS s
+    LEFT JOIN (
+        SELECT namespace, evidence_id,
+               argMax(source_class, created_at) = '{probation.HELD_TURN_CLASS}' AS held
+        FROM loom.memory_evidence
+        WHERE org = {{org:String}}
+          AND namespace IN {{nss:Array(String)}}
+          AND (agent, user_id, session_id)
+              IN {{writers:Array(Tuple(String, String, String))}}
+          AND evidence_id IN (
+              SELECT evidence_id
+              FROM loom.memory_chunk_sources
+              WHERE org = {{org:String}}
+                AND namespace IN {{nss:Array(String)}}
+                AND (session_id, chunk_index) IN {{chunks:Array(Tuple(String, UInt32))}}
+                AND evidence_id IS NOT NULL
+          )
+        GROUP BY namespace, evidence_id
+    ) AS t
+    ON t.namespace = s.namespace AND t.evidence_id = s.evidence_id
+    GROUP BY namespace, session_id, chunk_index
+"""
+# The chunks among `{chunks}` that copy a held turn, each turn read by its id alone, which
+# reads the id of every turn of the namespaces. It is the read of the chunks the
+# statement above left a turn of unfound: a link names a turn stored under another
+# agent, user or session than its chunk's row.
 _COPIED_HELD_SQL = f"""
     SELECT namespace, session_id, chunk_index
     FROM loom.memory_chunk_sources FINAL
@@ -260,8 +300,6 @@ _COPIED_HELD_SQL = f"""
           FROM loom.memory_evidence
           WHERE org = {{org:String}}
             AND namespace IN {{nss:Array(String)}}
-            AND (agent, user_id, session_id)
-                IN {{writers:Array(Tuple(String, String, String))}}
             AND evidence_id IN (
                 SELECT evidence_id
                 FROM loom.memory_chunk_sources
@@ -275,6 +313,10 @@ _COPIED_HELD_SQL = f"""
       )
     GROUP BY namespace, session_id, chunk_index
 """
+
+
+def _chunk_of(row: dict[str, Any]) -> probation.CopiedChunk:
+    return (str(row["namespace"]), str(row["session_id"]), int(row["chunk_index"]))
 
 
 async def held_by_copied_turns(
@@ -300,10 +342,14 @@ async def held_by_copied_turns(
     chunks, their links and the turns are stored; none when `rows` hold no such chunk.
     The turns are read under the agent, the user and the session of the chunk's own row
     (`agent`, `user_id`, which every read of a chunk for memory.ask selects), where its
-    capture stored them. A row that names no `namespace` is one of `namespace`. A chunk
-    of a long value is one stored in the session of its parent key
-    (`set_chunk_session_id`) whose source is no capture's (`CAPTURE_SOURCE`): a capture
-    that names such a session still writes chunks of a conversation.
+    capture stored them. A chunk with a turn that read did not find, and that it does
+    not hold, is read once more, by the ids of its turns alone: a build without the
+    column that cut a failed write's chunks again stored them under the first field of
+    their session, and under no user when their turns had several. A row that names no
+    `namespace` is one of `namespace`. A chunk of a long value is one stored in the
+    session of its parent key (`set_chunk_session_id`) whose source is no capture's
+    (`CAPTURE_SOURCE`): a capture that names such a session still writes chunks of a
+    conversation.
 
     The turns a chunk copies are known only from its links
     (`loom.memory_chunk_sources`), so a chunk whose row stores no class is kept while no
@@ -312,20 +358,28 @@ async def held_by_copied_turns(
     and one whose links name no turn, as when its request's evidence rows were not
     written. A link names its chunk by session and index, and every request numbers its
     chunks from 0, so such a chunk is held by the turns any chunk of its session and
-    index copies under its row's agent and user: an `external` request holds the chunks
-    without a class the same writer's other requests of the session wrote at its
-    indexes, and those cut again for requests of no session share the session `-`. That
-    only adds holds. A turn stored under another agent, user or session than the chunk's
-    row is not read: no capture stores one there. A chunk whose row stores a class has
+    index copies in its namespace: an `external` request holds the chunks without a
+    class the same session's other requests wrote at its indexes, under any writer, and
+    those cut again for requests of no session share the session `-`. That only adds
+    holds, and the second read is theirs too: a link another writer's request stored
+    names a turn that is not under the row's own. A chunk whose row stores a class has
     neither limit: its hold reads no link. A key whose last field is no `UInt32`, the
-    type of a chunk's index, names no chunk and is left out of the hold."""
+    type of a chunk's index, names no chunk: its row is a memory row keyed as a chunk
+    is, which copies no turn and is held as a fact is, when it stores `external` and
+    nobody attested it (`probation.read_row_is_probationary`)."""
     if not probation.held_out():
         return rows
     known = probation.copied_turn_holds()
     unclassed: dict[probation.CopiedChunk, list[dict[str, Any]]] = {}
+    writers: set[tuple[str, str, str]] = set()
     for r in rows:
         session, index = split_chunk_key(str(r.get("memory_key") or ""))
-        if index is None or not 0 <= index < 2**32 or r.get("parent_unattested_external"):
+        if index is None or not 0 <= index < 2**32:
+            # A memory row keyed as a chunk is: it copies no turn, and is held as a fact is.
+            if probation.read_row_is_probationary(r):
+                r["parent_unattested_external"] = True
+            continue
+        if r.get("parent_unattested_external"):
             continue
         parent = str(r.get("parent_memory_key") or "")
         held = probation.chunk_held_by_row(
@@ -338,29 +392,41 @@ async def held_by_copied_turns(
             parent_found=bool(r.get("parent_classes")),
         )
         if held is None:
-            # A read that selects no writer fails here, and its leg drops the rows.
-            writer = (str(r["agent"]), str(r["user_id"]))
-            chunk = (str(r.get("namespace") or namespace), *writer, session, index)
+            # A read that selects no writer fails here: the chunk leg then serves none of
+            # its rows, and a read by identifier or by session date holds its chunks.
+            writer = (str(r["agent"]), str(r["user_id"]), session)
+            chunk = (str(r.get("namespace") or namespace), session, index)
             if (held := known.get(chunk)) is None:
                 unclassed.setdefault(chunk, []).append(r)
+                writers.add(writer)
         if held:
             r["parent_unattested_external"] = True
     if not unclassed:
         return rows
     ch = ch or _default_client()
-    copies = await ch.query_all(
-        _COPIED_HELD_SQL,
+    turns = await ch.query_all(
+        _COPIED_TURNS_SQL,
         params={
             "org": org,
-            "nss": sorted({stored for stored, *_ in unclassed}),
-            "chunks": sorted({(session, index) for *_, session, index in unclassed}),
-            "writers": sorted({(agent, user, session) for _, agent, user, session, _ in unclassed}),
+            "nss": sorted({stored for stored, _, _ in unclassed}),
+            "chunks": sorted({(session, index) for _, session, index in unclassed}),
+            "writers": sorted(writers),
         },
     )
-    copied = {(str(c["namespace"]), str(c["session_id"]), int(c["chunk_index"])) for c in copies}
+    held_chunks = {_chunk_of(t) for t in turns if t["held"]}
+    unfound = {_chunk_of(t) for t in turns if int(t["found"]) < int(t["links"])} - held_chunks
+    if unfound:
+        by_id = await ch.query_all(
+            _COPIED_HELD_SQL,
+            params={
+                "org": org,
+                "nss": sorted({stored for stored, _, _ in unfound}),
+                "chunks": sorted({(session, index) for _, session, index in unfound}),
+            },
+        )
+        held_chunks |= {_chunk_of(c) for c in by_id}
     for chunk, chunk_rows in unclassed.items():
-        stored, _agent, _user, session, index = chunk
-        known[chunk] = (stored, session, index) in copied
+        known[chunk] = chunk in held_chunks
         if known[chunk]:
             for r in chunk_rows:
                 r["parent_unattested_external"] = True

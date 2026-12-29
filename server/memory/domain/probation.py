@@ -25,10 +25,9 @@ from server.memory.domain.trust import attests
 # by the class its row stores, or by the turns it copies when its row stores none
 # (`store.lookups.held_by_copied_turns`).
 _HELD: ContextVar[bool] = ContextVar("probation_held", default=False)
-# A chunk whose row stores no class, as the read of the turns it copies names it: the
-# namespace, the agent and the user of its row, its session and its index. The turns are
-# read under the row's agent and user, so an answer is that writer's.
-CopiedChunk = tuple[str, str, str, str, int]
+# A chunk whose row stores no class, as the read of the turns it copies names it: its
+# namespace, its session and its index, by which its links name it.
+CopiedChunk = tuple[str, str, int]
 # What the reads of one such fill have found of the chunks whose rows store no class: by
 # `CopiedChunk`, whether a turn the chunk copies is held (`copied_turn_holds`). None
 # outside a fill.
@@ -118,9 +117,8 @@ def chunk_held_by_row(stored: str, *, long_value: bool, parent_found: bool) -> b
     A chunk of a conversation is the text of its turns, which no attestation covers. One
     whose row stores `HELD_TURN_CLASS` is held, also when its parent key has a live row
     and that row is attested. One that stores another class Loom knows is judged by its
-    parent's read. One that stores none (a build without the column wrote it, or a write
-    that knew no class), or a class this build does not know, is read by the turns its
-    links name.
+    parent's read. One that stores none (a build without the column wrote it), or a class
+    this build does not know, is read by the turns its links name.
 
     A chunk of a long value (`long_value`) is the text of its memory row and copies no
     turn: its parent's read judges it, since an attestation of the row covers its text,
