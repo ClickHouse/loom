@@ -3221,12 +3221,11 @@ the table it stored.
 
 The **Worklist** card lists what waits for a person's decision, read with
 the operation's defaults (served reads over 30 days, 10 rows of each kind). It has no
-window control, and **List all** is its one control over how many rows are read. Each
-kind that holds a waiting row is a section (Conflicts, Disputed definitions, Contradicted
-by the user, Evidence changed, Upstream changes, Possibly stale sections, Possibly stale
-terms, Reports, Stale
-verifications, Reviews, Proposals, Drafted answers, Skill drafts, Draft suite cases,
-Questions, Corrections, Names something from a replaced decision) with why its rows wait and its count; a count the server could only bound
+window control, and **List all** is its one control over how many rows are read. Each kind
+the answer names that holds a waiting row is a section, in the worklist's fixed order,
+which starts with Conflicts ([the worklist](namespaces-and-sharing.md#the-worklist) says
+what each kind lists and gives their order). A section is headed by the dashboard's name
+for its kind, with why its rows wait and its count; a count the server could only bound
 reads "at least M". A section shows five rows, and **Show the other N listed** shows the
 rest of a kind the card read whole. A kind the dashboard does not know yet shows under its
 own name, and its rows open nothing. A question row is named by the question's text, with
@@ -4202,20 +4201,21 @@ The To decide tabs, in order:
   for such a caller alone. **Waiting for review** lists the runs whose rows wait, each
   opening the dry run of that run's rows, or of its Declared complete writes with **Mark
   reviewed**. Under it, **Rows** and **Removal lapsed** list a label namespace's rows,
-  each with its cited items and how many it cites that the caller cannot read, and
-  **Declared complete** and **External content** list a target's writes, with a target
-  admin's count of the rows it cannot read; a write's **Declassify** drops the namespaces
-  of its label whose declassify role the caller holds, and **Mark reviewed** marks its
-  run's writes reviewed, those made in no run included. A row written in a run links
-  **Reads of this run** to the Audit log's [Reads tab](#the-admin-drawer) filtered by that
-  run, for a caller that tab is shown to. A row whose label names a namespace the caller
-  does not read shows how many in place of its title.
-  **Declassify** opens the dry run (`governance.declassify`): its count, the titles the
-  caller reads, the rest grouped, and the namespaces dropped; the confirm sends the dry
-  run's hash, and a selection that changed since is refused, read again and shown with
-  "The selection changed; review the new count before confirming." A run with more rows
-  than one call takes (`declassify_rows_max`) is declassified in parts: the dialog takes a
-  written-from and written-before time and dry-runs the run's rows written in that range.
+  each with its cited items and how many it cites that the caller cannot read (none of
+  the documents a write drawn from per-item reads cited, which its audit row does not
+  keep), and **Declared complete** and **External content** list a target's writes, with
+  a target admin's count of the rows it cannot read; a write's **Declassify** drops the
+  namespaces of its label whose declassify role the caller holds, and **Mark reviewed**
+  marks its run's writes reviewed, those made in no run included. A row written in a run
+  links **Reads of this run** to the Audit log's [Reads tab](#the-admin-drawer) filtered
+  by that run, for a caller that tab is shown to. A row whose label names a namespace the
+  caller does not read shows how many in place of its title. **Declassify** opens the dry
+  run (`governance.declassify`): its count, the titles the caller reads, the rest
+  grouped, and the namespaces dropped; the confirm sends the dry run's hash, and a
+  selection that changed since is refused, read again and shown with "The selection
+  changed; review the new count before confirming." A run with more rows than one call
+  takes (`declassify_rows_max`) is declassified in parts: the dialog takes a written-from
+  and written-before time and dry-runs the run's rows written in that range.
 - **Other**: what waits in the worklist kinds that have no tab of their own (memories a
   person contradicted, misleading memories, evidence that changed, stale document
   sections, team vocabulary terms and verifications, overdue stewardship reviews, suite

@@ -13388,6 +13388,11 @@ fn decision_review() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "decision.review:stored_people"
     );
+    assert_eq!(
+        encoded["dry_run"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "decision.review:dry_run"
+    );
 }
 #[test]
 fn decision_review_queue() {
@@ -28078,9 +28083,9 @@ fn knowledge_suites_decision_sample() {
         "knowledge.suites.decision_sample:reported_at"
     );
     assert_eq!(
-        encoded["per_item_counted"],
+        encoded["caller_counted"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
-        "knowledge.suites.decision_sample:per_item_counted"
+        "knowledge.suites.decision_sample:caller_counted"
     );
     assert_eq!(
         encoded["public_default_origins"],

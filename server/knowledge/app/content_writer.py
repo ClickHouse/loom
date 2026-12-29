@@ -33,12 +33,14 @@ batch inserts it as a `vectors` row while its version's head, read in step 1, is
 and drops it otherwise. Step 4 inserts a `vector_codes` row for each `vectors` row of the
 batch and for each stored vector of a version it narrows, widens or restores, whose list is
 assigned against the slice's centres read just before it is sent, and a bitmap row for
-each principal and source its groups name (`content_vectors`); the close of a batch that
+each principal and source its groups name (`content_vectors`), and, for an org that holds
+a set, a `vector_codes_org` row under its org list (`org_lists`); the close of a batch that
 did not land codes such a version again under its head's group. The writer of a
 namespace's lowest bucket on a shard trains the slice's IVF centres under its lease, in a
 check a batch starts, at most one every `content_training_check_seconds`, which a release
-or a lost lease stops (`vector_training`). A change of a namespace's bucket count
-(`change_buckets`) stops every writer of the namespace first.
+or a lost lease stops (`vector_training`), and starts its org's check beside it
+(`org_lists.start_check`). A change of a namespace's bucket count (`change_buckets`) stops
+every writer of the namespace first.
 """
 
 from __future__ import annotations
@@ -80,6 +82,7 @@ from server.knowledge.app import (
     content_quotas,
     content_vectors,
     model_switch,
+    org_lists,
     vector_training,
     writer_client,
 )
@@ -1177,6 +1180,8 @@ async def _training_check(b: Bucket, shard: ch.ContentShardClient, shard_id: int
             lambda: b.lease.held and not b.stopping,
         )
         await vector_training.run(trainer)
+        # The org's lists are checked beside its slices, under the org's own lease.
+        org_lists.start_check(b.entry)
         if not b.training_again:
             return
 
@@ -1539,6 +1544,9 @@ async def _recode_unlanded(
     built.rows["vector_codes"] = await content_vectors.code_rows(
         b.lists, shard, b.entry.org_id, b.entry.ns_id, built.coded
     )
+    built.rows["vector_codes_org"] = await org_lists.code_rows(
+        b.entry.org_id, b.entry.ns_id, built.coded
+    )
     with _sending(b):
         await _send_before_heads(shard, built)
 
@@ -1779,6 +1787,9 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
     rows["vector_codes"] = await content_vectors.code_rows(
         b.lists, shard, b.entry.org_id, b.entry.ns_id, built.coded
     )
+    # Each chunk's row under its org list, in every generation of the org's set writers
+    # code into, none where the org has no set (`org_lists.code_rows`).
+    rows["vector_codes_org"] = await org_lists.code_rows(b.entry.org_id, b.entry.ns_id, built.coded)
     with _sending(b):
         # The markers go first: a masking delete that could take a restored version's rows
         # then reads its marker or its head.

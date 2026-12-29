@@ -518,9 +518,9 @@ async def _due_sources(
     them. The kind's listing role already asked the caller for admin, the role that
     acknowledges or declares. An entry names the source, its state (`ack_due`,
     `declaration_due` or `withheld`) and, in its label, its deadline; never what it
-    holds. A source assigned to a worker due only for the mail its card names counts once
-    the stamp pass gave it a deadline. The count is exact: one read of the namespace's
-    sources."""
+    holds. A source assigned to a worker due only for what its card says (its mail or
+    ignored access columns) counts once the stamp pass gave it a deadline. The count is
+    exact: one read of the namespace's sources."""
     rows: list[tuple[datetime, str, str, datetime]] = []
     # An acknowledgement a person just stored counts on the next read.
     with own_write_reads():

@@ -306,6 +306,9 @@ _KEYED_CALLERS: dict[str, list[tuple[str, str]] | str] = {
         ("knowledge.source.update", "crawl_options"),
     ],
     "server.identity.store.public_previews:keyed": [("grants.create", "preview_sha256")],
+    "server.memory.app.decision_mirror:item_hmac": "the address of the item a per-item "
+    "decision governs from, which the server reads from the decision's record; no op "
+    "takes it",
     "server.auth.scim:_flag_collateral": "the subject a SCIM deprovisioning revoked, which "
     "the server resolved; a SCIM route writes no ledger row",
     "server.auth.scim:_audit": "the subjects of a SCIM user row, which the server resolved; "
