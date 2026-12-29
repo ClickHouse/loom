@@ -1466,13 +1466,75 @@ def test_only_a_persons_assignment_ends_a_withhold_its_card_no_longer_needs(
         )
         stored = registry.rows["notes"]
         person = who == "person over HTTP"
-        assert (out.changed, out.applied) == (person, []), who
+        assert (shown.changed, out.changed, out.applied) == (person, person, []), who
         assert len(registry.written) == written + person, who
         assert stored.ack_due_at == ("" if person else _PAST), who
         assert cwa.withheld(stored) is not person, who
         assert shown.access_rule.acknowledgement == (None if person else "withheld"), who
     # The withhold's end asks for the full turn that sends what it kept out.
     assert resumed == ["ana@example.com"]
+
+
+def test_a_redeclaration_of_none_previews_the_change_its_assignment_writes(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the preview of an assignment that declares again the `none` a source
+    holds answers `changed` other than as the assignment writes. For a source withheld for
+    what its card no longer says, a person over HTTP previews a change, which the
+    dashboard's Edit assignment then saves, and the assignment stores the source with no
+    stamp; a bot, a service account or a person's token over MCP previews none, and the
+    assignment keeps the stamp and writes nothing. For a source that holds no stamp, the
+    re-declaration changes nothing for any caller; for one that holds an acknowledgement
+    nothing needs, every caller previews the change, and the assignment stores the source
+    without it. Driven through the preview and the assignment, the stored row read back."""
+
+    async def kept() -> bool:
+        return True
+
+    async def request_turn_after(src: KnowledgeSource) -> None:
+        return None
+
+    monkeypatch.setattr(cwa, "keeping", kept)
+    monkeypatch.setattr(source_ops, "request_turn_after", request_turn_after)
+    _assign()
+    body = _body(upstream_rights="none")
+    preview = KnowledgeSourceWorkerAssignPreviewInput(**body.model_dump())
+
+    def redeclared(auth: AuthInfo, transport: str) -> tuple[bool, bool]:
+        """The preview's `changed` and the assignment's, by `auth` over `transport`."""
+        shown = _as_caller(
+            auth, transport, assigned_sources.handle_knowledge_source_worker_assign_preview, preview
+        )
+        out = _as_caller(
+            auth, transport, assigned_sources.handle_knowledge_source_worker_assign, body
+        )
+        assert out.applied == []
+        return shown.changed, out.changed
+
+    for who, (auth, transport) in _CALLERS.items():
+        held = _withheld_none(registry, _subject_of(auth))
+        written = len(registry.written)
+        person = who == "person over HTTP"
+        assert redeclared(auth, transport) == (person, person), who
+        assert len(registry.written) == written + person, who
+        assert registry.rows["notes"] == (exposure.with_ack(held, due="") if person else held), who
+    for who, (auth, transport) in _CALLERS.items():
+        held = exposure.with_ack(_withheld_none(registry, _subject_of(auth)), due="")
+        registry.rows["notes"] = held
+        written = len(registry.written)
+        assert redeclared(auth, transport) == (False, False), who
+        assert (registry.rows["notes"], len(registry.written)) == (held, written), who
+    for who, (auth, transport) in _CALLERS.items():
+        held = exposure.with_ack(
+            _withheld_none(registry, _subject_of(auth)),
+            ack={"at": "2026-01-01T00:00:00+00:00", "reader_count": 3},
+            due="",
+        )
+        registry.rows["notes"] = held
+        written = len(registry.written)
+        assert redeclared(auth, transport) == (True, True), who
+        assert len(registry.written) == written + 1, who
+        assert registry.rows["notes"] == exposure.with_ack(held, ack={}), who
 
 
 def test_a_bots_switch_to_mirrored_and_back_keeps_the_withhold(

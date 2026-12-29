@@ -1074,6 +1074,40 @@ class _Records:
         ]
 
 
+@pytest.mark.parametrize("visible", [(), (ORDINARY_READ,)])
+async def test_a_private_audit_check_leaves_store_diagnostics_alone(
+    monkeypatch: pytest.MonkeyPatch,
+    audit_read: request_work.RequestWork,
+    visible: tuple[str, ...],
+) -> None:
+    """A refused event cannot change the diagnostics by triggering a private mirror check."""
+    from server.insights.app import audit as handler
+    from server.memory.app import decision_mirror
+
+    _scope(monkeypatch, READS_EVERY_SET)
+    client = _Records({DECISION_KEY: ITEM})
+    plan = SimpleNamespace(sources={("s1", MIRROR): COLLECTION}, failed=False, unread=False)
+    monkeypatch.setattr(
+        decision_mirror.decision_gates, "per_item_ready", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(
+        decision_mirror.mirrors, "single_live_mirror", AsyncMock(return_value=MIRROR)
+    )
+    monkeypatch.setattr(decision_mirror, "get_client", lambda: client)
+    monkeypatch.setattr(decision_mirror, "_plan", AsyncMock(return_value=plan))
+    monkeypatch.setattr(decision_mirror, "_open_keys", AsyncMock(return_value=set()))
+    monkeypatch.setattr(audit_label, "_decision_items", decision_mirror.admitted_item_hmacs)
+    monkeypatch.setattr(audit_label, "_copies_check", lambda names: list(names) == [COLLECTION])
+    with request_work.http_owner({}), request_work.bind(audit_read):
+        page = await handler._caller_rows(ORG, _reads_page(*visible))
+        assert not request_work.store_parts_withheld()
+        filtered = await handler._caller_rows(ORG, _reads_page(*visible, PER_ITEM_READ))
+        assert [r.subject for r in filtered] == [r.subject for r in page] == list(visible)
+        assert client.asked == [[DECISION_KEY]]
+        assert not request_work.mirror_marked()
+        assert not request_work.store_parts_withheld()
+
+
 async def test_a_page_reads_the_records_of_its_decisions_in_one_statement(
     monkeypatch: pytest.MonkeyPatch, audit_read: request_work.RequestWork
 ) -> None:
