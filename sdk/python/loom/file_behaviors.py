@@ -103,6 +103,7 @@ def _observation(query: str, terms: _Terms) -> tuple[_Words, _Words, bool] | Non
     if (
         not re.match(r"(?:where|what|which) ", action, re.I)
         or len(_QUESTION.findall(query)) != 1
+        or re.search(r"(?:\b(?:and|or|plus|then|also)\b|,)\s*when\b", action, re.I)
         or any(
             p.asked
             or _COMMAND.match(p.action)
