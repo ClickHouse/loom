@@ -16,17 +16,15 @@ const SourceCardDialog = lazy(() => import("../flows/SourceCardDialog").then((m)
 export const CATALOGUE_CUT = "More cards than this view reads. List them all with";
 export const LINT_ABSENT = "Lint findings are not available from this server.";
 
-// What a card says of its source, in the parts an agent's catalogue read fills by default:
-// its description, its example questions, and its state and clocks.
-const CARD_SAYS = "what it holds, the questions it answers and how current it is";
-/** The tab's opening line, to every reader. */
-const CATALOGUE_INTRO = `The catalogue holds a card for each source: ${CARD_SAYS}. Agents and the assistant read the catalogue to choose where to look before they search.`;
-/** What the empty tab says will show, where a source can be added. */
-const CARD_TO_COME = `Once a source is added, its card shows here: ${CARD_SAYS}.`;
-/** The opening line's addition for a namespace admin: what only their cards carry, and
- *  where a source's card is edited. */
+// The tab's opening line, to every reader: what each card shows (its description, and its
+// state and clocks), and what an agent's catalogue read carries by default beyond what the
+// tab shows (each source's example questions).
+const CATALOGUE_INTRO =
+  "Each source has a card here: what the source holds and how current it is. Agents read the catalogue, including each source's example questions, to choose where to look before they search.";
+/** The opening line's addition for a namespace admin whose answer carries their parts:
+ *  what only their cards show, and where a source's card is edited. */
 const adminIntro = (noun: PlaceNoun) =>
-  `You administer this ${noun}, so the cards also show spend over the last 30 days, upstream rate and lint findings, and ${EDIT_CARD} on a source's card changes it.`;
+  `You administer this ${noun}, so the cards also show spend over the last 30 days, upstream rate and lint findings. ${EDIT_CARD} on a source's card changes that card.`;
 
 /** Who the Sources tab lets add a source here: `you` when it offers this reader Add a
  *  source, `others` when only the place's writers and admins can, and null when adding is
@@ -100,17 +98,20 @@ export function Catalogue({
   const again = () => setNonce((n) => n + 1);
 
   // Plain text, not a heading: the tab's name is its title. It shows while the tab reads and
-  // after a failed read too, since what the tab is does not wait on its answer.
-  const intro = (
+  // after a failed read too, since what the tab is does not wait on its answer. The admin's
+  // sentences wait for the cards, and stay out when the server ignored `lint`: it names it
+  // only for a caller it does not take as the namespace's admin, whose cards then carry
+  // no spend, rate or lint.
+  const intro = (adminParts: boolean) => (
     <p className="text-sm text-text-muted">
       {CATALOGUE_INTRO}
-      {admin && ` ${adminIntro(noun)}`}
+      {adminParts && ` ${adminIntro(noun)}`}
     </p>
   );
   if (read.kind !== "ready")
     return (
       <div className="space-y-4">
-        {intro}
+        {intro(false)}
         {read.kind === "loading" ? (
           <Loading label="Loading the catalogue" />
         ) : (
@@ -144,7 +145,7 @@ export function Catalogue({
   const empty = !sources.length && !repositorySets.length && !pushedSets.length;
   return (
     <div className="space-y-4" aria-busy={busy || undefined}>
-      {intro}
+      {intro(admin && !lintIgnored)}
       <div className="flex flex-wrap items-center justify-end gap-3">
         {admin && lintIgnored && <p className="mr-auto text-sm text-text-muted">{LINT_ABSENT}</p>}
         <Button type="secondary" htmlType="button" iconLeft="refresh" onClick={again}>
@@ -157,12 +158,11 @@ export function Catalogue({
           icon="cards"
           // The title promises no source: a place that takes no new sources gets none.
           title={`No source in this ${noun}`}
-          // What a card will show, then who adds a source; nothing where none can be added.
           description={
             whoAdds === "you"
-              ? `${CARD_TO_COME} Add a source from the Sources tab.`
+              ? "Add a source from the Sources tab."
               : whoAdds === "others"
-                ? `${CARD_TO_COME} The ${noun}'s writers and admins add sources.`
+                ? `The ${noun}'s writers and admins add sources.`
                 : undefined
           }
           // Secondary: the Library page already shows its primary Add, in the header or in

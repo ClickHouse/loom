@@ -1,14 +1,16 @@
 // The Library's Catalogue tab over a fake `fetch`: its opening line for a viewer and a
 // namespace admin, in every state, what each sees of the same catalogue and what each read
-// asks for, the empty state's words and Show Sources for each answer of who adds a source, the reads again on Refresh and after an
-// Edit card dialog closes, a failed read with its request id, a server without the op,
-// every page read through `next.cursor`, and the read again after a move of a card's mode
-// advice is applied, and a composite read's card left to the Composite reads section. The
-// pages are the server-written answers of catalog.fixture.json.
+// asks for, the empty state's words and Show Sources for each answer of who adds a source,
+// the reads again on Refresh and after an Edit card dialog closes, a failed read with its
+// request id, a server without the op, every page read through `next.cursor`, and the read
+// again after a move of a card's mode advice is applied, and a composite read's card left
+// to the Composite reads section. The pages are the server-written answers of
+// catalog.fixture.json.
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CARD_FIELDS, type CatalogCard, type KnowledgeCatalogOutput } from "../api/catalog";
 import fixture from "../api/catalog.fixture.json";
+import type { PlaceNoun } from "../lib/knowledgeSources";
 import { axeViolations } from "../test/axe";
 import { cleanup, render, screen, within } from "../test/rtl";
 import { Catalogue, CATALOGUE_CUT, LINT_ABSENT, type WhoAdds } from "./Catalogue";
@@ -34,15 +36,12 @@ const COMPOSITE: CatalogCard = fixture.composite;
 const VIEWER: KnowledgeCatalogOutput = fixture.viewer;
 const EMPTY: KnowledgeCatalogOutput = { sources: [], repository_sets: [], pushed_sets: [], summary: [], next: null };
 const WAIT = { timeout: 5000 };
-// The opening line, and what it adds for a namespace admin.
+// The opening line, and the sentences it adds for an admin whose cards carry spend, rate and
+// lint.
 const INTRO =
-  "The catalogue holds a card for each source: what it holds, the questions it answers and how current it is. Agents and the assistant read the catalogue to choose where to look before they search.";
-const ADMIN_INTRO = `${INTRO} You administer this namespace, so the cards also show spend over the last 30 days, upstream rate and lint findings, and Edit card… on a source's card changes it.`;
-// The empty tab's description, for each answer of who adds a source.
-const CARD_LINE =
-  "Once a source is added, its card shows here: what it holds, the questions it answers and how current it is.";
-const OFFERED = `${CARD_LINE} Add a source from the Sources tab.`;
-const OTHERS = `${CARD_LINE} The namespace's writers and admins add sources.`;
+  "Each source has a card here: what the source holds and how current it is. Agents read the catalogue, including each source's example questions, to choose where to look before they search.";
+const adminIntro = (noun: PlaceNoun) =>
+  `${INTRO} You administer this ${noun}, so the cards also show spend over the last 30 days, upstream rate and lint findings. Edit card… on a source's card changes that card.`;
 // Every part a card shows, the contract included: what each read of the tab names.
 const ALL = [...CARD_FIELDS];
 
@@ -67,14 +66,14 @@ const sent = () =>
 const onApplied = vi.fn();
 const onAbsent = vi.fn();
 const onShowSources = vi.fn();
-const show = (admin: boolean, whoAdds: WhoAdds = null) =>
+const show = (admin: boolean, whoAdds: WhoAdds = null, noun: PlaceNoun = "namespace") =>
   render(
     <main>
       <Catalogue
         org="acme"
         namespace="eng"
         admin={admin}
-        noun="namespace"
+        noun={noun}
         whoAdds={whoAdds}
         onShowSources={onShowSources}
         onApplied={onApplied}
@@ -108,36 +107,48 @@ describe("the Catalogue tab", () => {
   });
 
   // Fails when the tab does not open with what the catalogue is, with sources or without,
-  // draws it as a heading, or tells a reader who does not administer the namespace of the
-  // spend, rate, lint findings or Edit card only an admin's cards carry.
+  // draws it as a heading, tells a reader who does not administer the place of the spend,
+  // rate, lint findings or Edit card only an admin's cards carry, or names the wrong place.
   it.each([
-    ["a viewer, with sources", false, VIEWER],
-    ["a viewer, with no source", false, EMPTY],
-    ["an admin, with sources", true, ADMIN],
-    ["an admin, with no source", true, EMPTY],
-  ] as const)("says what the catalogue is to %s", async (_who, admin, answer) => {
+    ["a viewer, with sources", false, VIEWER, "namespace"],
+    ["a viewer, with no source", false, EMPTY, "namespace"],
+    ["an admin, with sources", true, ADMIN, "namespace"],
+    ["an admin, with no source", true, EMPTY, "namespace"],
+    ["a collection's admin", true, ADMIN, "collection"],
+  ] as const)("says what the catalogue is to %s", async (_who, admin, answer, noun) => {
     answers = [page(answer)];
-    const { baseElement } = show(admin);
+    const { baseElement } = show(admin, null, noun);
     expect(await screen.findByRole("button", { name: "Refresh" }, WAIT)).toBeInTheDocument();
-    const intro = screen.getByText(admin ? ADMIN_INTRO : INTRO);
+    const intro = screen.getByText(admin ? adminIntro(noun) : INTRO);
     expect(intro).toBeVisible();
     expect(intro.tagName).toBe("P");
-    expect(screen.queryByRole("heading", { name: /catalogue holds/ })).toBeNull();
+    expect(screen.queryByRole("heading", { name: /Each source has a card/ })).toBeNull();
     if (!admin) expect(screen.queryByText(/You administer/)).toBeNull();
     expect(await axeViolations(baseElement)).toEqual([]);
   });
 
-  // Fails when the opening line waits for the read's answer, or leaves with a failed read.
+  // Fails when the opening line waits for the read's answer or leaves with a failed read, or
+  // an admin is told what their cards show before any card is read.
   it("says what the catalogue is while it reads and after a failed read", async () => {
     answers = [(() => new Promise<never>(() => {})) as unknown as () => Response];
-    show(false);
+    show(true);
     expect(screen.getByText(INTRO)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Refresh" })).toBeNull();
     cleanup();
     answers = [() => Response.json({ detail: "boom" }, { status: 500, headers: { "X-Request-Id": "req-123" } })];
     show(true);
     expect(await screen.findByText(/req-123/, {}, WAIT)).toBeInTheDocument();
-    expect(screen.getByText(ADMIN_INTRO)).toBeVisible();
+    expect(screen.getByText(INTRO)).toBeVisible();
+  });
+
+  // Fails when an admin whose answer the server sent without lint, as it does to a caller it
+  // does not take as the namespace's admin, is told of spend, rate, lint findings or Edit card.
+  it("leaves the admin's sentences out when the server ignored lint", async () => {
+    answers = [page({ ...ADMIN, ignored_args: ["lint"] })];
+    show(true);
+    expect(await screen.findByText(LINT_ABSENT, {}, WAIT)).toBeInTheDocument();
+    expect(screen.getByText(INTRO)).toBeVisible();
+    expect(screen.queryByText(/You administer/)).toBeNull();
   });
 
   // Fails when an admin's tab leaves out the spend, rate or lint the answer carries, or
@@ -156,21 +167,20 @@ describe("the Catalogue tab", () => {
     expect(await axeViolations(baseElement)).toEqual([]);
   });
 
-  // Fails when the empty state does not say what a card will show, names the operation
-  // instead of the step in words, offers Show Sources to a reader the Sources tab offers no
-  // Add a source, words an instruction or promises a card while adding is turned off, or
-  // makes Show Sources a second primary on the Library page.
+  // Fails when the empty state names the operation instead of the step in words, offers Show
+  // Sources to a reader the Sources tab offers no Add a source, words an instruction while
+  // adding is turned off, or makes Show Sources a second primary on the Library page.
   it.each([
-    ["you", OFFERED, true],
-    ["others", OTHERS, false],
+    ["you", "Add a source from the Sources tab.", true],
+    ["others", "The namespace's writers and admins add sources.", false],
     [null, null, false],
   ] as const)("says how a source is added when there is none (who adds: %s)", async (whoAdds, line, offered) => {
     answers = [page(EMPTY)];
     const { baseElement } = show(false, whoAdds);
     expect(await screen.findByText("No source in this namespace", {}, WAIT)).toBeInTheDocument();
     if (line) expect(screen.getByText(line)).toBeVisible();
-    for (const other of [OFFERED, OTHERS]) if (other !== line) expect(screen.queryByText(other)).toBeNull();
-    if (!line) expect(screen.queryByText(/Once a source is added/)).toBeNull();
+    for (const other of ["Add a source from the Sources tab.", "The namespace's writers and admins add sources."])
+      if (other !== line) expect(screen.queryByText(other)).toBeNull();
     expect(screen.queryByText(/knowledge\.source\.add/)).toBeNull();
     const button = screen.queryByRole("button", { name: "Show Sources" });
     expect(!!button).toBe(offered);
