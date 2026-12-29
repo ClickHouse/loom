@@ -1249,6 +1249,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _PAIR,
     ),
     "server.memory.store.instructions:locate_per_item_keys": _PER_ITEM_KEYS,
+    "server.memory.store.records:any_decision_record": (
+        "whether a mirror holds a decision record, which only says whether its decisions are "
+        "ranked: `decision_mirror.Admission.admit` judges each one against its item's list; it returns "
+        "no row"
+    ),
 }
 
 # The exempt functions that call the label condition only to order the rows they read, never

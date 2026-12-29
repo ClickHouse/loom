@@ -47,14 +47,6 @@ H1, H2 = "a" * 64, "b" * 64
 _OTHER_LINE = "[undated] [definition/b] (definition; {mark}) <<memory definition/b {nonce}>>"
 
 
-@pytest.fixture(autouse=True)
-def _marks_have_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The mark reads in time however loaded the machine is: past its share of a search's
-    latency a hit carries no dispute, which `test_dispute_mark.py` holds."""
-    monkeypatch.setattr(guidance, "MARK_TIMEOUT_S", 30.0)
-    monkeypatch.setattr(dispute_mark, "MARK_TIMEOUT_S", 30.0)
-
-
 class _LLM:
     provider = "fake"
     model = "fake-llm"
@@ -776,11 +768,13 @@ async def test_twenty_concurrent_asks_on_a_disputed_name_store_no_precedent_and_
 
 
 async def test_an_unread_mark_adds_the_note_and_no_latest_word_note(
-    namespace: dict[str, Any], ask_env: SimpleNamespace
+    namespace: dict[str, Any], ask_env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The mark is held past its deadline. Fails when the ask then tells its reader that
     the later-dated memory is current, does not name the unread mark, or stores the
     answer."""
+    for module in (guidance, dispute_mark):
+        monkeypatch.setattr(module, "MARK_TIMEOUT_S", 0.2)
     _put(namespace, (A, THIRTY), (B, NINETY))
     namespace["hold"] = asyncio.Event()  # never set: the locate does not answer
     ask_env.llm.text = "An active user signed in during the last 30 days [definition/a]."
