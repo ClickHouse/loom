@@ -27419,6 +27419,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       step. `tests/unit/test_ask_cache_window_keys.py` and
       `tests/unit/test_ask_premise_check.py` check N's side, and the mixed-version gate
       does not check this rule.
+1081. **A text printed on one line with its fence markers holds no line break of any
+      kind** (no migration, no setting, no wire field; `one_line` in
+      `server/memory/domain/prompt_fence.py`). Where a reply or a prompt prints a fenced
+      text and its markers on one line, N writes as a blank every character that ends a
+      line (a carriage return, a next-line control and a line or paragraph separator among
+      them), where N-1 writes a line feed alone, so a text that holds one prints on one
+      line on N and on several on N-1. Nothing stored changes, and a client reads either
+      line. A rollback needs no step. `tests/unit/test_prompt_fence.py` checks N's side;
+      the mixed-version gate does not check this rule.
 
 ## What checks them
 
