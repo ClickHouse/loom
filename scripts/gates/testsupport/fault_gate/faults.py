@@ -498,19 +498,20 @@ class Runner:
     # -- the leakage file -------------------------------------------------------------------
 
     async def restart_for_leakage(self) -> None:
-        """The servers restarted as the tenant-isolation job runs its own: with no workers,
-        so the mirror sender holds the security mirrors' senders, and with the settings its
-        cases need (schedule.LEAKAGE_ENV)."""
+        """The servers restarted with no workers, as the tenant-isolation job runs its own,
+        so the mirror sender holds the security mirrors' senders, and with the settings the
+        file's cases need (schedule.LEAKAGE_ENV)."""
+        self.workers_before = {n: s.workers for n, s in self.d.servers.items()}
         self.d.plan_env.update(schedule.LEAKAGE_ENV)
         self.sender = self.d.start_mirror_sender()
         await self._restart_all(dict.fromkeys(self.d.servers, "off"))
 
     async def restart_after_leakage(self) -> None:
-        """The servers as they were, for the steps after: B and C with workers, and the stub,
-        which alone embeds a sentinel as the stored rows' vectors have it."""
+        """The servers as they were, for the steps after: each with the workers it had, and the
+        stub, which alone embeds a sentinel as the stored rows' vectors have it."""
         for name in schedule.LEAKAGE_ENV:
             del self.d.plan_env[name]
-        await self._restart_all({n: "off" if n == "A" else "auto" for n in self.d.servers})
+        await self._restart_all(self.workers_before)
         if self.sender is not None:
             await self.blocking(self.sender.stop)
             self.sender = None

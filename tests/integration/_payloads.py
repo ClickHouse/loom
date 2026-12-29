@@ -144,8 +144,7 @@ class _Seed:
 
 
 def _post(base: str, token: str, op: str, payload: dict[str, Any]) -> httpx.Response:
-    # An erasure answers once its saga ran: some 600 statements, a quarter of them inserts
-    # that wait for a second replica.
+    # An erasure answers once its whole saga ran.
     timeout = 120.0 if op == "erasure.request" else 30.0
     with httpx.Client(base_url=base, timeout=timeout) as c:
         return c.post(f"/v1/{op}", json=payload, headers={"Authorization": f"Bearer {token}"})

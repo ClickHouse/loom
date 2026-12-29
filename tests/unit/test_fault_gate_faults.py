@@ -123,7 +123,8 @@ class _Servers(ReplicatedDeployment):
     """Three servers and the CLI that record what they are asked, under the embedder then."""
 
     def __init__(self) -> None:  # no container, no process
-        self.servers = cast(Any, dict.fromkeys("ABC"))
+        modes = {"A": "off", "B": "auto", "C": "auto"}
+        self.servers = cast(Any, {n: SimpleNamespace(workers=m) for n, m in modes.items()})
         self.plan_env = {}
         self.calls: list[tuple[str, ...]] = []
 
@@ -137,6 +138,7 @@ class _Servers(ReplicatedDeployment):
         self.calls.append(("stop", name))
 
     def start_server(self, name: str, *, workers: str) -> None:
+        self.servers[name].workers = workers
         self.calls.append(("start", name, workers, self._embedder()))
 
     def loom(self, *args: str, **_: Any) -> Any:
