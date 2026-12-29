@@ -193,7 +193,7 @@ function mount(
   }: { open?: boolean; trackerNote?: string; delegated?: boolean; claim?: string[] } = {},
 ) {
   const a = actions();
-  const [card] = buildCards(repos, sources, delegated, claim);
+  const [card] = buildCards("dev", repos, sources, delegated, claim);
   const utils = render(
     <RepositoryCard
       card={card}
@@ -641,6 +641,7 @@ describe("RepositoryCard: the branch table", () => {
     const a = actions();
     const onReindex = vi.fn();
     const [card] = buildCards(
+      "dev",
       [branch({ my_role: "admin" }), branch({ namespace: "b", branch: "25.8", my_role: "admin" })],
       [],
     );
@@ -925,6 +926,7 @@ describe("RepositoryCard: the branch table", () => {
     const a = actions();
     const onRemoveAll = vi.fn();
     const [card] = buildCards(
+      "dev",
       [
         branch({ my_status: "member", my_role: "admin", source: "config" }),
         branch({ namespace: "code-clickhouse-25-8", branch: "25.8", my_status: "member" }),
@@ -936,7 +938,7 @@ describe("RepositoryCard: the branch table", () => {
     await user.click(screen.getByRole("menuitem", { name: "Remove repository…" }));
     expect(onRemoveAll).toHaveBeenCalledWith(card.code);
     cleanup();
-    const [read] = buildCards([branch({ my_status: "member", my_role: "viewer" })], []);
+    const [read] = buildCards("dev", [branch({ my_status: "member", my_role: "viewer" })], []);
     render(<RepositoryCard card={read} busy={null} code={{ ...a.code, onRemoveAll }} record={a.record} defaultOpen />);
     const menu = await openActionMenu(user);
     expect(within(menu).queryByRole("menuitem", { name: "Remove repository…" })).toBeNull();
@@ -946,7 +948,7 @@ describe("RepositoryCard: the branch table", () => {
     const user = userEvent.setup();
     const a = actions();
     const onRemoveAll = vi.fn();
-    const [card] = buildCards([branch({ my_status: "member", my_role: "admin", source: "config" })], []);
+    const [card] = buildCards("dev", [branch({ my_status: "member", my_role: "admin", source: "config" })], []);
     render(
       <RepositoryCard
         card={card}
@@ -968,7 +970,7 @@ describe("RepositoryCard: the branch table", () => {
     expect(screen.queryByRole("button", { name: "Add branch" })).toBeNull();
     cleanup();
     const a = actions();
-    const [card] = buildCards([branch({ my_role: "admin", my_status: "member" })], []);
+    const [card] = buildCards("dev", [branch({ my_role: "admin", my_status: "member" })], []);
     render(
       <RepositoryCard
         card={card}
@@ -1162,7 +1164,7 @@ describe("RepositoryCard: Settings, for maintainers", () => {
     const user = userEvent.setup();
     const a = actions();
     a.code.onSetAccess = vi.fn();
-    const [card] = buildCards([branch({ my_role: "admin", my_status: "member" })], [source()]);
+    const [card] = buildCards("dev", [branch({ my_role: "admin", my_status: "member" })], [source()]);
     const { container } = render(
       <RepositoryCard card={card} busy={null} code={a.code} record={a.record} defaultOpen />,
     );
@@ -1190,6 +1192,7 @@ describe("RepositoryCard: Settings, for maintainers", () => {
     a.code.onSetAccess = vi.fn();
     const admin = { my_role: "admin", my_status: "member", trunk_namespace: "code-clickhouse" } as const;
     const [card] = buildCards(
+      "dev",
       [
         branch({ ...admin, inheritance: "" }),
         branch({ ...admin, namespace: "code-clickhouse-26-8", branch: "26.8", inheritance: "inherits" }),
@@ -1238,7 +1241,7 @@ describe("RepositoryCard: Settings, for maintainers", () => {
       inheritance: "off",
       inheritance_blocked_by: "field",
     });
-    const [card] = buildCards([trunk, apart], []);
+    const [card] = buildCards("dev", [trunk, apart], []);
     render(<RepositoryCard card={card} busy={null} code={a.code} record={a.record} defaultOpen />);
     await user.click(screen.getByRole("button", { name: "Settings" }));
     const panel = screen.getByRole("region", { name: "Access to acme/widgets" });
@@ -1267,6 +1270,7 @@ describe("RepositoryCard: Settings, for maintainers", () => {
       trunk_namespace: "code-widgets",
     } as const;
     const [card] = buildCards(
+      "dev",
       [
         branch({ ...admin, namespace: "code-widgets", branch: "main", inheritance: "" }),
         branch({ ...admin, namespace: "code-widgets-1-1", branch: "1.1", inheritance: "inherits" }),
@@ -1304,6 +1308,7 @@ describe("RepositoryCard: Settings, for maintainers", () => {
     // The trunk is hidden from this caller: the branch that takes its readers is still
     // changed alone, by a call on its own namespace.
     const [card] = buildCards(
+      "dev",
       [
         branch({
           ...admin,
@@ -1350,7 +1355,7 @@ describe("RepositoryCard: Settings, for maintainers", () => {
     await user.click(screen.getByRole("button", { name: "Settings" }));
     expect(screen.queryByRole("group", { name: "Decisions and pull requests" })).toBeNull();
 
-    const [card] = buildCards([branch({ my_status: "member", my_role: "admin", pr_decisions: switches })], []);
+    const [card] = buildCards("dev", [branch({ my_status: "member", my_role: "admin", pr_decisions: switches })], []);
     rerender(<RepositoryCard card={card} busy={null} code={code} record={record} defaultOpen />);
     const group = screen.getByRole("group", { name: "Decisions and pull requests" });
     expect(within(group).getByRole("switch", { name: "Decisions blocks in PR descriptions" })).toBeChecked();
@@ -1374,7 +1379,7 @@ describe("RepositoryCard: Settings, for maintainers", () => {
     ];
     const out = mount(rows(true, switches.set_at), []);
     const reread = (offers: boolean, set_at: string) => {
-      const [card] = buildCards(rows(offers, set_at), []);
+      const [card] = buildCards("dev", rows(offers, set_at), []);
       out.rerender(<RepositoryCard card={card} busy={null} code={out.code} record={out.record} defaultOpen />);
     };
     await user.click(screen.getByRole("button", { name: "Settings" }));
@@ -1439,7 +1444,7 @@ describe("RepositoryCard: Settings, for maintainers", () => {
       origin: "registry",
     });
     const a = actions();
-    const [card] = buildCards([branch()], [bad]);
+    const [card] = buildCards("dev", [branch()], [bad]);
     render(<RepositoryCard card={card} busy={null} code={a.code} record={a.record} adminOpsPresent defaultOpen />);
     await user.click(screen.getByText("Settings"));
     expect(
@@ -1481,7 +1486,7 @@ describe("RepositoryCard — the tracker links", () => {
       bound_trackers: Array.isArray(bound) ? bound : bound ? [bound] : [],
     });
     const card = must(
-      buildCards([row], sources).find((c) => c.repo === "ClickHouse/ClickHouse"),
+      buildCards("dev", [row], sources).find((c) => c.repo === "ClickHouse/ClickHouse"),
       "ClickHouse card",
     );
     render(<RepositoryCard card={card} busy={null} code={a.code} record={a.record} defaultOpen />);
@@ -1665,7 +1670,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     const out = mount(rows(documents), []);
     // The page read the repositories again: the mounted card is given the row that read brought.
     const reread = (entry: CodeRepoDocuments) => {
-      const [card] = buildCards(rows(entry), []);
+      const [card] = buildCards("dev", rows(entry), []);
       out.rerender(<RepositoryCard card={card} busy={null} code={out.code} record={out.record} defaultOpen />);
     };
     return { ...out, reread, section: () => screen.getByRole("region", { name: "Markdown files as documents" }) };

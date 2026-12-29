@@ -2095,9 +2095,10 @@ the mirror without a conversion. The encoding is canonical (sorted keys, no spac
 the backstop's digest of the text changes exactly when the list does. No statement reads
 an entry: the user erasure's step that blanks an adder (`namespaces.forget_optout_adder`)
 decodes each listed namespace of the org in Python, blanks every list it reads, and fails
-for one it cannot (a newer build's), so a later run reaches it. The erasure's status
-names the step and counts the lists that did not read, and names no namespace; the server
-log names their namespaces, as many as one line holds, and counts the rest.
+for one it cannot (a newer build's), so a later run reaches it. The ledger's
+`failure_reason` and the `erasure.failed` audit row name the step and count the lists
+that did not read, and name no namespace; the server log names their namespaces, as many
+as one line holds, and counts the rest.
 
 ## Exporting a person
 

@@ -3,8 +3,8 @@ attribution opt-out list (`namespaces.forget_optout_adder`): under each such nam
 directory claim, under each of the user's spellings, the whole row carried
 and every entry kept, a person's opt-out outliving the admin who recorded it. A list
 that does not read fails the step once the rest is blanked, with a reason that counts
-such lists and names no namespace, which the ledger keeps whole; the server log names
-the namespaces in one line."""
+such lists and names no namespace, which the ledger keeps whole, on the failed row of a
+saga too; the server log names the namespaces in one line."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from server.erasure.domain.failure_reason import (
 )
 from server.erasure.store import mutations
 from server.knowledge.domain.attribution_optout import decode, encode, entry_of
+from tests.unit.test_erasure_census_tail import _run
 
 ORG = "acme"
 STEP = "namespaces.forget_optout_adder"
@@ -199,6 +200,62 @@ async def test_the_failed_step_s_reason_counts_the_unread_lists_and_reaches_its_
     assert not saga._gives_back_attempt(step_failed)
     assert [r.getMessage() for r in caplog.records if r.name == saga_steps.log.name] == [
         "erasure e1: in org 'acme' 2 attribution opt-out lists did not read: 'aaa', 'zzz'"
+    ]
+
+
+async def test_the_server_log_names_one_unread_list_in_one_line(
+    world: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a step that failed on one unread list leaves no record of which: its
+    reason names none, so the server log holds one warning with the erasure, the org,
+    the count as the reason words it and the list's namespace, quoted, with no count of
+    others after it."""
+    world["lists"] = {"aaa": NEWER, **world["lists"]}
+
+    with (
+        caplog.at_level(logging.WARNING, logger=saga_steps.log.name),
+        mutations.saga_scope("e1"),
+        pytest.raises(BackendUnavailableError),
+    ):
+        await saga_steps._step_forget_optout_adder_by_user(ORG, "bob")
+
+    assert [r.getMessage() for r in caplog.records if r.name == saga_steps.log.name] == [
+        "erasure e1: in org 'acme' 1 attribution opt-out list did not read: 'aaa'"
+    ]
+
+
+@pytest.mark.usefixtures("no_mirrors")
+async def test_a_saga_stores_the_failed_step_s_reason_whole_on_its_ledger_row(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a saga whose step failed on an unread list stores another reason than
+    the step's name, the error's code and its text: the failed checkpoint's
+    `failure_reason`, the `erasure.failed` audit row and the saga's answer hold it whole.
+    Fails too when the step's one line does not name the saga that ran it."""
+    world["lists"] = {"aaa": NEWER, **world["lists"]}
+
+    async def steps(org: str, namespace: Any, *, completed: Any, row: Any, verify: Any) -> Any:
+        async def forget() -> int:
+            return await saga_steps._step_forget_optout_adder_by_user(org, "bob")
+
+        return [await saga._do_step(step_name=STEP, step_fn=forget, completed=completed, row=row)]
+
+    audits: list[dict[str, Any]] = []
+    caplog.set_level(logging.WARNING, logger=saga_steps.log.name)
+    out, calls, checkpoints = await _run(monkeypatch, saga=steps, audits=audits)
+
+    reason = (
+        f"{STEP}: BACKEND_UNAVAILABLE: 1 attribution opt-out list did not read and may name "
+        "the user; the server log names it"
+    )
+    assert calls[-2:] == ["checkpoint:failed", "audit:erasure.failed"]
+    assert checkpoints[-1]["failure_reason"] == reason
+    assert checkpoints[-1]["steps_completed"] == []
+    (failed,) = [a for a in audits if a["event_type"] == "erasure.failed"]
+    assert failed["subject"]["error"] == reason
+    assert (out.status, out.failure_reason) == ("failed", reason)
+    assert [r.getMessage() for r in caplog.records if r.name == saga_steps.log.name] == [
+        "erasure e1: in org 'o' 1 attribution opt-out list did not read: 'aaa'"
     ]
 
 

@@ -374,9 +374,9 @@ back.
   source's row on Users › Credentials shows only the last run of any of its
   repositories. A repository on an application key reseals nothing, and its run does no
   harm; an allowlisted repository the feed does not configure, and a tracker source no
-  feed writes, need no run. This release opens no token sealed under `LOOM_JWT_SECRET`,
-  so run the same syncs on the previous release, once its sealing root is set, before
-  upgrading ([GitHub feed](../features/tracker/github-feed.md#with-a-sealed-token)).
+  feed writes, need no run. For a ClickHouse upgrade from 1.4,
+  [configure and sync each repository that uses a token](../features/tracker/github-feed.md#with-a-sealed-token)
+  on the destination under the separate sealing root.
 - **Refusals.** Each `loom secrets reseal` refuses with exit 3 while a model change is
   pending, writing nothing: let a rebuild finish, and retry or discard a failed one in
   Admin › Models first. It refuses with exit 2 while no sealing root is set or the key

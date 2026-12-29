@@ -16,7 +16,8 @@ import type { HeldRole, NamespaceRole } from "./namespaceRole";
  *   (hierarchical, so PLATFORM_ADMIN too), as does `org_admin_router` in
  *   `server/insights/app/admin_routes.py`, and `resolve_org_scope` widens
  *   `audit.list` / `cost.summary` to the whole org only at ORG_ADMIN. An ADMIN
- *   claim does not reach it.
+ *   claim does not reach it. org.owner.set and grants.create of a platform grant need more:
+ *   `holdsOrgAdmin`.
  * - `hasPlatformAdminClaim`: the flat roles the server counts hold PLATFORM_ADMIN, the gate on the
  *   deployment-wide `/v1/admin/*` routes (`admin_routes.py::require_admin`:
  *   `workers.status`, `settings.*`; `/v1/admin/models`).
@@ -45,9 +46,11 @@ import type { HeldRole, NamespaceRole } from "./namespaceRole";
  *   Access tab and members dialog), `roleOnRow` (a list_mine row's role, a repository's own
  *   for a row of kind `code`), `canSeeReads` (the Audit log's Reads tab), `canEditGuide`,
  *   `administersNamespace` and `canUpdateNamespace` (a namespace's settings), the restricted
- *   gate's misses, `canCallOn` (an op on one repository row's namespace) and
+ *   gate's misses, `canCallOn` (an op on one repository row's namespace),
  *   `canChangeOrgAdmins` (who makes and removes an org's org admins: a platform admin, or an
- *   org admin of that org, `server/identity/app/org_admin_changes.py`).
+ *   org admin of that org, `server/identity/app/org_admin_changes.py`) and `holdsOrgAdmin`
+ *   (an org admin's own token of the org, `authz.holds_org_admin`: org_admin among the minted
+ *   `roles`, so never a platform admin's token, nor a scoped or delegated one).
  *
  * An `org_admin` claim administers every standard namespace of its org
  * (`server/auth/authz.py::org_reach`); a restricted namespace keeps its own gate

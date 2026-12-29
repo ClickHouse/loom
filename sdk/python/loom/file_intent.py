@@ -203,6 +203,8 @@ _PAIR_JOIN = re.compile(r",? and (?=(?:where|which|what|how) )", re.I)
 _PAIR_HEAD = re.compile(r"(?:where|which|what|how) ", re.I)
 _FILE_ROLE = re.compile(r"which (file|module|function|method|helper) ", re.I)
 _REFERENCE = re.compile(r"which one ", re.I)
+# One character of a question that neither ends it nor starts the next one.
+WITHIN_QUESTION = r"(?:(?! (?:where|which|what|how)\b)[^.?!])"
 
 
 def paired_locations(query: str) -> LocationPair | None:

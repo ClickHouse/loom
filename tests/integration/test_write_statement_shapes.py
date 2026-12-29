@@ -874,13 +874,15 @@ _POLL = statement_shape(
 # and the alias step's `query_tag` in server/erasure/store/steps_principals.py): its
 # statements under one hold no request id. The schema guard's ledger read has a tag of its
 # own (server/core/ch_schema_guard.py), and the request that found the guard's copy stale
-# counts it.
+# counts it. The reads that resolve an audience, a served hit's label among them, run
+# under one too (`_QUERY_TAG` in server/auth/reach.py).
 _SWITCHED_TAGS = [
     "memory.retire_orphan_vector",
     "memory.shared_consent",
     "memory.retire_orphan_shared",
     "erasure.person_aliases.delete",
     "ch.schema_guard",
+    "auth.audience",
 ]
 # The ClickHouse-authority control: a set takes its insert fences in Keeper, a step the
 # Postgres authority does not run.

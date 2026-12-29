@@ -2,10 +2,10 @@
 authority (`org_admins.local`; docs/architecture/cells.md, "With no router"). It holds what
 the router's directory holds for a cell, in ClickHouse's `loom.org_directory`, and answers
 its rows as the router does, with no cell: the orgs org.create or a verified sign-up made,
-each with its owner claim and its state. An org with no row serves as the claim its tokens
-carry, as before; one a platform admin suspended or deleted is refused by every process's
-gate and worker pass (`org_registry.gates_locally`). A deleted org's row stays, as its
-tombstone, so its name is never used again.
+each with its owner claim, its owner address and its state. An org with no row serves as the
+claim its tokens carry, as before; one a platform admin suspended or deleted is refused by
+every process's gate and worker pass (`org_registry.gates_locally`). A deleted org's row
+stays, as its tombstone, so its name is never used again.
 
 With auth on, each process gives every org its configuration names a row with no owner claim
 when it starts (`configure`), as an absorb's pass or abandon does once it ends, and the
@@ -81,6 +81,7 @@ COLUMNS = (
     "suspended_at",
     "deleting_at",
     "deleted_at",
+    "owner_email",
 )
 _SELECTED = ", ".join(COLUMNS)
 _ROW = f"SELECT {_SELECTED} FROM {TABLE} FINAL WHERE org = {{org:String}}"
@@ -132,6 +133,7 @@ def answer(row: dict[str, Any]) -> dict[str, Any]:
         "deleted_at": _iso(row["deleted_at"]),
         "request_hash": row["request_hash"] or None,
         "owner_claim_sha256": row["owner_claim_sha256"] or None,
+        "owner_email": row["owner_email"],
     }
 
 
@@ -236,13 +238,15 @@ async def create(
     nonce: str,
     claim_hash: bytes,
     claim_ttl_s: int,
+    owner_email: str = "",
 ) -> dict[str, Any]:
-    """Create org `name`'s row, with an owner claim at claim version 1. The same request
-    answers the row it made, at any age; a name with another row answers 409 `ORG_EXISTS`,
-    as a name in use does unless a platform admin creates it, and a name an absorb begun
-    here and not landed brings does for anyone: each of its passes deletes the org's rows
-    here as its own copies, and its directory row lands last (`server.core.absorbs_here`)."""
-    digest = org_names.request_hash(name, display_name, origin, nonce).hex()
+    """Create org `name`'s row, with an owner claim at claim version 1 and `owner_email`
+    as its owner address ('' for none). The same request answers the row it made, at any
+    age; a name with another row answers 409 `ORG_EXISTS`, as a name in use does unless a
+    platform admin creates it, and a name an absorb begun here and not landed brings does
+    for anyone: each of its passes deletes the org's rows here as its own copies, and its
+    directory row lands last (`server.core.absorbs_here`)."""
+    digest = org_names.request_hash(name, display_name, origin, nonce, owner_email).hex()
     taken = org_names.reserved()
     if reason := org_names.chosen_refusal(name, taken, reserved_ok=origin == "admin"):
         raise ValidationError(reason)
@@ -271,7 +275,12 @@ async def create(
         if origin != "admin" and await _used(name):
             raise OrgExistsError(f"org {quoted_name(name)} exists: it is in use", name)
         new = _first_row(
-            name, display_name, origin, request_hash=digest, claim=(claim_hash, claim_ttl_s)
+            name,
+            display_name,
+            origin,
+            request_hash=digest,
+            claim=(claim_hash, claim_ttl_s),
+            owner_email=owner_email,
         )
         return await _write(new, actor, "create", origin=origin)
 
@@ -294,6 +303,7 @@ def _first_row(
     *,
     request_hash: str = "",
     claim: tuple[bytes, int] | None = None,
+    owner_email: str = "",
 ) -> dict[str, Any]:
     """Version 1 of `org`'s row, active: with `claim` (hash, lifetime in seconds) an owner
     claim at claim version 1, else no claim, which no redeem matches."""
@@ -315,6 +325,7 @@ def _first_row(
         "suspended_at": None,
         "deleting_at": None,
         "deleted_at": None,
+        "owner_email": owner_email,
     }
 
 
@@ -482,8 +493,8 @@ async def delete(
 
 async def mark_deleted(name: str) -> dict[str, Any]:
     """The org_delete job's close of org `name`, whose rows it erased: a `deleting` row
-    becomes `deleted`, with no display name, request hash or owner claim. The row stays as
-    the org's tombstone. A row already deleted answers as it is."""
+    becomes `deleted`, with no display name, request hash, owner claim or owner address.
+    The row stays as the org's tombstone. A row already deleted answers as it is."""
     async with _changing(name) as row:
         if row is None:
             raise NotFoundError(f"the org directory has no org {quoted_name(name)}")
@@ -502,12 +513,37 @@ async def mark_deleted(name: str) -> dict[str, Any]:
             "request_hash": "",
             "owner_claim_sha256": "",
             "owner_claim_expires_at": None,
+            "owner_email": "",
             "version": row["version"] + 1,
             "updated_at": now,
         }
         # The job writes the deletion's one audit row itself.
         await get_client().insert(TABLE, [{c: new[c] for c in COLUMNS}])
         return answer(new)
+
+
+async def set_owner(name: str, owner_email: str, actor: str) -> dict[str, Any]:
+    """Set org `name`'s owner address, for an org admin's `org.owner.set`: only an active
+    or suspended org changes (else 409 `PRECONDITION_FAILED`). The row at the next
+    version, with `changed`; an address already set answers the row as it is, `changed`
+    false."""
+    async with _changing(name) as row:
+        if row is None:
+            raise NotFoundError(f"the org directory has no org {quoted_name(name)}")
+        if row["state"] in org_names.RETIRED:
+            raise PreconditionFailedError(
+                f"org {quoted_name(name)} is {row['state']}: "
+                "only an active or suspended org changes",
+                reason="state",
+            )
+        if row["owner_email"] == owner_email:
+            return {**answer(row), "changed": False}
+        now = _now()
+        new = {**row, "owner_email": owner_email, "version": row["version"] + 1}
+        new["updated_at"] = now
+        # The address stays out of the audit row, which outlives the org's erasure.
+        written = await _write(new, actor, "owner_set", version=new["version"])
+        return {**written, "changed": True}
 
 
 async def claimed(name: str, claim_version: int, claim_hash: bytes) -> dict[str, Any]:

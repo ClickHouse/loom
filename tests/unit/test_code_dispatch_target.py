@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Awaitable, Callable
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
-from server.code.app.symbol import boundaries
+from server.code.app.symbol import boundaries, dispatch_target
 from server.code.app.symbol.flow import _Read
 from server.code.domain.extract.treesitter import file_symbol_id
 from server.code.domain.git_blob import blob_sha
+from server.core import ch
 from server.embedding.embedder import served_model_label
 from server.settings import settings
 from tests.unit.test_code_edit_flow import SHA, graph
@@ -119,6 +123,144 @@ async def test_dispatch_definition(
     assert kwargs["edge_kinds"] == ["includes"] and kwargs["with_revision"]
 
 
+def _pause_reads(graph: Any, pause: Callable[[str], Awaitable[None]]) -> None:
+    metadata = graph.file_rows_for_paths
+    edges: list[dict[str, Any]] = graph.edges_for_symbols.return_value
+
+    async def files(org: str, ns: str, paths: list[str]) -> dict[str, Any]:
+        if _OWNER not in paths:
+            await pause("files")
+        result: dict[str, Any] = await metadata(org, ns, paths)
+        return result
+
+    async def includes(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        await pause("edges")
+        return edges
+
+    graph.file_rows_for_paths = files
+    graph.edges_for_symbols.side_effect = includes
+    graph.source_chunks_for_span = AsyncMock(wraps=graph.source_chunks_for_span)
+
+
+@pytest.mark.parametrize("first", ["files", "edges"])
+async def test_import_reads_overlap_before_target_source(
+    graph: Any, modules: dict[str, str], monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    monkeypatch.setattr(ch, "pool_has_room", lambda slots: slots == 2)
+    started = {"files": asyncio.Event(), "edges": asyncio.Event()}
+    finished = asyncio.Event()
+
+    async def pause(kind: str) -> None:
+        assert ch.sequential_reads_active()
+        started[kind].set()
+        if kind == first:
+            await started["edges" if kind == "files" else "files"].wait()
+            finished.set()
+        else:
+            await finished.wait()
+        assert graph.source_chunks_for_span.await_count == 1
+
+    _pause_reads(graph, pause)
+    assert await _site(graph) == dict(path=_ITEM, line=3, import_line=2, head=SHA)
+    assert [call.args[2] for call in graph.source_chunks_for_span.await_args_list] == [
+        _OWNER,
+        _ITEM,
+    ]
+
+
+@pytest.mark.parametrize("stop", ["files", "edges", "ambiguous", "timeout", "cancel"])
+async def test_failed_import_stops_other_reads_before_return(
+    graph: Any, modules: dict[str, str], monkeypatch: pytest.MonkeyPatch, stop: str
+) -> None:
+    monkeypatch.setattr(ch, "pool_has_room", lambda slots: slots == 2)
+    timer = asyncio.Timeout(None)
+    monkeypatch.setattr(
+        dispatch_target,
+        "asyncio",
+        SimpleNamespace(
+            timeout=lambda _: timer,
+            get_running_loop=asyncio.get_running_loop,
+            to_thread=asyncio.to_thread,
+        ),
+    )
+    if stop == "ambiguous":
+        modules["src/jobs/work/__init__.py"] = _ITEM_TEXT
+    started = set()
+    stopped = set()
+    ready = asyncio.Event()
+    caller = asyncio.current_task()
+    assert caller is not None
+
+    async def pause(kind: str) -> None:
+        started.add(kind)
+        if len(started) == 2:
+            ready.set()
+        try:
+            await ready.wait()
+            if kind == stop:
+                raise RuntimeError("busy")
+            if kind == "files":
+                if stop == "ambiguous":
+                    return
+                if stop == "timeout":
+                    timer.reschedule(asyncio.get_running_loop().time())
+                if stop == "cancel":
+                    caller.cancel()
+            await asyncio.Event().wait()
+        finally:
+            stopped.add(kind)
+
+    _pause_reads(graph, pause)
+    if stop == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await _site(graph)
+    else:
+        assert not await _site(graph)
+    assert stopped == {"files", "edges"}
+    assert timer.expired() == (stop == "timeout")
+    assert [call.args[2] for call in graph.source_chunks_for_span.await_args_list] == [_OWNER]
+
+
+@pytest.mark.parametrize("outcome", ["present", "missing", "timeout"])
+async def test_one_free_slot_checks_metadata_first(
+    graph: Any, modules: dict[str, str], monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    monkeypatch.setattr(ch, "pool_has_room", lambda slots: slots == 1)
+    if outcome == "missing":
+        del modules[_ITEM]
+    reads = []
+
+    async def pause(kind: str) -> None:
+        reads.append(kind)
+        await asyncio.sleep(0)
+        reads.append(kind + " done")
+        if outcome == "timeout":
+            raise TimeoutError
+
+    _pause_reads(graph, pause)
+    if outcome != "present":
+        assert not await _site(graph)
+        assert reads == ["files", "files done"]
+    else:
+        assert (await _site(graph))["path"] == _ITEM
+        assert reads == ["files", "files done", "edges", "edges done"]
+
+
+@pytest.mark.parametrize("deny", ["module", "marker"])
+async def test_no_speculative_edge_read_outside_the_import_scope(
+    graph: Any, modules: dict[str, str], monkeypatch: pytest.MonkeyPatch, deny: str
+) -> None:
+    monkeypatch.setattr(ch, "pool_has_room", lambda slots: slots == 2)
+    if deny == "module":
+        # The owner and stubs are visible, but no candidate source file is.
+        monkeypatch.setattr(_Read, "allowed", lambda _, p: p == _OWNER or p.endswith(".pyi"))
+        modules[_OWNER] = _OWNER_TEXT.replace("jobs.work", ".work")
+    else:
+        monkeypatch.setattr(_Read, "allowed", lambda _, p: p != "src/jobs/__init__.py")
+    assert not await _site(graph)
+    graph.edges_for_symbols.assert_not_awaited()
+
+
 @pytest.mark.parametrize(
     ("path", "text"),
     [
@@ -189,7 +331,11 @@ async def test_unavailable_import_proof_leaves_the_selection_only(
         graph.edges_for_symbols.side_effect = TimeoutError
     elif change == "failing":
         graph.edges_for_symbols.side_effect = RuntimeError("busy")
+    graph.file_rows_for_paths = AsyncMock(wraps=graph.file_rows_for_paths)
+    graph.source_chunks_for_span = AsyncMock(wraps=graph.source_chunks_for_span)
     assert not await _site(graph)
+    assert graph.file_rows_for_paths.await_args.args[2] == [_OWNER]
+    assert [call.args[2] for call in graph.source_chunks_for_span.await_args_list] == [_OWNER]
 
 
 async def test_drift_discards_the_candidate_and_site(graph: Any, modules: dict[str, str]) -> None:
@@ -198,6 +344,67 @@ async def test_drift_discards_the_candidate_and_site(graph: Any, modules: dict[s
         graph, "o", "n", [graph.rows[-1]], op="code.callers"
     )
     assert result == {}
+
+
+@pytest.mark.parametrize(
+    ("spec", "appears", "drift"),
+    [
+        (".work", "src/jobs/work/__init__.py", True),
+        ("jobs.work", "src/src/jobs/work.py", True),
+        ("work", "src/jobs/__init__.py", True),
+        (".work", "src/jobs/__init__.py", False),
+        ("jobs.work", "jobs/work.py", False),
+    ],
+)
+async def test_dispatch_rechecks_the_import_scope(
+    graph: Any, modules: dict[str, str], spec: str, appears: str, drift: bool
+) -> None:
+    modules[_OWNER] = _OWNER_TEXT.replace("jobs.work", spec)
+    original = graph.file_rows_for_paths
+    reads: list[set[str]] = []
+
+    async def metadata(org: str, ns: str, paths: list[str]) -> dict[str, Any]:
+        reads.append(set(paths))
+        rows: dict[str, Any] = await original(org, ns, paths)
+        if _ITEM in paths:
+            # The indexed head and generation stay fixed across the two reads.
+            modules[appears] = _ITEM_TEXT
+        return rows
+
+    graph.file_rows_for_paths = metadata
+    result = await boundaries.dispatch_boundaries(
+        graph, "o", "n", [graph.rows[-1]], op="code.callers"
+    )
+    if drift:
+        assert result == {}
+    else:
+        assert result["boundaries"][0]["selection"]["candidate"]["path"] == _ITEM
+    owner, imports, final = reads
+    assert (appears in imports) is drift
+    assert final == owner | imports
+
+
+async def test_import_cannot_treat_another_owner_as_an_absent_marker(
+    graph: Any, modules: dict[str, str]
+) -> None:
+    marker = "src/jobs/__init__.py"
+    graph.node("setup", path=marker)
+    modules[marker] = "\n" * 9 + graph.sources["setup"]
+    modules[_OWNER] = _OWNER_TEXT.replace("jobs.work", "work")
+    original = graph.file_rows_for_paths
+
+    async def metadata(org: str, ns: str, paths: list[str]) -> dict[str, Any]:
+        rows: dict[str, Any] = await original(org, ns, paths)
+        if _ITEM in paths and _OWNER not in paths:
+            rows.pop(marker)
+        return rows
+
+    graph.file_rows_for_paths = metadata
+    result = await boundaries.dispatch_boundaries(
+        graph, "o", "n", graph.rows[-2:], op="code.callers"
+    )
+    (site,) = result["boundaries"]
+    assert site["selection"] == {"name": "work", "line": 11}
 
 
 async def test_exact_verdicts_do_not_pay_for_a_location(

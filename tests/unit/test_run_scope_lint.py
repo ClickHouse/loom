@@ -36,6 +36,7 @@ ALLOW: dict[str, str] = {
     # `_build_where`) as arguments; they compose, they do not filter.
     "_fact_leg_sql": "vector_search's SQL phase: receives the `where` list _build_where built there (run included)",
     "_nearest_within_sql": "bm25_hybrid's neighbour test inside _fact_leg_sql: receives that statement's own PREWHERE and WHERE (run included)",
+    "superseded_naming_sql": "the replaced rows that use a name of the query: its read of the embedding rows receives the WHERE _build_where built in promoted._matches (run included)",
     "replaced_facts_sql": "the facts a page's rows replaced: its read of the embedding rows receives the WHERE _build_where built in bring_replaced (run included)",
     "head_test_sql": (
         "the fact leg's head set: each identity's newest version under the leg's identity "

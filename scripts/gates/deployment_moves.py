@@ -5,10 +5,10 @@ of team deployments into a central one, with the same data read back after each.
    release its chart pins, and `deployment_scenario.py seed` writes one of each kind of
    state through it, a volume of users, memories and documents, and an indexed repository.
 2. A move refuses the deployment until it runs this version. The strict dry run names the
-   table rebuild the code index needs, `scripts.ops.table_rebuild` moves it, and this
-   build serves the same ClickHouse, which it migrates at boot; the scenario reads every
-   item back and writes once more: the upgrade from N-1. The moves' targets run
-   LOOM_CLICKHOUSE_IMAGE.
+   table rebuild the code index needs and `scripts.ops.table_rebuild` moves it. On
+   ClickHouse alone the 1.4 upgrade migrates and imports stored credentials before
+   boot. The scenario reads every item back, writes once more and runs a report.
+   The moves' targets run LOOM_CLICKHOUSE_IMAGE.
 3. With `--bulk N`, N agent events go straight into ClickHouse, spread over months, so
    each move copies many partitions, and up to 3000 memories through `memory.bulk_set`.
 4. `loom deployment move --to-clickhouse` onto a second ClickHouse.
@@ -222,6 +222,23 @@ class Stores:
             lambda: subprocess.run(ready, capture_output=True).returncode == 0, f"Postgres {label}"
         )
         return f"postgres://loom:{CH_PASSWORD}@127.0.0.1:{port}/loom"
+
+    def sql_surface_host(self, label: str) -> str:
+        """ClickHouse reaches Postgres on the bridge. Only Loom uses the published port."""
+        name = f"{self.prefix}-pg-{label}"
+        address = subprocess.check_output(
+            [
+                "docker",
+                "inspect",
+                "--format",
+                "{{.NetworkSettings.Networks.bridge.IPAddress}}",
+                name,
+            ],
+            text=True,
+        ).strip()
+        if not address:
+            raise GateFailed(f"no Docker bridge address for {name}")
+        return f"{address}:5432"
 
     def s3(self) -> str:
         """An S3-compatible store; its endpoint. Each stage of a run starts its own."""
@@ -596,11 +613,14 @@ def verify_code(url: str, token: str, code: dict[str, Any]) -> None:
     print(f"✓ code: {n} files of {org}/{CODE_NS} listed, their symbols resolve")
 
 
-def upgrade_in_place(d: Deployment) -> None:
+def upgrade_in_place(d: Deployment, base: str) -> None:
     """This build on stores the base release served, as an operator upgrades
     (docs/operations/upgrades.md#upgrade-procedure, step 2): the strict dry run names the
     table a migration moves onto another key while it holds rows, the base's code index in
-    `loom.code_chunks`; the image's tool moves it, and the boot migrates the rest."""
+    `loom.code_chunks`. The 1.4 ClickHouse upgrade imports credentials before boot."""
+    import_secrets = base.startswith("v1.4.") and not d.env.get("LOOM_PG_DSN")
+    if import_secrets:
+        d.loom("secrets", "reseal", "--from-1-4", "--dry-run")
     refused(
         lambda: d.loom("migrate", "--dry-run", "--strict"),
         "python -P -m scripts.ops.table_rebuild --table <t> --dry-run",
@@ -611,6 +631,12 @@ def upgrade_in_place(d: Deployment) -> None:
     d.loom(*tool, "--dry-run", extra=at, module="scripts.ops.table_rebuild")
     d.loom(*tool, "--yes", extra=at, module="scripts.ops.table_rebuild")
     print(f"✓ {d.name}: loom.code_chunks moved onto its key")
+    if import_secrets:
+        d.loom("migrate", "--dry-run", "--strict")
+        d.loom("migrate")
+        d.loom("secrets", "reseal", "--from-1-4")
+        d.loom("secrets", "reseal", "--check-open")
+        print(f"✓ {d.name}: stored credentials open under the sealing root")
     d.serve()
 
 
@@ -753,9 +779,18 @@ def upgrade(stores: Stores, work: Path, base: str) -> tuple[Deployment, int, Pat
         "upgrade the deployment in place first",
         f"a move of a deployment still on {base}",
     )
-    upgrade_in_place(a)
+    upgrade_in_place(a, base)
     scenario("verify", a.url, mint(), "--expect", str(exp))
     verify_code(a.url, mint(), code)
+    # Readiness alone does not exercise the analyst credential saved by the base.
+    report = _call(
+        a.url,
+        mint(),
+        "insights.query",
+        {"org": ORG, "namespace": "team", "sql": "SELECT actor FROM memory LIMIT 1"},
+    )
+    if not report["row_count"]:
+        raise GateFailed("the upgraded analyst could not read the seeded memory")
     # Each move from here carries a derived shadow.
     derive(a.url, mint(), exp)
     return a, ch, exp, code
@@ -763,9 +798,19 @@ def upgrade(stores: Stores, work: Path, base: str) -> tuple[Deployment, int, Pat
 
 def move(src: Deployment, dst: Deployment, *flags: str, secrets: dict[str, str]) -> float:
     started = time.monotonic()
+    if host := dst.env.get("LOOM_SQL_SURFACE_PG_HOST"):
+        secrets = {**secrets, "LOOM_SQL_SURFACE_PG_HOST": host}
     print(src.loom("deployment", "move", *flags, extra=secrets)[-1500:])  # the plan
-    print(src.loom("deployment", "move", *flags, "--apply", extra=secrets)[-2500:])
+    applied = src.loom("deployment", "move", *flags, "--apply", extra=secrets)
+    print(applied[-2500:])
+    if "LOOM_MOVE_PG_DSN" in secrets:
+        check_sql_surface(applied)
     return time.monotonic() - started
+
+
+def check_sql_surface(applied: str) -> None:
+    if "✓ Postgres: the SQL surface reads its grants from Postgres" not in applied:
+        raise GateFailed("ClickHouse could not read the SQL surface's Postgres grants")
 
 
 def ladder(stores: Stores, work: Path, base: str, bulk_n: int) -> None:
@@ -781,28 +826,30 @@ def ladder(stores: Stores, work: Path, base: str, bulk_n: int) -> None:
     stage("ClickHouse to another ClickHouse")
     ch_b = stores.clickhouse("b")
     secrets = {"LOOM_MOVE_CH_PASSWORD": CH_PASSWORD}
-    took = move(a, a, "--to-clickhouse", f"http://loom@127.0.0.1:{ch_b}/loom", secrets=secrets)
     b = Deployment.clickhouse("b", work, ch_b)
+    took = move(a, b, "--to-clickhouse", f"http://loom@127.0.0.1:{ch_b}/loom", secrets=secrets)
     _check(b, exp, bulk, ch_b, took, token, shape="clickhouse", code=code)
     sli_history_verify(ch_b, ORG)
     a.refuses()
 
     stage("Postgres beside the same ClickHouse (the switch)")
     pg_1 = stores.postgres("1", PG_OLD)
-    took = move(b, b, secrets={"LOOM_MOVE_PG_DSN": pg_1})
     b_pg = Deployment.clickhouse("b-pg", work, ch_b, pg_1)
+    b_pg.env["LOOM_SQL_SURFACE_PG_HOST"] = stores.sql_surface_host("1")
+    took = move(b, b_pg, secrets={"LOOM_MOVE_PG_DSN": pg_1})
     _check(b_pg, exp, bulk, ch_b, took, token, shape="clickhouse+postgres", code=code)
 
     stage("ClickHouse and Postgres to another pair, a newer Postgres major")
     ch_c, pg_2 = stores.clickhouse("c"), stores.postgres("2", PG_NEW)
+    c = Deployment.clickhouse("c", work, ch_c, pg_2)
+    c.env["LOOM_SQL_SURFACE_PG_HOST"] = stores.sql_surface_host("2")
     took = move(
         b_pg,
-        b_pg,
+        c,
         "--to-clickhouse",
         f"http://loom@127.0.0.1:{ch_c}/loom",
         secrets={**secrets, "LOOM_MOVE_PG_DSN": pg_2},
     )
-    c = Deployment.clickhouse("c", work, ch_c, pg_2)
     _check(c, exp, bulk, ch_c, took, token, shape="clickhouse+postgres", code=code)
     sli_history_verify(ch_c, ORG)
     b_pg.refuses()
@@ -865,7 +912,12 @@ def lite(stores: Stores, work: Path) -> None:
     code = seed_code(src, "dev", work)
     ch, pg = stores.clickhouse("lite"), stores.postgres("lite", PG_OLD)
     url = f"http://loom@127.0.0.1:{ch}/loom"
-    secrets = {"LOOM_MOVE_CH_PASSWORD": CH_PASSWORD, "LOOM_MOVE_PG_DSN": pg}
+    host = stores.sql_surface_host("lite")
+    secrets = {
+        "LOOM_MOVE_CH_PASSWORD": CH_PASSWORD,
+        "LOOM_MOVE_PG_DSN": pg,
+        "LOOM_SQL_SURFACE_PG_HOST": host,
+    }
     # Without Lite's key the move would run under another root: it points at `loom lite`.
     try:
         src.loom("deployment", "move", "--to-clickhouse", url, extra=secrets)
@@ -880,10 +932,12 @@ def lite(stores: Stores, work: Path) -> None:
     print(src.loom(*lite_move, extra=secrets)[-1500:])  # the plan
     applied = src.loom(*lite_move, "--apply", extra=secrets)
     print(applied[-2500:])
+    check_sql_surface(applied)
     if "LOOM_SEALING_SECRET=<the same value as LOOM_JWT_SECRET" not in applied:
         raise GateFailed("the Lite move's settings do not name the root Lite sealed under")
     took = time.monotonic() - started
     dst = Deployment.clickhouse("lite-target", work, ch, pg)
+    dst.env["LOOM_SQL_SURFACE_PG_HOST"] = host
     # Lite with auth off sealed its saved credentials under its root secret: the moved
     # deployment keeps that as its sealing root, as the move's settings say, and turns auth
     # on under a root secret of its own, recorded and published as a new root is.
@@ -1014,7 +1068,7 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
         f"an absorb of a deployment on {base}",
     )
     # The team upgrades in place, on its type, and serves its orgs at this version.
-    upgrade_in_place(initech)
+    upgrade_in_place(initech, base)
     upgraded = mint(initech_secret, org="initech")
     scenario("verify", initech.url, upgraded, "--expect", str(initech_exp))
     verify_code(initech.url, upgraded, codes["initech"])
@@ -1174,7 +1228,7 @@ def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
     )
     # The team upgrades in place, on its type: this build migrates its ClickHouse and its
     # Postgres at boot, and serves what the base release wrote.
-    upgrade_in_place(team)
+    upgrade_in_place(team, base)
     scenario("verify", team.url, token, "--expect", str(exp))
     verify_code(team.url, token, code)
     # The absorb into ClickHouse and Postgres carries a derived shadow.

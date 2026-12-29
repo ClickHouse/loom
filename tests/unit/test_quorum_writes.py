@@ -34,11 +34,14 @@ class _Driver:
         self.insert_errors = list(insert_errors)
         self.command_error = command_error
         self.active = 1
+        self.total = 2
 
     async def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
         self.queries.append((sql, parameters))
         if sql.startswith("DESCRIBE TABLE "):
             return _Rows(["name", "type", "default_type"], [["a", "Int64", ""]])
+        if "total_replicas" in sql:
+            return _Rows(["n"], [[self.total]])
         return _Rows(["n"], [[self.active]])
 
     async def insert(self, table: str, data: Any, **kw: Any) -> None:
@@ -64,6 +67,7 @@ def _clean(monkeypatch) -> Any:
     monkeypatch.setattr(ch_mod.CHClient, "_guard_schema", _no_guard)
     ch_mod.describe_cache_clear()
     ch_mod._INACTIVE_WARNED.clear()
+    ch_mod._UNCOUNTED_WARNED.clear()
     yield
     ch_mod.describe_cache_clear()
 
@@ -93,6 +97,43 @@ async def test_inserts_in_the_scope_are_quorum_inserts(monkeypatch):
     assert inside["insert_deduplication_token"]
 
 
+async def test_only_dropping_the_other_replica_makes_a_quorum_of_one(monkeypatch):
+    """A stopped replica still counts. A replacement counts once it registers."""
+    driver = _Driver()
+    c = _client(driver, monkeypatch)
+    with ch_mod.quorum_writes():
+        for total in (2, 1, 2, 0):
+            driver.total = total
+            await c.insert("loom.t", [{"a": total}])
+        driver.total = 1
+        await c.insert("loom.t", [{"a": 3}], settings={"insert_quorum": 2})
+    assert [i["settings"]["insert_quorum"] for i in driver.inserts] == [
+        "auto",
+        1,
+        "auto",
+        "auto",
+        2,
+    ]
+
+
+async def test_a_failed_replica_count_keeps_the_automatic_quorum(monkeypatch, caplog):
+    """Fails when a refused count stops a removal, lets one replica acknowledge it, or logs a
+    warning for every batch."""
+    driver = _Driver()
+    c = _client(driver, monkeypatch)
+
+    async def refused(*_a: Any, **_kw: Any) -> Any:
+        raise RuntimeError("system.replicas refused")
+
+    monkeypatch.setattr(c, "query_one", refused)
+    with caplog.at_level(logging.WARNING, logger="server.core.ch"), ch_mod.quorum_writes():
+        await c.insert("loom.t", [{"a": 1}])
+        await c.insert("loom.t", [{"a": 2}])
+    assert [i["settings"]["insert_quorum"] for i in driver.inserts] == ["auto", "auto"]
+    warned = [r.getMessage() for r in caplog.records if "replicas not counted" in r.getMessage()]
+    assert len(warned) == 1 and warned[0].startswith("loom.t: ")
+
+
 async def test_a_callers_quorum_wins(monkeypatch):
     driver = _Driver()
     c = _client(driver, monkeypatch)
@@ -119,8 +160,8 @@ async def test_a_quorum_failure_retries_once_with_the_active_replicas(monkeypatc
     first, retry = (i["settings"] for i in driver.inserts)
     assert retry["insert_quorum"] == 1
     assert retry["insert_deduplication_token"] == first["insert_deduplication_token"]
-    replicas = [q for q in driver.queries if "system.replicas" in q[0]]
-    assert replicas == [(replicas[0][0], {"db": "loom", "table": "t"})]
+    active = [params for sql, params in driver.queries if sql == ch_mod._ACTIVE_REPLICAS]
+    assert active == [{"db": "loom", "table": "t"}]
 
 
 async def test_a_second_quorum_failure_raises(monkeypatch):
@@ -156,12 +197,12 @@ async def test_a_callers_own_quorum_error_raises_after_one_attempt(monkeypatch, 
     assert not [q for q in driver.queries if "system.replicas" in q[0]]
 
 
-async def test_another_error_raises_without_the_replica_read(monkeypatch):
+async def test_another_error_raises_without_the_active_replica_read(monkeypatch):
     driver = _Driver(insert_errors=["Code: 60. DB::Exception: Unknown table. (UNKNOWN_TABLE)"] * 4)
     c = _client(driver, monkeypatch)
     with ch_mod.quorum_writes(), pytest.raises(RuntimeError, match="Code: 60"):
         await c.insert("loom.t", [{"a": 1}])
-    assert not [q for q in driver.queries if "system.replicas" in q[0]]
+    assert ch_mod._ACTIVE_REPLICAS not in [sql for sql, _ in driver.queries]
 
 
 MUTATION = "ALTER TABLE loom.memory UPDATE tombstoned_at = now() WHERE org = 'acme'"

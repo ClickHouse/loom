@@ -785,7 +785,8 @@ flowchart TD
   that step fails: `erasure.status` names it in `failure_reason` and counts the versions
   that still name the user in `residue`, `erasure_recovery` retries it, and the erasure
   ends abandoned after 5 attempts ([abandoned sagas](#abandoned-sagas)); the server log
-  names how many documents still name the user and their namespaces.
+  names how many documents still name the user and as many of their namespaces as one
+  line holds, with a count of the rest.
 - **The spellings a user erasure selects by.** A user erasure selects a row by the user
   id and by each spelling the directory ties to the id that the user's account alone
   holds. The directory ties to an id, through active accounts alone, the emails of the

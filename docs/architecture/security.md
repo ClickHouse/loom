@@ -4726,14 +4726,14 @@ its answers to the group, and the person accountable for it.
   (`accountable_erased`). Naming another person is an added binding, which the confirm
   checks. A row whose stored admission does not read (a newer build's, or a corrupt
   one) may name the user too: the step rewrites every row it reads and then fails, so a
-  run on a build that reads it reaches the rest. The erasure's status names the step
-  and counts the sources whose admission did not read, and names none of them: an admin
-  of the org reads a user erasure's status, and an org-wide read hides some namespaces
-  from that admin ([what an org admin reaches](#what-an-org-admin-reaches)). The server
-  log names them, each by its namespace and name, as many as one line holds, and counts
-  the rest.
-  Under the Postgres authority the registry rows are heads, and the step runs again
-  whenever the erasure is replayed after a restore.
+  run on a build that reads it reaches the rest. The ledger's `failure_reason` and the
+  `erasure.failed` audit row name the step and count the sources whose admission did
+  not read, and name none of them: an admin of the org reads a user erasure through
+  `erasure.status`, and an org-wide read hides some namespaces from that admin
+  ([what an org admin reaches](#what-an-org-admin-reaches)). The server log names them,
+  each by its namespace and name, as many as one line holds, and counts the rest. Under
+  the Postgres authority the registry rows are heads, and the step runs again whenever
+  the erasure is replayed after a restore.
 
 ## Prompt safety
 
@@ -6516,6 +6516,13 @@ opened. With auth off a token grants nothing a tokenless call lacks, so the two 
 be equal: Loom Lite passes its directory's signing root as the sealing root when none is
 set, and `make bootstrap` and `loom up` set an auth-off `.env`'s signing root as its
 sealing root when the `.env` predates one.
+
+During a [stopped ClickHouse upgrade from 1.4](../operations/upgrades.md#clickhouse-docker-deployments-on-14),
+`loom secrets reseal --from-1-4` can read values the 1.4 server sealed with its
+signing root. Only the import task gets that reader. It checks live processes and
+the recorded signing root before it writes, seals only under a distinct destination
+root and checks the result again with the import reader removed. No server receives
+that reader.
 
 - **Key manager.** `LOOM_SEALING_KMS_COMMAND` is a JSON array, the argv of a command that
   reads the wrapped `LOOM_SEALING_KMS_KEY` on stdin and writes the root (at least 32
