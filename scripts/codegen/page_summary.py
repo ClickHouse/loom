@@ -41,17 +41,19 @@ def page_key(uri: str) -> tuple[str, int, int, str]:
 def shorten(text: str, limit: int) -> str:
     """`text` if it fits in `limit` characters, else the words from its start that fit,
     ending before a code span the cut falls inside and before the bracket that opens
-    around it, trailing punctuation dropped, plus "…". The last word of the first
-    `limit - 1` characters, which leave room for the "…", is kept only when a space or
-    one of `,;:` follows it: a word that ends at the limit, or before another character
-    such as a full stop, is dropped, and a text with no space in those characters keeps
-    them all. A `text` whose backticks do not pair is cut by words alone."""
+    around it, trailing punctuation dropped, plus "…". Trailing punctuation is any of
+    `.,;:—-/`: a full stop before the cut goes too, a sentence's or an abbreviation's.
+    The last word of the first `limit - 1` characters, which leave room for the "…", is
+    kept only when a space or one of `,;:` follows it: a word that ends at the limit, or
+    before another character such as a full stop, is dropped, and a text with no space
+    in those characters keeps them all. A `text` whose backticks do not pair is cut by
+    words alone."""
     if len(text) <= limit:
         return text
     head = text[: limit - 1]
     if text[limit - 1] not in " ,;:":  # a word that ends at a space or punctuation fits
         head = head.rsplit(" ", 1)[0]  # the slice ends inside a word: drop that word
-    drop = ",;:—-/ "
+    drop = ".,;:—-/ "
     if head.count("`") % 2 and not text.count("`") % 2:
         # Half a span would pair its backtick with the next one on the page.
         head, drop = head[: head.rfind("`")], drop + "(["
