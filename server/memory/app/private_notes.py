@@ -48,7 +48,8 @@ from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_common import HoldsPrivateNotes
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
-from server.memory.domain import decision_schema, fact_scope
+from server.memory.domain import fact_scope
+from server.memory.domain.decision_schema import is_item_key
 from server.memory.domain.record_kinds import PRIVATE_TO
 from server.memory.store import private_notes as store
 from server.memory.store import upstream_reads, usage_credit
@@ -343,7 +344,7 @@ async def split_keys(op: str, org: str, team: str, keys: Sequence[str]) -> Split
     asked = list(dict.fromkeys(key for k in keys if (key := k.strip())))
     home = await beside(op, partial(_home, org, team), None) if asked else ""
     if home == "":
-        items = [k for k in asked if decision_schema.is_item_key(k)]
+        items = [k for k in asked if is_item_key(k)]
         mirrored = set(items) - await store.keys_held(org, team, items) if items else set()
         return SplitKeys(
             [k for k in asked if k not in mirrored], [], [k for k in asked if k in mirrored]

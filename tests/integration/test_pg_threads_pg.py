@@ -36,7 +36,8 @@ TABLE = "pg:loom.conversation_threads"
 @pytest.fixture
 async def dsn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     async with own_database() as target:
-        # A zone a half hour off UTC: a time the session's zone entered would show it.
+        # The database's zone is a half hour off UTC, and a Loom session names its own: a
+        # time the database's zone entered would show it.
         conn = await asyncpg.connect(target)
         try:
             await conn.execute(

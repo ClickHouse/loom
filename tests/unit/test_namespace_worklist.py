@@ -243,6 +243,7 @@ FIXED_ORDER = [
     "discussion_decision",
     "decision_owner_inactive",
     "decision_orphaned",
+    "decision_owner_unadmitted",
     "proposal",
     "link_suggestion",
     "change_request",
@@ -1376,6 +1377,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "discussion_decision",
         "decision_owner_inactive",
         "decision_orphaned",
+        "decision_owner_unadmitted",
         "proposal",
         "link_suggestion",
         "change_request",
@@ -1499,6 +1501,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("discussion_decision", 0),
         ("decision_owner_inactive", 0),
         ("decision_orphaned", 0),
+        ("decision_owner_unadmitted", 0),
         ("proposal", 1),
         ("link_suggestion", 0),
         ("change_request", 0),
@@ -1751,6 +1754,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("discussion_decision", 0),
         ("decision_owner_inactive", 0),
         ("decision_orphaned", 0),
+        ("decision_owner_unadmitted", 0),
         ("proposal", 0),
         ("link_suggestion", 0),
         ("change_request", 0),
@@ -2268,12 +2272,6 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
             {"kind": "stale_term", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "report", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "answer_report", "cause": "role", "listing_role": "admin", "code": ""},
-            {
-                "kind": "decision_owner_inactive",
-                "cause": "role",
-                "listing_role": "writer",
-                "code": "",
-            },
             {"kind": "decision_orphaned", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "duplicate", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "curator_draft", "cause": "role", "listing_role": "admin", "code": ""},
@@ -2369,6 +2367,7 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     assert above_op == [
         "discussion_decision",
         "decision_owner_inactive",
+        "decision_owner_unadmitted",
         "proposal",
         "channel_pending_notice",
         "channel_proposed",
@@ -2413,9 +2412,12 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         # A meeting or chat decision is every reader's to see, a writer's to review and a
         # participant's to confirm.
         "discussion_decision": ("viewer", "decision.review", "writer", 1),
-        # The open decisions of an owner who left are a writer's to see and to review.
-        "decision_owner_inactive": ("writer", "decision.review", "writer", 1),
+        # The open decisions of an owner who left are a writer's to see and to review, and
+        # a private one's also a participant's of its item, with read access.
+        "decision_owner_inactive": ("viewer", "decision.review", "writer", 1),
         "decision_orphaned": ("admin", "decision.purge_orphaned", "admin", 1),
+        # A private decision whose owner lost access is its reviewers' to see and reassign.
+        "decision_owner_unadmitted": ("viewer", "decision.review", "writer", 1),
         # A seeder's candidate is every reader's to see, as learnings.list shows it, and
         # its admins' to decide.
         "learning": ("viewer", "learnings.review", "admin", 1),
@@ -2542,22 +2544,25 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     assert KINDS[-1].kind == "names_replaced"
     assert worklist_app.LISTERS["names_replaced"] is names_replaced_worklist.list_names_replaced
     # A lister that reads its caller counts a caller below admin less than an admin, so
-    # the stored count of its kind is shown to an admin alone. The upstream kind reads its
-    # caller for an entry's count of other writers' rows alone: its total is the
+    # the stored count of its kind is shown to an admin alone. The upstream kind reads
+    # its caller for an entry's count of other writers' rows alone: its total is the
     # namespace's whoever reads. The suggestion kind reads its caller for the held rows it
     # sees, as the proposals do, whatever its role, the misleading kind for its read scope,
     # the kinds of the change requests and of the replaced decisions for its label scope,
-    # the kind of owners who left counts and names the decisions the caller's label
-    # condition admits, whatever its role, the publication kinds list the requests
-    # naming the caller, or the caller's own, whatever its role, and the kind of people
-    # who left with kept memories answers a bot's token nothing.
+    # the publication kinds list the requests naming the caller, or the caller's own,
+    # whatever its role, the kind of people who left with kept memories answers a bot's
+    # token nothing, and the decision kinds count the private decisions whose item's list
+    # admits the caller. The kind of owners who left counts none of the namespace's own
+    # decisions below writer, so its stored count is shown from writer up.
     by_reach = {
         "upstream_changed",
         LINK_SUGGESTION,
         "change_request",
         "misleading_memory",
         "names_replaced",
+        "discussion_decision",
         "decision_owner_inactive",
+        "decision_owner_unadmitted",
         "publication_requested",
         "publication_declined",
         "kept_person_inactive",
@@ -2568,6 +2573,7 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     assert worklist_rules.NARROWED_BELOW_ADMIN == (
         set(worklist_app.LISTERS) - worklist_app.ANY_CALLER - by_reach
     )
+    assert worklist_rules.NARROWED_BELOW_WRITER == {"decision_owner_inactive"}
 
 
 def test_a_reason_names_the_owning_agent_exactly_while_the_owner_rule_lists_its_settling_op() -> (
@@ -2907,6 +2913,44 @@ def test_calls_of_one_subject_under_two_principals_share_no_read(
     assert asyncio.run(scenario()).reads == 3
 
 
+@pytest.mark.parametrize("moved", ["item_view", "narrowed"])
+def test_calls_of_one_principal_under_two_per_item_views_share_no_read(
+    monkeypatch: pytest.MonkeyPatch, moved: str
+) -> None:
+    """Fails when a call is answered by the read of the same principal's call made under
+    another per-item scope or audience: a lister that checks items' lists, such as
+    `discussion_decision` with a collection's per-item decisions, would serve a call sent
+    without `include_per_item` the items the other call's scope serves."""
+    _ch([]).install(monkeypatch)
+    _as(monkeypatch, "writer")
+    views = iter([False, True, False])
+    view = {"item_view": lambda: False, "narrowed": lambda: False}
+    view[moved] = lambda: next(views)
+    monkeypatch.setattr(
+        worklist_app, "namespace_labels", SimpleNamespace(item_view=view["item_view"])
+    )
+    monkeypatch.setattr(worklist_app, "reach", SimpleNamespace(narrowed=view["narrowed"]))
+    monkeypatch.setattr(worklist_app, "ANY_CALLER", frozenset())
+
+    async def scenario() -> _Numbered:
+        (lister,) = _table(monkeypatch, _kind("report"), report=_Numbered("report")).values()
+        first = asyncio.create_task(_call())
+        await lister.reading.wait()
+        other = asyncio.create_task(_call())
+        await _asked()
+        # The other view's call reads at once; the first view's second call waits for the
+        # read after the first.
+        again = asyncio.create_task(_call())
+        await _asked()
+        assert (lister.reads, lister.running) == (2, 1)
+        lister.gate.set()
+        answers = await asyncio.gather(first, other, again)
+        assert [_read_number(out) for out in answers] == [1, 2, 3]
+        return lister
+
+    assert asyncio.run(scenario()).reads == 3
+
+
 def test_every_caller_shares_the_read_of_a_kind_that_answers_them_all_the_same(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3052,7 +3096,6 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
         "curator_draft": 1,
         "decision_orphaned": 0,
         "definition_dispute": 1,
-        "discussion_decision": 1,
         "document_draft": 0,
         "entity_suggestion": 1,
         "extractor_audit_due": 0,
@@ -3374,6 +3417,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("discussion_decision", 0),
         ("decision_owner_inactive", 0),
         ("decision_orphaned", 0),
+        ("decision_owner_unadmitted", 0),
         ("proposal", 1),
         ("link_suggestion", 0),
         ("change_request", 0),
@@ -3558,6 +3602,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "discussion_decision",
         "decision_owner_inactive",
         "decision_orphaned",
+        "decision_owner_unadmitted",
         "proposal",
         "link_suggestion",
         "change_request",
@@ -5273,6 +5318,10 @@ def test_a_discussion_decision_is_listed_as_the_review_queue_lists_it_by_default
     assert not asked.participant_mine
     assert decision_queue.aliases == [()]
     assert decision_queue.limits == [1]
+    # The Review queue's badge reads the count alone: no entry, and no page to merge.
+    out = _run(kinds=["discussion_decision"], count_only=True)
+    assert [(k.kind, k.total) for k in out.kinds] == [("discussion_decision", 2)]
+    assert (out.entries, out.not_listed) == ([], [])
 
 
 def test_the_discussion_kind_is_unavailable_while_a_replica_reads_no_review_record(
@@ -5451,16 +5500,15 @@ def test_an_owner_a_copied_decision_quotes_is_served_with_its_class_and_fenced_o
 def test_an_owner_who_left_is_not_listed_to_a_viewer_and_a_directory_failure_fails_the_kind(
     monkeypatch: pytest.MonkeyPatch, owners_who_left: _OwnersWhoLeft
 ) -> None:
-    """Fails when a viewer learns who left or how many decisions they own, or when a
-    directory that cannot be read answers that nobody left, or fails the whole call."""
+    """Fails when a viewer learns who left or how many of the namespace's decisions they
+    own, or when a directory that cannot be read answers that nobody left, or fails the
+    whole call. A viewer is listed the kind, for the private decisions they review, and
+    counts none of the namespace's own."""
     _ch([]).install(monkeypatch)
     owners_who_left.counts.append(_left(1, 3))
     _as(monkeypatch, "viewer")
     out = _run()
-    assert all(k.kind != "decision_owner_inactive" for k in out.kinds)
-    assert ("decision_owner_inactive", "role", "writer") in [
-        (n.kind, n.cause, n.listing_role) for n in out.not_listed
-    ]
+    assert _kind_named(out, "decision_owner_inactive").total == 0
     assert all(e.kind != "decision_owner_inactive" for e in out.entries)
     _as(monkeypatch, "writer")
     owners_who_left.error = BackendUnavailableError("the directory read failed")
@@ -5713,3 +5761,56 @@ def test_entity_suggestions_count_their_kinds_and_each_kinds_open_suggestions(
         waiting_since=AT,
     )
     assert "open_count" not in other.model_dump(mode="json")
+
+
+async def test_the_unadmitted_owner_entry_counts_the_mirror_and_says_when_capped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `decision_owner_unadmitted` reads the caller's spellings for a collection
+    with no live mirror, does not read the mirror it has, or serves a count whose read
+    stopped at its bound as exact."""
+    from server.memory.app import decision_review_rights
+    from server.memory.app.decision_review_rights import Waiting
+    from server.memory.app.decision_trust import CallerIds
+
+    mirror = "acl-" + "cd" * 12
+    live: dict[str, str] = {}
+    read: list[tuple[str, str, bool]] = []
+    found: list[tuple[list[Waiting], tuple[datetime, str, str] | None]] = []
+
+    async def item_mirror(org: str, collection: str) -> str:
+        return live.get(collection, "")
+
+    async def caller_ids(org: str, actor: Any) -> CallerIds:
+        if not live:
+            raise AssertionError("no spellings for a collection with no live mirror")
+        return CallerIds(("ann@example.com",), frozenset())
+
+    async def unadmitted_owners(
+        org: str, collection: str, ns: str, *, writes: bool, **kw: Any
+    ) -> tuple[list[Waiting], tuple[datetime, str, str] | None]:
+        assert kw.get("after") is None  # the entry counts from the newest
+        read.append((collection, ns, writes))
+        return found[0]
+
+    monkeypatch.setattr(worklist_app.decision_mirror, "item_mirror", item_mirror)
+    monkeypatch.setattr(worklist_app, "caller_ids", caller_ids)
+    monkeypatch.setattr(decision_review_rights, "unadmitted_owners", unadmitted_owners)
+    viewer = Caller("viewer", "ann")
+    assert await worklist_app._owners_unadmitted("o", "n", 5, viewer) == (0, False, [])
+    live["n"] = mirror
+    found.append(([], None))
+    assert await worklist_app._owners_unadmitted("o", "n", 5, viewer) == (0, False, [])
+    later = Waiting("decision:a", "m-1", AT + timedelta(hours=1))
+    found[0] = ([later, Waiting("decision:b", "m-2", AT)], (AT, "decision:b", "m-2"))
+    total, _, (entry,) = await worklist_app._owners_unadmitted("o", "n", 5, viewer)
+    assert read == [("n", mirror, False)] * 2
+    assert (total, entry.state, entry.open_count, entry.waiting_since) == (1, "capped", 2, AT)
+    assert (entry.target_key, entry.ref, entry.label) == (
+        "",
+        "",
+        "Decisions whose owner lost access",
+    )
+    found[0] = ([later], None)
+    _, _, (entry,) = await worklist_app._owners_unadmitted("o", "n", 5, Caller("writer", "ann"))
+    assert (read[-1][2], entry.state, entry.open_count) == (True, "open", 1)

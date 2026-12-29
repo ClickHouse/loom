@@ -54,7 +54,8 @@ from server.memory.app import (
     run_retention,
 )
 from server.memory.app.labels import NO_LINE, Line, WriteContext, line_label, one_call
-from server.memory.domain import decision_schema, labels
+from server.memory.domain import labels
+from server.memory.domain.decision_schema import is_item_key
 from server.memory.domain.read_receipts import MEMORY
 from server.memory.domain.run_reads import PARENT_CHAIN_MAX
 from server.memory.domain.trust import subject_of
@@ -511,7 +512,7 @@ async def _hide_item_keys(runs: list[RunRow], org: str, namespace: str) -> None:
     admits. A begin and a close leave such a key out (`private_notes.split_keys`); a read
     holds to the same rule whatever a row holds. No such key, no read."""
     stored = [_key_list(run.metadata, RECALLED) for run in runs]
-    items = {k for keys in stored for k in keys if decision_schema.is_item_key(k)}
+    items = {k for keys in stored for k in keys if is_item_key(k)}
     if not items:
         return
     hidden = items - await key_holders.keys_held(org, namespace, list(items))

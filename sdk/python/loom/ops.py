@@ -20821,6 +20821,7 @@ class DecisionReviewOutput(TypedDict, total=False):
     participant: NotRequired[bool]
     reopened: NotRequired[bool]
     as_admin: NotRequired[bool]
+    review_rule: NotRequired[Literal["", "writer", "participant"]]
     stored_people: NotRequired[Optional["DecisionPeopleOut"]]
 
 
@@ -20835,7 +20836,14 @@ class DecisionReviewQueueInput(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "email", "issue", "document"]]]
     kind: NotRequired[
         Optional[
-            Literal["proposed_revision", "returned", "unconfirmed", "people_lead", "owner_inactive"]
+            Literal[
+                "proposed_revision",
+                "returned",
+                "unconfirmed",
+                "people_lead",
+                "owner_inactive",
+                "owner_unadmitted",
+            ]
         ]
     ]
     source: NotRequired[str]
@@ -20863,7 +20871,14 @@ class DecisionReviewQueueBody(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["meeting", "chat", "email", "issue", "document"]]]
     kind: NotRequired[
         Optional[
-            Literal["proposed_revision", "returned", "unconfirmed", "people_lead", "owner_inactive"]
+            Literal[
+                "proposed_revision",
+                "returned",
+                "unconfirmed",
+                "people_lead",
+                "owner_inactive",
+                "owner_unadmitted",
+            ]
         ]
     ]
     source: NotRequired[str]
@@ -20886,6 +20901,8 @@ class DecisionReviewQueueOutput(TypedDict, total=False):
     total: Required[int]
     participant_items: Required[int]
     older_total: NotRequired[int]
+    no_reviewer_count: NotRequired[int]
+    no_reviewer_capped: NotRequired[bool]
     next_cursor: NotRequired[str]
     degraded: NotRequired[list[str]]
 
@@ -20928,6 +20945,7 @@ class QueueRow(TypedDict, total=False):
     kinds: NotRequired[list[str]]
     proposed_revision: NotRequired[Optional["ProposedRevisionOut"]]
     returned: NotRequired[Optional["ReturnedOut"]]
+    access: NotRequired[Literal["", "per_item"]]
 
 
 class QueueItem(TypedDict, total=False):
@@ -30490,6 +30508,7 @@ class KnowledgeSourceAccessRule(TypedDict, total=False):
     reader_count: NotRequired[Optional[int]]
     acknowledgement: NotRequired[Optional[Literal["ok", "ack_due", "declaration_due", "withheld"]]]
     acknowledgement_due_at: NotRequired[Optional[str]]
+    acknowledgement_needed: NotRequired[Optional[bool]]
     upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
     upstream_rights_at: NotRequired[Optional[str]]
     upstream_rights_by: NotRequired[Optional[str]]
@@ -33362,6 +33381,7 @@ class KnowledgeSourceWorkerTableContract(TypedDict, total=False):
     access: Required[Literal["namespace", "per_document"]]
     deletion_mode: Required[Literal["column", "snapshot", "listing"]]
     permission_lag_s: NotRequired[Optional[int]]
+    acl_columns: NotRequired[Optional[str]]
     kit: NotRequired[Optional["KnowledgeSourceWorkerTableKit"]]
 
 

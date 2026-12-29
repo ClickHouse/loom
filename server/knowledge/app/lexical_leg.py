@@ -219,18 +219,10 @@ async def rank(q: search.HybridSearchQuery, *, ch: search._CHClient | None = Non
     With `q.rows_after_fusion` the page is in the same order and no row is read: each
     hit is its key and score (`ChunkHit.unread`), and a hit that shares its score with
     another carries the exact distance that orders the two (`_tie_ordered`)."""
-    if not q.tokens or not q.idfs or len(q.idfs) != len(q.tokens) or q.avgdl <= 0:
+    scorable = _scorable(q)
+    if scorable is None or not q.namespaces:
         return LexicalPage([])
-    scored = [
-        (token, idf)
-        for token, idf in zip(q.tokens, q.idfs, strict=True)
-        if len(token.encode()) <= TERM_MAX_BYTES
-    ]
-    if not scored or not q.namespaces:
-        return LexicalPage([])
-    q = dataclasses.replace(
-        q, tokens=[token for token, _ in scored], idfs=[idf for _, idf in scored]
-    )
+    q = scorable
     ch = ch or _default_client()
     posted: frozenset[str] = frozenset()
     if q.record_ns is None:
@@ -278,6 +270,45 @@ async def rank(q: search.HybridSearchQuery, *, ch: search._CHClient | None = Non
     if report is not None:
         report.pages[tuple(q.namespaces)] = page
     return page
+
+
+def _scorable(q: search.HybridSearchQuery) -> search.HybridSearchQuery | None:
+    """`q` without its tokens above `TERM_MAX_BYTES`, which neither ranking counts; None
+    without tokens, corpus statistics or a token left."""
+    if not q.tokens or not q.idfs or len(q.idfs) != len(q.tokens) or q.avgdl <= 0:
+        return None
+    scored = [
+        (token, idf)
+        for token, idf in zip(q.tokens, q.idfs, strict=True)
+        if len(token.encode()) <= TERM_MAX_BYTES
+    ]
+    if not scored:
+        return None
+    return dataclasses.replace(
+        q, tokens=[token for token, _ in scored], idfs=[idf for _, idf in scored]
+    )
+
+
+async def ranked_in(
+    ch: search._CHClient, q: search.HybridSearchQuery, where: list[str], common: dict[str, Any]
+) -> list[search.Ranked]:
+    """The `q.top_k` chunks under `where`, bound in `common`, ranked from their text by
+    the score the leg ranks by (`lexical.ranked`), each its address and its score, no
+    text: for a count of what an assistant answer's audience withheld beside the leg's
+    page (`search.answer_counted`), which ranks a page, as the vector and date counts do,
+    and not the two pages the leg ranks to order a tie group at its cut. Empty, with no
+    statement, without a token the leg scores."""
+    # not served: only the rows' addresses are counted; no text leaves here
+    scorable = _scorable(q)
+    if scorable is None:
+        return []
+    rows = await lexical.ranked(ch, where, _scored(scorable, common), window=int(q.top_k))
+    return [((row["namespace"], row["source_uri"]), float(row["lexical"])) for row in rows]
+
+
+def scores(page: LexicalPage) -> list[float]:
+    """The rank keys of a page of the leg: each hit's score."""
+    return [hit.lexical_score for hit in page.hits]
 
 
 def _group_served(part: LexicalPage, served: list[search.ChunkHit]) -> bool:
