@@ -3067,7 +3067,7 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `name` | `str` | The source assigned. |
 | `source_id` | `str` | The registration's id: the same across changes, new after a remove. |
 | `created` | `bool` | Whether this call made the source. |
-| `changed` | `bool` | Whether this call wrote the source's registry row, its card or its mining switch, false when the assignment was already as sent; a contract change shows in `contract`. |
+| `changed` | `bool` | Whether this call wrote the source's registry row, its card or its mining switch, false when the assignment was already as sent and it cleared nothing the source held; a contract change shows in `contract`. |
 | `mailboxes` | `list[KnowledgeSourceMailbox] \| None` | Of a call that sends a mail field: each mailbox with the verdict decided now; left out otherwise. |
 | `mail_terms_line` | `str \| None` | Of a mail source: the line its card shows for its terms, how long copies are kept and whether outside senders' bodies are stored, as the server words it; clients print it unchanged. |
 | `external_senders_effective` | `Literal['include', 'omit_bodies', 'exclude'] \| None` | Of a mail source: the rule its outside senders are kept under, its `external_senders` raised to `omit_bodies` from `include` unless the terms in force say `outside_bodies: allow`. |
