@@ -50,6 +50,7 @@ class Source:
     orgs: tuple[str, ...]  # the source orgs to export; empty with lite or bundle: the default
     renames: dict[str, str] = field(default_factory=dict)  # source org: target org
     namespaces: tuple[str, ...] = ()
+    with_memory_history: bool = False
 
     def state(self, map_text: str) -> dict[str, Any]:
         """The record an apply checks: the dry run's source, selection and map."""
@@ -57,6 +58,7 @@ class Source:
             "source": f"{self.kind}:{self.where}",
             "orgs": sorted(self.orgs),
             "namespaces": sorted(self.namespaces),
+            **({"with_memory_history": True} if self.with_memory_history else {}),
             "map_sha256": hashlib.sha256(map_text.encode()).hexdigest(),
         }
 
@@ -118,6 +120,12 @@ def add_merge_parser(isub: Any, run: Any) -> None:
         help="Bring only this namespace of the orgs (repeat; default: every one)",
     )
     m.add_argument(
+        "--with-memory-history",
+        action="store_true",
+        help="With --from-env on ClickHouse alone, bring eligible revisions of live "
+        "memories into fresh namespaces in the target org",
+    )
+    m.add_argument(
         "--map",
         type=Path,
         default=None,
@@ -162,7 +170,14 @@ def source_of(args: argparse.Namespace) -> Source:
             raise MergeRefused("--namespace selects what an export writes: a bundle holds its own")
     if kind in ("env", "url") and not orgs:
         raise MergeRefused("name the source orgs to bring with --org")
-    return Source(kind, where, tuple(orgs), renames, tuple(args.namespaces))
+    if args.with_memory_history and kind != "env":
+        raise MergeRefused(
+            "--with-memory-history needs --from-env. With --from-bundle, "
+            "set it on the source's instance export instead"
+        )
+    return Source(
+        kind, where, tuple(orgs), renames, tuple(args.namespaces), args.with_memory_history
+    )
 
 
 def _lite_refusal(path: Path) -> str | None:
@@ -359,6 +374,8 @@ def fetch(src: Source, out: Path, token_file: Path | None) -> None:
         argv = ["lite", "--path", src.where, "--export", "--out", str(out)]
     else:
         argv = ["instance", "export", "--out", str(out)]
+        if src.with_memory_history:
+            argv.append("--with-memory-history")
     argv += [f"--org={o}" for o in src.orgs] + [f"--namespace={n}" for n in src.namespaces]
     print(f"→ export from {src.where}", file=sys.stderr)
     done = subprocess.run(

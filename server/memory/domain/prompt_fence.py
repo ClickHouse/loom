@@ -402,20 +402,24 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
 # The fields fenced on a record of any class held under a key that is itself held under
 # another, by (that key, the record's key), for keys too generic to fence on their own
 # (`changes`, `quotes` and `source` hold Loom's own fields in other answers): what a proposed
-# revision of a decision serves (`ProposedRevisionOut` under `proposed_revision`). Its
-# changed fields (`RevisionChange.current`, `.proposed`) are the decision's outcome,
-# reasoning, alternatives, owner, decision maker and due date as its active record holds them
-# and as the revision's record would, which a later statement mined from a meeting, chat,
-# email, issue or document wrote: the change names the class of neither record, and no basis
-# of a person it names, so the text is fenced as a decision version's statement is and a
-# person in it as one served with no basis. Its quotes' words and speaker (`QuoteOut`) and its
-# source's title (`RevisionSource.title`) are that later document's, as a decision's own
-# `quote` and a version's `lineage` are (no other answer holds them there:
-# `ANY_CLASS_HELD_AT_BY` in `tests/unit/test_untrusted_fence.py`).
+# revision of a decision serves (`ProposedRevisionOut` under `proposed_revision`) and the
+# kept decisions a narrowing's preview lists (`AffectedDecision` under `decisions`). The
+# revision's changed fields (`RevisionChange.current`, `.proposed`) are the decision's
+# outcome, reasoning, alternatives, owner, decision maker and due date as its active record
+# holds them and as the revision's record would, which a later statement mined from a
+# meeting, chat, email, issue or document wrote: the change names the class of neither
+# record, and no basis of a person it names, so the text is fenced as a decision version's
+# statement is and a person in it as one served with no basis. Its quotes' words and speaker
+# (`QuoteOut`) and its source's title (`RevisionSource.title`) are that later document's, as
+# a decision's own `quote` and a version's `lineage` are. A kept decision's scenario
+# (`decisions` → `affected` → `scenario`) names no class while the decision's row or record
+# may be a copy's. No other answer holds these keys there (`ANY_CLASS_HELD_AT_BY` in
+# `tests/unit/test_untrusted_fence.py`).
 UNTRUSTED_ANY_CLASS_FIELDS_HELD_UNDER: Final[Mapping[tuple[str, str], frozenset[str]]] = {
     ("proposed_revision", "changes"): frozenset({"current", "proposed"}),
     ("proposed_revision", "quotes"): frozenset({"text", "speaker"}),
     ("proposed_revision", "source"): frozenset({"title"}),
+    ("decisions", "affected"): frozenset({"scenario"}),
 }
 # The fields of `UNTRUSTED_TEXT_FIELDS` whose mappings' keys their writer chose too, so
 # the keys are fenced as well: a document's metadata (any key on a pushed row) and
@@ -791,12 +795,18 @@ def fence_data(label: str, text: str, nonce: str) -> str:
     return fence_block("data", label, link_text(text), nonce)
 
 
+# Every character `str.splitlines` ends a line at, each written as a blank by `one_line`.
+_LINE_BREAKS: Final = str.maketrans(dict.fromkeys("\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029", " "))
+
+
 def one_line(text: str) -> str:
-    """`text` with each line break written as a blank: what a renderer that prints a
-    fenced text and its markers on one line fences. Joined after the fence read it, a
-    line break inside the text would bring two halves together into text shaped like a
-    marker, or into a link, that the fence never rewrote."""
-    return text.replace("\n", " ")
+    """`text` with each line break written as a blank, every character `str.splitlines`
+    ends a line at: what a renderer that prints a fenced text and its markers on one
+    line fences. Joined after the fence read it, a line break inside the text would
+    bring two halves together into text shaped like a marker, or into a link, that the
+    fence never rewrote; and a break left in the text, such as a carriage return or a
+    line separator, would put the markers on two lines."""
+    return text.translate(_LINE_BREAKS)
 
 
 def data_on_line(label: str, text: str, nonce: str) -> str:

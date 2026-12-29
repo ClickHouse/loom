@@ -6,6 +6,7 @@ chunk, model)`, so a keyed read names its content version first."""
 
 from __future__ import annotations
 
+import time
 from collections.abc import Sequence
 from typing import Any, Final, NamedTuple
 
@@ -26,15 +27,15 @@ _OF_VERSION = (
 )
 
 # A namespace's live versions on the shard: each one's newest head row is `live`.
-_LIVE = (
+LIVE_VERSIONS = (
     "SELECT doc_key, content_version FROM heads "
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
     "GROUP BY doc_key, content_version HAVING argMax(state, head_version) = 'live'"
 )
 # The namespace's live chunks on the shard: the segments of its live versions.
-_LIVE_CHUNKS = (
+LIVE_CHUNKS = (
     "FROM segments WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
-    f"AND (doc_key, content_version) IN ({_LIVE})"
+    f"AND (doc_key, content_version) IN ({LIVE_VERSIONS})"
 )
 # Each live chunk during a change of model, whether it has a vector under the serving model
 # and under the new one and whether it is queued under each, beside both models' `metering`
@@ -58,7 +59,7 @@ _BACKFILL = (
     "SELECT max(sv) AS served, max(v) AS vec, max(q) AS queued, max(sq) AS serving_queued, "
     "max(p) AS too_long FROM ("
     "SELECT doc_key, content_version, chunk, 1 AS s, 0 AS sv, 0 AS v, 0 AS q, 0 AS sq, 0 AS p "
-    f"{_LIVE_CHUNKS} "
+    f"{LIVE_CHUNKS} "
     "UNION ALL SELECT doc_key, content_version, chunk, 0, model = {serving:String}, "
     "model = {model:String}, 0, 0, 0 FROM vectors "
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
@@ -72,18 +73,21 @@ _BACKFILL = (
 # Each live chunk `_BACKFILL` counts `unqueued`: a group of the union holding its segment's
 # row (1), which names it, and its serving vector's or its queue row under the serving model
 # (2), and no row of the new model's (0). Queued beside its queue row under the serving
-# model, at that row's time, so the drain reads them together; else at its version's own
-# time, so a drain that takes the newest first takes the namespace's new writes ahead of it.
+# model, at that row's time, so the drain reads them together; or, when the drain cannot
+# take that row (`beside` false), at the requeue's time, from when the drain can take it, so
+# a chunk queued under both at one time is the writer's (`embed_queue.backlog`); else at its
+# version's own time, so a drain that takes the newest first takes the namespace's new
+# writes ahead of it.
 _REQUEUE = (
     "/* content:requeue_chunks */ INSERT INTO embed_queue (org_id, ns_id, doc_key, "
     "content_version, chunk, model, org, namespace, agent, user_id, session_id, ins_time) "
     "SELECT {org_id:UInt64}, {ns_id:UInt64}, doc_key, content_version, chunk, {model:String}, "
     "anyIf(org, s = 1), anyIf(namespace, s = 1), anyIf(agent, s = 1), "
     "anyIf(user_id, s = 1), anyIf(session_id, s = 1), "
-    "if(max(t) > toDateTime64(0, 3), max(t), "
-    "fromUnixTimestamp64Nano(toInt64(content_version))) FROM ("
+    "multiIf(max(t) = toDateTime64(0, 3), fromUnixTimestamp64Nano(toInt64(content_version)), "
+    "{beside:Bool}, max(t), fromUnixTimestamp64Milli({now:Int64})) FROM ("
     "SELECT doc_key, content_version, chunk, 1 AS s, org, namespace, agent, user_id, "
-    f"session_id, toDateTime64(0, 3) AS t {_LIVE_CHUNKS} "
+    f"session_id, toDateTime64(0, 3) AS t {LIVE_CHUNKS} "
     "UNION ALL SELECT doc_key, content_version, chunk, if(model = {serving:String}, 2, 0), "
     "'', '', '', '', '', toDateTime64(0, 3) FROM vectors "
     "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
@@ -274,12 +278,24 @@ async def backfill(
 
 
 async def requeue(
-    client: ch.ContentShardClient, org_id: int, ns_id: int, serving: str, model: str
+    client: ch.ContentShardClient,
+    org_id: int,
+    ns_id: int,
+    serving: str,
+    model: str,
+    *,
+    beside: bool,
 ) -> int:
     """Queue under `model` each live chunk of the namespace on the shard that has a vector
     under `serving` or is queued for one, has none under `model` and is not queued for one:
-    the chunks queued."""
-    params = {**_space(org_id, ns_id, model), "serving": serving}
+    the chunks queued. One queued under `serving` is queued beside that row, at its time,
+    when `beside`, else now (`_REQUEUE`)."""
+    params = {
+        **_space(org_id, ns_id, model),
+        "serving": serving,
+        "beside": beside,
+        "now": time.time_ns() // 1_000_000,
+    }
     return await client.execute(_REQUEUE, params, dedup=False)
 
 

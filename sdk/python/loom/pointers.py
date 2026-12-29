@@ -536,12 +536,13 @@ _DEFINITION_SOURCE = _js(
 # lines between members (a class's head, its fields, constants and properties) are
 # `other`, as top-level code is. A file indexed as text is line windows, all `other`.
 _LANE_SOURCE = _js(r"\.(?:cs|php|kt|kts|swift|scala|sc)$", re.I)
-# A test path: a test, tests, __tests__, spec, specs or test data directory, or a
-# test-named file.
+# Only TypeScript files count by their test-d/ directory. Check the
+# directory and extension once each, even with repeated components.
 _TEST_PATH = _js(
     r"(?:^|/)(?:tests?|__tests__|specs?|test[-_]?data)/"
     r"|(?:^|/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$"
     r"|[.](?:(?:test|spec)-d[.][cm]?[jt]sx?|test-prop[.]ts)$"
+    r"|^(?=(?:.*/)?test-d/).*[.](?:[cm]?ts|tsx)$"
 )
 # HTML outside a published documentation tree can be a template or an application page.
 _DOCUMENTS = (

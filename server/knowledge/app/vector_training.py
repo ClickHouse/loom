@@ -16,7 +16,7 @@ trains generation g+1 under that bucket's lease (`train`):
    watermark in it, and stops if the namespace's directory row, read from Postgres, is not
    `active`. It deletes what a stopped training left: every generation but g.
 2. Spherical k-means on a sample of the slice's vectors, one sample at a time across the
-   server's processes (`_training_lock`), its small lists merged, inserted in one insert;
+   server's processes (`training_lock`), its small lists merged, inserted in one insert;
    then it waits the send bound, so every batch that read the generations before g+1's
    centres were visible has landed. Every later batch codes into both.
 3. The re-list: each chunk whose newest generation-g row has no g+1 row at the same or a
@@ -215,7 +215,7 @@ async def _build(
         list_rows=settings.content_list_rows,
         sample_rows=settings.content_training_sample_rows,
     )
-    lock = await _training_lock()
+    lock = await training_lock()
     try:
         drawn = await store.sample(
             t.shard,
@@ -264,7 +264,7 @@ async def _build(
     await _keep_only(t, model, target, centres=done is not None, codes=True)
 
 
-async def _training_lock() -> int:
+async def training_lock() -> int:
     """The server's training lock, held until the descriptor returned is closed: one
     sample and k-means at a time across the server's processes, since each holds its
     sample and about half as much again, by a lock on a file they share
@@ -646,6 +646,23 @@ async def _keep_only(
         await store.delete_codes_but(t.shard, org_id, ns_id, model, generation)
 
 
+async def keep_complete(client: ch.ContentShardClient, entry: content_directory.Entry) -> None:
+    """A restored slice's spaces before its namespace serves: under each model only the
+    newest generation whose complete row the restore brought back (generation 0's one
+    list for a space with none), every other generation's centres and code rows deleted.
+    A backup copies `vector_centres` and `vector_codes` at different times, and a training
+    writes both outside any batch, so the restored tables can disagree on the newest
+    complete generation; `cover` then codes what the kept one lacks. Run while the restore
+    holds the namespace's writer leases, so no batch codes meanwhile."""
+    org_id, ns_id = entry.org_id, entry.ns_id
+    found = await store.generations(client, org_id, ns_id)
+    for model in _models(entry):
+        done = vector_lists.newest_complete(found, model)
+        kept = UNTRAINED if done is None else done.generation
+        await store.delete_centres_but(client, org_id, ns_id, model, kept)
+        await store.delete_codes_but(client, org_id, ns_id, model, kept)
+
+
 # -- coverage -------------------------------------------------------------------------------
 
 
@@ -708,6 +725,7 @@ __all__ = [
     "Trainer",
     "check",
     "cover",
+    "keep_complete",
     "live_training",
     "lowest_bucket",
     "recompute",
@@ -715,4 +733,5 @@ __all__ = [
     "relist",
     "run",
     "train",
+    "training_lock",
 ]

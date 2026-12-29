@@ -614,10 +614,11 @@ async def _synthesize(
     )
     _SYNTH_CALLS.set(int(_SYNTH_CALLS.get() or 0) + 1)
     unkeyed = _holds_unkeyed_text(memories, raw_evidence, recent_block, scratchpad)
+    unkeyed = unkeyed or _unpublished(memories)
     if unkeyed:
         _UNKEYED_PROMPT.set(True)  # the answer's judge reads it (`_audit_answer`)
     # Labelled so the synthesis call is its own series, not llm.other.
-    with llm_stage(stage), _window_keys_scope(memories), _uncached_when(unkeyed):
+    with llm_stage(stage), _uncached_when(unkeyed):
         res = await llm.complete(system, user, max_tokens=max_tokens)
     # The model that actually answered. Differs from the client's nominal
     # model when a runtime fallback served the call (LOOM_LLM_FALLBACK_MODEL);
@@ -749,32 +750,60 @@ def _reconcile_option_letters(text: str, question: str) -> str:
     return rp.text
 
 
-def _rendered_keys(memories: list[Any]) -> list[str]:
-    """The keys of every row whose text a window of `memories` prints: its rows, and
-    the other claims printed under its definitions."""
+def _quoted_keys(m: Any) -> list[str]:
+    """The keys a hit carries of the memory rows it quotes under another key, as its leg
+    read them: its parent (`parent_memory_key`) and the memories the leg read it as
+    quoting (`_row_derived_from`). None for a hit keyed by its own row and for one whose
+    leg read no such key. Nothing is read from the hit's own key. Which hits carry which
+    keys: docs/architecture/llm-architecture.md, "Response cache"."""
+    keys = [
+        str(getattr(m, "parent_memory_key", "") or ""),
+        *(getattr(m, "_row_derived_from", None) or ()),
+    ]
+    own = str(getattr(m, "memory_key", "") or "")
+    return [k for k in keys if k and k != own]
+
+
+def _named_keys(hits: list[Any]) -> list[str]:
+    """The key of each hit, then the keys the hits quote (`_quoted_keys`)."""
+    return [*_keys_of(hits), *(k for m in hits for k in _quoted_keys(m))]
+
+
+def _rendered_keys(memories: list[Any], omitted: list[Any] | None = None) -> list[str]:
+    """The keys of every memory row a prompt over a window of `memories` prints from:
+    its rows, the rows its hits quote (`_quoted_keys`), the other claims printed under
+    its definitions, and the ranked rows left out of the window (`omitted`). The prompt
+    stands for those rows with one line, their count, a date span and some of their keys
+    (`rendering.elision_note`), and the list holds every one of their keys. The cache
+    keeps each key once (`llm.cache.set_window_keys`)."""
     return [
-        *_keys_of(memories),
+        *_named_keys(memories),
         *(other.memory_key for m in memories for other in other_claims(m)),
+        *_named_keys(omitted or []),
     ]
 
 
-def _publish_window_keys(memories: list[Any]) -> list[Any]:
-    """Every cached provider call of this ask (judge, selector,
-    cheap and strong synthesis) stores the keys of the window it could have
-    rendered, so a user erasure can delete the answer text by key. Returns
-    the pool unchanged so the caller's assignment stays one line."""
+def _unpublished(memories: list[Any]) -> bool:
+    """Whether a synthesis prints memory rows while its ask has published no keys
+    (`_publish_window_keys`). A response stored for it would list none, and no delete by
+    a memory's key would find it, so the call runs outside the cache as one whose prompt
+    holds text no memory key names does."""
+    from server.llm.cache import current_window_keys
+
+    return bool(memories) and not current_window_keys()
+
+
+def _publish_window_keys(pool: list[Any], omitted: list[Any]) -> None:
+    """Publish the keys every cached model call of this ask stores from here on (the
+    premise check, each synthesis, the deep pass's selector, the judge): those of the
+    settled pool and of every ranked row outside it (`_rendered_keys`), so a user erasure
+    and `memory.redact` can delete each call's text by key. One list serves them all:
+    every row a later prompt prints or stands for is a row of the pool or a ranked one,
+    no step adds a row once the window is settled, and each call runs in the ask's
+    context or in a task started from it."""
     from server.llm.cache import set_window_keys
 
-    set_window_keys(_rendered_keys(memories))
-    return memories
-
-
-def _window_keys_scope(memories: list[Any]) -> Any:
-    """The cache row of one synthesis call carries exactly the
-    keys it rendered — the block and the memories opened past it."""
-    from server.llm.cache import window_keys_scope
-
-    return window_keys_scope(_rendered_keys(memories))
+    set_window_keys(_rendered_keys(pool, omitted))
 
 
 # The `source` of a pool hit that is a raw session turn: a turn of a batch still waiting

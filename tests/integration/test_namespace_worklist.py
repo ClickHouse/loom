@@ -109,7 +109,7 @@ _LISTING_ROLES = {
     STALE: "viewer",
     REVIEW: "viewer",
     DISCUSSION_DECISION: "viewer",
-    "decision_owner_inactive": "writer",
+    "decision_owner_inactive": "viewer",
     "proposal": "viewer",
     LINK_SUGGESTION: "viewer",
     "change_request": "viewer",

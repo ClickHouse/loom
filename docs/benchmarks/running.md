@@ -2878,8 +2878,10 @@ The leg's parts, in order:
    the stored grant and its governance journal record where the deployment's memory
    authority keeps them. A deployment without a governance journal store writes no
    record, so there the grant is judged by its listing, its row and the public search.
-   The trials need `grants.create` with `dry_run` and `preview_sha256`, and without them
-   they alone are withheld.
+   The trials read the org's public grants switch and turn it on when it is off, so they
+   need `org.public_grants`, `org.set_public_grants` and `grants.create` with `dry_run`
+   and `preview_sha256`; without them they alone are withheld. They leave the switch on,
+   as they leave the grants they make.
 3. Required receipts: `audit_reads_required` set to `all` with the second replica stopped
    (on three zones, that replica's whole zone, Keeper node included).
 4. Restrictive changes, on two replicas: a revocation, a legal hold and a memory deletion,
@@ -2903,7 +2905,9 @@ its memory authority, which `/v1/health` names). A target is any document namesp
 the bench org but a mirror, a code store, a shadow or the org layer `_org`, which no
 call may name, and a name starting `lab-` or `col-`, as the label inputs and the
 collections the legs create are. The leg needs the label sets table, free disk for 1.2
-times the corpus, `knowledge.vector_search_report` and the grant preview fields.
+times the corpus, `knowledge.vector_search_report`, `org.public_grants`,
+`org.set_public_grants` and the grant preview fields; like the zone-loss trials, it turns
+the org's public grants switch on when it is off and leaves it on.
 
 - Before the first phase it deletes the chunks, copy rows and document rows an earlier
   run copied into those shadows, then in one statement every posting in those shadows

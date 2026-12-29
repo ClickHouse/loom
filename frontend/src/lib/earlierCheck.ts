@@ -2,7 +2,8 @@
 // whole worklist while it runs, even after the reviewer leaves the page.
 import type { Identity } from "../api";
 import { accessRefused, type KindCount, readReviewWork, type ReviewWork } from "../api/reviewWork";
-import { nextReviewRead, saveWorklist, useStore } from "./state";
+import { useStore } from "./state";
+import { nextReviewRead, saveWorklist } from "./reviewCounts";
 
 /** A capped zero says the search ran out of time. A positive floor is still useful. */
 export function usableEarlierCount(count: KindCount | undefined): count is KindCount {

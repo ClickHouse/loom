@@ -362,6 +362,7 @@ def _decls(
     variants: frozenset[str] | None,
     builtins: tuple[str, ...],
     method_parameters: Counter[tuple[str, str]] | None,
+    visit_declaration: Callable[[Node], None] | None,
 ) -> dict[str, _Decl]:
     """Verify the indexed scope and byte-derived line span of every participant."""
     result: dict[str, _Decl] = {}
@@ -400,6 +401,8 @@ def _decls(
             )
         )
         for node in items[1:]:
+            if visit_declaration is not None:
+                visit_declaration(node)
             if node.type == "type_declaration":
                 specs = _items(node)
                 aliases.update(_child(x, "name") for x in specs if x.type == "type_alias")
@@ -467,18 +470,22 @@ def go_loader(
     variants: frozenset[str] | None = None,
     builtins: tuple[str, ...] = (),
     method_parameters: Counter[tuple[str, str]] | None = None,
+    visit_declaration: Callable[[Node], None] | None = None,
 ) -> GoLoader:
     """Share verified declarations while building the index. Keep no trees in the catalog.
 
     Supplying the package's variant paths selects only unique, unconditional declarations,
     including methods on values. Otherwise require the entire package to be unambiguous.
+    The visitor sees top-level declarations before filtering, including unverified competitors.
     """
 
     @cache
     def load() -> dict[str, _Decl]:
         if not (parser := _parser()):
             return {}
-        return _decls(catalog, sources, parser, variants, builtins, method_parameters)
+        return _decls(
+            catalog, sources, parser, variants, builtins, method_parameters, visit_declaration
+        )
 
     return load
 
@@ -496,8 +503,9 @@ def _rebound(scope: Node | None, *names: str) -> bool:
     """Decline if a local declaration or assignment could change a tracked binding."""
     if not scope:
         return True
+    tracked = frozenset(names)
     for ident in _nodes(scope, "identifier", "type_identifier"):
-        if _text(ident) not in names or not (parent := ident.parent):
+        if _text(ident) not in tracked or not (parent := ident.parent):
             continue
         if ident in parent.children_by_field_name("name"):
             return True

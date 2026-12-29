@@ -24,6 +24,7 @@ import pytest
 
 from server.core import pg
 from server.core.errors import BackendUnavailableError
+from server.core.listed_names import LISTED_BYTES
 from server.erasure.app import saga, saga_steps
 from server.erasure.domain.failure_reason import (
     ABANDONED_REASON_PREFIX,
@@ -45,8 +46,6 @@ from tests.unit.test_source_options_reads_as import _assigned, _native, _round_t
 
 ANN, BO = "ann", "bo"
 STEP = "knowledge_sources.forget_accountable"
-# The bytes of the longest list of names a line holds, as `quoted_name` bounds one name.
-LISTED_BYTES = 2_046
 ENG = Binding("group:eng", "C0ENG", False, ANN)
 OPS = Binding("group:ops", "", True, BO)
 SPELLINGS = ["ann", "ann@example.com"]

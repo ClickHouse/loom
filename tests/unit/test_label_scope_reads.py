@@ -397,6 +397,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.app.lexical_leg:_rows",
             "server.knowledge.app.lexical_leg:group",
             "server.knowledge.app.lexical_leg:next",
+            "server.knowledge.app.lexical_leg:ranked_in",
             "server.knowledge.app.lexical_leg:read",
             "server.knowledge.app.lexical_leg:read_both",
             "server.knowledge.app.lexical_leg:tie_group",
@@ -404,6 +405,8 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.app.search:_held",
             "server.knowledge.app.search:_nearest_in_copy",
             "server.knowledge.app.search:_nearest_keys",
+            "server.knowledge.app.search:_nearest_ranked",
+            "server.knowledge.app.search:_recent_ranked",
             "server.knowledge.app.vector_index_read:_hit_rows",
             "server.knowledge.app.vector_index_read:_kept_share",
             "server.knowledge.domain.live_chunks:has_live_chunks_sql",
@@ -764,11 +767,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.sources:count_mailbox_threads",
             "server.knowledge.store.sources:document_at",
             "server.knowledge.store.sources:documents_at",
+            "server.knowledge.store.sources:mailbox_access",
             "server.knowledge.store.sources:page_addresses",
             "server.knowledge.store.sources:revalidation_page",
             "server.knowledge.store.sources:summaries_moved",
             "server.knowledge.store.sources:summary_orphans",
             "server.knowledge.store.sources:sync_copies",
+            "server.knowledge.store.sources:uploaded_threads",
             "server.knowledge.store.sources:written_by_others",
             "server.knowledge.store.store_check:stored_transcripts",
             "server.knowledge.store.store_check:transcripts_at",
@@ -1247,6 +1252,10 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _REDACTION,
     ),
+    "server.memory.store.decision_moves:key_history": (
+        "a narrowing's read of every memory version of an extractor's decision key, whatever "
+        "its labels, which tells a writer's own edit from the extractor's text: it serves no row"
+    ),
     **dict.fromkeys(
         (
             "server.memory.store.pg_memory:label_heads_by_identity_keys",
@@ -1273,10 +1282,32 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     "server.memory.store.instructions:locate_per_item_keys": _PER_ITEM_KEYS,
     "server.memory.store.decision_orphans:_orphaned": _ORPHANED,
+    **dict.fromkeys(
+        (
+            "server.memory.store.pg_records:head_labels",
+            "server.memory.store.records:judged_record_labels",
+        ),
+        (
+            "the id of the active decision record each key is judged by and whether it "
+            "carries a label, its id and label columns alone and no content: a decision "
+            "report's stored figures leave out each mined decision whose record carries one, "
+            "judged by one record whoever reports, and keep a decision for the caller only "
+            "while the caller's own read returns that record "
+            "(`decision_sample.mined_on_items`); it serves no row"
+        ),
+    ),
     "server.memory.store.records:any_decision_record": (
         "whether a mirror holds a decision record, which only says whether its decisions are "
         "ranked: `decision_mirror.Admission.admit` judges each one against its item's list; it returns "
         "no row"
+    ),
+    "server.memory.store.proposals:promotion_groups": (
+        "the groups of identical shared proposals the team publication rule judges, at "
+        "selection and again under the rule claim: the owner's rule decides for the namespace "
+        "whichever grade or curator pass runs it, so a fact, a rejected copy or a copy the "
+        "grader is not served still holds or joins its group; the write accepts only each "
+        "group's first key, carrying that row's label columns, and checks the others "
+        "unchanged, and `run.grade` answers that key alone, one its graded runs used"
     ),
 }
 

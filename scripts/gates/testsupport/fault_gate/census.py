@@ -414,6 +414,21 @@ MECHANISMS: tuple[Mechanism, ...] = (
         workers=("content_embed_drain",),
         owner="ingest-pipeline-at-scale",
     ),
+    # A content namespace's source sync: its turns' pause on the org's backlog and its org's
+    # turn slots, whose cases (cases.PLAN) land with the content profile.
+    Mechanism(
+        name="content source sync",
+        protects=(
+            "an org's sync turns wait while its embedding or extraction backlog passes its"
+            " bound, losing no change, and a killed turn's slot frees when its lease lapses"
+        ),
+        code=("server/knowledge/app/content_sync.py",),
+        tests=(),
+        cases={},
+        leases=("content-turn-slot",),
+        workers=("knowledge_source_sync", "knowledge_source_requests"),
+        owner="ingest-pipeline-at-scale",
+    ),
     # The content shard tables no case covers yet, each with the change whose cases will.
     *(
         Mechanism(
@@ -471,6 +486,21 @@ MECHANISMS: tuple[Mechanism, ...] = (
                 ("held_keys", "hold_waits"),
             ),
         )
+    ),
+    # The org lists' code rows and their check's lease, whose cases land with the vector
+    # search's.
+    Mechanism(
+        name="org lists",
+        protects=(
+            "an org list's sums hold each re-listed member once, and its rows are read only"
+            " where a search's slices could read them"
+        ),
+        code=("server/knowledge/app/org_lists.py",),
+        tests=(),
+        cases={},
+        shard_tables=("vector_codes_org",),
+        leases=("content-org-lists",),
+        owner="resident-vector-search",
     ),
     # The masking and compaction passes, whose cases (cases.PLAN) land with the content
     # profile.

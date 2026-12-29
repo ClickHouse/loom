@@ -648,8 +648,7 @@ class SymbolsMixin(CodeRepoBase):
     ) -> list[dict[str, Any]]:
         """Every live declaration of the requested kinds in ONE file, in source order — the
         read behind code.outline ("what is in this file?"). One statement, which reads the
-        file's keys first (`keyed_by_index`) as `functions_for_paths` does; plain WHERE,
-        as everywhere in the code plane.
+        file's keys first (`keyed_by_index`) as `functions_for_paths` does.
 
         Two-tier collapse, per declaration (qualified_name, start_line): the
         compiler tier records a one-line span for classes and for functions

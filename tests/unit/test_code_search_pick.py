@@ -131,6 +131,7 @@ def test_one_source_match_and_its_other_chunks_still_need_the_model() -> None:
         "src/upload.spec.ts",
         "src/upload.test-d.ts",
         "src/upload.test-prop.ts",
+        "pkg/test-d/upload.ts",
         "src/UploadTests.java",
         "release/package_upload.py",
         "extern/upload.py",

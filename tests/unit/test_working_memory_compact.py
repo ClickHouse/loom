@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from contextlib import asynccontextmanager
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, NamedTuple
 
 import pytest
 from fastapi import HTTPException
@@ -19,7 +21,7 @@ from server.memory.api.models_working_memory import (
     WorkingMemoryReplaceInput,
     WorkingMemorySetInput,
 )
-from server.memory.app import context_offload, labels, private_echo
+from server.memory.app import context_offload, labels, offload_heads, private_echo
 from server.memory.app import working_memory as wm_handlers
 from server.memory.domain.labels import LabelSet
 from server.memory.store import pg_working_memory
@@ -97,6 +99,35 @@ def _head_row(
         "updated_at": None,
         **extra,
     }
+
+
+def _postgres_stores(
+    monkeypatch: pytest.MonkeyPatch,
+    blobs: dict[tuple[str, str, str], dict[str, Any]],
+    head: Callable[[str], dict[str, Any]],
+    written: Callable[[dict[str, Any]], Any] = lambda row: None,
+) -> None:
+    """The stores a compaction uses under the Postgres authority, faked: `blobs` keeps each
+    archive under (org, namespace, blob key) as `offload_heads.offload` receives it and
+    serves it as `offload_heads.fetch` does, and the block's transaction decides over
+    `head(block_key)` and hands the row it stores to `written`, which may raise as a
+    commit does."""
+
+    async def write(identity: Any, block_key: str, decide: Any, *, actor: str = "") -> Any:
+        decided = decide([head(block_key)])
+        written(decided.row)
+        return decided
+
+    async def offload(identity: Any, **kwargs: Any) -> None:
+        blobs[identity["org"], identity["namespace"], kwargs["blob_key"]] = kwargs
+
+    async def fetch(org: str, namespace: str, blob_key: str) -> Any:
+        row = blobs.get((org, namespace, blob_key))
+        return (SimpleNamespace(**row), row["text"]) if row else None
+
+    monkeypatch.setattr(pg_working_memory, "write", write)
+    monkeypatch.setattr(offload_heads, "offload", offload)
+    monkeypatch.setattr(offload_heads, "fetch", fetch)
 
 
 # ── Input validation ─────────────────────────────────────────────────────────
@@ -417,18 +448,52 @@ def _admit_labelled_head(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(labels, "record_write", stored)
 
 
-# An overflowing append whose block cannot be archived, by the state that refuses it: the
-# head, the addition, and the code its refusal carries when it asks to compact.
+class _Refusal(NamedTuple):
+    """One state that refuses an overflowing append sent with `on_overflow="compact"`: the
+    block's head, the addition, and the status, code and field of the refusal ('' where
+    it carries none); then what else brings the state about: a token that reads below the
+    namespace, the `compact_summary` sent and the `context_offload_max_bytes` set."""
+
+    head: dict[str, Any]
+    addition: str
+    status: int
+    code: str
+    field: str = ""
+    narrowed: bool = False
+    summary: str = ""
+    max_bytes: int | None = None
+
+    @property
+    def answer(self) -> tuple[int, str, str]:
+        """The refusal as `_answer` reads one."""
+        return self.status, self.code, self.field
+
+
+def _answer(refusal: Any) -> tuple[int, str, str]:
+    """A refusal's status, its code and the field it names, '' for one it does not carry."""
+    detail = getattr(refusal, "detail", None)
+    code = detail["code"] if isinstance(detail, dict) else getattr(refusal, "code", "")
+    return refusal.status_code, code, getattr(refusal, "extra", {}).get("field", "")
+
+
+# An overflowing append whose block cannot be archived, by the state that refuses it.
 _OLDER = "older " * 50
-_NOT_ARCHIVED: dict[str, tuple[dict[str, Any], str, str]] = {
-    "narrow_token": (_head_row(_OLDER, char_limit=320), "extra " * 10, "AUTH_INSUFFICIENT"),
-    "labelled": (_labelled_head(_OLDER, 320), "extra " * 10, "LABELLED_COMPACTION_UNSUPPORTED"),
-    "reach_removed": (
+_NOT_ARCHIVED: dict[str, _Refusal] = {
+    "narrow_token": _Refusal(
+        _head_row(_OLDER, char_limit=320), "extra " * 10, 403, "AUTH_INSUFFICIENT", narrowed=True
+    ),
+    "labelled": _Refusal(
+        _labelled_head(_OLDER, 320), "extra " * 10, 422, "LABELLED_COMPACTION_UNSUPPORTED"
+    ),
+    "reach_removed": _Refusal(
         _head_row(_OLDER, char_limit=320, reach_removed=["secret-ns#1:left"]),
         "extra " * 10,
+        422,
         "LABELLED_COMPACTION_UNSUPPORTED",
     ),
-    "no_room": (_head_row("x" * 90, char_limit=100), "y" * 20, "WORKING_MEMORY_LIMIT_EXCEEDED"),
+    "no_room": _Refusal(
+        _head_row("x" * 90, char_limit=100), "y" * 20, 422, "WORKING_MEMORY_LIMIT_EXCEEDED"
+    ),
 }
 
 
@@ -443,12 +508,13 @@ async def test_an_overflow_refusal_names_the_option_only_where_it_archives(
     addition with no room beside the pointer once the whole block is archived."""
     from server.core.errors import AuthInsufficientError
 
-    head, addition, code = _NOT_ARCHIVED[state]
+    refusal = _NOT_ARCHIVED[state]
+    head, addition = refusal.head, refusal.addition
     ch = StubCH()
     ch.block_rows = [[dict(head)]]
     _patch_ch(monkeypatch, ch)
     _admit_labelled_head(monkeypatch)
-    monkeypatch.setattr(wm_handlers, "request_narrowed", lambda: state == "narrow_token")
+    monkeypatch.setattr(wm_handlers, "request_narrowed", lambda: refusal.narrowed)
 
     with pytest.raises(HTTPException) as plain:
         await wm_handlers.handle_working_memory_append(
@@ -463,8 +529,7 @@ async def test_an_overflow_refusal_names_the_option_only_where_it_archives(
             WorkingMemoryAppendInput(**_ident(), addition=addition, on_overflow="compact"),
             label=UNLABELLED,
         )
-    refused = asked.value
-    assert (refused.detail["code"] if isinstance(refused, HTTPException) else refused.code) == code
+    assert _answer(asked.value) == refusal.answer
     assert ch.insert_calls == []
 
 
@@ -511,10 +576,6 @@ async def test_a_slice_over_the_offload_limit_is_refused_beside_an_archive_it_co
     """Fails when an overflowing append sent with `on_overflow="compact"` adopts a stored
     archive of a slice over `context_offload_max_bytes`, or reads that archive before it
     answers 413."""
-    from types import SimpleNamespace
-
-    from server.memory.app import offload_heads
-
     # No room for a tail beside the pointer and the addition: the slice is the whole block.
     head = _head_row("x" * 190, char_limit=200)
     ch = StubCH()
@@ -524,23 +585,11 @@ async def test_a_slice_over_the_offload_limit_is_refused_beside_an_archive_it_co
     stored = context_offload._stored
     reads: list[str] = []
 
-    async def write(identity: Any, block_key: str, decide: Any, *, actor: str = "") -> Any:
-        return decide([head])
-
-    async def offload(identity: Any, **kwargs: Any) -> None:
-        ch.blobs[identity["org"], identity["namespace"], kwargs["blob_key"]] = kwargs
-
-    async def fetch(org: str, namespace: str, blob_key: str) -> Any:
-        row = ch.blobs.get((org, namespace, blob_key))
-        return (SimpleNamespace(**row), row["text"]) if row else None
-
     async def read(request: ContextFetchInput) -> Any:
         reads.append(request.blob_key)
         return await stored(request)
 
-    monkeypatch.setattr(pg_working_memory, "write", write)
-    monkeypatch.setattr(offload_heads, "offload", offload)
-    monkeypatch.setattr(offload_heads, "fetch", fetch)
+    _postgres_stores(monkeypatch, ch.blobs, lambda key: head)
     monkeypatch.setattr(context_offload, "_stored", read)
     append = WorkingMemoryAppendInput(
         **_ident(), addition="y" * 20, on_overflow="compact", ttl_seconds=60
@@ -573,22 +622,20 @@ async def test_an_overflow_refusal_leaves_the_option_out_for_a_summary_postgres_
     """Fails when, under the Postgres authority, the 422 of an overflowing append sent
     with a `compact_summary` Postgres cannot store names `on_overflow="compact"`, which
     the offload refuses with 422 naming `summary`; when that refusal reads or writes an
-    archive; or when the 422 leaves the option out for a summary Postgres stores."""
+    archive or hands the store a row; or when the 422 leaves the option out for a summary
+    Postgres stores."""
     from server.core.errors import ValidationError
-    from server.memory.app import offload_heads
 
     head = _head_row(_OLDER, char_limit=320)
     ch = StubCH()
     _patch_ch(monkeypatch, ch)
     monkeypatch.setattr(wm_handlers.pg, "enabled", lambda: True)
-
-    async def write(identity: Any, block_key: str, decide: Any, *, actor: str = "") -> Any:
-        return decide([head])
+    rows: list[dict[str, Any]] = []
 
     async def reached(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("an archive Postgres cannot store reached its store")
 
-    monkeypatch.setattr(pg_working_memory, "write", write)
+    _postgres_stores(monkeypatch, ch.blobs, lambda key: head, rows.append)
     monkeypatch.setattr(offload_heads, "fetch", reached)
     monkeypatch.setattr(offload_heads, "offload", reached)
     append = WorkingMemoryAppendInput(
@@ -604,13 +651,74 @@ async def test_an_overflow_refusal_leaves_the_option_out_for_a_summary_postgres_
             append.model_copy(update={"on_overflow": "compact"}), label=UNLABELLED
         )
     assert asked.value.extra["field"] == "summary"
-    assert ch.insert_calls == []
+    assert rows == []
 
     with pytest.raises(HTTPException) as named:
         await wm_handlers.handle_working_memory_append(
             append.model_copy(update={"compact_summary": "older notes"}), label=UNLABELLED
         )
     assert named.value.detail["message"] == refusal + wm_handlers._COMPACT_REMEDY
+
+
+# What else refuses an overflowing append sent with `on_overflow="compact"` before it
+# archives, each refusal `_compact_remedy` reads: the states of `_NOT_ARCHIVED`, a slice
+# over the offload limit and, under the Postgres authority, a summary Postgres cannot
+# store.
+_ALSO_REFUSED: dict[str, _Refusal] = {
+    **_NOT_ARCHIVED,
+    # The whole 190-character block is the slice, one byte over the limit.
+    "offload_limit": _Refusal(
+        _head_row("x" * 190, char_limit=200), "y" * 20, 413, "", max_bytes=189
+    ),
+    "summary": _Refusal(
+        _head_row(_OLDER, char_limit=320),
+        "extra " * 10,
+        422,
+        "VALIDATION_FAILED",
+        field="summary",
+        summary="older\x00notes",
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", sorted(_ALSO_REFUSED))
+async def test_text_postgres_cannot_store_is_refused_before_any_other_overflow_refusal(
+    monkeypatch, state: str
+) -> None:
+    """Fails when, under the Postgres authority, an overflowing append sent with
+    `on_overflow="compact"` whose addition holds a NUL character and that meets one more
+    refusal answers that one in place of the store's 422 for content it cannot store, or
+    when either refusal archives a slice or hands the store a row. The same append with
+    the NUL left out answers the other refusal, so both hold at once."""
+    from server.core.errors import AuthInsufficientError, ValidationError
+
+    other = _ALSO_REFUSED[state]
+    ch = StubCH()
+    _patch_ch(monkeypatch, ch)
+    monkeypatch.setattr(wm_handlers.pg, "enabled", lambda: True)
+    _admit_labelled_head(monkeypatch)
+    rows: list[dict[str, Any]] = []
+    _postgres_stores(monkeypatch, ch.blobs, lambda key: dict(other.head), rows.append)
+    monkeypatch.setattr(wm_handlers, "request_narrowed", lambda: other.narrowed)
+    if other.max_bytes is not None:
+        monkeypatch.setattr(context_offload.settings, "context_offload_max_bytes", other.max_bytes)
+    append = WorkingMemoryAppendInput(
+        **_ident(), addition=other.addition, compact_summary=other.summary, on_overflow="compact"
+    )
+
+    with pytest.raises((HTTPException, AuthInsufficientError, ValidationError)) as alone:
+        await wm_handlers.handle_working_memory_append(append, label=UNLABELLED)
+    assert _answer(alone.value) == other.answer
+    with pytest.raises(ValidationError) as refused:
+        await wm_handlers.handle_working_memory_append(
+            append.model_copy(update={"addition": "\x00" + other.addition[1:]}), label=UNLABELLED
+        )
+    with pytest.raises(ValidationError) as stores:
+        pg_working_memory.refuse_unstorable_content("\x00")
+    assert _answer(refused.value) == (422, "VALIDATION_FAILED", "")
+    assert refused.value.message == stores.value.message
+    assert not ch.blobs and not rows
 
 
 @pytest.mark.asyncio
@@ -725,8 +833,6 @@ async def test_append_on_overflow_compact_rejects_when_even_full_archive_cannot_
 
 @pytest.mark.asyncio
 async def test_compact_works_under_postgres_authority(monkeypatch) -> None:
-    from server.memory.app import offload_heads
-
     ch = StubCH()
     _patch_ch(monkeypatch, ch)
     monkeypatch.setattr(wm_handlers.pg, "enabled", lambda: True)
@@ -776,8 +882,6 @@ async def test_compact_works_under_postgres_authority(monkeypatch) -> None:
 
 @pytest.mark.asyncio
 async def test_compact_retries_when_block_changes_between_offload_and_commit(monkeypatch) -> None:
-    from server.memory.app import offload_heads
-
     ch = StubCH()
     _patch_ch(monkeypatch, ch)
     monkeypatch.setattr(wm_handlers.pg, "enabled", lambda: True)
@@ -1207,30 +1311,16 @@ async def test_second_block_adopts_archive_before_first_is_refused(monkeypatch) 
 
 @pytest.mark.asyncio
 async def test_postgres_lost_commit_ack_keeps_bookmark_fetchable(monkeypatch) -> None:
-    from types import SimpleNamespace
-
-    from server.memory.app import offload_heads
-
     monkeypatch.setattr(wm_handlers.pg, "enabled", lambda: True)
-    blobs: dict[str, Any] = {}
     stored = []
 
-    async def offload(identity, **kwargs: Any) -> None:
-        blobs[kwargs["blob_key"]] = (SimpleNamespace(**kwargs), kwargs["text"])
-
-    async def fetch(org, namespace, blob_key):
-        return blobs.get(blob_key)
-
-    async def write(identity, block_key, decide, *, actor=""):
-        result = decide([_head_row("prefix\ntail")])
-        stored.append(result.row)
+    def lost(row: dict[str, Any]) -> None:
+        stored.append(row)
         raise wm_handlers.pg.PostgresUnavailableError(
             "lost commit acknowledgement", outcome_unknown=True
         )
 
-    monkeypatch.setattr(offload_heads, "offload", offload)
-    monkeypatch.setattr(offload_heads, "fetch", fetch)
-    monkeypatch.setattr(pg_working_memory, "write", write)
+    _postgres_stores(monkeypatch, {}, lambda key: _head_row("prefix\ntail"), lost)
 
     with pytest.raises(wm_handlers.pg.PostgresUnavailableError) as exc:
         await wm_handlers.handle_working_memory_compact(
@@ -1253,9 +1343,6 @@ async def test_overlapping_compactions_keep_later_expiry(
     monkeypatch, postgres: bool, first_ttl: int, second_ttl: int
 ) -> None:
     from datetime import timedelta
-    from types import SimpleNamespace
-
-    from server.memory.app import offload_heads
 
     prefix = "0123456789abcdef"
     first_read = asyncio.Event()
@@ -1278,18 +1365,6 @@ async def test_overlapping_compactions_keep_later_expiry(
     monkeypatch.setattr(wm_handlers.pg, "enabled", lambda: postgres)
     monkeypatch.setattr(wm_handlers, "_admission_wait_s", lambda: 5.0)
 
-    async def write(identity, block_key, decide, *, actor=""):
-        result = decide([_head_row(prefix + block_key, block_key=block_key)])
-        writes.append(result.row)
-        return result
-
-    async def offload(identity, **kwargs):
-        ch.blobs[identity["org"], identity["namespace"], kwargs["blob_key"]] = kwargs
-
-    async def fetch(org, namespace, blob_key):
-        row = ch.blobs.get((org, namespace, blob_key))
-        return (SimpleNamespace(**row), row["text"]) if row else None
-
     async def pause_first_miss(request):
         value = await stored(request)
         if not first_read.is_set():
@@ -1303,9 +1378,12 @@ async def test_overlapping_compactions_keep_later_expiry(
         resume.set()
         return await pause(*args)
 
-    monkeypatch.setattr(pg_working_memory, "write", write)
-    monkeypatch.setattr(offload_heads, "offload", offload)
-    monkeypatch.setattr(offload_heads, "fetch", fetch)
+    _postgres_stores(
+        monkeypatch,
+        ch.blobs,
+        lambda key: _head_row(prefix + key, block_key=key),
+        writes.append,
+    )
     monkeypatch.setattr(context_offload, "_stored", pause_first_miss)
     monkeypatch.setattr(lease_writes, "_pause_before_retry", on_contention)
 
@@ -1344,10 +1422,6 @@ async def test_overlapping_compactions_keep_later_expiry(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("postgres", [False, True], ids=["clickhouse", "postgres"])
 async def test_ordinary_offload_cannot_shorten_committed_archive(monkeypatch, postgres) -> None:
-    from types import SimpleNamespace
-
-    from server.memory.app import offload_heads
-
     prefix = "0123456789abcdef"
     head = _head_row(prefix + "keep")
     ch = StubCH()
@@ -1355,19 +1429,7 @@ async def test_ordinary_offload_cannot_shorten_committed_archive(monkeypatch, po
     _patch_ch(monkeypatch, ch)
     monkeypatch.setattr(wm_handlers.pg, "enabled", lambda: postgres)
 
-    async def write(identity, block_key, decide, *, actor=""):
-        return decide([head])
-
-    async def offload(identity, **kwargs):
-        ch.blobs[identity["org"], identity["namespace"], kwargs["blob_key"]] = kwargs
-
-    async def fetch(org, namespace, blob_key):
-        row = ch.blobs.get((org, namespace, blob_key))
-        return (SimpleNamespace(**row), row["text"]) if row else None
-
-    monkeypatch.setattr(pg_working_memory, "write", write)
-    monkeypatch.setattr(offload_heads, "offload", offload)
-    monkeypatch.setattr(offload_heads, "fetch", fetch)
+    _postgres_stores(monkeypatch, ch.blobs, lambda key: head)
     identity = {k: v for k, v in _ident().items() if k != "block_key"}
     digest, ordinary_key = context_offload.content_key(prefix)
     custom_key = f"wmar/{digest[:20]}"
@@ -1434,9 +1496,6 @@ async def test_compaction_refuses_item_restrictions_and_removals_before_archivin
             targets=("n",), shadows={shadow: (43,)}, per_item={shadow: {43}}
         )
 
-    async def write(identity: Any, key: str, decide: Any, **kwargs: Any) -> Any:
-        return decide([head])
-
     async def settle(org: str, stored: LabelSet, row: Any, *, ctx: Any) -> LabelSet:
         assert row["label_set_id"] == 43 and not stored.entries
         if removal:
@@ -1446,8 +1505,9 @@ async def test_compaction_refuses_item_restrictions_and_removals_before_archivin
     async def forbidden(*args: Any, **kwargs: Any) -> None:
         raise AssertionError("an item-restricted block reached the archive")
 
+    rows: list[dict[str, Any]] = []
     monkeypatch.setattr(label_scope, "scope", scope)
-    monkeypatch.setattr(pg_working_memory, "write", write)
+    _postgres_stores(monkeypatch, ch.blobs, lambda key: head, rows.append)
     monkeypatch.setattr(labels, "with_revised_items", settle)
     monkeypatch.setattr(wm_handlers, "_offload_slice", forbidden)
     with pytest.raises(HTTPException) as denied:
@@ -1461,7 +1521,8 @@ async def test_compaction_refuses_item_restrictions_and_removals_before_archivin
                 WorkingMemoryCompactInput(**_ident(), keep_tail_chars=20), label=UNLABELLED
             )
     assert denied.value.detail["code"] == "LABELLED_COMPACTION_UNSUPPORTED"
-    assert not ch.insert_calls
+    # A row goes to ClickHouse under its authority and to the store under Postgres.
+    assert not ch.insert_calls and not rows
 
 
 @pytest.mark.asyncio

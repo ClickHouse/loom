@@ -275,8 +275,8 @@ def _assign(**changed: Any) -> Any:
     return OPERATIONS_BY_NAME["knowledge.source.worker_assign"].input_model(**body)
 
 
-def _held(digest: str = DIGEST) -> KnowledgeSource:
-    """The registry row of `wiki`, assigned the profile `digest`."""
+def _held(digest: str = DIGEST, reader: str = "http_mapped") -> KnowledgeSource:
+    """The registry row of `wiki`, assigned the profile `digest` on `reader`."""
     return encode_assigned_source(
         org=ORG,
         namespace=NS,
@@ -287,7 +287,7 @@ def _held(digest: str = DIGEST) -> KnowledgeSource:
         access=NAMESPACE_ACCESS,
         config=AssignedSourceConfig(
             version=1,
-            reader="http_mapped",
+            reader=reader,
             ref="pages-1",
             generation=1,
             profile_digest=digest,
@@ -363,19 +363,24 @@ def test_declaring_that_an_upstream_restricts_no_item_is_refused_over_mcp(
     """Fails when an assignment that first declares `upstream_rights` `none`, which lets
     every reader of the namespace read the source with no acknowledgement, is served over
     MCP, or the refusal names no place a person declares it, or that text is the one any
-    other op's `upstream_rights` would get; `per_item`, which only restricts, and a re-sent
-    `none` the source already holds stay served."""
-    registry["row"] = _held()
-    shown = _refusal(_assign(upstream_rights="none"))
+    other op's `upstream_rights` would get; `per_item`, which only restricts, a re-sent
+    `none` the source already holds, and a `none` sent for a mapped spec, which declares
+    nothing and needs the acknowledgement, stay served."""
+    registry["row"] = _held(reader="table")
+    shown = _refusal(_assign(reader="table", upstream_rights="none"))
     assert shown is not None and shown["code"] == "OP_NOT_ON_MCP"
     assert shown["fields"] == ["upstream_rights"]
     assert "Edit assignment" in shown["instead"] and "upstream_rights=none" in shown["instead"]
     assert mcp_op.person_field_instead("knowledge.source.update", "upstream_rights") is None
-    assert _refusal(_assign(upstream_rights="per_item")) is None
-    registry["row"] = replace(_held(), upstream_rights={"value": "none", "at": "2026-01-01"})
+    assert _refusal(_assign(reader="table", upstream_rights="per_item")) is None
+    registry["row"] = replace(
+        _held(reader="table"), upstream_rights={"value": "none", "at": "2026-01-01"}
+    )
+    assert _refusal(_assign(reader="table", upstream_rights="none")) is None
+    registry["row"] = _held()
     assert _refusal(_assign(upstream_rights="none")) is None
     registry["row"] = OSError("the registry did not answer")
-    shown = _refusal(_assign(upstream_rights="none"))
+    shown = _refusal(_assign(reader="table", upstream_rights="none"))
     assert shown is not None and shown["fields"] == ["profile_digest", "upstream_rights"]
 
 

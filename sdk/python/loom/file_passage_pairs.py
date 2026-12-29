@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass
 from itertools import combinations
-from math import sqrt
+from math import isclose, sqrt
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Set
 
     from loom.file_passage_links import Link, Links
+    from loom.file_passage_terms import Document
     from loom.file_passages import Match
 
 
@@ -24,6 +26,12 @@ class _File:
     first: float
     second: float
     context: float
+
+    def distinguishes(self, distinct: tuple[Set[bytes], Set[bytes]]) -> bool:
+        left, right = distinct
+        return not (
+            self.left.code_terms.isdisjoint(left) or self.right.code_terms.isdisjoint(right)
+        )
 
 
 def _shortlist(
@@ -136,6 +144,7 @@ class _Partner:
     edge: Link | None
     specific: bool
     grounded: bool
+    competing_call: bool
 
     @property
     def rank(self) -> float:
@@ -145,12 +154,57 @@ class _Partner:
     def symbol(self) -> bytes | None:
         return self.edge.symbol if self.edge else None
 
+    @property
+    def contender(self) -> bool:
+        return self.support >= 0.5 and self.gain >= (-0.2 if self.edge else 0.0)
 
-def _partner(lead: _File, other: _File, words: Set[bytes], edges: tuple[Link, ...]) -> _Partner:
+
+def _action_gain(
+    current: Match,
+    candidate: Match,
+    leader: float,
+    challenger: float,
+    sites: tuple[tuple[int, int], ...],
+) -> float:
+    """Use the file score only where its winning code terms occur together."""
+    peak = candidate.peak(sites)
+    if not peak or not candidate.score:
+        return -leader
+    usable = candidate.score
+    if current.local and not any(
+        i in candidate.supported for lo, hi in sites for i in range(lo, hi)
+    ):
+        usable = min(peak, usable)
+    # Blending equal window scores can round a tie into a tiny advantage.
+    if isclose(usable, current.score, rel_tol=1e-12):
+        return 0.0
+    return (usable - current.score) * challenger / candidate.score
+
+
+def _both_at_call(caller: _File, edge: Link, distinct: tuple[Set[bytes], Set[bytes]]) -> bool:
+    """One call window must support both winning passages and distinguish the questions."""
+    if not caller.distinguishes(distinct):
+        return False
+    sites = edge.left if edge.from_left else edge.right
+    return any(
+        i in caller.left.supported and i in caller.right.supported
+        for lo, hi in sites
+        for i in range(lo, hi)
+    )
+
+
+def _partner(
+    lead: _File,
+    other: _File,
+    words: Set[bytes],
+    distinct: tuple[Set[bytes], Set[bytes]],
+    edges: tuple[Link, ...],
+) -> _Partner:
     a, b = (lead, other) if lead.whole.path < other.whole.path else (other, lead)
     strength = 0.0
     winner = None
     specific = False
+    competing_call = False
     for edge in edges:
         if edge.kind == "construct":
             continue
@@ -164,7 +218,17 @@ def _partner(lead: _File, other: _File, words: Set[bytes], edges: tuple[Link, ..
         hit = bool(edge.terms & words)
         if hit and edge.kind == "typed":
             weight *= 1.2
-        if weight >= (0.5 if edge.kind == "state" else 0.4) and weight > strength:
+        if weight < (0.5 if edge.kind == "state" else 0.4):
+            continue
+        # A stronger state link or reverse call can also connect these files.
+        if edge.kind == "typed" and (edge.b if edge.from_left else edge.a) == lead.whole.path:
+            # When a single target passage covers both actions, the caller
+            # needs the same support in a passage containing this call.
+            if lead.left.supported.isdisjoint(lead.right.supported) or _both_at_call(
+                other, edge, distinct
+            ):
+                competing_call = True
+        if weight > strength:
             strength, winner = weight, edge
             specific = edge.kind == "state" or (edge.kind == "typed" and hit)
     # One strong link is enough. Repeated calls to the same helper add no votes.
@@ -174,16 +238,27 @@ def _partner(lead: _File, other: _File, words: Set[bytes], edges: tuple[Link, ..
     if winner is None:
         # Without a connection the observation is the only common ground.
         grounded = min(lead.context, other.context) > 0
+    elif gain <= 0:
+        grounded = True
     else:
-        # Credit an improvement only at a site that can explain it. A caller
-        # can match the other action by accident in a distant routine.
-        grounded = gain <= 0 or any(
-            (left > 0 and other.left.near(site)) or (right > 0 and other.right.near(site))
+        sites = tuple(
+            span
             for edge in edges
-            if edge.symbol == winner.symbol
-            for site in (edge.left if other is a else edge.right,)
+            if edge.symbol == winner.symbol and edge.from_left == winner.from_left
+            for span in (edge.left if other is a else edge.right)
         )
-    return _Partner(other, support, gain, strength, winner, specific, grounded)
+        grounded = (left > 0 and other.left.near(sites) > 0) or (
+            right > 0 and other.right.near(sites) > 0
+        )
+        # An unrelated passage can win the whole-file comparison for a generic
+        # helper. Compare only support at the link if it drops winning terms.
+        if grounded and not specific:
+            gain = max(
+                _action_gain(lead.left, other.left, lead.first, other.first, sites),
+                _action_gain(lead.right, other.right, lead.second, other.second, sites),
+            )
+            grounded = gain > 0
+    return _Partner(other, support, gain, strength, winner, specific, grounded, competing_call)
 
 
 def _ambiguous_caller(lead: _File, best: _Partner, others: list[_Partner], links: Links) -> bool:
@@ -217,8 +292,115 @@ def competing_caller(edge: Link, others: Iterable[str], links: Links) -> bool:
     return False
 
 
+def _ambiguous_recipient(
+    best: _Partner, others: list[_Partner], links: Links, action: Set[bytes]
+) -> bool:
+    """The same passage can call one helper to store a value and another to send it."""
+    edge = best.edge
+    if not edge or edge.kind != "typed":
+        return False
+    caller = edge.a if edge.from_left else edge.b
+    start, end = (edge.left if edge.from_left else edge.right)[0]
+    for rival in others:
+        path = rival.file.whole.path
+        pair = (caller, path) if caller < path else (path, caller)
+        for call in links.get(pair, ()):
+            if call.kind == "typed" and call.from_left == (caller < path):
+                lo, hi = (call.left if call.from_left else call.right)[0]
+                if max(lo, start) < min(hi, end) and not (edge.terms - call.terms) & action:
+                    return True
+    return False
+
+
+@dataclass(frozen=True, slots=True)
+class Evidence:
+    """Terms for the observation and actions, with postings to check a disputed call."""
+
+    docs: tuple[Document, ...]
+    words: Set[bytes]
+    observation: Set[bytes] = frozenset()
+
+    def supports_both(self, lead: _File, distinct: tuple[Set[bytes], Set[bytes]]) -> bool:
+        # A large caller can mention each action in a different, unrelated routine.
+        first = (lead.left.code_terms & distinct[0]) - self.observation
+        second = (lead.right.code_terms & distinct[1]) - self.observation
+        if not first or not second:
+            return False
+        # The report can match a definition while both actions occur together
+        # further down. Keep that passage if it shares an action with the report.
+        joint = lead.whole.code_terms
+        if not joint & (first | second):
+            return False
+        return bool(
+            (joint & first and joint & second) or lead.left.supported & lead.right.supported
+        )
+
+    def covered(self, caller: str, sites: set[int], target: _File) -> bool:
+        doc = next((d for d in self.docs if d.path == caller), None)
+        if not doc or not sites:
+            return False
+        # A file's highest-scoring passage can hide a different action at
+        # the call itself. Look for it even if the other words match elsewhere.
+        covered = target.whole.code_terms | target.left.code_terms | target.right.code_terms
+        for term in self.words - covered:
+            for position in doc.positions.get(term, ()):
+                if doc.layout.code[position] == 1:
+                    section = bisect_right(doc.layout.ends, position)
+                    if section in sites or section - 1 in sites:
+                        return False
+        return True
+
+
+def _caller_matches_elsewhere(
+    lead: _File,
+    best: _Partner,
+    others: list[_Partner],
+    links: Links,
+    distinct: tuple[Set[bytes], Set[bytes]],
+    evidence: Evidence | None,
+) -> bool:
+    """The target covers both actions and the caller's best evidence misses every link."""
+    edge = best.edge
+    if (
+        not evidence
+        or lead.context != 1
+        or isclose(lead.context, best.file.context)
+        or best.grounded
+        or best.gain >= 0
+        or not edge
+        or edge.kind != "typed"
+        or (edge.b if edge.from_left else edge.a) != lead.whole.path
+        or any(p.contender for p in others)
+        or not lead.distinguishes(distinct)
+        or lead.left.supported.isdisjoint(lead.right.supported)
+    ):
+        return False
+    definition = edge.right if edge.from_left else edge.left
+    if not any(i in lead.whole.supported for lo, hi in definition for i in range(lo, hi)):
+        return False
+    # Check the caller's side of every connection, including reverse calls.
+    matches = (best.file.whole, best.file.left, best.file.right)
+    sites = {
+        i
+        for link in links[edge.a, edge.b]
+        for lo, hi in (link.left if edge.from_left else link.right)
+        for i in range(lo, hi)
+    }
+    return all(m.supported and sites.isdisjoint(m.supported) for m in matches) and evidence.covered(
+        best.file.whole.path, sites, lead
+    )
+
+
 def _choose(
-    lead: _File, partners: list[_Partner], close: bool, weak: bool, observed: bool, links: Links
+    lead: _File,
+    partners: list[_Partner],
+    close: bool,
+    weak: bool,
+    observed: bool,
+    links: Links,
+    distinct: tuple[Set[bytes], Set[bytes]],
+    recipient_action: Set[bytes] | None,
+    evidence: Evidence | None,
 ) -> tuple[str, ...]:
     ranked = sorted(partners, key=lambda p: -p.rank)
     if ranked:
@@ -228,7 +410,11 @@ def _choose(
         shared = linked and any(
             best.rank - p.rank <= 0.05 and p.symbol == best.symbol for p in ranked[1:]
         )
-        if not shared and best.support >= 0.5 and best.gain >= (-0.2 if linked else 0.0):
+        if (
+            not shared
+            and best.contender
+            and not _caller_matches_elsewhere(lead, best, ranked[1:], links, distinct, evidence)
+        ):
             if not best.grounded or (not linked and best.gain == 0):
                 return ()
             if len(ranked) > 1 and (
@@ -244,6 +430,10 @@ def _choose(
                 return ()
             if _ambiguous_caller(lead, best, ranked[1:], links):
                 return ()
+            if recipient_action is not None and _ambiguous_recipient(
+                best, ranked[1:], links, recipient_action
+            ):
+                return ()
             return lead.whole.path, best.file.whole.path
     if (
         observed
@@ -253,6 +443,14 @@ def _choose(
         and min(lead.first, lead.second) >= 0.4
         and min(lead.left.local, lead.right.local) > 0
     ):
+        # One word per question cannot distinguish a helper from a caller
+        # that also explains the observation.
+        if lead.left.local == lead.right.local == 1 and any(
+            p.file.context > 0 and p.competing_call for p in ranked
+        ):
+            return ()
+        if evidence is not None and not evidence.supports_both(lead, distinct):
+            return ()
         return (lead.whole.path,)
     return ()
 
@@ -264,6 +462,9 @@ def select(
     context: list[Match],
     terms: tuple[Set[bytes], Set[bytes]],
     links: Links,
+    *,
+    recipient_action: Set[bytes] | None = None,
+    evidence: Evidence | None = None,
 ) -> tuple[str, ...]:
     """Return an empty tuple when either action lacks evidence or the files are ambiguous."""
     if len(whole) < 2 or whole[0].score < 2.5 or not left or not right:
@@ -294,7 +495,7 @@ def select(
         for path, row in files.items():
             if row is not lead:
                 lo, hi = sorted((lead.whole.path, path))
-                partners.append(_partner(lead, row, words, links.get((lo, hi), ())))
+                partners.append(_partner(lead, row, words, distinct, links.get((lo, hi), ())))
         chosen = _choose(
             lead,
             partners,
@@ -302,6 +503,9 @@ def select(
             min(left[0].score, right[0].score) < 0.5,
             bool(context and context[0].score > 0),
             links,
+            distinct,
+            recipient_action,
+            evidence,
         )
     if not chosen:
         return ()

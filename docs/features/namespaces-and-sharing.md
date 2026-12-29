@@ -143,7 +143,7 @@ leaves an audit row `namespace.clean_up_auto` with the old value and the new one
 | `visibility`, `join_policy`, `requires_approval`                   | Who can find and join it: `private` (members only) or `public` (listed by `namespace.browse`); `join_policy` `open`, `approval`, `closed` or `inherit`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `default_conflict_policy`                                          | `auto_reinforce` (default), `manual_review`, `newest_wins` or `append_only` — how a write is judged against its peers. See [conflicts and refusal](memory/conflicts-and-refusal.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `conflict_threshold`                                               | The cosine at which a close write is a conflict; an explicit `null` inherits `LOOM_CONFLICT_THRESHOLD`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `proposal_policy`                                                  | The graded-run thresholds for facts on trial: pass counts mark one ready for a person to review, and under an owner-set `auto`, `run.grade` rejects one at `reject_after_fails` failed graded runs. No policy accepts one: a human administrator does. See [writing memory](memory/writing.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `proposal_policy`                                                  | The graded-run thresholds for facts on trial: pass counts mark one ready for a person to review, and under an owner-set `auto`, `run.grade` rejects one at `reject_after_fails` failed graded runs. An explicit [promotion rule](../architecture/curator.md#publication-of-team-copies) can publish eligible team copies. See [writing memory](memory/writing.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `retrieval_defaults`                                               | What an unpinned `memory.search` runs with (`search_mode`, `top_k`, `min_similarity`, `floor_mode`, `recency_pool_weight`, …); `{}` clears it. See [search and ask](memory/search-and-ask.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `rerank_endpoint`, `classify_endpoint`                             | Optional reranker (a builtin or a `LOOM_RERANK_ENDPOINTS_JSON` name, never a URL) and classifier URL (https at a public address, or a host `LOOM_MEMORY_CLASSIFY_PRIVATE_HOSTS` names; at a `LOOM_INFERENCE_GATEWAY_HOSTS` host while the gateway is required; at a listed gateway host, https at the default port even while it is not), with their prompt templates. Both fail open, except that a gateway refusal of the call's identity fails the write.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `retention_days`, `warm_days`, `tag_registry`                      | Namespace retention and tiering, and per-type retention / dedup thresholds. `0` keeps forever. See [retention and erasure](memory/retention-and-erasure.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -560,6 +560,41 @@ it, and a read for the audience `public` serves it
 ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)). The
 grant opens that collection alone, never a collection under it, and only to read.
 
+Public grants serve only while the org's public grants are on, and they are off for an org
+until an org admin turns them on (`org.set_public_grants`, or **Guardrails** on the
+dashboard). While they are off, a new grant to `public` sent through an op
+(`grants.create`, or `code.repo.set_access` adding it) is refused with 403
+`AUTH_INSUFFICIENT`, `reason: "public_grants_off"`; a `public` that a repository's
+operator entry names is stored; and every public grant the org holds, on a collection or
+in a repository's audience grants, stays stored and opens nothing: no caller reads through
+it and a read for the audience `public` serves none of it. Turning them on serves those
+grants again, and turning them off withholds them again on every replica within
+`LOOM_ACL_WATERMARK_POLL_SECONDS`. Either way the removal entries that depend on what the
+public reads are decided again: turning them off lapses the `public` entries of the places
+those grants reach, and turning them on lapses the `everyone` and `org_readable` entries of
+a place the public then reaches, so some rows written from other places are hidden from
+readers who do not hold those places until the switch is turned back
+([lapsed removals](../architecture/labels.md#lapsed-removals)). A switch that cannot be
+read counts as off for the grants a caller reads through, and a grant asked or a count of
+who reads a place while it cannot be read is refused with 503. In an org where the public
+holds a live grant on a collection, or a repository's stored audience grants name
+`public`, a read whose label scope holds removal entries, a write whose label is derived
+from its evidence, a declassify by lapsed entries, a label listing and a dry run of a
+grant or a label setting answer 503 too: no removal entry is decided on a guess.
+
+`org.public_grants` answers the switch (`enabled`, with `reason`, `updated_by` and
+`updated_at`) and counts the grants to `public` as stored, whether the switch serves them
+or not: `collections`, the collections that hold a live grant to `public`, and
+`repositories`, the repositories whose stored audience grants name it, a restricted
+repository's too though it serves none; either is null when it could not be counted. An
+org admin reads and turns off the switch; turning it on takes an org admin on a token
+their principal uses themselves, or a platform admin, as a public grant does.
+
+```bash
+loom call org.public_grants org=acme
+loom call org.set_public_grants org=acme enabled=true reason="partner handbook"
+```
+
 An admin of the collection who is also an org admin grants it, on a shared collection that
 is not restricted, as `viewer`. An admin of the collection who is not an org admin is
 refused with 403 `reason: "public_grant_admin"`, and anyone who is not an admin of the
@@ -567,9 +602,10 @@ collection is answered as for a collection that does not exist, an org admin wit
 grant there too: it grants itself admin there first. A restricted collection is
 refused with 422 `reason: "public_grant_restricted"`, any role but `viewer` with 422
 `reason: "public_grant_role"`, and a grant that lists `field_classes` with 422
-`reason: "public_grant_field_classes"`: the public reads no field class unmasked. Until
-every live replica reads public grants, the call answers 503 `OVERLOADED` with
-`reason: "rollout_incomplete"`.
+`reason: "public_grant_field_classes"`: the public reads no field class unmasked. An admin
+the checks above admit is refused with `public_grants_off` while the org's public grants
+are off, so the refusal tells no one else the switch. Until every live replica reads
+public grants, the call answers 503 `OVERLOADED` with `reason: "rollout_incomplete"`.
 
 The grant takes two calls. The first, with `dry_run: true` or without `preview_sha256`,
 grants nothing: it answers `granted: false` and a `preview` of what the grant opens and
@@ -612,24 +648,31 @@ covers the removal entries of places the caller reads, and a reader could test a
 place against it. A rotation of the root secret refuses the confirm of a dry run made
 before it with `preview_required`.
 
-On the dashboard, a collection's **Share** in [Documents](dashboard.md#documents) offers
-**Grant readable outside the org…** to an admin of the collection who is also an org admin,
-and to a platform admin; anyone else sees it disabled, with the reason. While the dialog
-has read only part of a long grants list, it is disabled for everyone, saying so, since a
-grant to the public among the unread ones would be granted again. It runs the dry run and
-shows its counts: the items with no removal entry and the rows that become readable outside
-the org, the other items you read, whose removal entries can withhold them, the sources
-that write into it, and the places whose rows stay withheld, each place's rows split by
-whether they were written from places shared with everyone in the org or from code
-everyone in the org reads. **Confirm** sends the dry run's hash. A confirm refused with
-`preview_changed` reads "Access changed since the dry run. Run it again.", one refused with
-`preview_required` "The dry run expired. Run it again.", and **Dry run** takes it again.
-The dialog reads the members again after each dry run and confirm, answered or refused: a
+On the dashboard, a collection's **Share** in [Documents](dashboard.md#documents) shows
+**Grant readable outside the org…** while the org's public grants are on, to whoever reads
+that switch, an org admin or a platform admin. It is offered to an admin of the collection
+who is also an org admin, and to a platform admin; an org admin who is not the collection's
+admin sees it disabled, with the reason. While the switch is off the control is not shown,
+and `public` typed in the add field says that public grants are off for the org and that
+an org admin turns them on in Guardrails. While the switch is read, or when its read
+failed, the control is not shown either, and `public` typed after a failed read says the
+switch could not be read. While the dialog has read only part of a long grants list, it
+is disabled for everyone, saying so, since a grant to the public among the unread ones
+would be granted again. It runs the dry run and shows its counts: the items with no
+removal entry and the rows that become readable outside the org, the other items you
+read, whose removal entries can withhold them, the sources that write into it, and the
+places whose rows stay withheld, each place's rows split by whether they were written
+from places shared with everyone in the org or from code everyone in the org reads.
+**Confirm** sends the dry run's hash. A confirm refused with `preview_changed` reads
+"Access changed since the dry run. Run it again.", one refused with `preview_required`
+"The dry run expired. Run it again.", and **Dry run** takes it again. The dialog reads
+the members again after each dry run and confirm, answered or refused: a
 dry run answers its counts even when another admin granted the collection to the public
 before it, and that grant then shows in the list in place of the control. A server a
 release behind refuses the dry run and grants nothing, and the dialog says the grant was not
-applied. The members list shows the grant as **Public: readable outside the org**, with no
-role or field classes to change.
+applied. The members list shows the grant as **Public: readable outside the org** once it
+read the switch on, and otherwise as "Public: readable outside the org while the org's
+public grants are on", with no role or field classes to change.
 
 An agent does not grant `public`: over MCP a `grants.create` naming it is refused with
 `OP_NOT_ON_MCP`, and the refusal names the dashboard's control and the command line. A
@@ -1023,6 +1066,10 @@ describes the consent, the worker and the checks each run makes.
 
 #### Decide what a rule proposed
 
+A team can [publish eligible copies by rule](../guides/without-the-dashboard.md#publish-by-rule).
+This requires the member's consent, the administrator's publication rule and
+passing grades. Independent review keeps the decision with a person.
+
 A proposal a rule wrote names the rule's owner as its writer. Where the destination's
 `review_policy` is `independent`, another administrator of the destination accepts it;
 where it is `off`, the owner also accepts it, signed in as a person, from the dashboard,
@@ -1190,9 +1237,10 @@ current version, and an accepted proposal keeps its proposer as `actor`.
 
 The share of proposals the team accepts comes from the audit trail. An administrator's
 `memory.proposal_decide` leaves one `memory.proposal_accept` or `memory.proposal_reject`
-row for each proposal it decides, and the owner's automatic policy, which only rejects,
-one `memory.proposal_reject` row for each proposal it rejects
-([reading the trail](observability/audit.md#reading-the-trail)):
+row for each proposal it decides. Automatic rejections leave a `memory.proposal_reject`
+row. A [publication by rule](../architecture/curator.md#publication-of-team-copies)
+leaves a `memory.proposal_accept` row with `policy_accepted`. Both kinds of acceptance
+count in this [audit trail](observability/audit.md#reading-the-trail) example.
 
 ```python
 from datetime import UTC, datetime, timedelta
@@ -1588,7 +1636,9 @@ an owner or decision maker no person confirmed
 open decisions whose owner's account was deactivated or removed
 ([below](#decisions-whose-owner-left-in-the-worklist)), the `decision_orphaned` kind a
 collection's per-item decisions that no one can read
-([below](#orphaned-decisions-in-the-worklist)), the `learning` kind the
+([below](#orphaned-decisions-in-the-worklist)), the `decision_owner_unadmitted` kind
+the per-item decisions whose owner can no longer read them
+([below](#decisions-whose-owner-lost-access-in-the-worklist)), the `learning` kind the
 candidates a seeder proposed that wait for an admin's review
 ([below](#learnings-in-the-worklist)), the `definition_dispute` kind the names whose
 definitions disagree ([below](#disputed-definitions-in-the-worklist)), the
@@ -1638,8 +1688,8 @@ for review ([below](#corrections-in-the-worklist)), and the `labelled_output` ki
 runs whose labelled rows, or whose Declared complete writes into a target that asks for
 review, wait for the caller's review ([below](#labelled-outputs-in-the-worklist)), the
 `publication_requested` kind the memories kept for a person who asks the caller to publish
-them to this namespace, the `publication_declined` kind the caller's own requests to
-publish that were declined
+them to this namespace, the `publication_declined` kind the caller's own declined requests
+to publish memories kept in this namespace
 ([publication requests](../architecture/labels.md#publication-requests)), and the
 `label_item_gone` and `kept_person_inactive` kinds the memories that read for nobody, as an
 item of their label left Loom or as they are kept for a person who left
@@ -1655,15 +1705,15 @@ name something a replaced or set-aside decision was about
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 misleading memories, changed evidence, changed upstreams, entity suggestions, stale document
 sections, possibly stale terms, reports, answer reports, stale verifications, reviews,
-decisions that wait for review, decisions whose owner left, orphaned decisions, proposals,
-link suggestions, change requests, duplicates, learnings, drafted answers, proposed live
-operations, skill drafts, document drafts, suite drafts, extractor audits, channels
-waiting for their notice, channels a propose item offered, observed sources where people
-wait, bindings that need an accountable person, sources due an acknowledgement, sources
-due a declaration, questions, corrections, labelled outputs, publication requests,
-declined publications, memories whose items left, memories kept for people who left, then
-memories that name something of a replaced decision, so what is served wrong comes first,
-then what waits unserved, then what may only need a look.
+decisions that wait for review, decisions whose owner left, orphaned decisions, decisions
+whose owner lost access, proposals, link suggestions, change requests, duplicates,
+learnings, drafted answers, proposed live operations, skill drafts, document drafts, suite
+drafts, extractor audits, channels waiting for their notice, channels a propose item
+offered, observed sources where people wait, bindings that need an accountable person,
+sources due an acknowledgement, sources due a declaration, questions, corrections, labelled
+outputs, publication requests, declined publications, memories whose items left, memories
+kept for people who left, then memories that name something of a replaced decision, so what
+is served wrong comes first, then what waits unserved, then what may only need a look.
 The conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
 one, and a conflicted row that none names back is one on its own. Under every other kind
@@ -1712,10 +1762,10 @@ read failed is named there with `cause: unavailable` and the error's `code`, the
 response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
 whether anything of it waits. Every kind above is listed to every viewer, except
-`decision_owner_inactive`, `skill_draft`, `document_draft` and `correction`, which are
-listed to a writer, and `entity_suggestion`, `stale_term`, `report`, `answer_report`,
-`decision_orphaned`, `duplicate`, `curator_draft`, `live_operation`, `suite_draft`,
-`extractor_audit_due`, `channel_pending_notice`, `channel_proposed`, `observed_waiting`,
+`skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
+`entity_suggestion`, `stale_term`, `report`, `answer_report`, `decision_orphaned`,
+`duplicate`, `curator_draft`, `live_operation`, `suite_draft`, `extractor_audit_due`,
+`channel_pending_notice`, `channel_proposed`, `observed_waiting`,
 `accountable_person_needed`, `kept_person_inactive`, `acknowledgement_due` and
 `declaration_due`, which are listed to an admin.
 
@@ -1824,27 +1874,32 @@ The `discussion_decision` kind lists the decisions of the last 30 days that wait
 reviewer, as
 [`decision.review_queue`](tasks-and-decisions.md#decisions-that-wait-for-review) lists
 them by default, newest first: a decision with a pending proposed revision, a decision
-mined from a meeting, a chat conversation, an email thread, an issue or a document that
-no person confirmed yet, and a decision whose owner or decision maker no person confirmed,
-recorded ones included. Readers are served a mined decision no person confirmed as
-unconfirmed. Each one is an entry: `target_kind` is `memory`, `target_key` and `label`
-the decision's key, `ref` its memory id, which `decision.review` takes, `agent` its
-writer (`loom-decisions` for a mined one), `state` the first kind it waits for
-(`proposed_revision`, `unconfirmed` or `people_lead`) and `revision` null.
+whose kept version a narrowing stated again from the collection's other sources (at
+every date), a decision mined from a meeting, a chat conversation, an email thread, an
+issue or a document that no person confirmed yet, and a decision whose owner or decision
+maker no person confirmed, recorded ones included. Readers are served a mined decision no
+person confirmed as unconfirmed. Each one is an entry: `target_kind` is `memory`,
+`target_key` and `label` the decision's key, `ref` its memory id, which `decision.review`
+takes, `agent` its writer (`loom-decisions` for a mined one), `state` the first kind it
+waits for (`proposed_revision`, `returned`, `unconfirmed` or `people_lead`) and
+`revision` null.
 `waiting_since` is when it was said: the item's time, the revision's statement or the
 version's. An entry carries no quote and no outcome.
 
 `total` counts every decision that waits in the 30 days, whoever took part in its item: it
 is the op's `total` with no filter, before the op's reads drop from its page a decision a
-review settled moments ago, so it can hold such a decision. The kind is listed to every
-viewer and matches no caller's items, so every caller is answered the same. The
-dashboard's Decisions tab opens on the decisions the caller took part in, owns or
-confirmed when any wait, and once none of those is left says how many others wait. A
-writer confirms a decision, corrects it, marks it wrong, or accepts or declines its
-revision (`settle_op: decision.review`, `settle_role: writer`), and a person who took part
-in the item confirms it with read access. While a replica runs a build that reads no
-review record, the kind is in `not_listed` with `cause: unavailable` and `OVERLOADED`, as
-the op answers.
+review settled moments ago, so it can hold such a decision. A collection's per-item
+decisions count only for a caller their item's list admits, and for no one while none of
+the people it admits may review them; they count among the newest 1,000 of them, and past
+that the kind is `capped` and its total a floor once one of them counted. The kind is
+listed to every viewer and matches no caller's items, so every caller is answered the same
+but for those per-item decisions. The dashboard's Decisions tab opens on the decisions the
+caller took part in, owns or confirmed when any wait, and once none of those is left says
+how many others wait. A writer confirms a decision, corrects it, marks it wrong, or
+accepts or declines its revision (`settle_op: decision.review`, `settle_role: writer`),
+and a person who took part in the item confirms it with read access. While a replica runs
+a build that reads no review record, the kind is in `not_listed` with `cause: unavailable`
+and `OVERLOADED`, as the op answers.
 
 #### Decisions whose owner left in the worklist
 
@@ -1865,19 +1920,26 @@ label of such an entry is fenced
 ([provenance](provenance.md#copied-text-reaching-a-model)). An entry whose owner a writer
 or a person signed in named, on a decision written in Loom, carries no `source_class`,
 and neither does one whose record quotes no owner. Of the other kinds, only
-`entity_suggestion`, `kept_person_inactive` and `decision_orphaned` carry `open_count`.
+`entity_suggestion`, `kept_person_inactive`, `decision_orphaned` and
+`decision_owner_unadmitted` carry `open_count`.
 `loom worklist` names
 `loom review list --kind owner_inactive`, which lists every open decision whose owner
 left. The dashboard's Decisions tab lists each entry above its rows ("Dana Lee left. 3
 open decisions they own need a new owner.") with **Show decisions whose owner left**,
 which filters the tab to them. The kind's `total` counts the entries, one per person, and
 `capped` says that the directory held more deactivated people than one read takes
-(10,000). Only a linked owner counts: an owner stored as a name alone carries no person
-key ([linked people](tasks-and-decisions.md#who-decided-who-owns-it)).
+(10,000), or that more than 1,000 of their open per-item decisions wait, of which the
+newest 1,000 are counted: each count is then a floor. Only a linked owner counts: an
+owner stored as a name alone carries no person key
+([linked people](tasks-and-decisions.md#who-decided-who-owns-it)).
 
-The kind is listed to a writer of the namespace, the role that settles it, so a reader
-below it is not shown who left, and it counts only the decisions the caller's labels let
-it read. A writer reviews each decision with `decision.review` (`settle_role: writer`),
+The kind counts a namespace's own decisions for a writer of the namespace, the role that
+settles them, so a reader below it is not shown who left them, and only the decisions the
+caller's labels let it read. It also counts, for any reader, the collection's per-item
+decisions that reader reviews: those the item's list admits them to, as a writer of the
+collection or as a person who took part in the item
+([reviewing per-item decisions](tasks-and-decisions.md#reviewing-per-item-decisions)).
+A writer reviews each decision with `decision.review` (`settle_role: writer`),
 whose `correct` sets the new owner; `decision.review_queue` with `kind: owner_inactive`,
 and `loom review list --kind owner_inactive`, list the decisions themselves. A decision
 stops counting once its own row names another owner, as when a correction or the writer
@@ -1911,6 +1973,28 @@ The kind is listed to the collection's admins, the role that settles it
 `loom review purge-orphaned` or **Delete…** on the Decisions tab's line ("3 decisions
 can't be served to anyone: the item each came from is no longer listed."); a decision
 whose item is listed again is served again and leaves the count.
+
+#### Decisions whose owner lost access in the worklist
+
+The `decision_owner_unadmitted` kind lists a collection's open per-item decisions whose
+owner the list of their item no longer admits, counted for the caller over the decisions
+they review
+([reviewing per-item decisions](tasks-and-decisions.md#reviewing-per-item-decisions)). It
+answers one entry for the collection, and none while there are none: `target_kind`
+`memory`, `label` `Decisions whose owner lost access`, `target_key` and `ref` empty,
+since the entry names no person and no decision, `state` `open` (or `capped`, below), in
+`open_count` the number of them, and in `waiting_since` the oldest one's said time. An
+owner who left is counted by `decision_owner_inactive` instead, and an owner whose item
+cannot be judged by neither. The entry counts among the newest 1,000 of the collection's
+open per-item decisions; when more are open, `state` is `capped` and `open_count` is a
+floor, and `decision.review_queue` with `kind: owner_unadmitted` pages through every one.
+
+The kind is listed to a reader of the collection (`settle_op: decision.review`,
+`settle_role: writer`), since a person who took part in the item reviews it below writer.
+`loom worklist` names `loom review list --kind owner_unadmitted`, and the Decisions tab
+shows the entry as "2 private decisions have an owner who can no longer read them." with
+**Show decisions**. A decision stops counting once a reviewer sets or clears its owner,
+or once the list admits its owner again.
 
 #### Disputed definitions in the worklist
 
@@ -2780,15 +2864,15 @@ days, ending today (30 by default, 90 at most), newest first:
 loom call namespace.findings_history namespace=<ns> days:=30
 ```
 
-| Field            | Holds                                                                                                                                                                                                                                                                   |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `codes`          | Every code an answered day counted, once: its `key` (`<source>.<code>`, the source `audit`, `validate`, `worklist` or `knowledge`), its severity, its rule version and what the code means.                                                                             |
-| `days[].counts`  | Each key counted above zero. A key of `codes` that is in neither `counts` nor `not_run` counted zero that day.                                                                                                                                                          |
-| `days[].not_run` | The keys of `codes` whose rule did not run that day: not counted, which is not zero. `complete` is false on a day a rule or a whole report was skipped, named in `rules_skipped`.                                                                                       |
-| `days[].rose`    | The keys counted higher than on the previous stored day, whatever the gap between the two, under the same rule version. The oldest answered day is compared only with a row stored on the day before the window.                                                        |
-| `rule_changed`   | Per day, the keys whose rule version differs from the previous stored day's: the two counts do not compare, and the key is never in `rose`.                                                                                                                             |
-| `not_shown`      | The worklist kinds the caller is not shown, by key: those above the caller's role, and `learning`, `question` and `correction` below admin, whose stored count is an admin's. Their counts are in no other field, and a day that skipped only such kinds is `complete`. |
-| `scheduled`      | Whether a count is stored from now on. The days already stored are answered either way; `cadence_seconds` is the time between two passes.                                                                                                                               |
+| Field            | Holds                                                                                                                                                                                                                                                                                                                                                                     |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `codes`          | Every code an answered day counted, once: its `key` (`<source>.<code>`, the source `audit`, `validate`, `worklist` or `knowledge`), its severity, its rule version and what the code means.                                                                                                                                                                               |
+| `days[].counts`  | Each key counted above zero. A key of `codes` that is in neither `counts` nor `not_run` counted zero that day.                                                                                                                                                                                                                                                            |
+| `days[].not_run` | The keys of `codes` whose rule did not run that day: not counted, which is not zero. `complete` is false on a day a rule or a whole report was skipped, named in `rules_skipped`.                                                                                                                                                                                         |
+| `days[].rose`    | The keys counted higher than on the previous stored day, whatever the gap between the two, under the same rule version. The oldest answered day is compared only with a row stored on the day before the window.                                                                                                                                                          |
+| `rule_changed`   | Per day, the keys whose rule version differs from the previous stored day's: the two counts do not compare, and the key is never in `rose`.                                                                                                                                                                                                                               |
+| `not_shown`      | The worklist kinds the caller is not shown, by key: those above the caller's role, `learning`, `question` and `correction` below admin, whose stored count is an admin's, and `decision_owner_inactive` below writer, which counts none of the namespace's own decisions there. Their counts are in no other field, and a day that skipped only such kinds is `complete`. |
+| `scheduled`      | Whether a count is stored from now on. The days already stored are answered either way; `cadence_seconds` is the time between two passes.                                                                                                                                                                                                                                 |
 
 The dashboard's audit card shows the stored days of the last 30 days as a table,
 **Over time**, or of the last 90 when its **Over time** select says so

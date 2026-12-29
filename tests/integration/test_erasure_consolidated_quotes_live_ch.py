@@ -3,13 +3,16 @@ though they live under another identity, and deletes the cached `memory.ask` ans
 and the precedents that quoted them, deleting every row; the residue census counts
 the same rows. A summary of a key in a namespace where the user holds none stays, and
 so do the answers that quoted it. In-process against a live ClickHouse; skips without
-LOOM_CH_HOST."""
+LOOM_CH_HOST. A `namespace` erasure sent to the server deletes the precedents asked in
+the namespace and those whose window names a memory row of it, and moves the org's
+write mark."""
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
+import httpx
 import pytest
 
 from server.core.ch import get_client
@@ -19,7 +22,7 @@ from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_memory as memory_steps
 from server.erasure.store.predicates import UID
 from server.memory.store.rows import build_embedding_row
-from tests.integration._resources import unique_org
+from tests.integration._resources import past_rate_limit, unique_org
 
 pytestmark = pytest.mark.asyncio
 
@@ -249,3 +252,48 @@ async def test_a_user_erasure_deletes_the_event_refs_of_her_memories_and_their_s
         )
     assert after["loom.memory_event_refs"] == 0
     assert _column(ch_client, org, refs) == ["bob-diet", "topic-bob"]
+
+
+async def test_a_namespace_erasure_deletes_the_precedents_that_name_a_memory_row_of_the_namespace(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """`erasure.request` for the namespace `b`, sent to the server: the delete is a
+    mutation over an array column, with the settings the table takes. Fails when a
+    precedent asked in `a` whose window names a memory row of `b` stays, when one whose
+    window names only `a` is deleted, or when the saga moves no org-wide `erasure` mark."""
+    org = unique_org("erwindow")
+    ch_client.insert(
+        "loom.memory_ask_precedents",
+        [
+            [org, "b", "a" * 64, "asked in b", "x", ["b"]],
+            [org, "a", "b" * 64, "asked in a of a and b", "x", ["a", "b"]],
+            [org, "a", "c" * 64, "asked in a of a", "x", ["a"]],
+        ],
+        column_names=["org", "namespace", "precedent_key", "question", "answer"]
+        + ["window_namespaces"],
+    )
+    prec = "SELECT question FROM loom.memory_ask_precedents WHERE org = {org:String}"
+    assert len(_column(ch_client, org, prec)) == 3
+    admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin"])
+    body = {"org": org, "scope_type": "namespace", "scope_value": "b", "requester": "ops@loom.test"}
+    receipts: list[dict[str, Any]] = []
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=180.0) as client:
+        for _ in range(3):  # sent again while a step left rows
+            r = await past_rate_limit(
+                lambda: client.post(
+                    "/v1/erasure.request", json=body, headers={"Authorization": f"Bearer {admin}"}
+                )
+            )
+            assert r.status_code == 200, r.text[:400]
+            receipts.append(r.json())
+            if receipts[-1]["status"] == "completed":
+                break
+    assert receipts[-1]["status"] == "completed", receipts[-1]
+    assert _column(ch_client, org, prec) == ["asked in a of a"]
+    marks = ch_client.query(
+        "SELECT count() FROM loom.namespace_write_marks FINAL WHERE org = {org:String} "
+        "AND namespace = '*' AND plane = 'erasure' "
+        "AND last_write > parseDateTime64BestEffort({at:String}, 3, 'UTC')",
+        parameters={"org": org, "at": receipts[0]["requested_at"]},
+    ).result_rows
+    assert marks == [(1,)]

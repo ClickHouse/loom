@@ -707,7 +707,7 @@ itself (`AuthorizationClaims.wielded_roles` in `server/auth/jwt.py`): the token 
 token (no `creator` or `parents`), and was minted outside a sign-in session or in one of
 Loom's own (`first_party`: the dashboard, and the device grant `loom login` uses). An
 operator's `loom mint-token --platform-admin`, a platform-admin bot's machine token and
-a password sign-in's token qualify. On any other token the role counts as `writer`, the
+a session of the dashboard's sign-in, with a password or single sign-on, qualify. On any other token the role counts as `writer`, the
 role a sign-in carries without it: a third-party client's OAuth session
 (`oauth.issue_tokens` gives it the grant's roles with `first_party` false), a scoped or
 delegated token, and a subject a trusted caller acts for.
@@ -1080,17 +1080,20 @@ namespace that follows the org's default), nor `extraction_policy.set` and
 `extraction_policy.clear` (every extraction model call of the org runs under the rules as
 the operator's text, so text an agent read must not become them), nor
 `org.set_model_calls` (on sends the org's data to a model, and off drops queued extraction
-work past `LOOM_MODEL_CALLS_OFF_MAX_WAIT_DAYS`): `loom_op` and the tool name answer
-`OP_NOT_ON_MCP`. The reads of what an org trusts are hidden with their writes, since they
-answer its identity provider, its admin group, the claims a token must carry and the
-source whose directory it trusts (`org.identity_source`), which no agent's step needs. So
+work past `LOOM_MODEL_CALLS_OFF_MAX_WAIT_DAYS`), nor `org.set_public_grants` (on serves
+every grant of the org to `public`): `loom_op` and the tool name answer `OP_NOT_ON_MCP`.
+The reads of what an org trusts are hidden with their writes, since they answer its
+identity provider, its admin group, the claims a token must carry and the source whose
+directory it trusts (`org.identity_source`), which no agent's step needs. So
 are `admin.users` (every account's contact email, admin flags and aliases) and the repair
 queue of failed projections (`ops.projection_failures.list`, `.resolve` and `.retry`,
 whose rows carry other namespaces' keys and payloads). `blacklist.add` stays on MCP for a
 namespace's pattern, and a call with `scope` `org` or `global` answers `OP_NOT_ON_MCP`
 naming the field (`Operation.person_fields`): such a pattern refuses writes, and its sweep
 tombstones rows, in namespaces the session does not work in. `org.retention`,
-`org.model_calls` and `extraction_policy.get` stay callable: each reads one setting.
+`org.model_calls`, `org.public_grants` and `extraction_policy.get` stay callable: each
+reads one setting, and `org.public_grants` also counts the org's collections and
+repositories that hold a grant to `public`.
 `delegation.admin_consent.list` stays callable too: it lists the org's group consents cut
 to the admin's view, and granting or ending one is hidden. The cost is that an org
 admin's agent shows nothing of the org's sign-in connection, issuers, domains, identity
@@ -2048,8 +2051,8 @@ exist:
   for its caller, who read the original.
 - The namespaces an account or a token holds, and those a bot's consent covers, are
   named by what the caller's read of the org shows. The rows of a sign-in, an account
-  link, a password link and a token mint (`auth.sso_signin`, `auth.sso_linked`,
-  `auth.password_link_made`, `auth.password_set`, `auth.platform_admin_minted`,
+  link, a password link and a token mint (`auth.sso_signin`, `auth.password_signin`,
+  `auth.sso_linked`, `auth.password_link_made`, `auth.password_set`, `auth.platform_admin_minted`,
   `token.minted`) are filed under `-`, or under the one namespace a minted token names,
   and list those namespaces in `namespaces`; a minted token's `ns_roles` is keyed by
   them. The rows of a consent (`auth.delegation_granted`, `auth.delegation_revoked`,
@@ -2195,7 +2198,7 @@ direct grant then decide as for any token.
 So a grant made after the sign-in reaches from it once the grant cache hears the grant (at
 once on the process that wrote it, on the others within `acl_watermark_poll_seconds`: see
 [tokens](#tokens)), and a revoked one ends it. The sign-in itself names only the person's
-own namespaces, so no name on a 365-day token outlives a grant. A third-party client's
+own namespaces, so no name on a sign-in's token outlives a grant. A third-party client's
 session counts as Loom's own do, since it reads with the person's grants: what stays out of
 it is platform and org admin reach over other people's namespaces (`principal_own`). A
 minted, scoped, delegated or impersonated token still has to name the namespace. A sign-in
@@ -2637,7 +2640,11 @@ auditor's. The team's namespace never holds it (`server/memory/app/private_notes
   `run.retract_credit` on the run takes those labels back too and counts their notes in
   `private_retracted`, for the person alone. The audit row of a `run.begin` or a
   `run.complete` is made from the split input. For a caller whose private notes are not
-  read, nothing is split and nothing is read.
+  read, nothing is split, and only a per-item decision's key is read: one the team does not
+  hold is dropped, as its decision is in the team's mirror, which serves it only to the
+  people its item's list admits ([per-item decisions](decision-lineage.md#per-item-decisions)).
+  `run.get` and `run.list` serve no such key a stored row holds unless the team holds a row
+  at it that the caller reads.
 - **A slow or failed read.** The notes are read beside the team's rows and cut (300 ms, 500 ms
   for `memory.for_file`), and not read when the ClickHouse pool has no free slot: the answer is
   the team's and `degraded` says `private_notes_unread`. That a person has no note about a team
@@ -2699,7 +2706,11 @@ a failure never grants and a lost claim applies within the cache's life, as a re
 grant does. The entry is the credential's (its id and subject): a default
 `loom mint-token` token and a personal token share a subject, and only the second acts as
 the person. A server pass that chose its rows itself, the owner's policy, decides as
-`proposals.INTERNAL`, which rejects and never accepts.
+`proposals.INTERNAL`, which rejects and never accepts. The separate
+[team promotion rule](curator.md#publication-of-team-copies) can publish only
+copies covered by both the member's and the administrator's opt-ins. The
+internal decision binds the ID, version and value hash and leaves verification
+empty. A grade never lends its caller's review privileges to this decision.
 
 ### Person or agent for documents
 
@@ -2815,18 +2826,24 @@ entity item before it reads any item of the call. In `enforce`:
   allows a read.
 
 A `breadth_within` rule, over `loom.memory_exposures`, caps how much of a namespace one
-credential is shown per window. A call files its exposure rows under the agent of its
-validated input, whatever read its handler makes, and under the user and session of that
-read. Where the call names no agent, that agent is the op's own default or the one the
-transport fills in ([history policies](../features/tasks-and-decisions.md#history-policies)
+credential is shown per window. No exposure row names a per-item decision, which the
+namespace's admins may not read: a read that serves one still files its row of the other
+keys it served, such as a list's rows of the namespace or a search's home hits, with the
+per-item keys left out, and the call is marked as one that read a mirror, so the leaf
+reads it as it reads every marked call, below
+([per-item decisions](decision-lineage.md#per-item-decisions)). A call files its exposure
+rows under the agent of its validated input, whatever read its handler makes, and under
+the user and session of that read. Where the call names no agent, that agent is the op's
+own default or the one the transport fills in ([history policies](../features/tasks-and-decisions.md#history-policies)
 lists them). A leaf keyed by agent, user or session is therefore bound, before the handler,
 to the three of the judged call's validated input and to the user a token is pinned to, and
 in a handler's ask to the ones the call's ledger row is filed under, but for a declared
 conversation: no exposure row carries it, so the session is then `-`. For user and session
 it is bound to the label without the white space around it, `-` when nothing is left, which
-is the label the exposure rows carry; an empty agent is bound to `-` too. A marked call
-files no exposure row, so the leaf's statement also reads whether the trace holds a marked
-call in the window under either label, the one the call's exposure rows carry or the ledger
+is the label the exposure rows carry; an empty agent is bound to `-` too. A marked call's
+exposure rows name none of what it read in a mirror, and it may file none, so the leaf's
+statement also reads whether the trace holds a marked call in the window under either
+label, the one the call's exposure rows carry or the ledger
 row's, and in a handler's ask under the ledger row's and the label the leaf counts under:
 that label, without the white space around it for a leaf keyed by user or session, and `-`
 where it is empty or nothing is left; where it does the leaf is unknown, and an enforcing
@@ -3324,10 +3341,33 @@ a refresh, and when a spent refresh token, code or device code comes back (RFC 9
 detection). A spent credential coming back means a copy is in other hands, or a client
 lost the answer that spent it; rotation cannot tell the two apart, so it does what is safe
 for both: the session ends, and its owner signs in again. That verdict reaches no further:
-tokens minted from a `loom login` or dashboard SSO session, the person's other sessions and
+tokens minted from a `loom login` or dashboard sign-in session, the person's other sessions and
 the subject are never touched by it (a third-party MCP client's minted tokens end with its
 session, below), and nothing automatic writes a subject-wide revocation (which could
 replace an operator's outright ban). A subject revoked outright is issued nothing.
+
+**The dashboard's sessions.** A password sign-in (`POST /v1/auth/login`) starts a session
+through the issue a refresh takes (`oauth.password_session`, then `oauth.issue_session`), and
+a self sign-up (`POST /v1/auth/self-signup`) starts the same session for the account it
+creates: a new family, the subject's revocation checked since the sign-in began, its roles
+read again,
+and an access token that `oauth.session_access_token` mints as it mints the identity
+provider's dashboard sign-in: `LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS` long, with `sid`, `fps`,
+the dashboard's `cl` and `ck: person`. Its refresh token is bound to the OAuth client
+`loom-dashboard`, the client the dashboard names to refresh it at `/oauth/token` and to end
+the session at `/oauth/revoke` on sign-out, and the sign-in writes `auth.password_signin`,
+or `auth.signin_denied` (`provider: password`, the refusal's reason) when the issue refuses
+the person.
+The dashboard keeps the refresh token with the id of its session, and refreshes only a
+token of that session, once a quarter of the access token's life is left or after a 401,
+and never for a call sent as the page closes. Since a refresh token spent twice ends its
+session, one tab of the browser refreshes at a time: under a Web Lock, or, where the browser
+has none (a page served over plain HTTP from another host), under a turn kept in local
+storage, which narrows two tabs' race to the moment both find the turn free; a tab that
+waited takes the token the other stored. Only `invalid_grant` drops the refresh token: a
+refresh the server or the network leaves unanswered keeps the session, and the call fails
+as for a server that is away. The identity provider's dashboard sign-in keeps no refresh
+token: when its hour ends, the dashboard signs in again at the provider.
 
 **How a session ends.** The family's key in Keeper (below) moves one generation past its
 current refresh token and records when the session ended. That move is never undone, so the
@@ -3353,8 +3393,8 @@ session, calls the provider no more. A call the provider refused or never answer
 mark, and the next path asks again. Later the key answers alone, with no write and no call
 to the identity provider.
 
-Tokens delegated from a session of Loom's own sign-in (`loom login` and the dashboard's SSO
-sign-in; the access token's `fps` claim) are not clipped to the session's hour, and they
+Tokens delegated from a session of Loom's own sign-in (`loom login` and the dashboard's
+sign-in, with a password or through the identity provider; the access token's `fps` claim) are not clipped to the session's hour, and they
 outlive logout. Every one is saved to the person's token list, where they see and revoke it,
 and lasts what they asked for (blank 90 days, 0 never). A session a third-party MCP client
 holds is not one: what it mints ends with its access token at the latest, and at once when
@@ -3595,6 +3635,19 @@ platform admin switches the org off locked, and the org's cached query vectors e
 30 days. Changes to one org's switch are serialized, so an org admin's write never carries
 an old lock state over a new one.
 
+**An org's public grants switched off** (`server/core/public_grants.py`). A grant to
+`public` serves only while the org's switch (`org.set_public_grants`,
+`loom.org_public_grants`) is on, and an org with no row is off. While it is off the public
+principal's grant map holds nothing and no repository is served to `public`, so no read,
+label rule or audience reads through a stored public grant. A new one sent through an op
+is refused 403 `public_grants_off`, and a `public` a repository's operator entry names is
+stored and opens nothing. Each process keeps the switch as a grant-cache value, dropped
+where it changes and within `LOOM_ACL_WATERMARK_POLL_SECONDS` elsewhere; a switch that
+cannot be read counts as off for the grants a caller reads through and is never kept, and
+a grant to `public` or a count of who reads a place refuses with 503 on it. Turning it on
+takes the authority a public grant takes (`authz.org_wide_admin`); any org admin turns it
+off.
+
 **Unauthenticated routes.** Sign-up and password sign-in are rate-limited
 (`server/auth/attempts.py`) per client address (the connection's peer, which uvicorn
 replaces with the `X-Forwarded-For` client only when the peer is in
@@ -3607,10 +3660,22 @@ attempts another replica recorded a moment ago. A sign-up is counted before it i
 recounted before its password is checked, under its identifier and its address, and
 released once it succeeds or its check fails to run, so a concurrent burst across
 processes reaches the check at most the limit's number of times (10 per identifier, 50 per
-address, per 15 minutes). An attempt's row carries the ClickHouse server's time, the clock
-its window is counted on: an admission the time its count read, which its release repeats,
-so the two leave the window together, and a failure recorded alone the server's time of the
-write. What a refused attempt costs is bounded per process: a key seen over its limit is
+address, per 15 minutes). A good password that starts a session is counted too, whatever
+becomes of the session, before a token, a code or a signed-in device grant is handed out: a
+dashboard sign-in, a sign-up once its account is written, the OAuth authorize form before
+its consent page or code, and the device page before its approval page. At most 20 an hour
+per account (org and subject) and 100 an hour per address (`oauth.admit_password_session`),
+since each session holds a sign-in state key for 30 days ([sign-in
+state](../operations/sso.md#sign-in-state)). Past either, a sign-in answers 429 with
+`Retry-After: 3600`: `RATE_LIMITED` from `/v1/auth/login` and a sign-up (with
+`retryable: false`, since the account exists), `temporarily_unavailable` from the authorize
+form, and the device page its form again. A count that cannot be read admits nothing (503),
+and a process too busy to count answers 429 with `Retry-After: 1`. A wrong password, or a
+sign-up refused before its account is written, spends none of it. An attempt's row carries
+the ClickHouse server's time, the clock its window is counted on: an admission the time its
+count read, which its release repeats, so the two leave the window together, and a failure
+recorded alone the server's time of the write.
+What a refused attempt costs is bounded per process: a key seen over its limit is
 refused for 10 s without a query, at most `LOOM_AUTH_ATTEMPTS_CONCURRENCY` (8) checks
 run at once (past it a caller waits a second, then gets 429 with `Retry-After: 1`), and
 attempts are waiting async inserts, so a burst shares parts and cannot take the
@@ -4729,8 +4794,9 @@ its answers to the group, and the person accountable for it.
   (`accountable_erased`). Naming another person is an added binding, which the confirm
   checks. A row whose stored admission does not read (a newer build's, or a corrupt
   one) may name the user too: the step rewrites every row it reads and then fails, so a
-  run on a build that reads it reaches the rest. The ledger's `failure_reason` and the
-  `erasure.failed` audit row name the step and count the sources whose admission did
+  run on a build that reads it reaches the rest. The ledger's `failure_reason`, the
+  `erasure.failed` audit row and, once the saga is abandoned, the `last_error` of its
+  `erasure.abandoned` audit row name the step and count the sources whose admission did
   not read, and name none of them: an admin of the org reads a user erasure through
   `erasure.status`, and an org-wide read hides some namespaces from that admin
   ([what an org admin reaches](#what-an-org-admin-reaches)). The server log names them,
@@ -4752,28 +4818,29 @@ Everything an agent stores is untrusted input to later prompts. Two mechanisms b
   shape of a marker, an opening or a closing one of any kind under any code, has its
   code written `_`, so no such text stays in a block's body. Text of another shape
   (other digits, case or spacing) is left as written, and the block's own code decides
-  where it ends. A text printed on one line with its markers has its line breaks written
-  as blanks before it is fenced, so no text of a marker's shape forms where the line is
-  joined. The consolidation prompts, which nothing caches, draw a random nonce, and a
-  merge whose reply holds text shaped like a marker is refused. The synthesis prompt of
-  `memory.ask` wraps the same way each knowledge passage, each raw conversation turn,
-  each turn of the request's `recent_messages` and each working-memory block it quotes,
-  the last under a `run:` label, and wraps in `<<data LABEL NONCE>>` blocks the text its
-  instructions quote: the names of amount candidates and a premise check's premise and
-  correction. Its blocks draw several codes, so its instructions add that a block ends
-  only at the closing marker that repeats the code of its opening marker. The record of
-  a pull request or of a GitHub item that the code leg read carries the words
-  `read from the code index` in its label, outside its fence, and the instructions on
-  the code plane's records name rows by those words; no other row carries them. The
-  consistency judge reads the answer under audit in a `data` block under its memories'
-  code ([provenance](../features/provenance.md)). In the map, reduce and plan prompts of
-  `knowledge.synthesize` ([knowledge](../features/knowledge.md#reading-a-document)) each
-  chunk a pass reads is wrapped the same way, under its document's address and its
-  index, and `data` blocks hold the notes it folds, the dataset and column names it
-  plans a calculation from, and a refused plan with its reason; the instructions of each
-  say where a block ends. The assistant's system block wraps each namespace guide under
-  a code of its own, beside the catalogue's block under another, and says where a block
-  ends.
+  where it ends. A text printed on one line with its markers has each of its line breaks
+  (a carriage return and a line or paragraph separator among them) written as a blank
+  before it is fenced, so the text stays on its line and no text of a marker's shape
+  forms where the line is joined. The consolidation prompts, which nothing caches, draw
+  a random nonce, and a merge whose reply holds text shaped like a marker is refused.
+  The synthesis prompt of `memory.ask` wraps the same way each knowledge passage, each
+  raw conversation turn, each turn of the request's `recent_messages` and each
+  working-memory block it quotes, the last under a `run:` label, and wraps in
+  `<<data LABEL NONCE>>` blocks the text its instructions quote: the names of amount
+  candidates and a premise check's premise and correction. Its blocks draw several
+  codes, so its instructions add that a block ends only at the closing marker that
+  repeats the code of its opening marker. The record of a pull request or of a GitHub
+  item that the code leg read carries the words `read from the code index` in its label,
+  outside its fence, and the instructions on the code plane's records name rows by those
+  words; no other row carries them. The consistency judge reads the answer under audit
+  in a `data` block under its memories' code ([provenance](../features/provenance.md)).
+  In the map, reduce and plan prompts of `knowledge.synthesize`
+  ([knowledge](../features/knowledge.md#reading-a-document)) each chunk a pass reads is
+  wrapped the same way, under its document's address and its index, and `data` blocks
+  hold the notes it folds, the dataset and column names it plans a calculation from, and
+  a refused plan with its reason; the instructions of each say where a block ends. The
+  assistant's system block wraps each namespace guide under a code of its own, beside
+  the catalogue's block under another, and says where a block ends.
 - **Capped priors.** `LOOM_MEMORY_PRIOR_CAP` (0.08) caps `memory.search`'s metadata
   priors (confidence, soft tags, categories), so a writer's self-declared confidence only
   breaks ties. A request's `prior_cap` overrides it.

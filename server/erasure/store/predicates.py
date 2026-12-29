@@ -653,7 +653,8 @@ EVENT_USER_FORMS = (
 # A ledger row of a call made with a token whose `subject` is one of `naming`, or carried
 # for them: its `subject` is a spelling that names the user and nobody else (`naming`),
 # in any letter case. An end user's subject, `user:<id>`, is matched apart, by the id:
-# no subject that starts with `user:` is matched by the list.
+# no subject that starts with `user:` is matched by the list. The newest-call row of
+# such a subject is matched by the same term.
 EVENT_SUBJECT_USER = (
     f"(NOT startsWith(subject, '{USER}') AND has({{naming:Array(String)}}, lowerUTF8(subject)))"
 )
@@ -792,6 +793,12 @@ READ_NS_HAS_ANY = "hasAny(namespaces_read, {ns:Array(String)})"
 # items, and every label row copies `namespaces_read`.
 FEEDBACK_NS_EQ = f"({NS_EQ} OR {READ_NS_HAS})"
 FEEDBACK_NS_IN = f"({NS_IN} OR {READ_NS_HAS_ANY})"
+# A precedent belongs to an erased namespace when it was asked there or its window names a
+# memory row of it (`window_namespaces`; a row of another plane is listed under `#<plane>`).
+# A namespace list rewrites `has` of one to `hasAny` of the list (`ns_list_predicate`).
+WINDOW_NS_HAS = "has(window_namespaces, {ns:String})"
+WINDOW_NS_HAS_ANY = "hasAny(window_namespaces, {ns:Array(String)})"
+PRECEDENT_NS_EQ = f"({NS_EQ} OR {WINDOW_NS_HAS})"
 
 
 # The other read records a person erasure takes beside the receipts and the ledger

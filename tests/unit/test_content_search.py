@@ -884,7 +884,7 @@ async def test_a_process_with_too_few_answers_of_a_shard_does_not_hedge_there(
         return str(client.name)
 
     for _ in range(3):
-        assert await app.hedged(1, app.CANDIDATES, run) == "pooled-1"
+        assert await app.hedged(1, app.CANDIDATES, run, [9]) == "pooled-1"
     assert sent == ["pooled-1"] * 3 and not hedging["fresh"]
     # Another kind, and another shard, keep their own times.
     assert _p(1, app.PAGE) is None and _p(2, app.CANDIDATES) is None
@@ -902,7 +902,7 @@ async def test_a_statement_past_the_shards_p95_is_sent_again_and_the_loser_is_ki
         await asyncio.sleep(5 if client.name.startswith("pooled") else 0.01)
         return str(client.name)
 
-    assert await app.hedged(1, app.CANDIDATES, run) == "fresh-1"
+    assert await app.hedged(1, app.CANDIDATES, run, [9]) == "fresh-1"
     await _drain()
     assert hedging["killed"] == [("pooled-1", ids["pooled-1"])]
     assert hedging["fresh"][0].disconnected
@@ -915,9 +915,30 @@ async def test_a_statement_past_the_shards_p95_is_sent_again_and_the_loser_is_ki
         await asyncio.sleep(0.05 if client.name.startswith("pooled") else 5)
         return str(client.name)
 
-    assert await app.hedged(1, app.CANDIDATES, slow_hedge) == "pooled-1"
+    assert await app.hedged(1, app.CANDIDATES, slow_hedge, [9]) == "pooled-1"
     await _drain()
     assert hedging["killed"] == [("fresh-1", ids["fresh-1"])]
+
+
+async def test_a_statement_and_its_hedge_name_the_namespaces_they_read(
+    hedging: dict[str, Any],
+) -> None:
+    """The metering worker splits a statement's CPU over the namespaces its `log_comment`
+    names (docs/architecture/content-shards.md#metering): the first statement and its hedge
+    both send them after the request's tag."""
+    _timed(1, app.CANDIDATES, 0.01, 0.01, 0.01)
+    comments: dict[str, str] = {}
+
+    async def run(client: Any, query_id: str) -> str:
+        comments[client.name] = ch.query_settings()["log_comment"]
+        await asyncio.sleep(5 if client.name.startswith("pooled") else 0.01)
+        return str(client.name)
+
+    with ch.query_tag("knowledge.search req_1"):
+        assert await app.hedged(1, app.CANDIDATES, run, [9, 4, 9]) == "fresh-1"
+    await _drain()
+    tag = "knowledge.search req_1 ns=4,9"
+    assert comments == {"pooled-1": tag, "fresh-1": tag}
 
 
 async def test_a_failed_statement_waits_for_its_hedge(hedging: dict[str, Any]) -> None:
@@ -930,7 +951,7 @@ async def test_a_failed_statement_waits_for_its_hedge(hedging: dict[str, Any]) -
         await asyncio.sleep(0.1)
         return str(client.name)
 
-    assert await app.hedged(1, app.PAGE, run) == "fresh-1"
+    assert await app.hedged(1, app.PAGE, run, [9]) == "fresh-1"
     await _drain()
 
 
@@ -947,7 +968,7 @@ async def test_a_hedges_statements_take_the_requests_query_ids(
         await asyncio.sleep(5 if client.name.startswith("pooled") else 0.01)
         return str(client.name)
 
-    assert await app.hedged(1, app.RESCORE, run) == "fresh-1"
+    assert await app.hedged(1, app.RESCORE, run, [9]) == "fresh-1"
     await _drain()
     assert ids == ["req-1:1:a", "req-1:2:b"]
     assert hedging["killed"] == [("pooled-1", "req-1:1:a")]
@@ -959,7 +980,7 @@ async def test_a_hedges_statements_take_the_requests_query_ids(
         ids.append(query_id)
         return query_id
 
-    assert len(await app.hedged(2, app.RESCORE, quick)) == 32
+    assert len(await app.hedged(2, app.RESCORE, quick, [9])) == 32
 
 
 async def test_the_segments_statement_is_timed_as_its_own_kind(
@@ -1208,6 +1229,7 @@ class _Search:
         self.asked: list[tuple[str, int]] = []
         self.done: list[tuple[str, int]] = []
         self.offered = 0
+        self.offered_shards: list[list[int]] = []
         self.shares: dict[int, float] = {}
         self.lists: dict[int, int] = {}
         self.unreadable: set[int] = set()
@@ -1290,6 +1312,7 @@ class _Search:
 
         def offer(*args: Any, **kw: Any) -> int:
             self.offered += 1
+            self.offered_shards.append(sorted(args[2]))
             return 0
 
         from server.embedding import content as content_embedding
@@ -1594,6 +1617,25 @@ async def test_term_statistics_failed_or_late_send_each_shard_its_vector_leg_alo
     assert _reasons(answer) == [("input_unavailable" if failed else "deadline", "partial")]
     # The vector leg lost nothing: its rescoring is still a recall sample.
     assert fakes.offered == 1
+
+
+async def test_a_whole_org_search_offers_the_recall_check_the_shards_its_slices_read_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shard 1 reads the org's lists, which its slices' recall does not measure: the
+    recall check is offered shard 2's slices alone."""
+    from server.knowledge.app import org_lists
+
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("ops", NS + 1, 2)])
+
+    async def search_lists(org_id: int, model: str, query: Any, **kw: Any) -> Any:
+        return (5,), frozenset({(1, NS)})
+
+    monkeypatch.setattr(org_lists, "search_lists", search_lists)
+    await fakes.search(whole_org=True)
+    sent = {shard: params for shard, params in fakes.sent}
+    assert sent[1]["org_lists"] == [5] and "org_lists" not in sent[2]
+    assert fakes.offered_shards == [[2]]
 
 
 async def test_late_term_statistics_run_on_and_the_next_search_plans_from_them(

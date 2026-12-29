@@ -206,9 +206,9 @@ def test_a_mirrored_assigned_source_under_a_window_is_never_mined(
     fake: _Store, governed: _Governed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a per-item source a worker feeds, whose terms bound its copies, mines on
-    a switch an admin set or takes one turned on: its decisions live in the namespace's
-    mirror, where the window's purge removes none of them. Without a window it mines on
-    the admin's switch, and its mining view says why it is not mined under one."""
+    a switch an admin set or takes one turned on (`mining.window_refuses`). Without a
+    window it mines on the admin's switch, and its mining view says why it is not mined
+    under one."""
     src = dataclasses.replace(_assigned(), access=domain.MIRRORED_ACCESS)
     assert mining.mines_per_item(src)
     fake.rows[(src.org, src.namespace, src.name)] = src

@@ -45,11 +45,12 @@ LAST_EPOCH: Final = (1 << 32) - 1
 
 # The tables a batch inserts before its heads, in the order it sends them; they go out
 # concurrently, and every one is acknowledged before the head insert starts. The batch log
-# leaves `vector_codes` out, which a restore's replay codes again.
+# leaves the code rows out, which a restore's replay codes again.
 BEFORE_HEADS: Final = (
     "segments",
     "vectors",
     "vector_codes",
+    "vector_codes_org",
     "chunk_terms",
     "postings",
     "term_df",
@@ -65,7 +66,7 @@ BEFORE_HEADS: Final = (
 )
 INSERT_ORDER: Final = (*BEFORE_HEADS, "heads", "sync_entries")
 # Rows the batch log never carries: recomputed by a restore's replay.
-NOT_LOGGED: Final = frozenset({"vector_codes"})
+NOT_LOGGED: Final = frozenset({"vector_codes", "vector_codes_org"})
 # The key of a logged `term_df` row that names its delta's deduplication token, which a
 # replay inserts the delta under.
 TERM_DF_TOKEN: Final = "dedup_token"
@@ -373,6 +374,12 @@ class Refusal(StrEnum):
     HELD = "legal_hold"  # LEGAL_HOLD: it would delete a held document or drop its tag
     HOLDS_UNREADABLE = "holds_unreadable"  # HOLDS_UNREADABLE: every document is held
     ABSENT = "absent"  # it acts on a version the shard holds no head of
+    # QUOTA_EXCEEDED: it would take its org past a limit of its content namespaces, by
+    # unit: its documents, its bytes stored, or the bytes it may write in an hour, which
+    # frees itself as the hour ends.
+    QUOTA_DOCUMENTS = "quota_exceeded:documents"
+    QUOTA_STORED_BYTES = "quota_exceeded:stored_bytes"
+    QUOTA_WRITTEN_BYTES = "quota_exceeded:written_bytes_per_hour"
 
 
 @dataclass(frozen=True)
@@ -654,6 +661,14 @@ def rows_of(text: str) -> dict[str, list[dict[str, Any]]]:
         table: [{k: _value(v) for k, v in r.items()} for r in found]
         for table, found in json.loads(text).items()
     }
+
+
+def same_columns(rows: Sequence[Mapping[str, Any]]) -> list[list[Mapping[str, Any]]]:
+    """`rows` in groups that share their columns, in order: one insert's rows do."""
+    groups: dict[tuple[str, ...], list[Mapping[str, Any]]] = {}
+    for r in rows:
+        groups.setdefault(tuple(sorted(r)), []).append(r)
+    return list(groups.values())
 
 
 def version_of(head: Mapping[str, Any]) -> tuple[bytes, int]:

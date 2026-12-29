@@ -519,14 +519,14 @@ async def test_a_servers_processes_take_the_training_lock_one_at_a_time(
     # Another process holds it: the training waits.
     other = os.open(path, os.O_RDWR | os.O_CREAT)
     file_lock.lock_exclusive(other)
-    waiting = asyncio.create_task(vt._training_lock())
+    waiting = asyncio.create_task(vt.training_lock())
     await asyncio.sleep(0.05)
     assert not waiting.done()
     os.close(other)
     held = await asyncio.wait_for(waiting, 1)
     assert _locked(path)
     # A wait cancelled while another holds it leaves nothing held.
-    second = asyncio.create_task(vt._training_lock())
+    second = asyncio.create_task(vt.training_lock())
     await asyncio.sleep(0.05)
     second.cancel()
     await asyncio.gather(second, return_exceptions=True)
@@ -547,7 +547,7 @@ async def test_a_cancelled_trainings_k_means_holds_the_lock_until_its_thread_end
         raise vt.Stopped()
 
     monkeypatch.setattr(vector_lists, "train", train)
-    lock = await vt._training_lock()
+    lock = await vt.training_lock()
     task = asyncio.create_task(vt._k_means(_trainer(), lock, np.zeros((1, 2), np.int8), 1, 1))
     await asyncio.to_thread(started.wait, 5)
     task.cancel()
@@ -731,3 +731,38 @@ async def test_a_growth_training_clears_its_spaces_raise_one_written_while_it_ra
     cleared = [r["pass"] for table, rows in shard.done for r in rows if r.get("cleared")]
     assert tables[-1] == ("pass_marks" if grown else "vector_centres")
     assert cleared == ([store.probes_pass("m")] if grown else [])
+
+
+async def test_a_restored_slice_keeps_each_models_newest_complete_generation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The backup copied m's complete row of generation 2 and n's codes of a generation 1
+    # whose complete row it missed.
+    found = [
+        vector_lists.Generation("m", 1, True, AT),
+        vector_lists.Generation("m", 2, True, AT),
+        vector_lists.Generation("m", 3, False, AT),
+        vector_lists.Generation("n", 1, False, AT),
+    ]
+    kept: list[tuple[str, str, int]] = []
+
+    async def generations(*_a: Any) -> list[vector_lists.Generation]:
+        return found
+
+    async def centres_but(_c: Any, _o: int, _n: int, model: str, generation: int) -> None:
+        kept.append(("centres", model, generation))
+
+    async def codes_but(_c: Any, _o: int, _n: int, model: str, generation: int) -> None:
+        kept.append(("codes", model, generation))
+
+    monkeypatch.setattr(store, "generations", generations)
+    monkeypatch.setattr(store, "delete_centres_but", centres_but)
+    monkeypatch.setattr(store, "delete_codes_but", codes_but)
+    entry = Entry("acme", "docs", 7, 9, (ShardRange(0, 0, 1),), "restoring", 1, 1, (), ("m", "n"))
+    await vt.keep_complete(object(), entry)  # type: ignore[arg-type]
+    assert kept == [
+        ("centres", "m", 2),
+        ("codes", "m", 2),
+        ("centres", "n", vector_lists.UNTRAINED),
+        ("codes", "n", vector_lists.UNTRAINED),
+    ]

@@ -122,7 +122,8 @@ semantic-kernel = ["semantic-kernel>=1.48,<1.49"]
 # The converter decodes compiler indexes and locates calls in the source.
 scip = [
   "protobuf>=7.35.1",
-  "tree-sitter>=0.25",
+  # 0.26.0 can crash the process while reading Python source nodes.
+  "tree-sitter>=0.25,!=0.26.0",
   "tree-sitter-cpp>=0.23",
   "tree-sitter-python>=0.23",
   "tree-sitter-typescript>=0.23",

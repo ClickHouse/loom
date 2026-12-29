@@ -4907,10 +4907,10 @@ ClickHouse Cloud replicas may lag and the HTTP pool spreads requests over replic
 adds `select_sequential_consistency = 1` where it matters:
 
 - **Point reads after the caller's own write** (working memory, a document, a memory by
-  key, a profile section, a namespace's settings through `namespace.get`) run inside
-  `own_write_reads()`. A document read that takes
-  `own_write` (`knowledge.citations.check`) does so only under the ClickHouse authority:
-  under the Postgres authority the head answers for the write
+  key, a profile section, a namespace's settings through `namespace.get`, the ids of a
+  source's datasets before a delete of its snapshots) run inside `own_write_reads()`. A
+  document read that takes `own_write` (`knowledge.citations.check`) does so only under
+  the ClickHouse authority: under the Postgres authority the head answers for the write
   ([storage authority](storage-authority.md#knowledge-documents)).
 - **A read of a namespace setting** that `namespace.register` drops from a process's
   cache (the capture switches, the capture consent, the coverage sweep switch, the proposal
@@ -5210,8 +5210,17 @@ commands require, its reads are Postgres statements), a mirror's per-row permiss
 and its admission of the access lists a catalogue count is kept by (`ReadPlan.admits`),
 the source retirement listing, the reads that decide which namespaces' vector indexes a
 user or session erasure drops and the listing of the partitions it drops, a document
-source's reads of its stored copies, every read
-of an admin's link check (`knowledge.source.locate`), its mirror copy stream included, the
+source's reads of its stored copies, the governance pass's active sources (read once a
+pass at sequential consistency in `source_governance.PassReads.active_sources` for the
+sources, rolling, catalogue and advice legs), the rolling leg's reads that pick the
+sources it sweeps, the copies it removes and the decisions it stamps (the sources' sync
+states, which each sweep reads again at sequential consistency, the removed sources, the
+live mirrors its sources' copies are in, the older builds' heartbeats, the edges
+`decision_lineage.mark_source` stamps with each stamp's read back, the heads of the
+addresses it removes or purges versions below, their removal records and the copies a
+legal hold deferred; the source, sync-state, mirror and heartbeat reads are Postgres
+statements under the Postgres authority), every read of an
+admin's link check (`knowledge.source.locate`), its mirror copy stream included, the
 tracker feed's checks of a bound repository's rows and its retirement pages, the reads
 of a namespace's withhold cards, their sources and clocks, and of the tags of the
 addresses a read holds while a native source is withheld, every statement a task sends

@@ -14,7 +14,8 @@ client, the Postgres pool, code spans, the ask service, the provider clients, th
 broker and the schema guard write into it. `event_args` flattens it onto the ledger row.
 It also carries one authorization outcome the row's `status_class` reads:
 `answered_unverified`, set by `server.auth.fail_closed` when the request hid a row because
-a read the check needed failed.
+a read the check needed failed. Beside the bag, `note_unreadable` notes such a failed read
+for the check running, which `fail_closed` turns into that outcome when the check refuses.
 The bag also holds the wall of each traced span (`timed`, fed by `otel.traced` and the
 fences' admission and release) and when the request's first durable write returned
 (`note_accepted`), which `loom.write_trace` records. A step the request runs after its
@@ -232,6 +233,8 @@ class RequestWork:
     # How many times a leg marked this bag, or for an HTTP request's owner bag any call
     # of the request (`mark_mirrored`).
     mirror_marks: int = 0
+    # The answer leaves out what its statements cost (`withhold_store_parts`).
+    store_parts_withheld: bool = False
     # The marks as they were when the call's first lookup by a row's org-wide id began
     # (`note_lookup_by_id`): this bag's mark and count, then its HTTP request's.
     # `drop_row_namespace` returns to them; None when the call ran no such lookup.
@@ -444,6 +447,20 @@ def bind(bag: RequestWork | None) -> Iterator[None]:
 
 def current() -> RequestWork | None:
     return None if codes_only() else _current.get()
+
+
+# Whether a read the running access check needs failed, so it carried on as if the read
+# found nothing. Per task, unlike the bag: `server.auth.fail_closed` reads and resets it
+# around each check. Kept here so a read below the auth layer notes one too.
+unreadable_read: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "authz_unreadable", default=False
+)
+
+
+def note_unreadable() -> None:
+    """A read the running access check needs failed, and it carries on as if the read found
+    nothing: a refusal the check makes is the server's (`server.auth.fail_closed`)."""
+    unreadable_read.set(True)
 
 
 def share_key() -> object | None:
@@ -732,10 +749,12 @@ def drop_row_namespace() -> None:
     what it was before its lookup by the id (`note_lookup_by_id`), and its HTTP request's
     too unless another call of the request marked it since. A call that ran no lookup by
     id (an in-process caller that names the namespace, a check after the fetch) keeps its
-    marks."""
+    marks. What the lookup cost would tell an id some namespace holds from one none does,
+    so the answer leaves it out (`withhold_store_parts`)."""
     bag = _current.get()
     if bag is None:
         return
+    withhold_store_parts()
     bag.row_namespace = None
     found, bag.marks_at_lookup = bag.marks_at_lookup, None
     if found is None:
@@ -1171,6 +1190,24 @@ def mark_mirrored() -> bool:
         owner.mirror_marked = True
         owner.mirror_marks += 1
     return True
+
+
+def withhold_store_parts() -> None:
+    """Leave the statements counted and the bytes read out of the answer's
+    `Server-Timing`: the request asked for rows that may be a per-item copy or decision
+    its caller is not admitted to. The bytes read tell a row a skip index finds and the
+    check then refuses from no row, however the check itself is counted, so every answer
+    of such a request leaves them out, whether or not anything was refused."""
+    for bag in (_current.get(), _http_owner.get()):
+        if bag is not None:
+            bag.store_parts_withheld = True
+
+
+def store_parts_withheld() -> bool:
+    """Whether the bound bag or its HTTP request's holds its store parts back."""
+    return any(
+        b is not None and b.store_parts_withheld for b in (_current.get(), _http_owner.get())
+    )
 
 
 def mirror_marked() -> bool:

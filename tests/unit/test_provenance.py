@@ -271,6 +271,17 @@ def test_caller_may_only_downgrade() -> None:
         prov.source_class_for(default="asserted", requested="verified")
 
 
+def test_a_mail_file_ingested_is_imported_unless_the_caller_declared_another_downgrade() -> None:
+    assert prov.source_class_for(default="asserted", ingested_format="mail") == "imported"
+    assert prov.source_class_for(default="asserted", ingested_format="pdf") == "asserted"
+    assert (
+        prov.source_class_for(default="asserted", requested="external", ingested_format="mail")
+        == "external"
+    )
+    with pytest.raises(ValidationError):
+        prov.source_class_for(default="asserted", requested="asserted", ingested_format="mail")
+
+
 def test_every_class_is_known_and_downgrades_are_a_subset() -> None:
     assert prov.CALLER_DECLARABLE < prov.SOURCE_CLASSES
     assert {

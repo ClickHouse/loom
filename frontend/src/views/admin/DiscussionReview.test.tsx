@@ -26,11 +26,17 @@ import {
   MARKED_CAPTION,
   MEETINGS_UNAVAILABLE,
   MINE_CHIP,
+  NONE_IN_PART,
+  NO_REVIEWER_LABEL,
   SHOW_OWNER_LEFT,
+  SHOW_UNADMITTED,
   entriesWait,
   moreOwnersLine,
+  noReviewerLine,
   ownerLeftLine,
+  returnedLine,
   showAllLabel,
+  unadmittedLine,
 } from "./DiscussionReview";
 import { ORPHANS_CASCADE_OFF, ORPHANS_CHANGED, ORPHANS_NONE_LEFT, ORPHANS_TITLE } from "./OrphanedDecisions";
 
@@ -505,14 +511,21 @@ describe("DiscussionReviewPanel", () => {
         counts: {
           decision_owner_inactive: { n: 0, capped: false, settleRole: "writer" },
           decision_orphaned: { n: 0, capped: false, settleRole: "admin" },
+          decision_owner_unadmitted: { n: 0, capped: false, settleRole: "writer" },
         },
       },
     ],
-    ["hides them from the caller's role", { counts: {}, hidden: ["decision_owner_inactive", "decision_orphaned"] }],
+    [
+      "hides them from the caller's role",
+      { counts: {}, hidden: ["decision_owner_inactive", "decision_orphaned", "decision_owner_unadmitted"] },
+    ],
     [
       "counts no owner and hides the orphaned decisions",
       {
-        counts: { decision_owner_inactive: { n: 0, capped: false, settleRole: "writer" } },
+        counts: {
+          decision_owner_inactive: { n: 0, capped: false, settleRole: "writer" },
+          decision_owner_unadmitted: { n: 0, capped: false, settleRole: "writer" },
+        },
         hidden: ["decision_orphaned"],
       },
     ],
@@ -538,10 +551,11 @@ describe("DiscussionReviewPanel", () => {
   });
 
   it("reads the entries while the count says some wait, or is not known", () => {
-    const counted = (n: number, capped = false, orphaned = 0) => ({
+    const counted = (n: number, capped = false, orphaned = 0, unadmitted = 0) => ({
       counts: {
         decision_owner_inactive: { n, capped, settleRole: "writer" },
         decision_orphaned: { n: orphaned, capped: false, settleRole: "admin" },
+        decision_owner_unadmitted: { n: unadmitted, capped: false, settleRole: "writer" },
       },
       hidden: [],
       unknown: [],
@@ -549,6 +563,7 @@ describe("DiscussionReviewPanel", () => {
     expect(entriesWait(counted(2))).toBe(true);
     expect(entriesWait(counted(0, true))).toBe(true);
     expect(entriesWait(counted(0, false, 1))).toBe(true);
+    expect(entriesWait(counted(0, false, 0, 1))).toBe(true);
     expect(entriesWait({ ...counted(0), counts: {}, unknown: ["decision_owner_inactive", "decision_orphaned"] })).toBe(
       true,
     );
@@ -566,11 +581,115 @@ describe("DiscussionReviewPanel", () => {
     );
   });
 
+  // Fails if the private decisions whose owner lost access are not counted above the list,
+  // or their filter does not list them, each naming the owner with Edit and confirm… on Owner.
+  it("lists the private decisions whose owner lost access under their filter", async () => {
+    vi.mocked(listDecisionEntries).mockResolvedValue({
+      entries: [entry({ kind: "decision_owner_unadmitted", target_key: "", ref: "", label: "", open_count: 2 })],
+      more: 0,
+    });
+    show({ total: 3, participant_items: 1 });
+    expect(
+      await screen.findByText("2 private decisions have an owner who can no longer read them.", {}, WAIT),
+    ).toBeInTheDocument();
+    // The collection's entry is not a person who left.
+    expect(screen.queryByRole("button", { name: SHOW_OWNER_LEFT })).toBeNull();
+    vi.mocked(readDecision).mockResolvedValue({
+      memory_key: "decision:1",
+      scenario: "payments",
+      outcome: "Roll out payments in Rusk at 18%",
+      reasoning: "",
+      decision_maker: "",
+      owner: "Dana Lee",
+      made_at: "2026-11-03T14:20:00Z",
+    });
+    answered({
+      rows: [
+        row({
+          kind: "owner_unadmitted",
+          kinds: ["owner_unadmitted"],
+          owner: "Dana Lee",
+          access: "per_item",
+          review_actions: ["correct"],
+        }),
+      ],
+    });
+    await userEvent.click(screen.getByRole("button", { name: SHOW_UNADMITTED }));
+    await screen.findByText("Owner can't read this decision: Dana Lee", {}, WAIT);
+    expect(sent()).toMatchObject({ kind: "owner_unadmitted", participantMine: false });
+    expect(urlParam("kind")).toBe("owner_unadmitted");
+    expect(screen.getByText("Owner can't read it: everyone")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Edit and confirm…" }));
+    await waitFor(() => expect(screen.getByLabelText("Owner")).toHaveFocus(), WAIT);
+  });
+
+  it("words the count of decisions whose owner lost access, one, none or a floor", () => {
+    const unadmitted = (open_count?: number) => entry({ kind: "decision_owner_unadmitted", label: "", open_count });
+    expect(unadmittedLine(unadmitted(1))).toBe("1 private decision has an owner who can no longer read it.");
+    expect(unadmittedLine(unadmitted())).toBe("Private decisions have an owner who can no longer read them.");
+    expect(unadmittedLine({ ...unadmitted(7), state: "capped" })).toBe(
+      "At least 7 private decisions have an owner who can no longer read them.",
+    );
+    expect(unadmittedLine({ ...unadmitted(1), state: "capped" })).toBe(
+      "At least 1 private decision has an owner who can no longer read it.",
+    );
+  });
+
+  // Fails if an admin is not told of the private decisions no one may review, which the
+  // default view leaves out, or is told a floor as an exact count, or a decision no one may
+  // review is shown without its label.
+  it("counts for an admin the private decisions no one their item admits may review", async () => {
+    answered({ rows: [row()], no_reviewer_count: 3 });
+    show();
+    expect(
+      await screen.findByText(
+        "3 private decisions have no reviewer their items admit. They wait until a member of the item with writer access, or an admin who can read the item, reviews them.",
+        {},
+        WAIT,
+      ),
+    ).toBeInTheDocument();
+    expect(noReviewerLine(1)).toBe(
+      "1 private decision has no reviewer its item admits. It waits until a member of the item with writer access, or an admin who can read the item, reviews it.",
+    );
+    cleanup();
+    answered({ rows: [row()], no_reviewer_count: 4, no_reviewer_capped: true });
+    show();
+    expect(
+      await screen.findByText(
+        "At least 4 private decisions have no reviewer their items admit. They wait until a member of the item with writer access, or an admin who can read the item, reviews them.",
+        {},
+        WAIT,
+      ),
+    ).toBeInTheDocument();
+    cleanup();
+    window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat&key=decision%3A1");
+    answered({
+      rows: [row({ review_actions: [], review_refusals: { confirm: "no_reviewer", correct: "no_reviewer" } })],
+    });
+    show();
+    expect(await screen.findByText(NO_REVIEWER_LABEL, {}, WAIT)).toBeInTheDocument();
+  });
+
   it("sends the kind filter from the address and says when nothing matches", async () => {
     window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat&kind=owner_inactive");
     show({ total: 3, participant_items: 1 });
     expect(await screen.findByText("No open decision's owner has left.", {}, WAIT)).toBeInTheDocument();
     expect(sent()).toMatchObject({ kind: "owner_inactive", participantMine: false });
+  });
+
+  // Fails if an empty page with a next one says nothing waits: a page whose reads of
+  // private decisions admitted none can end before the rows that do.
+  it("an empty page with a next one says none is in this part, under any kind, with Load more", async () => {
+    window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat&kind=owner_unadmitted");
+    answered({ next_cursor: "c1" });
+    show();
+    expect(await screen.findByText(NONE_IN_PART, {}, WAIT)).toBeInTheDocument();
+    expect(screen.queryByText("No private decision's owner has lost access to it.")).toBeNull();
+    answered({ rows: [row()] });
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText(row().outcome, {}, WAIT)).toBeInTheDocument();
+    expect(screen.queryByText(NONE_IN_PART)).toBeNull();
+    expect(sent()).toMatchObject({ kind: "owner_unadmitted", cursor: "c1" });
   });
 
   it("reads the entries again, fresh, after a review", async () => {
@@ -616,6 +735,29 @@ describe("DiscussionReviewPanel", () => {
     expect(screen.getByRole("button", { name: "Accept…" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Decline…" })).toBeInTheDocument();
     expect(screen.getByText("Owner not confirmed")).toBeInTheDocument();
+  });
+
+  // Fails when a version a narrowing re-derived does not say who confirmed it, tells
+  // another writer it was theirs, or is shown on a row that no longer waits for it.
+  it("says a returned version was re-derived, to the person who confirmed it and to others", async () => {
+    expect(returnedLine({ confirmed_by: "human:ana@acme.com", by_you: true })).toBe(
+      "A version you confirmed was re-derived from the collection's other sources. Your confirmed text moved to a decision only its document's readers see.",
+    );
+    expect(returnedLine({ confirmed_by: "human:ana@acme.com", by_you: false })).toBe(
+      "A version ana@acme.com confirmed was re-derived from the collection's other sources. The confirmed text moved to a decision only its document's readers see.",
+    );
+    expect(returnedLine({ confirmed_by: "", by_you: false })).toBe(
+      "A kept version was re-derived from the collection's other sources. The kept text moved to a decision only its document's readers see.",
+    );
+    const returned = { confirmed_by: "human:ana@acme.com", by_you: false };
+    answered({
+      rows: [
+        row({ kind: "returned", kinds: ["returned", "unconfirmed"], returned }),
+        row({ memory_id: "m-2", memory_key: "decision:2", kinds: ["unconfirmed"], returned }),
+      ],
+    });
+    show();
+    expect(await screen.findAllByText(/was re-derived from the collection's other sources/, {}, WAIT)).toHaveLength(1);
   });
 
   it("names a sensitive revision's fields alone, with the served sentence in place of its actions", async () => {

@@ -171,9 +171,9 @@ async def test_a_sync_write_during_a_mining_turn_is_not_held_up(
     mine_one = decision_mining._mine_one
     written: list[dict[str, Any]] = []
 
-    async def while_mining(*args: Any) -> Any:
+    async def while_mining(*args: Any, **kwargs: Any) -> Any:
         written.extend(await send(served, worker, org, HOME, [page("page-2", OTHER)]))
-        return await mine_one(*args)
+        return await mine_one(*args, **kwargs)
 
     monkeypatch.setattr(decision_mining, "_mine_one", while_mining)
     assert (await mine(org)).mined == 1

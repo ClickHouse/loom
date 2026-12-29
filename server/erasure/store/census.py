@@ -125,6 +125,7 @@ from server.erasure.store.predicates import (
     USER_SUMMARY_IDS,
     USER_SUMMARY_VECTORS,
     USER_WINDOW_KEYS,
+    WINDOW_NS_HAS,
     chunk_source_user,
     table_session_pred,
     user_params,
@@ -224,8 +225,9 @@ class Substrate:
     ns_pred: str | None = None
     # The rows of the namespace scope its `namespace` column does not name, counted beside
     # those it does: a derived shadow's clusters, which its target holds
-    # (`SHADOW_CLUSTERS_EQ`). The table still holds a namespace's rows under that column
-    # (`namespace_tables`).
+    # (`SHADOW_CLUSTERS_EQ`), and the precedents asked elsewhere whose window names a
+    # memory row of the namespace (`WINDOW_NS_HAS`). The table still holds a namespace's
+    # rows under that column (`namespace_tables`).
     ns_also: str | None = None
     # Counted with sequential consistency: a replica behind an acknowledged write would
     # count zero and pass the census with the row live.
@@ -580,6 +582,7 @@ _CENSUS: tuple[Substrate, ...] = (
         USER_PRECEDENT_KEYS,
         "ask_precedents.delete",
         "ask_precedents.delete",
+        ns_also=WINDOW_NS_HAS,
     ),
     Substrate(
         "loom.llm_response_cache",
@@ -1564,7 +1567,10 @@ def _moved_row(cell: Substrate) -> Substrate:
 
 CONTENT_SHARD_SUBSTRATES: tuple[Substrate, ...] = (
     _content_row("heads", f"({UID} OR {DOCUMENT_PERSON})", speaker_step="speaker.rewrite"),
-    *(_content_row(t, _OF_USER_HEADS) for t in ("segments", "vectors", "vector_codes")),
+    *(
+        _content_row(t, _OF_USER_HEADS)
+        for t in ("segments", "vectors", "vector_codes", "vector_codes_org")
+    ),
     _content_row("postings", _OF_USER_HEADS_KEY8),
     # Each chunk version's term ids and counts, derived from its text, as its vectors are.
     _content_row("chunk_terms", _OF_USER_HEADS),
@@ -1593,7 +1599,10 @@ CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
     "content.placement": (
         "a namespace's ids, generation, state and cell, and its org and namespace names"
     ),
-    "content.metering": "hourly counts per namespace and metric; no document or person",
+    "content.metering": (
+        "counts per namespace, metric and hour, or minute for the drain's settled queue rows; "
+        "no document or person"
+    ),
     "content.writer_epochs": "a writer bucket's epochs per namespace; ids and times only",
     "content.pass_marks": "the passes' watermarks and marks per namespace; no document",
     "content.embed_queue": (
@@ -1613,16 +1622,24 @@ CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
 # the versions its run staged (docs/architecture/content-shards.md#the-masking-pass): `head`
 # names the head rows below an erased, scrubbed or withdrawn version's newest. A superseded
 # version keeps its heads and segments for history reads, and a deleted one its vectors and
-# per-document rows for `knowledge.restore`. A table with no entry loses a namespace's rows
-# only with the namespace's drop; `sync_entries` is one until a head names its entry.
+# per-document rows for `knowledge.restore`. A deleted version keeps its org list rows too:
+# the org lists' sums lose a version's members before the delete that takes them, and a
+# restore landing between the two would leave them short. A table with no entry loses a
+# namespace's rows only with the namespace's drop; `sync_entries` is one until a head names
+# its entry.
 _GONE = ("erased", "withdrawn")
 _ENDED = ("superseded", "deleted", *_GONE)
 CONTENT_MASKS: dict[str, tuple[str, ...]] = {
     "content.heads": ("head",),
     "content.segments": _GONE,
-    "content.vectors": ("superseded", *_GONE),
+    **dict.fromkeys(("content.vectors", "content.vector_codes_org"), ("superseded", *_GONE)),
     **dict.fromkeys(
-        ("content.vector_codes", "content.chunk_terms", "content.postings", "content.embed_queue"),
+        (
+            "content.vector_codes",
+            "content.chunk_terms",
+            "content.postings",
+            "content.embed_queue",
+        ),
         _ENDED,
     ),
     "content.held_keys": _GONE,
@@ -1649,8 +1666,9 @@ CONTENT_MASKS: dict[str, tuple[str, ...]] = {
 #                                       itself. Not counted here: a namespace
 #                                       erasure keeps the rollup's namespace
 #                                       rows, as it keeps the events.
-#   subject_last_seen.delete         — an end user's newest-call row: an
-#                                       identifier, no memory content.
+#   subject_last_seen.delete         — the newest-call rows of the subjects
+#                                       that name the user: an identifier and a
+#                                       time, no memory content.
 #   consolidated.tombstone           — loom.memory rows under another identity,
 #                                       their search rows, code links and event
 #                                       refs. The memory and search rows count
@@ -1683,8 +1701,11 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # rows back); every other scope's batch log rows leave with the table's 9-day TTL
     # (docs/architecture/content-writers.md#the-batch-log). An org's deletion takes the batch
     # logs by `org_id` (`org_scope.BATCH_LOGS`) and the term statistics by `org`
-    # (docs/architecture/content-shards.md#term-statistics).
-    CONTENT_DROP: ("loom.content_batch_logs", CONTENT_TERM_STATS_TABLE),
+    # (docs/architecture/content-shards.md#term-statistics). The org lists' sums hold no
+    # row of a namespace once the masking pass subtracted its members before its deletes,
+    # and the pass then deletes its records on the shard; an org's deletion takes the sets
+    # by `org` (docs/architecture/content-shards.md#org-lists).
+    CONTENT_DROP: ("loom.content_batch_logs", CONTENT_TERM_STATS_TABLE, "loom.content_org_lists"),
     # A `loom authority migrate` pre-copy's Postgres rows: counted, while the copy
     # exists, by `authority_copy.residue` with the Postgres substrates, not by this
     # registry of ClickHouse tables.
@@ -2082,6 +2103,9 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "and group labels; no memory."
     ),
     "loom.org_model_calls": "whether an org's data may go to a model, and who said so; no memory.",
+    "loom.org_public_grants": (
+        "whether an org's grants to public serve, and who said so; no memory."
+    ),
     "loom.org_retention": "an org's default retention in days, and who set it; no memory.",
     "loom.content_screen_terms": (
         "an org's outbound screen terms and detector actions, authored by its admins; policy "
@@ -2148,8 +2172,16 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.erasure_reversals": "reversal ledger: memory ids/keys restored after an erasure.",
     "loom.audit_log": (
         "the audit trail, including of the deletion itself; `subject` names keys, ids, "
-        "principals and vocabulary values, and a row built from an op's input holds other "
-        "text as its length alone (`audit.input_subject`)."
+        "principals, document addresses and vocabulary values, and a row built from an op's "
+        "input holds other text as its length alone (`audit.input_subject`). The read of a "
+        "per-item decision names the item it was read through by its mirror and a hash of "
+        "its address keyed by the root secret, never the address, which can hold an "
+        "upstream title's words (`audit_label.item_entry`), kept with the row as its other "
+        "identifiers are: `row_hash` covers the stored subject, and the row is listed only "
+        "to a reader the decision is served to. A row keeps no `source_resource_id` that "
+        "cites a document (`audit_label.stored_subject`), and a write's row whose label "
+        "carries per-item items no document reference of its `derived_from` "
+        "(`labels.audited_refs`): a citation can name a per-item item by its address."
     ),
     # -- counters and aggregates: ids or counts, no text -----------------------
     "loom.memory_usage_totals": "SummingMergeTree of the usage ledger; counts by memory_id.",

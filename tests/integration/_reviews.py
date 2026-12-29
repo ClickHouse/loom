@@ -204,13 +204,15 @@ async def propose(
     said: datetime,
     stale: bool = False,
     source_class: str = "derived",
+    uri: str = "",
     **changes: Any,
 ) -> str:
     """A pending proposed revision of the extractor's decision `key` changing its outcome
     to `outcome` and its record's other fields as `changes` say, said at `said` by a
-    statement that declared `source_class`, as the extractor stores a later statement's
-    change to a confirmed decision, its alternatives a list where the stored record holds
-    them one per line; proposed over an earlier version when `stale`. Its id."""
+    statement of the document at `uri` (a new one when '') that declared `source_class`,
+    as the extractor stores a later statement's change to a confirmed decision, its
+    alternatives a list where the stored record holds them one per line; proposed over an
+    earlier version when `stale`. Its id."""
     from server.memory.domain.decision_statement import alternatives
     from server.memory.store import decision_proposals
     from server.memory.store.decision_proposals import Proposal
@@ -231,7 +233,7 @@ async def propose(
         source_class=source_class,
         said_at=said,
         doc_namespace=namespace,
-        source_uri=f"email/{uuid.uuid4().hex[:10]}",
+        source_uri=uri or f"email/{uuid.uuid4().hex[:10]}",
         doc_user_id="-",
         quotes=(Quote(outcome, None, "", None, None, None, ""),),
         state="pending",

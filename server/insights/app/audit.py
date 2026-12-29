@@ -12,7 +12,7 @@ from typing import Any
 from server.auth import authz
 from server.auth.fail_closed import note_answered_unverified
 from server.code.app.audit_names import listed_namespaces
-from server.core import audit_label
+from server.core import audit_label, request_work
 from server.core.ch import get_client, sequential_reads
 from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
@@ -368,6 +368,15 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     ontology_term = _term(input)
     _check_mirror_purges(input)
     checked = await _document_check(input)
+    # Database counts can reveal a sensitive read filtered out of the page.
+    # Decide from the caller's filters before reading any rows.
+    if (
+        input.event_type in (None, "memory.sensitive_read")
+        and input.resolver_memory_ids is None
+        and checked is None
+        and ontology_term is None
+    ):
+        request_work.withhold_store_parts()
     ch = get_client()
     scope_where = ""
     params: dict[str, Any] = {}
