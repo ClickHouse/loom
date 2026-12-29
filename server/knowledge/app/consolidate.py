@@ -705,15 +705,16 @@ async def _opened(
     ]
     readable = set(
         await authz.readable_among(
-            org, sorted({s.namespace for s in found}), unverified="source_opens_unverified"
+            org, [s.namespace for s in found], unverified="source_opens_unverified"
         )
     )
     found = [s for s in found if s.namespace in readable]
     found.sort(key=lambda s: (s.namespace, s.name))
     shown = found[:CONSOLIDATE_OPENS_MAX]
-    # A source every reader reads keeps its copies in its namespace: each has a copy set.
-    copies = [c for s in shown if (c := overlap.copy_set(s, "")) is not None]
-    counts = await bounded_gather(_AT_ONCE, [documents.held_items(org, c) for c in copies])
+    # A source every reader reads keeps its copies in its namespace: no mirror is named.
+    counts = await bounded_gather(
+        _AT_ONCE, [documents.held_items(org, _copies(s, {})) for s in shown]
+    )
     out = [
         ConsolidateOpened(namespace=s.namespace, name=s.name, items=items)
         for s, items in zip(shown, counts, strict=True)
