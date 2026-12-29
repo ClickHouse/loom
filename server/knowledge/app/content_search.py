@@ -27,7 +27,8 @@ class but never sooner than a share of the time left, and that share alone while
 stage is not timed yet (`content_search.cut_off`). A shard that has not answered by then, or
 whose plan or statement failed, loses its part of the answer, and so does the lexical leg
 when the term statistics were not read; the coverage says so without naming the shard. An
-early page, which a caller asks for, says so too.
+early page, which a caller asks for, says so too. The reads of the term statistics and the
+shards' plans run on past their cut-off, so they fill their caches for the next search.
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ import hashlib
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Final
@@ -167,6 +168,8 @@ _times: dict[tuple[int, str], AnswerTimes] = {}
 _stage_times: dict[tuple[str, Stage], AnswerTimes] = {}
 # The losing statements' cancellations, which the winner's answer does not wait for.
 _cancels = TaskSet()
+# The term statistics and plan reads a search stopped waiting for at its cut-off.
+_late_reads = TaskSet()
 
 
 def answer_times(shard: int, kind: str) -> AnswerTimes:
@@ -303,10 +306,10 @@ async def _gather[K, T](
 
 @dataclass
 class _Lost:
-    """What a stage after the candidate statements lost, or those stages together
-    (`add`): whether a shard's statement failed, and whether the deadline cut a statement
-    or a stage; and whether the stage sent a statement before its cut-off, which alone makes
-    its time a sample (`_timed`)."""
+    """What a stage after the candidate statements lost: whether a shard's statement
+    failed, and whether the deadline cut a statement or a stage; and whether the stage sent
+    a statement before its cut-off, which alone makes its time a sample (`_timed`). `add`
+    joins another stage's losses but not its `sent`, which stays this stage's own."""
 
     failed: bool = False
     cut: bool = False
@@ -325,6 +328,12 @@ class _Lost:
         """Note what `other` lost here too."""
         self.failed = self.failed or other.failed
         self.cut = self.cut or other.cut
+
+
+def _kept[T](read: Coroutine[Any, Any, T], name: str) -> Awaitable[T]:
+    """`read` as a task that runs to its end whatever its waiter does: a wait stopped at a
+    cut-off stops only itself, and the read still fills its cache for the next search."""
+    return asyncio.shield(_late_reads.spawn(read, name=name))
 
 
 def _cut_off(shape: str, deadline: float, later: Sequence[Stage]) -> float:
@@ -566,11 +575,16 @@ async def _term_stats(
     org_id: int, entries: Collection[Entry], terms: Sequence[int], until: float, found: _Round
 ) -> ScopeStats | None:
     """The scope's term statistics (`content_bm25.scope_stats`) read by the monotonic time
-    `until`, or None, noted in `found`, when the read failed or was still running then: the
-    lexical leg then has no plan, and each shard is sent its vector leg alone."""
+    `until`. None for a query of no terms, whose lexical leg reads nothing, and, noted in
+    `found`, when the read failed or was still running then: the lexical leg then has no
+    plan, and each shard is sent its vector leg alone. A read still running then runs on
+    and fills the cache."""
+    if not terms:
+        return None
     try:
         async with asyncio.timeout(max(until - time.monotonic(), 0.0)):
-            return await content_bm25.scope_stats(org_id, content_bm25.slices(entries), terms)
+            read = content_bm25.scope_stats(org_id, content_bm25.slices(entries), terms)
+            return await _kept(read, "content-search-term-stats")
     except TimeoutError:
         found.stats_late = True
     except Exception as e:  # noqa: BLE001 — the vector leg answers without the statistics
@@ -629,11 +643,13 @@ async def _candidates(
         return await _slice_plans(s, org_id, served, access, shown) if served else {}
 
     # The plans are read beside the embeds, so each slice's model is planned: a slice whose
-    # model has no vector by the cut-off is then left out of its shard's statement.
+    # model has no vector by the cut-off is then left out of its shard's statement. A plan
+    # read past the cut-off runs on, so the next search finds it.
+    planning = {shard: _kept(slice_plans(s), "content-search-plan") for shard, s in shards.items()}
     (embedded, embed_late), stats, (plans, plan_late, plan_failed) = await asyncio.gather(
         _query_vectors(query, models, ready),
         _term_stats(org_id, entries, terms, ready, found),
-        _gather({shard: slice_plans(s) for shard, s in shards.items()}, ready),
+        _gather(planning, ready),
     )
     vectors.update(embedded)
     found.cut = embed_late or bool(plan_late)
@@ -1077,8 +1093,9 @@ async def search(
         raise BackendUnavailableError(
             "a namespace moved during the search; retry", reason="namespace_moved", retry_after_s=1
         )
-    # What rescoring and its follow-ups lose; completion and the page note theirs apart, for
-    # their own stage's time, and add them here.
+    # What rescoring and its follow-ups lose. Completion notes its losses apart, so they do
+    # not void the vector leg's recall sample, and the page its own, for its stage's time;
+    # both are added here.
     lost = _Lost()
     if not scope.entries:
         empty = _Page([], {})

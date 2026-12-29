@@ -51,7 +51,7 @@ from server.knowledge.domain.content_search import Fused, Ranked
 from server.knowledge.domain.content_vectors import code_scores, int8_of, sign_code
 from server.knowledge.domain.vector_lists import Candidate, Rescored, Slice, SliceStats
 from server.knowledge.store import content_search as store
-from server.knowledge.store import vector_codes
+from server.knowledge.store import content_term_stats, vector_codes
 from server.knowledge.store.content_search import HeadCheck, PageKey, ShardAnswer
 from server.observability.budget_shape import budget_shape_var
 from server.settings import settings
@@ -1170,11 +1170,11 @@ async def test_a_process_with_no_stage_times_answers_from_the_shard_that_answere
     """Each stage keeps its floor alone while a stage after it is timed fewer than
     `content_hedge_min_samples` times: shard 1's statement is sent and answered, and its
     candidates rescored and checked for the page, search after search, each answering by
-    the deadline."""
+    the deadline. Shard 2's plan reads run on past the six searches, so none is kept."""
     fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
     monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.SOME, 200)
     monkeypatch.setattr(settings, "content_hedge_min_samples", 10)
-    fakes.delays[slow] = 0.5
+    fakes.delays[slow] = 5.0
     for _ in range(6):
         fakes.sent.clear()
         fakes.done.clear()
@@ -1232,6 +1232,79 @@ async def test_term_statistics_failed_or_late_send_each_shard_its_vector_leg_alo
     assert _reasons(answer) == [("input_unavailable" if failed else "deadline", "partial")]
     # The vector leg lost nothing: its rescoring is still a recall sample.
     assert fakes.offered == 1
+
+
+async def test_late_term_statistics_run_on_and_the_next_search_plans_from_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The rollup read runs past its cut-off: that search sends the vector leg alone, but
+    the read runs on and fills the scope's entry, so the next search plans its lexical leg
+    from it and reads the rollup no more."""
+    scope_stats = content_bm25.scope_stats
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1)])
+    monkeypatch.setattr(content_bm25, "scope_stats", scope_stats)
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.ONE, 300)
+    content_bm25.reset_cache()
+    reads: list[Sequence[int]] = []
+
+    async def scope_rows(org_id: int, slices: Any, terms: Sequence[int]) -> list[Any]:
+        reads.append(terms)
+        await asyncio.sleep(0.3)
+        corpus = {"refreshed_ms": 1, "chunks": 1000, "postings": 10_000}
+        held = {"chunks": 100, "crossings": [(0, 0, 50_000)]}
+        rows = [{"term": t, "ns_id": NS, "shard": 1, **held} for t in terms]
+        return [{**rows[0], **corpus}, *rows[1:]]
+
+    monkeypatch.setattr(content_term_stats, "scope_rows", scope_rows)
+    answer = await fakes.search()
+    [(_, params)] = fakes.sent
+    assert "x_terms" not in params and _reasons(answer) == [("deadline", "partial")]
+    await asyncio.gather(*app._late_reads)
+    fakes.sent.clear()
+    answer = await fakes.search()
+    [(_, params)] = fakes.sent
+    assert params["x_terms"] == content_bm25.query_terms("alpha beta")
+    assert answer.coverage == [] and len(reads) == 1
+    content_bm25.reset_cache()
+
+
+async def test_a_late_plan_runs_on_and_the_next_search_sends_its_shard_a_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shard 2's plan runs past its cut-off: that search sends it no statement, but the read
+    runs on and is kept, so the next search plans shard 2 from it and sends both shards
+    their statements without reading a plan."""
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.SOME, 300)
+    fakes.delays[("plan", 2)] = 0.3
+    answer = await fakes.search()
+    assert [s for s, _ in fakes.sent] == [1] and _reasons(answer) == [("deadline", "partial")]
+    await asyncio.gather(*app._late_reads)
+    assert ("plan", 2) in fakes.done
+    fakes.sent.clear()
+    fakes.done.clear()
+    answer = await fakes.search()
+    assert sorted(s for s, _ in fakes.sent) == [1, 2] and answer.coverage == []
+    assert [kind for kind, _ in fakes.done if kind == "plan"] == []
+
+
+@pytest.mark.parametrize("failed", [True, False])
+async def test_a_query_of_no_terms_reads_no_term_statistics(
+    monkeypatch: pytest.MonkeyPatch, failed: bool
+) -> None:
+    """A query with no term long enough to index has no lexical read to plan: its term
+    statistics are not read, so a failed or slow read cannot mark the answer partial."""
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1)])
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.ONE, 300)
+    if failed:
+        fakes.fail.add("stats")
+    else:
+        fakes.delays["stats"] = 5.0
+    assert content_bm25.query_terms("go") == []
+    answer = await app.search("acme", ["docs"], "go", frozenset({ANA}), limit=20)
+    [(_, params)] = fakes.sent
+    assert "x_terms" not in params
+    assert answer.answered == 1 and answer.coverage == []
 
 
 async def test_an_embed_past_its_cut_off_sends_the_lexical_leg_alone(

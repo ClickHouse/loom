@@ -25,7 +25,7 @@ from typing import Any, Final
 from uuid import UUID
 
 from server.core import bm25, ch, ch_params
-from server.core.ch_errors import error_code
+from server.core.ch_errors import NOTHING_TO_KILL_CODE, error_code
 from server.core.content_placement import Placed
 from server.core.label_scope import LabelScope, namespaces_sql
 from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
@@ -374,8 +374,6 @@ _NO_KEEPER: Final = 139
 # A server that cannot send a statement across a cluster: it lists no cluster of that name,
 # or it has no Keeper for distributed DDL. Either is one server, not a replicated service.
 _ONE_SERVER: Final = frozenset({CLUSTER_DOESNT_EXIST, _NO_KEEPER})
-# A kill on one server that finds no statement of the id: it had already ended.
-_NOTHING_TO_KILL: Final = 785
 
 
 async def cancel(client: ch.ContentShardClient, query_id: str) -> None:
@@ -396,7 +394,7 @@ async def cancel(client: ch.ContentShardClient, query_id: str) -> None:
     try:
         await client.execute(_KILL.format(on=""), params)
     except Exception as e:
-        if error_code(e) != _NOTHING_TO_KILL:
+        if error_code(e) != NOTHING_TO_KILL_CODE:
             raise
 
 
