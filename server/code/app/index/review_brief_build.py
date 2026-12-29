@@ -1567,12 +1567,17 @@ async def _risk_section(
     """`jit_risk` and `author_revert_prior` from the stored fit — one point read of
     code_index_state, then arithmetic. Lines added are counted on the diff in hand,
     files changed are the PR's paths, the author is the ledger's login (blank when the
-    ledger has no row yet: the prior is then the base rate and the row says so)."""
+    ledger has no row yet: the prior is then the base rate and the row says so). No read,
+    and `no_fit`, for a namespace whose tracker reads Loom's store."""
     from server.code.app.index import risk_fit
+    from server.code.app.index.packs import stored_tracker_rows_unread
     from server.code.domain.index import risk_calibration as rc
 
     no_fit = section(EMPTY, verdict="no_fit", epistemic="prior", causes=["no_fit"], note=RISK_NOTE)
     if repo is None:
+        return no_fit
+    # the weekly fit leaves out a namespace whose tracker reads Loom's store
+    if await stored_tracker_rows_unread(inp.org, inp.ns):
         return no_fit
     try:
         fit = await risk_fit.stored_fit(repo, inp.org, inp.ns)

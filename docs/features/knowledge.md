@@ -9914,11 +9914,16 @@ Search finds a passage; three other reads cover the rest of the work with a long
   live chunk is read in order in windows of `window_chars` that respect section
   boundaries, each window is noted by the LLM, and the notes are folded into one
   answer with `citations`. `max_windows` (default 64) caps the model calls; a corpus
-  needing more sets `truncated`. A citation names chunks the passes read
-  (`[source#idx]`, `[source#a-b]`, or a list of them separated by `,` or `;`); a
-  citation of anything else (a chunk past `max_windows`, an index that does not exist,
-  another document) is removed from `answer` and listed in `unsupported_citations`,
-  since following it would read something the answer did not come from.
+  needing more sets `truncated`. The windows are noted together, and so are the batches
+  of each fold round. A synthesis ends within 240 seconds: the model calls still running
+  then are cancelled and it abstains with `abstain_reason="timed_out"`, and the answer's
+  `degraded` names `timed_out`; name fewer documents or a lower `max_windows` and ask
+  again. The Python and TypeScript SDKs wait 300 seconds for the op while their caller
+  set no timeout. A citation names chunks the passes read (`[source#idx]`,
+  `[source#a-b]`, or a list of them separated by `,` or `;`); a citation of anything
+  else (a chunk past `max_windows`, an index that does not exist, another document) is
+  removed from `answer` and listed in `unsupported_citations`, since following it would
+  read something the answer did not come from.
   Of a list, the items that name chunks read stay, and each other item is removed and
   listed, so a kept list can be narrower than the one the model wrote; a list none of
   whose items names a chunk read is removed and listed whole. A window holds documents

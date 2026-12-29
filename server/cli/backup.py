@@ -897,6 +897,7 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
     this build's migrations create through `head`, which the migrated target holds; the
     statement that stops a view depends on the database engine the migrate creates, so
     both forms are named."""
+    from server.core import pg, pg_code_repos
     from server.core.paths import MIGRATIONS_DIR
     from server.core.schema import view_cutover
     from server.core.schema.journal import live_tables, through_target
@@ -938,6 +939,11 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
             print(
                 f"would send: {structure_statement(copies, dest, restore_id=restore_id)}, {codecs}"
             )
+            if pg.enabled() and pg_code_repos.TABLE in copies:
+                print(
+                    f"would send, where the copy of {pg_code_repos.TABLE} lacks the fetch token: "
+                    f"ALTER TABLE {pg_code_repos.TABLE} DROP COLUMN {pg_code_repos.TOKEN}"
+                )
             print(
                 "would exchange each table a migration sets the block-number columns on for "
                 "its copy where the copy lacks them (EXCHANGE TABLES <table> AND <copy>), give "
@@ -1221,6 +1227,8 @@ async def _restore_group(
 def _restore_failure(error: str, head: int) -> str:
     """What a group's failed `RESTORE` prints: ClickHouse's `error` and, where it names
     something the target can change, what lets the next run restore."""
+    from server.core import pg, pg_code_repos
+
     again = f"DROP DATABASE {database()} SYNC, and run the restore again"
     if (m := _NOT_IN_BACKUP.search(error)) is not None:
         return (
@@ -1235,6 +1243,17 @@ def _restore_failure(error: str, head: int) -> str:
         )
     if "different definition" in error:
         m = _DIFFERENT_TABLE.search(error)
+        registry = pg_code_repos.TABLE.partition(".")[2]
+        _, _, held = error.partition("definition in the backup")
+        # Only a source under the Postgres authority kept the registry without its token.
+        tokenless = bool(held) and pg_code_repos.TOKEN not in held
+        if m and m[1].rpartition(".")[2] == registry and tokenless and not pg.enabled():
+            return (
+                f"{error}: the backup was taken under the Postgres authority, where Postgres "
+                f"holds the head of {m[1]}: set LOOM_STORAGE_AUTHORITY=postgres and "
+                f"LOOM_PG_DSN to the Postgres that holds it (the source's, or a copy of it "
+                f"for a drill), {again}"
+            )
         return (
             f"{error}: the definition of {m[1] if m else 'a table'} in the backup differs "
             f"from the one this build's migrations create at head {head}. They shape it from "
@@ -1259,9 +1278,13 @@ async def _take_backup_definitions(
     none did. Their definitions alone are restored into copies. A table the source kept
     without the block-number columns, which the restore's migrate created with them, is
     exchanged for its copy, and the restored deployment rewrites its parts on a restamp as
-    the source did (`retention_state.restamp_patches`). Every other table of `ttls` takes its
-    copy's TTL, and one of `quorum` what its copy says of empty parts, with the order of the
-    settings after it (`quorum_parts.take_from`). The copies are dropped."""
+    the source did (`retention_state.restamp_patches`). The repository registry of a source
+    under the Postgres authority, whose first boot rebuilt it without the fetch token
+    (`pg_code_repos.rebuild_mirror`), loses that column here too, so `RESTORE` still
+    compares the rest. Every other table of `ttls` takes its copy's TTL, and one of `quorum`
+    what its copy says of empty parts, with the order of the settings after it
+    (`quorum_parts.take_from`). The copies are dropped."""
+    from server.core import pg, pg_code_repos
     from server.core.schema import quorum_parts
     from server.core.schema.block_columns import LACKING_SQL
     from server.storage import retention_overrides
@@ -1279,6 +1302,11 @@ async def _take_backup_definitions(
         if names := [copies[t].removeprefix("loom.") for t in reshaped.layouts]:
             params = {"db": database(), "tables": names}
             lacking = {f"loom.{r['name']}" for r in await ch.query_all(LACKING_SQL, params=params)}
+        # Without that authority the head that holds the token is not there: `RESTORE` refuses.
+        if pg.enabled() and (registry := copies.get(pg_code_repos.TABLE)):
+            if pg_code_repos.TOKEN not in await pg_code_repos.clickhouse_columns(ch, registry):
+                drop = f"ALTER TABLE {pg_code_repos.TABLE} DROP COLUMN {pg_code_repos.TOKEN}"
+                await ch.execute(drop, settings={"alter_sync": 2})
         for table, copy in copies.items():
             if copy in lacking:
                 await ch.execute(f"EXCHANGE TABLES {table} AND {copy}")
@@ -1303,7 +1331,8 @@ class _Reshaped(NamedTuple):
     (`layouts`), which a table that held rows keeps its layout without
     (`server/core/schema/block_columns.py`), those whose TTL the retention settings set
     (`ttls`), and those `loom migrate` keeps the empty parts of (`quorum`), a step no
-    migration number records."""
+    migration number records. The repository registry, one of the last, also loses its fetch
+    token at the first boot under the Postgres authority."""
 
     tables: list[str]
     layouts: list[str]

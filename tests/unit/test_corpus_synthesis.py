@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -1158,3 +1160,166 @@ async def test_an_address_is_printed_once_for_a_call_of_many_chunks(
     assert out.citations == ["notes=v2#0-99", "doc://a#3, doc://a#4"]
     assert len(out.cited_chunks) == 102
     assert sorted(read) == ["doc://a", "notes=v2"]
+
+
+class _Unanswered(_LLM):
+    """A model whose calls wait until they are cancelled, counted in flight and cancelled."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.in_flight = 0
+        self.cancelled = 0
+
+    async def complete(self, system: str, user: str, max_tokens: int = 1024, **kw: Any):
+        self.in_flight += 1
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
+        finally:
+            self.in_flight -= 1
+
+
+def _six_windows(monkeypatch: pytest.MonkeyPatch, llm: _LLM) -> Any:
+    """The input of a synthesis over six windows of one document, answered by `llm`."""
+    import server.llm.client as llm_client
+    from server.knowledge.api.models_knowledge import KnowledgeSynthesizeInput
+
+    rows = [SimpleNamespace(chunk_idx=i, content="x" * 1900, chunk_metadata="{}") for i in range(6)]
+    _patch_reads(monkeypatch, lambda uri: rows)
+    monkeypatch.setattr(llm_client, "get_llm_client", lambda: llm)
+    return KnowledgeSynthesizeInput(
+        org="o", namespace="n", source_uris=["doc://a"], task="t", window_chars=2000
+    )
+
+
+def _timed_out_notes() -> list[str]:
+    from server.observability import degradations
+
+    return [e for e in degradations.current() if e.startswith("knowledge.synthesize: timed_out")]
+
+
+@pytest.mark.asyncio
+async def test_a_synthesis_ends_at_its_budget_and_abstains(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A synthesis ends `BUDGET_S` after its handler starts: the model calls in flight
+    are cancelled and the call answers the abstention `timed_out`, which reads no window
+    and names no model, with one note of it in `degraded`. Fails when the handler waits
+    for its model calls with no bound, or answers while a call is still in flight."""
+    import server.knowledge.app.synthesize as kh
+    from server.observability import degradations
+
+    monkeypatch.setattr(cs, "BUDGET_S", 0.2, raising=False)
+    llm = _Unanswered()
+    input = _six_windows(monkeypatch, llm)
+    degradations.begin()
+    out = await asyncio.wait_for(kh.handle_knowledge_synthesize(input), 5)
+    assert out.abstain and out.abstain_reason == "timed_out"
+    assert (out.answer, out.windows, out.chunks_read, out.documents) == ("", 0, 0, 0)
+    assert (out.reduce_rounds, out.model, out.citations) == (0, "", [])
+    assert (llm.cancelled, llm.in_flight) == (6, 0)
+    assert _timed_out_notes() == ["knowledge.synthesize: timed_out (0.2 s)"]
+
+
+@pytest.mark.asyncio
+async def test_a_timeout_raised_by_a_model_call_is_raised(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A `TimeoutError` a model call raises is that call's failure and leaves the handler
+    as it is. Fails when the handler answers every `TimeoutError` raised under its bound
+    as the abstention `timed_out`."""
+    import server.knowledge.app.synthesize as kh
+    from server.observability import degradations
+
+    class _TimesOut(_LLM):
+        async def complete(self, system: str, user: str, max_tokens: int = 1024, **kw: Any):
+            raise TimeoutError("a call's own timeout")
+
+    input = _six_windows(monkeypatch, _TimesOut())
+    degradations.begin()
+    with pytest.raises(TimeoutError, match="a call's own timeout"):
+        await kh.handle_knowledge_synthesize(input)
+    assert _timed_out_notes() == []
+
+
+class _Folding(_LLM):
+    """A model that names the notes each fold call was given in its merged note, and
+    counts its calls in flight. A call yields to the loop 100 times, less one for every
+    note before the first one it was given, so of the calls sent together an earlier
+    batch answers later; `at_once` answers every call after one yield."""
+
+    def __init__(self, *, chars: int, at_once: bool = False) -> None:
+        super().__init__()
+        self.chars = chars
+        self.at_once = at_once
+        self.in_flight = 0
+        self.most = 0
+        # The names of the notes each fold call was given, and those of the final call.
+        self.folds: list[list[str]] = []
+        self.finals: list[list[str]] = []
+
+    async def complete(self, system: str, user: str, max_tokens: int = 1024, **kw: Any):
+        names = re.findall(r"\{([^{}]+)\}", user)
+        final = "Answer the task from these notes" in user
+        (self.finals if final else self.folds).append(names)
+        self.in_flight += 1
+        self.most = max(self.most, self.in_flight)
+        first = int(re.findall(r"n(\d+)", names[0])[0])
+        for _ in range(1 if self.at_once else 100 - first):
+            await asyncio.sleep(0)
+        self.in_flight -= 1
+        if final:
+            return SimpleNamespace(text="answer from " + "+".join(names))
+        return SimpleNamespace(text=_note("(" + "+".join(names) + ")", self.chars))
+
+
+def _note(name: str, chars: int) -> str:
+    """A note of `chars` characters that starts with `name` in braces."""
+    return ("{" + name + "}").ljust(chars, ".")
+
+
+@pytest.mark.asyncio
+async def test_a_fold_round_sends_its_batches_together_and_keeps_their_order() -> None:
+    """The batches of one fold round are sent together, and the merged notes keep the
+    order of their batches whichever call answers first, so the rounds, the prompts and
+    the answer are those of a fold that sends one call after another. Fails when a round
+    sends one call at a time, or lists its merged notes in the order they were answered."""
+    import server.knowledge.app.synthesize as kh
+    from server.knowledge.api.models_knowledge import KnowledgeSynthesizeInput
+
+    def named(count: int, chars: int) -> list[str]:
+        return [_note(f"n{i:02d}", chars) for i in range(count)]
+
+    # The defaults with notes at their cap: two notes of 8,000 characters fit a batch of
+    # 24,000 with their markers and three do not, so 64 notes fold in rounds of 32, 16, 8,
+    # 4 and 2 calls and the sixth round is the final call.
+    defaults = KnowledgeSynthesizeInput(org="o", namespace="n", source_uris=["doc://a"], task="t")
+    llm = _Folding(chars=8000)
+    _, rounds = await kh._reduce(defaults, llm, named(64, 8000), 2000)
+    assert (llm.most, len(llm.folds), len(llm.finals), rounds) == (32, 62, 1, 6)
+
+    # Twelve notes that fold two a batch: rounds of 6, 3 and 2 calls, then the final one.
+    small = defaults.model_copy(update={"window_chars": 2000})
+    late, eager = _Folding(chars=700), _Folding(chars=700, at_once=True)
+    answered = await kh._reduce(small, late, named(12, 700), 256)
+    assert answered == await kh._reduce(small, eager, named(12, 700), 256)
+    assert answered[1] == 4 and (late.folds, late.finals) == (eager.folds, eager.finals)
+    first, second = late.folds[:6], late.folds[6:9]
+    assert first == [[f"n{i:02d}", f"n{i + 1:02d}"] for i in range(0, 12, 2)]
+    assert [name for batch in second for name in batch] == ["(" + "+".join(b) + ")" for b in first]
+
+
+def test_the_pages_name_the_budget_and_the_wait_of_the_code() -> None:
+    """The `knowledge.synthesize` bullet of the knowledge page names the budget of a
+    synthesis and the wait of the two SDKs, and the `abstain_reason` row of the operation
+    reference the budget, each as the code holds it. Fails when a page names no time, or
+    another one than `BUDGET_S` or `CLIENT_TIMEOUT_S`."""
+    docs = Path(__file__).resolve().parents[2] / "docs"
+    page = (docs / "features" / "knowledge.md").read_text()
+    rest = page[page.index("- **`knowledge.synthesize`** answers") :]
+    # The bullet is refilled prose: a number and its unit may stand on two lines.
+    bullet = " ".join(re.split(r"\n(?:- |\n)", rest, maxsplit=1)[0].split())
+    assert f"within {cs.BUDGET_S} seconds" in bullet
+    assert f"wait {cs.CLIENT_TIMEOUT_S} seconds" in bullet
+    reference = (docs / "reference" / "operations" / "knowledge.md").read_text()
+    section = reference[reference.index("\n## `knowledge.synthesize`\n") :]
+    row = next(line for line in section.splitlines() if line.startswith("| `abstain_reason` |"))
+    assert f"{cs.BUDGET_S} s" in row

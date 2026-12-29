@@ -322,9 +322,11 @@ vector tables), `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` (the merge settings of `loom.
 `LOOM_CH_REPLICATED_MERGETREE` (the table engine) and, for the codec of the vector tables,
 whether the ClickHouse user may turn on `enable_quantized_codec` and
 `allow_suspicious_codecs` ([gated
-settings](../architecture/clickhouse.md#gated-clickhouse-settings)). The restore refuses a
-table whose definition differs from the one in the backup, and its message names the
-table. The target is a fresh database, either on another ClickHouse whose Keeper or
+settings](../architecture/clickhouse.md#gated-clickhouse-settings)). For the governance
+group, set `LOOM_STORAGE_AUTHORITY` as the source had it: under `postgres` the restore
+drops the fetch token column of `loom.code_repos` where the backup lacks it. The restore
+refuses a table whose definition differs from the one in the backup, and its message names
+the table. The target is a fresh database, either on another ClickHouse whose Keeper or
 `keeper_map_path_prefix` is its own, or on the same server after
 `RENAME DATABASE <db> TO <db>_damaged` (where the database engine allows it) and a drop of
 each KeeperMap table and each materialized view of the renamed copy, by its full name:
@@ -372,12 +374,16 @@ With `--apply` it:
    creation refused its migration kept its layout without them, while the restore's
    migrate created it empty with them: it is exchanged for its copy, and the restored
    deployment rewrites its parts on a retention restamp, as the source did. A table that
-   takes sequential quorum inserts takes its copy's `remove_empty_parts`, which `loom
-   migrate` turns off on self-hosted replicas and a backup taken before that lacks; step 7
-   turns it off again. `RESTORE` compares the settings in their order too, so the table also
-   takes the copy's order of the settings after this one. Any other difference between a
-   table's definition in the backup and the one the migration gave it, such as a vector
-   index of another width, still makes `RESTORE` refuse. The retention
+   takes sequential quorum inserts takes its copy's `remove_empty_parts`, which
+   `loom migrate` turns off on self-hosted replicas and a backup taken before that
+   lacks; step 7 turns it off again. `RESTORE` compares the settings in their order too,
+   so the table also takes the copy's order of the settings after this one. Under the
+   Postgres authority the first boot rebuilt `loom.code_repos` without the fetch token,
+   which Postgres alone holds: where the copy lacks that column the restore drops it
+   from the table. A restore under the ClickHouse authority leaves it, so `RESTORE`
+   refuses such a backup, which needs the Postgres that holds the registry. `RESTORE`
+   then refuses any other difference between a table's definition in the backup and the
+   one the migration gave it, such as a vector index of another width. The retention
    ledgers (`loom.retention_restamps`, `loom.retention_backfills`,
    `loom.retention_tables`) come back with the content group but describe the rows of
    every group, whose points may be older: each ledger entry written after the point of
@@ -431,7 +437,7 @@ destination, so none of these may be production's:
 The governance journal is read from a copy too, taken after the last of the backups so it
 holds every record from their points on, since each journal store is one of those stores:
 
-- a bucket journal sits in the document bucket, under `<prefix>/governance-journal/`
+- a bucket journal sits in the document bucket, under `<prefix>-governance-journal/`
   (`LOOM_DOCUMENT_S3_PREFIX`). Copy every object under that prefix of production's bucket
   to the same key in the drill's bucket, and nothing else of production's: the drill reads
   its journal from its own document bucket;
