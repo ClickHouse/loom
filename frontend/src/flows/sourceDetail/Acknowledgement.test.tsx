@@ -192,8 +192,8 @@ describe("Acknowledgement", () => {
   // acknowledgement its stamp waits for, names Renew as the way out, which then finds
   // nothing to acknowledge; or when the declaration of `none` is named for a source whose
   // card still needs one, or whose rule does not say (an older server would take the
-  // declaration whatever the card says, and this one refuses it where the card it could
-  // not read names mail or ignored access columns), or for one declaring `per_item`.
+  // declaration whatever the card says, and on this one it ends nothing where the card it
+  // could not read names mail or ignored access columns), or for one declaring `per_item`.
   it("names the declaration of none again only for a source that needs no acknowledgement", () => {
     const withheld: AccessRule = {
       ...WIDE,

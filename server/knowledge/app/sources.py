@@ -1544,7 +1544,7 @@ def _access_rule(
     if rule.reader_policy == domain.POLICY_COLLECTION_WIDE:
         state = collection_wide_ack.state(src, by_card=bool(by_card))
         # An unread card would answer False where its mail or access columns say True,
-        # and the source card would then offer a declaration of `none` that is refused.
+        # and the source card would then offer a declaration of `none` that ends nothing.
         if state and (by_card is not None or not domain.is_assigned(src)):
             needed = collection_wide_ack.needs(src, by_card=bool(by_card))
         # A mapped spec's source needs the acknowledgement whatever it declared once.
