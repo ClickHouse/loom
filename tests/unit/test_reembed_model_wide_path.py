@@ -40,7 +40,7 @@ class _CH:
         self.rows = sorted(rows, key=lambda r: (r["path"], r["chunk_id"]))
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        if "SELECT path, chunk_id FROM" in sql:
+        if "AS vectored" in sql:
             return []  # nothing under the target label yet
         if "only" in params:
             return [r for r in self.rows if r["path"] == params["only"]]
