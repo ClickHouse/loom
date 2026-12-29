@@ -87,6 +87,7 @@ NO_REPLAY_WRITES = {
     "org.create": "an owner claim, a secret",
     "org.update": "an owner claim, a secret, where it reissues one",
     "org.delete": "the deletion under way, which its directory answers a resend with",
+    "org.owner.set": "a person's address, kept out of every store",
     "org.sso.set": (
         "a connection made from the client secret its call carries, which the replay "
         "cache keeps no copy of"

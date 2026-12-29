@@ -37,5 +37,7 @@ OPERATIONS: list[Operation] = [
         audit=True,
         audit_subject=h.audit_subject,
         retains_no_payload=True,
+        # The answer names a person's address, which the replay cache would keep a copy of.
+        replays=False,
     ),
 ]
