@@ -389,9 +389,9 @@ async def test_a_count_judges_each_audit_row_as_its_readers_serve_it(
 ) -> None:
     """A statement that counts audit rows reads each row's labels with `LABELS_SQL`, and
     `served_labels` judges them. Fails when a count would count a row `served` does not
-    serve the reader, or leave out one it does, for any stored subject: one with no
-    label, one that only mentions the word, labelled ones, and ones whose labels cannot
-    be read."""
+    serve the reader, or leave out one it does, for any stored subject without an item
+    entry: one with no label, one that only mentions the word, labelled ones, and ones
+    whose labels cannot be read."""
     subjects = [
         _subject(k="plain"),
         _subject(note="row_labels"),
@@ -444,6 +444,31 @@ async def test_a_count_judges_each_label_once_as_private_work(
     shown = await audit_label.served_labels(ORG, ["", label, removed, label, "null", '"c"'])
     assert shown == {"", removed}
     assert private == [True]
+
+
+@needs_clickhouse
+async def test_a_count_leaves_out_a_row_with_an_item_entry_though_its_reader_is_served_it(
+    monkeypatch: pytest.MonkeyPatch, audit_read: request_work.RequestWork
+) -> None:
+    """`served` judges an item entry by the decision the row's own key names, which the
+    label `LABELS_SQL` reads does not carry, so a count leaves out the read of a per-item
+    decision even for a reader `served` admits to it. Fails when `served_labels` counts
+    the label of such a row: it would judge the entry with no decision behind it."""
+    _scope(monkeypatch, NO_SHADOW)
+    _decisions(monkeypatch, {DECISION_KEY: ITEM})
+    assert json.loads(PER_ITEM_READ)["memory_key"] == DECISION_KEY
+    ch = LocalCH(
+        ddl("audit_log"),
+        "INSERT INTO loom.audit_log (event_type, org, namespace, actor, subject, request_id)"
+        f" VALUES ('memory.sensitive_read', '{ORG}', '{COLLECTION}', 'a', '{PER_ITEM_READ}', 'r')",
+    )
+    rows = await ch.query_all(
+        f"SELECT subject, {audit_label.LABELS_SQL} AS labels FROM loom.audit_log"
+    )
+    assert [r["subject"] for r in rows] == [PER_ITEM_READ]
+    assert json.loads(rows[0]["labels"]) == [_entry(ITEM)]
+    assert await audit_label.served(ORG, [PER_ITEM_READ]) == [True]
+    assert await audit_label.served_labels(ORG, [rows[0]["labels"]]) == {""}
 
 
 def test_no_reader_is_served_the_labels() -> None:

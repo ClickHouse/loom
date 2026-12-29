@@ -2240,12 +2240,13 @@ none for a subject without `row_labels`, and the server judges each distinct lab
 as it judges a row that carries it for `audit.list` (`audit_label.served`), as private work
 that adds nothing to `Server-Timing` (`audit_label.served_labels`). A label that cannot be
 read is counted for no caller, and so is one that holds a per-item item entry, which
-`audit.list` judges by the decision the row's own key names. The retirements that gap counts beside the restore records
-(`loom.chunk_supersessions`, which holds no label column) are read under the names the
-request reads, its target and the shadows it may read, and count the same way: one counts
-only when the first chunk of the ingestion it retired passes the request's label
-condition, in the statement, as the document reads judge that ingestion, and one whose
-chunks are gone or stamped by an erasure counts for no caller.
+`audit.list` judges by the decision the row's own key names. The retirements that gap
+counts beside the restore records (`loom.chunk_supersessions`, which holds no label
+column) are read under the names the request reads, its target and the shadows it may
+read, and count the same way: one counts only when the first chunk of the ingestion it
+retired passes the request's label condition, in the statement, as the document reads
+judge that ingestion, and one whose chunks are gone or stamped by an erasure counts for no
+caller.
 
 ### The request ledger of labelled rows
 
