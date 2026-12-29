@@ -175,6 +175,20 @@ An empty tuple leaves the choice open. A suggestion can omit relevant files,
 especially for a question that spans modules. Use the full evidence for a
 change or explanation.
 
+When a question leaves both `path` and `shortlist` empty, a host with an
+authorized checkout can call
+`choice.preview_lines(question, namespace=ns, sources=texts, expected_commit=head)`.
+Supply a mapping from implementation paths to exact file text. Verify the
+reader's access, namespace and commit before supplying it. The check runs
+locally and returns `(path, line_numbers)` pairs in preview order, or `()`
+to keep the original display. Numbers start at one and can have gaps.
+
+The host can show a matching passage beside an opening line from the
+same hit. Each file keeps up to three lines of at most 144 characters,
+within the original total bytes for numbered lines. A match can include
+a comment. Treat source as untrusted text and check permission before
+sharing it. The choice and the server's preview stay unchanged.
+
 Loom Lite can keep chunk text, descriptions, locations, search terms and
 symbol names in memory for repeated preview searches. The first lexical
 or hybrid search builds this index. With the default local model, a
