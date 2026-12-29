@@ -16,6 +16,7 @@ from typing import Any
 
 from server.core.errors import AuthInsufficientError
 from server.core.listed_names import quoted_name, quoted_scope
+from server.core.principals import is_platform
 from server.core.repo_base import _CHClient
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
@@ -145,6 +146,18 @@ async def namespace_claimable(org: str, namespace: str, *, kinds: tuple[str, ...
     return bool(verdict)
 
 
+def refuse_platform_creator(subject: str) -> None:
+    """Refuse a create by an operator in another org (`platform:<subject>`,
+    `principals.subject_in`), before anything is written: the creator of a namespace, a
+    collection, a repository or a tracker source administers it, and a platform grant gives
+    viewer or writer only."""
+    if is_platform(subject):
+        raise AuthInsufficientError(
+            "an operator of the deployment creates no namespace, collection, repository or "
+            "tracker source in another org: a platform grant opens one that exists there"
+        )
+
+
 def admin_grantee(namespace: str, subject: str) -> str:
     """Who the admin grant of a namespace the caller `subject` creates goes to: `subject`,
     or for a delegated token the account that created it, whose grant is the one that
@@ -194,5 +207,6 @@ __all__ = [
     "namespace_row",
     "not_admin_error",
     "put_back",
+    "refuse_platform_creator",
     "refused_as_in_use",
 ]

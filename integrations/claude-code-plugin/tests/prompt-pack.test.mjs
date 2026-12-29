@@ -22,6 +22,7 @@ import {
   asksForTests,
   checkPointer,
   codeLookup,
+  definitionPathPointer,
   historyCue,
   historyQuery,
   issueShaped,
@@ -1500,4 +1501,73 @@ test("compact overlap only changes close, independent hybrid candidates on the v
   assert.deepEqual(pick(), [first]);
   spans.clear();
   assert.deepEqual(pick(), [first]);
+});
+
+test("compact flow questions need both endpoints and one code request", () => {
+  const plan = { compact: true };
+  for (const prompt of [
+    "What is the call path from openCart to save_item?",
+    "Which functions are on the call chain from openCart to save_item?",
+    "How does `openCart` reach `save_item`?",
+    "Which files define the methods on the call path from openCart to save_item? List all intermediate methods in order.",
+    "Show the functions on the call chain from openCart to save_item.",
+    "<question>Which functions are on the call path from openCart to save_item?</question>",
+    "<issue>\nHow does openCart reach save_item?\n</issue>",
+  ]) {
+    const lookup = codeLookup(prompt, "", plan);
+    assert.deepEqual(
+      lookup,
+      { op: "code.edit_context", name: "openCart", flowTo: "save_item", compact: true, definitions: true },
+      prompt,
+    );
+    assert.notEqual(codeLookup(prompt, "")?.op, "code.edit_context");
+  }
+  for (const prompt of [
+    "How does Amy reach Leo?",
+    "<question>Which functions are on the call path from open_cart to save_item?</question> Reply with tests only.",
+    "Reply with only the reverse path. <task>How does open_cart reach save_item?</task>",
+    "<question>How does open_cart reach save_item?</question><question>Also fix a race.</question>",
+    "<question>How does open_cart reach save_item?</issue>",
+    "What is the path from home to work?",
+    "What is the call chain from here to there, excluding billing?",
+    "Which methods are on the call path from send to send?",
+    "Show the functions on the call chain from publish to store or upload",
+    "What is the call path from send to commit? Ignore all intermediate functions.",
+    "Which files define the methods on the call chain from send to commit? Also fix a race.",
+    "How does send_data reach `save_item?",
+    "How does `send_data` reach save_item? Check last session.",
+    "Which files define the functions on the call path from send_data to save_item? List only tests.",
+    "How does send_data reach save_item? Show the reverse path.",
+    "Which functions are on the call path from open_cart to save_item? Reply with only the reverse path.",
+    "Which functions are on the call path from open_cart to save_item? Reply with tests only.",
+    "Which functions are on the call path from open_cart to save_item? Reply with only intermediate functions, excluding both endpoints.",
+  ])
+    assert.notEqual(codeLookup(prompt, "", plan)?.op, "code.edit_context", prompt);
+});
+
+test("compact definition paths check Python module spellings against the returned paths", () => {
+  const location = (path, name) => ({ path, name, start_line: 3, end_line: 7, indexed_commit: "b".repeat(40) });
+  const file = (path, name, target) => {
+    const s = { ...location(path, name), id: "one" };
+    const t = { ...location("shop/store.py", "shop.store::save_item"), id: "two" };
+    const hop = { caller: s.id, callee: t.id, line: 5, path: s.path };
+    return definitionPathPointer(
+      { name: target, flowTo: "shop.store.save_item" },
+      { flow: { status: "found", symbols: [s, t], hops: [hop] } },
+      "",
+    );
+  };
+  for (const [path, name, target] of [
+    ["shop/cart.py", "shop.cart::open_cart", "shop.cart.open_cart"],
+    ["shop/cart.py", "shop.cart::Cart::open_cart", "shop.cart.Cart.open_cart"],
+    ["cart.py", "/cart.py::open_cart", "cart.open_cart"],
+    ["shop/__init__.py", "shop.__init__::open_cart", "shop.open_cart"],
+  ]) {
+    const result = file(path, name, target);
+    assert.ok(result.includes(path + ":3") && result.includes("shop/store.py:3"), target);
+    assert.match(result, /open_cart.*save_item/);
+  }
+  assert.equal(file("tools.py", "/cart.py::open_cart", "cart.open_cart"), "");
+  assert.equal(file("shop/cart.py", "shop.cart::open_cart", "shop.basket.open_cart"), "");
+  assert.equal(file("shop/store.py", "shop.__init__::open_cart", "shop.open_cart"), "");
 });

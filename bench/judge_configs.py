@@ -474,8 +474,16 @@ NOT_A_JUDGE: Final[Mapping[str, str]] = {
     "against human labels; calls no model",
     "bench.docparse.downstream": "judges retrieval hits by the answer's words; calls no model",
     "bench.documents_scale": "judges measured rates against fixed bars; calls no model",
+    "bench.documents_scale_governance:judge_window": "judges the load mix's reads beside a part "
+    "against their targets; calls no model",
+    "bench.documents_scale_governance:judged_again": "whether the threshold watch passed again; "
+    "calls no model",
+    "bench.documents_scale_governance:wait_judged": "waits for the threshold watch's next pass; "
+    "calls no model",
     "bench.documents_scale_load": "judges each load entry's rates, latencies and errors "
     "against fixed bars; calls no model",
+    "bench.documents_scale_observed:judge_recheck": "judges the recheck arm's calls, added "
+    "latency, clamps and dropped items; calls no model",
     "bench.documents_scale_remedy": "judges each cell's p95, with the served overhead added, "
     "and its recall@10 against fixed bars; calls no model",
     "bench.goal_records": "reads stored run records and their judged labels; calls no model",

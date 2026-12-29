@@ -866,9 +866,9 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     # The keyed read of the chunks' parent classes that memory.ask and memory.get run after
-    # their chunk reads, and under memory.ask's hold the read of the turns a chunk with no
-    # live parent copies.
-    chunk = {"memory_key": "chunk:s1:0", "parent_memory_key": "k1"}
+    # their chunk reads, and under memory.ask's hold the read of the turns a chunk whose
+    # row stores no class copies, under the agent and user of that row.
+    chunk = {"memory_key": "chunk:s1:0", "parent_memory_key": "k1", "agent": AGENT, "user_id": "-"}
     await M.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
     with probation.holding_out(True):
         await M.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
@@ -1114,6 +1114,14 @@ async def _proposal_decision_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await pending_heads_by_keys(ORG, NS, ["k1", "k2"], cap=2000, ch=ch)
     head = {"memory_id": "00000000-0000-0000-0000-000000000001", "version": 1}
     await whole_rows(ORG, NS, [head], ch=ch)
+
+
+async def _any_decision_record(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The probe of whether a mirror holds a decision record (`any_decision_record`): one
+    row on the sort key's (org, namespace, schema_name) prefix."""
+    from server.memory.store import records
+
+    await records.any_decision_record(ORG, NS, ch=ch)
 
 
 async def _memory_webhooks(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1977,6 +1985,7 @@ def cases() -> list[Case]:
             rows=_CITED_ROWS,
         ),
         Case("memory_repo.proposal_decision_reads", MR, _proposal_decision_reads, {}),
+        Case("memory_repo.any_decision_record", MR, _any_decision_record, {}),
         Case(
             "deep_evidence",
             DE,

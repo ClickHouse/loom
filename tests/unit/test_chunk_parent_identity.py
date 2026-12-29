@@ -17,7 +17,9 @@ async def _project(monkeypatch, user, session):
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     monkeypatch.setattr("server.embedding.get_embedder", lambda: SimpleNamespace(model_name="fake"))
     monkeypatch.setattr(chunk_projection, "embed_chunks_of", embedded)
-    parent = SimpleNamespace(org="o", namespace="n", agent="a", user_id=user, session_id=session)
+    parent = SimpleNamespace(
+        org="o", namespace="n", agent="a", user_id=user, session_id=session, source_class=None
+    )
     await chunk_projection.write_memory_chunks(
         parent,
         [{"role": "user", "content": "A conversation passage linked to a durable parent memory."}],

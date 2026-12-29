@@ -72,6 +72,7 @@ from scripts.gates.mixed_version import (  # noqa: E402
     _free_port,
     base_tree,
     clickhouse_options,
+    container,
 )
 from server.core.moved_away import lite_release  # noqa: E402
 
@@ -176,14 +177,14 @@ class Stores:
         self.keep = keep
         self.names: list[str] = []
         self.prefix = f"loom-moves-{os.getpid()}"
+        self._stack = contextlib.ExitStack()
 
     def start(self, name: str, options: list[str]) -> None:
-        """`docker create` with `options`, then `docker start`: a name another container
-        holds fails the create and leaves that container alone, and a failed start (a port
-        taken since `_free_port`) leaves this run's container for `close` to remove."""
-        subprocess.run(["docker", "create", *options], check=True, capture_output=True)
+        """`docker create` with `options`, then `docker start`. A failed start removes the
+        container at once; a started one is removed by `close`. Neither happens under
+        `keep`."""
+        self._stack.enter_context(container(name, options, self.keep))
         self.names.append(name)
-        subprocess.run(["docker", "start", name], check=True, capture_output=True)
 
     def clickhouse(self, label: str, image: str = CH_IMAGE) -> int:
         port = _free_port()
@@ -234,10 +235,7 @@ class Stores:
     def close(self) -> None:
         if self.keep:
             print("kept: " + " ".join(self.names))
-            return
-        for name in self.names:
-            # `-v`: both images keep their data in an anonymous volume.
-            subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
+        self._stack.close()
 
 
 def _wait(ok: Callable[[], bool], what: str, seconds: float = 120) -> None:

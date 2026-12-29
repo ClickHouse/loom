@@ -217,7 +217,6 @@ _SKIP_HANDLERS = {
 _FILL_INERT = frozenset(
     {
         "namespace_validate",
-        "grants",
         "_grants_invites",
         "context_offload",
         "knowledge",
@@ -693,7 +692,15 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
     await R.message_home(ORG, NS, AGENT, "t1", "m1", writer="human:a@x.io", user_id="u1", ch=ch)
     await R.saved_message_owner(ORG, NS, AGENT, "t1", "m1", ch=ch)
     await R.saved_message_ids(
-        ORG, NS, AGENT if f else "*", "t1", ["m1", "m2"], scope=pinned, user_id="u1", ch=ch
+        ORG,
+        NS,
+        AGENT if f else "*",
+        "t1",
+        ["m1", "m2"],
+        scope=pinned,
+        user_id="u1",
+        reach=reach,
+        ch=ch,
     )
     await R.list_saved_messages(
         ORG,
@@ -704,6 +711,7 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
         listed=1264,
         conversation_id="t1" if f else None,
         before=(_DT, "t1", "m1") if f else None,
+        reach=reach,
         ch=ch,
     )
     for table in R.SAVED_MESSAGE_TABLES:
@@ -1196,6 +1204,55 @@ async def _memory_vector_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
         await C.delete_dead(copy, ORG, NS, model=MODEL, scope="private", keys=dead, wait=wait)
     await C.namespaces(copy, after=C.FIRST_NAMESPACE)
     await C.delete_namespace(copy, ORG, NS)
+
+
+async def _memory_shadow_clusters(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements of a derived shadow's memory clusters (`shadow_clusters`): its copy
+    rows by label set and cluster, the rows each set of its memories gives the copy, a
+    training sample of one set, streamed, a set's rewrite batch, recall sample and kept
+    vectors, and the read of its key ranges, each whole or within routed clusters, codes
+    first and at full precision; and the state of its build unit under its target, read
+    alone and as a pass reads every due target's, and a purge request of the shadow."""
+    from unittest import mock
+
+    from server.core.vectors.index import state as S
+    from server.memory.domain.vector_index import MEMORY_INDEX
+    from server.memory.store import vector_copy as C
+
+    async def streamed(
+        _client: Any, sql: str, params: dict[str, Any], _layout: Any, **_: Any
+    ) -> AsyncIterator[Any]:
+        # The recorder has no raw_stream: the statement is recorded, and no row read.
+        for row in await ch.query_all(sql, params):
+            yield row
+
+    shadow = shadow_of(NS)
+    await C.set_sizes(ORG, shadow, model=MODEL, ch=ch)
+    await C.set_source_rows(ORG, shadow, model=MODEL)
+    with mock.patch.object(C.ch_stream, "fixed_rows", streamed):
+        await C.sample_set(ORG, shadow, model=MODEL, dim=8, set_id=3, rows=10, of=100, seed=1)
+    await C.rewrite_set_rows(ORG, shadow, model=MODEL, dim=8, set_id=3, ids=(5, 6), rows=10)
+    await C.set_recall_sample(ORG, shadow, model=MODEL, dim=8, set_id=3, vectors=10, seed=1)
+    key = (3, "private", "a", "-", "-", "k", 1, "value")
+    await C.set_recall_vectors(ORG, shadow, model=MODEL, keys=[key])
+    exact = c["exact"]
+    await C.shadow_candidates(
+        ORG,
+        model=MODEL,
+        scope="private",
+        vector=[0.0] * 8,
+        pairs=[(shadow, 0), (shadow, 3)] if exact else [(shadow, 0)],
+        clusters=() if exact else [(shadow, 3, 5)],
+        count=40,
+        multiplier=None if exact else 4.0,
+        seconds=1,
+        exact=exact,
+        ch=ch,
+    )
+    unit = MEMORY_INDEX.shadow_unit
+    await S.build_state(unit, ORG, NS, ch=ch)
+    await S.build_states(unit, pairs=[(ORG, NS)], ch=ch)
+    await S.request_purge(MEMORY_INDEX, ORG, shadow, actor="worker", ch=ch)
 
 
 _ACL_MIRROR = "acl-0123456789abcdef01234567"
@@ -3068,9 +3125,14 @@ async def _grants_repo(ch: RecordingCH, c: dict[str, Any]) -> None:
     `grants.pending_for_me` reads, here an org admin's second window under a claim, and
     the admins a draft skill's answer names besides its contributors; `grants.list`
     reads through its handler, and the people a collection-wide source's acknowledgement
-    counts for a grant to everyone."""
+    counts for a grant to everyone. Of the two reads of one subject's grant that the grant
+    and membership writes take, the empty handler cases reach neither: they stop at
+    `collection_wide_ack.keeping()` in `grants.create` and `grants.approve`, whose
+    heartbeat read they do not answer, before either read. The filled `grants.approve`, a
+    dry run, renders `find_any_grant`, and `find_active_grant` is driven here."""
     from server.identity.store import grants as grants_repo
 
+    await grants_repo.find_active_grant(ORG, NS, "alice", ch=ch)
     await grants_repo.list_active(ORG, NS, ch=ch)
     await grants_repo.active_admin_subjects(
         ORG, NS, excluding=["alice", "sa:nightly"], limit=4, ch=ch
@@ -3807,17 +3869,19 @@ _ACTIVE_DECISION_ROWS = rows_by_substring(
 
 async def _record_rewrites(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of a record rewritten in place (`server.memory.store.record_rewrites`):
-    the read of a key's records, its active records and their field rows; the insert of
-    each record again at a higher version and the read of the ones that landed; and the
-    erasure form's deletes of their lower rows and of the conflict rows naming them, every
-    one or (a person's keys cleared) those of an owner or decision maker ref holding one of
-    the keys. `whole` is a bound parameter, so one insert shape serves both forms."""
+    the read of a key's records, its active records and their field rows, and of the
+    versions a copy's target holds of them; the insert of each record again at a higher
+    version and the read of the ones that landed; and the erasure form's deletes of their
+    lower rows and of the conflict rows naming them, every one or (a person's keys
+    cleared) those of an owner or decision maker ref holding one of the keys. `whole` is a
+    bound parameter, so one insert shape serves both forms."""
     from server.memory.domain.decision_schema import SCHEMA_NAME
     from server.memory.store import record_rewrites as store
 
     key = (ORG, NS, SCHEMA_NAME, "k1")
     ids, names = [_UUID], ["outcome", "owner"]
     await store.stored(*key, ids, names, ch=ch)
+    await store.versions(*key, ids, ch=ch)
     change = store.Restamp(
         record_json='{"outcome": "x"}',
         status="superseded",
@@ -3828,6 +3892,30 @@ async def _record_rewrites(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.restamp(*key, {_UUID: change}, {_UUID: 5}, version=6, now=_DT, whole=True, ch=ch)
     await store.delete_below(*key, ids, names, version=6, ch=ch)
     await store.delete_below(*key, ids, names, version=6, conflict_keys=["pk-1"], ch=ch)
+
+
+async def _decision_moves(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements of a mined decision moved between the two stores of its collection
+    (`server.memory.store.decision_moves`): the read of the decisions a source's documents
+    hold edges to, the read of the keys whose copy landed, the reads of what the move
+    copies through a writer's own path, every keyed copy and the edges' copy with the
+    count each is checked against (each count answers a row, so each insert is rendered),
+    and the read of the record ids the extractor holds at the key
+    (`records.writer_record_ids`)."""
+    from server.memory.domain.decision_schema import SCHEMA_NAME
+    from server.memory.domain.lineage import EXTRACTOR_WRITER
+    from server.memory.store import decision_moves as store
+    from server.memory.store import records
+
+    await store.source_keys(ORG, NS, "drive", ("live", "kept"), ch=ch)
+    await store.memory_versions(ORG, NS, "k1", ch=ch)
+    await store.copied_keys(ORG, ["k1"], from_namespace=NS, to_namespace="ns2", ch=ch)
+    await store.embedding_rows(ORG, NS, "k1", ch=ch)
+    await store.chunk_rows(ORG, NS, "k1", ch=ch)
+    await store.proposal_rows(ORG, NS, "k1", ch=ch)
+    await store.copy_rows(ORG, "k1", [_UUID], from_namespace=NS, to_namespace="ns2", ch=ch)
+    await store.copy_edges(ORG, "k1", from_namespace=NS, to_namespace="ns2", scope="", ch=ch)
+    await records.writer_record_ids(ORG, NS, SCHEMA_NAME, "k1", EXTRACTOR_WRITER, ch=ch)
 
 
 async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -5071,6 +5159,16 @@ async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await recent_page(replace(literal, docset=whole), ch=ch)
 
 
+async def _stack_recent_read(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The memory stack's recent layer: the rows it picks from the columns it filters and
+    orders by, read whole."""
+    from server.memory.api.models_lifecycle import MemoryStackInput
+    from server.memory.app import stack
+
+    asked = MemoryStackInput(org=ORG, namespace=NS, agent=AGENT)
+    await stack._stack_recent(ch, asked, stack._StackFill(budget=1000))
+
+
 async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a namespace's regression suites (every head, one head, one revision)
     and the reads that say which origin runs still exist and who filed the origin
@@ -5503,6 +5601,15 @@ def cases() -> list[Case]:
     out.append(Case("record_rewrites", "server.memory.store.record_rewrites", _record_rewrites, {}))
     out.append(
         Case(
+            "decision_moves",
+            "server.memory.store.decision_moves",
+            _decision_moves,
+            {},
+            rows=rows_by_substring({"SELECT count() AS n FROM": [{"n": 1}]}),
+        )
+    )
+    out.append(
+        Case(
             "record_query.at",
             "server.memory.store.record_query",
             _record_query_at,
@@ -5905,6 +6012,12 @@ def cases() -> list[Case]:
             {"copy": ("facts", "chunks")},
         ),
         Case(
+            "memory_vector_copy.shadow_clusters",
+            "server.memory.store.vector_copy",
+            _memory_shadow_clusters,
+            {"exact": (False, True)},
+        ),
+        Case(
             "mirror_access_sets",
             "server.knowledge.store.access_sets",
             _mirror_access_sets,
@@ -6056,4 +6169,5 @@ def cases() -> list[Case]:
             ),
         ),
     ]
+    out.append(Case("stack.recent", "server.memory.app.stack", _stack_recent_read, {}))
     return out

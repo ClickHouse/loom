@@ -2,8 +2,9 @@
 stores: what reached its expire age without being derived again is removed with cause
 `rolling_expired` (a live copy, a retired one, a version below a newer head), a strict
 source's removed revisions are recorded, a removed source's copies go at their age, the
-decisions mined before the window are stamped once, and holds, the gate, the deadline and
-the sweep interval are kept."""
+decisions mined from its copies are stamped (once a window before every live process
+purges confirmed decisions under the terms, then as each mined revision comes due), and
+holds, the gates, the deadline and the sweep interval are kept."""
 
 from __future__ import annotations
 
@@ -21,7 +22,10 @@ from typing import Any
 import pytest
 
 from server.core import leases
+from server.core.vectors.index.domain import PURGE_DUE_BY
+from server.erasure.store.steps_lineage import version_at
 from server.knowledge.app import (
+    decision_mining,
     document_removals,
     document_state,
     legal_holds,
@@ -34,7 +38,12 @@ from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain import rolling
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.removals import Removal
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, home
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    ROLLING_MINING_MIGRATION,
+    KnowledgeSource,
+    home,
+)
 from server.knowledge.store import document_purge, documents
 from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import sources as store
@@ -109,6 +118,11 @@ class World:
         self.holds_unreadable = False
         self.busy: set[str] = set()
         self.fleet = True
+        # Whether every live process purges confirmed decisions under the terms; None for
+        # heartbeats that cannot be read. The newest beat of a process that does not, which
+        # the heartbeats keep once it stopped; None for none ever.
+        self.terms: bool | None = False
+        self.older_beat: datetime | None = None
         self.edges: list[LineageEdge] = []
         self.short = 0
         self.calls: dict[str, list[Any]] = defaultdict(list)
@@ -121,6 +135,7 @@ class World:
         m.setattr(rolling_sweep, "utc_now", lambda: self.now)
         m.setattr(rolling_sweep, "get_client", lambda: None)
         m.setattr(rolling_sweep.machines, "fleet_at", self._fleet_at)
+        m.setattr(rolling_sweep.instances, "read_below", self._read_below)
         m.setattr(store, "removed_sources", self._removed_sources)
         m.setattr(store, "read_states_across", self._read_states_across)
         m.setattr(store, "read_states", self._read_states)
@@ -197,6 +212,17 @@ class World:
 
     async def _fleet_at(self, ch: Any, migration: int) -> bool:
         return self.fleet
+
+    async def _read_below(self, ch: Any, migration: int) -> tuple[int, bool]:
+        assert migration == ROLLING_MINING_MIGRATION
+        self.calls["read_below"].append(migration)
+        if self.terms is None:
+            raise RuntimeError("heartbeats unread")
+        if self.terms is False:
+            self.older_beat = self.now  # live: its beat is kept once it stops
+            return 0, True
+        beat = self.older_beat or datetime(1970, 1, 1, tzinfo=UTC)
+        return int((self.now - beat).total_seconds() * 1000), False
 
     async def _removed_sources(self, kinds: Sequence[str]) -> list[KnowledgeSource]:
         self.calls["removed_sources"].append(list(kinds))
@@ -309,7 +335,9 @@ class World:
         self.calls["set_edge_state"].append(([e.key[4] for e in edges], kw))
         stamped = {(e.key, e.source_uri) for e in edges[self.short :]}
         self.edges = [
-            replace(e, cause=kw["cause"]) if (e.key, e.source_uri) in stamped else e
+            replace(e, state=kw["state"], cause=kw["cause"])
+            if (e.key, e.source_uri) in stamped
+            else e
             for e in self.edges
         ]
         return len(edges) - self.short
@@ -613,7 +641,7 @@ async def test_a_young_copy_and_a_removed_source_count_no_overdue(
     assert world.gauge == [0] and world.failures == []
 
 
-# ---- decisions mined before the window
+# ---- decisions, before every live process purges confirmed ones under the terms
 
 
 async def test_the_decisions_are_stamped_once_after_the_backfill_wait(world: World) -> None:
@@ -627,7 +655,8 @@ async def test_the_decisions_are_stamped_once_after_the_backfill_wait(world: Wor
         _edge("decision:removed", cause="source_removed"),  # a privacy cause stands
     ]
     await world.sweep()
-    assert world.calls["edges_of_source"] == []  # before the wait nothing is read
+    # Before the wait nothing is read, the heartbeats included.
+    assert world.calls["edges_of_source"] == world.calls["read_below"] == []
     world.now = NOW + FORCED_SWEEP_EVERY
     tally = await world.sweep()
     assert world.calls["edges_of_source"] == [("", "")]
@@ -746,7 +775,8 @@ async def test_holds_defer_the_decision_step(world: World) -> None:
     world.edges = [_edge("decision:a"), _edge("decision:b", held_uri)]
     world.held = HeldSet({"drive": (1,)}, {})
     await world.sweep()
-    assert world.calls["edges_of_source"] == []  # a hold on the source reads nothing
+    # A hold on the source reads nothing, the heartbeats included.
+    assert world.calls["edges_of_source"] == world.calls["read_below"] == []
     world.held = HeldSet({}, {held_uri: (2,)})
     world.now += rolling_sweep.SWEEP_EVERY
     tally = await world.sweep()
@@ -784,6 +814,572 @@ async def test_a_source_that_rolls_again_is_stamped_again(monkeypatch: pytest.Mo
     world.now += FORCED_SWEEP_EVERY
     await world.sweep()
     assert world.calls["edges_of_source"] == [("", "")]
+    assert world.failures == []
+
+
+# ---- decisions, once every live process purges confirmed ones under the terms
+
+A_URI, B_URI = "https://example.com/a", "https://example.com/b"
+
+
+def _mining(world: World) -> KnowledgeSource:
+    """The world's source with mining turned on by an admin, its clock past the wait."""
+    src = replace(_drive(world), mining_enabled_at=STARTED.isoformat())
+    world.sources = [src]
+    world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
+    world.terms = True
+    return src
+
+
+def _ranges(**by_uri: list[tuple[int, int, datetime]]) -> dict[str, Any]:
+    return {
+        {"a": A_URI, "b": B_URI}[k]: rolling.stored_ranges([rolling.Mined(*m) for m in v])
+        for k, v in by_uri.items()
+    }
+
+
+def _stamped(world: World) -> list[str]:
+    return sorted(k for keys, kw in world.calls["set_edge_state"] for k in keys)
+
+
+async def test_each_decision_is_stamped_once_the_revision_it_cites_comes_due(
+    world: World,
+) -> None:
+    """Fails when a decision is stamped before the copy revision it was mined from comes
+    due, or not by then; when an edge with no mined range waits; when a decision kept for
+    a person under the terms stays kept, or one kept for another cause outlives its
+    revision; or when the sweeps before a range comes due read the edges again."""
+    src = _mining(world)
+    fresh, old = NOW - timedelta(days=1), NOW - timedelta(days=26)
+    world.state(src)[rolling.MINED_KEY] = _ranges(a=[(2, 2, fresh)], b=[(1, 1, old)])
+    world.edges = [
+        _edge("decision:a2", A_URI, doc_revision=2),  # its range is not due yet
+        _edge("decision:a1", A_URI, doc_revision=1),  # no range holds it: at once
+        _edge("decision:b", B_URI, doc_revision=1),
+        _edge("decision:pinned", B_URI, kept_by="pinned"),
+        _edge("decision:kept", B_URI, state="kept", cause="rolling_expired", kept_by="pinned"),
+        # Kept for a person once the document was deleted: due with its revision.
+        _edge("decision:other", B_URI, state="kept", cause="deleted", kept_by="pinned"),
+        _edge("decision:later", A_URI, state="kept", cause="deleted", doc_revision=2),
+    ]
+    tally = await world.sweep()
+    assert _stamped(world) == [
+        "decision:a1",
+        "decision:b",
+        "decision:kept",
+        "decision:other",
+        "decision:pinned",
+    ]
+    assert (tally.decisions_marked, tally.decisions_restated) == (3, 2)
+    # Both kept edges are turned live with the terms cause, in one write.
+    pass_id = world.calls["set_edge_state"][0][1]["pass_id"]
+    assert [(keys, kw) for keys, kw in world.calls["set_edge_state"] if "kept_by" not in kw] == [
+        (
+            ["decision:kept", "decision:other"],
+            dict(state="live", cause="rolling_expired", pass_id=pass_id),
+        )
+    ]
+    state = world.state(src)
+    # The range past due is dropped: an edge at its revision reads as due at once.
+    assert state[rolling.MINED_KEY] == _ranges(a=[(2, 2, fresh)])
+    assert state[rolling.TERMS_SWEPT_KEY] is True and state[rolling.DECISIONS_AFTER_KEY] == []
+    # Not yet due at the next sweeps, which read no edge...
+    world.calls.clear()
+    world.now = rolling.decision_due(fresh, rolling.Rolling(28, True)) - timedelta(minutes=1)
+    await world.sweep()
+    assert world.calls["edges_of_source"] == [] and world.calls["set_edge_state"] == []
+    # ...and stamped once it is, beside the edge kept for another cause at its revision.
+    world.now += timedelta(minutes=1) + rolling_sweep.SWEEP_EVERY
+    await world.sweep()
+    assert world.calls["edges_of_source"] == [("", "")]
+    assert _stamped(world) == ["decision:a2", "decision:later"]
+    assert world.state(src)[rolling.MINED_KEY] == {}
+
+
+@pytest.mark.parametrize("fleet", [False, None], ids=["behind", "unread"])
+async def test_a_fleet_behind_or_unread_stamps_no_decision_of_a_mined_source(
+    world: World, fleet: bool | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when, with an older process beside this one or heartbeats that cannot be read,
+    the step falls back to stamping every edge once a window, or leaves an older process
+    to do so (it reads only `rolling_decisions_done`): a decision mined from a fresh copy
+    would be purged weeks before its revision comes due. Fails too when a source an older
+    process keeps unstamped goes unlogged. Once the fleet is back, an older process having
+    run, every edge is read again from the first."""
+    src = _mining(world)
+    fresh = NOW - timedelta(days=1)
+    world.state(src)[rolling.MINED_KEY] = _ranges(a=[(1, 1, fresh)])
+    world.edges = [_edge("decision:a", A_URI)]
+    await world.sweep()
+    assert _stamped(world) == [] and world.state(src)[rolling.TERMS_SWEPT_KEY] is True
+    assert world.state(src)[rolling.DECISIONS_DONE_KEY] is True
+    world.terms = fleet
+    world.calls.clear()
+    with caplog.at_level(logging.WARNING, logger=rolling_sweep.__name__):
+        for _ in range(3):
+            world.now += rolling_sweep.SWEEP_EVERY
+            await world.sweep()
+    assert world.calls["edges_of_source"] == [] and world.calls["set_edge_state"] == []
+    unstamped = f"decisions of {src.namespace}/{src.name} not stamped while an older build"
+    assert any(unstamped in r.getMessage() for r in caplog.records) is (fleet is False)
+    # With mining off and no range left, a source stamped by revision in this window is
+    # still never stamped once a window.
+    world.sources = [replace(src, mining_enabled_at="")]
+    world.state(src)[rolling.MINED_KEY] = {}
+    world.now += rolling_sweep.SWEEP_EVERY
+    await world.sweep()
+    assert world.calls["edges_of_source"] == []
+    world.terms = True
+    world.now += rolling_sweep.SWEEP_EVERY
+    await world.sweep()
+    assert world.calls["edges_of_source"] == ([("", "")] if fleet is False else [])
+
+
+async def test_a_source_that_mines_no_more_is_read_whole_once_then_left(world: World) -> None:
+    """Fails when the first sweep after the gate leaves a decision stamped once a window
+    before it, which an older build's cascade kept and released, unstamped, or a decision
+    it kept for a person kept; or when a source that mines nothing and holds no range is
+    read again after one whole read."""
+    src = _drive(world)
+    world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
+    world.state(src)[rolling.DECISIONS_DONE_KEY] = True
+    world.terms = True
+    world.edges = [
+        _edge("decision:released"),  # kept, then released by an older build's cascade
+        _edge("decision:kept", state="kept", cause="rolling_expired", kept_by="pinned"),
+    ]
+    tally = await world.sweep()
+    assert world.calls["edges_of_source"] == [("", "")]
+    assert _stamped(world) == ["decision:kept", "decision:released"]
+    assert (tally.decisions_marked, tally.decisions_restated) == (1, 1)
+    assert world.state(src)[rolling.TERMS_SWEPT_KEY] is True
+    world.calls.clear()
+    for _ in range(3):
+        world.now += rolling_sweep.SWEEP_EVERY
+        await world.sweep()
+    assert world.calls["edges_of_source"] == [] and world.calls["set_edge_state"] == []
+
+
+async def test_a_whole_read_resumes_only_at_a_position_it_wrote(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the first read after the gate resumes at the position of a stamping
+    made once a window before it, whose earlier pages hold kept edges it never turned
+    live, or when a read of its own cut between two pages starts again from the first."""
+    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 2)
+    src = _drive(world)
+    world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
+    world.state(src)[rolling.DECISIONS_AFTER_KEY] = ["decision:1", "https://example.com/1"]
+    world.terms = True
+    world.edges = [_edge(f"decision:{n}", f"https://example.com/{n}") for n in range(5)]
+    world.cut_after = ("set_edge_state", 1)
+    tally = await world.sweep()
+    assert tally.behind and world.calls["edges_of_source"] == [("", "")]
+    state = world.state(src)
+    assert state[rolling.DECISIONS_AFTER_KEY] == ["decision:1", "https://example.com/1"]
+    assert state[rolling.TERMS_SWEPT_KEY] is False
+    # Begun by revision: an older build, which reads only this key, stamps none of them.
+    assert state[rolling.DECISIONS_DONE_KEY] is True
+    world.cut_after = None
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["edges_of_source"][0] == ("decision:1", "https://example.com/1")
+    assert _stamped(world) == ["decision:2", "decision:3", "decision:4"]
+    assert world.state(src)[rolling.TERMS_SWEPT_KEY] is True
+
+
+@pytest.mark.parametrize("change", ["comes_due", "merged"])
+async def test_a_whole_read_finished_in_a_later_sweep_drops_only_the_ranges_due_when_it_began(
+    world: World, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """Fails when a read of every edge that a cut carried into a later sweep drops a range
+    that came due during it: an edge its first page judged before its range came due, or
+    before that range merged into an older one, would never be read again. Fails too when
+    it keeps a range due when it began and recorded as it was since."""
+    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 2)
+    src = _mining(world)
+    window = rolling.Rolling(28, True)
+
+    def derived(due: datetime) -> datetime:  # a copy whose decisions come due at `due`
+        return due - window.expire_age + rolling.DECISION_LEAD
+
+    hour = timedelta(hours=1)
+    b_ranges = (
+        [(1, 1, derived(NOW + hour / 2))]
+        if change == "comes_due"
+        else [(0, 0, derived(NOW - 2 * hour)), (1, 1, derived(NOW + timedelta(days=9)))]
+    )
+    world.state(src)[rolling.MINED_KEY] = _ranges(a=[(1, 1, derived(NOW - hour))], b=b_ranges)
+    c_uri = "https://example.com/c"
+    world.edges = [
+        _edge("decision:0", B_URI),  # first page: not yet due
+        _edge("decision:1", A_URI),  # first page: due
+        _edge("decision:2", c_uri),  # second page: no range, at once
+    ]
+    world.cut_after = ("set_edge_state", 1)
+    assert (await world.sweep()).behind and _stamped(world) == ["decision:1"]
+    state = world.state(src)
+    assert state[rolling.TERMS_READ_AT_KEY] == NOW.isoformat()
+    assert state[rolling.TERMS_SWEPT_KEY] is False
+    # Before the next sweep, the first page's edge comes due: its range's time passes, or
+    # a fifth range merges it into the older one.
+    if change == "merged":
+        merged = rolling.Mined(0, 1, derived(NOW - 2 * hour))
+        state[rolling.MINED_KEY][B_URI] = rolling.stored_ranges([merged])
+    ranges = state[rolling.MINED_KEY]
+    world.now = NOW + hour
+    world.cut_after = None
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["edges_of_source"][0] == ("decision:1", A_URI)
+    assert _stamped(world) == ["decision:2"]
+    state = world.state(src)
+    assert state[rolling.TERMS_SWEPT_KEY] is True and state[rolling.TERMS_SPENT_KEY] == {}
+    assert state[rolling.MINED_KEY] == {B_URI: ranges[B_URI]}
+    # The next sweep reads every edge again, then drops the range that came due.
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["edges_of_source"][0] == ("", "")
+    assert _stamped(world) == ["decision:0"]
+    assert world.state(src)[rolling.MINED_KEY] == {}
+
+
+async def test_a_read_cut_at_every_sweep_still_drops_the_ranges_due_when_it_began(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read of every edge that the pass's budget cuts at each sweep never drops
+    a range past due: each sweep would read every edge again, and the ranges grow until
+    they merge into coarse ones."""
+    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 1)
+    src = _mining(world)
+    window = rolling.Rolling(28, True)
+    old = NOW - window.expire_age + rolling.DECISION_LEAD  # its decisions due now
+    fresh = NOW - timedelta(days=1)
+    world.state(src)[rolling.MINED_KEY] = _ranges(a=[(1, 1, old)], b=[(1, 1, fresh)])
+    c_uri = "https://example.com/c"
+    world.edges = [
+        _edge("decision:0", A_URI),  # due with its range
+        _edge("decision:1", B_URI),  # not due
+        _edge("decision:2", c_uri),  # no range: at once
+    ]
+    for stamped in (["decision:0"], ["decision:2"]):
+        world.calls.clear()
+        world.cut_after = ("set_edge_state", 1)
+        assert (await world.sweep()).behind and _stamped(world) == stamped
+        state = world.state(src)
+        assert state[rolling.TERMS_SWEPT_KEY] is False
+        assert state[rolling.TERMS_SPENT_KEY] == _ranges(a=[(1, 1, old)])
+        world.now += rolling_sweep.SWEEP_EVERY
+    # The sweep that reaches the last edge drops the range due when the read began.
+    world.calls.clear()
+    await world.sweep()
+    state = world.state(src)
+    assert state[rolling.TERMS_SWEPT_KEY] is True and state[rolling.TERMS_SPENT_KEY] == {}
+    assert state[rolling.MINED_KEY] == _ranges(b=[(1, 1, fresh)])
+    # With no range due, the next sweep reads no edge.
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["edges_of_source"] == []
+
+
+async def test_an_older_process_between_two_sweeps_has_every_edge_read_again(
+    world: World,
+) -> None:
+    """Fails when an older process that ran only between two sweeps goes unseen: its
+    cascade may have kept a stamped decision for a person, and with the source read whole,
+    mining off and no range, the kept edge would never be turned live."""
+    src = _drive(world)
+    world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
+    world.terms = True
+    world.edges = [_edge("decision:a")]
+    await world.sweep()
+    assert _stamped(world) == ["decision:a"]
+    # Between the two sweeps an older build runs, and its cascade keeps the decision.
+    world.older_beat = NOW + timedelta(minutes=30)
+    world.edges = [replace(e, state="kept", kept_by="pinned") for e in world.edges]
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    tally = await world.sweep()
+    assert world.calls["edges_of_source"] == [("", "")]
+    assert _stamped(world) == ["decision:a"] and tally.decisions_restated == 1
+    # Read whole since that process last wrote: the next sweep reads nothing.
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["edges_of_source"] == []
+
+
+async def test_a_range_recorded_during_a_sweep_is_neither_stamped_nor_dropped(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the step judges the edges against the ranges the sweep read at its start:
+    a copy the mining worker recorded and mined while the sweep removed copies would have
+    its fresh decision stamped at once, or its range erased by the step's write, and the
+    decision then stamped at once by a later read."""
+    src = _mining(world)
+    fresh = NOW - timedelta(hours=1)
+    world.state(src)[rolling.MINED_KEY] = _ranges(a=[(1, 1, NOW - timedelta(days=26))])
+    world.edges = [_edge("decision:a", A_URI)]
+    revisions = store.source_revisions
+
+    async def mined_meanwhile(*a: Any, **kw: Any) -> list[dict[str, str]]:
+        # After the sweep read its state: revision 7 of B is recorded, then mined.
+        state = world.state(src)
+        state[rolling.MINED_KEY] = {**state[rolling.MINED_KEY], **_ranges(b=[(7, 7, fresh)])}
+        world.edges.append(_edge("decision:b", B_URI, doc_revision=7))
+        return await revisions(*a, **kw)
+
+    monkeypatch.setattr(store, "source_revisions", mined_meanwhile)
+    await world.sweep()
+    assert _stamped(world) == ["decision:a"]
+    assert world.state(src)[rolling.MINED_KEY] == _ranges(b=[(7, 7, fresh)])
+
+
+async def test_an_edge_the_cascade_writes_late_is_stamped_when_its_range_comes_due(
+    world: World,
+) -> None:
+    """Fails when an edge the decision cascade's backfill writes after a read of every
+    edge (one the extractor's write left out, citing no revision) is never read: the
+    mining worker mines a copy only while its range comes due past the backfill's forced
+    sweep and one more sweep (`rolling.MINING_MARGIN`), so the read that the range coming
+    due starts finds the edge and stamps it beside the extractor's own."""
+    src = _mining(world)
+    window = rolling.Rolling(28, True)
+    # The soonest the worker mines a copy: its range comes due just past the margin.
+    due = NOW + rolling.MINING_MARGIN + timedelta(minutes=1)
+    mined = due - window.expire_age + rolling.DECISION_LEAD
+    world.state(src)[rolling.MINED_KEY] = _ranges(a=[(1, 1, mined)])
+    world.edges = [_edge("decision:a", A_URI)]
+    await world.sweep()
+    assert _stamped(world) == [] and world.state(src)[rolling.TERMS_SWEPT_KEY] is True
+    # Within its forced sweep, the cascade's backfill writes the edge the extractor left out.
+    world.edges.append(_edge("decision:late", A_URI, doc_revision=0, version=version_at(world.now)))
+    world.now += FORCED_SWEEP_EVERY
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["edges_of_source"] == []
+    world.now = due
+    await world.sweep()
+    assert world.calls["edges_of_source"] == [("", "")]
+    assert _stamped(world) == ["decision:a", "decision:late"]
+    assert world.state(src)[rolling.MINED_KEY] == {}
+
+
+async def test_an_edge_the_cascade_writes_waits_for_its_own_addresss_range(world: World) -> None:
+    """Fails when an edge the decision cascade's backfill wrote (citing no revision) is
+    stamped by the read another address's range starts, before any copy of its own
+    address comes due: it is judged by its address's earliest range, and stamped at once
+    only at an address that holds none."""
+    src = _mining(world)
+    window = rolling.Rolling(28, True)
+    a_mined, b_mined = NOW - timedelta(days=2), NOW - timedelta(days=20)
+    world.state(src)[rolling.MINED_KEY] = _ranges(
+        a=[(1, 1, a_mined), (2, 2, NOW - timedelta(days=1))], b=[(1, 1, b_mined)]
+    )
+    world.edges = [
+        _edge("decision:a", A_URI, doc_revision=2),
+        _edge("decision:b", B_URI),
+        _edge(
+            "decision:none", "https://example.com/c", doc_revision=0, version=version_at(world.now)
+        ),
+    ]
+    await world.sweep()
+    assert _stamped(world) == ["decision:none"]
+    # The backfill writes the edge of a decision mined from A that the extractor left out.
+    world.edges.append(_edge("decision:late", A_URI, doc_revision=0, version=version_at(world.now)))
+    # B's range comes due first: the read of every edge it starts leaves A's.
+    world.now = rolling.decision_due(b_mined, window)
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["edges_of_source"] == [("", "")]
+    assert _stamped(world) == ["decision:b"]
+    # A's earliest range comes due, and the backfill's edge with it; revision 2 waits.
+    world.now = rolling.decision_due(a_mined, window)
+    world.calls.clear()
+    await world.sweep()
+    assert _stamped(world) == ["decision:late"]
+
+
+async def test_an_edge_the_cascade_wrote_before_mining_was_turned_on_is_stamped_at_once(
+    world: World,
+) -> None:
+    """Fails when an edge the decision cascade's backfill wrote before mining was turned on
+    (citing no revision), such as that of a confirmed decision an earlier step stamped, a
+    cascade kept and an older build's cascade released, waits for the earliest range its
+    address holds: its decision was mined from a copy no range records, so a wait would
+    keep it past that copy's window. That holds when its state changed since mining was
+    turned on, which moves its `changed_at` and not its version. The backfill's edge
+    written since waits for the range."""
+    src = _mining(world)
+    world.state(src)[rolling.MINED_KEY] = _ranges(a=[(1, 1, NOW - timedelta(days=1))])
+    written, late = STARTED - timedelta(days=1), NOW - timedelta(hours=1)
+    world.edges = [
+        # Released by the cascade since mining was turned on, as ClickHouse reads a time.
+        _edge(
+            "decision:released",
+            A_URI,
+            doc_revision=0,
+            version=version_at(written) + 2,
+            changed_at=(NOW - timedelta(hours=2)).replace(tzinfo=None),
+        ),
+        _edge("decision:late", A_URI, doc_revision=0, version=version_at(late), changed_at=late),
+    ]
+    tally = await world.sweep()
+    assert world.calls["edges_of_source"] == [("", "")]
+    assert _stamped(world) == ["decision:released"] and tally.decisions_marked == 1
+    assert world.state(src)[rolling.MINED_KEY] == _ranges(a=[(1, 1, NOW - timedelta(days=1))])
+
+
+async def test_a_mining_turn_holding_the_lease_defers_the_stamp_within_its_lead(
+    world: World,
+) -> None:
+    """Fails when the step reads the edges while a mining turn holds the source's mining
+    lease, under which a range is recorded and an edge citing it written; when such a
+    sweep records its time, or leaves the pass to its next run rather than its behind
+    interval; or when it does not ask the turn for the lease (`STAMP_WANTED_KEY`), at
+    whose time a turn stops before its next document. A source with a mining backlog
+    holds the lease most of the time, so a step put off pass after pass would stamp past
+    the lead the cascade and the purge need; once the lease is free, the stamp lands and
+    the ask is withdrawn."""
+    src = _mining(world)
+    window = rolling.Rolling(28, True)
+    derived = NOW - window.expire_age + rolling.DECISION_LEAD  # its range comes due now
+    world.state(src)[rolling.MINED_KEY] = _ranges(a=[(1, 1, derived)])
+    world.edges = [_edge("decision:a", A_URI)]
+    world.busy = {decision_mining.lease_name(src.org, src.source_id)}
+    behind = timedelta(seconds=30)  # the pass's behind interval
+    for _ in range(3):
+        tally = await world.sweep()
+        assert tally.behind and tally.sources == 1 and world.calls["edges_of_source"] == []
+        state = world.state(src)
+        assert state[rolling.STAMP_WANTED_KEY] == world.now.isoformat()
+        assert rolling.EXPIRY_SWEPT_KEY not in state
+        world.now += behind
+    world.busy = set()
+    tally = await world.sweep()
+    assert not tally.behind and _stamped(world) == ["decision:a"]
+    assert world.state(src)[rolling.STAMP_WANTED_KEY] == ""
+    slack = rolling.DECISION_LEAD - FORCED_SWEEP_EVERY - PURGE_DUE_BY
+    assert world.now - rolling.decision_due(derived, window) < slack
+
+
+async def test_the_heartbeats_are_read_once_a_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when each rolling source's step reads the heartbeats again: a pass over N
+    sources would make N identical reads."""
+    world = World(monkeypatch, _src("alpha"), _src("beta"))
+    for s in world.sources:
+        world.rolling_since(s, NOW - FORCED_SWEEP_EVERY)
+    world.terms = True
+    world.edges = [
+        _edge("decision:a", source_name="alpha"),
+        _edge("decision:b", source_name="beta"),
+    ]
+    await world.sweep()
+    assert world.calls["read_below"] == [ROLLING_MINING_MIGRATION]
+    assert _stamped(world) == ["decision:a", "decision:b"]
+    assert world.failures == []
+
+
+async def test_a_held_address_is_left_and_read_alone_once_the_read_is_whole(
+    world: World,
+) -> None:
+    """Fails when a decision at an address a hold covers is stamped, or once released is
+    not, or when the sweeps after a whole read read every edge again for it."""
+    src = _drive(world)
+    world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
+    world.terms = True
+    held_uri = "https://example.com/held"
+    world.edges = [_edge("decision:a"), _edge("decision:b", held_uri)]
+    world.held = HeldSet({}, {held_uri: (1,)})
+    tally = await world.sweep()
+    assert _stamped(world) == ["decision:a"] and tally.decisions_held == 1
+    assert world.state(src)[rolling.DECISIONS_HELD_KEY] == [held_uri]
+    world.held = HeldSet({}, {})
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["edges_of_source"] == []
+    assert world.calls["edges_of_documents"] == [[held_uri]]
+    assert _stamped(world) == ["decision:b"]
+    assert world.state(src)[rolling.DECISIONS_HELD_KEY] == []
+
+
+async def test_a_due_decision_another_removal_marked_is_read_again_until_the_cascade_acts(
+    world: World,
+) -> None:
+    """Fails when a due edge that carries another privacy cause's mark is passed over for
+    good: the cascade may keep its confirmed decision for that cause once the read
+    dropped the range and judged the source whole, and no later read would turn it live."""
+    src = _mining(world)
+    old = NOW - timedelta(days=26)
+    world.state(src)[rolling.MINED_KEY] = _ranges(a=[(1, 1, old)])
+    world.edges = [
+        _edge("decision:a", A_URI, cause="optout", kept_by="pinned"),  # its range is due
+        _edge("decision:b", B_URI, cause="optout", kept_by="pinned"),  # no range: at once
+    ]
+    tally = await world.sweep()
+    assert _stamped(world) == [] and tally.decisions_held == 0
+    state = world.state(src)
+    assert state[rolling.MINED_KEY] == {} and state[rolling.TERMS_SWEPT_KEY] is True
+    assert state[rolling.DECISIONS_HELD_KEY] == [A_URI, B_URI]
+    # The cascade has not acted yet: both are read again, alone, and left.
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["edges_of_source"] == []
+    assert world.calls["edges_of_documents"] == [[A_URI, B_URI]]
+    assert _stamped(world) == []
+    assert world.state(src)[rolling.DECISIONS_HELD_KEY] == [A_URI, B_URI]
+    # The cascade keeps both for the person under `optout`: the next sweep turns them live
+    # with the terms cause, and the sweep after reads nothing.
+    world.edges = [replace(e, state="kept") for e in world.edges]
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    tally = await world.sweep()
+    assert world.calls["edges_of_documents"] == [[A_URI, B_URI]]
+    assert _stamped(world) == ["decision:a", "decision:b"] and tally.decisions_restated == 2
+    assert {kw["cause"] for _, kw in world.calls["set_edge_state"]} == {"rolling_expired"}
+    assert world.state(src)[rolling.DECISIONS_HELD_KEY] == []
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["edges_of_source"] == world.calls["edges_of_documents"] == []
+
+
+async def test_a_source_stamped_by_revision_that_rolls_again_is_read_whole_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a source whose every edge was read in one window is not read whole in
+    the next: a decision mined in between, or kept and released, would never be stamped."""
+    world = World(monkeypatch, _src())
+    src = _drive(world)
+    world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
+    world.terms = True
+    world.edges = [_edge("decision:a")]
+    await world.sweep()
+    assert world.calls["edges_of_source"] == [("", "")]
+    assert world.state(src)[rolling.TERMS_SWEPT_KEY] is True
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["edges_of_source"] == []  # read whole in this window
+    attested = {"terms_attestation": {"at": "2026-11-01T00:00:00+00:00", "sha256": "0" * 64}}
+    world.sources = [_src(**attested)]  # no longer rolling: every rolling key is cleared
+    world.now += rolling_sweep.SWEEP_EVERY
+    await world.sweep()
+    state = world.state(src)
+    assert (state[rolling.TERMS_READ_AT_KEY], state[rolling.TERMS_SWEPT_KEY]) == ("", False)
+    world.sources = [_src()]  # the attestation withdrawn: a new clock
+    world.edges = [_edge("decision:b")]
+    world.now += rolling_sweep.SWEEP_EVERY
+    await world.sweep()
+    assert world.calls["edges_of_source"] == []  # the new clock's wait first
+    world.now += FORCED_SWEEP_EVERY
+    await world.sweep()
+    assert world.calls["edges_of_source"] == [("", "")]
+    assert _stamped(world) == ["decision:b"]
     assert world.failures == []
 
 

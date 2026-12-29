@@ -45,6 +45,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
+from server.core.principals import HUMAN_PREFIX
 from server.knowledge.api.models_anchors import DocumentRulesOut, ProtectedPrefixOut
 from server.knowledge.app import link_targets
 from server.knowledge.app.code_readers import CodeReaders, readable_repo, repo_display_names
@@ -91,6 +92,8 @@ PersonAct = Literal[
     "link_confirm",
     "mailbox_attestation",
     "collection_wide_ack",
+    "consolidation",
+    "upstream_rights",
 ]
 PersonRefusal = Literal["person_only", "include_hidden_person_only"]
 _PERSON_REFUSALS: Mapping[PersonAct, tuple[PersonRefusal, str]] = {
@@ -106,6 +109,8 @@ _PERSON_REFUSALS: Mapping[PersonAct, tuple[PersonRefusal, str]] = {
     "link_confirm": ("person_only", "link_confirm_person_only"),
     "mailbox_attestation": ("person_only", "attestation_person_only"),
     "collection_wide_ack": ("person_only", "acknowledgement_person_only"),
+    "consolidation": ("person_only", "consolidation_person_only"),
+    "upstream_rights": ("person_only", "declaration_person_only"),
 }
 
 
@@ -648,7 +653,7 @@ async def rules_note(org: str, namespace: str, rules: DocumentRulesOut) -> str:
     if not held and not await documents.holds_protected(org, namespace):
         return ""
     return mark_notes.refusal_text(
-        "person_token_rules", subject=actor.removeprefix(trust.HUMAN_PREFIX), ns=namespace
+        "person_token_rules", subject=actor.removeprefix(HUMAN_PREFIX), ns=namespace
     )
 
 

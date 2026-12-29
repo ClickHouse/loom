@@ -326,6 +326,7 @@ OpName = Literal[
     "knowledge.search",
     "knowledge.source.add",
     "knowledge.source.check",
+    "knowledge.source.consolidate",
     "knowledge.source.exclude",
     "knowledge.source.held",
     "knowledge.source.import_archive",
@@ -574,6 +575,7 @@ OpName = Literal[
     "org.list_ontology",
     "org.model_calls",
     "org.plan_ontology",
+    "org.platform_grants",
     "org.register_ontology",
     "org.retention",
     "org.scim.issue",
@@ -969,6 +971,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.search",
     "knowledge.source.add",
     "knowledge.source.check",
+    "knowledge.source.consolidate",
     "knowledge.source.exclude",
     "knowledge.source.held",
     "knowledge.source.import_archive",
@@ -1217,6 +1220,7 @@ OP_NAMES: tuple[str, ...] = (
     "org.list_ontology",
     "org.model_calls",
     "org.plan_ontology",
+    "org.platform_grants",
     "org.register_ontology",
     "org.retention",
     "org.scim.issue",
@@ -4578,6 +4582,20 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
     ),
+    "knowledge.source.consolidate": OpSpec(
+        "knowledge.source.consolidate",
+        "KnowledgeSourceConsolidateInput",
+        "KnowledgeSourceConsolidateBody",
+        "KnowledgeSourceConsolidateOutput",
+        False,
+        "org_admin",
+        "experimental",
+        10000,
+        True,
+        False,
+        client_timeout_s=300,
+        replays=False,
+    ),
     "knowledge.source.exclude": OpSpec(
         "knowledge.source.exclude",
         "KnowledgeSourceExcludeInput",
@@ -7594,6 +7612,18 @@ OPS: dict[str, OpSpec] = {
         "org_admin",
         "experimental",
         3000,
+        False,
+        False,
+    ),
+    "org.platform_grants": OpSpec(
+        "org.platform_grants",
+        "OrgPlatformGrantsInput",
+        "OrgPlatformGrantsBody",
+        "OrgPlatformGrantsOutput",
+        True,
+        "org_admin",
+        "experimental",
+        50,
         False,
         False,
     ),
@@ -13044,6 +13074,7 @@ class DecisionRow(TypedDict, total=False):
     record_id: NotRequired[str]
     lineage_folded: NotRequired[int]
     rederiving: NotRequired[bool]
+    access: NotRequired[Literal["", "per_item"]]
 
 
 class Confirmation(TypedDict, total=False):
@@ -17431,7 +17462,7 @@ class ProtectedPrefixOut(TypedDict, total=False):
 
 
 class CollectionListInput(TypedDict, total=False):
-    "List the collections the caller can read, by name."
+    "Find document collections and their namespaces for knowledge.list."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -17446,7 +17477,7 @@ class CollectionListInput(TypedDict, total=False):
 
 
 class CollectionListBody(TypedDict, total=False):
-    "List the collections the caller can read, by name."
+    "Find document collections and their namespaces for knowledge.list."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -24086,6 +24117,7 @@ class KnowledgeAccessExplainInput(TypedDict, total=False):
     namespace: Required[str]
     item: Required[str]
     principal: Required[str]
+    audience: NotRequired[str]
 
 
 class KnowledgeAccessExplainBody(TypedDict, total=False):
@@ -24095,6 +24127,7 @@ class KnowledgeAccessExplainBody(TypedDict, total=False):
     namespace: NotRequired[str]
     item: Required[str]
     principal: Required[str]
+    audience: NotRequired[str]
 
 
 class KnowledgeAccessExplainOutput(TypedDict, total=False):
@@ -24113,6 +24146,10 @@ class KnowledgeAccessExplainOutput(TypedDict, total=False):
                 "copy_withheld",
                 "list_unread",
                 "list_stale",
+                "not_presenting",
+                "listing_in_progress",
+                "listing_stale",
+                "single_presenter_not_opted_in",
                 "anyone",
                 "listed_owner",
                 "listed_email",
@@ -24123,6 +24160,16 @@ class KnowledgeAccessExplainOutput(TypedDict, total=False):
                 "group_cap_unknown",
                 "not_listed",
                 "not_discoverable",
+                "audience_no_namespace_grant",
+                "audience_unbound",
+                "audience_too_large",
+                "audience_too_small",
+                "audience_stale",
+                "conversation_unverified",
+                "conversation_member_outside_group",
+                "accountable_person_inactive",
+                "audience_member_not_listed",
+                "accountable_person_not_listed",
             ]
         ]
     ]
@@ -28057,7 +28104,7 @@ class KnowledgeLinksConfirmOutput(TypedDict, total=False):
 
 
 class KnowledgeListInput(TypedDict, total=False):
-    "Paginated listing of the documents of one namespace or several, for curation tools."
+    "Browse stored documents by namespace or collection."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -28094,7 +28141,7 @@ class KnowledgeListInput(TypedDict, total=False):
 
 
 class KnowledgeListBody(TypedDict, total=False):
-    "Paginated listing of the documents of one namespace or several, for curation tools."
+    "Browse stored documents by namespace or collection."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -30293,7 +30340,11 @@ class KnowledgeSourceAccessRule(TypedDict, total=False):
     recheck_after_s: NotRequired[Optional[int]]
     acknowledged_at: NotRequired[Optional[str]]
     reader_count: NotRequired[Optional[int]]
-    acknowledgement: NotRequired[Optional[Literal["ok", "ack_due", "declaration_due"]]]
+    acknowledgement: NotRequired[Optional[Literal["ok", "ack_due", "declaration_due", "withheld"]]]
+    acknowledgement_due_at: NotRequired[Optional[str]]
+    upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
+    upstream_rights_at: NotRequired[Optional[str]]
+    upstream_rights_by: NotRequired[Optional[str]]
     public_grant: NotRequired[bool]
 
 
@@ -30429,6 +30480,81 @@ class KnowledgeSourceCheckOutput(TypedDict, total=False):
     checks: NotRequired[list["KnowledgeSourceCheck"]]
     transcription: NotRequired[Optional["KnowledgeSourceTranscription"]]
     transcription_unread: NotRequired[bool]
+
+
+class KnowledgeSourceConsolidateInput(TypedDict, total=False):
+    "Consolidate registrations of one upstream tenant into one: `survivor` stays and each"
+
+    org: Required[str]
+    survivor: Required["KnowledgeSourceRegistration"]
+    retiring: Required[list["KnowledgeSourceRegistration"]]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[str]
+    extend: NotRequired[bool]
+    keep_reason: NotRequired[str]
+
+
+class KnowledgeSourceConsolidateBody(TypedDict, total=False):
+    "Consolidate registrations of one upstream tenant into one: `survivor` stays and each"
+
+    org: NotRequired[str]
+    survivor: Required["KnowledgeSourceRegistration"]
+    retiring: Required[list["KnowledgeSourceRegistration"]]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[str]
+    extend: NotRequired[bool]
+    keep_reason: NotRequired[str]
+
+
+class KnowledgeSourceConsolidateOutput(TypedDict, total=False):
+    org: Required[str]
+    survivor: Required["KnowledgeSourceRegistration"]
+    dry_run: Required[bool]
+    retiring: NotRequired[list["ConsolidateRetiring"]]
+    losing_reach: NotRequired[list[str]]
+    losing_reach_truncated: NotRequired[bool]
+    losing_reach_count: NotRequired[int]
+    offers: NotRequired[list["ConsolidateGrantOffer"]]
+    preview_sha256: NotRequired[str]
+
+
+class ConsolidateRetiring(TypedDict, total=False):
+    "One retiring registration: what it holds against the survivor and what the confirm"
+
+    namespace: Required[str]
+    name: Required[str]
+    items: NotRequired[int]
+    shared: NotRequired[int]
+    only_here: NotRequired[int]
+    only_here_named: NotRequired[list[str]]
+    only_here_named_truncated: NotRequired[bool]
+    labelled_rows: NotRequired[int]
+    labelled_rows_truncated: NotRequired[bool]
+    decisions: NotRequired[int]
+    decisions_kept: NotRequired[int]
+    extendable: NotRequired[bool]
+    outcome: NotRequired[Literal["retire", "extend", "keep"]]
+    done: NotRequired[bool]
+
+
+class ConsolidateGrantOffer(TypedDict, total=False):
+    "A grant that keeps readers of a retiring copy reading: confirm it with grants.create"
+
+    namespace: Required[str]
+    subject: Required[str]
+    role: NotRequired[Literal["viewer"]]
+    keeps: NotRequired[int]
+    opens: NotRequired[list["ConsolidateOpened"]]
+    opens_truncated: NotRequired[bool]
+    renewal: NotRequired["GrantRenewalPreview"]
+
+
+class ConsolidateOpened(TypedDict, total=False):
+    "Another source an offered grant opens, and its items."
+
+    namespace: Required[str]
+    name: Required[str]
+    items: NotRequired[int]
 
 
 class KnowledgeSourceExcludeInput(TypedDict, total=False):
@@ -30678,6 +30804,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     reads_as_person: NotRequired[Optional[list[str]]]
     reads_as_unchecked: NotRequired[Optional[list[str]]]
     group_evidence: NotRequired[Optional["KnowledgeSourceGroupEvidenceShown"]]
+    audience_admission: NotRequired[Optional[list["KnowledgeSourceAudienceEnrolmentStored"]]]
     identity_stream: NotRequired[bool]
     identity_kind: NotRequired[str]
     repo: NotRequired[str]
@@ -31009,7 +31136,7 @@ class KnowledgeSourceIdentities(TypedDict, total=False):
 
 
 class KnowledgeSourceContainer(TypedDict, total=False):
-    "One container of a source: a Slack channel, a Linear project or a GitHub repository."
+    "One container of a source: a Slack channel, a Linear project, a GitHub repository or board."
 
     id: Required[str]
     name: NotRequired[str]
@@ -31086,6 +31213,7 @@ class KnowledgeSourceMiningView(TypedDict, total=False):
     quiet_period_default: NotRequired[bool]
     pending_notice: NotRequired[Optional["KnowledgeSourceMiningNotice"]]
     not_mined: NotRequired[str]
+    rolling: NotRequired[bool]
 
 
 class KnowledgeSourceMiningSelected(TypedDict, total=False):
@@ -31124,6 +31252,22 @@ class KnowledgeSourceGroupEvidenceShown(TypedDict, total=False):
     authoritative_directory: NotRequired[bool]
     identity_source: NotRequired[Optional[list[str]]]
     identity_read_at: NotRequired[str]
+
+
+class KnowledgeSourceAudienceEnrolmentStored(TypedDict, total=False):
+    "A bot enrolled on the source, as stored."
+
+    bot: Required[str]
+    bindings: Required[list["KnowledgeSourceAudienceBindingStored"]]
+
+
+class KnowledgeSourceAudienceBindingStored(TypedDict, total=False):
+    "A binding as the source stores it."
+
+    group: Required[str]
+    conversation: Required[str]
+    host_enforced: Required[bool]
+    accountable: Required[str]
 
 
 class KnowledgeSourceWorker(TypedDict, total=False):
@@ -31451,7 +31595,7 @@ class UnfurlStoredView(TypedDict, total=False):
 
 
 class KnowledgeSourceListInput(TypedDict, total=False):
-    "A namespace's document sources, each with its sync state and who reads its copies."
+    "List document connections and sync status in a namespace or collection."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -31466,7 +31610,7 @@ class KnowledgeSourceListInput(TypedDict, total=False):
 
 
 class KnowledgeSourceListBody(TypedDict, total=False):
-    "A namespace's document sources, each with its sync state and who reads its copies."
+    "List document connections and sync status in a namespace or collection."
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -31674,7 +31818,7 @@ class KnowledgeSourceListOrgInput(TypedDict, total=False):
     "Every source of the org, a page at a time, for an org admin."
 
     org: Required[str]
-    rows: NotRequired[Literal["synced", "live"]]
+    rows: NotRequired[Literal["synced", "live", "duplicates"]]
     page_size: NotRequired[int]
     cursor: NotRequired[Optional[str]]
     states: NotRequired[
@@ -31687,7 +31831,7 @@ class KnowledgeSourceListOrgBody(TypedDict, total=False):
     "Every source of the org, a page at a time, for an org admin."
 
     org: NotRequired[str]
-    rows: NotRequired[Literal["synced", "live"]]
+    rows: NotRequired[Literal["synced", "live", "duplicates"]]
     page_size: NotRequired[int]
     cursor: NotRequired[Optional[str]]
     states: NotRequired[
@@ -31706,6 +31850,7 @@ class KnowledgeSourceListOrgOutput(TypedDict, total=False):
     set_changed: NotRequired[Optional[bool]]
     sources: NotRequired[list["OrgSourceRow"]]
     live: NotRequired[list["OrgLiveRow"]]
+    duplicates: NotRequired[list["OrgDuplicateRow"]]
     next: NotRequired[Optional["NextCall"]]
     totals: NotRequired[Optional["OrgSourceTotals"]]
     sync_concurrency: NotRequired[Optional[int]]
@@ -31742,6 +31887,27 @@ class OrgLiveRow(TypedDict, total=False):
     opened_at: NotRequired[Optional[str]]
     outcomes_24h: NotRequired[dict[str, int]]
     org_cap: NotRequired[int]
+
+
+class OrgDuplicateRow(TypedDict, total=False):
+    "A registration of an upstream tenant that another active registration of the org"
+
+    namespace: Required[str]
+    name: Required[str]
+    kind: Required[str]
+    tenant: Required[str]
+    access: Required[Literal["namespace", "mirrored", "observed"]]
+    duplicate_reason: NotRequired[str]
+    others: NotRequired[list["OrgDuplicateOther"]]
+    hidden: NotRequired[int]
+
+
+class OrgDuplicateOther(TypedDict, total=False):
+    "Another registration of a duplicate's tenant, in a namespace you read."
+
+    namespace: Required[str]
+    name: Required[str]
+    duplicate_reason: NotRequired[str]
 
 
 class OrgSourceTotals(TypedDict, total=False):
@@ -32318,6 +32484,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
     group_evidence: NotRequired[Optional["KnowledgeSourceGroupEvidence"]]
     preview_sha256: NotRequired[str]
+    audience_admission: NotRequired[Optional[list["KnowledgeSourceAudienceEnrolment"]]]
     recheck_after_s: NotRequired[Optional[int]]
     duplicate_reason: NotRequired[Optional[str]]
     mailboxes: NotRequired[Optional[list[str]]]
@@ -32361,6 +32528,22 @@ class KnowledgeSourceGroupEvidence(TypedDict, total=False):
 
     mode: Required[Literal["source", "org"]]
     authoritative_directory: NotRequired[bool]
+
+
+class KnowledgeSourceAudienceEnrolment(TypedDict, total=False):
+    "A bot enrolled on the source and the audiences it is bound to."
+
+    bot: Required[str]
+    bindings: Required[list["KnowledgeSourceAudienceBinding"]]
+
+
+class KnowledgeSourceAudienceBinding(TypedDict, total=False):
+    "One group audience an enrolled bot answers under on the source."
+
+    group: Required[str]
+    conversation: NotRequired[str]
+    host_enforced: NotRequired[bool]
+    accountable: NotRequired[Optional[str]]
 
 
 class KnowledgeSourceMailboxAttestation(TypedDict, total=False):
@@ -32436,6 +32619,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     upstream_rights: NotRequired[Optional[Literal["per_item", "none"]]]
     group_evidence: NotRequired[Optional["KnowledgeSourceGroupEvidence"]]
     preview_sha256: NotRequired[str]
+    audience_admission: NotRequired[Optional[list["KnowledgeSourceAudienceEnrolment"]]]
     recheck_after_s: NotRequired[Optional[int]]
     duplicate_reason: NotRequired[Optional[str]]
     mailboxes: NotRequired[Optional[list[str]]]
@@ -32487,6 +32671,7 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     profile: NotRequired[Optional["ProfileAnswer"]]
     preview: NotRequired[Optional["ProfilePreview"]]
     group_evidence: NotRequired[Optional["KnowledgeSourceGroupEvidencePreview"]]
+    audience_admission: NotRequired[Optional["KnowledgeSourceAudienceAdmission"]]
     derivation: NotRequired[Optional["KnowledgeSourceDerivation"]]
     tier_check: NotRequired[Optional["TierCheckView"]]
     boards_added: NotRequired[list[str]]
@@ -32635,6 +32820,65 @@ class KnowledgeSourceEvidenceGroup(TypedDict, total=False):
     items: Required[int]
     members: Required[int]
     added: Required[int]
+
+
+class KnowledgeSourceAudienceAdmission(TypedDict, total=False):
+    "A source's audience admission after a call that sent it, or as its dry run would"
+
+    enrolments: NotRequired[list["KnowledgeSourceAudienceEnrolmentStored"]]
+    min_members: Required[int]
+    max_members: Required[int]
+    bindings: NotRequired[list["KnowledgeSourceAudienceBindingPreview"]]
+    bots: NotRequired[list["KnowledgeSourceAudienceBotPreview"]]
+    preview_sha256: NotRequired[str]
+
+
+class KnowledgeSourceAudienceBindingPreview(TypedDict, total=False):
+    "What one binding admits now: how many of the source's copies the bot would read"
+
+    bot: Required[str]
+    group: Required[str]
+    conversation: Required[str]
+    host_enforced: Required[bool]
+    accountable: Required[str]
+    conversation_state: NotRequired[
+        Literal[
+            "", "private", "not_read_yet", "members_unread", "members_over_limit", "not_readable"
+        ]
+    ]
+    members: NotRequired[Optional[int]]
+    members_within_bounds: NotRequired[bool]
+    members_presenting: NotRequired[Optional[int]]
+    accountable_presenting: NotRequired[Optional[bool]]
+    items: NotRequired[Optional[int]]
+    items_admitted: NotRequired[Optional[int]]
+    items_members: NotRequired[Optional[int]]
+    items_accountable: NotRequired[Optional[int]]
+    warnings: NotRequired[
+        list[
+            Literal[
+                "group_unresolved",
+                "group_too_small",
+                "group_too_large",
+                "accountable_reads_fewer",
+                "accountable_erased",
+                "accountable_not_presenting",
+                "members_not_presenting",
+                "conversation_not_read_yet",
+                "conversation_unreadable",
+                "items_uncounted",
+            ]
+        ]
+    ]
+
+
+class KnowledgeSourceAudienceBotPreview(TypedDict, total=False):
+    "What an enrolled bot's writes cost once it reads an admitted item."
+
+    bot: Required[str]
+    isolates_contexts: Required[bool]
+    write_cost: Required[str]
+    remedy: NotRequired[str]
 
 
 class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):
@@ -33495,6 +33739,7 @@ class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
 class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
     "Preview an assignment of a document source to a worker subject and write nothing."
 
+    audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
     name: Required[str]
@@ -33533,6 +33778,7 @@ class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
 class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
     "Preview an assignment of a document source to a worker subject and write nothing."
 
+    audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     name: Required[str]
@@ -33569,6 +33815,7 @@ class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
 
 
 class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
     name: Required[str]
     source_id: NotRequired[str]
     created: Required[bool]
@@ -33584,6 +33831,9 @@ class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
     copies: NotRequired[int]
     access_stale: NotRequired[int]
     readers: NotRequired[int]
+    losing_reach: NotRequired[list[str]]
+    losing_reach_truncated: NotRequired[bool]
+    decisions: NotRequired[Optional["DecisionSwitchPreview"]]
     mailboxes: NotRequired[Optional[list["KnowledgeSourceMailbox"]]]
     preview_sha256: NotRequired[str]
     paths: NotRequired[list["KnowledgeSourcePathOffer"]]
@@ -33591,6 +33841,13 @@ class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
     reader_count: NotRequired[Optional[int]]
     ack_hash: NotRequired[str]
     spec: NotRequired[Optional["WorkerSpecSummary"]]
+
+
+class DecisionSwitchPreview(TypedDict, total=False):
+    "The decisions mined from a source's copies that a switch of its access concerns."
+
+    move: NotRequired[int]
+    retire: NotRequired[int]
 
 
 class WorkerSpecSummary(TypedDict, total=False):
@@ -36703,6 +36960,7 @@ class MemorySearchHit(TypedDict, total=False):
     source_resource_id: NotRequired[str]
     source_class: NotRequired[str]
     audience_label: NotRequired[str]
+    access: NotRequired[Literal["", "per_item"]]
     verified: NotRequired[bool]
     use_guidance: NotRequired[Optional["UseGuidance"]]
     event: NotRequired[Optional["EventFlag"]]
@@ -47635,6 +47893,32 @@ class OrgPlanOntologyOutput(TypedDict, total=False):
     reach: NotRequired[Optional["Reach"]]
 
 
+class OrgPlatformGrantsInput(TypedDict, total=False):
+    org: Required[str]
+    limit: NotRequired[int]
+
+
+class OrgPlatformGrantsBody(TypedDict, total=False):
+    org: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class OrgPlatformGrantsOutput(TypedDict, total=False):
+    org: Required[str]
+    grants: NotRequired[list["PlatformGrantEntry"]]
+    truncated: NotRequired[bool]
+
+
+class PlatformGrantEntry(TypedDict, total=False):
+    namespace: Required[str]
+    subject: Required[str]
+    role: Required[Literal["viewer", "writer", "admin"]]
+    granted_by: Required[str]
+    granted_at: Required[str]  # date-time as ISO-8601 text
+    expires_at: NotRequired[Optional[str]]
+    reason: NotRequired[str]
+
+
 class OrgRegisterOntologyInput(TypedDict, total=False):
     "Register an org term every namespace of the org inherits, or change one (status"
 
@@ -48710,7 +48994,7 @@ class ProfileRenderInput(TypedDict, total=False):
     user_id: NotRequired[str]
     session_id: NotRequired[str]
     run_id: NotRequired[str]
-    format: NotRequired[str]
+    format: NotRequired[Literal["xml", "markdown"]]
     labels: NotRequired[Optional[list[str]]]
     scope: NotRequired[str]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
@@ -48731,7 +49015,7 @@ class ProfileRenderBody(TypedDict, total=False):
     user_id: NotRequired[str]
     session_id: NotRequired[str]
     run_id: NotRequired[str]
-    format: NotRequired[str]
+    format: NotRequired[Literal["xml", "markdown"]]
     labels: NotRequired[Optional[list[str]]]
     scope: NotRequired[str]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]

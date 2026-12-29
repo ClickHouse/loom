@@ -149,6 +149,10 @@ class IndexSpec:
     # (`methods.SHADOW_BUILD_SLOT`): one that is under way holds a slot of the builds in
     # flight as a unit's does (`build.pass_flights`). () for none.
     side_builds: tuple[str, ...] = ()
+    # The `<class>/derived` that ends the slots of a derived shadow's build unit under
+    # its target (`shadow_unit`), whose purge requests are written there: '' for an
+    # index whose plane builds no shadow from its target's purges.
+    shadow_slots: str = ""
 
     def __post_init__(self) -> None:
         # Postgres's build state reads and writes a namespace's bare rows alone
@@ -213,6 +217,21 @@ class IndexSpec:
         the retry of a scope's failed build, keeps its graph serving
         (`methods.Switch.followers`)."""
         return f"{RESET}/{self.own_slots}"
+
+    @functools.cached_property
+    def shadow_unit(self) -> IndexSpec:
+        """The build unit of a derived shadow under its target (`shadow_slots`): the
+        index's state table, read as one unit per target, with the target's `method` and
+        `reset` rows and its own `build`, `purge` and `purge_due` rows."""
+        return replace(
+            self,
+            scopes=(),
+            scopes_migration=0,
+            own_slots=self.shadow_slots,
+            follows=(),
+            side_builds=(),
+            shadow_slots="",
+        )
 
     @property
     def index_name(self) -> str:

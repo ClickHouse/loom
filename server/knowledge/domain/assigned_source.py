@@ -31,6 +31,8 @@ from pydantic import (
     TypeAdapter,
 )
 
+from server.knowledge.domain import audience_admission
+from server.knowledge.domain.audience_admission import AUDIENCE_ADMISSION, Enrolment
 from server.knowledge.domain.sources import (
     ACK_DUE_AT,
     COLLECTION_WIDE_ACK,
@@ -146,6 +148,7 @@ def withheld_sql(
     params: dict[str, Any],
     *,
     fields: Callable[[_Pairs], Iterable[_Pairs]],
+    name: str = "wh_pairs",
 ) -> str:
     """A WHERE term over the columns `namespace` and `source_uri` that leaves out every
     copy address of the `(namespace, source id)` `pairs` and every copy address of the
@@ -157,9 +160,10 @@ def withheld_sql(
     `fields` cuts the sorted pairs into the lists one parameter each carries. A
     parameter travels as one form field, which ClickHouse bounds, so a caller that
     binds the term for ClickHouse passes `ch_params.chunks`, and the pairs past one
-    field's size take further parameters (`wh_pairs1`, ...). The unread namespaces are
-    among those the statement already binds in one parameter."""
-    held = _held(pairs, unread, params, fields=fields, name="wh_pairs")
+    field's size take further parameters (`wh_pairs1`, ...), or under another `name` for
+    a second set of pairs in one statement. The unread namespaces are among those the
+    statement already binds in one parameter."""
+    held = _held(pairs, unread, params, fields=fields, name=name)
     return f"NOT ({held})" if held else ""
 
 
@@ -523,6 +527,19 @@ def with_reads_as(row: KnowledgeSource, mapping: dict[str, tuple[str, ...]]) -> 
     return replace(_with_option(row, READS_AS, mapping), reads_as=mapping, reads_as_unread=False)
 
 
+def with_audience_admission(
+    row: KnowledgeSource, enrolments: tuple[Enrolment, ...]
+) -> KnowledgeSource:
+    """The assigned row `row` with its audience admission set to `enrolments`, in its field
+    and in its stored options, which hold the key only when a bot is enrolled."""
+    stored = audience_admission.stored(enrolments)
+    return replace(
+        _with_option(row, AUDIENCE_ADMISSION, stored),
+        audience_admission=enrolments,
+        audience_admission_unread=False,
+    )
+
+
 def with_ack_options(row: KnowledgeSource) -> KnowledgeSource:
     """The assigned row `row` with its acknowledgement, upstream rights declaration and due
     stamp, as its fields hold them, in its stored options, each key only when set."""
@@ -570,6 +587,7 @@ __all__ = [
     "outside_copies_sql",
     "stated_bound_s",
     "with_ack_options",
+    "with_audience_admission",
     "with_options",
     "with_reads_as",
     "withheld_sql",

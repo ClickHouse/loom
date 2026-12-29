@@ -1,0 +1,163 @@
+"""Compact action words, compounds, adjacent words and numbers for passage ranking."""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import TYPE_CHECKING
+
+from loom import file_passage_links as connections
+from loom import file_passages as passages
+
+if TYPE_CHECKING:
+    from loom.file_catalog import FileCatalog
+
+_STOP = frozenset(
+    """a about all am an and any are as at be been but by can could did do does down each every
+    for from had has have he her here how i if in into is it its just may me might more most must
+    my of on one or other our out should so some still than that the their them then there these
+    they this those to too two up us was we were what when where which while who why will with
+    would you your find locate code file files function functions method implementation implemented
+    run runs written used using let var type public static const private self void fn func package
+    return import new def""".split()
+)
+_WORD = re.compile(r"[A-Za-z]\w{0,63}|\d{2,12}\b")
+_PART = re.compile(r"[A-Z]+(?=[A-Z][a-z]|[^A-Za-z]|$)|[A-Z]?[a-z]+|[A-Z]+|\d+")
+_CONTROL = re.compile(
+    r"\b(?:return|throw|raise|except|switch|case|if|else|for|while|match|yield|catch|try|"
+    r"defer|await|panic|assert)\b|=>"
+)
+_MAX_TOKENS = 524_288
+_MAX_FEATURES = 131_072
+_MAX_LINE = 2048
+_MODIFIER = {":": 0.35, "@": 1.35, "#": 0.45}
+_Digest = Callable[[str], bytes]
+
+
+def _base(word: str) -> str:
+    if len(word) > 4 and word.endswith("ies"):
+        return word[:-3] + "y"
+    if len(word) > 4 and word.endswith("s") and not word.endswith(("ss", "is", "us")):
+        word = word[:-1]
+    for suffix in ("ization", "ation", "ing", "ed", "ly"):
+        if word.endswith(suffix) and len(word) >= len(suffix) + 3:
+            word = word[: -len(suffix)]
+            if (
+                suffix in ("ed", "ing")
+                and len(word) > 3
+                and word[-1] == word[-2]
+                and word[-1] in "bdgmnprt"
+            ):
+                word = word[:-1]
+            break
+    return word[:-1] if len(word) > 4 and word.endswith("e") else word
+
+
+def _parts(word: str) -> tuple[str, ...]:
+    return tuple(
+        _base(k) for t in _PART.findall(word) if len(k := t.lower()) > 1 and k not in _STOP
+    )
+
+
+def _tokens(line: str, memo: dict[str, tuple[str, ...]]) -> Iterator[tuple[str, int]]:
+    previous = ""
+    for match in _WORD.finditer(line, 0, _MAX_LINE):
+        word = match[0]
+        if word[0].isdigit():
+            yield "#" + word, match.start()
+            continue
+        if "_" in word or any(c.isupper() for c in word[1:]):
+            yield "@" + word.lower(), match.start()
+        if word not in memo:
+            if len(memo) >= 4096:
+                memo.clear()
+            memo[word] = _parts(word)
+        for part in memo[word]:
+            if previous and part != previous:
+                yield ":" + previous + " " + part, match.start()
+            yield part, match.start()
+            previous = part
+
+
+def terms(name: str, digest: _Digest) -> set[bytes]:
+    return {digest(t) for t in _parts(name)}
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Document:
+    path: str
+    layout: passages.Layout
+    positions: Mapping[bytes, tuple[int, ...]]
+
+
+def build(
+    catalog: FileCatalog, verified: Mapping[str, str], digest: _Digest
+) -> tuple[tuple[Document, ...], connections.Links]:
+    masks: dict[str, bytearray] = {}
+    links = connections.build(
+        catalog, verified, digest, terms=lambda text: terms(text, digest), masks=masks
+    )
+    if len(masks) < 2 or any(passages._eligible(path) and path not in masks for path in verified):
+        return (), MappingProxyType({})
+    docs = _build(verified, masks, digest)
+    return docs, links if docs else MappingProxyType({})
+
+
+def _build(
+    verified: Mapping[str, str], masks: dict[str, bytearray], digest: _Digest
+) -> tuple[Document, ...]:
+    """Discard the temporary lexicon when source indexing finishes."""
+    remaining = _MAX_TOKENS
+    memo: dict[str, tuple[str, ...]] = {}
+    lexicon: dict[str, bytes] = {}
+    docs = []
+    for path, text in verified.items():
+        if path not in masks:
+            continue
+        positions: dict[bytes, list[int]] = defaultdict(list)
+        ends = []
+        code = bytearray()
+        control = 0
+        mask = masks[path]
+        start = 0
+        for n, line in enumerate(text.split("\n"), 1):
+            if control < 3 and any(
+                mask[start + m.start()] == 1 for m in _CONTROL.finditer(line, 0, _MAX_LINE)
+            ):
+                control += 1
+            for term, i in _tokens(line, memo):
+                if remaining <= 0:
+                    return ()
+                if term not in lexicon:
+                    if len(lexicon) >= _MAX_FEATURES:
+                        return ()
+                    lexicon[term] = digest(term)
+                positions[lexicon[term]].append(len(code))
+                code.append(mask[start + i])
+                remaining -= 1
+            start += len(line) + 1
+            if n % passages.SECTION_LINES == 0:
+                ends.append(len(code))
+        if not ends or ends[-1] != len(code):
+            ends.append(len(code))
+        title = path.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        layout = passages.Layout(
+            tuple(ends), bytes(code), frozenset(terms(title, digest)), 90, 0.35 + 0.65 * control / 3
+        )
+        postings = MappingProxyType({k: tuple(v) for k, v in positions.items()})
+        docs.append(Document(path, layout, postings))
+    return tuple(docs)
+
+
+def ranked(
+    docs: tuple[Document, ...], clauses: tuple[str, ...], digest: _Digest
+) -> list[passages.Match]:
+    weights = {
+        digest(term): _MODIFIER.get(term[0], 1.0)
+        for part in clauses
+        for term, _ in _tokens(part, {})
+    }
+    return passages.rank(docs, weights)

@@ -3,10 +3,14 @@ applies to tool descriptors, exercised through the shared `_walk_schema`
 recursion + leaf rules.
 
 The leaf rules are pure (node in / node-or-None out) so they unit-test
-without spinning up the FastAPI app or the Operation registry.
+without spinning up the FastAPI app or the Operation registry. The last case
+reads the registry: it holds every op's schema to what `without_keywords`
+takes for granted.
 """
 
 from __future__ import annotations
+
+from typing import Any
 
 from server.transport.mcp_schemas import (
     _leaf_redact_episodic,
@@ -144,3 +148,85 @@ def test_a_field_named_properties_loses_its_generated_title() -> None:
             "properties": {"type": "object", "properties": {"title": {"type": "string"}}}
         }
     }
+
+
+# The keywords whose value is a schema or a list of schemas, and those whose value maps
+# names to schemas. The value of any other keyword is a JSON value and no schema: a
+# default, an example, a constant, a discriminator's mapping from tags to references.
+_SCHEMAS = frozenset(
+    {
+        "items",
+        "prefixItems",
+        "additionalItems",
+        "additionalProperties",
+        "contains",
+        "propertyNames",
+        "unevaluatedItems",
+        "unevaluatedProperties",
+        "contentSchema",
+        "not",
+        "if",
+        "then",
+        "else",
+        "anyOf",
+        "allOf",
+        "oneOf",
+    }
+)
+_NAME_KEYED = frozenset(
+    {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"}
+)
+
+
+def _keys(value: Any) -> set[str]:
+    """Every key of every object in a JSON value."""
+    if isinstance(value, dict):
+        return set(value) | {k for item in value.values() for k in _keys(item)}
+    if isinstance(value, list):
+        return {k for item in value for k in _keys(item)}
+    return set()
+
+
+def _read_as_keywords(schema: Any, *, _names: bool = False) -> set[str]:
+    """The keys of a schema that are no keyword and that `without_keywords` reads as one:
+    each name of a mapping from names to schemas other than `properties`, and each key
+    of an object inside a value that is no schema."""
+    if isinstance(schema, list):
+        return {k for item in schema for k in _read_as_keywords(item)}
+    if not isinstance(schema, dict):
+        return set()
+    found: set[str] = set()
+    for key, item in schema.items():
+        if _names or key in _SCHEMAS:
+            found |= _read_as_keywords(item)
+        elif key in _NAME_KEYED:
+            found |= _read_as_keywords(item, _names=True)
+            if key != "properties":
+                found |= set(item)
+        else:
+            found |= _keys(item)
+    return found
+
+
+def test_no_op_schema_holds_a_stripped_keyword_as_a_name_or_inside_a_value() -> None:
+    """`without_keywords` reads every value as a schema: a `$defs` mapping, a `default`,
+    `examples`, `const` or `enum` value, a discriminator's mapping. A definition or a tag
+    named `title` or `required`, or an example object with such a key, would lose it. No
+    input or output model of an op has one."""
+    from server.operations.base import _TITLE
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.mcp_schemas import _OUTPUT_DROPPED, model_schema
+
+    sample = {
+        "$defs": {"title": {"title": "T", "properties": {"required": {"default": {"a": 1}}}}},
+        "properties": {"enum": {"enum": [{"b": 2}], "examples": [[{"required": ["x"]}]]}},
+        "discriminator": {"mapping": {"tag": "#/$defs/title"}, "propertyName": "kind"},
+        "anyOf": [{"items": {"const": {"c": 3}}}],
+    }
+    found = _read_as_keywords(sample)
+    assert found == {"title", "a", "b", "required", "c", "mapping", "propertyName", "tag"}
+    stripped = _TITLE | _OUTPUT_DROPPED
+    for op in OPERATIONS_BY_NAME.values():
+        for model in (op.input_model, op.output_model):
+            lost = _read_as_keywords(model_schema(model)) & stripped
+            assert not lost, (op.name, model.__name__, sorted(lost))

@@ -135,9 +135,9 @@ def single_user_person() -> str:
     return single_user_subject() if _from_loopback_peer.get() else ""
 
 
-def acting_subject() -> str:
-    """The caller's subject: the token's, else `single_user_subject()`; '' for neither."""
-    auth = context.current_auth()
-    if auth is not None:
-        return auth.subject or ""
+def acting_subject(org: str) -> str:
+    """The caller's subject in `org`: the token's as it acts there (`context.caller_in`),
+    else `single_user_subject()`; '' for neither."""
+    if context.current_auth() is not None:
+        return context.caller_in(org)
     return single_user_subject()

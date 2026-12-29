@@ -1,0 +1,18 @@
+{
+  "op": "knowledge.source.inspect",
+  "answer": {
+    "name": "shared-drive",
+    "kind": "gdrive",
+    "access": "mirrored",
+    "access_rule": {
+      "reader_policy": "source_permission_checked",
+      "limits": []
+    },
+    "group_evidence": {
+      "mode": "org",
+      "authoritative_directory": false,
+      "identity_source": ["handbook", "org-directory"],
+      "identity_read_at": "2026-05-04T07:00:00Z"
+    }
+  }
+}

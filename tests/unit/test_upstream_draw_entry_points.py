@@ -60,6 +60,7 @@ _SCOPED: dict[str, tuple[str, str]] = {
         _NONE,
         "collection_wide_ack's acknowledgement of a worker source, read from its own rows",
     ),
+    "server.knowledge.app.audience_admission": (_NONE, "slack_sources' stored channel entries"),
     "server.knowledge.app.boilerplate": (
         _NONE,
         "dependency_checks.down on a re-strip's failure: it fetches nothing, so none names the "
@@ -71,6 +72,10 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.connected_sources": (_OPENS, "_add; check, rotate, update: sources'"),
     "server.knowledge.app.connection_routes": (_NONE, "account sign-in: connected_oauth"),
     "server.knowledge.app.connections": (_NONE, "source_covering's sync-state keys and kinds"),
+    "server.knowledge.app.consolidate": (
+        _NONE,
+        "sources' update and remove, whose own scopes hold; reads of copies and registrations",
+    ),
     "server.knowledge.app.crawl_authority": (_UNDER, "source_sync._sync_turn, the op's scope"),
     "server.knowledge.app.crawl_delegation": (_UNDER, "crawl_sources' and the turn's scope"),
     "server.knowledge.app.crawl_expansion": (_UNDER, "crawl_sources' and the turn's scope"),
@@ -117,6 +122,14 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.source_gate": (_NONE, "a constant of source_sync_recording"),
     "server.knowledge.app.source_gates": (_NONE, "a credential's form: client_credentials"),
     "server.knowledge.app.source_gdrive_items": (_UNDER, "source_sync._sync_turn"),
+    "server.knowledge.app.source_health": (
+        _NONE,
+        "source_covering.duplicates and sources' sync states: reads of their rows",
+    ),
+    "server.knowledge.app.source_paths": (
+        _NONE,
+        "the path offers of an add, from its kind's spec and the fleet marks",
+    ),
     "server.knowledge.app.source_probes": (_UNDER, "sources' and connected_sources' op scopes"),
     "server.knowledge.app.source_push": (_OPENS, "handle_configure live, renew_drive sync"),
     "server.knowledge.app.source_rules": (_NONE, "constants and a token exchange"),

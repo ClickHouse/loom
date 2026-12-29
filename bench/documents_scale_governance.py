@@ -81,6 +81,14 @@ from bench import documents_scale_load as dsl
 from bench import erasure_compliance
 from bench._gate import Verdict
 from bench.agent_arms import McpSession
+from bench.documents_scale_arms import (
+    KNOWLEDGE_P95_MS,
+    KNOWLEDGE_P99_MS,
+    RUN_HEADER,
+    Paired,
+    paired_delta,
+    run_read_miss,
+)
 from bench.documents_scale_class import Authority
 from bench.scale_load import (
     _free_gb,
@@ -120,7 +128,6 @@ from server.workers.registry import worker_spec
 RECOVERY_S: Final = 300  # reads are back within the knowledge targets 5 minutes after a stop
 JOURNAL_LAND_S: Final = 60  # a restrictive change's journal record lands within a minute
 ERASURE_DEADLINE_S: Final = 86_400
-RUN_READ_ADDED_P95_MS: Final = 20.0  # what recording a run's reads may add to a read's p95
 TRIALS: Final = 3  # zone-loss trials on each asynchronous shape
 WINDOW_S: Final = 300  # an erasure's reads are judged per 5-minute window
 PERSON_ITEMS_ONE_NS: Final = 10_000
@@ -158,8 +165,6 @@ RECOVERY_WINDOW_S: Final = 30.0
 SYNC_SETTING: Final = "knowledge_source_sync_interval_seconds"
 SYNC_SLACK_S: Final = 300.0  # a sync pass's own time, past the interval that starts it
 SYNC_POLL_S: Final = 30.0
-KNOWLEDGE_P95_MS: Final = 1_500.0  # the knowledge leg's read targets
-KNOWLEDGE_P99_MS: Final = 3_000.0
 PROBE_RATE: Final = 2.0  # probe searches and writes a second beside a stop
 PAIRED_CALLS: Final = 500  # each side of the run-read cost, interleaved at 1 a second
 REPORT_SAMPLE: Final = 20
@@ -196,7 +201,6 @@ SEED_RATE: Final = 100.0  # the user export's ledger calls a second
 SECTION_LIMIT: Final = ErasureExportInput.model_fields["section_limit"].default
 UNAVAILABLE: Final = "read_receipts_unavailable"
 REPLICA_REFUSALS: Final = ("TOO_FEW_LIVE_REPLICAS", "Code: 285")
-RUN_HEADER: Final = "X-Loom-Run-Id"  # the one way a read joins a run
 # Where a `search.query` answer holds its hits: the paths its reply shape names (the op
 # declares one).
 SEARCH_RESULTS: Final[tuple[str, ...]] = search_op.reply_shape.paths  # type: ignore[union-attr]
@@ -2384,27 +2388,6 @@ def seed_shadows(
     return held_shadow_rows(run, targets, prefix) if written else have
 
 
-@dataclass
-class Paired:
-    """The run-read cost: latency of reads inside a run and of the same reads outside."""
-
-    inside: list[float] = field(default_factory=list)
-    outside: list[float] = field(default_factory=list)
-    failed: int = 0
-
-    def added_p95_ms(self) -> float:
-        return round(_pct(self.inside, 0.95) - _pct(self.outside, 0.95), 1)
-
-
-def paired_miss(paired: Paired) -> str:
-    if not paired.inside or not paired.outside:
-        return "the paired reads answered nothing"
-    added = paired.added_p95_ms()
-    if added > RUN_READ_ADDED_P95_MS:
-        return f"a read inside a run adds {added} ms at p95, over {RUN_READ_ADDED_P95_MS}"
-    return ""
-
-
 def paired_call(i: int, step: str, query: str, run_id: str, *, inside: str, outside: str) -> Call:
     """Paired read `i`: an even one inside the run under `inside`, a bot that can write
     and so records its reads, an odd one under `outside`, the load test's read-only bot,
@@ -2417,27 +2400,21 @@ def paired_call(i: int, step: str, query: str, run_id: str, *, inside: str, outs
 
 
 async def paired_reads(run: dsc.ClassRun, run_id: str, step: str, inside: str) -> Paired:
-    """`PAIRED_CALLS` searches inside the run and as many outside it, interleaved at one a
-    second (`paired_call`)."""
+    """`PAIRED_CALLS` pairs of the same search inside the run and outside it, interleaved
+    at one call a second (`paired_call`, `documents_scale_arms.paired_delta`)."""
     load = need_load(run)
     outside = token_of(load.headers["bot"])
-    got = Paired()
-    n = PAIRED_CALLS * 2
+    queries = [ds.query_text(load.docs.rng) for _ in range(PAIRED_CALLS)]
     async with httpx.AsyncClient(base_url=run.base_url, timeout=dsl.REQUEST_TIMEOUT_S) as http:
 
-        async def one(i: int) -> None:
-            query = ds.query_text(load.docs.rng)
-            c = paired_call(i, step, query, run_id, inside=inside, outside=outside)
-            t = time.perf_counter()
-            status = _status(await send(http, c))
-            ms = (time.perf_counter() - t) * 1000
-            if status != 200:
-                got.failed += 1
-            else:
-                (got.inside if i % 2 == 0 else got.outside).append(ms)
+        def side(n: int) -> Callable[[int], Awaitable[httpx.Response]]:
+            async def send_pair(i: int) -> httpx.Response:
+                c = paired_call(2 * i + n, step, queries[i], run_id, inside=inside, outside=outside)
+                return await http.post(c.path, json=c.body, headers=c.headers)
 
-        await open_loop_at(schedule([(float(n), 1.0)]), dsc.MAX_IN_FLIGHT, one, span_s=float(n))
-    return got
+            return send_pair
+
+        return await paired_delta(side(0), side(1), pairs=PAIRED_CALLS, rate=1.0)
 
 
 def derived_scope(status: Mapping[str, Any]) -> Mapping[str, Any] | None:
@@ -2576,7 +2553,7 @@ def labelled_phase(
 
         window, paired = mix_window(run, step, float(PAIRED_CALLS * 2), reads, label_readers(run))
         judge_window(leg, window)
-        if why := paired_miss(paired):
+        if why := run_read_miss(paired):
             leg.miss(f"{step}: {why}")
         scopes = {
             ns: derived_scope(
@@ -2597,10 +2574,10 @@ def labelled_phase(
                 "shadow_rows": sum(held.values()),
                 "target_rows": sum(targets.values()),
                 "share": share_of(held, targets),
-                "inside_p95_ms": round(_pct(paired.inside, 0.95), 1),
-                "outside_p95_ms": round(_pct(paired.outside, 0.95), 1),
-                "added_p95_ms": paired.added_p95_ms() if paired.inside and paired.outside else None,
-                "paired_failed": paired.failed,
+                "inside_p95_ms": paired.p95_a_ms,
+                "outside_p95_ms": paired.p95_b_ms,
+                "added_p95_ms": paired.delta_ms if paired.judged else None,
+                "paired_errors": paired.errors_a + paired.errors_b,
                 "status_unlisted": unlisted_status,
                 **report,
             },

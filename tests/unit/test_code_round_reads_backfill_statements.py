@@ -1,7 +1,7 @@
-"""A backfill round reads its chunk rows, a refused path's rows and the reuse
-namespace's vectors once, and writes its buffer before a keyed read only when a
-buffered row carries one of the read's keys. The rows each file sees are the rows its
-own statements return."""
+"""A round reads a refused path's rows once, with them those of its paths no parser reads
+outside an edges-only round, and with a chunk model its chunk rows and the reuse namespace's
+vectors once. A round writes its buffer before a keyed read only when a buffered row carries
+one of the read's keys. The rows each file sees are the rows its own statements return."""
 
 from __future__ import annotations
 
@@ -10,9 +10,10 @@ from typing import Any
 
 import pytest
 
-from server.code.app.index.ingest import tombstone_file
+from server.code.app.index.ingest import ingest_file, tombstone_file
 from server.code.app.index.round_reads import RoundReads
 from server.settings import settings
+from tests.unit.code_fixtures import NODE_SCRIPT
 
 ORG, NS, MODEL, SOURCE_NS = "o", "n", "m", "trunk"
 PNG = b"\x89PNG\r\n\x1a\n\x00\x00"  # the denylist refuses a binary file before the parse
@@ -128,47 +129,93 @@ def _vector(content_hash: str, text: str) -> dict[str, Any]:
 SOURCES = {"a.py": b"X = 1\n", "b.py": b"Y = 2\n", "logo.png": PNG}
 
 
-def test_a_refused_path_is_tombstoned_from_the_rounds_reads() -> None:
+def _round_read_of(calls: list[str], method: str, path: str) -> bool:
+    """Whether a round read of `method` (one `*_for_paths` statement) named `path`."""
+    return any(c.startswith(f"{method}:") and path in c.split(":", 1)[1].split(",") for c in calls)
+
+
+@pytest.mark.parametrize("model", ["", MODEL])
+def test_a_refused_path_is_tombstoned_from_the_rounds_reads(model: str) -> None:
+    """The round reads a refused path's contract facts, registration facts and file row with
+    its other live rows, with a chunk model or without one (the commit pass), so its
+    tombstone sends no read of its own but, without a model, its chunk read."""
+
     async def go() -> tuple[_Repo, RoundReads]:
         repo = _Repo()
         reads = RoundReads(repo, ORG, NS)
-        await reads.prefetch(SOURCES, embedding_model=MODEL)
+        await reads.prefetch(SOURCES, embedding_model=model)
         await tombstone_file(reads, ORG, NS, path="logo.png", embedding_model=MODEL)
         return repo, reads
 
     repo, reads = asyncio.run(go())
-    # the refused path alone
-    assert "live_contracts_for_paths:logo.png" in repo.calls
-    assert "live_registrations_for_paths:logo.png" in repo.calls
+    for method in ("live_contracts_for_paths", "live_registrations_for_paths"):
+        assert _round_read_of(repo.calls, method, "logo.png")
     assert "live_files_for_paths:logo.png" in repo.calls
-    per_path = (
-        "live_chunks_for_path:",
-        "live_contracts_for_path:",
-        "live_registrations_for_path:",
-        "live_files_for_path:",
-    )
-    assert not [c for c in repo.calls if c.startswith(per_path)]
-    assert reads.misses == 0
+    per_path = [c for c in repo.calls if c.split(":")[0].endswith("_for_path")]
+    assert per_path == ([] if model else ["live_chunks_for_path:logo.png"])
 
 
-def test_the_refused_paths_contract_rows_join_those_the_round_holds() -> None:
-    """The refused paths' contract read adds to the rows `_read_live_rows` holds for the
-    parsed paths, so neither is read per path."""
-    held = [{"path": "a.py", "facet_kind": "pkg_import"}]
+class _NoChunks(_Repo):
+    async def live_chunks_for_path(
+        self, org: str, ns: str, path: str, model: str, **kw: Any
+    ) -> Any:
+        self.calls.append(f"live_chunks_for_path:{path}")
+        return []
+
+
+@pytest.mark.parametrize("model", ["", MODEL])
+def test_a_path_no_parser_reads_is_retired_from_the_rounds_reads(model: str) -> None:
+    """`ingest_file` retires a path no parser reads as it does a refused one
+    (`tombstone_file`). The round reads the path's contract facts, registration facts and
+    file row with its other live rows, and with a chunk model (the reconcile, a backfill)
+    its chunk index, so the retire of a path that holds no row sends no statement of its
+    own, but its chunk read in a round without a model (the commit pass, a first index)."""
+
+    async def go() -> tuple[_Repo, RoundReads, Any]:
+        repo = _NoChunks()
+        reads = RoundReads(repo, ORG, NS)
+        await reads.prefetch({**SOURCES, "bin/grep": NODE_SCRIPT}, embedding_model=model)
+        stats = await ingest_file(
+            reads,
+            ORG,
+            NS,
+            path="bin/grep",
+            source=NODE_SCRIPT,
+            commit_sha="c" * 40,
+            embedding_model=MODEL,
+            parsed=reads.parsed.get("bin/grep"),
+        )
+        await reads.flush()
+        return repo, reads, stats
+
+    repo, reads, stats = asyncio.run(go())
+    assert reads.parsed["bin/grep"] == (None, "") and stats.skipped
+    for method in (
+        "live_contracts_for_paths",
+        "live_registrations_for_paths",
+        "live_files_for_paths",
+    ):
+        assert _round_read_of(repo.calls, method, "bin/grep")
+    per_path = [c for c in repo.calls if c.split(":")[0].endswith("_for_path")]
+    assert per_path == ([] if model else ["live_chunks_for_path:bin/grep"])
+    assert repo.inserted == [] and reads.misses == 0
+
+
+def test_one_contract_read_serves_the_parsed_and_the_retired_paths() -> None:
+    """A round's contract read names its parsed contract paths, the paths its parse left out
+    and the paths no parser reads in one statement, and answers each path's read."""
+    sources = {"package.json": b'{"name": "x"}', "logo.png": PNG, "bin/grep": NODE_SCRIPT}
 
     async def go() -> tuple[_Repo, list[Any]]:
         repo = _Repo()
         reads = RoundReads(repo, ORG, NS)
-        reads.parsed, reads._contracts = {"a.py": None}, {"a.py": held}
-        await reads._prefetch_chunk_rows(
-            ["a.py", "logo.png"], MODEL, edges_only=False, reuse_from=""
-        )
-        return repo, [await reads.live_contracts_for_path(ORG, NS, p) for p in ("a.py", "logo.png")]
+        await reads.prefetch(sources, embedding_model=MODEL)
+        return repo, [await reads.live_contracts_for_path(ORG, NS, p) for p in sources]
 
     repo, answers = asyncio.run(go())
-    assert answers == [held, []]
-    assert "live_contracts_for_paths:logo.png" in repo.calls
-    assert not [c for c in repo.calls if c.startswith("live_contracts_for_path:")]
+    assert answers == [[], [], []]
+    contract_reads = [c for c in repo.calls if c.startswith("live_contracts_for_path")]
+    assert contract_reads == ["live_contracts_for_paths:bin/grep,logo.png,package.json"]
 
 
 def test_a_path_with_live_chunks_still_reads_them_to_tombstone() -> None:
@@ -206,6 +253,22 @@ def test_an_edges_only_round_reads_the_chunks_of_its_refused_paths_alone() -> No
     repo = asyncio.run(go())
     assert "live_chunk_index_for_paths:logo.png" in repo.calls
     assert not [c for c in repo.calls if c.startswith("embeddings_for_paths")]
+
+
+def test_an_edges_only_round_reads_no_file_row_for_a_path_no_parser_reads() -> None:
+    """An edges-only round (the backfill's edge pass) leaves a path no parser reads alone
+    and reads no file row for it."""
+
+    async def go() -> _Repo:
+        repo = _Repo()
+        reads = RoundReads(repo, ORG, NS)
+        sources = {**SOURCES, "bin/grep": NODE_SCRIPT}
+        await reads.prefetch(sources, embedding_model=MODEL, edges_only=True)
+        return repo
+
+    repo = asyncio.run(go())
+    assert "live_files_for_paths:logo.png" in repo.calls
+    assert not [c for c in repo.calls if c.startswith("live_files_for_paths") and "grep" in c]
 
 
 def test_new_files_copy_their_vectors_from_one_round_read() -> None:

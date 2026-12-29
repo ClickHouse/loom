@@ -356,8 +356,9 @@ def test_a_postgres_restore_runs_only_the_postgres_steps(scope_type: str, steps:
     assert ran == _names(steps) & replay.PG_STEPS
     # Every Postgres-only step of the scope: the namespace's own have no user axis (the
     # suites', the vector index state's, the unsent task events' and the allowlist's, each
-    # of which names user '-': `steps_pg.PG_NAMESPACE_ONLY`, and the source registry's), and
-    # a user's access heads, aliases and attestations no namespace axis.
+    # of which names user '-': `steps_pg.PG_NAMESPACE_ONLY`, the source registry's and the
+    # content directory's), and a user's access heads, aliases and attestations no namespace
+    # axis.
     namespace_only = {
         "pg_suites.delete",
         "pg_vector_state.delete",
@@ -366,6 +367,7 @@ def test_a_postgres_restore_runs_only_the_postgres_steps(scope_type: str, steps:
         "pg_knowledge_sources.retire",
         "pg_source_push.delete",
         "pg_knowledge_mirrors.forget",
+        "content_shards.drop",
     }
     other = namespace_only if scope_type == "user_id" else {*_ACCESS, *_ALIASES, *_PRINCIPALS}
     assert PG_ONLY_STEPS - other <= ran and "idempotency.delete" in ran
@@ -4307,9 +4309,10 @@ def test_a_postgres_replay_runs_the_name_rewrite_whatever_the_restored_row_marks
     order, rewrites, status = _postgres_replay_of(monkeypatch, marked=set(PG_ONLY_STEPS))
     assert status == "completed"
     ran = [n for n in order if n not in ("record", "bump")]
-    # The opt-out adder's step and the replay answers' are mixed ones no mark records
-    # either.
+    # The accountable rewrite, the opt-out adder's step and the replay answers' are mixed
+    # ones no mark records either.
     assert ran == [
+        "knowledge_sources.forget_accountable",
         "namespaces.forget_optout_adder",
         "idempotency.delete",
         "holds",

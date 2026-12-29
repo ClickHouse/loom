@@ -1,18 +1,9 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { IconButton } from "../components/IconButton";
 import { Tip } from "../components/ui/Tooltip";
-import {
-  loadHref,
-  loadPath,
-  readReviewCounts,
-  urlParam,
-  useStore,
-  viewHref,
-  type AdminBadges,
-  type View,
-} from "../lib/state";
+import { loadPath, readReviewCounts, useStore, viewHref, type AdminBadges, type View } from "../lib/state";
 import { countNewAgents, storedToken, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { memoryReadLimits } from "../lib/readScope";
 import { LABELLED_KIND, readReviewWork, reviewBadge, reviewBadgeLabel, settles } from "../api/reviewWork";
@@ -37,10 +28,6 @@ const AGENTS_EVERY_N_TICKS = 5;
 
 export interface NavItem {
   id: View;
-  /** Unique among the rail's items; `id` when absent. Two items may open one view. */
-  key?: string;
-  /** The address keys this item opens with (`navigate(id, { query })`). */
-  query?: Record<string, string>;
   /** Changes to its view's keys this item opens with (`navigate(id, { changes })`, a null
    *  drops the key); the view's other keys are kept. */
   changes?: Record<string, null>;
@@ -118,50 +105,24 @@ export const RAIL_GROUPS: NavGroup[] = [
   },
   {
     label: "Sources",
-    items: [
-      { id: "code", label: "Repositories", icon: "code", scope: "org" },
-      // The Library with its Sources panel open, for the namespace picked above.
-      {
-        id: "knowledge",
-        key: "document-sources",
-        label: "Document sources",
-        icon: "connect",
-        scope: "namespace",
-        query: { sources: "open" },
-      },
-    ],
+    items: [{ id: "code", label: "Repositories", icon: "code", scope: "org" }],
   },
 ];
 export const MAIN: NavItem[] = RAIL_GROUPS.flatMap((g) => g.items);
 
-/** Whether the Library's Sources panel is open, by the address. */
-const sourcesPanelOpen = () => urlParam("sources") === "open";
-
-/** Back and Forward, for `useSyncExternalStore`. */
-function onPopstate(redraw: () => void): () => void {
-  window.addEventListener("popstate", redraw);
-  return () => window.removeEventListener("popstate", redraw);
-}
-
-/** Whether `item` is the page in view. Documents and Document sources both open the
- *  Library: Document sources while its Sources panel is open (`?sources=open`), Documents
- *  otherwise. Memories stands for its section's other routes too. */
-export function railActive(item: NavItem, view: View | null, sourcesOpen: boolean): boolean {
+/** The Memories section shares a single entry across its views. */
+export function railActive(item: NavItem, view: View | null): boolean {
   if (item.id === "memories")
     return view === "memories" || view === "clean-up" || view === "recall" || view === "copy-rules";
-  return view === item.id && (view !== "knowledge" || !!item.query === sourcesOpen);
+  return view === item.id;
 }
 
-/** The address `item` opens, for a new tab and a copied link: with its query and the
- *  namespace when it has one. */
 export function railHref(item: NavItem): string {
-  return item.query ? loadHref(item.id, item.query) : loadPath(item.id);
+  return loadPath(item.id);
 }
 
-/** Opens `item`'s page: with its query when it has one, else with its changes applied
- *  and the rest of its view's keys kept. */
 export function openRailItem(item: NavItem): void {
-  useStore.getState().navigate(item.id, item.query ? { query: item.query } : { changes: item.changes });
+  useStore.getState().navigate(item.id, { changes: item.changes });
 }
 
 export const SETTINGS_ITEM: NavItem = { id: "setup", label: "Settings", icon: "gear", scope: "namespace" };
@@ -359,11 +320,6 @@ export function Sidebar() {
   const identity = useStore((s) => s.identity);
   const collapsed = useStore((s) => s.sidebarCollapsed);
   const toggleSidebar = useStore((s) => s.toggleSidebar);
-  // Which of the Library's two entries is current, read again on every navigation and on
-  // Back and Forward: useUrlParam's subscription, written out, since importing that module
-  // here adds 0.4 kB to the index chunk.
-  useStore((s) => s.navSeq);
-  const sourcesOpen = useSyncExternalStore(onPopstate, sourcesPanelOpen);
   const [adminOpen, setAdminOpen] = useState(isDrawerView(view));
   const adminDrawerId = useId();
   useEffect(() => {
@@ -589,9 +545,9 @@ export function Sidebar() {
             {!collapsed && <GroupLabel>{g.label}</GroupLabel>}
             {g.items.map((item) => (
               <NavBtn
-                key={item.key ?? item.id}
+                key={item.id}
                 item={item}
-                active={railActive(item, current, sourcesOpen)}
+                active={railActive(item, current)}
                 collapsed={collapsed}
                 onActivate={() => openRailItem(item)}
               />

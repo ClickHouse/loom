@@ -493,6 +493,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     # JVM base method under both member spellings
     await repo.members_of(ORG, NS, ["m::A"])
     await repo.parser_definitions(ORG, NS, qualified_names=["m::A.run", "m::A::run"])
+    await repo.symbol_definitions(ORG, NS, "m.run", file="m.py", limit=20)
     await repo.symbols_fuzzy(ORG, NS, "quo")
     await repo.symbols_fuzzy(ORG, NS, "quo", vote_only=True)
     await repo.symbols_by_ids(ORG, NS, ["s1"])
@@ -571,8 +572,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.gh_pr_head(ORG, NS, 1)
     # Whether a PR whose pull head the mirror still holds was merged after the head
     await repo.merged_past_head(ORG, NS, 1)
-    # The branch ledger's merged backports of one upstream PR
-    await repo.backport_prs_titled(ORG, NS, 1)
+    # The branch ledger's merged backports of upstream PRs: one statement for all numbers
+    await repo.backport_prs_titled(ORG, NS, [1, 2])
     await repo.symbol_names_present(ORG, NS, ["DB::IColumn::insert", "loadDataParts"])
     # The hunk-level presence read — the enclosing functions and
     # the chunks carrying one of the patch's lines, on the path range

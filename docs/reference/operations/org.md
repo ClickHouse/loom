@@ -469,6 +469,23 @@ Preview what applying a loom-ontology/1 file to the org's vocabulary would chang
 | `version` | `str \| None` | The starter planned, as name@version, when starter is sent; null for a document. |
 | `reach` | `Reach \| None` | Where the plan reaches, over every row; null when no row changes a term. |
 
+## `org.platform_grants`
+
+List the org's live platform grants.
+
+`POST /v1/org.platform_grants` · not served over MCP · role `org_admin` · idempotent · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org whose platform grants are listed: the caller's own. |
+| `limit` | `int` | `100` | The most grants answered, soonest expiry first; 1 to 500. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The org. |
+| `grants` | `list[PlatformGrantEntry]` | The live platform grants; `grants.revoke` ends one at once. |
+| `truncated` | `bool` | Whether more live grants exist than `limit` answered. |
+
 ## `org.register_ontology`
 
 Register an org term every namespace of the org inherits, or change one (status `tombstoned` retires it everywhere it is followed); a namespace may follow, copy or hide it.

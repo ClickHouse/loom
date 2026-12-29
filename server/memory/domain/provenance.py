@@ -4,7 +4,7 @@ Two columns on `loom.memory`, stamped by the server on every
 write and never taken from the request body:
 
 * `actor` — `human:<subject>` or `process:<subject>`, the kind decided by the
-  token (`memory.domain.trust.actor_for`), exactly as memory.verify already does.
+  token (`core.principals.actor_for`), exactly as memory.verify already does.
   A worker whose rows a read must tell from any caller's writes as its own kind
   (`worker:structured-profile`). Empty only when no auth context exists (dev mode,
   internal workers that pass no fallback).
@@ -63,6 +63,13 @@ def copied_of(*stored: str) -> str:
     was written in Loom, or there is none)."""
     copied = {copied_class(fenced_class(s)) for s in stored} - {""}
     return "imported" if "imported" in copied else "external" if copied else ""
+
+
+def copied_with(record_class: str, named: str) -> str:
+    """The copied class (`copied_of`) of the class a record stores (`record_class`) and of
+    the one an item served with that record's text names (`named`), where it names one:
+    an item's '' adds no class, where a stored '' is read as copied."""
+    return copied_of(record_class, *([named] if named else ()))
 
 
 def names_class(named: Any) -> bool:

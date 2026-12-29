@@ -1088,7 +1088,7 @@ async def check_recall(
             return Recall(probes, multiplier, recall, strict, PASSED)
         if multiplier < MAX_CODES_MULTIPLIER:
             multiplier = min(MAX_CODES_MULTIPLIER, multiplier * 2)
-        elif widens(cents, probes):
+        elif ivf.widens(cents, probes, thresholds.scan_rows(_CLASS)):
             probes = min(len(cents.ids), probes * 2)
         else:
             return Recall(probes, multiplier, recall, strict, vi.FAILED)
@@ -1163,21 +1163,6 @@ def kept_reference(held: object) -> tuple[list[copy_repo.Key], list[dict[copy_re
     except (KeyError, TypeError, ValueError):
         return [], []
     return keys, exact[: len(keys)]
-
-
-def widens(cents: ivf.Centroids, probes: int) -> bool:
-    """Whether twice the probes are more clusters that the clamp would not cut: the
-    fresh tier and the largest clusters of that many stay within the scan threshold.
-    Probes that cover every cluster a route takes already widen nothing: an emptied one
-    is read whatever the probes (`ivf.probe_ids`). A derived shadow's check asks it of
-    each clustered label set (`shadow_clusters.check_recall`)."""
-    empty = set(cents.empty)
-    routed = [int(c) for c in cents.ids if int(c) not in empty]
-    wider = min(len(routed), probes * 2)
-    if wider == min(len(routed), probes):
-        return False
-    largest = sorted((cents.sizes.get(c, 0) for c in routed), reverse=True)[:wider]
-    return cents.sizes.get(0, 0) + sum(largest) <= thresholds.scan_rows(_CLASS)
 
 
 async def _recall(

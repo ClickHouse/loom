@@ -775,9 +775,18 @@ describe("AssignedSourceEditDialog", () => {
 
     // Fails when moving a namespace source to the lists does not send `access: "mirrored"`
     // with its bound in seconds, keeps asking for changes alone, or reviews without the
-    // narrowing's sentence.
+    // narrowing's sentence, the grant subjects who lose reach and the decisions it keeps.
     it("moving a namespace source to the lists sends its access and bound and says what narrows", async () => {
-      serve({ preview: () => previewed({ switch: "narrow", copies: 2 }) });
+      serve({
+        preview: () =>
+          previewed({
+            switch: "narrow",
+            copies: 2,
+            losing_reach: ["group:eng", "person:ann"],
+            losing_reach_truncated: true,
+            decisions: { move: 2, retire: 0 },
+          }),
+      });
       open();
       await documents();
       const radio = screen.getByRole("radio", { name: MIRRORED });
@@ -799,6 +808,14 @@ describe("AssignedSourceEditDialog", () => {
         await screen.findByText(
           "Copies stop being shown to every reader now; each document is sent again with its list.",
         ),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText(
+          "Loses reach: group:eng, person:ann and others you cannot see. Each then reads only the items whose list names them.",
+        ),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("2 decisions that people confirmed, pinned or recorded an outcome for are kept."),
       ).toBeInTheDocument();
     });
 
@@ -836,7 +853,9 @@ describe("AssignedSourceEditDialog", () => {
       fireEvent.click(screen.getByRole("radio", { name: NO_RIGHTS }));
       fireEvent.click(button("Review"));
       expect(
-        await screen.findByText("12 copies become readable by every reader of this collection (3 grants)."),
+        await screen.findByText(
+          "12 copies become readable by every reader of this collection: 3 people through grants on it and the collections above it.",
+        ),
       ).toBeInTheDocument();
       fireEvent.click(button("Confirm"));
       await waitFor(() => expect(sent(PREVIEW)).toHaveLength(2));
@@ -853,7 +872,9 @@ describe("AssignedSourceEditDialog", () => {
         ),
       ).toBeInTheDocument();
       expect(
-        screen.getByText("12 copies become readable by every reader of this collection (4 grants)."),
+        screen.getByText(
+          "12 copies become readable by every reader of this collection: 4 people through grants on it and the collections above it.",
+        ),
       ).toBeInTheDocument();
       expect(onOpenChange).not.toHaveBeenCalledWith(false);
       fireEvent.click(button("Confirm"));
@@ -865,6 +886,32 @@ describe("AssignedSourceEditDialog", () => {
         upstream_rights: "none",
         preview_sha256: "2".repeat(64),
       });
+    });
+
+    // Fails when a widening's review leaves out what happens to the decisions mined from
+    // the copies, says a count of 0, or says it for a widening that moves and retires none.
+    it.each([
+      [
+        { move: 2, retire: 5 },
+        "2 decisions people confirmed move into the collection with their ids; 5 unreviewed decisions are removed and mined again from the collection's copies.",
+      ],
+      [
+        { move: 1, retire: 1 },
+        "1 decision a person confirmed moves into the collection with its id; 1 unreviewed decision is removed and mined again from the collection's copies.",
+      ],
+      [{ move: 0, retire: 3 }, "3 unreviewed decisions are removed and mined again from the collection's copies."],
+      [{ move: 2, retire: 0 }, "2 decisions people confirmed move into the collection with their ids."],
+      [{ move: 0, retire: 0 }, ""],
+    ])("a widening's review says which decisions move and which are mined again (%o)", async (decisions, line) => {
+      serve({ inspect: () => MIRRORED_DETAIL, preview: () => widened({ decisions }) });
+      open();
+      await documents();
+      fireEvent.click(screen.getByRole("radio", { name: EVERYONE_RADIO }));
+      fireEvent.click(screen.getByRole("radio", { name: NO_RIGHTS }));
+      fireEvent.click(button("Review"));
+      expect(await screen.findByText(/12 copies become readable/)).toBeInTheDocument();
+      if (line) expect(screen.getByText(line)).toBeInTheDocument();
+      else expect(screen.queryByText(/decisions? (people|a person) confirmed|mined again/)).toBeNull();
     });
 
     // Fails when a widening of a source whose provider restricts items saves without the

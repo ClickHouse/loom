@@ -38,6 +38,7 @@ from server.core.errors import (
     OverloadedError,
 )
 from server.core.hashing import sha256_document_text
+from server.core.principals import actor_for
 from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Limiter, op_class_for
 from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerClaimInput,
@@ -81,7 +82,6 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.sources import SUBJECT_SOURCES_MAX, SubjectSource
-from server.memory.domain import trust
 from server.memory.domain.labels import LabelSet
 from server.observability import ledger, metrics
 from server.observability.budget_shape import current_budget_shape
@@ -326,6 +326,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(service_accounts, "inheriting_creator", no_creator)
     # Under `fleet_at` and its cached form alike.
     monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state_cached", lambda m: fleet_state(None, m))
     monkeypatch.setattr(ratelimit, "get_limiter", lambda: fake.limiter)
     monkeypatch.setattr(turns, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)
@@ -1511,12 +1512,9 @@ def test_the_claim_lists_upstream_disabled_once_every_process_takes_it(world: _W
     """Fails when a claim lets a worker commit `upstream_disabled` while a live process
     of an older build, which refuses the code, may serve the commit, or never lets it
     once every process takes the code."""
-    from server.core import ttl_cache
-
     world.assign()
     assert "upstream_disabled" not in _claim().server_features
     world.fleet.add(domain.UPSTREAM_DISABLED_MIGRATION)
-    ttl_cache.clear_all()  # the fleet answer a process keeps
     assert _claim().server_features[-1] == "upstream_disabled"
 
 
@@ -2646,7 +2644,7 @@ def test_no_other_op_writes_as_the_sync_actor(world: _World, library: _Library) 
     # No token's subject maps to the sync's actor, whatever it is named.
     for subject in ("knowledge-source-sync", domain.SYNC_WORKER_ACTOR):
         for service in (True, False):
-            assert trust.actor_for(subject, is_service_account=service) != domain.SYNC_WORKER_ACTOR
+            assert actor_for(subject, is_service_account=service) != domain.SYNC_WORKER_ACTOR
 
 
 def test_an_inflating_payload_is_refused_at_the_bound(world: _World, library: _Library) -> None:
@@ -4117,11 +4115,8 @@ def test_a_report_outside_its_bounds_is_refused_without_its_values(world: _World
 def test_the_claim_lists_person_listing_once_every_process_reads_it(world: _World) -> None:
     """Fails when a claim lists `person_listing` while a process that refuses a report
     naming the word may run, or not once none does; a worker sends the word only then."""
-    from server.core import ttl_cache
-
     assert _claim().server_features == list(turns.WORKER_FEATURES)
     world.fleet.add(conformance.PERSON_LISTING_MIGRATION)
-    ttl_cache.clear_all()  # the fleet answer a process keeps
     assert _claim().server_features == [*turns.WORKER_FEATURES, "person_listing"]
 
 

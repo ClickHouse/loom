@@ -1,0 +1,16 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/v2/past_meetings/AcmeMeetingB0000000002==/participants",
+    "query": {
+      "page_size": "300"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"page_count\":1,\"page_size\":300,\"total_records\":1,\"next_page_token\":\"\",\"participants\":[{\"id\":\"u-acme-host\",\"name\":\"Acme Host\",\"user_email\":\"host@example.test\"}]}"
+  }
+}

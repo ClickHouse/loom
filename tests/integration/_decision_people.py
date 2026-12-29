@@ -21,6 +21,7 @@ from server.core.ch import get_client
 from server.llm.client import LLMResult
 from server.memory.domain import decision_extract as dx
 from tests.integration import _lineage
+from tests.unit._fleet import lowest_live
 
 NS = "decisions"
 AGENT = "claude-code"
@@ -45,11 +46,7 @@ def marks(monkeypatch: pytest.MonkeyPatch, *, on: bool = True) -> None:
     heartbeat, so the fleet read answers what the test sets."""
     from server.core import instances
 
-    async def state(ch: Any, migration: int) -> bool | None:
-        return True if on else None
-
-    monkeypatch.setattr(instances, "fleet_state", state)
-    instances._fleet.clear()
+    lowest_live(monkeypatch, instances.schema_version() if on else None)
 
 
 class EvidenceModel:

@@ -292,9 +292,10 @@ def _words(text: str) -> frozenset[str]:
 
 
 def _recent_scope(org: str, code_ns: str) -> tuple[str, str, str]:
-    from server.auth.context import current_caller
+    """The key of the caller's remembered answers, by who it is in `org` (`caller_in`)."""
+    from server.auth.context import caller_in
 
-    return org, current_caller()[0], code_ns
+    return org, caller_in(org), code_ns
 
 
 def _scope_key(org: str, namespace: str) -> str | None:

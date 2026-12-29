@@ -31,8 +31,10 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from server.core import pg_registry
+from server.core.ch import decision_reads, sequential_reads
+from server.core.ch_params import chunks
 from server.core.naming import SENTINEL, is_anonymous_user, session_spellings, shadow_name_sql
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.transcript_rows import (
     EVENT_SOURCE_TRACE,
@@ -777,6 +779,52 @@ async def asserted_versions(
     return Asserted(out, undos, kept)
 
 
+# A pair without two distinct, nonempty keys has no exception. One side can be too
+# young or pinned, or simply outside this preview. Read only its ID and hash.
+_SESSION_PEERS_SQL = """
+    SELECT toString(links.source_id) AS source_id, toString(m.memory_id) AS peer_id,
+           toString(m.content_sha256) AS peer_hash
+    FROM loom.memory AS m FINAL
+    INNER JOIN (
+        SELECT DISTINCT memory_id AS source_id, memory_key, arrayJoin(conflict_with) AS other_id
+        FROM loom.memory_versions
+        PREWHERE org = {org:String} AND namespace = {ns:String}
+        WHERE memory_id IN {ids:Array(UUID)}
+          AND status IN ('active','conflicted') AND requires_review = 0
+          AND notEmpty(conflict_with)
+    ) AS links ON links.other_id = m.memory_id
+    WHERE m.org = {org:String} AND m.namespace = {ns:String}
+      AND m.status IN ('active','conflicted') AND m.requires_review = 0
+      AND m.tombstoned_at IS NULL AND m.redacted_at IS NULL
+      AND links.source_id != m.memory_id
+      AND (links.memory_key = m.memory_key OR links.memory_key = '' OR m.memory_key = '')
+    """
+
+
+async def kept_session_ids(
+    org: str, namespace: str, hashes: Mapping[str, str], *, ch: _CHClient
+) -> set[str]:
+    """Candidates with a settled comparison that has no key exception.
+    As in the resolver, both statements must still stand."""
+    with sequential_reads(), decision_reads():
+        peers = await query_all_sliced(
+            ch, _SESSION_PEERS_SQL, {"org": org, "ns": namespace, "ids": list(hashes)}, "ids"
+        )
+        # Keep a pair in the same read, even across a parameter boundary.
+        pairs = [
+            ((row["source_id"], hashes[row["source_id"]]), (row["peer_id"], row["peer_hash"]))
+            for row in peers
+        ]
+        kept: set[str] = set()
+        for batch in chunks(pairs):
+            claims = dict(claim for pair in batch for claim in pair)
+            history = await asserted_versions(
+                org, namespace, list(claims.items()), sessions=list(claims), ch=ch
+            )
+            kept.update(a for (a, _), (b, _) in batch if (a, b) in history.kept)
+        return kept
+
+
 __all__ = [
     "ERASING_ORGS_SQL",
     "JUDGED_MARK",
@@ -789,6 +837,7 @@ __all__ = [
     "dead_flags",
     "erasing_orgs",
     "event_flags",
+    "kept_session_ids",
     "key_identity",
     "owed_rows",
     "protected_ids",

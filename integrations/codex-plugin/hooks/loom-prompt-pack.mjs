@@ -117,6 +117,7 @@ import {
   checkPointer,
   codeLookup,
   editPointer,
+  definitionPathPointer,
   requestsRecheck,
   lookupBody,
   packPayload,
@@ -202,6 +203,7 @@ function renderLookup(lookup, body, response, repo, token) {
   if (!response || response.abstain || response.ambiguous) return "";
   if (lookup.op === "code.edit_context") {
     if (lookup.localRead) return editPointer(lookup.name, response, token);
+    if (lookup.definitions) return definitionPathPointer(lookup, response, token);
     const flow = response.flow;
     if (flow?.status !== "found" || !Array.isArray(flow.hops) || !flow.hops.length) return "";
     const first = flow.hops[0];

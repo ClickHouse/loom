@@ -204,7 +204,15 @@ message timestamp. It is the first view of a "Saved" panel; the search
 narrows it once the user types. `conversation.saved_status` (viewer) takes one
 `conversation_id` and up to 500 `message_ids` and answers which of them this user has
 saved, so a client draws every message's saved state when it opens a conversation in
-one call.
+one call. Both read inside the caller's
+[session reach](../architecture/security.md#session-reach), as the search does: where
+only the caller's own sessions are read, all three answer only from the saved turns the
+caller wrote. A saved turn outside that reach stays stored:
+`conversation.unsave_message` still withdraws it by its message id, and an erasure by
+user removes it. A save of a turn outside that reach (another writer's, or one with no
+writer) flags it for the user and leaves its writer as stored, so it answers `indexed`
+true (`duplicate` when the turn is already saved) while the caller's listing, status and
+search still leave the turn out.
 
 `conversation.unsave_message` (writer) withdraws a saved message from its owner's
 search. Where the namespace records transcripts, the turn stays in the transcript with

@@ -175,7 +175,7 @@ class ScopeFacts:
     pending_build: PendingBuild | None = None
     # A set of `ivf` would serve the scope: its class serves `ivf`, and a set writes the
     # scope (not `READ_ONLY`): a namespace's whole one, a memory scope or the documents
-    # scope `derived`.
+    # or memory scope `derived`.
     ivf_settable: bool = False
     # Why a set of `ivf` is refused for the scope now; None when it is not.
     ivf_refused: GraphRefusal | None = None

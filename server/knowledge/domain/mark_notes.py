@@ -23,6 +23,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.core.invisible_chars import json_literal
+from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.domain import marks as marks_domain
 from server.knowledge.domain.decision_links import DECISIONS_MAX, ChangeKind, parse_ref
@@ -30,7 +31,7 @@ from server.knowledge.domain.document_links import UNVERIFIED
 from server.knowledge.domain.frontmatter import MULTILINE, PROPERTY
 from server.knowledge.domain.sections import ALT_SEPARATOR
 from server.knowledge.domain.sources import SOURCE_METADATA_OWNERS
-from server.memory.domain import code_change, prompt_fence, review_policy, trust
+from server.memory.domain import code_change, prompt_fence, review_policy
 from server.memory.domain.decision_schema import Stage
 
 if TYPE_CHECKING:
@@ -899,13 +900,26 @@ REFUSALS: dict[str, str] = {
         "in the dashboard (Add a source, then a worker subject's connection, then Mailbox or "
         "list archive) for a new one. Tell the user."
     ),
-    # The same, acknowledging what a source read by its whole collection exposes, or
-    # declaring a worker source's upstream rights.
+    # The same, acknowledging what a source read by its whole collection exposes.
     "acknowledgement_person_only": (
         "Only a person admin acknowledges what a source read by its whole collection "
         "exposes, over HTTP: Renew on the source card in the dashboard (Library, Sources, "
         "the source's Access section), or `loom call knowledge.source.update` with "
         "dry_run=true, then the same call with collection_wide_ack=<ack_hash>. Tell the user."
+    ),
+    # The same, declaring a worker source's upstream rights.
+    "declaration_person_only": (
+        "Only a person admin makes this declaration of a worker source's upstream rights, "
+        "over HTTP: the source's Edit assignment in the dashboard (Library, Sources), or "
+        "`loom knowledge source update --namespace <ns> --name <source> --upstream-rights "
+        "<value>`. Tell the user."
+    ),
+    # The same, consolidating duplicate registrations of one upstream.
+    "consolidation_person_only": (
+        "Only a person org admin consolidates registrations of one upstream, over HTTP: "
+        "Consolidate on Health, Sources, Duplicates in the dashboard, or `loom call "
+        "knowledge.source.consolidate` with dry_run=true, then the same call with "
+        "dry_run=false and its preview_sha256. Tell the user."
     ),
     # The same, publishing or rejecting a document draft.
     "draft_person_only": (
@@ -1073,8 +1087,8 @@ def actor_label(actor: str) -> str:
     if actor.startswith(_WORKER_PREFIX):
         return TEMPLATES["actor.worker"].format(name=actor.removeprefix(_WORKER_PREFIX))
     if review_policy.is_person(actor):
-        return TEMPLATES["actor.person"].format(name=actor.removeprefix(trust.HUMAN_PREFIX))
-    return TEMPLATES["actor.agent"].format(name=actor.removeprefix(trust.PROCESS_PREFIX))
+        return TEMPLATES["actor.person"].format(name=actor.removeprefix(HUMAN_PREFIX))
+    return TEMPLATES["actor.agent"].format(name=actor.removeprefix(PROCESS_PREFIX))
 
 
 def written_when(at: datetime | None) -> str:

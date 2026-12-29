@@ -40,6 +40,7 @@ from server.core.ch_params import (
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.naming import shadow_of
+from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.preflight import ACCESS_DENIED, lacks
 from server.core.state_keys import org_parts, scope_of
@@ -102,7 +103,6 @@ from server.erasure.store.predicates import (
     UID,
     USER_SUMMARY_IDS,
     memory_act,
-    names_user,
     resolver_pattern,
     table_session_pred,
 )
@@ -139,7 +139,7 @@ from server.memory.domain.entity_identity import PERSON_KINDS
 from server.memory.domain.link_suggestions import JOBS_TABLE, REJECTIONS_TABLE
 from server.memory.domain.link_suggestions import TABLE as SUGGESTIONS_TABLE
 from server.memory.domain.refusals import CAPTURE_SKEW_S
-from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
+from server.memory.domain.trust import names_user
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
 from server.observability.event_args import (
     _MAX_IDENT_CHARS,
@@ -258,8 +258,9 @@ async def delete_working_memory_by_user(
 # that `UNPLACED_ROW_KEYS` does not class as a measurement, a count, a flag, a mode or a
 # fixed word; a text key (a digest and a length); and the names of the last three of the
 # four sets below. Each stands under its own name and under the result prefix. The entry
-# under `source_id`, the first set, stays as written, whatever the call sent there: the
-# cost reports and a source's spend group by it. A key that leaves `IDENTIFIER_KEYS` or
+# under `source_id`, the first set, is the ledger's own, the source a request proved or a
+# worker pass ran for, never an argument of the call, and stays as written: the cost
+# reports and a source's spend group by it. A key that leaves `IDENTIFIER_KEYS` or
 # `TEXT_KEYS` leaves this list, and an entry derived from an answer or the request's work,
 # or one the ledger adds itself, is kept unless one of the sets names it.
 _ARGS_KEPT = frozenset({"source_id"})
@@ -293,8 +294,6 @@ _EVENT_REFS_SCRUB = (
     f"args = mapApply((k, v) -> (k, if(k IN ({_ARGS_SCRUB_IN}) AND v != '', "
     f"'{ERASED}', v)), args)"
 )
-# One UPDATE: the identity column and what the row pointed at.
-EVENTS_SCRUB_MUTATION = f"UPDATE user_id = '{ERASED}', {_EVENT_REFS_SCRUB}"
 # The entries that hold a user by value, on the request side and the result side.
 _ARGS_USER = frozenset({"subject", "read_user_id"})
 ARGS_USER_KEYS: tuple[str, ...] = tuple(

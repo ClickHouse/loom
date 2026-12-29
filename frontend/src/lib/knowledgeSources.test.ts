@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   addedNotMined,
-  MIRRORED_NOT_MINED,
+  addedPerItem,
+  minesPerItem,
   ROLLING_NOT_MINED,
   takesUnfurl,
   unfurlCountsLine,
@@ -141,6 +142,7 @@ import {
   unshareFields,
   unshareLine,
   unshareSeconds,
+  underWindow,
   type KnowledgeSourceTranscription,
   windowDaysProblem,
   windowLine,
@@ -1382,23 +1384,50 @@ describe("the comments choice", () => {
 describe("a new source never mined", () => {
   const on = { ...emptySourceForm(), name: "src", credential: "{}", mineDecisions: "on" as const };
 
-  it("is rolling, or kept for its channels' or teams' members or its meetings' attendees", () => {
-    expect(addedNotMined({ ...on, kind: "gdrive" })).toBe(ROLLING_NOT_MINED);
+  it("is rolling with copies that each have their own readers alone", () => {
+    expect(addedNotMined({ ...on, kind: "gdrive" })).toBe("");
+    expect(addedNotMined({ ...on, kind: "gdrive", access: "namespace" })).toBe("");
+    expect(addedNotMined({ ...on, kind: "gdrive", access: "mirrored" })).toBe(ROLLING_NOT_MINED);
+    expect(addedNotMined({ ...on, kind: "gdrive", access: "observed" })).toBe(ROLLING_NOT_MINED);
     expect(addedNotMined({ ...on, kind: "notion" })).toBe("");
-    expect(addedNotMined({ ...on, kind: "slack", privateChannels: "members" })).toBe(MIRRORED_NOT_MINED);
-    expect(addedNotMined({ ...on, kind: "slack", privateChannels: "namespace" })).toBe("");
-    const teams = { ...on, kind: "linear" as const, linearScope: "teams" as const };
-    expect(addedNotMined({ ...teams, privateTeams: "members" })).toBe(MIRRORED_NOT_MINED);
-    expect(addedNotMined({ ...teams, privateTeams: "namespace" })).toBe("");
-    expect(addedNotMined({ ...on, kind: "recording", audience: "participants" })).toBe(MIRRORED_NOT_MINED);
-    expect(addedNotMined({ ...on, kind: "recording", audience: "namespace" })).toBe("");
+    expect(addedNotMined({ ...on, kind: "notion", access: "mirrored" })).toBe("");
+    expect(addedNotMined({ ...on, kind: "slack", privateChannels: "members" })).toBe("");
+    expect(addedNotMined({ ...on, kind: "recording", audience: "participants" })).toBe("");
   });
 
-  it("sends no mining switch, whatever was chosen", () => {
+  it("is read per item when kept for its channels' or teams' members or its meetings' attendees", () => {
+    expect(addedPerItem({ ...on, kind: "slack", privateChannels: "members" })).toBe(true);
+    expect(addedPerItem({ ...on, kind: "slack", privateChannels: "namespace" })).toBe(false);
+    const teams = { ...on, kind: "linear" as const, linearScope: "teams" as const };
+    expect(addedPerItem({ ...teams, privateTeams: "members" })).toBe(true);
+    expect(addedPerItem({ ...teams, privateTeams: "namespace" })).toBe(false);
+    expect(addedPerItem({ ...on, kind: "recording", audience: "participants" })).toBe(true);
+    expect(addedPerItem({ ...on, kind: "recording", audience: "namespace" })).toBe(false);
+  });
+
+  it("is read per item when its Who reads pick is mirrored or observed", () => {
+    expect(addedPerItem({ ...on, kind: "notion", access: "observed" })).toBe(true);
+    expect(addedPerItem({ ...on, kind: "notion", access: "mirrored" })).toBe(true);
+    expect(addedPerItem({ ...on, kind: "notion", access: "namespace" })).toBe(false);
+    expect(addedPerItem({ ...on, kind: "notion", access: "" })).toBe(false);
+  });
+
+  it("sends the mining switch chosen, a per-item source's too, and none for a rolling one left off or kept per item", () => {
     const sent = (f: SourceForm) => sourceAddBody("acme", "eng", f, true);
-    expect(sent({ ...on, kind: "slack", privateChannels: "members" })).not.toHaveProperty("mine_decisions");
+    expect(sent({ ...on, kind: "slack", privateChannels: "members" })).toHaveProperty("mine_decisions", true);
     expect(sent({ ...on, kind: "slack", privateChannels: "namespace" })).toHaveProperty("mine_decisions", true);
-    expect(sent({ ...on, kind: "recording", audience: "participants" })).not.toHaveProperty("mine_decisions");
+    expect(sent({ ...on, kind: "recording", audience: "participants" })).toHaveProperty("mine_decisions", true);
+    expect(sent({ ...on, kind: "gdrive" })).not.toHaveProperty("mine_decisions");
+    const perItem = { ...on, kind: "gdrive" as const, access: "mirrored", mineRolling: true };
+    expect(sent(perItem)).not.toHaveProperty("mine_decisions");
+  });
+
+  it("mines per item for a mirrored or observed source that is no connected account", () => {
+    expect(minesPerItem({ access: "mirrored", credential_mode: "shared" })).toBe(true);
+    expect(minesPerItem({ access: "observed", credential_mode: "shared" })).toBe(true);
+    expect(minesPerItem({ access: "mirrored", credential_mode: "crawl" })).toBe(true);
+    expect(minesPerItem({ access: "mirrored", credential_mode: "connected" })).toBe(false);
+    expect(minesPerItem({ access: "namespace", credential_mode: "shared" })).toBe(false);
   });
 });
 
@@ -1409,6 +1438,28 @@ describe("a rolling Drive source", () => {
     expect(isRolling({ kind: "gdrive" })).toBe(true);
     expect(isRolling({ kind: "gdrive", worker_subject: "sa:reader" })).toBe(false);
     expect(isRolling({ kind: "notion" })).toBe(false);
+  });
+
+  it("is under its window unless an attested source sets none", () => {
+    const attested = "2026-01-05T00:00:00+00:00";
+    expect(underWindow({ kind: "gdrive" })).toBe(true);
+    expect(underWindow({ kind: "gdrive", terms_attested_at: attested })).toBe(false);
+    expect(underWindow({ kind: "gdrive", terms_attested_at: attested, kind_options: { rolling_days: 90 } })).toBe(true);
+    expect(underWindow({ kind: "gdrive", worker_subject: "sa:reader" })).toBe(false);
+    expect(underWindow({ kind: "notion" })).toBe(false);
+  });
+
+  // The server mines a rolling source only when the add sends mining on: it takes no
+  // default, whatever another source's choice reads.
+  it("sends mining on an add only when its own switch is on", () => {
+    const drive = { ...emptySourceForm(), name: "decks", folders: FOLDER, credential: "{}" };
+    expect(sourceAddBody("o", "n", drive, true)).not.toHaveProperty("mine_decisions");
+    expect(sourceAddBody("o", "n", { ...drive, mineDecisions: "on" }, true)).not.toHaveProperty("mine_decisions");
+    expect(sourceAddBody("o", "n", { ...drive, mineRolling: true }, true)).toMatchObject({ mine_decisions: true });
+    const notion = { ...drive, kind: "notion" as const, pages: PAGE };
+    expect(sourceAddBody("o", "n", notion, true)).not.toHaveProperty("mine_decisions");
+    expect(sourceAddBody("o", "n", { ...notion, mineRolling: true }, true)).not.toHaveProperty("mine_decisions");
+    expect(sourceAddBody("o", "n", { ...notion, mineDecisions: "off" }, true)).toMatchObject({ mine_decisions: false });
   });
 
   it("answers its window only where the server states it", () => {

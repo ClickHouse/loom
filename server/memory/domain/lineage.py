@@ -8,14 +8,15 @@ import hashlib
 import json
 import re
 import unicodedata
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, Protocol
 
 from server.code.domain.run_links import PR_NUMBER_MAX
+from server.core.datetimes import UNIX_EPOCH
 from server.knowledge.domain.discussion import discussion_kind
-from server.knowledge.domain.removals import PRIVACY_CAUSES
+from server.knowledge.domain.removals import PRIVACY_CAUSES, TERMS_CAUSES
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.domain import trust
@@ -97,6 +98,11 @@ REMOVAL_CAUSES: Final = (
 )
 # The frozen reason of a row a person restored while one of its documents is gone (R7).
 RESTORED: Final = "restored"
+# The provider's terms cause a rolling copy's window stamps (`removals.TERMS_CAUSES`). The
+# rolling leg finds a decision resting on such a copy by its edges, so the extractor's
+# retire step stamps them `retired` with it rather than drop them, and the cascade purges
+# what rests on the copy.
+WINDOW_CAUSE: Final = "rolling_expired"
 KEPT_BY: Final = ("pinned", "attested", "edited", "outcome", RESTORED)
 # The cause an erasure step stamps on an edge holding text of an erased document; no
 # extractor write or backfill replaces it.
@@ -197,6 +203,15 @@ class LineageEdge:
     def address(self) -> tuple[str, str]:
         """The cited document: (doc_namespace, source_uri)."""
         return (self.doc_namespace, self.source_uri)
+
+    @property
+    def first_written_at(self) -> datetime | None:
+        """When the edge at its address was first written, or a little before: a version
+        is its first writer's clock in nanoseconds (the backfill's is that of the read that
+        found the edge missing), which a rewrite raises by one and an erasure stamp by a
+        second, so a state change, which moves `changed_at`, leaves it. None for an edge not
+        read from the store."""
+        return UNIX_EPOCH + timedelta(microseconds=self.version // 1_000) if self.version else None
 
 
 def origin_of(md: Mapping[str, Any], *, widened: bool) -> str:
@@ -374,9 +389,10 @@ def deleted_by_principal(edge: _EdgeOfRow, memory_id: str, tombstoned: bool, tra
     """Whether a key's newest version (its `memory_id`, whether it is a tombstone, its
     `source_trace`) is a principal's delete of the row `edge` names. A tombstone carries
     the deleted row's own actor, so the edge and the trace tell who deleted it: the
-    extractor's own retire drops the row's edge before its tombstone, the cascade turns it
-    `retired` or stamps its tombstone `decision_cascade:`, and the decision purge blanks
-    its address. A `live` edge naming the row under any other tombstone is memory.delete,
+    extractor's own retire drops the row's edge before its tombstone (or turns it
+    `retired` with `WINDOW_CAUSE` for a row resting on a rolling copy), the cascade turns
+    it `retired` or stamps its tombstone `decision_cascade:`, and the decision purge
+    blanks its address. A `live` edge naming the row under any other tombstone is memory.delete,
     memory.apply, memory.move or a blacklist sweep."""
     return (
         tombstoned
@@ -517,7 +533,8 @@ class HeadView:
     DECIDABLE_STATUSES; `rejected`: not tombstoned and `rejected`; neither (and not
     tombstoned): a standing `superseded` or `duplicate` row. `memory_id` names the own
     edges; `other_writer` is another identity's live record of the key, read only for a
-    revive."""
+    revive; `windowed`: the row carries a mined decision's window tag
+    (`decision_schema.WINDOW_TAG`), so its text rests on a rolling copy."""
 
     served: bool
     tombstoned: bool
@@ -526,6 +543,7 @@ class HeadView:
     version: int
     memory_id: str
     other_writer: bool = False
+    windowed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -546,8 +564,9 @@ class EdgeView:
 
 @dataclass(frozen=True, slots=True)
 class Verdict:
-    """What the cascade does to one key. `memory_write` False only for a retire that
-    finishes one stopped between its tombstone and its edge write."""
+    """What the cascade does to one key. `memory_write` False only for a retire whose
+    tombstone is in: one stopped between its tombstone and its edge write (R5), or a
+    person's delete of a row resting on a rolling copy (R4w)."""
 
     action: Action
     cause: str = ""
@@ -580,20 +599,27 @@ def _earlier_marked(e: EdgeView) -> bool:
     return e.cause in PRIVACY_CAUSES or _gone_privacy(e)
 
 
-def privacy_cause(own: Sequence[EdgeView], earlier: Sequence[EdgeView]) -> str:
-    """The privacy cause behind P or M: an own gone document's, an own edge's mark, then
-    an earlier edge's mark or its document's; '' when none."""
+def _privacy_causes(own: Sequence[EdgeView], earlier: Sequence[EdgeView]) -> Iterator[str]:
+    """Every privacy cause behind P or M: each own gone document's and own edge's mark,
+    then each earlier edge's mark and its document's."""
     for e in own:
         if _gone_privacy(e):
-            return e.doc_cause
+            yield e.doc_cause
         if privacy_marked(e):
-            return e.cause
+            yield e.cause
     for e in earlier:
         if e.cause in PRIVACY_CAUSES:
-            return e.cause
+            yield e.cause
         if _gone_privacy(e):
-            return e.doc_cause
-    return ""
+            yield e.doc_cause
+
+
+def privacy_cause(own: Sequence[EdgeView], earlier: Sequence[EdgeView]) -> str:
+    """The privacy cause behind P or M: a provider's terms (`TERMS_CAUSES`) when any edge
+    carries one, which keep no row and purge what was derived from it first, whatever
+    other cause stands beside it; else the first of `_privacy_causes`; '' when none."""
+    causes = list(_privacy_causes(own, earlier))
+    return ([c for c in causes if c in TERMS_CAUSES] or causes or [""])[0]
 
 
 def decide(
@@ -619,7 +645,9 @@ def decide(
         return _tombstoned(head, own, gone=gone, live=live, p=p, m=m, cause=removed, now=now)
     if not head.served:  # a standing superseded or duplicate row
         return _standing(head, own, gone=gone, live=live, p=p, m=m, cause=removed)
-    return _served(own, frozen, gone=gone, live=live, p=p, m=m, cause=removed)
+    return _served(
+        own, frozen, gone=gone, live=live, p=p, m=m, cause=removed, terms=private in TERMS_CAUSES
+    )
 
 
 def _judge(head: HeadView | None, own: Sequence[EdgeView]) -> Verdict:
@@ -651,7 +679,9 @@ def _tombstoned(
     cause: str,
     now: datetime,
 ) -> Verdict:
-    """R2p-R5: a tombstoned head."""
+    """R2p-R5: a tombstoned head. Under R4 a row resting on a rolling copy (`windowed`)
+    keeps its own edges, `retired` (R4w), for the rolling leg to stamp when the copy's
+    range comes due, under the legal holds it honours; R2p then purges it."""
     if m:
         return Verdict("delete", cause)  # R2p
     cascade = is_cascade(head.trace) and not is_cascade_privacy(head.trace)
@@ -670,6 +700,10 @@ def _tombstoned(
     if gone and p and any(e.state in ("retired", "kept", "live") for e in own):
         return Verdict("delete", cause)  # R3p
     if not is_cascade(head.trace):
+        if head.windowed and any(e.state == "live" for e in own):
+            # R4w: dropped, the edges would leave the versions holding the copy's text with
+            # nothing the rolling leg stamps when the copy's range comes due
+            return Verdict("retire", cause, memory_write=False)
         return Verdict("drop")  # R4
     if gone and any(e.state == "live" for e in own):
         return Verdict("retire", cause, memory_write=False)  # R5
@@ -703,17 +737,20 @@ def _served(
     p: bool,
     m: bool,
     cause: str,
+    terms: bool = False,
 ) -> Verdict:
     """R7-R13: a served head. A person's restore freezes the row only while an own
     document is gone: once every one is live the row answers to them again, so R11
-    releases its edges, or under the mark R9 purges it."""
-    if gone and any(e.state == "retired" for e in own):
+    releases its edges, or under the mark R9 purges it. Under a provider's terms
+    (`terms`) neither keep applies: the terms bound every row the source's text produced,
+    so a row a person restored, confirmed or pinned is purged too."""
+    if not terms and gone and any(e.state == "retired" for e in own):
         return Verdict("keep", cause, RESTORED)  # R7: a person restored the row
     if frozen == RESTORED and live:
         frozen = ""
-    if frozen and (gone or m):
+    if not terms and frozen and (gone or m):
         return Verdict("keep", cause, frozen)  # R8
-    if not frozen and ((gone and p) or m):
+    if (not frozen or terms) and ((gone and p) or m):
         return Verdict("delete", cause)  # R9
     if gone:
         return Verdict("retire", cause)  # R10

@@ -139,8 +139,6 @@ server/code/app/search/priors.py::_BOOST_HALF_LIFE_DAYS
 server/code/app/search/priors.py::_STEM_BOOST_CAP
 server/code/app/search/rerank.py::_PAGE_RESERVE_MS
 server/code/app/search/rerank.py::_RERANK_MIN_MS
-server/code/app/search/shared.py::_SETTLE_POLLS
-server/code/app/search/shared.py::_SETTLE_WAIT_S
 server/code/app/search/shared.py::_SETTLE_WINDOW_S
 server/code/app/search/track.py::_TRACK_MAX_FILES
 server/code/app/search_fanout.py::MAX_NAMESPACES
