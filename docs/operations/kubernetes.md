@@ -289,7 +289,7 @@ corrects it: size `minReplicas` for the load a rollback must carry.
 
 The workers lease moves when its holder stops: within seconds on a graceful stop, and
 within the 30 s lease TTL when a pod or node dies. Every pod is labelled
-`deploy:k8s:<pod>`, so a new leader runs each worker when its last pass's interval ends,
+`deploy:k8s:<pod>`, so a new leader takes each worker's due time from its last pass,
 whichever pod ran it, rather than starting that wait again; a sharded worker on a workers
 pod counts from that pod's own last pass when it has one ([first pass after a
 restart](../reference/workers.md#how-workers-run)).

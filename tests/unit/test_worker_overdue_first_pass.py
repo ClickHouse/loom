@@ -316,9 +316,9 @@ def test_the_last_pass_read_answers_the_newest_pass_and_how_it_ended() -> None:
     def last(worker: str, host: str = "") -> tuple[str, ...]:
         params = {"worker": worker, "family": "deploy:workers:", "host": host}
         (row,) = run(setup, status_store.LAST_PASSES_SQL, params)
-        host = ("host_finished", "host_status", "host_trigger")
-        family = ("finished", "last_status", "last_trigger", "succeeded")
-        return tuple(row[c] for c in host + family)
+        host_columns = ("host_finished", "host_status", "host_trigger")
+        family_columns = ("finished", "last_status", "last_trigger", "succeeded")
+        return tuple(row[c] for c in host_columns + family_columns)
 
     ten, nine, eight = (f"2026-03-02 {h}:00:00.000" for h in ("10", "09", "08"))
     family = (ten, "cancelled", "rerun", eight)
