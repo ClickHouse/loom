@@ -2226,32 +2226,38 @@ neither the decision nor the row. The check runs as private work, so a refusal a
 nothing to the answer's `Server-Timing`, and the answer is marked as one that read a
 mirror only when a row it answers names an item or carries a label set its scope reads
 through items (`audit_label.answered`): a row the check admits that the page reads past
-and does not answer marks nothing. A check that fails admits none. A build that does not
-read `items` judges the entry by its columns, which no label scope admits, and so serves
-the row to nobody. An entry that cannot be read serves the row to nobody, and a scope that
-cannot be loaded fails the call. A request with no caller reads the plain filter, so it is
-served no row whose entry names a shadow. A row left out takes no place: a page of
-`audit.list`, `memory.auto_retirements` or an `erasure.export` audit section and a
-snapshot's audit tail read on past the rows they leave out until they hold their size, so
-neither their count nor their end counts those rows, the cursor of the next page is
-sealed, so it holds no time or request id of a row left out, and the reads run as private
-work, so no `Server-Timing` part counts them; only the page's time grows with the rows it
-reads past.
+and does not answer marks nothing. The decisions of each mirror are checked apart, and a
+check that fails admits none of its mirror's; one that could not verify its answer also
+marks the answer the server's, since a row it leaves out may be one the caller is served.
+A build that does not read `items` judges the entry by its columns, which no label scope
+admits, and so serves the row to nobody. An entry that cannot be read serves the row to
+nobody, and a scope that cannot be loaded fails the call. A request with no caller reads
+the plain filter, so it is served no row whose entry names a shadow. A row left out takes
+no place: a page of `audit.list`, `memory.auto_retirements` or an `erasure.export` audit
+section and a snapshot's audit tail read on past the rows they leave out until they hold
+their size, so neither their count nor their end counts those rows, the cursor of the next
+page is sealed, so it holds no time or request id of a row left out, and the reads run as
+private work, so no `Server-Timing` part counts them; only the page's time grows with the
+rows it reads past.
 
 What the filter leaves on the request is that of the rows the page answers
 (`audit_pages.decided`, `audit_label.answered`). The label scopes it takes are noted for
-the run's record of its reads and a snapshot's per-item entry by the answer. A mark of a
-read of a mirror its checks make holds only while it runs
-(`request_work.mirror_marks_held`), and the answer marks what the rows it answers need
-(`LabelScope.per_item`, `LabelScope.own_only`). A `degraded` entry its checks note is
-dropped. A platform grant that admits a scope's gate or item checks is kept on the scope
-(`LabelScope.platform_access`), and by item for an item check (`ItemsChecked.platform`),
-and leaves its `namespace.platform_access` row each time a read takes the scope
-(`namespace_labels._note_taken`). The filter runs under
-`request_work.platform_access_unnoted` and leaves no such row, and the answer leaves those
-of the scopes and items of the rows it answers. A count of left-out rows that failed while
-the filter took a scope still marks a snapshot's per-item entry as uncounted, whichever
-row the scope was taken for (`per_item_scope.deciding`): the count fails closed
+the run's record of its reads and a snapshot's per-item entry by the answer, and each
+loads its label sets' items within a bound of its own
+(`namespace_labels.item_loads_apart`), so a scope of a row the page serves loads its items
+whatever the scopes of the rows it leaves out loaded first. A mark of a read of a mirror
+its checks make marks nothing (`request_work.mirror_marks_unnoted`), and the answer marks
+what the rows it answers need (`LabelScope.per_item`, `LabelScope.own_only`). A `degraded`
+entry its checks note is dropped. A platform grant that admits a scope's gate or item
+checks is kept on the scope (`LabelScope.platform_access`), and by item for an item check
+(`ItemsChecked.platform`), and leaves its `namespace.platform_access` row each time a read
+takes the scope (`namespace_labels._note_taken`); one that admits the check of a per-item
+decision is kept for the request by the decision's mirror. The filter's own admissions are
+kept in a set it drops (`request_work.platform_access_held`), so it leaves no such row,
+and the answer leaves those of the scopes and decisions of the rows it answers. A count of
+left-out rows that failed while the filter took a scope still marks a snapshot's per-item
+entry as uncounted, whichever row the scope was taken for (`per_item_scope.deciding`): the
+count fails closed
 ([reading the trail](../features/observability/audit.md#reading-the-trail)).
 
 ### The request ledger of labelled rows

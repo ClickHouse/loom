@@ -763,29 +763,25 @@ def drop_row_namespace() -> None:
         owner.mirror_marked = owner_marked
 
 
+# Set inside `mirror_marks_unnoted`, for the task and those it starts: a mark made there
+# marks neither the call nor its HTTP request.
+_marks_unnoted: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "mirror_marks_unnoted", default=False
+)
+
+
 @contextmanager
-def mirror_marks_held() -> Iterator[None]:
-    """Inside the block, a mark of a read of a mirror (`mark_mirrored`) holds only until it
-    ends: the call's mark returns to what it was, and its HTTP request's too unless another
-    call of the request marked it meanwhile, as `drop_row_namespace` returns them. For a
-    step that decides which of the rows it reads an answer serves, whose checks may read a
-    mirror for a row the answer leaves out: the answer marks what the rows it serves need
-    (`audit_label.answered`). Nothing changes outside a request."""
-    bag = _current.get()
-    if bag is None:
-        yield
-        return
-    owner = _http_owner.get()
-    marked, marks = bag.mirror_marked, bag.mirror_marks
-    owner_marked = owner is not None and owner.mirror_marked
-    owner_marks = owner.mirror_marks if owner is not None else 0
+def mirror_marks_unnoted() -> Iterator[None]:
+    """Inside the block, in this task and the tasks it starts, a mark of a read of a mirror
+    (`mark_mirrored`) marks neither the call nor its HTTP request, and a mark another task
+    of the call makes meanwhile stands. For a step that decides which of the rows it reads
+    an answer serves, whose checks may read a mirror for a row the answer leaves out: the
+    answer marks what the rows it serves need (`audit_label.answered`)."""
+    token = _marks_unnoted.set(True)
     try:
         yield
     finally:
-        own = bag.mirror_marks - marks
-        bag.mirror_marked = marked
-        if owner is not None and owner.mirror_marks - owner_marks == own:
-            owner.mirror_marked = owner_marked
+        _marks_unnoted.reset(token)
 
 
 def row_namespace() -> tuple[str, str] | None:
@@ -814,15 +810,6 @@ def platform_access_held() -> Iterator[set[tuple[str, str]]]:
         yield held
     finally:
         _platform_held.reset(token)
-
-
-@contextmanager
-def platform_access_unnoted() -> Iterator[None]:
-    """Keep no platform grant's admission made inside (`platform_access_held`): for the
-    checks that only decide which of the rows a page reads it serves, whose answer checks
-    the rows it serves again (`audit_pages.decided`)."""
-    with platform_access_held():
-        yield
 
 
 def note_platform_access(org: str, namespace: str) -> None:
@@ -1235,10 +1222,13 @@ def bound() -> bool:
 
 
 def mark_mirrored() -> bool:
-    """Mark a leg; False means no outer request bag exists and it must serve no mirror."""
+    """Mark a leg; False means no outer request bag exists and it must serve no mirror.
+    Inside `mirror_marks_unnoted` the leg may serve, and nothing is marked."""
     bag = _current.get()
     if bag is None:
         return False
+    if _marks_unnoted.get():
+        return True
     bag.mirror_marked = True
     bag.mirror_marks += 1
     owner = _http_owner.get()

@@ -378,7 +378,9 @@ _copies_check: Callable[[Sequence[str]], bool] | None = None
 # each governs from (`decision_mirror.item_hmac`), the keys' records read together (one
 # statement, its keys bound a slice at a time): what an entry's item is compared with. The
 # check marks the request as one that read a mirror once it admits a decision, and admits
-# none outside a request, where no answer can be marked. The memory plane installs it at
+# none outside a request, where no answer can be marked. One that could not verify its
+# answer admits none and marks the answer the server's, since a row it leaves out may be
+# one the caller is served. The memory plane installs it at
 # boot (`install_decision_items`); without one no such row is served.
 DecisionItems = Callable[[str, str, str, Sequence[str]], Awaitable[Mapping[str, str]]]
 _decision_items: DecisionItems | None = None
@@ -403,20 +405,23 @@ async def _items_admitted(org: str, named: Sequence[NamedItem]) -> frozenset[Nam
     key in its mirror now, and the item it governs from has the keyed hash the entry holds
     (`_decision_items`, once for the keys of each mirror), under no wider per-item scope
     than the request's. The empty set for a request that does not serve the per-item rows
-    its check admits (`per_item_scope.current`, `label_scope.request_mode`), and for one a
-    per-item decision of their collections is not read by (`_copies_check`). The check runs
+    its check admits (`per_item_scope.current`, `label_scope.request_mode`), for one a
+    per-item decision of their collections is not read by (`_copies_check`), and outside a
+    request, where no answer can be marked (`answered`). The check runs
     as private work, as a per-item decision's check does (`decision_mirror.admit`), so a
     refusal adds nothing to the answer's `Server-Timing`, and notes nothing as served
     (`request_work.uncollected`): a check serves no item, so the run's record takes none
     from it. The request is marked as one that read a mirror once a decision is admitted.
-    The empty set, too, with no check installed and when the check failed. A decision
-    purged or moved out of its mirror, one that governs from another item now, and one a
-    read of its collection no longer folds in, are never admitted."""
+    The empty set, too, with no check installed, and none of a mirror whose check failed,
+    each mirror checked apart (`_mirror_admitted`). A decision purged or moved out of its
+    mirror, one that governs from another item now, and one a read of its collection no
+    longer folds in, are never admitted."""
     decisions, copies = _decision_items, _copies_check
     scope = per_item_scope.current()
     if (
         decisions is None
         or copies is None
+        or not request_work.bound()
         or scope.items is not Items.ADMITTED
         or label_scope.request_mode() is not Rows.ADMITTED
         or not copies(sorted({i.collection for i in named}))
@@ -425,23 +430,54 @@ async def _items_admitted(org: str, named: Sequence[NamedItem]) -> frozenset[Nam
     keys: defaultdict[tuple[str, str], set[str]] = defaultdict(set)
     for item in named:
         keys[(item.collection, item.mirror)].add(item.memory_key)
-    found: dict[tuple[str, str], Mapping[str, str]] = {}
+    # As a label's per-item check runs: no read the check makes checks items again.
+    checking = replace(scope, checks_rows=True)
+    found = {
+        group: await _mirror_admitted(org, decisions, checking, group, sorted(held))
+        for group, held in sorted(keys.items())
+    }
+    return frozenset(
+        i for i in named if found[(i.collection, i.mirror)].get(i.memory_key) == i.address_hmac
+    )
+
+
+# The request memo (`request_work.memo`) of the platform grants that admitted the checks of
+# the per-item decisions of each (org, collection, mirror) the audit filter asked about.
+_ADMITTED_BY: Final = "audit_label.decision_platform_access"
+
+
+async def _mirror_admitted(
+    org: str,
+    decisions: DecisionItems,
+    checking: per_item_scope.PerItemScope,
+    group: tuple[str, str],
+    keys: list[str],
+) -> Mapping[str, str]:
+    """`decisions` of the decisions at `keys` in `group`'s (collection, mirror), under the
+    per-item scope `checking`: each mirror of a page is checked apart, so one whose check
+    fails leaves the rows of the others as they are. None when the check failed; a check
+    that could not verify its answer marks the answer the server's itself. The platform
+    grants that admitted the check are noted for the call and kept for the request by
+    `group` (`_ADMITTED_BY`), so the answer notes them for a row it serves (`answered`)
+    though a later check of the same decision reads no grant again."""
+    collection, mirror = group
+    held: set[tuple[str, str]] = set()
     try:
-        # As a label's per-item check runs: no read the check makes checks items again.
         with (
-            per_item_scope.bound(replace(scope, checks_rows=True), carries=False),
+            request_work.platform_access_held() as held,
+            per_item_scope.bound(checking, carries=False),
             label_scope.per_item_ceiling(Rows.NONE),
             private_work(),
             request_work.uncollected(),
         ):
-            for (collection, mirror), held in sorted(keys.items()):
-                found[(collection, mirror)] = await decisions(org, collection, mirror, sorted(held))
+            return await decisions(org, collection, mirror, keys)
     except Exception as e:  # noqa: BLE001 — a decision no check verified lists its rows to no one
         log.warning("audit item check of org %s failed: %s", log_value(org), error_summary(e))
-        return frozenset()
-    return frozenset(
-        i for i in named if found[(i.collection, i.mirror)].get(i.memory_key) == i.address_hmac
-    )
+        return {}
+    finally:
+        request_work.memo(_ADMITTED_BY).setdefault((org, *group), set()).update(held)
+        for pair in sorted(held):
+            request_work.note_platform_access(*pair)
 
 
 async def answered(org: str, subjects: Iterable[str]) -> None:
@@ -450,21 +486,22 @@ async def answered(org: str, subjects: Iterable[str]) -> None:
     their labels name, taken again (the request's memo answers it), so what those scopes
     let in and leave out, and the platform grants that admitted their checks, are noted for
     the answer (`namespace_labels._note_taken`), and not what the scopes of rows the answer
-    read past and left out would note; the check of the per-item decisions the rows name
-    (`ITEMS`), asked again so the platform grants that admitted it are noted
-    (`_items_admitted`); and the mark of an answer that read a mirror when a row names an
-    item or carries a label set its scope reads through items (`LabelScope.per_item`,
-    `LabelScope.own_only`): such a row is served only once the item's current list admits
-    the request (`served`), and a marked answer carries no store part in its
-    `Server-Timing`."""
+    read past and left out would note; the platform grants that admitted the check of each
+    per-item decision a row names (`ITEMS`), as the filter kept them (`_ADMITTED_BY`); and
+    the mark of an answer that read a mirror when a row names an item or carries a label
+    set its scope reads through items (`LabelScope.per_item`, `LabelScope.own_only`): such
+    a row is served only once the item's current list admits the request (`served`), and a
+    marked answer carries no store part in its `Server-Timing`."""
     parsed = [e for e in map(_entries, subjects) if e is not None]
     targets = sorted(
         {naming.target_of(str(label["namespace"])) for e in parsed for label in e.labels}
     )
     scopes = {target: await label_scope.scope(org, [target]) for target in targets}
-    items = sorted({item for e in parsed for item in e.items})
-    if items:
-        await _items_admitted(org, items)
+    items = {item for e in parsed for item in e.items}
+    admitted_by = request_work.memo(_ADMITTED_BY)
+    groups = {(org, i.collection, i.mirror) for i in items}
+    for pair in sorted({p for group in groups for p in admitted_by.get(group, ())}):
+        request_work.note_platform_access(*pair)
     if items or any(
         _reads_items(label, scopes[naming.target_of(str(label["namespace"]))])
         for e in parsed

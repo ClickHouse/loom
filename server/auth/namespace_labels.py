@@ -769,6 +769,9 @@ reach_memo: ContextVar[GateChecks | None] = ContextVar("loom_label_reach", defau
 # the answer judges label sets by as its asker's own (`judged_for_asker`); None outside
 # such a count.
 _asker_cut: ContextVar[frozenset[str] | None] = ContextVar("loom_label_asker_cut", default=None)
+# Set inside `item_loads_apart`: each scope the request builds there loads its items in an
+# item memo of its own (`_items_memo_apart`).
+_loads_apart: ContextVar[bool] = ContextVar("loom_label_item_loads_apart", default=False)
 
 
 # The login handle each address a request reads as stands for, by (org, address): the
@@ -808,7 +811,8 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     Each read that takes the scope notes the shadows it lets in on the running read
     (`request_work.note_admitted`), whose reply names their targets, on the open count
     the labelled rows the audience cut, and for the call the platform grants that admitted
-    the checks its build made (`LabelScope.platform_access`, `_note_taken`)."""
+    the checks its build made (`LabelScope.platform_access`, `_note_taken`). Inside
+    `item_loads_apart` a scope it builds loads its items within a bound of its own."""
     from server.auth import context
 
     auth = context.current_auth()
@@ -827,7 +831,11 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
         return found
     # Each gate check below reads the configured code entries: derive them once per scope.
     # The platform grants that admit the build's checks are the scope's, noted with it.
-    with code_entries_once(), request_work.platform_access_held() as admitted:
+    with (
+        code_entries_once(),
+        request_work.platform_access_held() as admitted,
+        _items_memo_apart() if _loads_apart.get() else nullcontext(),
+    ):
         found = await _scope(auth, org, targets, await _removals(org))
         if targets is not None:
             found = await _with_shadows(org, found)
@@ -2022,6 +2030,22 @@ def _items_memo_apart() -> Iterator[None]:
         yield
     finally:
         items_memo.reset(token)
+
+
+@contextmanager
+def item_loads_apart() -> Iterator[None]:
+    """Inside the block, each label scope the request builds loads and checks its items in
+    an item memo of its own (`_items_memo_apart`), with the whole of
+    `LABEL_ITEM_ROWS_LOADED_MAX`: for a step that takes the scopes of rows it may leave out
+    to decide which rows it serves (`audit_pages.decided`), so a scope of a row it serves
+    loads its items whatever the scopes of the rows it leaves out loaded first. Its scopes
+    are the request's (`scope_memo`), and a scope the request built before is taken as it
+    was."""
+    token = _loads_apart.set(True)
+    try:
+        yield
+    finally:
+        _loads_apart.reset(token)
 
 
 @contextmanager

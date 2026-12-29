@@ -29,6 +29,7 @@ from datetime import datetime
 from functools import partial
 from typing import Any
 
+from server.auth import namespace_labels
 from server.auth.fail_closed import note_answered_unverified, noting_unverified
 from server.core import audit_label, per_item_scope, request_work
 from server.core.ch import op_named
@@ -115,13 +116,14 @@ async def decided[T](work: Coroutine[Any, Any, T]) -> T:
     label filter, a person's export's naming), run so that what it leaves on the request
     does not depend on the rows the page reads past. It runs unseen (`unseen`). The label
     scopes it takes note nothing on the request's per-item entry or served sets
-    (`per_item_scope.deciding`, `request_work.uncollected`); a mark of a read of a mirror
-    its checks make holds only until it ends (`request_work.mirror_marks_held`), and a
-    `degraded` entry they note is dropped with it (`degradations.scoped`); the platform
-    grants that admit its checks leave no platform-access row
-    (`request_work.platform_access_unnoted`), and its checks no check a repeat of the call
-    must pass (`request_work.handler_checks_unnoted`). The caller notes those for the rows
-    it answers (`audit_label.answered`), whose label scopes replay their own
+    (`per_item_scope.deciding`, `request_work.uncollected`), and each loads its items
+    within a bound of its own (`namespace_labels.item_loads_apart`); a mark of a read of a
+    mirror its checks make marks nothing (`request_work.mirror_marks_unnoted`), and a
+    `degraded` entry they note is dropped (`degradations.scoped`); the platform grants that
+    admit its checks are kept in a set that is dropped (`request_work.platform_access_held`),
+    and its checks leave no check a repeat of the call must pass
+    (`request_work.handler_checks_unnoted`). The caller notes those for the rows it answers
+    (`audit_label.answered`), whose label scopes replay their own
     (`namespace_labels._note_taken`). What still reaches the request once it ends: a check
     it could not verify marks the answer the server's (`note_answered_unverified`), since
     the row left out for it may be one the caller is served, a count that failed marks the
@@ -130,8 +132,9 @@ async def decided[T](work: Coroutine[Any, Any, T]) -> T:
     with (
         per_item_scope.deciding(),
         request_work.uncollected(),
-        request_work.mirror_marks_held(),
-        request_work.platform_access_unnoted(),
+        namespace_labels.item_loads_apart(),
+        request_work.mirror_marks_unnoted(),
+        request_work.platform_access_held(),
         request_work.handler_checks_unnoted(),
         degradations.scoped(),
     ):

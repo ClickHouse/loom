@@ -1,6 +1,7 @@
 """What an audit page's label filter leaves on the request when the label scopes it takes
-are built for real (`namespace_labels.request_scope`, `_with_shadows`, `item_check.check`)
-over rows the page reads past and leaves out.
+are built for real (`namespace_labels.request_scope`, `_with_shadows`, `item_check.check`),
+and the per-item decisions its rows name are checked for real
+(`decision_mirror.admitted_item_hmacs`), over rows the page reads past and leaves out.
 
 The scope of a hidden row's target asks the gate about every namespace its shadow's sets
 name and checks the items of the sets the caller's entries admit: the item check marks the
@@ -8,12 +9,13 @@ request as one that read a mirror, notes `degraded` when it cannot read the sour
 platform grant that admits a check would leave a `namespace.platform_access` row. These
 tests fail when any of that differs between a page with and without a hidden row, or when
 the answer does not note the scope of a row it serves. Only storage is stubbed: the
-shadow's label sets and item sets, the namespaces' facts, the mirrors' owners, the read
-plan's sources and the caller's grants.
+shadow's label sets and item sets, the namespaces' facts, the mirrors' owners, the
+decisions' records, the read plan's sources and the caller's grants.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -23,7 +25,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, namespace_labels
+from server.auth import authz, fail_closed, namespace_labels
 from server.auth.jwt import AuthInfo
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets, _OrgState
 from server.core import audit_label, ch, label_scope, per_item_scope, pg, request_work
@@ -31,20 +33,25 @@ from server.core.label_scope import ItemRef, LabelScope
 from server.core.per_item_scope import RECALL_LIMIT, Items, PerItemScope, Rows
 from server.insights.app import audit_pages
 from server.insights.store.audit import AuditRow
-from server.knowledge.app import item_check, source_access
+from server.knowledge.app import item_check, source_access, source_documents
 from server.knowledge.store import mirrors as mirrors_repo
+from server.memory.app import decision_mirror
 from server.observability import degradations
 from server.operations.base import Role
 from server.transport.http import server_timing_header
 
-# Each page takes its targets' scopes in name order: N's before P's.
+# Each page takes its targets' scopes in name order: H's before N's, N's before P's and S's.
 ORG, N, P = "acme", "team", "web"
+H, S, W = "hr", "sales", "wiki"
 LEGAL, VAULT, COL, COL2 = "legal", "vault", "col", "col2"
 M1, M2 = "acl-" + "a" * 24, "acl-" + "b" * 24
 X, Y = ItemRef(M1, "https://docs.example.com/x"), ItemRef(M2, "https://docs.example.com/y")
+BOUND = label_scope.LABEL_ITEM_ROWS_LOADED_MAX
 # In N's shadow: 31 carries X and names legal, which the caller reaches; 32 names legal and
 # vault, which it does not reach, so a row labelled with it is left out; 33 carries Y, whose
-# collection a recall limit refuses. In P's shadow: 41 names legal alone.
+# collection a recall limit refuses. In P's shadow: 41 names legal alone. In H's: 51 names
+# legal and carries the whole bound of item rows, and 52 names legal and vault. In S's: 61
+# names legal and carries X. In W's: 71, as 31, carries X.
 SETS = {
     f"{N}~derived": (
         ShadowSet(31, (f"{LEGAL}#0",), 101, 1),
@@ -52,9 +59,17 @@ SETS = {
         ShadowSet(33, (f"{LEGAL}#0",), 103, 1),
     ),
     f"{P}~derived": (ShadowSet(41, (f"{LEGAL}#0",)),),
+    f"{H}~derived": (
+        ShadowSet(51, (f"{LEGAL}#0",), 105, BOUND),
+        ShadowSet(52, (f"{LEGAL}#0", f"{VAULT}#0")),
+    ),
+    f"{S}~derived": (ShadowSet(61, (f"{LEGAL}#0",), 106, 1),),
+    f"{W}~derived": (ShadowSet(71, (f"{LEGAL}#0",), 101, 1),),
 }
-ITEMS = {101: (X,), 103: (Y,)}
+ITEMS = {101: (X,), 103: (Y,), 105: (X,), 106: (X,)}
 OWNERS = {M1: COL, M2: COL2}
+# The item each per-item decision of a mirror governs from, whatever its key.
+GOVERNS = {M1: X, M2: Y}
 T0 = datetime(2030, 1, 1, tzinfo=UTC)
 READ = PerItemScope(Items.ADMITTED, Rows.ADMITTED)
 
@@ -83,11 +98,20 @@ def _row(n: int, *labels: dict[str, Any]) -> AuditRow:
     )
 
 
+def _decision(n: int, collection: str) -> AuditRow:
+    """The audit row of a read of the per-item decision at key `k{n}` of `collection`'s
+    mirror, read through the item it governs from (`audit_label.item_entry`)."""
+    mirror = {c: m for m, c in OWNERS.items()}[collection]
+    digest = decision_mirror.item_hmac(mirror, GOVERNS[mirror].source_uri)
+    return _row(n, audit_label.item_entry(collection, mirror, digest))
+
+
 class _Plan:
     """A read plan whose sources admit every item asked but those of `unlisted`, whose
     lists leave the caller out (`source_access.ReadPlan`)."""
 
     failed = False
+    sources = {("s1", M1): COL, ("s2", M2): COL2}
 
     def __init__(self, unread: bool, unlisted: frozenset[ItemRef]) -> None:
         self.unread = unread
@@ -110,8 +134,10 @@ class _Plan:
 def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     """A caller whose grants `w.reaches` lists, those a platform grant admits in
     `w.platform`; every other namespace refuses it. `w.unread` fails the plan's read of the
-    sources, as `source_access.prepare` does when the evidence cannot be read, and the
-    lists of the items in `w.unlisted` leave the caller out."""
+    sources, as `source_access.prepare` does when the evidence cannot be read, and
+    `w.unreadable` fails it for those collections alone; the lists of the items in
+    `w.unlisted` leave the caller out. The read of the per-item decisions' records fails for
+    the mirrors in `w.records_unread`; `w.record_reads` counts them."""
     auth = AuthInfo(
         subject="ops", org=ORG, namespaces=(N,), roles=(Role.VIEWER,), is_service_account=False
     )
@@ -120,9 +146,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         reaches={N, P, LEGAL, COL, COL2},
         platform=frozenset[str](),
         unread=False,
+        unreadable=frozenset[str](),
         unlisted=frozenset[ItemRef](),
         refused=frozenset[str](),
+        records_unread=frozenset[str](),
         shadow_reads=0,
+        record_reads=0,
     )
 
     async def claims(
@@ -163,7 +192,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         the mark."""
         for namespace in sorted(set(namespaces)):
             await authz.check_authorized(auth, Role.VIEWER, org, namespace)
-        if w.unread:
+        if w.unread or not w.unreadable.isdisjoint(namespaces):
             degradations.partial("knowledge", "mirror_unread")
             request_work.mark_mirrored()
             return _Plan(True, w.unlisted)
@@ -174,6 +203,19 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     async def refused_collections(org: str, collections: list[str]) -> dict[str, str]:
         return {c: RECALL_LIMIT for c in collections if c in w.refused}
+
+    async def item_mirror(org: str, collection: str) -> str:
+        return {c: m for m, c in OWNERS.items()}.get(collection, "")
+
+    async def records(org: str, mirror: str, keys: Sequence[str]) -> dict[str, dict[str, Any]]:
+        w.record_reads += 1
+        if mirror in w.records_unread:
+            raise RuntimeError("decision records unread")
+        return {k: {"scope": "item", "origin_item": GOVERNS[mirror].source_uri} for k in keys}
+
+    async def admitted_copies(plan: _Plan, collection: str, copies: Any) -> list[Any]:
+        docs = [{"namespace": m, "source_uri": uri} for m, uri in copies]
+        return await plan.check(docs, chunks=False)
 
     class _Client:
         """The statement that finds which sets hold a row the writer wrote: none."""
@@ -197,6 +239,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(source_access, "refused_collections", refused_collections)
     monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
     monkeypatch.setattr(label_scope, "_item_check", item_check.check)
+    monkeypatch.setattr(source_access, "serves_copies", lambda namespaces: True)
+    monkeypatch.setattr(source_documents, "admitted_copies", admitted_copies)
+    monkeypatch.setattr(decision_mirror, "item_mirror", item_mirror)
+    monkeypatch.setattr(decision_mirror, "_records", records)
+    monkeypatch.setattr(audit_label, "_decision_items", decision_mirror.admitted_item_hmacs)
+    monkeypatch.setattr(audit_label, "_copies_check", lambda collections: True)
     return w
 
 
@@ -217,7 +265,7 @@ async def _page(w: Any, rows: Sequence[AuditRow], scope: PerItemScope = READ) ->
     http: dict[str, Any] = {}
     namespace_labels.scope_memo.set(None)
     namespace_labels.items_memo.set((w.auth, namespace_labels.ItemMemo()))
-    w.shadow_reads = 0
+    w.shadow_reads = w.record_reads = 0
     with request_work.http_owner(http):
         bag = request_work.begin()
         degradations.begin()
@@ -243,6 +291,8 @@ async def _page(w: Any, rows: Sequence[AuditRow], scope: PerItemScope = READ) ->
                 admitted=served.admitted,
                 entry=entry,
                 shadow_reads=w.shadow_reads,
+                record_reads=w.record_reads,
+                unverified=fail_closed.answered_unverified(),
             )
         finally:
             request_work._current.set(None)
@@ -321,26 +371,117 @@ async def test_the_answer_notes_what_a_served_rows_label_scope_lets_in(world: An
     assert answer.marked == (True, True)
 
 
-async def test_a_hidden_per_item_rows_check_leaves_no_platform_access_row(
-    world: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a_hidden_per_item_rows_check_leaves_no_platform_access_row(world: Any) -> None:
     """A platform grant admits the caller on X's collection. The hidden row records a read
-    of a per-item decision governed by X, whose list leaves the caller out: the item check
-    asks the gate about the collection before the list refuses. Fails when that check
-    leaves a `namespace.platform_access` row. A served row of such a read, whose list
-    admits the caller, leaves the row and marks the answer: the answer asks the check of
-    its rows' items again."""
-    monkeypatch.setattr(audit_label, "_copies_check", lambda collections: True)
+    of a per-item decision that governs from X, whose list leaves the caller out: the
+    decision's check asks the gate about the collection before the list refuses. Fails
+    when that check leaves a `namespace.platform_access` row or marks the answer. A served
+    row of such a read, whose list admits the caller, leaves the row and marks the answer,
+    and the answer reads no decision again: it notes the grants the filter's check of the
+    decision's mirror admitted (`audit_label._ADMITTED_BY`)."""
     world.platform = frozenset({COL})
     world.unlisted = frozenset({X})
-    decision = audit_label.item_entry(COL, M1, X.source_uri)
-    answers = [await _page(world, rows) for rows in (SERVED, (*SERVED, _row(6, decision)))]
-    seen = [(a.rows, a.platform, a.marked, a.timing) for a in answers]
-    assert seen[0] == seen[1] == (["r0007", "r0004"], [], (False, False), STATEMENT)
+    answers = [await _page(world, rows) for rows in (SERVED, (*SERVED, _decision(6, COL)))]
+    seen = [(a.rows, a.platform, a.marked, a.timing, a.unverified) for a in answers]
+    assert seen[0] == seen[1] == (["r0007", "r0004"], [], (False, False), STATEMENT, False)
     world.unlisted = frozenset()
-    served = await _page(world, (_row(7, decision), _row(4)))
-    assert (served.rows, served.platform, served.marked) == (
+    served = await _page(world, (_decision(7, COL), _row(4)))
+    assert (served.rows, served.platform, served.marked, served.record_reads) == (
         ["r0007", "r0004"],
         [(ORG, COL)],
         (True, True),
+        1,
     )
+
+
+@pytest.mark.parametrize("unread", ["sources", "records"])
+async def test_a_decision_check_that_cannot_verify_marks_the_answer_and_spares_other_mirrors(
+    world: Any, unread: str
+) -> None:
+    """The page reads the row of a read of a per-item decision of COL2's mirror, whose
+    list admits the caller, one of a decision of COL's mirror whose check cannot verify
+    (the plan's read of COL's sources fails, or the read of the decisions' records of its
+    mirror does), and a row with no label. Fails when the answer leaves the second row out
+    as if refused and still answers as whole: the caller may be served it, so the answer
+    is the server's. Fails too when the failed check of COL's mirror leaves out the row of
+    COL2's, which its own check admits."""
+    if unread == "sources":
+        world.unreadable = frozenset({COL})
+    else:
+        world.records_unread = frozenset({M1})
+    answer = await _page(world, (_decision(7, COL2), _decision(6, COL), _row(4)))
+    assert (answer.rows, answer.unverified, answer.marked) == (
+        ["r0007", "r0004"],
+        True,
+        (True, True),
+    )
+
+
+async def test_a_hidden_rows_item_loads_leave_a_served_rows_scope_its_bound(world: Any) -> None:
+    """The hidden row carries 52 of H's shadow, whose 51 carries the whole bound of item
+    rows a request loads (`LABEL_ITEM_ROWS_LOADED_MAX`): H's scope, taken first, loads it.
+    The served row carries 61 of S's shadow, which carries one item row. Fails when the
+    scopes the filter takes share the request's bound: S's scope would refuse 61 as past
+    the bound, and the page would leave its row out only when it read the hidden row."""
+    served = (_row(7, _label(S, 61)), _row(4))
+    answers = [await _page(world, rows) for rows in (served, (*served, _row(6, _label(H, 52))))]
+    assert [(a.rows, a.admitted) for a in answers] == [
+        (["r0007", "r0004"], {f"{S}~derived": {61}}),
+        (["r0007", "r0004"], {f"{S}~derived": {61}}),
+    ]
+
+
+async def test_a_mark_another_task_makes_while_a_page_decides_stands(world: Any) -> None:
+    """The filter's checks mark a read of a mirror while another task of the call reads a
+    mirror for the answer and marks it. Fails when the filter's mark marks the call or its
+    HTTP request, or when the other task's mark is lost once the filter ends: the answer
+    would carry a store part in its `Server-Timing` though it served a mirror's rows."""
+    http: dict[str, Any] = {}
+    deciding, marked = asyncio.Event(), asyncio.Event()
+
+    async def filtering() -> None:
+        request_work.mark_mirrored()
+        deciding.set()
+        await marked.wait()
+
+    async def reading() -> None:
+        await deciding.wait()
+        request_work.mark_mirrored()
+        marked.set()
+
+    with request_work.http_owner(http):
+        bag = request_work.begin()
+        degradations.begin()
+        try:
+            marked.set()
+            await audit_pages.decided(filtering())
+            alone = (bag.mirror_marked, request_work.http_mirror_marked(http))
+            marked.clear()
+            await asyncio.gather(audit_pages.decided(filtering()), reading())
+            both = (bag.mirror_marked, request_work.http_mirror_marked(http))
+        finally:
+            request_work._current.set(None)
+    assert (alone, both) == ((False, False), (True, True))
+
+
+async def test_a_scope_that_reuses_an_item_check_notes_its_platform_access(world: Any) -> None:
+    """A platform grant admits the caller on X's collection. N's scope checks X, as the
+    scope of a row an answer leaves out does, its admissions held apart; W's scope then
+    reads 71, which carries X, and takes X's check from the request's memo. Fails when a
+    check the memo answers notes no platform grant: the answer that serves W's rows would
+    leave no `namespace.platform_access` row for the grant that admitted it."""
+    world.platform = frozenset({COL})
+    namespace_labels.scope_memo.set(None)
+    namespace_labels.items_memo.set((world.auth, namespace_labels.ItemMemo()))
+    request_work.begin()
+    try:
+        with per_item_scope.bound(READ):
+            with request_work.platform_access_held() as held:
+                await namespace_labels.request_scope(ORG, (N,))
+            first = request_work.take_platform_access()
+            scope = await namespace_labels.request_scope(ORG, (W,))
+            second = request_work.take_platform_access()
+    finally:
+        request_work._current.set(None)
+    assert (sorted(held), first, second) == ([(ORG, COL)], [], [(ORG, COL)])
+    assert scope.per_item == {f"{W}~derived": frozenset({71})}
