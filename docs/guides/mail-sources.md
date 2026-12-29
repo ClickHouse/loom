@@ -212,8 +212,11 @@ complete (null before one), and `items`, the threads the source holds from it (n
 the source is being added or its threads are read per thread). The hash binds the
 mailboxes, not the counts, so an assignment or a card edit that adds a mailbox asks for
 the acknowledgement again: a person's assignment without the new hash is refused, and a
-bot's assignment or a card edit leaves the source due until a person renews it from the
-source card.
+bot's assignment or a card edit stores the source withheld, so no reader reads its
+threads until a person renews the acknowledgement from the source card. Until every live
+process runs the build that keeps acknowledgements, either stores the source due with no
+deadline instead and drops the acknowledgement it outgrew ([the grace period of a due
+source](../features/knowledge.md#the-grace-period-of-a-due-source)).
 
 The worker lists each mailbox's members at every pass, from the same call that reads its
 evidence, and sends the list with every put of one of its threads, as the thread's access

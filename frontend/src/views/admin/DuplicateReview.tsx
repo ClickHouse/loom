@@ -1,7 +1,13 @@
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
-import { listMemoryDuplicates, resolveMemoryDuplicate, type MemoryDuplicateCluster, type Scope } from "../../api";
+import {
+  DUPLICATE_LIST_LIMIT,
+  listMemoryDuplicates,
+  resolveMemoryDuplicate,
+  type MemoryDuplicateCluster,
+  type Scope,
+} from "../../api";
 import { parseChTime } from "../../lib/chTime";
 import { useMounted } from "../../lib/hooks";
 import { inTurn } from "../../lib/inTurn";
@@ -148,7 +154,9 @@ export function DuplicateReview({
           setPreview(loaded);
         }}
       >
-        Review all duplicate memories
+        {loaded.length >= DUPLICATE_LIST_LIMIT
+          ? `Review the ${loaded.length} largest groups`
+          : "Review all duplicate memories"}
       </Button>
       <Modal
         open={open}
@@ -184,31 +192,46 @@ export function DuplicateReview({
             the canonical memory” to keep the original or cancel to compare copies individually.
           </p>
         )}
+        {!busy && plans.length > 0 && (
+          <p className="mt-3 text-sm" role="status">
+            {selected.length === 0
+              ? "Select at least one group."
+              : `${selected.length} ${selected.length === 1 ? "group" : "groups"} selected. Keep ${selected.length} ${selected.length === 1 ? "memory" : "memories"} and delete ${removed.length} ${removed.length === 1 ? "copy" : "copies"}.`}
+          </p>
+        )}
         <ul className="mt-4 max-h-[40vh] space-y-3 overflow-auto">
-          {plans.map(({ group, keep, remove }) => (
-            <li key={group.canonical_id} className="flex items-start gap-2 text-sm">
-              <Checkbox
-                aria-label={`Include group for ${group.canonical_key}`}
-                checked={!excluded.has(group.canonical_id)}
-                disabled={busy}
-                onClick={() =>
-                  setExcluded((prev) => {
-                    const next = new Set(prev);
-                    if (!next.delete(group.canonical_id)) next.add(group.canonical_id);
-                    return next;
-                  })
-                }
-              />
-              <div className="min-w-0 break-all">
-                <strong>Keep {keep.memory_key}</strong> · {keep.agent} <WrittenAt time={keep.created_at} />
-                {remove.map((m) => (
-                  <div className="text-text-muted" key={m.memory_id}>
-                    Delete {m.memory_key} · {m.agent} <WrittenAt time={m.created_at} />
-                  </div>
-                ))}
-              </div>
-            </li>
-          ))}
+          {plans.map(({ group, keep, remove }) => {
+            const included = !excluded.has(group.canonical_id);
+            return (
+              <li key={group.canonical_id} className="flex items-start gap-2 text-sm">
+                <Checkbox
+                  aria-label={`Include group for ${group.canonical_key}`}
+                  checked={included}
+                  disabled={busy}
+                  onClick={() =>
+                    setExcluded((prev) => {
+                      const next = new Set(prev);
+                      if (!next.delete(group.canonical_id)) next.add(group.canonical_id);
+                      return next;
+                    })
+                  }
+                />
+                <ul aria-label={`Copies of ${group.canonical_key}`} className="min-w-0 break-all">
+                  <li>
+                    <strong>
+                      {included ? "Keep" : "Skip"} {keep.memory_key}
+                    </strong>{" "}
+                    · {keep.agent} <WrittenAt time={keep.created_at} />
+                  </li>
+                  {remove.map((m) => (
+                    <li className="text-text-muted" key={m.memory_id}>
+                      {included ? "Delete" : "Skip"} {m.memory_key} · {m.agent} <WrittenAt time={m.created_at} />
+                    </li>
+                  ))}
+                </ul>
+              </li>
+            );
+          })}
           {skipped.map(({ group, reason }) => (
             <li key={group.canonical_id} className="text-sm">
               Skipped <strong className="break-all">{group.canonical_key}</strong> · {group.canonical_agent}

@@ -95,7 +95,6 @@ TOO_MANY_ROWS_OR_BYTES: Final = 396
 SETTING_CONSTRAINT_VIOLATION: Final = 452
 ACCESS_DENIED: Final = 497
 AUTHENTICATION_FAILED: Final = 516
-NOTHING_TO_KILL: Final = 785  # not a setting: ClickHouse's error code
 
 _CLASS_BY_CODE: Final[Mapping[int, UpstreamClass]] = {
     **dict.fromkeys(

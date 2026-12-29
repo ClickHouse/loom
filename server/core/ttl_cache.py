@@ -273,6 +273,7 @@ CACHE_NAMES = frozenset(
         "knowledge.unresolved_holders",
         "knowledge.unresolved_reports",
         "knowledge.withholding_sources",
+        "knowledge.withholding_sources_changed",
         "knowledge.withholding_sources_last_good",
         "knowledge.worker_profiles",
         "knowledge.worker_turn_cards",

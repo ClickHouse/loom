@@ -131,7 +131,7 @@ class Cards:
     # served as they are.
     contracts: dict[str, CardContract] = dataclasses.field(default_factory=dict)
     # The sources whose card names mail, which a worker source's acknowledgement counts
-    # (`collection_wide_ack.card_state`).
+    # (`collection_wide_ack.state`).
     mailed: set[str] = dataclasses.field(default_factory=set)
 
 
@@ -849,8 +849,9 @@ async def update_card(
             else ([], [])
         )
         if ctx.mail is not None:
-            # A mailbox added to what an acknowledgement covered stamps the source due,
-            # before the card names it.
+            # A mailbox added to what an acknowledgement covered stores the source due,
+            # before the card names it: withheld until a person renews the
+            # acknowledgement once every live process keeps acknowledgements.
             await collection_wide_ack.stamp_mailboxes(live, ctx.mail.before, ctx.mail.after)
         # A withdrawal is recorded before the card stops naming it, an attestation after.
         await governance_journal.record(restrictive)

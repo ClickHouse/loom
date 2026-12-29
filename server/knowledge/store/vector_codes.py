@@ -894,9 +894,6 @@ async def uncoded(
 
 # -- the vector leg ---------------------------------------------------------------------------
 
-# The marker of the leg's statement, which a statement that composes it keeps.
-LEG = "/* content:vector_leg */"
-
 
 @dataclass(frozen=True)
 class LegQuery:
@@ -914,8 +911,8 @@ def leg_query(vector: Sequence[float] | np.ndarray) -> LegQuery:
 
 @dataclass(frozen=True)
 class LegStatement:
-    """A statement of the leg: its text, its values, and the settings sent beside the text
-    (`_each_model_alone`), which a statement that composes it sends for the whole."""
+    """A rescoring statement: its text, its values, and the settings sent beside the text
+    (`_each_model_alone`)."""
 
     sql: str
     params: dict[str, Any]
@@ -1020,7 +1017,7 @@ def readable_sql(
     return items
 
 
-def _readable_term(ns_ids: Sequence[int]) -> str:
+def readable_term(ns_ids: Sequence[int]) -> str:
     """A code row passes when its namespace's bitmap holds its group index."""
     if len(ns_ids) == 1:
         return "bitmapContains(_r0, group_index)"
@@ -1056,24 +1053,37 @@ def _centres(level: int, score: str, where: str) -> str:
     )
 
 
-def leg_sql(
+@dataclass(frozen=True)
+class LegParts:
+    """The vector leg as a statement composes it: its `WITH` items (`gens`, and `coarse`
+    and `probed` when a slice probes), its code scan, the parameters both bind, and the
+    settings the composing statement runs with (`_each_model_alone`), sent beside its
+    text."""
+
+    items: list[str]
+    scan: str
+    params: dict[str, Any]
+    settings: dict[str, Any]
+
+
+def leg_parts(
     org_id: int,
     slices: Sequence[Slice],
     queries: Mapping[str, LegQuery],
-    scope: AccessScope,
     *,
+    readable: Sequence[int],
     keep: int,
     coarse: int,
-    shown: Collection[UUID] = (),
     after: Candidate | None = None,
-) -> LegStatement:
+) -> LegParts:
     """The vector leg over `slices` of one shard: each slice's code rows the caller's
     bitmaps admit, scored against its model's query words, the best `keep` by code score,
     equal scores by key, past `after` when given. A slice that probes reads the code rows
     of its best `probes` lists, chosen from its newest complete generation's `coarse` best
     coarse lists' fine centres; one that does not, every code row of its newest complete
-    generation, or of the untrained list while it has none. It reads `vector_codes`,
-    `vector_centres` and `access_principal_groups` and no table by key."""
+    generation, or of the untrained list while it has none. It reads `vector_codes` and
+    `vector_centres` and no table by key. The bitmaps are the composing statement's
+    (`readable_sql`), one a namespace of `readable`, in that order."""
     ns_ids = [s.ns_id for s in slices]
     if len(set(ns_ids)) < len(ns_ids):
         raise ValueError("a search reads a namespace under its serving model alone")
@@ -1085,8 +1095,7 @@ def leg_sql(
         "slices": [(s.ns_id, s.model) for s in slices],
         "keep": keep,
     }
-    items = readable_sql(params, scope, ns_ids, shown=shown)
-    items.append(_GENS)
+    items = [_GENS]
     # Every code row of one generation: the newest complete one of a slice that does not
     # probe, or the untrained list of a slice with none.
     lists = [
@@ -1124,40 +1133,37 @@ def leg_sql(
             "AND (ns_id, doc_key, content_version, chunk) > ({a_ns:UInt64}, "
             "{a_doc:FixedString(16)}, {a_version:UInt64}, {a_chunk:UInt32})))"
         )
-    sql = (
-        f"{LEG} WITH {', '.join(items)} "
+    scan = (
         "SELECT ns_id, model, hex(doc_key) AS doc_key_hex, content_version, chunk, "
         f"{_by_model(models, _code_score)} AS score FROM vector_codes "
         "WHERE org_id = {org_id:UInt64} "
         "AND (ns_id, model) IN {slices:Array(Tuple(UInt64, String))} "
-        f"AND ({' OR '.join(lists)}) AND {_readable_term(ns_ids)}{past} "
+        f"AND ({' OR '.join(lists)}) AND {readable_term(readable)}{past} "
         "ORDER BY score DESC, ns_id, doc_key, content_version, chunk LIMIT {keep:UInt32}"
     )
-    return LegStatement(sql, params, _each_model_alone(models))
+    return LegParts(items, scan, params, _each_model_alone(models))
 
 
-async def leg(
-    client: ch.ContentShardClient, shard: int, statement: LegStatement
-) -> list[Candidate]:
-    """Run a statement `leg_sql` built, with its settings, on `shard`'s client: its rows as
-    candidates, best first. A chunk coded again under another group is two rows of one
-    score until they merge, side by side. Its text carries the query, so the query log
-    keeps none of it."""
-    rows = await client.query_all(
-        statement.sql, statement.params, settings={**statement.settings, **LOG_TEXT_CUT}
+def _counted(readers: str) -> str:
+    """Each namespace of `ns`'s bitmap counts: of its code rows (`rows`) and of those of the
+    groups the caller reads by (`readable`, `readers`), from `access_principal_groups` by
+    key."""
+    return (
+        "SELECT ns_id, sumIf(row_count, principal = {r_all:FixedString(16)}) AS rows, "
+        "sumIf(row_count, principal != {r_all:FixedString(16)}) AS readable "
+        "FROM access_principal_groups WHERE org_id = {org_id:UInt64} "
+        "AND ns_id IN {ns:Array(UInt64)} "
+        f"AND ({readers} OR principal = {{r_all:FixedString(16)}}) GROUP BY ns_id"
     )
-    return [
-        Candidate(
-            shard,
-            int(r["ns_id"]),
-            str(r["model"]),
-            bytes.fromhex(str(r["doc_key_hex"])),
-            int(r["content_version"]),
-            int(r["chunk"]),
-            int(r["score"]),
-        )
-        for r in rows
-    ]
+
+
+def counts_sql(
+    params: dict[str, Any], scope: AccessScope, ns_ids: Sequence[int], shown: Collection[UUID]
+) -> str:
+    """The bitmaps' counts of each of `ns_ids` for the caller of `scope` (`_counted`), as a
+    statement that holds the namespaces as `ns` composes them. Values bound in `params`."""
+    params.update(r_all=PRINCIPAL_ALL, ns=list(ns_ids))
+    return _counted(_readers(params, scope, ns_ids, shown))
 
 
 def _slices_sql(readers: str) -> str:
@@ -1176,12 +1182,7 @@ def _slices_sql(readers: str) -> str:
         "LEFT JOIN (SELECT ns_id, probes, cleared FROM pass_marks FINAL "
         "WHERE org_id = {org_id:UInt64} "
         "AND (ns_id, pass) IN {marks:Array(Tuple(UInt64, String))}) AS m ON n.ns_id = m.ns_id "
-        "LEFT JOIN (SELECT ns_id, sumIf(row_count, principal = {r_all:FixedString(16)}) AS rows, "
-        "sumIf(row_count, principal != {r_all:FixedString(16)}) AS readable "
-        "FROM access_principal_groups WHERE org_id = {org_id:UInt64} "
-        "AND ns_id IN {ns:Array(UInt64)} "
-        f"AND ({readers} OR principal = {{r_all:FixedString(16)}}) "
-        "GROUP BY ns_id) AS b ON n.ns_id = b.ns_id"
+        f"LEFT JOIN ({_counted(readers)}) AS b ON n.ns_id = b.ns_id"
     )
 
 
@@ -1257,14 +1258,19 @@ async def rescore(
     org_id: int,
     candidates: Sequence[Candidate],
     queries: Mapping[str, LegQuery],
+    *,
+    query_id: str = "",
 ) -> list[Rescored]:
     """Rescore `candidates` of one shard in one statement by key, with the keyed-read
-    settings; its text carries the query, so the query log keeps none of it. A candidate
-    whose vector is gone, its version erased, has no answer."""
+    settings, under `query_id` when given; its text carries the query, so the query log
+    keeps none of it. A candidate whose vector is gone, its version erased, has no
+    answer."""
     if not candidates:
         return []
     statement = rescore_sql(org_id, candidates, queries)
     settings = {**ch.SHARD_KEYED_READ, **statement.settings, **LOG_TEXT_CUT}
+    if query_id:
+        settings["query_id"] = query_id
     rows = await client.query_all(statement.sql, statement.params, settings=settings)
     by_key = {(c.ns_id, c.model, c.doc_key, c.content_version, c.chunk): c for c in candidates}
     out = []
@@ -1404,7 +1410,7 @@ def truth_sql(
         "t.content_version AS content_version, t.chunk AS chunk, t.score AS score, "
         "if(c.readable = 1, 1, 0) AS readable, t.ranked AS ranked FROM "
         f"(WITH {readable} SELECT doc_key, content_version, chunk, toUInt8(1) AS readable "
-        f"FROM vector_codes {slice_} AND {_readable_term([ns_id])}) AS c "
+        f"FROM vector_codes {slice_} AND {readable_term([ns_id])}) AS c "
         "RIGHT JOIN (SELECT doc_key, content_version, chunk, score, count() OVER () AS ranked "
         "FROM (SELECT doc_key, content_version, chunk, "
         f"dotProduct(vector, {{q:Array(Float32)}}) * scale AS score FROM vectors {slice_} "

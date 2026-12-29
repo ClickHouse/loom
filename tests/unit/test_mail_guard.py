@@ -20,6 +20,7 @@ import pytest
 from server.auth import alias_rows, machines, scim
 from server.core import governance_journal
 from server.core import governance_journal_store as journal_store
+from server.core.datetimes import utc_now
 from server.core.errors import (
     AuthInsufficientError,
     BadConfigError,
@@ -47,6 +48,7 @@ from server.knowledge.app import (
     org_identity,
 )
 from server.knowledge.app import sources as source_ops
+from server.knowledge.domain import exposure
 from server.knowledge.domain import mail_guard as rules
 from server.knowledge.domain.mail_guard import (
     UNREADABLE,
@@ -947,13 +949,18 @@ async def test_an_attestation_sent_again_writes_and_records_nothing(
 
 
 @pytest.mark.source_controls
-async def test_a_mailbox_added_stamps_the_source_due_before_the_card_names_it(
+async def test_a_mailbox_added_withholds_the_source_before_the_card_names_it(
     mail_world: CardWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a card edit that adds a mailbox to an acknowledged mail source stamps it
-    due only after its card row: a card write that lands and then fails would leave the
+    """Fails when a card edit that adds a mailbox to an acknowledged mail source withholds
+    it only after its card row: a card write that lands and then fails would leave the
     mailbox named under the acknowledgement, and a retry, which finds it named already,
     stamps nothing."""
+
+    async def kept() -> bool:
+        return True
+
+    monkeypatch.setattr(collection_wide_ack, "keeping", kept)
     ack = {"at": AT, "reader_count": 3}
     held = dataclasses.replace(mail_world.sources["team-chat"], collection_wide_ack=ack)
     mail_world.sources["team-chat"] = held
@@ -971,7 +978,9 @@ async def test_a_mailbox_added_stamps_the_source_due_before_the_card_names_it(
     with pytest.raises(OverloadedError):
         await catalog_admin.update_card(held, update(mailboxes=[A, B]))
     [row] = stamped
-    assert row.ack_due_at and row.collection_wide_ack == ack
+    # Its deadline is now: from the stamp the read gate withholds it.
+    assert row.ack_due_at and exposure.past_due(row.ack_due_at, utc_now())
+    assert row.collection_wide_ack == ack
 
 
 @pytest.mark.source_controls

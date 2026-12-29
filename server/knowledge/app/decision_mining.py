@@ -103,7 +103,7 @@ from server.core.ch_params import chunks
 from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
 from server.core.errors import LLMDisabledError
 from server.identity.app import upload_mining
-from server.knowledge.app import mining_budget, source_windows
+from server.knowledge.app import collection_wide_ack, mining_budget, source_windows
 from server.knowledge.app.anchor_pass import DIRTY_GRACE_S
 from server.knowledge.app.mining_budget import TurnBudget
 from server.knowledge.app.source_sync import SourceTally, as_source
@@ -458,15 +458,17 @@ async def mining_sources(
     does not mine, a native one mines with the deployment's quiet period and budget. An
     assigned source whose switch no admin set mines only while no window bounds its copies
     (`mining.window_holds`): the windows of those are read once, a read that fails failing
-    the org's pass. Then the uploads of each of the namespaces `uploads`, with the
-    deployment's quiet period and budget."""
+    the org's pass. A source withheld for an acknowledgement or a declaration past its
+    deadline (`collection_wide_ack.withheld`) mines nothing until a person acknowledges or
+    declares. Then the uploads of each of the namespaces `uploads`, with the deployment's
+    quiet period and budget."""
     rows = await controls_store.read_controls_across(org, [(s.namespace, s.name) for s in eligible])
     found, held = [], []
     for s in eligible:
         raw = controls_domain.mining_json_of(
             rows.get((s.namespace, s.name)), kind=s.kind, source_id=s.source_id
         )
-        if mining.mines(s, raw):
+        if mining.mines(s, raw) and not collection_wide_ack.withheld(s):
             options = controls_domain.MiningOptions.parse(raw)
             quiet = options.quiet_s(settings.knowledge_mining_quiet_period_seconds)
             found.append(Mining(s, quiet, options))
@@ -1642,8 +1644,9 @@ async def _over_cap(src: KnowledgeSource) -> bool:
 
 
 async def _still_mines(m: Mining) -> bool:
-    """Whether the source still mines as its registration and controls read now; a
-    namespace's uploads, as its `mine_uploads` reads now."""
+    """Whether the source still mines as its registration and controls read now, and is
+    not withheld for an acknowledgement past its deadline; a namespace's uploads, as its
+    `mine_uploads` reads now."""
     src = m.src
     if m.is_uploads:
         return await upload_mining.mines(src.org, src.namespace)
@@ -1659,7 +1662,7 @@ async def _still_mines(m: Mining) -> bool:
     raw = controls_domain.mining_json_of(
         rows.get(src.name), kind=fresh.kind, source_id=fresh.source_id
     )
-    return mining.mines(fresh, raw)
+    return mining.mines(fresh, raw) and not collection_wide_ack.withheld(fresh)
 
 
 def _at(row: MiningRow, revision: str, *, state: str, reason: str) -> MiningRow:

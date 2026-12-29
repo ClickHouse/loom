@@ -21,11 +21,13 @@ from loom import (
     file_action_details,
     file_aggregate_errors,
     file_cached_filters,
+    file_call_values,
     file_checked_arguments,
     file_class_choices,
     file_class_handlers,
     file_class_operands,
     file_converters,
+    file_decoder_pairs,
     file_encoders,
     file_factory_defaults,
     file_field_writes,
@@ -872,6 +874,12 @@ def _rust_report(catalog: FileCatalog, query: str) -> file_rust_reports.Report |
 
 
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if (decode := file_decoder_pairs.paths(catalog, query)) is not None:
+        return bool(decode)
+    if values := file_call_values.request(query):
+        return all(p.endswith(".py") for p in paths) and any(
+            values.candidate(link) for link in catalog._links
+        )
     if (checked := file_checked_arguments.paths(catalog, query)) is not None:
         return bool(checked)
     if (component := file_optional_components.paths(catalog, query)) is not None:
@@ -1241,6 +1249,7 @@ def source_catalog(
         _handlers=file_class_handlers.sites(python_files, trees, branch_index.direct),
         _bounds=MappingProxyType(field_bounds(catalog, verified)),
         _sequences=MappingProxyType(sequence_sites(catalog, python_files, trees)),
+        _decoders=file_decoder_pairs.sites(catalog, python_files, trees),
         _encoders=file_encoders.sites(catalog, python_files, trees),
         _cached_filters=file_cached_filters.sites(catalog, python_files, trees),
         _class_choices=file_class_choices.sites(catalog, python_files, trees),
@@ -1787,6 +1796,7 @@ class SourceCatalog:
     _interfaces: Mapping[str, Interface] = field(repr=False)
     _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
     _sequences: Mapping[str, str] = field(repr=False)
+    _decoders: tuple[file_decoder_pairs.Site, ...] = field(repr=False)
     _encoders: tuple[file_encoders.Site, ...] = field(repr=False)
     _cached_filters: tuple[file_cached_filters.Site, ...] = field(repr=False)
     _converters: tuple[file_converters.Entry, ...] = field(repr=False)
@@ -2256,6 +2266,10 @@ class SourceCatalog:
 
     def _specific_paths(self, query: str) -> tuple[str, ...] | None:
         """A recognized condition, writer flag or string request requires source evidence."""
+        if (decode := file_decoder_pairs.paths(self.catalog, query, self._decoders)) is not None:
+            return decode
+        if values := file_call_values.request(query):
+            return file_call_values.paths(query, values, self._handoffs.routes)
         if converter := file_converters.request(self.catalog, query, _terms):
             return _locations(query, file_converters.locate(converter, self._converters))
         if (

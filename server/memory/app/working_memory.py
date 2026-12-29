@@ -93,8 +93,9 @@ _PERSON_BLOCK_TEXT: Final = (
     "by its exact identity: write it with user_id {user!r}"
 )
 
-# What the refusal of an append that overflows its block adds: the option that archives
-# the block's oldest text in place of refusing.
+# What the refusal of an append that overflows its block adds where the same append sent
+# with the option archives (`_compact_remedy`): the option that archives the block's
+# oldest text in place of refusing.
 _COMPACT_REMEDY: Final = (
     '; send on_overflow="compact" to archive the block\'s oldest text and append'
 )
@@ -921,6 +922,22 @@ def _refuse_labelled_compaction(stored: LabelSet) -> None:
         )
 
 
+def _compact_remedy(planned: Callable[[], object]) -> str:
+    """`_COMPACT_REMEDY` for an overflowing append whose plan `on_overflow="compact"`
+    accepts, else '': a token that reads below the namespace is refused the archive
+    (`_offload_slice`), and `planned`, the plan that append makes, raises the refusal of
+    a labelled block or of an addition with no room beside the pointer. A refusal of the
+    offload's own (a slice over `context_offload_max_bytes`, a summary Postgres cannot
+    store) is not read here."""
+    if request_narrowed():
+        return ""
+    try:
+        planned()
+    except HTTPException:
+        return ""
+    return _COMPACT_REMEDY
+
+
 def _metadata_pointer(archived_slice: str, blob_key: str) -> str:
     """Server-generated offload bookmark carrying only key and byte/line counts (no user
     text or summary), safe to return on non-content write responses."""
@@ -1153,13 +1170,17 @@ async def handle_working_memory_append(
         content = input.separator.join(t for t in (existing, kept) if t)
         if len(content) <= char_limit:
             return content, char_limit
+
+        def planned() -> tuple[str, str, str]:
+            _refuse_labelled_compaction(stored)
+            return _plan_overflow_compaction(
+                existing, kept, input.separator, char_limit, kept_summary, input.user_id
+            )
+
         if input.on_overflow != "compact":
-            _trim_to_limit(content, char_limit, remedy=_COMPACT_REMEDY)
+            _trim_to_limit(content, char_limit, remedy=_compact_remedy(planned))
             return content, char_limit
-        _refuse_labelled_compaction(stored)
-        archived_slice, tail, eff_summary = _plan_overflow_compaction(
-            existing, kept, input.separator, char_limit, kept_summary, input.user_id
-        )
+        archived_slice, tail, eff_summary = planned()
 
         def rebuild(ptr: str) -> str:
             prefix_block = _join_pointer_and_tail(ptr, tail)

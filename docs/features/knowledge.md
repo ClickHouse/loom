@@ -352,6 +352,9 @@ operation.
   a switch to `access: mirrored` left it in the namespace until it is retired, its
   source is set to withhold and its deletion clock is past its bound
   ([a source past its deletion bound](../architecture/document-sources.md#a-source-past-its-deletion-bound)),
+  its source, read by its whole collection, is past the deadline of an acknowledgement or
+  an `upstream_rights` declaration it lacks
+  ([the grace period of a due source](#the-grace-period-of-a-due-source)),
   or it is any mirrored copy while sign-in is off, or a connected or crawl source's copy
   while `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is off.
 - `collection.settings_set` ([reference](../reference/operations/collection.md#collectionsettings_set)):
@@ -4192,23 +4195,30 @@ upstream's rights in `upstream_rights`: `per_item`, which then needs the acknowl
 too, or `none`. One that reads mail needs it whatever it declares, from the assignment
 that adds the mailboxes. A person's assignment without a declaration is refused 422
 `upstream_rights_missing`. An agent's, a service account's or a bot's add or assignment is
-stored with the acknowledgement due (`applied` names `collection_wide_ack` with
-`acknowledgement_due`, or `upstream_rights` with `declaration_due`), though a shared
-`notion` add from any caller still names its path
-([a shared page store's paths](#a-shared-page-stores-paths)). Until every live
-process runs the build that keeps acknowledgements, an add or assignment without a valid
-hash or declaration is stored due too, and refused for nobody, except that a shared
+stored due and withheld at once, until a person acknowledges or declares it (`applied`
+names `collection_wide_ack` with `acknowledgement_due`, or `upstream_rights` with
+`declaration_due`), though a shared `notion` add from any caller still names its path
+([a shared page store's paths](#a-shared-page-stores-paths)). Until every live process
+runs the build that keeps acknowledgements, an add or assignment without a valid hash or
+declaration is stored due with no deadline ([the grace
+period](#the-grace-period-of-a-due-source)), and refused for nobody, except that a shared
 `notion` add that names no path is still refused 422 `permission_path_missing`. While the
-versions the live processes run cannot be read, a person's add or assignment without them
-is refused with a retryable 503 `BACKEND_UNAVAILABLE` (`fleet_unread`), and nothing is
-written.
+versions the live processes run cannot be read, an add or assignment without them, from
+any caller, is refused with a retryable 503 `BACKEND_UNAVAILABLE` (`fleet_unread`), and
+nothing is written; a person's with the valid hash and the declaration it needs is not.
 
 `access_rule` of a collection-wide source a person acknowledged carries `acknowledged_at`
 and `reader_count`, and the Library's Who reads column reads "Collection-wide · 12 readers
 · acknowledged" with the date. `access_rule.acknowledgement` says whether a
 collection-wide source takes an acknowledgement and where it stands: `ok`, `ack_due` (none
-held, or a grant widened it since) or `declaration_due` (a worker source without
-`upstream_rights`); it is absent for a source that takes none. List and inspect also say,
+held, or a grant widened it since), `declaration_due` (a worker source without
+`upstream_rights`) or `withheld` (past the deadline of either); it is absent for a source
+that takes none. `acknowledgement_due_at` carries the deadline of a source that is not
+`ok`, and for a worker source `upstream_rights` and `upstream_rights_at` carry its
+declaration and when it was made. List and inspect also say who made it, in
+`upstream_rights_by`, as the audit row of the update or assignment that stored it names
+the caller (absent when that row cannot be read, as after `LOOM_RETENTION_AUDIT_LOG_DAYS`
+ages it out), and the card shows the declaration with who made it and when. They say,
 in `public_grant`, whether a `public` grant on the source's own collection opens it, and
 the column and the card then name that grant in place of the count. A `public` grant on a
 collection above opens only that collection, so it changes nothing here. The source card's
@@ -4219,8 +4229,11 @@ the acknowledgement at that count. Only a person over HTTP acknowledges (403 `pe
 otherwise). An update takes no `access`, so it never widens a source. The hash binds the
 roots the source exposes, so an assignment that adds an item to an acknowledged source asks
 again, as the first one did (a person's call without the preview's `ack_hash` is refused
-422 `acknowledgement_required`, a bot's is stored due), and an update that adds an item
-naming a new root stamps the source due, for the card's Renew. Removing items keeps the
+422 `acknowledgement_required`, a bot's is stored withheld), and an update that adds an
+item naming a new root withholds the source until the card's Renew. Until every live
+process runs the build that keeps acknowledgements, both store the source due with no
+deadline instead and drop the acknowledgement it outgrew ([the grace
+period](#the-grace-period-of-a-due-source)). Removing items keeps the
 acknowledgement. `upstream_rights`
 sent to a source not assigned to a worker is refused 422 `upstream_rights`, a dry run's
 too. A declaration of `none` that leaves the source needing no acknowledgement drops the
@@ -4243,11 +4256,15 @@ address an account verified counts as that account's person, so a grant to the a
 someone who reads already renews nothing. A join that would widen such a source becomes a
 request for an admin to approve. Writes that grant outside these calls (adopting a
 namespace, a snapshot restore, a repository's maintainers, an instance import, an accepted
-invitation) stamp each widened source's acknowledgement as due. A grant to an agent
-(`grants.share_agent`) adds no reader and stamps nothing. A dry run's audit row records
-`dry_run`, and an invitation's dry run names no invitation. An acknowledgement and a
-declaration store no person: the governance journal's record of the write names who made
-it.
+invitation) withhold each widened source until it is renewed: at once on the server
+that made the grant, and within 30 seconds on every other, as each keeps what it read of
+a namespace's sources that long. A server whose read of the namespace's sources fails
+leaves a worker source's copies out, but judges a native source from the last answer it
+read, for up to 10 minutes, so a native source stamped since serves there until a read
+succeeds or that answer expires. A grant to an agent (`grants.share_agent`) adds no reader
+and stamps nothing. A dry run's audit row records `dry_run`, and an invitation's dry run
+names no invitation. An acknowledgement and a declaration store no person: the governance
+journal's record of the write names who made it.
 
 In the CLI, `loom knowledge source add --dry-run` and `assign --dry-run` print the offers
 and the hash, and `--collection-wide-ack <hash>` sends it. `assign --upstream-rights`
@@ -4262,6 +4279,40 @@ needs a renewal asks for it in its own confirm (**Renew and add**, **Renew and g
 **Renew and approve**). A recording source's Who reads is in its form and sets its
 audience: Per item reads "Only attendees" and sets `participants`, Collection-wide sets
 `namespace`.
+
+#### The grace period of a due source
+
+A source stored due with no deadline, as a build before the one that keeps
+acknowledgements stored every collection-wide source and as any stamp stores one until
+every live process runs that build, serves for
+`knowledge_collection_wide_ack_grace_days` (14 by default) from the first
+`knowledge_source_retire` pass after every live process runs it. That pass stores
+the deadline in the source's `ack_due_at` once, so every replica and every restart reads
+the same one, and it runs with source syncing off too. Until then the card shows every
+reader a banner, "Acknowledgement due by" or "Declaration due by" the date, the worklist
+lists the source under `acknowledgement_due` or `declaration_due` ([namespaces and
+sharing](namespaces-and-sharing.md#sources-due-an-acknowledgement-in-the-worklist)),
+`loom doctor` names how many sources are due within
+`knowledge_collection_wide_ack_alert_days` and how many are withheld, and a search of the
+source's collection names it in `applied`: `collection_wide_ack` with reason
+`acknowledgement_due`, or `upstream_rights` with `declaration_due`, `requested` the source
+as `<collection>/<name>` and `served` its deadline.
+
+From its deadline the source is withheld: every read leaves its documents out without
+counting them, a search of its collection names it in `coverage.source_withheld` by its
+name and collection alone, its sync fetches nothing new and no decision is mined from it,
+while its deletions still apply: its sync turns still list it and remove the copies of
+items deleted or unshared upstream. The card's banner says it is withheld. Renew, a
+declaration of `none` or a grant's renewal serves it again within 30 seconds, as each
+process keeps what it read of a namespace's sources that long, and asks for a full sync,
+which takes what changed upstream while it was withheld: a worker's next full turn sends
+again each item its uploads were kept out of. `knowledge.source.worker_assign` takes
+`upstream_rights: per_item` from any caller, and a `none` the source does not hold
+already only from a person over HTTP, since it lets every reader of the collection read
+the source with no acknowledgement: MCP refuses the field (`OP_NOT_ON_MCP`), and any
+other caller is refused 403 `person_only`. `knowledge.source.update` takes either value
+only from a person over HTTP, as it takes an acknowledgement (403 `person_only`
+otherwise, MCP included).
 
 ### A shared source read per item
 
