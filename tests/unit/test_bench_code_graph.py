@@ -177,6 +177,33 @@ def test_call_site_limits_apply_before_collapsing_repeated_pairs(
             assert row["partial"] and row["graph_used"] and row["candidates"] == 1
 
 
+@pytest.mark.parametrize("before", [32, 33])
+def test_second_hop_ranks_only_sites_in_the_ordered_sample(
+    routes: dict[str, Capture], before: int
+) -> None:
+    case = routes["four-calls"]
+    site = case.edges[1]
+    owner = case.visible()[site.from_symbol_id]
+    owner.end_line = site.line + before
+    owner.body = owner.signature + "\n" + "    write_record()\n" * before + "    convert()\n"
+    # The real connector arrives first in the capture but last in the store.
+    case.edges[1] = site.model_copy(update={"line": site.line + before})
+    case.edges.extend(
+        site.model_copy(
+            update={
+                "line": site.line + i,
+                "to_symbol_id": "write_record",
+                "to_symbol": "write_record",
+            }
+        )
+        for i in range(before)
+    )
+    row = evaluate(case, "connections", 3600)
+    assert row["partial"]
+    assert row["graph_used"] == (before == 32)
+    assert row["page_file_recall"] == (0.6 if before == 32 else 0.4)
+
+
 def test_frozen_controls_do_not_fill_a_tie_or_invent_evidence(routes: dict[str, Capture]) -> None:
     rows = {key: evaluate(case, "connections", 400) for key, case in routes.items()}
     assert rows["competing-routes"]["ids"] == ["handler", "writer", "convert", "write_record"]
@@ -541,13 +568,18 @@ def test_seed_cap_marks_only_clipped_capture_partial(capture: Capture) -> None:
     assert evaluate(capture, "connections", 400)["partial"]
 
 
-@pytest.mark.parametrize("topology", ["one_concept", "disconnected", "exact_only"])
+@pytest.mark.parametrize("topology", ["one_concept", "disconnected", "exact_only", "overflow"])
 def test_no_usable_graph_scores_preserve_each_baseline(capture: Capture, topology: str) -> None:
     capture.ranked = ["write_request", "handler", "writer", "check", "log"]
     if topology == "one_concept":
         capture.definitions[1].concept = "handler"
     elif topology == "disconnected":
         capture.edges = []
+    elif topology == "overflow":
+        site = capture.edges[0]
+        capture.edges = [site.model_copy(update={"line": site.line + i}) for i in range(32)] + [
+            capture.edges[1]
+        ]
     else:
         capture.edges = [
             capture.edges[1].model_copy(update={"to_symbol_id": "writer", "to_symbol": "writer"})
