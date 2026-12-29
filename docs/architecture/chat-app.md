@@ -642,14 +642,14 @@ config refuses a `token_min_left_s` above 1740, the most a bot's hour-long token
 
 A person may let the app's bot read as them ([consented delegation](delegation.md)). In
 that person's direct conversation with the app, while the last readiness pass found
-delegation ready (`delegation_state`: on in the config and in the deployment, the bot
-registered for it, `delegation.return_url` among its redirect URIs), `Runner._answer`
-first asks `Delegation.token_for_turn` for a token that reads as the asker. With one the
-answer is asked under it, with no acting-for header, so it reads what the person reads,
-their per-item content included. Without one it is asked acting for them, as in every
-other case. A channel's answer is never asked under one person's token, whatever that
-person consented to: its readers are not that person, and the audience decides what it
-may read ([Audiences and delivery](#audiences-and-delivery)).
+delegation ready (`delegation_state`: on in the config, the deployment able to issue
+consent links, the bot registered for it, `delegation.return_url` among its redirect
+URIs), `Runner._answer` first asks `Delegation.token_for_turn` for a token that reads as
+the asker. With one the answer is asked under it, with no acting-for header, so it reads
+what the person reads, their per-item content included. Without one it is asked acting
+for them, as in every other case. A channel's answer is never asked under one person's
+token, whatever that person consented to: its readers are not that person, and the
+audience decides what it may read ([Audiences and delivery](#audiences-and-delivery)).
 
 `token_for_turn` keeps each member's token in the process, by platform, workspace,
 member and person, while it has 30 seconds left, at most 1,000 of them, the least

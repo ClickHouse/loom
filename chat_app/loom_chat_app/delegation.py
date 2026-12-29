@@ -58,8 +58,9 @@ TOKEN_TIMEOUT_S: Final = 5.0
 CONSENT: Final = "consent"
 # Why a direct-message answer may not read as its asker, in the order readiness tells
 # them: the config leaves delegation off; Loom predates the registration's answer; Loom
-# could not read the registration; the deployment turns delegation off; the bot is not
-# registered for consented delegation; or its redirect URIs lack `delegation.return_url`.
+# could not read the registration; the deployment cannot issue consent links; the bot is
+# not registered for consented delegation; or its redirect URIs lack
+# `delegation.return_url`.
 DelegationDetail = Literal[
     "not_configured",
     "server_too_old",
@@ -245,9 +246,9 @@ class DelegationState:
 
 def delegation_state(cfg: DelegationConfig, own: Mapping[str, Any] | None) -> DelegationState:
     """The state from the config and the app's own `/v1/whoami?delegation=true` (`own`,
-    None when it could not be read): ready only once delegation is on in the config and
-    in the deployment, the bot is registered for consented delegation, and its redirect
-    URIs hold `delegation.return_url` exactly as written."""
+    None when it could not be read): ready only once delegation is on in the config, the
+    deployment can issue consent links, the bot is registered for consented delegation,
+    and its redirect URIs hold `delegation.return_url` exactly as written."""
 
     def why(detail: DelegationDetail) -> DelegationState:
         return DelegationState(False, detail)

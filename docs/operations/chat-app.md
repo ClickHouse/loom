@@ -766,7 +766,9 @@ the group is unchecked, as they then count it.
 Under `delegation.enabled`, `delegation_unregistered` says why direct messages cannot
 read as their askers, each of whom then reads acting for them: `server_too_old`, a Loom
 that does not report the bot's registration; `unread`, the registration could not be
-read; `disabled`, the deployment has `LOOM_AUTH_DELEGATION_ENABLED` off;
+read; `disabled`, the deployment cannot issue consent links, as
+`LOOM_AUTH_DELEGATION_ENABLED` is off or no public address names the consent page
+(`LOOM_OAUTH_ISSUER` or `LOOM_PUBLIC_BASE_URL`, or the org's own host);
 `not_registered`, the bot is not registered with `--delegation consented`; or
 `return_url_not_registered`, no redirect URI of the bot is `delegation.return_url` as
 written ([consented delegation](#consented-delegation)).
