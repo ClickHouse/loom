@@ -101,8 +101,8 @@ async def test_the_directory_places_once_and_holds_the_quota(dsn: str) -> None:
 
     assert isinstance(await directory.migrate(), list)
     assert await directory.migrate() == []  # applied once
-    # Every pool connection commits synchronously under read committed, and the server
-    # bounds its statements and idle transactions.
+    # Every pool connection commits synchronously under read committed and counts time in
+    # UTC, and the server bounds its statements and idle transactions.
     async with (await directory.pool()).acquire() as pooled:
         shown = {
             name: await pooled.fetchval(f"SHOW {name}")
@@ -111,6 +111,7 @@ async def test_the_directory_places_once_and_holds_the_quota(dsn: str) -> None:
                 "default_transaction_isolation",
                 "statement_timeout",
                 "idle_in_transaction_session_timeout",
+                "TimeZone",
             )
         }
     assert shown == {
@@ -118,6 +119,7 @@ async def test_the_directory_places_once_and_holds_the_quota(dsn: str) -> None:
         "default_transaction_isolation": "read committed",
         "statement_timeout": "10s",
         "idle_in_transaction_session_timeout": "20s",
+        "TimeZone": "UTC",
     }
     a, b, q = (f"it-{uuid.uuid4().hex[:8]}" for _ in range(3))
     conn = await asyncpg.connect(dsn)
