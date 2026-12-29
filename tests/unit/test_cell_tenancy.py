@@ -502,6 +502,59 @@ def test_an_in_flight_cap_for_another_cells_org_is_refused_and_not_stored(
     assert tenant_slots._inflight_overrides == {"held": 3}
 
 
+@pytest.mark.parametrize(
+    ("route", "model", "body", "kept_in"),
+    [
+        (
+            "admin_content_embedding_set",
+            "ContentEmbeddingSetInput",
+            {"daily_tokens": 3},
+            "server.core.embed_controls._controls",
+        ),
+        (
+            "admin_tenant_quota_set",
+            "TenantQuotaSetInput",
+            {"unit": "code_repos", "limit": 3},
+            "server.core.org_quota._limits",
+        ),
+    ],
+    ids=["content_embedding.set", "tenant_quota.set"],
+)
+def test_an_orgs_override_for_another_cells_org_is_refused_and_neither_read_nor_stored(
+    cell_pg: _PG,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+    model: str,
+    body: dict[str, Any],
+    kept_in: str,
+) -> None:
+    """A cell sets an org's embedding controls, or its quota, only for an org it holds: for
+    another cell's org no stored override is read, nothing is written and no process
+    changes."""
+    from server.auth import authz
+    from server.core import runtime_overrides
+    from server.insights.app import admin_routes
+
+    monkeypatch.setattr(authz, "check_acted_for", AsyncMock())
+    load, put, clear = AsyncMock(return_value={}), AsyncMock(), AsyncMock()
+    monkeypatch.setattr(runtime_overrides, "load", load)
+    monkeypatch.setattr(runtime_overrides, "put", put)
+    monkeypatch.setattr(runtime_overrides, "clear", clear)
+    # What the answering process keeps of each org's override.
+    in_process: dict[Any, Any] = {}
+    monkeypatch.setattr(kept_in, in_process)
+    tenancy._elsewhere.put("placed-elsewhere", "us-1")
+    admin = _auth("ops", Role.PLATFORM_ADMIN)
+    handler, input_model = getattr(admin_routes, route), getattr(admin_routes, model)
+    assert asyncio.run(handler(input_model(org="held", **body), admin)).ok
+    kept = dict(in_process)
+    assert (load.await_count, put.await_count, len(kept)) == (1, 1, 1)
+    with pytest.raises(errors.WrongCellError):
+        asyncio.run(handler(input_model(org="placed-elsewhere", **body), admin))
+    assert (load.await_count, put.await_count, clear.await_count) == (1, 1, 0)
+    assert in_process == kept
+
+
 @pytest.mark.parametrize("first", [False, True])
 def test_a_rate_limit_for_a_configured_org_not_placed_yet_is_refused_as_any_unheld_org(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, first: bool
@@ -535,7 +588,8 @@ def test_a_rate_limit_for_a_configured_org_not_placed_yet_is_refused_as_any_unhe
 
 
 # Each platform-admin route that acts in, or reads, the org its body names: its module,
-# input model and body.
+# input model and body. The census refuses a "named" route behind `require_admin` whose
+# body model has an `org` field and no key here.
 _ACCOUNTS = "server.identity.app.admin_account_routes"
 _INSIGHTS = "server.insights.app.admin_routes"
 _ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
@@ -1692,21 +1746,39 @@ def _checks(endpoint: Any, checks: set[str]) -> bool:
     return False
 
 
-def _org_optional(endpoint: Any) -> bool:
-    """Whether a route's body model has an `org` field the body may leave out."""
+def _org_fields(endpoint: Any) -> list[Any]:
+    """The `org` field of each body model a route's handler takes."""
     import typing
 
     from pydantic import BaseModel
 
     hints = typing.get_type_hints(endpoint)
     hints.pop("return", None)
-    return any(
-        isinstance(model, type)
-        and issubclass(model, BaseModel)
-        and "org" in model.model_fields
-        and not model.model_fields["org"].is_required()
+    return [
+        model.model_fields["org"]
         for model in hints.values()
-    )
+        if isinstance(model, type) and issubclass(model, BaseModel) and "org" in model.model_fields
+    ]
+
+
+def _org_optional(endpoint: Any) -> bool:
+    """Whether a route's body model has an `org` field the body may leave out."""
+    return any(not field.is_required() for field in _org_fields(endpoint))
+
+
+def _behind(routes: list[Any], gate: Any) -> set[Any]:
+    """The handlers of the routes that run `gate` before the handler: a dependency of the
+    route's router, of the route or of a parameter of the handler."""
+    from fastapi.routing import APIRoute
+
+    from tests.unit.served_routes import flattened
+
+    return {
+        route.endpoint
+        for route in flattened(routes)
+        if isinstance(route, APIRoute)
+        and any(dependency.call is gate for dependency in route.dependant.dependencies)
+    }
 
 
 def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
@@ -1762,6 +1834,22 @@ def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
     assert optional == set(_ORG_OPTIONAL), (
         f"list in _ORG_OPTIONAL exactly the named routes whose body may leave the org out: "
         f"{sorted(optional ^ set(_ORG_OPTIONAL))}"
+    )
+    from server.insights.app.admin_routes import require_admin
+
+    # The cases that drive a platform admin's route by the org its body names read
+    # _ADMIN_ROUTE_BODIES.
+    platform_admin = _behind(app.routes, require_admin)
+    by_body_org = {
+        endpoints[key].__name__
+        for key in named
+        if endpoints[key] in platform_admin and _org_fields(endpoints[key])
+    }
+    assert by_body_org, "the census finds no route behind `require_admin` with an `org` field"
+    untabled = sorted(by_body_org - set(_ADMIN_ROUTE_BODIES))
+    assert not untabled, (
+        f"these platform-admin routes act in, or read, the org their body names: give each "
+        f"its module, input model and body in _ADMIN_ROUTE_BODIES: {untabled}"
     )
     every = sorted(
         [key for key, how in ROUTES.items() if how == "every org"]

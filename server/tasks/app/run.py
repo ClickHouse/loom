@@ -25,15 +25,16 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import partial
-from typing import Any, Final, Literal, get_args
+from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
-from server.auth.fail_closed import note_answered_unverified
+from server.auth.fail_closed import note_answered_unverified, noting_unverified
 from server.code.app.coding_session_reach import session_reach
 from server.code.domain.clients import PLUGIN_HOOK_CLIENTS
-from server.core import org_registry, turn_labels
+from server.core import audit_label, label_scope, org_registry, turn_labels
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import UNIX_EPOCH, iso_utc_ms, to_naive_utc, to_naive_utc_second
 from server.core.datetimes import naive_utc_now as _now
+from server.core.diagnostics import private_work
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -120,6 +121,9 @@ from server.tasks.domain.states import RunStatus
 from server.tasks.store import run_state
 from server.tasks.store import runs as runs_store
 from server.tasks.store.rows import RunLedgerRow
+
+if TYPE_CHECKING:
+    from server.memory.app.proposals import PolicyDecision
 
 log = logging.getLogger(__name__)
 
@@ -1923,8 +1927,6 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
     it writes no usage events: a self-reported `completed` and a graded pass
     are different signals, and folding both into `evidence` would count a run
     twice."""
-    from server.memory.app import proposals as _proposals
-
     if not (input.run_id or input.session_id):
         raise ValidationError("pass exactly one of run_id or session_id")
     ch = get_client()
@@ -1963,26 +1965,95 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
         to_write.append(row)
     if to_write:
         await runs_store.insert_runs(ch, to_write)
-    decided: list[Any] = []
     # Reapply the policy even on an unchanged grade so a newly enabled rule can act.
-    if counted:
-        try:
-            decided = await _proposals.apply_policy(
-                input.org, input.namespace, sorted(counted), ch=ch
-            )
-        except Exception as e:  # noqa: BLE001 — the grade landed; the policy retries on the next
-            log.warning("run.grade: proposal policy failed for %s: %s", input.namespace, e)
+    keys = sorted(counted)
+    label = await _grader_scope(input.org, input.namespace) if keys else None
+    decided = await _policy_apart(input.org, input.namespace, keys, ch)
     return RunGradeOutput(
         graded=len(to_write),
         run_ids=[str(r["run_id"]) for r in to_write],
         skipped_active=skipped_active,
         unchanged=unchanged,
         memories_counted=len(counted),
-        proposals_decided=[
-            RunGradeProposal(memory_key=k, decision=d, passes=c.passes, fails=c.fails)
-            for k, d, c in decided
-        ],
+        proposals_decided=_decisions_served(decided, label),
     )
+
+
+async def _grader_scope(org: str, namespace: str) -> label_scope.LabelScope | None:
+    """The caller's label scope over `namespace`, which narrows the answer's decisions
+    (`_decisions_served`), read before the rules run and whatever they find: the request's
+    memo of it (`namespace_labels.scope_memo`) then answers the rules' own read. So the
+    request's statements and whether it is marked unverified do not depend on a hidden
+    proposal waiting at a graded key, and the read is the request's own work: its
+    statements count in the request's parts, its loader logs, and a scope that rests on a
+    grant check that could not be verified marks the request unverified. None when it
+    cannot be read, which marks the request unverified too."""
+    try:
+        return await label_scope.scope(org, [namespace])
+    except Exception as e:  # noqa: BLE001 — the grade landed; an unread label scope names no decision
+        log.warning("run.grade: label scope of %s unread: %s", namespace, e)
+        note_answered_unverified()
+        return None
+
+
+async def _policy_apart(org: str, namespace: str, keys: list[str], ch: Any) -> list[PolicyDecision]:
+    """`proposals.apply_policy` over the keys the graded runs used, apart from the grading
+    request. The rules decide for the namespace whatever the grader reads, and any writer
+    grades, so nothing of their work tells the caller of a row it is not served. They run
+    as private work: their statements count in no part of `Server-Timing` or of the
+    request's ledger row, and their log lines are dropped. The rows they decide are noted
+    for no audit or ledger row of the request (`audit_label.unnoted`); the decisions' own
+    audit rows carry their rows' labels (`proposals._audit_decisions`). Their `degraded`
+    notes stay off the answer and are logged once the private work ends, and so is a
+    failure, caught inside the read `noting_unverified` hears so that a check they could
+    not verify before it still marks the request unverified: the grade landed, and the
+    next grade applies the rules again."""
+    from server.memory.app import proposals as _proposals
+
+    if not keys:
+        return []
+    failed: list[Exception] = []
+
+    async def rules() -> list[PolicyDecision]:
+        try:
+            return await _proposals.apply_policy(org, namespace, keys, ch=ch)
+        except Exception as e:  # noqa: BLE001 — the grade landed; the policy retries on the next
+            failed.append(e)
+            return []
+
+    with degradations.scoped() as notes, audit_label.unnoted(), private_work():
+        decided, unverified = await noting_unverified(rules())
+    for e in failed:
+        log.warning("run.grade: proposal policy failed for %s: %s", namespace, e)
+    if noted := [n for n in notes if isinstance(n, str)]:
+        log.warning("run.grade: proposal policy of %s degraded: %s", namespace, noted)
+    if unverified:
+        note_answered_unverified()
+    return decided
+
+
+def _decisions_served(
+    decided: Sequence[PolicyDecision], label: label_scope.LabelScope | None
+) -> list[RunGradeProposal]:
+    """The decisions of `decided` whose row the caller's label scope `label` admits
+    (`label_scope.admits`, `_grader_scope`): a decision on a row the caller is not served
+    is left out, with its key and counts, and every decision when the scope could not be
+    read (None). A labelled row the answer names is noted (`audit_label.note`), as a read
+    that serves it would note it."""
+    if label is None:
+        return []
+    served = [d for d in decided if label_scope.admits(d.row, label)]
+    for d in served:
+        audit_label.note(d.row)
+    return [
+        RunGradeProposal(
+            memory_key=d.memory_key,
+            decision=d.decision,
+            passes=d.counts.passes,
+            fails=d.counts.fails,
+        )
+        for d in served
+    ]
 
 
 async def fill_summary_from_brief(
