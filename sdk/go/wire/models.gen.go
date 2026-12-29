@@ -8716,6 +8716,7 @@ type DecisionReviewOutput struct {
 	Participant        *bool                       `json:"participant,omitempty"`
 	Reopened           *bool                       `json:"reopened,omitempty"`
 	AsAdmin            *bool                       `json:"as_admin,omitempty"`
+	ReviewRule         *string                     `json:"review_rule,omitempty"`
 	StoredPeople       Optional[DecisionPeopleOut] `json:"stored_people,omitempty"`
 }
 
@@ -8755,6 +8756,8 @@ type DecisionReviewQueueOutput struct {
 	Total            int64              `json:"total"`
 	ParticipantItems int64              `json:"participant_items"`
 	OlderTotal       *int64             `json:"older_total,omitempty"`
+	NoReviewerCount  *int64             `json:"no_reviewer_count,omitempty"`
+	NoReviewerCapped *bool              `json:"no_reviewer_capped,omitempty"`
 	NextCursor       *string            `json:"next_cursor,omitempty"`
 }
 
@@ -28245,6 +28248,7 @@ type QueueRow struct {
 	Kinds                *[]string                     `json:"kinds,omitempty"`
 	ProposedRevision     Optional[ProposedRevisionOut] `json:"proposed_revision,omitempty"`
 	Returned             Optional[ReturnedOut]         `json:"returned,omitempty"`
+	Access               *string                       `json:"access,omitempty"`
 }
 
 // QuoteOut is a model used by Loom operations.
