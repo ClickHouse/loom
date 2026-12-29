@@ -594,6 +594,9 @@ class ResultIndex:
         self._references = cache(file_version_aliases.referenced_members)
         self._versions: dict[ast.FunctionDef, file_version_aliases.Table | None] = {}
         self._replacements = cache(file_keyed_records.replacements)
+        self._changed_fields = cache(
+            lambda scope: frozenset(attr for _, attr in self._replacements(scope))
+        )
         self._conversion = cache(file_encoded_fields.producer)
         self._encoder = cache(file_encoded_fields.consumer)
         self._zeros = cache(_zeros)
@@ -875,7 +878,9 @@ class ResultIndex:
             for row, node in ((link.caller, fn), (link.target, helper))
         ):
             return None
-        value = file_call_values.inspect(fn, cls, helper, self._key_writes)
+        value = file_call_values.inspect(
+            fn, cls, helper, lambda f, c: self._key_writes(f, c, self._changed_fields(tree))
+        )
         if (
             not value
             or self._bindings(fn)[helper.name]

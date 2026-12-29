@@ -361,19 +361,47 @@ def _width(helper: ast.FunctionDef) -> bool:
     return False
 
 
+def _read(expr: ast.expr | None, receiver: str) -> bool:
+    match expr:
+        case ast.Call(ast.Attribute(obj, "read" | "stream" | "readinto" | "receive")):
+            while isinstance(obj, ast.Attribute):
+                obj = obj.value
+            return isinstance(obj, ast.Name) and obj.id == receiver
+    return False
+
+
 def _fresh(fn: ast.FunctionDef, receiver: str, field: str, locals_: set[str]) -> bool:
-    independent = False
+    assignments: dict[str, ast.expr | None] = {}
+    values: list[ast.expr | None] = []
     for step in ast.walk(fn):
+        if step is fn:
+            continue
         match step:
+            case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef() | ast.Lambda():
+                return False
             case ast.Name(name) if name in locals_:
                 return False
             case ast.Attribute(ast.Name(obj), attr) if obj == receiver and attr == field:
                 return False
-            case ast.Call(ast.Attribute(obj, "read" | "stream" | "readinto" | "receive")):
-                while isinstance(obj, ast.Attribute):
-                    obj = obj.value
-                independent |= isinstance(obj, ast.Name) and obj.id == receiver
-    return independent
+            case ast.Assign() | ast.AnnAssign():
+                key, expr = _assigned(step)
+                assignments[key] = expr
+            case ast.Yield(value) | ast.YieldFrom(value):
+                values.append(value)
+    bound = _bindings(fn, namespace_only=True)
+    return (
+        bool(values)
+        and not bound[receiver]
+        and all(
+            _read(v, receiver)
+            or (
+                isinstance(v, ast.Name)
+                and bound[v.id] == 1
+                and _read(assignments.get(v.id), receiver)
+            )
+            for v in values
+        )
+    )
 
 
 def _reused(fn: ast.FunctionDef, helper: ast.FunctionDef, owner: str) -> Value | None:
@@ -520,7 +548,7 @@ def _blocks(fn: ast.FunctionDef) -> Iterator[list[ast.stmt]]:
                 pending.extend([step.body, step.orelse])
 
 
-def _mapping(fn: ast.FunctionDef, cls: ast.ClassDef, output: str) -> int:
+def _mapping(fn: ast.FunctionDef, cls: ast.ClassDef, output: str, changed: frozenset[str]) -> int:
     """An empty dictionary or a class attribute bound to the dictionary type."""
     for step in fn.body:
         target, expr = _assigned(step)
@@ -530,7 +558,11 @@ def _mapping(fn: ast.FunctionDef, cls: ast.ClassDef, output: str) -> int:
             case ast.Dict([], []):
                 return step.lineno
             case ast.Call(ast.Attribute(ast.Name(obj), field), [], []) if (
-                fn.args.args and obj == fn.args.args[0].arg and _bindings(cls)[field] == 1
+                fn.args.args
+                and obj == fn.args.args[0].arg
+                and _bindings(cls)[field] == 1
+                and field not in changed
+                and _bindings(fn, namespace_only=True)[obj] == 1
             ):
                 for declaration in cls.body:
                     name, value = _assigned(declaration)
@@ -539,14 +571,14 @@ def _mapping(fn: ast.FunctionDef, cls: ast.ClassDef, output: str) -> int:
     return 0
 
 
-def writes(fn: ast.FunctionDef, cls: ast.ClassDef) -> dict[str, str]:
+def writes(fn: ast.FunctionDef, cls: ast.ClassDef, changed: frozenset[str]) -> dict[str, str]:
     """Index adjacent key assignments once for all callees of this function."""
     match fn.body[-1]:
         case ast.Return(ast.Name(output)):
             pass
         case _:
             return {}
-    start = _mapping(fn, cls, output)
+    start = _mapping(fn, cls, output, changed)
     if not start:
         return {}
     seen: dict[str, str] = {}

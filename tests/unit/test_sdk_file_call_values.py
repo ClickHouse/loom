@@ -328,3 +328,26 @@ def test_incidental_words_cannot_replace_the_attribute_or_the_dictionary() -> No
         (),
         links=_MEMBER,
     )
+
+
+def test_replaced_factory_no_longer_produces_a_dictionary() -> None:
+    constructed = (
+        _NESTED[_A]
+        .replace("class Mapper:", "class Mapper:\n    maker = dict")
+        .replace("result = {}", "result = self.maker()")
+    )
+    for patch in ("Mapper.maker = list\n", "    def __init__(self):\n        self.maker=list\n"):
+        _check({**_NESTED, _A: constructed + patch}, _STORE, (), links=_MEMBER)
+
+
+def test_an_unused_read_does_not_supply_the_live_iterator() -> None:
+    for body in (
+        "def unrelated():\n                return self.read()\n            yield None",
+        "self.read()\n            yield None",
+    ):
+        _check(
+            {**_SLICES, _A: _SLICES[_A].replace("yield self.read()", body)},
+            _READ,
+            (),
+            links=_MEMBER,
+        )
