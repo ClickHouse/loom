@@ -38,6 +38,7 @@ class Use(NamedTuple):
     result: _Words
     context: frozenset[bytes]
     codecs: frozenset[str] = frozenset()
+    actors: frozenset[bytes] = frozenset()
 
 
 class Request(NamedTuple):
@@ -54,8 +55,8 @@ class Request(NamedTuple):
             and self.use.receiver == consumed.receiver
             and self.use.action == consumed.action
             and self.use.result == consumed.result
-            and self.use.context <= consumed.context
-            and len(self.report & consumed.context) >= 2
+            and self.use.context <= consumed.actors
+            and (not self.report or len(self.report & consumed.context) >= 2)
         )
 
 
@@ -154,7 +155,7 @@ def request(query: str, terms: _Terms) -> _Flow | None:
     if _ORDER.fullmatch(pair.first) and (decode := _DECODE.fullmatch(pair.second)):
         return _encoding(pair.report, decode[1], terms)
     if (
-        not simple_report(pair.report)
+        (pair.report and not simple_report(pair.report))
         or _EXCLUSION.search(query)
         or _SCOPE.search(query)
         or not (first := _FIRST.fullmatch(pair.first))
@@ -166,7 +167,7 @@ def request(query: str, terms: _Terms) -> _Flow | None:
     if result != name or role == "it":
         return None
     subject = frozenset(terms(role))
-    if role in {"service", "system", "app", "client"}:
+    if pair.report and role in {"service", "system", "app", "client"}:
         subject = frozenset()
     elif not subject:
         return None
@@ -174,7 +175,18 @@ def request(query: str, terms: _Terms) -> _Flow | None:
     producer = tuple(terms(operation + " " + name))
     if len(producer) != 2 or not (use.receiver and use.action and use.result):
         return None
-    return Request(frozenset(terms(pair.report)), producer, use)
+    report = frozenset(terms(pair.report))
+    if pair.report and len(report) < 2:
+        return None
+    return Request(report, producer, use)
+
+
+def asks_about_result(query: str) -> bool:
+    """Keep a failed argument check from falling through to a word match."""
+    if len(query) > 256 or " use " not in query:
+        return False
+    pair = paired_locations(query)
+    return bool(pair and _FIRST.fullmatch(pair.first) and _NEXT.fullmatch(pair.second))
 
 
 def candidate(link: Link, req: _Flow, terms: _Terms) -> bool:
@@ -232,34 +244,53 @@ def _returning(fn: ast.FunctionDef) -> bool:
 
 
 def _use(fn: ast.FunctionDef, name: str, terms: _Terms, owner: str) -> Use | None:
-    match _body(fn):
-        case [
-            ast.Assign(
-                targets=[ast.Name(id=result)],
-                value=ast.Call(func=ast.Name(id=helper), args=[ast.Name(id=receiver)], keywords=[]),
-            ),
-            ast.Return(
-                value=ast.Call(
-                    func=ast.Attribute(value=ast.Name(id=source), attr=action),
-                    args=[ast.Name(id=arg)],
-                    keywords=[],
-                )
-            ),
-        ]:
-            if (
-                name != helper
-                or not all(re.fullmatch("[a-z]+", word) for word in (result, action, source))
-                or source != receiver
-                or result != arg
-                or not any(a.arg == receiver for a in fn.args.args)
+    if fn.decorator_list or not re.fullmatch("[a-z]+_[a-z]+", name):
+        return None
+    body = _body(fn)
+    if not body or not isinstance(body[-1], ast.Return):
+        return None
+    match body[-1].value:
+        case ast.Call(ast.Attribute(ast.Name(source), action), [argument], []):
+            pass
+        case _:
+            return None
+
+    # The producer supplies the result directly, or through a single local
+    # that is passed unmodified to the same receiver.
+    writes = _bindings(fn)
+    if len(body) == 1:
+        result = name.rpartition("_")[2]
+        producer = argument
+    else:
+        match body[:-1]:
+            case [ast.Assign([ast.Name(result)], producer)] if (
+                _name(argument) == result and writes[result] == 1
             ):
+                pass
+            case _:
                 return None
-            writes = _bindings(fn)
-            if writes[helper] or writes[receiver] != 1 or writes[result] != 1:
-                return None
-            context = frozenset(terms(" ".join((owner, fn.name, receiver, name))))
-            return Use(tuple(terms(receiver)), tuple(terms(action)), tuple(terms(result)), context)
-    return None
+    match producer:
+        case ast.Call(ast.Name(helper), [ast.Name(receiver)], []) if name == helper:
+            pass
+        case _:
+            return None
+    if (
+        not all(re.fullmatch("[a-z]+", word) for word in (result, action, source))
+        or source != receiver
+        or not any(a.arg == receiver for a in fn.args.args)
+        or writes[helper]
+        or writes[receiver] != 1
+    ):
+        return None
+    actors = (
+        frozenset(terms(owner or fn.name))
+        if not re.search("[0-9]", owner or fn.name)
+        else frozenset()
+    )
+    context = frozenset(terms(" ".join((owner, fn.name, receiver, name))))
+    return Use(
+        tuple(terms(receiver)), tuple(terms(action)), tuple(terms(result)), context, actors=actors
+    )
 
 
 def _indices(value: ast.expr, name: str) -> tuple[int, ...]:
@@ -811,7 +842,11 @@ class ResultIndex:
                 return None
         else:
             use = _use(fn, link.target.name, self._terms, owner)
-            if use and not self._returns(target[0]):
+            if use and (
+                not self._returns(target[0])
+                or (cls and (cls.decorator_list or cls.keywords))
+                or (owner, fn.name) in self._replacements(tree)
+            ):
                 return None
             if not use:
                 use = _codec(
