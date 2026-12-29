@@ -359,9 +359,10 @@ export function servedMemoryRows(body) {
   );
 }
 
-/** The keys of those memories that the run may name: no private note's. */
+/** The keys of those memories that the run may name: no private note's, and no per-item
+ *  decision's (`access: per_item`), which only the people its item's list admits may read. */
 export function servedMemoryKeys(body) {
-  const rows = servedMemoryRows(body).filter((row) => !row.private);
+  const rows = servedMemoryRows(body).filter((row) => !row.private && row.access !== "per_item");
   return [...new Set(rows.map((row) => row.memory_key))];
 }
 
