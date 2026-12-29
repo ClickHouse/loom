@@ -752,12 +752,21 @@ async def test_a_user_saga_moves_the_orgs_write_mark_before_its_first_step_and_a
 ) -> None:
     """Fails when a user erasure moves the org-wide mark other than twice: before its
     first step, and after the last step of `USER_STEPS` its loop runs, `memory.retire`
-    among them, and before the rewrite of the user's name on other writers' documents."""
+    among them, and before the external backends, which run before the rewrite of the
+    user's name on other writers' documents."""
+
+    class _Backend:
+        name = "langfuse"
+
+        async def delete_user_id(self, org: str, user_id: str) -> int:
+            return 0  # nothing to erase
+
     calls, mark = _recorded_saga(monkeypatch)
+    monkeypatch.setattr(h.erasure_backends, "all_backends", lambda: [_Backend()])
     await h._saga_user_id("org-a", "u1", completed=set(), row={})
     held_back = {DOCUMENT_PEOPLE_STEP, "authority_copy.forget"}
     looped = [n for n, _ in authority_steps(USER_STEPS) if n not in held_back]
     second = calls.index(mark, 1)
     assert calls[0] == mark and calls[1:second] == looped and "memory.retire" in looped
-    assert calls[second + 1] == DOCUMENT_PEOPLE_STEP
+    assert calls[second + 1 : second + 3] == ["langfuse.delete_user", DOCUMENT_PEOPLE_STEP]
     assert [c for c in calls if isinstance(c, tuple)] == [mark, mark]

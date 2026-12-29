@@ -27577,24 +27577,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1084. **A `namespace` erasure deletes the `memory.ask` precedents whose window names a
       memory row of the namespace, and a `user_id` or `namespace` erasure moves the org's
-      write mark before its first step and after its last** (no migration, no wire field,
-      no stored form; the statements of `ask_precedents.delete`): both builds delete a
-      namespace's precedents from `loom.memory_ask_precedents` with their own statement
-      over columns of the baseline schema. N-1 selects by `namespace`; N selects by
-      `namespace` or by `window_namespaces` (`predicates.PRECEDENT_NS_EQ`), for one
-      namespace and for a list, and N's census counts the table by the predicate N deletes
-      by. Each build moves the write marks its own saga moves: N's `user_id`, `namespace`
-      and `namespace_list` sagas, and N's replay of one, move the org-wide mark
-      (`namespace_write_marks.bump`) before their first step and after their last; N-1's
-      `user_id` saga and its replay move it before the first step alone; a session erasure
-      moves none on either build. Both builds read a mark the same way. So the precedents
-      whose window names a memory row of the namespace are deleted, and the org's mark is
-      moved around the steps, by a saga build N runs. A step either build recorded as
-      completed is not run again, unless the saga's last census counted a row of its
-      table, and a saga resumed on N moves both marks. No operator step: a `namespace`
-      erasure requested once every replica runs N deletes by both columns. A rollback
-      restores N-1's statement and marks; a mark N wrote is a time, and nothing else is
-      left behind. `tests/unit/test_erasure_cache_key_axis.py` and
+      write mark around its steps** (no migration, no wire field, no stored form; the
+      statements of `ask_precedents.delete`): both builds delete a namespace's precedents
+      from `loom.memory_ask_precedents` with their own statement over columns of the
+      baseline schema. N selects by `namespace` or by `window_namespaces`
+      (`predicates.PRECEDENT_NS_EQ`), for one namespace and for a list, and N's census
+      counts the table by the predicate N deletes by; a speaker erasure on N deletes the
+      precedents of its namespaces by the same predicate. Each build moves the write marks
+      its own saga moves: N's `user_id`, `namespace` and `namespace_list` sagas move the
+      org-wide mark (`namespace_write_marks.bump`) before their first step and again after
+      the last step of `NAMESPACE_STEPS`, or of the `USER_STEPS` the user saga's loop
+      runs, and N's replay of one moves it before its first step and after its last; a
+      session erasure moves none on either build. Both builds read a mark the same way. So
+      the precedents whose window names a memory row of the namespace are deleted, and the
+      org's mark is moved around the steps, by a saga build N runs.
+      `ask_precedents.delete` that either build recorded as completed is not run again,
+      unless the saga's last census counted a row of `loom.memory_ask_precedents`, and a
+      saga resumed on N moves both marks. No operator step: a `namespace` erasure
+      requested once every replica runs N deletes by both columns. A rollback restores
+      N-1's statement and marks; a mark N wrote is a time, and nothing else is left
+      behind. `tests/unit/test_erasure_cache_key_axis.py` and
       `tests/unit/test_restore_reconcile.py` check N's side; the mixed-version gate does
       not check this rule.
 
