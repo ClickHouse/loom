@@ -168,6 +168,7 @@ UNBOUNDED: dict[str, str] = {
     "server/core/pg_listen.py::_warned": _CODE_KEYED,
     "server/core/pg_mirrors.py::_left_out": "code-keyed: one entry per call site of behind",
     "server/core/pg_mirrors.py::_mirrors": "code-keyed: one entry per registered mirror table",
+    "server/core/public_grants.py::_unread_logged": "per-org: an org whose public-grant switch was unread, dropped at its next good read",
     "server/core/pg_mirrors.py::_senders": "code-keyed: one entry per mirror table this process sends",
     "server/core/readiness.py::_CHECKS": _CODE_KEYED,
     "server/core/rmt_carry.py::_LOCKS": "code-keyed: one lock per kind of work the module names",

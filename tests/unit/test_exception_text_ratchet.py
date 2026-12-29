@@ -162,6 +162,9 @@ BASELINE = {
     # require_boto3's refusal and the Cloud client's CloudApiError: Loom-written, for the
     # boot and `loom doctor`. Of the answer they hold its HTTP status or the error's class.
     "server/knowledge/app/content_backups.py": 2,
+    # Why a lost shard's database was not read, in the report `loom content restore` prints
+    # to the operator who holds the stores' credentials.
+    "server/knowledge/app/content_restore.py": 2,
     # A contract refusal's message (`contract_choice.ChoiceRefused`): Loom-written, quoting
     # the caller's own choice and what the source's contract allows.
     "server/knowledge/app/contract_admin.py": 1,
@@ -178,8 +181,11 @@ BASELINE = {
     # A transcription option's path and rule (`MediaOptionsInvalid`), which quote no value.
     "server/knowledge/app/ingest.py": 1,
     # A transcriber's refusal of a code Loom names no text for, bounded by the client as
-    # the document path's; a transcript check's path and rule, which quote no value.
-    "server/knowledge/app/ingest_run.py": 6,
+    # the document path's; a transcript check's path and rule, which quote no value; a mail
+    # job's cancel, one fixed text.
+    "server/knowledge/app/ingest_run.py": 7,
+    # `MailUploadInvalid`: Loom-written, a message's place in the file and what is wrong.
+    "server/knowledge/app/mail_ingest.py": 1,
     "server/knowledge/app/originals.py": 7,
     "server/knowledge/app/query.py": 1,
     "server/knowledge/app/readable.py": 2,

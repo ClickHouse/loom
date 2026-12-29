@@ -94,6 +94,10 @@ _SCOPED: dict[str, tuple[str, str]] = {
     ),
     "server.knowledge.app.live_provider_search": (_UNDER, "the live broker's budget_scope"),
     "server.knowledge.app.live_search": (_OPENS, "_renew: budget_scope; legs: the broker's"),
+    "server.knowledge.app.mail_ingest": (
+        _NONE,
+        "collection_wide_ack.withheld, judged on the registration of the mailbox's source",
+    ),
     "server.knowledge.app.media_projection": (_UNDER, "sources' add and check op scopes"),
     "server.knowledge.app.media_sources": (_OPENS, "a source media job's: sync_scope per request"),
     "server.knowledge.app.mining_notice": (_NONE, "notice_hold: a sync state read"),

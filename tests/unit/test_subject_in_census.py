@@ -1239,6 +1239,10 @@ PERSON_CALLS: dict[str, tuple[int, str]] = {
         "(`_subject_in_standing` answers `auth.org`)",
     ),
     "server/knowledge/app/gaps.py::record_miss": (1, "a gap's asker"),
+    "server/knowledge/app/ingest.py::_mail_options": (
+        1,
+        "whose own threads of an uploaded mail file are written; `platform:` spelled in the org",
+    ),
     "server/knowledge/app/live_search.py::_refusal": (
         2,
         "only whether the token names a person; a live search serves the token's own org "
