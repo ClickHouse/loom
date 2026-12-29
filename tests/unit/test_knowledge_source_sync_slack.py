@@ -47,7 +47,7 @@ from server.knowledge.domain.legal_holds import (
     held_set_of,
     source_names_of,
 )
-from server.knowledge.domain.source_controls import BOT_THREADS_MIGRATION
+from server.knowledge.domain.source_controls import BOT_THREADS_MIGRATION, Controls
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, sync_of
 from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import PurgeResult
@@ -2910,6 +2910,23 @@ def test_holds_unread_beside_a_purge_keep_both_queues_until_they_are_read(
     assert [p["uris"] for p in docs.purges] == [["u1"], ["d1"]]
     assert asked == [("acme", "b")] * 2  # as each does when the holds answer
     assert t.purge_below == {} and t.purge_whole == {}
+
+
+def test_the_read_before_a_retention_cut_binds_the_source_s_org_and_the_turn_s_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read of the holds before a retention cut is made in the source's org and the
+    namespace the turn stores in, which here is not the source's own: one read for a
+    thread that started before the cut-off and that the turn's own set does not cover,
+    and with no hold on it the answer is the cut-off."""
+    t = _purging()
+    t.ns = "b"
+    t.gate = SimpleNamespace(controls=Controls("id-1", retention_days=30))
+    t.cutoff = lambda: t.gate.controls.cutoff(t.now)
+    asked = _holds_now(monkeypatch, held_set_of([]))
+    uri = _thread_uri(DESIGN, _ts(T0 - timedelta(days=100)))
+    cut = asyncio.run(source_sync_slack._rewrite_cutoff(t, uri))
+    assert cut == T0 - timedelta(days=30) and asked == [("acme", "b")]
 
 
 def test_a_failed_purge_keeps_its_queue_and_a_day_restored_first_leaves_it(
