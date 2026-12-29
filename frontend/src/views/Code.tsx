@@ -628,8 +628,8 @@ function RepositoriesHome({
   const delegated = useStore((s) => !!s.whoami?.delegated);
   const claim = useStore((s) => s.whoami?.namespaces);
   const cards = useMemo(
-    () => buildCards(repos ?? [], tracker.sources, delegated, claim),
-    [repos, tracker.sources, delegated, claim],
+    () => buildCards(org, repos ?? [], tracker.sources, delegated, claim),
+    [org, repos, tracker.sources, delegated, claim],
   );
   // The cards filter by the text a render behind the box, so a keystroke paints the box
   // first; the memoised cards render again only when what they show changes.
@@ -1028,7 +1028,7 @@ function RepositoriesHome({
               code={cardCode}
               record={cardRecord}
               adminOpsPresent={tracker.selfService}
-              trackerNote={trackerNote}
+              trackerNote={c.code && c.code.head.org !== org ? "Switch organizations to manage trackers." : trackerNote}
               openDocuments={
                 documentsOf?.org === c.code?.head.org && documentsOf?.repo.toLowerCase() === c.repo.toLowerCase()
                   ? documentsOf.at

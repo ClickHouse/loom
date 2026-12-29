@@ -16,7 +16,7 @@ import {
  * A repository is one card with two facets: its code and its record, so a person looking
  * for "Acme/widgets" meets the repository once, in one vocabulary. This module
  * is the pure part: it joins `code.repos` rows and `tracker.source.list` namespaces on
- * the repository name — a tracker namespace's `repos[]` names the repositories its record
+ * the organization and repository name — a tracker namespace's `repos[]` names the repositories its record
  * covers — into one card per repository, and picks the card's one primary verb. Nothing
  * here reads or renders.
  *
@@ -268,12 +268,11 @@ export interface RepositoryCard {
 const norm = (repo: string) => repo.trim().toLowerCase();
 
 /**
- * One card per organization and repository. Code rows group by `org` and `repo`; a tracker
- * namespace, which names no organization, joins every card whose repository its `repos[]`
- * names; a namespace naming no configured repository gets a record-only card headed by the
- * name it declares (or by its source's name when it declares none).
+ * The tracker list belongs to one organization. Code rows can span several.
+ * A tracker gets its own card when its organization has no code for that repository.
  */
 export function buildCards(
+  trackerOrg: string,
   repos: readonly CodeRepoSummary[],
   sources: readonly TrackerSource[],
   delegated = false,
@@ -285,7 +284,9 @@ export function buildCards(
   for (const r of repos) {
     const k = norm(r.repo);
     const orgs = codeBy.get(k) ?? new Map<string, CodeRepoSummary[]>();
-    orgs.set(r.org, [...(orgs.get(r.org) ?? []), r]);
+    const rows = orgs.get(r.org) ?? [];
+    rows.push(r);
+    orgs.set(r.org, rows);
     codeBy.set(k, orgs);
   }
   const recordBy = new Map<
@@ -307,19 +308,20 @@ export function buildCards(
   const keys = new Set([...codeBy.keys(), ...recordBy.keys()]);
   const cards: RepositoryCard[] = [];
   for (const k of keys) {
-    const orgs = codeBy.get(k);
-    const r = recordBy.get(k);
-    for (const rows of orgs?.values() ?? [null]) {
-      const repo = rows?.[0].repo ?? r?.repo;
+    const orgs = codeBy.get(k) ?? new Map<string, CodeRepoSummary[]>();
+    if (recordBy.has(k) && !orgs.has(trackerOrg)) orgs.set(trackerOrg, []);
+    for (const [org, rows] of orgs) {
+      const r = org === trackerOrg ? recordBy.get(k) : undefined;
+      const repo = rows[0]?.repo ?? r?.repo;
       if (repo === undefined) continue;
-      const code = rows ? buildCodeFacet(repo, rows, delegated) : null;
+      const code = rows.length ? buildCodeFacet(repo, rows, delegated) : null;
       const record = r ? buildRecordFacet(r.entries, delegated, claim) : null;
       const joinedCount = (code?.joinedCount ?? 0) + (record?.joined.length ?? 0);
       const pendingCount = (code?.pendingCount ?? 0) + (record?.pending.length ?? 0);
       const facets = [code ? code.restricted : null, record ? record.restricted : null].filter(
         (x): x is boolean => x !== null,
       );
-      const sharedOrg = orgs && orgs.size > 1 ? code?.head.org : undefined;
+      const sharedOrg = orgs.size > 1 ? org : undefined;
       const card: RepositoryCard = {
         repo,
         sharedOrg,

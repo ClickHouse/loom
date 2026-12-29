@@ -101,6 +101,16 @@ describe("Repositories, one name in two organizations", () => {
     expect(await card("org-b")).toBeInTheDocument();
   });
 
+  it("offers tracker actions only in the organization whose trackers were loaded", async () => {
+    show(both);
+    const user = userEvent.setup();
+    for (const org of ["org-a", "org-b"]) {
+      const region = within(await card(org));
+      await user.click(region.getByRole("button", { name: `acme/app, organization ${org}` }));
+      expect(!!region.queryByRole("group", { name: "Tracker link" })).toBe(org === "org-a");
+    }
+  });
+
   it.each(["org-a", "org-b"])("removes %s's indexes alone", async (org) => {
     show(both);
     await removeRepository(`acme/app, organization ${org}`);
