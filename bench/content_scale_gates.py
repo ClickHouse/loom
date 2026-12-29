@@ -167,6 +167,20 @@ ORG_SIZES_PB = (20.0, 50.0)  # the org sizes whose classes the model derives, re
 RESTORE_SERVING_S = 4 * 3600.0
 REPLICA_SERVING_S = 600.0
 RECOVERY_HOURS = 24.0
+# Rung H3's lines: the longest a namespace's writes may wait across its move, the control
+# cell's statements whose cost H3 records, an org deletion's times from its request, and
+# the rig's checks in the generator section, by the key each is under.
+MOVE_PAUSE_S = 300.0
+CONTROL_CELL = ("unwraps", "lease renewals", "batch statements")
+ORG_DELETION_TIMES = (
+    ("unreadable_s", "unreadable at the key commit"),
+    ("dropped_s", "the shard step done"),
+    ("objects_deleted_s", "every object deleted"),
+)
+GENERATOR_CHECKS = (
+    ("generator_check", (fits.CALIBRATED, *fits.GENERATOR_FIGURES)),
+    ("filtered_check", fits.FILTERED_FIGURES),
+)
 
 
 @dataclass(frozen=True)
@@ -211,6 +225,8 @@ class Model:
     largest_org_pb: float | None = None
     org_classes: Mapping[float, Mapping[str, float]] = field(default_factory=dict)
     org_cpu_s_a_shard: float | None = None
+    # Rung H3's: the CPU ms a statement of each of `CONTROL_CELL` the model estimates.
+    control_cell_ms: Mapping[str, float] = field(default_factory=dict)
 
     @classmethod
     def from_json(cls, d: Mapping[str, Any]) -> Model:
@@ -250,6 +266,7 @@ class Model:
                 for pb, classes in (d.get("org_classes") or {}).items()
             },
             org_cpu_s_a_shard=d.get("org_cpu_s_a_shard"),
+            control_cell_ms={k: float(v) for k, v in (d.get("control_cell_ms") or {}).items()},
         )
 
 
@@ -1705,14 +1722,22 @@ def restore(results: Results, model: Model) -> GateResult:
 
 
 def _nothing_lost(section: Mapping[str, Any]) -> list[Check]:
-    out = []
-    for key, name in (
-        ("acknowledged_lost", "acknowledged writes lost"),
-        ("erased_back", "erased rows back"),
-    ):
-        got = section.get(key)
-        out.append(_missing(name) if got is None else _check(name, got == 0, str(got)))
-    return out
+    return [
+        _zero(name, section.get(key))
+        for key, name in (
+            ("acknowledged_lost", "acknowledged writes lost"),
+            ("erased_back", "erased rows back"),
+        )
+    ]
+
+
+def _zero(name: str, got: int | None) -> Check:
+    """A count that must be 0."""
+    return _missing(name) if got is None else _check(name, got == 0, str(got))
+
+
+def _true(name: str, got: bool | None) -> Check:
+    return _missing(name) if got is None else _check(name, bool(got))
 
 
 def backup(results: Results, model: Model) -> GateResult:
@@ -1736,6 +1761,109 @@ def backup(results: Results, model: Model) -> GateResult:
         ),
     ]
     return outcome("backup", checks, ["more restore parallelism"])
+
+
+# --- rung H3 ------------------------------------------------------------------------------
+def moves(results: Results, model: Model) -> GateResult:
+    """Rung H3's moves section: the write pause against `MOVE_PAUSE_S`, and the move cases'
+    losses and waits."""
+    section = results.get("moves")
+    if not section:
+        return outcome("moves", [_missing("the moves")])
+    target = section.get("target_lost") or {}
+    org = section.get("org_move") or {}
+    checks = [
+        _measured_against(
+            section.get("write_pause_s"), MOVE_PAUSE_S, "write pause", " s", above=False
+        ),
+        _zero("a move, then its target lost and restored", target.get("acknowledged_lost")),
+        _zero("an org move across the authority switch", org.get("acknowledged_lost")),
+        _zero("held versions after the org move", org.get("held_versions_lost")),
+        _true("a per-org restore during step 9 waits it out", section.get("restore_waited")),
+    ]
+    return outcome(
+        "moves",
+        checks,
+        [
+            "another delta pass before the leases",
+            "the source copy is kept until the target's next verified backup",
+        ],
+    )
+
+
+def org_deletion(results: Results, model: Model) -> GateResult:
+    """Rung H3's org deletion section: each of `ORG_DELETION_TIMES` recorded, and the hits
+    served after the key commit and the replicas still caching at done judged."""
+    section = results.get("org_deletion")
+    if not section:
+        return outcome("org_deletion", [_missing("the org deletion")])
+    checks = [
+        _missing(name)
+        if section.get(key) is None
+        else Check(name, "recorded", f"{section[key]:,.0f} s")
+        for key, name in ORG_DELETION_TIMES
+    ]
+    checks.append(_zero("hits served after the key commit", section.get("served_after_unreadable")))
+    name = "every dedicated replica's cache empty at done"
+    cached: Mapping[str, int] = section.get("cached_bytes_at_done") or {}
+    full = sorted(replica for replica, n in cached.items() if n)
+    detail = f"still cached on {', '.join(full)}" if full else f"{len(cached)} replicas"
+    checks.append(_check(name, not full, detail) if cached else _missing(name))
+    return outcome(
+        "org_deletion",
+        checks,
+        [
+            "fix the org deletion's step that missed: the key step's commit leaves nothing "
+            "to serve, and the shard step reports done only once every replica's cache is "
+            "empty"
+        ],
+    )
+
+
+def generator_checks(results: Results, model: Model) -> GateResult:
+    """The `growth` command's generator section: every check of `GENERATOR_CHECKS` and H1's
+    slope check, each required to pass."""
+    section = results.get("generator") or {}
+    checks: list[Check] = []
+    for key, names in GENERATOR_CHECKS:
+        found = {c["name"]: c for c in section.get(key) or []}
+        checks += [
+            Check(name, found[name]["verdict"], found[name]["detail"])
+            if name in found
+            else _missing(name)
+            for name in names
+        ]
+    name = "the generator's slope against the self-hosted vectors'"
+    slope = section.get("slope")
+    checks.append(
+        _missing(name) if slope is None else Check(name, slope["verdict"], slope["detail"])
+    )
+    return outcome(
+        "generator",
+        checks,
+        ["the rung's gates are unproven: the generator is not pooled with real vectors"],
+    )
+
+
+def control_cell_statements(results: Results, model: Model) -> GateResult:
+    """At H3, the statements per op as at every rung, and the control cell's cost of each
+    of `CONTROL_CELL`, its statements a second and CPU a statement, recorded beside the
+    model's estimate: the cells' Postgres sizing follows them."""
+    checks = list(statements(results, model).checks)
+    cell = results.get("control_cell") or {}
+    for kind in CONTROL_CELL:
+        name, got = f"control cell: {kind}", cell.get(kind)
+        if got is None:
+            checks.append(_missing(name))
+            continue
+        line = model.control_cell_ms.get(kind)
+        detail = f"{got['per_s']:,.0f} a second, {got['cpu_ms']:g} ms of CPU each"
+        if line is None:
+            detail += ", no estimate in the model"
+        else:
+            detail += f" against the estimate's {line:g} ms"
+        checks.append(Check(name, "recorded", detail))
+    return outcome("statements", checks, ["fix the change that added statements"])
 
 
 def spend(rung: str, results: Results, model: Model) -> GateResult:
@@ -1780,6 +1908,9 @@ LINES: dict[str, Line] = {
     "org_fanout": org_fanout,
     "restore": restore,
     "backup": backup,
+    "moves": moves,
+    "org_deletion": org_deletion,
+    "generator": generator_checks,
 }
 # A gate whose line differs on a rung: its line there.
 RUNG_LINES: dict[tuple[str, str], Line] = {
@@ -1789,11 +1920,12 @@ RUNG_LINES: dict[tuple[str, str], Line] = {
     ("embedder", "H1"): hosted_embedder,
     ("vector_growth", "H2"): hosted_vector_growth(SLICE_REACH["H2"], generator=False),
     ("latency", "H2"): peak_latency,
+    ("statements", "H3"): control_cell_statements,
 }
 
 
-def line_of(gate: str, rung: str) -> Line | None:
-    return RUNG_LINES.get((gate, rung)) or LINES.get(gate)
+def line_of(gate: str, rung: str) -> Line:
+    return RUNG_LINES.get((gate, rung)) or LINES[gate]
 
 
 # --- the rungs ----------------------------------------------------------------------------
@@ -1863,8 +1995,9 @@ GATES = {
         Gate("org_fanout", ("H2",)),
         Gate("restore", ("H2",), (BACKUPS,)),
         Gate("backup", ("H2",), (BACKUPS,)),
-        Gate("moves", ("H3",)),
-        Gate("org_deletion", ("H3",)),
+        Gate("moves", ("H3",), (MOVES,)),
+        Gate("org_deletion", ("H3",), (MOVES, ERASURE_AT_SCALE)),
+        Gate("generator", ("H3",)),
     )
 }
 
@@ -1892,15 +2025,14 @@ _L_NEEDS = (SHARD_SEARCH, TRAINING)
 _H1_NEEDS = _L_NEEDS
 # H2 restores, erases and backs up while it serves.
 _H2_NEEDS = (*_H1_NEEDS, MASKING, ERASURE_AT_SCALE, BACKUPS)
+# H3 also masks under a hold in its org move and deletes an org, after the cutover.
+_H3_NEEDS = (*_H2_NEEDS, CUTOVER, MOVES)
 RUNGS = {
     "L": Rung("L", 10**6, 8_600_000, False, _L_NEEDS, LEAKAGE_BASE),
     "H1": Rung("H1", 10**8, 860_000_000, True, _H1_NEEDS, LEAKAGE_BASE),
     "H2": Rung("H2", 10**9, 8_600_000_000, True, _H2_NEEDS, (*LEAKAGE_BASE, LEAKAGE_RESTORE)),
-    "H3": Rung(
-        "H3", 10**10, 86_000_000_000, True, (*_H1_NEEDS, BACKUPS, CUTOVER, MOVES),
-        (*LEAKAGE_BASE, LEAKAGE_RESTORE),
-    ),
-}  # fmt: skip
+    "H3": Rung("H3", 10**10, 86_000_000_000, True, _H3_NEEDS, (*LEAKAGE_BASE, LEAKAGE_RESTORE)),
+}
 
 
 def refusal(rung: Rung) -> str | None:
@@ -1940,16 +2072,9 @@ def plan(rung: Rung) -> tuple[list[str], list[tuple[str, str]], list[tuple[str, 
 
 def judge(rung: Rung, results: Results, model: Model) -> list[GateResult]:
     """Every gate of `rung` on its recorded `results`: a line's verdict, a held-back gate
-    as held, and a gate with no line here as not measured."""
+    as held, and one another harness reports as recorded."""
     runs, held, elsewhere = plan(rung)
-    out = []
-    for name in runs:
-        line = line_of(name, rung.name)
-        out.append(
-            line(results, model)
-            if line is not None
-            else outcome(name, [Check(name, "fail", "this harness has no line for it yet")])
-        )
+    out = [line_of(name, rung.name)(results, model) for name in runs]
     out += [
         GateResult(name, "held", (Check(name, "held", f"waits for {why}"),)) for name, why in held
     ]
