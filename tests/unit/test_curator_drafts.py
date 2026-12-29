@@ -26,8 +26,8 @@ from server.knowledge.app import report_questions
 from server.knowledge.app.gap_drafts import BuiltGap
 from server.knowledge.app.report_questions import ReportQuestion
 from server.knowledge.domain import citation_pointer
+from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.gaps import gap_id
-from server.knowledge.domain.rolling import may_be_rolling
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.app import (
     curator_draft_review,
@@ -250,16 +250,22 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             raise w.persist_raises
         w.queue[row["candidate_id"]] = row
 
-    async def rolling_rows(org: str, keys: Any) -> dict[tuple[str, str], bool]:
+    async def page_rows(org: str, keys: Any) -> list[dict[str, Any]]:
+        # The rows the rolling check (`hit_documents.rolling_rows`) reads: a document the
+        # test names None has no row, and one it does not name an ordinary one.
         assert org == ORG
         w.document_reads.append(list(keys))
         if w.documents_raise is not None:
             raise w.documents_raise
         found = {k: w.documents.get(k[1], {}) for k in keys}
-        return {k: may_be_rolling(meta) for k, meta in found.items() if meta is not None}
+        return [
+            {"namespace": ns, "source_uri": uri, "metadata": json.dumps(meta)}
+            for (ns, uri), meta in found.items()
+            if meta is not None
+        ]
 
     d = curator_drafts
-    monkeypatch.setattr(d.hit_documents, "rolling_rows", rolling_rows)
+    monkeypatch.setattr(d.hit_documents, "page_rows", page_rows)
     monkeypatch.setattr(curator_draft_review, "fleet_ready", fleet_ready)
     monkeypatch.setattr(gates, "provider", provider)
     monkeypatch.setattr(curator_opinions.store, "pass_mode", pass_mode)
@@ -763,6 +769,21 @@ async def test_a_copy_of_a_rolling_source_is_not_drafted_from(
     assert _codes(second) == ["unchanged"] and world.prompts == []
 
 
+async def test_an_unstamped_copy_at_a_worker_fed_sources_addresses_is_not_drafted_from(
+    world: _World,
+) -> None:
+    """Fails when the material's rolling check reads the copy's stamp and kind alone: a
+    copy at a worker-fed source's addresses carries neither when written before the
+    source's terms bound its copies, or by an earlier build, and a draft from it would
+    outlive the copy's window."""
+    copy = assigned_uri("7d9c1b0e-4f3a-4c2d-9e8b-1a2b3c4d5e6f", "conv-1")
+    world.documents[copy] = {"source_kind": "mcp", "source_name": "threads"}
+    walked = world.walk((_gap(), [_hit(uri=copy)]))
+    work = await world.step(walked)
+    assert _codes(walked) == ["rolling_source"] and world.prompts == [] and world.queue == {}
+    assert world.document_reads == [[(NS, copy)]] and work.llm_calls == 0
+
+
 async def test_copies_of_rolling_sources_take_no_call_and_pass_no_gate(world: _World) -> None:
     """Fails when a question drafted from no rolling copy loses its call to one that is:
     in a namespace of mostly Drive documents, one read of every material's row ends
@@ -776,7 +797,7 @@ async def test_copies_of_rolling_sources_take_no_call_and_pass_no_gate(world: _W
     work = await world.step(walked)
     assert _codes(walked) == ["rolling_source"] * 5 + ["drafted"] * 2
     assert len(world.prompts) == 2 == work.llm_calls
-    assert world.document_reads == [[*((NS, uri) for uri in drive), (NS, DOC), (NS, DOC)]]
+    assert world.document_reads == [[*((NS, uri) for uri in drive), (NS, DOC)]]
 
     world.under_cap, world.rows = False, []
     walked = world.walk(*asked)

@@ -731,7 +731,7 @@ class _SearchHit(Evidence):
     _char_start: int = PrivateAttr(default=-1)
     _line_start: int | None = PrivateAttr(default=None)
     _discussion_kind: Kind | Literal[""] | None = PrivateAttr(default=None)
-    # Whether the document may be a copy of a rolling source (`rolling.may_be_rolling`);
+    # Whether the document may be a copy of a rolling source (`rolling.may_be_rolling_at`);
     # None before its row is read, which counts as rolling. Not served: a reader that
     # keeps text derived from the hit past its request reads it.
     _rolling: bool | None = PrivateAttr(default=None)

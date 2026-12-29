@@ -165,10 +165,10 @@ def test_a_kind_is_rolling_when_its_terms_bound_a_copy() -> None:
 
 
 def test_a_copy_may_be_rolling_by_its_stamp_or_its_kind() -> None:
-    assert rolling.may_be_rolling({"source_terms": "rolling"})
-    assert rolling.may_be_rolling({"source_kind": "gdrive"})
-    assert not rolling.may_be_rolling({"source_kind": "notion"})
-    assert not rolling.may_be_rolling({"source_kind": ["gdrive"]})
+    assert rolling.may_be_rolling_at("notes/plan.md", {"source_terms": "rolling"})
+    assert rolling.may_be_rolling_at("gdrive://plan-1", {"source_kind": "gdrive"})
+    assert not rolling.may_be_rolling_at("notion://plan-1", {"source_kind": "notion"})
+    assert not rolling.may_be_rolling_at("gdrive://plan-1", {"source_kind": ["gdrive"]})
     unstamped = {"source_kind": "gdrive"}
     uri = "gdrive://plan-1"
     assert rolling.document_rolling(uri, unstamped, None, None) == rolling.Rolling(28, True)

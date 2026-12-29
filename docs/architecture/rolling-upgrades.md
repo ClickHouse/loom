@@ -27168,17 +27168,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       one written before the source's terms bound its copies: N judges a suite pin of a
       copy at a worker-fed source's addresses, and `loom decisions extract` of one, by the
       source's window whatever its stamp, where N-1 reads no window for a worker-fed source
-      and publishes such a pin and mines such a copy. A copy of such a source a legal hold
-      kept gets a deferred record from N's sweep, which N's release leg judges by the
-      source's window and N-1's removes whatever the copy's age, since N-1 reads no window
-      for a worker-fed source; the worker's next put writes it again. N mines a worker-fed
-      source under a window only on a switch an admin set, and a mirrored one not at all,
-      refusing its switch on (`BAD_CONFIG` naming `mine_decisions`), since its decisions
-      live in the mirror, which the window's purge does not reach; N-1 reads no window when
-      it mines, so during the roll it mines a namespace one on its origin's default and
-      records no copy range for it, and N's next sweep stamps those decisions due at once,
-      since no range keeps them: model calls spent on decisions N removes. A switch on that
-      N-1 takes over that default writes nothing, so N mines the source only once an admin
+      and publishes such a pin and mines such a copy. N also counts every copy at a
+      worker-fed source's addresses as one that may be rolling, whatever its terms, so an
+      ask over one skips the response cache and stores no precedent, the curator drafts
+      nothing from one and the restatement search of a decision mined from one stores no
+      statement; N-1 counts such a copy by its stamp and kind alone, so an ask, a curator
+      pass or a restatement search N-1 serves during the roll keeps text derived from an
+      unstamped one as from any other document. A copy of such a source a legal hold kept
+      gets a deferred record from N's sweep, which N's release leg judges by the source's
+      window and N-1's removes whatever the copy's age, since N-1 reads no window for a
+      worker-fed source; the worker's next put writes it again. N mines a worker-fed source
+      under a window only on a switch an admin set, and a mirrored one not at all, refusing
+      its switch on (`BAD_CONFIG` naming `mine_decisions`), since its decisions live in the
+      mirror, which the window's purge does not reach; N-1 reads no window when it mines,
+      so during the roll it mines a namespace one on its origin's default and records no
+      copy range for it, and N's next sweep stamps those decisions due at once, since no
+      range keeps them: model calls spent on decisions N removes. A switch on that N-1
+      takes over that default writes nothing, so N mines the source only once an admin
       sends it to N. N-1 also mines a mirrored one on its switch, into the mirror; N's
       sweep stamps no decision in a mirror, so those, like a mirrored source's decisions
       mined before a window bounded its copies, stay: once a copy is purged, the decision

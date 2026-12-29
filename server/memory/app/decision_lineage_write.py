@@ -432,7 +432,7 @@ class CandidateHits:
     placement's, of which the extractor's restatement check takes the frozen ones and the
     placement the extractor's (`extractors`), so a candidate is searched once unless
     other writers' decisions fill that search. `rolling`: the candidate was mined from a
-    document that may be a rolling source's copy (`rolling.may_be_rolling`), so the
+    document that may be a rolling source's copy (`rolling.may_be_rolling_at`), so the
     search's trace row and query node keep none of its words."""
 
     org: str

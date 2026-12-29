@@ -524,21 +524,22 @@ def window_end(
     return None if held is None else held.derived_at + timedelta(days=window.days)
 
 
-def may_be_rolling(metadata: Mapping[str, Any]) -> bool:
-    """Whether a document may be a copy of a rolling source: one stamped `source_terms:
-    rolling`, or any copy of a rolling kind (`rolling_kind`), since one derived before the
-    stamp existed carries none. A reader that keeps text derived from a document past its
-    request treats such a copy as rolling and keeps none of it."""
+def _marked(metadata: Mapping[str, Any]) -> bool:
+    """Whether a copy's metadata marks it as a rolling source's: stamped `source_terms:
+    rolling`, or of a rolling kind (`rolling_kind`), since one derived before the stamp
+    existed carries none."""
     return metadata.get(TERMS_KEY) == TERMS or rolling_kind(metadata.get("source_kind"))
 
 
 def may_be_rolling_at(uri: str, metadata: Mapping[str, Any]) -> bool:
-    """Whether the document at `uri` may be a copy of a rolling source once its source is
-    read (`document_rolling`): one that `may_be_rolling`, or any document at an assigned
-    source's addresses (`is_copy_address`). A worker-fed source rolls by its terms in
-    force, not by its kind, and its copy written before those terms bound its copies, or
-    by an earlier build, carries no stamp."""
-    return may_be_rolling(metadata) or is_copy_address(uri)
+    """Whether the document at `uri` may be a copy of a rolling source: one its metadata
+    marks (`_marked`), or any document at an assigned source's addresses
+    (`is_copy_address`), since a worker-fed source rolls by its terms in force, not by its
+    kind, and its copy written before those terms bound its copies, or by an earlier
+    build, carries no stamp. A reader that keeps text derived from a document past its
+    request treats such a copy as rolling and keeps none of it; one that reads the copy's
+    source decides by its window (`document_rolling`)."""
+    return _marked(metadata) or is_copy_address(uri)
 
 
 def document_rolling(
@@ -555,7 +556,7 @@ def document_rolling(
     if src is not None and (owner := copy_source_id(uri)) and owner == src.source_id:
         # The address names the source that wrote it, whose terms in force decide.
         return window or (Rolling(DEFAULT_DAYS, True) if stamped else None)
-    if not may_be_rolling(metadata):
+    if not _marked(metadata):
         return None
     if src is None or src.kind != metadata.get("source_kind"):
         # None registered, or one added again under the name: not the one that wrote it.
@@ -614,7 +615,6 @@ __all__ = [
     "decision_due",
     "document_rolling",
     "expired_map",
-    "may_be_rolling",
     "may_be_rolling_at",
     "mined_map",
     "mined_ranges",

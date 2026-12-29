@@ -3316,29 +3316,42 @@ async def test_the_restatement_search_names_the_class_of_the_decision_it_restate
     assert sent._query_class == stored
 
 
+# A worker-fed source's copy, at its addresses.
+_WORKER_COPY = "source-doc:7d9c1b0e-4f3a-4c2d-9e8b-1a2b3c4d5e6f:conv-1"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("metadata", "kept"),
+    ("uri", "metadata", "kept"),
     [
-        ({"source_kind": "notion", "source_name": "notes"}, True),
-        ({"source_kind": "gdrive", "source_name": "plans"}, False),
-        ({"source_kind": "gdrive", "source_name": "plans", "source_terms": "rolling"}, False),
+        ("doc.md", {"source_kind": "notion", "source_name": "notes"}, True),
+        ("doc.md", {"source_kind": "gdrive", "source_name": "plans"}, False),
+        (
+            "doc.md",
+            {"source_kind": "gdrive", "source_name": "plans", "source_terms": "rolling"},
+            False,
+        ),
+        (_WORKER_COPY, {"source_kind": "mcp", "source_name": "threads"}, False),
     ],
+    ids=["notion", "drive", "stamped", "worker-fed"],
 )
 async def test_the_restatement_search_keeps_its_statement_only_off_a_rolling_copy(
-    monkeypatch, metadata, kept
+    monkeypatch, uri, metadata, kept
 ) -> None:
     """The restatement search's query is the mined decision's text, which the trace log
     and the query nodes would keep past a rolling copy's window. A Drive copy, mined while
-    its source keeps no window, may be one later, so its search's trace row stores no
-    statement even where the namespace captures text; a Notion copy's row stores it.
-    Fails when the mark is not read from the mined document's metadata."""
+    its source keeps no window, may be one later, and so may a copy at a worker-fed
+    source's addresses, whose terms may come to bound its copies, so neither search's
+    trace row stores a statement even where the namespace captures text; a Notion copy's
+    row stores it. Fails when the mark is not read from the mined document's address and
+    metadata."""
     from server.knowledge.app import document_reads
     from server.memory.app import search
     from server.memory.app.search.telemetry import _build_trace_row
     from server.observability import genai
 
     world = _World(monkeypatch, [_candidate()])
+    world.docs = {uri}
     world.metadata = metadata
     queries: list[tuple[str, str]] = []
 
@@ -3349,13 +3362,13 @@ async def test_the_restatement_search_keeps_its_statement_only_off_a_rolling_cop
         return SimpleNamespace(results=[])
 
     async def no_window(*_a: Any) -> None:
-        return None  # as for an attested Drive source that sets no window: it is mined
+        return None  # as for a source that keeps no window now: it is mined
 
     monkeypatch.setattr(document_reads, "rolling_window", no_window)
     monkeypatch.setattr(search, "handle_memory_search", mem_search)
     genai.set_identity(org="o", namespace="ns", capture_level="all")
     try:
-        await _run()
+        await _run(uri=uri)
     finally:
         genai.set_identity()
     assert len(world.recorded) == 1

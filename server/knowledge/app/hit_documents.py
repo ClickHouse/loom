@@ -76,7 +76,7 @@ async def fill(org: str, hits: list[_SearchHit]) -> dict[tuple[str, str], PageDo
             continue
         meta = metas[key]
         hit._discussion_kind = discussion_kind(meta)
-        hit._rolling = rolling.may_be_rolling(meta)
+        hit._rolling = rolling.may_be_rolling_at(key[1], meta)
         hit._link_source = link_source_of(row["namespace"], meta)
         hit._transcribed_by = media.transcribed_by_of(row["format"], meta)
         hit.title = row["title"]
@@ -93,12 +93,14 @@ async def fill(org: str, hits: list[_SearchHit]) -> dict[tuple[str, str], PageDo
 
 async def rolling_rows(org: str, keys: Sequence[tuple[str, str]]) -> dict[tuple[str, str], bool]:
     """Whether the live row at each stored address of `keys` may be a copy of a rolling
-    source (`rolling.may_be_rolling`), for a reader that keeps text derived from it past
+    source (`rolling.may_be_rolling_at`), for a reader that keeps text derived from it past
     its request; an address with no row read (`page_rows`) has no entry, which such a
     reader counts as rolling. A failed read raises."""
     rows = await page_rows(org, list(dict.fromkeys(keys)))
     return {
-        (r["namespace"], r["source_uri"]): rolling.may_be_rolling(json_object(r["metadata"]))
+        (r["namespace"], r["source_uri"]): rolling.may_be_rolling_at(
+            r["source_uri"], json_object(r["metadata"])
+        )
         for r in rows
     }
 
