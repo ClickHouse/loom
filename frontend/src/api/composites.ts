@@ -61,8 +61,8 @@ export interface CompositeEntry {
 export interface CompositeListOutput {
   composites: CompositeEntry[];
   truncated?: boolean;
-  /** Names `include_pending` when the server did not take the caller as the namespace's
-   *  admin, whose changes it refuses too. */
+  /** Names `include_pending` when the request asked for pending versions and the server did
+   *  not take the caller as the namespace's admin. */
   applied?: AppliedOption[];
 }
 

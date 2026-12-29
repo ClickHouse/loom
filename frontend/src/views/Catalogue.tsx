@@ -210,7 +210,14 @@ export function Catalogue({
           )}
         </>
       )}
-      <CatalogueComposites org={org} namespace={namespace} admin={answeredAsAdmin} refresh={nonce} onChanged={again} />
+      <CatalogueComposites
+        org={org}
+        namespace={namespace}
+        noun={noun}
+        admin={answeredAsAdmin}
+        refresh={nonce}
+        onChanged={again}
+      />
       {read.cut && (
         <p className="text-sm text-text-muted">
           {CATALOGUE_CUT} <code>loom sources catalog</code>.

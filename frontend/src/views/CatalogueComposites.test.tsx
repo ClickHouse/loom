@@ -8,7 +8,14 @@ import type { CompositeEntry } from "../api/composites";
 import { ConfirmViewport } from "../components/ConfirmDialog";
 import { axeViolations } from "../test/axe";
 import { cleanup, render, screen, within } from "../test/rtl";
-import { CatalogueComposites, COMPOSITES_EMPTY, REMOVE_MESSAGE, SERVING_UNCHANGED } from "./CatalogueComposites";
+import type { PlaceNoun } from "../lib/knowledgeSources";
+import {
+  adminRoleNeeded,
+  CatalogueComposites,
+  COMPOSITES_EMPTY,
+  REMOVE_MESSAGE,
+  SERVING_UNCHANGED,
+} from "./CatalogueComposites";
 
 // The dialogs have their own tests: here they only have to open.
 vi.mock("../flows/CompositeApproveDialog", () => ({
@@ -74,13 +81,13 @@ const sent = (path: string) =>
     });
 
 const onChanged = vi.fn();
-const section = (admin: boolean, refresh: number) => (
+const section = (admin: boolean, refresh: number, noun: PlaceNoun = "namespace") => (
   <main>
-    <CatalogueComposites org="acme" namespace="eng" admin={admin} refresh={refresh} onChanged={onChanged} />
+    <CatalogueComposites org="acme" namespace="eng" noun={noun} admin={admin} refresh={refresh} onChanged={onChanged} />
     <ConfirmViewport />
   </main>
 );
-const show = (admin: boolean) => render(section(admin, 0));
+const show = (admin: boolean, noun: PlaceNoun = "namespace") => render(section(admin, 0, noun));
 
 beforeEach(() => vi.stubGlobal("fetch", fetchMock));
 
@@ -129,21 +136,33 @@ describe("the Composite reads section", () => {
   });
 
   // Fails when the section offers a change to a caller the tab took as admin and the list
-  // did not, or shows that caller an empty section.
-  it("withholds the changes when the list did not take the caller as admin", async () => {
-    const notAdmin = { field: "include_pending", requested: true, served: false, reason: "namespace_admin_only" };
-    listed = () => Response.json({ composites: [APPROVED], applied: [notAdmin] });
-    show(true);
-    expect(await screen.findByRole("region", { name: /^blocker_fixes, Approved/ }, WAIT)).toBeInTheDocument();
-    expect(screen.queryByRole("button")).toBeNull();
-    expect(sent("/v1/knowledge.composite.list")).toEqual([{ org: "acme", namespace: "eng", include_pending: true }]);
-    cleanup();
-    listed = () => Response.json({ composites: [], applied: [notAdmin] });
-    show(true);
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    await vi.waitFor(() => expect(screen.queryByText("Loading composite reads")).toBeNull());
-    expect(screen.queryByRole("region", { name: "Composite reads" })).toBeNull();
-  });
+  // did not, does not say why, names the wrong place, hides itself or tells that caller how
+  // to add one when the list is empty, or says why to a caller both took as admin.
+  it.each(["namespace", "collection"] as const)(
+    "says why it withholds the changes when the list did not take the caller as admin (%s)",
+    async (noun) => {
+      const notAdmin = { field: "include_pending", requested: true, served: false, reason: "namespace_admin_only" };
+      listed = () => Response.json({ composites: [APPROVED], applied: [notAdmin] });
+      const { baseElement } = show(true, noun);
+      expect(await screen.findByRole("region", { name: /^blocker_fixes, Approved/ }, WAIT)).toBeInTheDocument();
+      expect(screen.getByText(adminRoleNeeded(noun))).toBeVisible();
+      expect(screen.queryByRole("button")).toBeNull();
+      expect(sent("/v1/knowledge.composite.list")).toEqual([{ org: "acme", namespace: "eng", include_pending: true }]);
+      expect(await axeViolations(baseElement)).toEqual([]);
+      cleanup();
+      listed = () => Response.json({ composites: [], applied: [notAdmin] });
+      show(true, noun);
+      const region = await screen.findByRole("region", { name: "Composite reads" }, WAIT);
+      expect(within(region).getByText(adminRoleNeeded(noun))).toBeVisible();
+      expect(within(region).queryByText(/^No composite read/)).toBeNull();
+      expect(within(region).queryByRole("button")).toBeNull();
+      cleanup();
+      listed = list([ADMIN_APPROVED]);
+      show(true, noun);
+      expect(await screen.findByRole("button", { name: "Add from file" }, WAIT)).toBeInTheDocument();
+      expect(screen.queryByText(adminRoleNeeded(noun))).toBeNull();
+    },
+  );
 
   // Fails when a failed read shows an empty section, or Retry does not read again.
   it("shows a failed read with Retry", async () => {

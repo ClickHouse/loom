@@ -2576,7 +2576,11 @@ The panel has three tabs. The address records the open tab in `sources_tab`.
   again." ("collection" in a collection). With no source's card on the tab, it says
   "This read did not confirm you as an admin of this namespace, so the admin actions are
   hidden. Refresh to ask again." instead. The tab offers such a caller no **Edit card…**
-  and no change to a composite read, since both need the admin grant. When the Catalogue
+  and no change to a composite read, since both need the admin grant. Where the tab's read
+  took the caller as admin and the composite list's did not, as for a platform admin
+  without the admin role on a restricted namespace, the Composite reads section offers no
+  change and says "Changing composite reads needs the admin role on this namespace, which
+  this read did not find for you." When the Catalogue
   is empty, readers who can add a source see **Show Sources**. It opens the Sources tab
   and moves focus there. Other readers see who can add sources to the current namespace
   or collection. The tab omits these instructions when adding sources is off, when the
