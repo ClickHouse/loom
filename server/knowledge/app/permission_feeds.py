@@ -238,13 +238,15 @@ async def apply_drive(
     token: Credential,
     page: Page,
     reads: DriveReads,
+    unlisted: set[str],
 ) -> bool:
     """Apply a Drive page to the copies of mirrored source `src` in content namespace
     `entry`, through the mirror turn's `reads`: each changed file's copy that has a head
     takes the file's list read now, as a head row for its live content version with the
-    list's access group, unless its head has that group already; a removed file's copy takes
-    `unread`. Whether the writer acknowledged every head row: a refusal, a lost lease
-    (`OutcomeUnknown`) or a writer not ready answers False, and the caller moves nothing."""
+    list's access group, unless its head has that group already; a removed file's copy, and
+    one whose list the store would not give (added to `unlisted`), takes `unread`. Whether
+    the writer acknowledged every head row: a refusal, a lost lease (`OutcomeUnknown`) or a
+    writer not ready answers False, and the caller moves nothing."""
     files = _changed_files(page.changes)
     if not files:
         return True
@@ -259,7 +261,7 @@ async def apply_drive(
         head = heads.get(doc_address(address))
         if head is None:
             continue  # no copy on the shard yet: its first write carries the list it reads
-        access = await _list_of(src, token, files[file_id], reads)
+        access = await _list_of(src, token, files[file_id], reads, unlisted)
         group = access_groups.list_group(entry.ns_id, source, access)
         if bytes(head.row["access_group"]) == group.id:
             continue
@@ -324,25 +326,32 @@ async def _live_heads(
 
 
 async def _list_of(
-    src: KnowledgeSource, token: Credential, change: _Change, reads: DriveReads
+    src: KnowledgeSource,
+    token: Credential,
+    change: _Change,
+    reads: DriveReads,
+    unlisted: set[str],
 ) -> access_list.AccessList:
     """A changed file's list as the mirror turn reads it: from the permissions the change
     list gave with the file or, where Drive leaves them out (a shared drive's file, one the
     account may not share), from a read of them now. `unread` for a file removed or in the
-    trash, for one whose list the store will not give, and for one whose read failed, so
-    one file the store keeps failing on stops no other: its copy admits nobody until a
-    later read of its list. A rate limit or a refused credential raises, and the drain
-    reads the page again next turn."""
+    trash. A file whose list the store will not give (a 4xx, a 404 or 403 included) reads
+    as one with no list (`unread`, or a connected source's owner alone) until a later read
+    of its list, and `unlisted` gathers it: one file the store refuses stops no other. A
+    read that a later try may pass (no answer, a 5xx), a rate limit or a refused credential
+    raises, and the drain reads the page again next turn."""
     if change.file is None:
         return access_list.UNREAD
     if "permissions" in change.file:
         return reads.access_of(src, change.file["permissions"])
     try:
         permissions = await gdrive.file_permissions(token, change.file_id)
-    except (gdrive.RateLimited, gdrive.CredentialRefused):
-        raise
-    except gdrive.VendorError:
+    except gdrive.VendorError as e:
+        if isinstance(e, (gdrive.RateLimited, gdrive.CredentialRefused)) or not e.refused:
+            raise
         permissions = None
+    if permissions is None:
+        unlisted.add(change.file_id)
     await asyncio.sleep(reads.pace_s)
     return reads.access_of(src, permissions)
 
@@ -427,20 +436,25 @@ async def drain_drive(
 ) -> DriveFeed:
     """Drain the turn's Drive feed (`drain`) while the turn has time, a page of up to
     `knowledge_source_feed_changes_per_page` changes at a time; the feed, for the listing's
-    cursor. A failed read or write is noted and leaves the row as it was: the turn's listing
-    goes on."""
+    cursor. A failed read or write is noted and leaves the row as it was, and the turn's
+    listing goes on; the changed files whose list the store would not give are noted too."""
     limit = int(settings.knowledge_source_feed_changes_per_page)
     feed = DriveFeed(token, corpora(turn.src.items), limit)
+    unlisted: set[str] = set()
     try:
         entry = await content_directory.read_for_write(turn.src.org, turn.key.namespace)
 
         async def apply(page: Page) -> bool:
-            return await apply_drive(turn.src, entry, token, page, turn.reads)
+            return await apply_drive(turn.src, entry, token, page, turn.reads, unlisted)
 
         found = await drain(turn.key, feed, apply, out_of_time=out_of_time)
     except Exception as e:  # noqa: BLE001 — a failed drain must not hold back the listing
         turn.notes.append(f"permission feed: not drained ({type(e).__name__})")
-        return feed
+        found = Drained()
+    if unlisted:
+        turn.notes.append(
+            f"permission feed: changed files the store gave no list for: {len(unlisted)}"
+        )
     if found.gap:
         turn.notes.append("permission feed: a gap; mirrored reads wait for a listing")
     elif found.held:

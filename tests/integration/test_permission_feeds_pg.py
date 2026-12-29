@@ -211,7 +211,7 @@ async def _drain(
     reads = DriveReads(source_sync.source_uri_of, drive_access, sources.copies_of_files, 0.0)
 
     async def apply(page: permission_feeds.Page) -> bool:
-        return await permission_feeds.apply_drive(src, entry, "token", page, reads)
+        return await permission_feeds.apply_drive(src, entry, "token", page, reads, set())
 
     return await permission_feeds.drain(_key(src), feed, apply, out_of_time=lambda: False)
 

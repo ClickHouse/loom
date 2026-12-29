@@ -2,14 +2,15 @@
 test's own (LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/content-shards.md#erasure): a
 namespace step leaves the old id `dropping` on its shard, an `active` re-insert at its old
 generation included, gives the name a fresh id that takes writes at once, and deletes its
-source keys and its permission feed rows, no other namespace's; a hold placement's check refuses while the namespace, its derived shadow or one
-of its mirrors is in its key step, in its own org only; a user step ends the user's versions
-with an erased head that keeps no key, group or person, scrubs the user's name, under any
-principal kind and case, from other writers' versions, a withdrawn one included, and a
-second run finds nothing; the user's own withdrawn version stays withdrawn under another
-writer's head, which reads still serve; a write of an erased revision is refused, a new one
-that read no head lands; an active hold leaves the namespace and its documents as they were,
-its key step cleared; and so does a step that fails after its key step."""
+source keys and its permission feed rows, no other namespace's; a hold placement's check
+refuses while the namespace, its derived shadow or one of its mirrors is in its key step, in
+its own org only; a user step ends the user's versions with an erased head that keeps no
+key, group or person, scrubs the user's name, under any principal kind and case, from other
+writers' versions, a withdrawn one included, and a second run finds nothing; the user's own
+withdrawn version stays withdrawn under another writer's head, which reads still serve; a
+write of an erased revision is refused, a new one that read no head lands; an active hold
+leaves the namespace and its documents as they were, its key step cleared; and so does a
+step that fails after its key step."""
 
 from __future__ import annotations
 

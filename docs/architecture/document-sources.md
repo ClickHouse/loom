@@ -5224,15 +5224,18 @@ sources their time. It reads the change list from the row's cursor, a page of
 permissions where Drive gives them (it leaves them out for a shared drive's files and for a
 file the account may not share, whose list is read on its own then), and has the namespace's
 writer write a head row for the copy's live content version with the new list's access
-group; a removed file's copy, or one whose list read fails, takes `unread`. Only once the
-writer acknowledged every head row of a page (the batch's head insert landed and its lease
-was still held) does one statement move the row's cursor and drained time past it. A batch
-whose outcome is unknown, or one a writer refused, leaves both where they were, and the next
-turn reads the page again, so the feed never counts a revocation as drained before its head
-row is written. A read of the change list ends with its drained time at the read's start
-only when every corpus answered its end; a read cut at the page bound moves the cursor
-alone. A refused token, a shared drive the account no longer sees, or a cursor that lacks a
-token of a corpus the source reads now records a gap in the statement that finds it.
+group. A removed file's copy takes `unread`, and so does one whose list the store refuses
+with a 4xx, counted in the turn's note. A list read that gets no answer or a 5xx, a rate
+limit or a refused credential leaves its page unapplied and ends the drain; the next turn
+reads the page again. Only once the writer acknowledged every head row of a page (the
+batch's head insert landed and its lease was still held) does one statement move the row's
+cursor and drained time past it. A batch whose outcome is unknown, or one a writer refused,
+leaves both where they were, and the next turn reads the page again, so the feed never
+counts a revocation as drained before its head row is written. A read of the change list
+ends with its drained time at the read's start only when every corpus answered its end; a
+read cut at the page bound moves the cursor alone. A refused token, a shared drive the
+account no longer sees, or a cursor that lacks a token of a corpus the source reads now
+records a gap in the statement that finds it.
 
 The turn's list reads are the permissions listing. Every turn takes a fresh cursor of the
 feed before its list reads, so a change made while they run is drained after them. A cycle
@@ -5243,13 +5246,16 @@ listing's start and clears a gap recorded before that start; a feed it clears, o
 no cursor yet, resumes from the cursor taken in the turn whose start the row carries,
 drained to that start, and stays without evidence when that turn took none (a cycle that
 began before its mirror was a content namespace). A gap recorded after the listing started
-stays until a later listing. A listing must finish within 7 days of the previous one's
-start, 3.5 days each when they follow each other, and a source whose listing cannot keep
-that pace holds no evidence. A content restore marks every feed row of the namespaces it
-brings back with a gap ([content shards](content-shards.md#restore)), so their mirrored
-reads admit nobody until a listing that started after it completes. A namespace erasure
-deletes the rows of the content namespaces it drops, and org deletion deletes the org's rows
-among its Postgres batches.
+stays until a later listing. Only the list reads span turns: the file enumeration a listing
+starts with must finish within one pass, in what the drain leaves of it, or the turn writes
+no listing row. So the feed serves a source whose enumeration fits a pass but whose list
+reads do not fit an hour: those reads must finish within 7 days of the previous listing's
+start, 3.5 days each when listings follow each other. A source whose enumeration does not
+fit a pass, or whose list reads cannot keep that pace, holds no evidence. A content restore
+([content shards](content-shards.md#restore)) marks every feed row of the namespaces it
+brings back with a gap, so their mirrored reads admit nobody until a listing that started
+after it completes. A namespace erasure deletes the rows of the content namespaces it drops,
+and org deletion deletes the org's rows among its Postgres batches.
 
 ### Observed access
 

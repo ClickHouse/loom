@@ -2,10 +2,12 @@
 #permission-feeds): the evidence rule over a table of cases and a feed source's recheck age;
 the plan reads feed rows only under the Postgres authority and fails closed when it cannot;
 the drain moves its row only past pages the writer acknowledged; Drive's change list as a
-feed, with inline permissions and a per-file read that fails closed for its file alone;
-every mirror turn takes a cursor before its list reads, a cycle's listing row carries the
-cursor of the turn that started it, a wrap included, and the drain gets half of what is
-left; and the table's place in namespace erasure, org deletion and the Postgres census."""
+feed, with inline permissions, a per-file list the store refuses failing closed for its file
+alone and noted, and a per-file read a later try may pass leaving the page for the next
+turn; every mirror turn takes a cursor before its list reads, a cycle's listing row carries
+the cursor of the turn that started it, a wrap and a held-back listing included, and the
+drain gets half of what is left; and the table's place in namespace erasure, org deletion
+and the Postgres census."""
 
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ import pytest
 
 from server.auth.reader_identity import ReaderIdentity
 from server.clients import gdrive
+from server.clients._vendor import Unreachable
 from server.erasure.store import org_scope
 from server.erasure.store.steps_pg import PG_NO_MEMORY_CONTENT
 from server.knowledge.app import (
@@ -36,7 +39,7 @@ from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.writer_client import NamespaceMoved, OutcomeUnknown, WriterStarting
 from server.knowledge.domain import access_groups as groups
 from server.knowledge.domain import content_batch as cb
-from server.knowledge.domain.access_list import AccessList
+from server.knowledge.domain.access_list import UNREAD, AccessList
 from server.knowledge.domain.content_seal import doc_address
 from server.knowledge.domain.kinds.gdrive import corpora
 from server.knowledge.domain.permission_feeds import DriveReads, FeedRow, declares_feed
@@ -547,7 +550,7 @@ PAGE = app.Page(({"fileId": "f" * 20, "file": {"id": "f" * 20}},), "c2", NOW)
 
 
 async def _apply(writer: _Writer) -> bool:
-    return await app.apply_drive(_drive(), writer.entry, "tok", PAGE, READS)
+    return await app.apply_drive(_drive(), writer.entry, "tok", PAGE, READS, set())
 
 
 async def test_a_changed_list_is_a_head_row_for_the_same_content_version(writer: _Writer) -> None:
@@ -596,8 +599,9 @@ async def test_a_files_list_comes_from_the_change_list_where_drive_gives_it(
 
     reads = replace(READS, access_of=access_of)
     inline = [{"type": "user", "role": "reader", "emailAddress": "bob@example.com"}]
-    assert await app._list_of(_drive(), "tok", _change(permissions=inline), reads) == BOBS
-    assert seen == [inline]
+    unlisted: set[str] = set()
+    found = await app._list_of(_drive(), "tok", _change(permissions=inline), reads, unlisted)
+    assert found == BOBS and seen == [inline] and unlisted == set()
 
 
 @pytest.mark.parametrize(
@@ -605,11 +609,10 @@ async def test_a_files_list_comes_from_the_change_list_where_drive_gives_it(
     [
         ([{"type": "anyone", "role": "reader"}], [{"type": "anyone", "role": "reader"}]),
         (None, None),  # a 404 or a 403: the store will not say
-        (gdrive.VendorError("files.permissions: 500", status=500), None),
         (gdrive.VendorError("files.permissions: 400", status=400), None),
     ],
 )
-async def test_a_files_own_read_fails_closed_for_that_file_alone(
+async def test_a_list_the_store_refuses_fails_closed_for_that_file_alone(
     monkeypatch: pytest.MonkeyPatch, answer: Any, read: Any
 ) -> None:
     monkeypatch.setattr(gdrive, "file_permissions", AsyncMock(side_effect=[answer]))
@@ -619,24 +622,66 @@ async def test_a_files_own_read_fails_closed_for_that_file_alone(
         seen.append(permissions)
         return BOBS
 
-    await app._list_of(_drive(), "tok", _change(), replace(READS, access_of=access_of))
+    unlisted: set[str] = set()
+    await app._list_of(_drive(), "tok", _change(), replace(READS, access_of=access_of), unlisted)
     assert seen == [read]
+    # The file the store gave no list for is named, for the turn's note.
+    assert unlisted == (set() if read else {"f" * 20})
 
 
 @pytest.mark.parametrize(
-    "fault", [gdrive.RateLimited("slow down"), gdrive.CredentialRefused("401", status=401)]
+    "fault",
+    [
+        gdrive.RateLimited("slow down", status=429),
+        gdrive.CredentialRefused("401", status=401),
+        Unreachable("files.permissions: ConnectError"),
+        gdrive.VendorError("files.permissions: 503", status=503),
+    ],
 )
-async def test_a_rate_limit_or_a_refused_credential_stops_the_page(
-    monkeypatch: pytest.MonkeyPatch, fault: Exception
+async def test_a_rate_limit_a_refused_credential_or_a_failed_read_stops_the_page(
+    monkeypatch: pytest.MonkeyPatch, stored: _Store, writer: _Writer, fault: Exception
 ) -> None:
     monkeypatch.setattr(gdrive, "file_permissions", AsyncMock(side_effect=fault))
+    writer.heads = {doc_address(ADDRESS): _head(b"old-group")}
+    before = stored.row
+
+    async def apply(page: app.Page) -> bool:
+        return await app.apply_drive(_drive(), writer.entry, "tok", page, READS, set())
+
+    # The page is not applied and the row stays where it was: the next turn reads it again.
     with pytest.raises(type(fault)):
-        await app._list_of(_drive(), "tok", _change(), READS)
+        await app.drain(KEY, _Feed({"c1": PAGE}), apply, out_of_time=_time(5))
+    assert stored.row == before and writer.submitted == []
 
 
 async def test_a_removed_file_reads_unread_with_no_read(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gdrive, "file_permissions", AsyncMock(side_effect=AssertionError))
-    assert (await app._list_of(_drive(), "tok", app._Change("f" * 20, None), READS)).unread
+    unlisted: set[str] = set()
+    removed = app._Change("f" * 20, None)
+    assert (await app._list_of(_drive(), "tok", removed, READS, unlisted)).unread
+    assert unlisted == set()
+
+
+async def test_the_files_the_store_gave_no_list_for_are_noted_on_the_turn(
+    monkeypatch: pytest.MonkeyPatch, writer: _Writer
+) -> None:
+    writer.heads = {doc_address(ADDRESS): _head(b"old-group")}
+    monkeypatch.setattr(gdrive, "file_permissions", AsyncMock(return_value=None))
+    read_for_write = AsyncMock(return_value=writer.entry)
+    monkeypatch.setattr(app.content_directory, "read_for_write", read_for_write)
+
+    async def drain(key: FeedKey, feed: Any, apply: app.Apply, *, out_of_time: Any) -> Any:
+        assert await apply(PAGE)
+        return app.Drained(pages=1)
+
+    monkeypatch.setattr(app, "drain", drain)
+    reads = replace(READS, access_of=source_sync_mirror.drive_access)
+    turn = app.TurnFeed(KEY, _drive(), reads, NOW)
+    await app.drain_drive(turn, "tok", lambda: False)
+    # The copy admits nobody, and the turn's note counts the files with no list.
+    ((entry,),) = writer.submitted
+    assert entry.group == groups.list_group(8, UUID(FEED_SID), UNREAD)
+    assert turn.notes == ["permission feed: changed files the store gave no list for: 1"]
 
 
 # -- the mirror turn ------------------------------------------------------------------------
@@ -707,35 +752,63 @@ async def test_a_cursor_not_taken_is_noted_and_the_listing_goes_on(
     assert turn.taken == "" and turn.notes == ["permission feed: no cursor taken (RateLimited)"]
 
 
-async def _turn(state: dict[str, Any], at: datetime, stopped_at: str | None) -> None:
-    """One mirror turn's feed and lists at `at` whose list reads stopped at `stopped_at`
-    (None: every list read), as `source_sync_mirror._in_mirror` runs them."""
+@dataclass
+class _Lists:
+    """What a mirror turn's own reads answer around its feed: where its list reads stopped
+    (None: it read every list), and the publication owed when its listing row would land
+    ('' for none)."""
+
+    stopped_at: str | None = None
+    owed: str = ""
+
+
+@pytest.fixture
+def lists(monkeypatch: pytest.MonkeyPatch) -> _Lists:
+    found = _Lists()
+
+    async def refresh_lists(*args: Any) -> tuple[bool, str | None]:
+        return True, found.stopped_at  # every changed list written
+
+    async def publications_owed(*args: Any) -> str:
+        return found.owed
+
+    monkeypatch.setattr(source_sync_mirror, "_refresh_lists", refresh_lists)
+    monkeypatch.setattr(source_sync_mirror.documents, "publications_owed", publications_owed)
+    monkeypatch.setattr(source_sync_mirror.store, "every_copy", AsyncMock(return_value=[]))
+    monkeypatch.setattr(source_sync_mirror.sync, "require_current", AsyncMock())
+    monkeypatch.setattr(source_sync_mirror.mirror_store, "record_listing", AsyncMock())
+    return found
+
+
+async def _turn(lists: _Lists, state: dict[str, Any], at: datetime, stopped_at: str | None) -> None:
+    """One mirror turn at `at` whose list reads stopped at `stopped_at` (None: every list
+    read): its feed drained and a cursor taken (`_feed_lister`), then its lists, listing row
+    and state as `source_sync_mirror._in_mirror` writes them."""
     result = source_sync.TurnResult()
     feed = app.TurnFeed(KEY, _drive(), READS, at)
     await feed.before_listing("tok", state, lambda: False)
-    vouched = source_sync_mirror.ListsCycle.of(state).advance(at, stopped_at, result)
-    if vouched is not None:
-        await feed.listed(vouched)
-    feed.keep(result.kind_state)
+    lists.stopped_at = stopped_at
+    opened = ("tok", source_sync_mirror.gdrive_items.Listing(), [])
+    await source_sync_mirror._in_mirror(_drive(), opened, state, at, _run(), result, feed=feed)
     state.update(result.kind_state)
 
 
 async def test_a_cycles_listing_row_carries_the_cursor_of_the_turn_that_started_it(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, lists: _Lists
 ) -> None:
     listed = AsyncMock()
     monkeypatch.setattr(app.store, "listed", listed)
     monkeypatch.setattr(app, "drain_drive", _drained(_Started(["C1", "C2", "C3", "C4"])))
     t1, t2, t3, t4 = (NOW + timedelta(hours=h) for h in range(1, 5))
     state: dict[str, Any] = {}
-    await _turn(state, t1, "m")  # a cycle begins
+    await _turn(lists, state, t1, "m")  # a cycle begins
     assert state[app.CURSOR_KEY] == {"since": t1.isoformat(), "cursor": "C1"}
     # Past the wrap the turn completes the cycle and begins the next, whose lists after the
     # wrap it read: that cycle's cursor is this turn's, taken before those reads.
-    await _turn(state, t2, "d")
-    await _turn(state, t3, "b")
+    await _turn(lists, state, t2, "d")
+    await _turn(lists, state, t3, "b")
     # A turn that reads every list vouches for its own start; no cycle runs after it.
-    await _turn(state, t4, None)
+    await _turn(lists, state, t4, None)
     assert listed.await_args_list == [
         call(KEY, started_at=t1, cursor="C1"),
         call(KEY, started_at=t2, cursor="C2"),
@@ -756,14 +829,32 @@ async def test_a_cycle_no_turn_took_a_cursor_for_resumes_no_feed(
     listed.assert_awaited_once_with(KEY, started_at=_ago(hours=2), cursor="")
 
 
-def test_a_turn_that_keeps_the_old_cycle_keeps_its_cursor() -> None:
+async def test_a_listing_held_back_after_a_wrap_keeps_the_old_cycle_and_its_cursor(
+    monkeypatch: pytest.MonkeyPatch, lists: _Lists
+) -> None:
+    listed = AsyncMock()
+    monkeypatch.setattr(app.store, "listed", listed)
+    monkeypatch.setattr(app, "drain_drive", _drained(_Started(["C1", "C2", "C3"])))
+    t1, t2, t3 = (NOW + timedelta(hours=h) for h in range(1, 4))
+    state: dict[str, Any] = {}
+    await _turn(lists, state, t1, "m")
+    # Past the wrap a publication is owed: `write_listing` writes the old cycle back, and
+    # the turn's state keeps that cycle's cursor with it, not this turn's.
+    lists.owed = "owed"
+    await _turn(lists, state, t2, "d")
+    listed.assert_not_awaited()
+    assert state["lists_since"] == t1.isoformat()
+    assert state[app.CURSOR_KEY] == {"since": t1.isoformat(), "cursor": "C1"}
+    # The next wrap lands the old cycle's row, with the cursor of the turn that started it.
+    lists.owed = ""
+    await _turn(lists, state, t3, "b")
+    listed.assert_awaited_once_with(KEY, started_at=t1, cursor="C1")
+
+
+def test_a_turn_that_moves_no_cycle_moves_no_cursor() -> None:
     turn = app.TurnFeed(KEY, _drive(), READS, NOW, taken="C2")
     turn.cycle = (_ago(hours=1).isoformat(), "C1")
-    # A listing row held back by a publication writes the old cycle back (`write_listing`).
-    state: dict[str, Any] = {"lists_since": _ago(hours=1).isoformat()}
-    turn.keep(state)
-    assert state[app.CURSOR_KEY] == {"since": _ago(hours=1).isoformat(), "cursor": "C1"}
-    # A turn whose lists were not all written moves no cycle, and no cursor.
+    # A turn whose lists were not all written leaves the cycle and its cursor as they were.
     untouched: dict[str, Any] = {}
     turn.keep(untouched)
     assert untouched == {}
