@@ -5817,8 +5817,8 @@ def test_a_copy_and_a_stated_memory_name_their_source_only_to_its_readers(
     reads A, gets both named."""
     from server.auth.jwt import mint_token
 
+    # Not among the seed's canaries: B holds the copy, so B's readers are served it.
     nonce = _canary()
-    seed.nonces.append(nonce)
     both = mint_token(
         subject=f"{nonce}-both",
         org=seed.org,
