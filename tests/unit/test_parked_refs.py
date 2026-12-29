@@ -2756,6 +2756,18 @@ async def test_a_page_serves_a_document_hit_as_the_first_answer_did(
     assert {h.source for h in (narrowed, whole, named)} == {"knowledge"}
     assert reads == [("all", [1]), ("any", [2, 3, -1])]
     assert [a.source_uri for a in named.alternates] == ["doc://c-copy"]
+    # A linked copy can fold into a direct hit that did require all the query words.
+    reads.clear()
+    direct = {
+        "ns": NS,
+        "uri": "doc://a",
+        "alternates": [{"ns": NS, "uri": "doc://linked", "why": "same_link"}],
+    }
+    served, failed, _ = await parked_reads.serve_parked_chunks(
+        input.model_copy(update={"link_graph": True}), [(1, direct)]
+    )
+    assert reads == [("all", [1]), ("any", [-1])]
+    assert not failed and served[0][1].alternates[0].source_uri == "doc://linked"
     # A page of a search ordered by date serves its hits unscored, as the search did.
     recent = KnowledgeSearchInput(org=ORG, namespace=NS, query="plan", order="recent")
     dated, _, _ = await parked_reads.serve_parked_chunks(

@@ -108,9 +108,12 @@ async def serve_parked_chunks(
     # Each hit's alternates are read with it, each under its own index below 0.
     copies = [(alt, ref) for _, ref in refs for alt in ref.get("alternates") or ()]
     every = [*refs, *((-1 - k, alt) for k, (alt, _) in enumerate(copies))]
-    # Read each copy under the same word requirement as the hit that lists it.
     extra = {i for i, ref in refs if _extra_pass(ref)}
-    extra |= {-1 - k for k, (_, owner) in enumerate(copies) if _extra_pass(owner)}
+    # A direct hit can list a linked copy. Read copies at their parked versions
+    # under the same access and document filters, without requiring the query words.
+    extra |= {
+        -1 - k for k, (_, owner) in enumerate(copies) if input.link_graph or _extra_pass(owner)
+    }
     readable = await readable_subset(
         input.org, input.namespace, sorted({str(ref.get("ns") or "") for _, ref in every})
     )
