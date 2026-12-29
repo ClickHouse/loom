@@ -574,6 +574,8 @@ OpName = Literal[
     "org.list",
     "org.list_ontology",
     "org.model_calls",
+    "org.owner.get",
+    "org.owner.set",
     "org.plan_ontology",
     "org.platform_grants",
     "org.register_ontology",
@@ -1219,6 +1221,8 @@ OP_NAMES: tuple[str, ...] = (
     "org.list",
     "org.list_ontology",
     "org.model_calls",
+    "org.owner.get",
+    "org.owner.set",
     "org.plan_ontology",
     "org.platform_grants",
     "org.register_ontology",
@@ -7602,6 +7606,30 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         50,
         False,
+        False,
+    ),
+    "org.owner.get": OpSpec(
+        "org.owner.get",
+        "OrgOwnerGetInput",
+        "OrgOwnerGetBody",
+        "OrgOwnerGetOutput",
+        True,
+        "org_admin",
+        "experimental",
+        200,
+        False,
+        False,
+    ),
+    "org.owner.set": OpSpec(
+        "org.owner.set",
+        "OrgOwnerSetInput",
+        "OrgOwnerSetBody",
+        "OrgOwnerSetOutput",
+        True,
+        "org_admin",
+        "experimental",
+        400,
+        True,
         False,
     ),
     "org.plan_ontology": OpSpec(
@@ -47494,11 +47522,13 @@ class LostParent(TypedDict, total=False):
 class OrgCreateInput(TypedDict, total=False):
     name: Required[str]
     display_name: NotRequired[str]
+    owner_email: NotRequired[str]
 
 
 class OrgCreateBody(TypedDict, total=False):
     name: Required[str]
     display_name: NotRequired[str]
+    owner_email: NotRequired[str]
 
 
 class OrgClaimed(TypedDict, total=False):
@@ -47519,6 +47549,7 @@ class OrgClaimed(TypedDict, total=False):
     deleted_at: NotRequired[Optional[str]]
     owner_claim: Required[str]
     claim_url: Required[str]
+    emailed: NotRequired[bool]
 
 
 class OrgDeleteInput(TypedDict, total=False):
@@ -47909,6 +47940,35 @@ class OrgModelCallsOutput(TypedDict, total=False):
     updated_at: NotRequired[Optional[str]]
     locked: NotRequired[bool]
     locked_by: NotRequired[str]
+
+
+class OrgOwnerGetInput(TypedDict, total=False):
+    org: Required[str]
+
+
+class OrgOwnerGetBody(TypedDict, total=False):
+    org: NotRequired[str]
+
+
+class OrgOwnerGetOutput(TypedDict, total=False):
+    org: Required[str]
+    owner_email: Required[str]
+
+
+class OrgOwnerSetInput(TypedDict, total=False):
+    org: Required[str]
+    owner_email: Required[str]
+
+
+class OrgOwnerSetBody(TypedDict, total=False):
+    org: NotRequired[str]
+    owner_email: Required[str]
+
+
+class OrgOwnerSetOutput(TypedDict, total=False):
+    org: Required[str]
+    owner_email: Required[str]
+    changed: Required[bool]
 
 
 class OrgPlanOntologyInput(TypedDict, total=False):
@@ -48304,6 +48364,7 @@ class OrgUpdateInput(TypedDict, total=False):
     version: Required[int]
     display_name: NotRequired[Optional[str]]
     reissue_owner_claim: NotRequired[bool]
+    owner_email: NotRequired[str]
     state: NotRequired[Optional[Literal["active", "suspended"]]]
     add_org_admin: NotRequired[str]
     remove_org_admin: NotRequired[str]
@@ -48314,6 +48375,7 @@ class OrgUpdateBody(TypedDict, total=False):
     version: Required[int]
     display_name: NotRequired[Optional[str]]
     reissue_owner_claim: NotRequired[bool]
+    owner_email: NotRequired[str]
     state: NotRequired[Optional[Literal["active", "suspended"]]]
     add_org_admin: NotRequired[str]
     remove_org_admin: NotRequired[str]
