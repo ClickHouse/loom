@@ -821,6 +821,7 @@ async def _write_own(
     every part was, else why one was not: its outcome, or its refusal (`_refused_as`). The
     write decides over that stored head, read by no request's label scope: the worker runs
     as no reader, and the address is the uploader's alone (`rules.own_address`)."""
+    # not served: the stored head's revision alone, the revision its write decides over
     from server.knowledge.app import writes  # it reaches this module through the turns
 
     org = str(job["org"])
