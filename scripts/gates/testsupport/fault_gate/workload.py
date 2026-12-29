@@ -812,14 +812,11 @@ class Workload:
     async def _speaker_body(self, org: str, e: Erasure) -> dict[str, Any]:
         namespace = schedule.NAMESPACES[0]
         request = {"org": org, "namespaces": [namespace], "identifiers": {"emails": [PERSON[1]]}}
-        end = time.monotonic() + RESEND_S
-        while True:
-            a = await self.client.call(self.url(), "erasure.speaker_preview", request, org=org)
-            if 200 <= a.status < 300:
-                break
-            if not a.refused_for_now or time.monotonic() > end:
-                raise RuntimeError(f"erasure.speaker_preview answered {a}")
-            await asyncio.sleep(2.0)
+        a = await self._retry(
+            lambda: self.client.call(self.url(), "erasure.speaker_preview", request, org=org)
+        )
+        if a.status >= 400:
+            raise RuntimeError(f"erasure.speaker_preview answered {a}")
         body = speaker_request_from_preview(
             {"request": request, "answer": a.body}, requester=REQUESTER, reference=f"fg-{e.id}"
         )
@@ -1302,16 +1299,16 @@ class Workload:
         return memory, documents
 
     async def _retry(self, call: Callable[[], Awaitable[Answer]]) -> Answer:
-        """A read after the quiesce, sent again for RESEND_S while the servers refuse it for
-        now, such as for its rate; the last answer. One whose caller is refused says nothing
-        of the row, so it fails the run."""
+        """A read the run cannot go on without, sent again for RESEND_S while the servers refuse
+        it for now, such as for its rate; the last answer. One whose caller is refused says
+        nothing of what it asked for, so it raises."""
         end = time.monotonic() + RESEND_S
         a = await call()
         while a.refused_for_now and time.monotonic() <= end:
             await asyncio.sleep(2.0)
             a = await call()
         if a.refused_for_now or a.status in (401, 403) or a.status >= 500:
-            raise RuntimeError(f"a read after the quiesce was not answered: {a}")
+            raise RuntimeError(f"a read was not answered: {a}")
         return a
 
     async def visibility(self, faults: Iterable[float], deleted: set[str]) -> list[str]:
