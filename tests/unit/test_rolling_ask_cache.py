@@ -6,10 +6,13 @@ its copies, and a passage whose document row or source window is not read count 
 a copy; the same ask over another document's passage, or over a worker-fed copy of a
 source whose terms bound nothing, is cached and kept as before. A search marks its hits
 from their rows alone and reads no source; the ask reads the windows of the sources
-behind the copies only those windows decide, once per source."""
+behind the copies only those windows decide, once per source: each the source a copy's
+address names, registered in the hit's namespace whichever row stores it, read whether
+it is active or removed."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from typing import Any
 
@@ -19,7 +22,7 @@ from server.knowledge.api.models_knowledge import _SearchHit
 from server.knowledge.app import hit_documents, source_windows
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.rolling import Rolling, marked, unresolved_at
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import KnowledgeSource, mirror_uri_suffix
 from server.memory.app.ask.context_blocks import AskBlock
 from server.settings import settings
 from tests.unit.model_cache_fake import CacheTables, settle
@@ -48,21 +51,36 @@ BOUNDED = Rolling(7, True, worker_fed=True)
 
 
 class _Windows:
-    """The source registry and the worker-fed sources' windows, each read counted: every
-    source's window is `window`, and an exception fails the windows read."""
+    """The source registry and the worker-fed sources' windows, each read counted: the
+    registry holds the latest row of each name of `registry`, every source's window is
+    `window`, and an exception fails the windows read. `sources` records the ids each read
+    by id asked, `named` each read of an active source by name."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.registry: list[KnowledgeSource] = [THREADS, MAIL]
         self.window: Rolling | Exception | None = None
-        self.sources: list[tuple[str, str]] = []
+        self.sources: list[list[str]] = []
+        self.named: list[tuple[str, str]] = []
         self.reads: list[list[str]] = []
+        monkeypatch.setattr(source_windows.store, "latest_by_id", self.latest_by_id)
         monkeypatch.setattr(source_windows.store, "get_source", self.get_source)
         monkeypatch.setattr(source_windows, "windows", self.windows)
 
+    async def latest_by_id(self, org: str, ids: Any) -> list[KnowledgeSource]:
+        assert org == "o"
+        self.sources.append(list(ids))
+        return [s for s in self.registry if s.source_id in ids]
+
     async def get_source(self, org: str, namespace: str, name: str) -> KnowledgeSource | None:
         assert org == "o"
-        self.sources.append((namespace, name))
+        self.named.append((namespace, name))
         return next(
-            (s for s in (THREADS, MAIL) if (s.namespace, s.name) == (namespace, name)), None
+            (
+                s
+                for s in self.registry
+                if (s.namespace, s.name, s.active) == (namespace, name, True)
+            ),
+            None,
         )
 
     async def windows(self, srcs: Any) -> dict[str, Rolling | None]:
@@ -177,7 +195,7 @@ async def test_an_ask_over_an_unstamped_worker_fed_copy_keeps_text_only_off_its_
     out = await _ask()
     await settle()
     assert out.source == "synthesized" and len(prec_env.llm.calls) == 1
-    assert passage["windows"].sources == [("ns", "threads")]
+    assert passage["windows"].sources == [[THREADS.source_id]]
     assert passage["windows"].reads == [["threads"]]
     assert passage["cache"].reads == int(kept) and len(passage["cache"].rows) == int(kept)
     assert len(prec_env.inserts) == int(kept)
@@ -192,6 +210,7 @@ async def test_an_ask_over_other_documents_reads_no_source(
         passage["uri"], passage["metadata"] = uri, metadata
         await _ask()
     assert passage["windows"].sources == [] and passage["windows"].reads == []
+    assert passage["windows"].named == []
 
 
 class _Shown:
@@ -258,7 +277,7 @@ async def test_a_search_page_marks_its_hits_with_no_source_read(
     assert await hit_documents.any_rolling("o", hits[2:]) is False
     assert windows.sources == [] and windows.reads == []
     assert await hit_documents.any_rolling("o", hits[1:]) is False
-    assert windows.sources == [("ns", "threads")] and windows.reads == [["threads"]]
+    assert windows.sources == [[THREADS.source_id]] and windows.reads == [["threads"]]
     assert (hits[1]._rolling, hits[1]._unresolved) == (False, None)
 
 
@@ -267,8 +286,8 @@ async def test_an_ask_reads_each_source_behind_its_worker_fed_copies_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the rolling check reads a source per copy, or a window per source: two
-    copies of one worker-fed source and one of another take one registry read per source
-    and one windows read for both, and a copy whose source's terms bound it marks the page
+    copies of one worker-fed source and one of another take one registry read and one
+    windows read for both sources, and a copy whose source's terms bound it marks the page
     rolling."""
     windows = _Windows(monkeypatch)
     windows.window = BOUNDED
@@ -280,9 +299,57 @@ async def test_an_ask_reads_each_source_behind_its_worker_fed_copies_once(
     hits = _page(monkeypatch, stored)
     await hit_documents.fill("o", hits)
     assert await hit_documents.any_rolling("o", hits) is True
-    assert windows.sources == [("ns", "mail"), ("ns", "threads")]
-    assert windows.reads == [["mail", "threads"]]
+    assert windows.sources == [sorted([THREADS.source_id, MAIL.source_id])]
+    assert sorted(*windows.reads) == ["mail", "threads"] and windows.named == []
     assert [h._rolling for h in hits] == [True, True, True]
+
+
+MIRROR = "acl-0123456789abcdef01234567"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("window", "rolls"), [(BOUNDED, True), (None, False)])
+async def test_an_ask_judges_a_mirrored_copy_by_its_sources_window(
+    monkeypatch: pytest.MonkeyPatch, window: Rolling | None, rolls: bool
+) -> None:
+    """Fails when a mirrored copy, which a mail source assigned with no `access` keeps, is
+    judged by a source looked up in the mirror that stores its row: the source is
+    registered in the hit's namespace, read once for the copy, and its window decides."""
+    windows = _Windows(monkeypatch)
+    windows.window = window
+    stored = assigned_uri(THREADS.source_id, "conv-1") + mirror_uri_suffix(THREADS.source_id)
+    [hit] = _page(monkeypatch, {stored: WORKER_UNSTAMPED})
+    hit._stored_at = (MIRROR, stored)
+    await hit_documents.fill("o", [hit])
+    assert hit._unresolved == WORKER_UNSTAMPED
+    assert await hit_documents.any_rolling("o", [hit]) is rolls
+    assert windows.sources == [[THREADS.source_id]] and windows.reads == [["threads"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("held", "window", "rolls"),
+    [("removed", BOUNDED, True), ("removed", None, False), ("name-taken", None, True)],
+)
+async def test_a_copy_of_a_removed_source_is_judged_by_the_source_its_address_names(
+    monkeypatch: pytest.MonkeyPatch, held: str, window: Rolling | None, rolls: bool
+) -> None:
+    """Fails when the source of an unstamped copy at a worker-fed source's addresses is
+    read among the active sources of its name: between the source's removal and the purge
+    of its copies the copy would read as no rolling source's, and once another source took
+    the name, as that one's. The source the address names is read whether active or
+    removed, and its terms decide; a copy whose source is not found is under the default
+    window."""
+    windows = _Windows(monkeypatch)
+    windows.window = window
+    if held == "removed":
+        windows.registry = [dataclasses.replace(THREADS, active=False)]
+    else:
+        windows.registry = [dataclasses.replace(MAIL, name=THREADS.name)]
+    hits = _page(monkeypatch, {WORKER: WORKER_UNSTAMPED})
+    await hit_documents.fill("o", hits)
+    assert await hit_documents.any_rolling("o", hits) is rolls
+    assert windows.sources == [[THREADS.source_id]] and windows.named == []
 
 
 def test_a_row_marks_a_drive_copy_and_leaves_a_worker_fed_one_to_its_window() -> None:

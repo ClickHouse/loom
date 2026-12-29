@@ -8,10 +8,11 @@ its terms, and every caller splits the two kinds of source alike (`split`). The 
 and cards are decision reads at sequential consistency: a caller decides on the latest
 ones, whichever replica wrote them.
 
-A copy's window (`resolve_rolling`) is read from the source its `source_name` names, for
-each reader that decides by it: a copy at a worker-fed source's addresses that neither
-its stamp nor its kind marks (`rolling.unresolved_at`) is rolling only under its source's
-terms in force.
+A copy's window (`resolve_rolling`) is read from the source that wrote it, for each
+reader that decides by it: a copy at an assigned source's addresses from the source its
+address names, active or removed, whose terms in force decide whatever the copy's stamp
+(`rolling.document_rolling`), so a copy that neither its stamp nor its kind marks
+(`rolling.unresolved_at`) is rolling only under those terms.
 """
 
 from __future__ import annotations
@@ -23,14 +24,17 @@ from typing import Any
 from server.core.ch import decision_reads, sequential_reads
 from server.knowledge.app import conformance
 from server.knowledge.domain import rolling
+from server.knowledge.domain.assigned_source import copy_source_id, is_copy_address
 from server.knowledge.domain.contract_choice import CardContract, card_contract
 from server.knowledge.domain.sources import KnowledgeSource, is_assigned, json_object
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import sources as store
 
 Fed = tuple[KnowledgeSource, Mapping[str, Any]]  # a worker-fed source and its sync state
-# A copy whose window is read: the namespace its source is registered in, the address it
-# is stored at and its metadata, whose `source_name` names the source.
+Held = tuple[KnowledgeSource, rolling.Rolling | None]  # a source and its `window`
+# A copy whose window is read: the namespace its source is registered in (for a mirrored
+# copy the namespace the mirror serves, not the mirror's), the address it is stored at and
+# its metadata, whose `source_name` names the source.
 Copy = tuple[str, str, Mapping[str, Any]]
 
 
@@ -105,19 +109,37 @@ async def windows(srcs: Sequence[KnowledgeSource]) -> dict[str, rolling.Rolling 
     return out
 
 
-async def named_windows(
-    org: str, names: Collection[tuple[str, str]]
-) -> dict[tuple[str, str], tuple[KnowledgeSource, rolling.Rolling | None]]:
-    """Each source of `org` that `names`, its `(namespace, name)` pairs, names, with its
-    `window`: one registry read per pair, then one read of the worker-fed ones' sync
-    states and one of their cards (`windows`); none for no names. A name no active source
-    holds has no entry. A failed read raises."""
-    found: dict[tuple[str, str], KnowledgeSource] = {}
+async def _held(
+    org: str, names: Collection[tuple[str, str]], ids: Collection[str]
+) -> tuple[dict[tuple[str, str], Held], dict[tuple[str, str], Held]]:
+    """The active source of `org` each `(namespace, name)` of `names` names, one registry
+    read per pair, and the latest row, active or not, of each source id of `ids`, keyed
+    by its `(namespace, source id)`, one registry read for them all; each with its
+    `window`, from one read of the worker-fed ones' sync states and one of their cards
+    (`windows`). A name no active source holds, and an id whose name was assigned again
+    since, has no entry. A failed read raises."""
+    by_name: dict[tuple[str, str], KnowledgeSource] = {}
     for namespace, name in sorted(names):
         if (src := await store.get_source(org, namespace, name)) is not None:
-            found[namespace, name] = src
+            by_name[namespace, name] = src
+    by_id = {
+        (s.namespace, s.source_id): s
+        for s in (await store.latest_by_id(org, sorted(ids)) if ids else [])
+    }
+    found = {s.source_id: s for s in (*by_name.values(), *by_id.values())}
     own = await windows(list(found.values())) if found else {}
-    return {key: (src, own[src.source_id]) for key, src in found.items()}
+    return (
+        {key: (src, own[src.source_id]) for key, src in by_name.items()},
+        {key: (src, own[src.source_id]) for key, src in by_id.items()},
+    )
+
+
+async def named_windows(
+    org: str, names: Collection[tuple[str, str]]
+) -> dict[tuple[str, str], Held]:
+    """Each active source of `org` that `names`, its `(namespace, name)` pairs, names, with
+    its `window` (`_held`); none for no names."""
+    return (await _held(org, names, ()))[0]
 
 
 def _name(metadata: Mapping[str, Any]) -> str:
@@ -126,16 +148,26 @@ def _name(metadata: Mapping[str, Any]) -> str:
 
 async def resolve_rolling[K](org: str, copies: Mapping[K, Copy]) -> dict[K, rolling.Rolling | None]:
     """The window each of `copies` is under (`rolling.document_rolling`), from the source
-    its `source_name` names in the namespace given and that source's window
-    (`named_windows`): one registry read per distinct source named, and one read of the
-    worker-fed ones' sync states and cards. A failed read raises, and a caller that keeps
-    text past a request then counts every copy as rolling."""
-    held = await named_windows(
-        org, {(ns, name) for ns, _, m in copies.values() if (name := _name(m))}
-    )
+    that wrote it and that source's window (`_held`): for a copy at an assigned source's
+    addresses the source the address names, active or removed, when it is registered in
+    the namespace given, all of them in one registry read; for any other copy the active
+    source its `source_name` names in that namespace, one registry read per distinct name;
+    then one read of the worker-fed ones' sync states and one of their cards. None of
+    these reads for no copies. A failed read raises, and a caller that keeps text past a
+    request then counts every copy as rolling."""
+    ids = {owner for _, uri, _ in copies.values() if (owner := copy_source_id(uri))}
+    names = {
+        (ns, name)
+        for ns, uri, m in copies.values()
+        if not is_copy_address(uri) and (name := _name(m))
+    }
+    by_name, by_id = await _held(org, names, ids)
     out: dict[K, rolling.Rolling | None] = {}
     for key, (namespace, uri, metadata) in copies.items():
-        src, own = held.get((namespace, _name(metadata)), (None, None))
+        if is_copy_address(uri):
+            src, own = by_id.get((namespace, copy_source_id(uri)), (None, None))
+        else:
+            src, own = by_name.get((namespace, _name(metadata)), (None, None))
         out[key] = rolling.document_rolling(uri, metadata, src, own)
     return out
 
@@ -143,6 +175,7 @@ async def resolve_rolling[K](org: str, copies: Mapping[K, Copy]) -> dict[K, roll
 __all__ = [
     "Copy",
     "Fed",
+    "Held",
     "card_of",
     "fed_windows",
     "named_windows",

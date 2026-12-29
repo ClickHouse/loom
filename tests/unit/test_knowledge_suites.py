@@ -1521,7 +1521,8 @@ class _Items:
         self.asked: list[tuple[str, list[str]]] = []
         self.sequential: list[bool] = []
         # Each document's head labels by address, and each source by name; `labelled` and
-        # `sources_read` record each labels read and each source read.
+        # `sources_read` record each labels read and each source read: a name, or the ids
+        # a read by id asked.
         self.labels: dict[str, dict[str, Any]] = {}
         self.sources: dict[str, KnowledgeSource] = {}
         self.labelled: list[list[str]] = []
@@ -1536,6 +1537,10 @@ class _Items:
     async def get_source(self, org: str, namespace: str, name: str) -> KnowledgeSource | None:
         self.sources_read.append(name)
         return self.sources.get(name)
+
+    async def latest_by_id(self, org: str, ids: Any) -> list[KnowledgeSource]:
+        self.sources_read.extend(ids)
+        return [s for s in self.sources.values() if s.source_id in ids]
 
     def reads(self) -> dict[str, Any]:
         def read(kind: str) -> Any:
@@ -1556,7 +1561,9 @@ def items(stored: _Suites, monkeypatch: pytest.MonkeyPatch) -> _Items:
     found = _Items()
     monkeypatch.setattr(suites_app.suite_pins, "_READS", found.reads())
     monkeypatch.setattr(suites_app.suite_pins.documents, "head_labels", found.head_labels)
-    monkeypatch.setattr(suites_app.suite_pins.sources_store, "get_source", found.get_source)
+    registry = suites_app.suite_pins.source_windows.store
+    monkeypatch.setattr(registry, "get_source", found.get_source)
+    monkeypatch.setattr(registry, "latest_by_id", found.latest_by_id)
     return found
 
 
@@ -1809,11 +1816,11 @@ def test_a_pin_of_a_copy_a_worker_feeds_under_bounded_terms_is_refused(
     """Fails when a suite pins a copy of a worker-fed source whose terms in force bound
     its copies, or names another window than those terms: such a source is rolling by its
     terms, not by its kind."""
-    _fed(items, "threads", "threads")
+    threads = _fed(items, "threads", "7d9c1b0e-4f3a-4c2d-9e8b-1a2b3c4d5e6f")
     terms = {"threads": _BOUNDED}
     _terms_in_force(monkeypatch, terms)
     stamped = {"source_name": "threads", "source_kind": "mcp", "source_terms": "rolling"}
-    pin = _held_document(items, "source-doc:threads:conv-1", stamped)
+    pin = _held_document(items, assigned_uri(threads.source_id, "conv-1"), stamped)
     with pytest.raises(ValidationError, match="at most 7 days") as refused:
         _publish(0, [_case(pins=[pin])])
     assert refused.value.extra["reason"] == "pin_rolling"
@@ -1827,8 +1834,10 @@ def test_an_unstamped_copy_at_a_worker_fed_sources_addresses_is_judged_by_its_te
 ) -> None:
     """Fails when a pin of a copy a worker-fed source holds is stored while the source's
     terms bound its copies because the copy carries no rolling stamp, as one written
-    before those terms bound them, or by an earlier build, does; or when a copy of a
-    worker-fed source under no window, or a document of no source, is refused."""
+    before those terms bound them, or by an earlier build, does; when a copy of a
+    worker-fed source under no window, or a document of no source, is refused; or when a
+    copy whose source is not found is stored rather than refused under the default
+    window."""
     threads = _fed(items, "threads", "7d9c1b0e-4f3a-4c2d-9e8b-1a2b3c4d5e6f")
     wiki = _fed(items, "wiki", "0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0")
     _terms_in_force(monkeypatch, {"threads": _BOUNDED, "wiki": _ALLOWED})
@@ -1850,8 +1859,16 @@ def test_an_unstamped_copy_at_a_worker_fed_sources_addresses_is_judged_by_its_te
     plain = _held_document(items, "notes/refunds.md", {"source_name": "notes"})
     items.sources_read.clear()
     assert _publish(0, [_case(pins=[open_copy, plain])]).written
-    # The copy's source is read for its window; a document at no source's address is not.
-    assert items.sources_read == ["wiki"]
+    # The copy's source is read by its id for its window; a document at no source's
+    # address is not.
+    assert items.sources_read == [wiki.source_id]
+    gone = _held_document(
+        items,
+        assigned_uri("0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "msg-1"),
+        {"source_name": "mail", "source_kind": "mcp"},
+    )
+    with pytest.raises(ValidationError, match="at most 28 days"):
+        _publish(0, [_case(pins=[gone])])
 
 
 def test_a_missing_document_is_refused_as_missing_before_its_labels_are_read(

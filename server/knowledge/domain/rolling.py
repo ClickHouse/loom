@@ -137,11 +137,17 @@ NO_COPY_TEXT: Final = "holds no text of a copy"
 DERIVED_STORES: Final[Mapping[str, tuple[str, str]]] = {
     "loom.llm_response_cache": (
         NEVER_WRITTEN,
-        "memory.ask answers; an ask over a rolling passage bypasses the cache",
+        "memory.ask answers; an ask over a rolling passage bypasses the cache. An earlier "
+        "build judges a copy by its stamp and kind alone, so a row it cached during a roll "
+        "may hold text of an unstamped worker-fed copy under its source's window; the "
+        "cache's 7-day TTL removes it, or sooner an erasure of its namespace or user",
     ),
     "loom.learnings_queue": (
         NEVER_WRITTEN,
-        "curator draft answers; a question over a rolling copy ends rolling_source",
+        "curator draft answers; a question over a rolling copy ends rolling_source. An "
+        "earlier build judges a copy by its stamp and kind alone, so a draft it wrote "
+        "during a roll may hold text of an unstamped worker-fed copy under its source's "
+        "window, with no TTL; a review keeps the text, and only an erasure removes it",
     ),
     "loom.session_summaries": (NO_COPY_TEXT, "a session's digest of its own handoff rows"),
     "loom.entity_summaries": (NO_COPY_TEXT, "no code path derives a new summary; re-embed only"),
@@ -551,24 +557,20 @@ def document_rolling(
     uri: str, metadata: Mapping[str, Any], src: KnowledgeSource | None, window: Rolling | None
 ) -> Rolling | None:
     """The window the document at `uri` is under, from its metadata and `src`, the source
-    its `source_name` names (None when none is registered), whose own window is `window`
-    (`source_windows.window`): a copy at `src`'s own assigned addresses is under `window`,
-    stamped or not, and a stamped one the default once `src` has none; any other stamped
-    copy is rolling, under its source's window or else the default; an unstamped copy of a
-    rolling kind is under its source's window, and the default when its source is gone or
-    is now of another kind; any other is under none."""
-    stamped = metadata.get(TERMS_KEY) == TERMS
-    if src is not None and (owner := copy_source_id(uri)) and owner == src.source_id:
-        # The address names the source that wrote it, whose terms in force decide.
-        return window or (Rolling(DEFAULT_DAYS, True) if stamped else None)
-    if not marked(metadata):
-        return None
-    if src is None or src.kind != metadata.get("source_kind"):
-        # None registered, or one added again under the name: not the one that wrote it.
-        return Rolling(DEFAULT_DAYS, True)
-    if stamped:
-        return window or Rolling(DEFAULT_DAYS, True)
-    return window
+    the caller read for it (None when it found none), whose own window is `window`
+    (`source_windows.window`). A copy that `src` wrote is under `window`, stamped or not:
+    the terms in force of the source that wrote it decide. `src` wrote a copy at an
+    assigned source's addresses when it is the source the address names, and any other
+    copy `marked` marks when it holds the copy's kind. A copy that may be rolling
+    (`may_be_rolling_at`) whose writer the caller did not find is under the default
+    window, fail closed; any other document is under none."""
+    if is_copy_address(uri):
+        wrote = src is not None and src.source_id == copy_source_id(uri)
+    else:
+        wrote = src is not None and marked(metadata) and src.kind == metadata.get("source_kind")
+    if wrote:
+        return window
+    return Rolling(DEFAULT_DAYS, True) if may_be_rolling_at(uri, metadata) else None
 
 
 __all__ = [

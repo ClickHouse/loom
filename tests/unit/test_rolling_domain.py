@@ -175,7 +175,10 @@ def test_a_copy_may_be_rolling_by_its_stamp_or_its_kind() -> None:
     attested = _source(kind_options=ATTESTED)
     assert rolling.document_rolling(uri, unstamped, attested, rolling.rolling_of(attested)) is None
     stamped = {**unstamped, "source_terms": "rolling"}
-    assert rolling.document_rolling(uri, stamped, attested, None) == rolling.Rolling(28, True)
+    # A copy stamped while its source rolled is under its source's terms in force: none
+    # once an attestation lifts the bound, and the default while no source is found.
+    assert rolling.document_rolling(uri, stamped, attested, None) is None
+    assert rolling.document_rolling(uri, stamped, None, None) == rolling.Rolling(28, True)
     # A source's own window, as its caller read it, a worker-fed source's from its terms.
     week = rolling.Rolling(7, True)
     assert rolling.document_rolling(uri, stamped, attested, week) == week
@@ -185,9 +188,11 @@ def test_a_copy_may_be_rolling_by_its_stamp_or_its_kind() -> None:
 
 
 def test_a_copy_at_a_worker_fed_sources_addresses_is_under_its_window_stamped_or_not() -> None:
-    """Fails when a copy a worker-fed source holds is judged by its stamp alone: one
-    written before the source's terms bound its copies, or by an earlier build, carries
-    none, and stays under those terms."""
+    """Fails when a copy a worker-fed source holds is judged by its stamp, not by the terms
+    in force of the source its address names: one written before those terms bound its
+    copies, or by an earlier build, carries none and stays under them, and one stamped
+    while they bound them is not rolling once they bind none. A copy whose source is not
+    found is under the default window, stamped or not."""
     fed = dataclasses.replace(_source("mcp"), source_id="7d9c1b0e-4f3a-4c2d-9e8b-1a2b3c4d5e6f")
     own = assigned_uri(fed.source_id, "conv-1")
     other = assigned_uri("0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0", "conv-1")
@@ -200,10 +205,14 @@ def test_a_copy_at_a_worker_fed_sources_addresses_is_under_its_window_stamped_or
     assert not rolling.unresolved_at("notes/plan.md", unstamped)
     week = rolling.Rolling(7, True, worker_fed=True)
     assert rolling.document_rolling(own, unstamped, fed, week) == week
+    assert rolling.document_rolling(own, stamped, fed, week) == week
     assert rolling.document_rolling(own, unstamped, fed, None) is None
-    assert rolling.document_rolling(own, stamped, fed, None) == rolling.Rolling(28, True)
-    # Another source's address under the name: not the source that wrote it.
-    assert rolling.document_rolling(other, unstamped, fed, week) is None
+    assert rolling.document_rolling(own, stamped, fed, None) is None
+    # No source found, or another source's address: the source that wrote it is unknown.
+    default = rolling.Rolling(28, True)
+    for meta in (unstamped, stamped):
+        assert rolling.document_rolling(own, meta, None, None) == default
+        assert rolling.document_rolling(other, meta, fed, week) == default
     assert rolling.document_rolling("notes/plan.md", unstamped, fed, week) is None
 
 
@@ -475,7 +484,7 @@ async def test_a_cited_copys_window_end_is_read_from_its_sources_ranges(
     since = at - timedelta(hours=1)  # when mining was turned on
     sources = {
         "drive": _source(kind_options={rolling.DAYS_KEY: 14}, mining_enabled_at=since.isoformat()),
-        "wiki": _source("notion"),
+        "wiki": dataclasses.replace(_source("notion"), name="wiki", source_id="s2"),
     }
     reads: list[tuple[str, Any]] = []
 

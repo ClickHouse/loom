@@ -387,6 +387,9 @@ def _extract_copy(
     async def get_source(org: str, namespace: str, name: str) -> Any:
         return source if source is not None and name == source.name else None
 
+    async def latest_by_id(org: str, ids: Any) -> list[Any]:
+        return [source] if source is not None and source.source_id in ids else []
+
     async def no_saga(*_: Any) -> None:
         return None
 
@@ -400,6 +403,7 @@ def _extract_copy(
     monkeypatch.setattr(document_reads, "ordinary_row", row)
     monkeypatch.setattr(document_reads, "document_chunks", chunks)
     monkeypatch.setattr(source_store, "get_source", get_source)
+    monkeypatch.setattr(source_store, "latest_by_id", latest_by_id)
     monkeypatch.setattr(speaker_saga, "after_mined", no_saga)
     monkeypatch.setattr(labels, "derive_label", unlabelled)
     monkeypatch.setattr(cli, "run_connected", lambda run, **_: asyncio.run(run(None)))
@@ -508,14 +512,19 @@ def test_extract_reads_a_copy_of_a_drive_source_kept_as_any_source(
     assert chunk_reads == [DRIVE_COPY] and "rolling" not in err and "no chunks" in err
 
 
+@pytest.mark.parametrize("stamped", [False, True], ids=["unstamped", "stamped"])
 @pytest.mark.parametrize("bounded", [True, False], ids=["bounded", "unbounded"])
-def test_extract_judges_an_unstamped_worker_copy_by_its_sources_terms(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], bounded: bool
+def test_extract_judges_a_worker_copy_by_its_sources_terms_whatever_its_stamp(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    bounded: bool,
+    stamped: bool,
 ) -> None:
     """Fails when `loom decisions extract` mines a copy at a worker-fed source's addresses
     while the source's terms bound its copies because the copy carries no rolling stamp, as
     one written before those terms bound them, or by an earlier build, does; or refuses
-    such a copy of a source whose terms bound none."""
+    such a copy of a source whose terms bound none, one stamped while they bound them
+    too, as a suite pin of it is stored."""
     from collections.abc import Sequence
 
     from server.knowledge.app import source_windows
@@ -540,6 +549,8 @@ def test_extract_judges_an_unstamped_worker_copy_by_its_sources_terms(
     monkeypatch.setattr(source_windows, "windows", windows)
     uri = assigned_uri(threads.source_id, "conv-1")
     metadata = {"source_kind": "mcp", "source_name": "threads"}
+    if stamped:
+        metadata["source_terms"] = "rolling"
     code, err, chunk_reads = _extract_copy(monkeypatch, capsys, metadata, source=threads, uri=uri)
     if bounded:
         assert code == 1 and chunk_reads == []

@@ -27166,19 +27166,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       such a put `unchanged`, so a copy N-1 kept is purged by N's next sweep and written
       again by the worker's next put. A copy N-1 writes carries no rolling stamp, as does
       one written before the source's terms bound its copies: N judges a suite pin of a
-      copy at a worker-fed source's addresses, and `loom decisions extract` of one, by the
-      source's window whatever its stamp, where N-1 reads no window for a worker-fed source
-      and publishes such a pin and mines such a copy. N also counts such an unstamped copy
-      as rolling while its source's terms bound its copies, reading the source's window
-      only where text derived from the copy would be kept and never on a search, so an ask
-      over one skips the response cache and stores no precedent, the curator drafts nothing
-      from one and the restatement search of a decision mined from one stores no statement;
-      N-1 still judges a copy by its stamp and kind alone, so an ask, a curator pass or a
-      restatement search N-1 serves during the roll keeps text derived from an unstamped
-      one as from any other document. A copy of such a source a legal hold kept gets a
-      deferred record from N's sweep, which N's release leg judges by the source's window
-      and N-1's removes whatever the copy's age, since N-1 reads no window for a worker-fed
-      source; the worker's next put writes it again. N mines a worker-fed source under a
+      copy, and `loom decisions extract` of one, by the window of the source that wrote it
+      whatever its stamp, reading the source a copy's address names whether it is active
+      or removed, and puts a copy whose source it does not find under the default window.
+      N-1 reads no window for a worker-fed source and publishes such a pin and mines such
+      a copy, and its `loom decisions extract` refuses a copy stamped while its source's
+      terms bound its copies once they bind none, which N mines. N also counts such an
+      unstamped copy as rolling while its source's terms bound its copies, reading the
+      source's window only where text derived from the copy would be kept and never on a
+      search, so an ask over one skips the response cache and stores no precedent, the
+      curator drafts nothing from one and the restatement search of a decision mined from
+      one stores no statement. N-1 still judges a copy by its stamp and kind alone, so an
+      ask, a curator pass or a restatement search N-1 serves during the roll keeps text
+      derived from an unstamped one as from any other document: a response cache row
+      until the cache's 7-day TTL, a precedent until its 30-day TTL, the restatement's
+      query in the search trace log until its 180-day TTL and in a query node with no
+      TTL, and a curator draft with no TTL, which its review keeps; an erasure of their
+      namespace removes any of them sooner. A copy of such a source a legal hold kept
+      gets a deferred record from N's sweep, which N's release leg judges by the source's
+      window and N-1's removes whatever the copy's age, since N-1 reads no window for a
+      worker-fed source; the worker's next put writes it again. N mines a worker-fed source under a
       window only on a switch an admin set, and a mirrored one not at all, refusing its
       switch on (`BAD_CONFIG` naming `mine_decisions`), since its decisions live in the
       mirror, which the window's purge does not reach; N-1 reads no window when it mines,

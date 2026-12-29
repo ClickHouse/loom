@@ -225,10 +225,16 @@ rolling source's does; one that changes only its revision, list or bytes keeps t
 source's window (the sweep, the release of a copy a legal hold kept, a suite pin, a
 decision sample's draw, a removal's purge and the revocation purge) reads a worker-fed
 source's from its terms (`source_windows.window`), and tells the two kinds of source apart
-the same way. A suite pin and `loom decisions extract` judge a copy at a worker-fed source's
-own addresses by that window whether or not the copy carries the stamp below
-(`rolling.document_rolling`): one written before the terms bound its copies, or by an
-earlier build, carries none.
+the same way. A suite pin and `loom decisions extract` judge a copy by the window of the
+source that wrote it whatever the copy's stamp (`rolling.document_rolling`): a copy
+stamped while its source's terms bound its copies is not rolling once they bind none, and
+a copy at a worker-fed source's addresses written before the terms bound its copies, or by
+an earlier build, carries no stamp and is rolling while they bind them. For a copy at an
+assigned source's addresses that source is the one its address names, registered in the
+copy's namespace (for a mirrored copy, the namespace the mirror serves), active or
+removed; for any other copy it is the active source of its name, of the copy's kind. A
+copy whose source is not found, such as one whose name another source took since, is
+under the default window of 28 days.
 
 **The clock.** A copy is stamped `source_terms: rolling` and `derived_at`, the second it
 was derived, and its age counts from then. Its expire age is N days less 24 hours, the
@@ -367,7 +373,8 @@ window's purge removes none of them. Decisions it mined into the mirror before i
 bound its copies stay there
 ([a new source's mining default](../features/knowledge.md#a-new-sources-mining-default)).
 `loom decisions extract` still refuses a copy of a rolling source before any
-model call: only the decision mining worker, which records each mined revision, mines one.
+model call: only the decision mining worker, which records each mined revision, mines one,
+and it judges each copy by the window its turn read, with no read of its own.
 Nothing else is kept apart from a copy:
 a `memory.ask` whose knowledge passages may be a rolling copy (any Drive copy, stamped
 or not, a copy at a worker-fed source's addresses while its source's terms bound its
@@ -376,10 +383,11 @@ precedent, and the curator drafts no answer from such a copy (`rolling_source`).
 search marks each hit from its row alone and reads no source; a copy at a worker-fed
 source's addresses that carries no stamp (`rolling.unresolved_at`) is judged by its
 source's window only where text derived from it would be kept, once per ask and once per
-curator draft step, with one registry read per source named and one read of their sync
-states and cards (`source_windows.resolve_rolling`); a source or window that cannot be
-read keeps nothing: the ask counts the copy as rolling, and the curator drafts nothing
-from it in that pass (`store_busy`). A query Loom composed from records can hold a
+curator draft step, with one registry read for the sources the copies' addresses name,
+one read of their sync states and one of their cards (`source_windows.resolve_rolling`),
+and for a row the curator reads in a mirror one read of the namespace the mirror serves.
+A source or window that cannot be read keeps nothing: the ask counts the copy as rolling,
+and the curator drafts nothing from it in that pass (`store_busy`). A query Loom composed from records can hold a
 rolling copy's words, which the search trace log would keep to its 180-day TTL and the
 query nodes with no TTL, so neither stores one unless its composer read those records as
 no rolling source's copy. The restatement check of a mined decision reads the mined

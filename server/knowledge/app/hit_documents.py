@@ -14,7 +14,9 @@ of the hits that may be a worker's copy alone, for their sources' state (`source
 Whether a hit is a copy of a rolling source is read from its row alone (`_mark`): a copy
 at a worker-fed source's addresses that neither its stamp nor its kind marks is left to
 its source's window, which only a reader that keeps text derived from the hit past its
-request reads (`any_rolling`, `rolling_rows`), so a search reads no source.
+request reads (`any_rolling`, `rolling_rows`), so a search reads no source. Such a reader
+reads it from the source in the namespace the source is registered in: for a mirrored
+copy the namespace its mirror serves.
 """
 
 from __future__ import annotations
@@ -112,15 +114,20 @@ async def rolling_rows(org: str, keys: Sequence[tuple[str, str]]) -> dict[tuple[
     """Whether the live row at each stored address of `keys` is a copy of a rolling source,
     for a reader that keeps text derived from it past its request: as its metadata marks
     it (`rolling.marked`), and a copy that only its source's window decides
-    (`rolling.unresolved_at`) as that window says, the sources named in each key's
-    namespace read once for all the rows (`source_windows.resolve_rolling`). An address
+    (`rolling.unresolved_at`) as that window says, its source read in the namespace a
+    mirror row's mirror serves (`mirrors.home_of`, one read per distinct mirror) or else
+    in the row's own, once for all the rows (`source_windows.resolve_rolling`). An address
     with no row read (`page_rows`) has no entry, which such a reader counts as rolling.
     A failed read raises."""
+    # Imported here: the mirrors module imports the sources app, whose imports reach this one.
+    from server.knowledge.app import mirrors
+
     rows = await page_rows(org, list(dict.fromkeys(keys)))
     metas = {(r["namespace"], r["source_uri"]): json_object(r["metadata"]) for r in rows}
+    unresolved = {key: meta for key, meta in metas.items() if rolling.unresolved_at(key[1], meta)}
+    homes = {ns: await mirrors.home_of(org, ns) for ns in sorted({ns for ns, _ in unresolved})}
     resolved = await source_windows.resolve_rolling(
-        org,
-        {key: (*key, meta) for key, meta in metas.items() if rolling.unresolved_at(key[1], meta)},
+        org, {(ns, uri): (homes[ns], uri, meta) for (ns, uri), meta in unresolved.items()}
     )
     return {
         key: resolved[key] is not None if key in resolved else rolling.marked(meta)
@@ -133,8 +140,9 @@ async def any_rolling(org: str, hits: Sequence[_SearchHit]) -> bool:
     derived from them past its request: each hit as its row marks it (`_mark`), the row
     read here once for a hit no read gave yet, and a hit whose row is not found counting
     as rolling; then, unless that already answers, each copy left to its source's window
-    (`_unresolved`) as the window says, the sources named in each hit's namespace read
-    once for all the hits (`source_windows.resolve_rolling`). A failed read raises."""
+    (`_unresolved`) as the window says, its source read in the hit's namespace, where it
+    is registered whichever row stores it, once for all the hits
+    (`source_windows.resolve_rolling`). A failed read raises."""
     unread = [h for h in hits if h._rolling is None and h._unresolved is None]
     if unread:
         rows = await page_rows(org, list(dict.fromkeys(stored_at(h) for h in unread)))

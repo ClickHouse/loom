@@ -29,7 +29,7 @@ from server.knowledge.domain import citation_pointer
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.gaps import gap_id
 from server.knowledge.domain.rolling import Rolling
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import KnowledgeSource, mirror_uri_suffix
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.app import (
     curator_draft_review,
@@ -142,9 +142,10 @@ class _World:
         self.documents_raise: Exception | None = None
         self.document_reads: list[list[tuple[str, str]]] = []
         # The window of the worker-fed source `THREADS` (an exception fails its read), and
-        # each registry read and windows read the rolling check makes.
+        # each registry read (the source ids it asked) and windows read the rolling check
+        # makes.
         self.window: Rolling | Exception | None = None
-        self.source_reads: list[tuple[str, str]] = []
+        self.source_reads: list[list[str]] = []
         self.window_reads: list[list[str]] = []
 
     def walk(
@@ -283,10 +284,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             if meta is not None
         ]
 
-    async def get_source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
+    async def latest_by_id(org: str, ids: Any) -> list[KnowledgeSource]:
         assert org == ORG
-        w.source_reads.append((namespace, name))
-        return THREADS if (namespace, name) == (NS, THREADS.name) else None
+        w.source_reads.append(list(ids))
+        return [THREADS] if THREADS.source_id in ids else []
 
     async def windows(srcs: Any) -> dict[str, Rolling | None]:
         w.window_reads.append([s.name for s in srcs])
@@ -296,7 +297,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     d = curator_drafts
     monkeypatch.setattr(d.hit_documents, "page_rows", page_rows)
-    monkeypatch.setattr(source_windows.store, "get_source", get_source)
+    monkeypatch.setattr(source_windows.store, "latest_by_id", latest_by_id)
     monkeypatch.setattr(source_windows, "windows", windows)
     monkeypatch.setattr(curator_draft_review, "fleet_ready", fleet_ready)
     monkeypatch.setattr(gates, "provider", provider)
@@ -826,10 +827,43 @@ async def test_an_unstamped_worker_fed_copy_is_drafted_from_only_off_its_sources
     work = await world.step(walked)
     assert _codes(walked) == [code]
     assert world.document_reads == [[(NS, WORKER_COPY)]]
-    assert world.source_reads == [(NS, "threads")] and world.window_reads == [["threads"]]
+    assert world.source_reads == [[THREADS.source_id]] and world.window_reads == [["threads"]]
     drafted = code == "drafted"
     assert len(world.prompts) == work.llm_calls == int(drafted) and bool(world.queue) is drafted
     assert bool(world.failures) is (code == "store_busy")
+
+
+MIRROR = "acl-0123456789abcdef01234567"
+
+
+@pytest.mark.parametrize(
+    ("window", "rolls"),
+    [(Rolling(7, True, worker_fed=True), True), (None, False)],
+    ids=["bounded", "unbounded"],
+)
+async def test_a_mirror_row_is_judged_by_the_window_of_the_source_its_mirror_serves(
+    world: _World, monkeypatch: pytest.MonkeyPatch, window: Rolling | None, rolls: bool
+) -> None:
+    """Fails when the rolling check of a copy's row in a mirror, where a mail source
+    assigned with no `access` keeps its copies, looks its source up in the mirror: no
+    source is registered there, so the copy would read as no rolling source's. The source
+    is read in the namespace the mirror serves, after one read of that namespace, and its
+    window decides."""
+    from server.knowledge.app import hit_documents, mirrors
+
+    served: list[list[tuple[str, str]]] = []
+
+    async def owners_of(keys: Any, **_: Any) -> dict[tuple[str, str], str]:
+        served.append(list(keys))
+        return {(ORG, MIRROR): NS}
+
+    monkeypatch.setattr(mirrors, "owners_of", owners_of)
+    stored = WORKER_COPY + mirror_uri_suffix(THREADS.source_id)
+    world.documents[stored] = {"source_kind": "mcp", "source_name": "threads"}
+    world.window = window
+    assert await hit_documents.rolling_rows(ORG, [(MIRROR, stored)]) == {(MIRROR, stored): rolls}
+    assert served == [[(ORG, MIRROR)]]
+    assert world.source_reads == [[THREADS.source_id]] and world.window_reads == [["threads"]]
 
 
 async def test_copies_of_rolling_sources_take_no_call_and_pass_no_gate(world: _World) -> None:
