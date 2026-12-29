@@ -251,13 +251,9 @@ export function buildRecordFacet(
 export interface RepositoryCard {
   /** The header: `Org/repo` as configured, or as the record declares it. */
   repo: string;
-  /** Tells the card from every other: its repository (`repositoryOf`), else its name. */
-  id: string;
-  /** Set where another card of the same name is of another organization. */
+  /** The card's organization, set where another card has the same repository name. */
   sharedOrg?: string;
-  /** The remote's address, set where another card of the same name is of the same organization. */
-  sharedKey?: string;
-  /** What the card and its menus are called: `repo`, then `sharedOrg` and `sharedKey`. */
+  /** What the card and its menus are called: `repo`, with `sharedOrg` where set. */
   name: string;
   code: CodeFacet | null;
   record: RecordFacet | null;
@@ -272,25 +268,10 @@ export interface RepositoryCard {
 const norm = (repo: string) => repo.trim().toLowerCase();
 
 /**
- * The repository a row is of: its organization, name (case-blind) and `repo_key`. A row
- * without a key (unreadable, or an older server's) goes with the one key `rows` list for its
- * organization and name, else with the others that have none.
- */
-export function repositoryOf(rows: readonly CodeRepoSummary[]): (r: CodeRepoSummary) => string {
-  const named = (r: CodeRepoSummary) => JSON.stringify([r.org, norm(r.repo)]);
-  const keys = new Map<string, Set<string>>();
-  for (const r of rows) if (r.repo_key) keys.set(named(r), (keys.get(named(r)) ?? new Set()).add(r.repo_key));
-  return (r) => {
-    const listed = keys.get(named(r));
-    const key = r.repo_key || (listed?.size === 1 ? [...listed][0] : "");
-    return JSON.stringify([r.org, norm(r.repo), key]);
-  };
-}
-
-/**
- * One card per repository (`repositoryOf`). A tracker namespace joins every card whose name
- * its `repos[]` lists; a namespace naming no configured repository gets a record-only card
- * headed by the name it declares (or by its source's name when it declares none).
+ * One card per organization and repository. Code rows group by `org` and `repo`; a tracker
+ * namespace, which names no organization, joins every card whose repository its `repos[]`
+ * names; a namespace naming no configured repository gets a record-only card headed by the
+ * name it declares (or by its source's name when it declares none).
  */
 export function buildCards(
   repos: readonly CodeRepoSummary[],
@@ -299,15 +280,13 @@ export function buildCards(
   /** whoami's `namespaces`: the token's claim. */
   claim?: readonly string[],
 ): RepositoryCard[] {
-  // By repository name, then by repository.
-  const idOf = repositoryOf(repos);
+  // By repository name, then by organization.
   const codeBy = new Map<string, Map<string, CodeRepoSummary[]>>();
   for (const r of repos) {
     const k = norm(r.repo);
-    const id = idOf(r);
-    const named = codeBy.get(k) ?? new Map<string, CodeRepoSummary[]>();
-    named.set(id, [...(named.get(id) ?? []), r]);
-    codeBy.set(k, named);
+    const orgs = codeBy.get(k) ?? new Map<string, CodeRepoSummary[]>();
+    orgs.set(r.org, [...(orgs.get(r.org) ?? []), r]);
+    codeBy.set(k, orgs);
   }
   const recordBy = new Map<
     string,
@@ -328,9 +307,9 @@ export function buildCards(
   const keys = new Set([...codeBy.keys(), ...recordBy.keys()]);
   const cards: RepositoryCard[] = [];
   for (const k of keys) {
+    const orgs = codeBy.get(k);
     const r = recordBy.get(k);
-    const namesakes: RepositoryCard[] = [];
-    for (const [id, rows] of codeBy.get(k) ?? [[k, null] as const]) {
+    for (const rows of orgs?.values() ?? [null]) {
       const repo = rows?.[0].repo ?? r?.repo;
       if (repo === undefined) continue;
       const code = rows ? buildCodeFacet(repo, rows, delegated) : null;
@@ -340,29 +319,20 @@ export function buildCards(
       const facets = [code ? code.restricted : null, record ? record.restricted : null].filter(
         (x): x is boolean => x !== null,
       );
-      namesakes.push({
+      const sharedOrg = orgs && orgs.size > 1 ? code?.head.org : undefined;
+      const card: RepositoryCard = {
         repo,
-        id,
-        name: repo,
+        sharedOrg,
+        name: sharedOrg ? `${repo}, organization ${sharedOrg}` : repo,
         code,
         record,
         restricted: facets.length > 0 && facets.every(Boolean),
         maintained: (code?.maintained ?? false) || (record?.maintained ?? false),
         joinedCount,
         pendingCount,
-      });
+      };
+      cards.push(card);
     }
-    // Cards of one name each say what tells them apart.
-    for (const card of namesakes.length > 1 ? namesakes : []) {
-      const org = card.code?.head.org;
-      if (namesakes.some((o) => o.code?.head.org !== org)) card.sharedOrg = org;
-      if (namesakes.some((o) => o !== card && o.code?.head.org === org))
-        card.sharedKey = card.code?.branches.find((b) => b.repo_key)?.repo_key;
-      card.name = [card.repo, card.sharedOrg && `organization ${card.sharedOrg}`, card.sharedKey]
-        .filter(Boolean)
-        .join(", ");
-    }
-    cards.push(...namesakes);
   }
   // Repositories you read first, then the ones you can join at once, then by name.
   return cards.sort(

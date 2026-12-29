@@ -139,39 +139,15 @@ describe("buildCards joins code.repos and tracker.source.list by repository", ()
     expect(cards.map((c) => c.record?.namespaces.length)).toEqual([1, 1]);
   });
 
-  it("a fork listed beside its original in one organization gets its own card, told apart by its remote", () => {
+  it("a fork listed beside its original in one organization is a branch on the same card", () => {
     const cards = buildCards(
       [
-        branch({ namespace: "a", repo_key: "github.com/clickhouse/clickhouse" }),
-        branch({ namespace: "a-25-8", branch: "25.8", repo_key: "github.com/clickhouse/clickhouse" }),
-        branch({ namespace: "f", repo_key: "github.com/fork/clickhouse" }),
+        branch({ repo_key: "github.com/clickhouse/clickhouse" }),
+        branch({ namespace: "f", branch: "fix", repo_key: "github.com/fork/clickhouse" }),
       ],
       [],
     );
-    expect(cards.map((c) => [c.name, c.code?.branches.length])).toEqual([
-      ["ClickHouse/ClickHouse, github.com/clickhouse/clickhouse", 2],
-      ["ClickHouse/ClickHouse, github.com/fork/clickhouse", 1],
-    ]);
-  });
-
-  it("a row without a key joins the one repository of its organization and name, else has its own card", () => {
-    const listed = (keys: string[]) =>
-      buildCards(
-        [...keys.map((k) => branch({ namespace: k, repo_key: k })), branch({ namespace: "unread", repo_key: "" })],
-        [],
-      ).map((c) => c.code?.branches.length);
-    expect(listed(["h/a/b"])).toEqual([2]);
-    expect(listed(["h/a/b", "h/c/d"])).toEqual([1, 1, 1]);
-    expect(listed([])).toEqual([1]);
-  });
-
-  it("one remote configured under two names keeps its two cards", () => {
-    const key = "github.com/clickhouse/clickhouse";
-    const cards = buildCards(
-      [branch({ repo_key: key }), branch({ namespace: "m", repo: "acme/mirror", repo_key: key })],
-      [],
-    );
-    expect(cards.map((c) => c.repo).sort()).toEqual(["ClickHouse/ClickHouse", "acme/mirror"]);
+    expect(cards.map((c) => c.code?.branches.map((b) => b.branch))).toEqual([["master", "fix"]]);
   });
 
   it("one organization's cards say no organization", () => {

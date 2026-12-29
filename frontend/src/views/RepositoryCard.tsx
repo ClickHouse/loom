@@ -1042,7 +1042,7 @@ export const RepositoryCard = memo(function RepositoryCard({
                   onClick={() => setOpen((v) => !v)}
                   aria-expanded={open}
                   aria-controls={open ? bodyId : undefined}
-                  aria-label={card.name === card.repo ? undefined : card.name}
+                  aria-label={card.sharedOrg ? card.name : undefined}
                   className="list-row-open inline-flex items-start gap-1 break-words"
                 >
                   <Icon
@@ -1055,7 +1055,6 @@ export const RepositoryCard = memo(function RepositoryCard({
                 </button>
               </h2>
               {card.sharedOrg && <ScopeBadge kind="org" value={card.sharedOrg} />}
-              {card.sharedKey && <Badge size="sm" state="neutral" text={card.sharedKey} />}
               {health && <HealthBadge health={health} />}
               {card.restricted && <Badge size="sm" state="neutral" text="Restricted" icon="lock" iconDir="start" />}
             </div>

@@ -131,7 +131,6 @@ import {
   branchState,
   branchOrder,
   buildCards,
-  repositoryOf,
   CONFIGURED_NOTE,
   leavable,
   maintainsOutOfScope,
@@ -340,11 +339,10 @@ export function CodeView() {
       for (const key of Object.keys(pending)) forgetShared(key);
     };
   }, [pending]);
-  const siblings = useMemo(() => {
-    if (!current) return [];
-    const idOf = repositoryOf(repos ?? []);
-    return (repos ?? []).filter((r) => idOf(r) === idOf(current));
-  }, [repos, current]);
+  const siblings = useMemo(
+    () => (current ? (repos ?? []).filter((r) => r.org === current.org && r.repo === current.repo) : []),
+    [repos, current],
+  );
 
   // A session's timeline is the page's object at its address (`?session=`), drawn in place of
   // the list and the repository. An id the timeline would refuse is dropped unread, with the
@@ -618,7 +616,7 @@ function RepositoriesHome({
   const operator = useStore((s) => isAuthDisabled() || hasPlatformAdminClaim(s.whoami));
   const [query, setQuery] = useState("");
   // The repository whose Documents panel a refused removal asked to open, and when.
-  const [documentsOf, setDocumentsOf] = useState<{ org: string; namespace: string; at: number } | null>(null);
+  const [documentsOf, setDocumentsOf] = useState<{ org: string; repo: string; at: number } | null>(null);
   // Most orgs hold a handful of repositories: the pager draws once there are more than fit
   // the smallest page.
   const [page, setPage] = useState(0);
@@ -643,7 +641,6 @@ function RepositoriesHome({
       (c) =>
         c.repo.toLowerCase().includes(q) ||
         c.sharedOrg?.toLowerCase().includes(q) ||
-        c.sharedKey?.includes(q) ||
         (c.code?.branches ?? []).some(
           (b) => b.branch.toLowerCase().includes(q) || b.namespace.toLowerCase().includes(q),
         ) ||
@@ -728,11 +725,11 @@ function RepositoriesHome({
   };
   // A removal the server refused because the documents are in a collection: the two steps,
   // and the action that opens the repository's Documents panel.
-  const placedSteps = ({ org, namespace, repo, repo_key }: CodeRepoSummary) =>
+  const placedSteps = ({ org, repo }: CodeRepoSummary) =>
     toast(DOCUMENTS_PLACED_STEPS, "error", {
-      key: `documents-placed:${org}/${repo_key || repo}`,
+      key: `documents-placed:${org}/${repo}`,
       stays: true,
-      action: { label: "Open Documents", run: () => setDocumentsOf({ org, namespace, at: Date.now() }) },
+      action: { label: "Open Documents", run: () => setDocumentsOf({ org, repo, at: Date.now() }) },
     });
   const removeRepository = async (g: CodeFacet) => {
     const mine = retireAllTargets(g.branches, selfService);
@@ -1025,7 +1022,7 @@ function RepositoriesHome({
         <div ref={repoList} id="repositories-list" tabIndex={-1} className="space-y-2">
           {pageCards.map((c) => (
             <RepositoryCard
-              key={c.id}
+              key={JSON.stringify([c.code?.head.org, c.repo])}
               card={c}
               busy={busy}
               code={cardCode}
@@ -1033,8 +1030,8 @@ function RepositoriesHome({
               adminOpsPresent={tracker.selfService}
               trackerNote={trackerNote}
               openDocuments={
-                c.code?.branches.some((b) => b.org === documentsOf?.org && b.namespace === documentsOf.namespace)
-                  ? documentsOf?.at
+                documentsOf?.org === c.code?.head.org && documentsOf?.repo.toLowerCase() === c.repo.toLowerCase()
+                  ? documentsOf.at
                   : 0
               }
             />

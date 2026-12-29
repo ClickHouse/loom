@@ -1,6 +1,6 @@
 /**
- * Different repositories of one name (two organizations', or a fork and its original)
- * get a card each, which says what tells it apart and acts on its own indexes alone.
+ * Two organizations' repositories of one name get a card each, which says its organization
+ * and acts on its own indexes alone. A fork under its original's name is one of its branches.
  */
 import { act, cleanup, render, screen, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -70,10 +70,10 @@ async function removeRepository(name: string) {
 
 const forked = [
   { ...row("org-a"), repo_key: "github.com/acme/app" },
-  { ...row("org-a"), namespace: "code-fork", docs_namespace: "code-fork", repo_key: "github.com/other/app" },
+  { ...row("org-a"), namespace: "code-fork", branch: "fix", repo_key: "github.com/other/app" },
 ];
 
-describe("Repositories, one name for different repositories", () => {
+describe("Repositories, one name in two organizations", () => {
   beforeEach(() => {
     invalidateShared();
     useStore.setState({
@@ -109,23 +109,22 @@ describe("Repositories, one name for different repositories", () => {
     );
   });
 
-  it.each([
-    ["github.com/acme/app", "code-org-a"],
-    ["github.com/other/app", "code-fork"],
-  ])("removes %s's indexes alone beside a fork", async (key, namespace) => {
+  it("removes a fork's branch with its original's, from their one card", async () => {
     show(forked);
-    await removeRepository(`acme/app, ${key}`);
+    await removeRepository("acme/app");
     await vi.waitFor(() =>
-      expect(removeCodeRepoAll).toHaveBeenCalledExactlyOnceWith("org-a", namespace, "acme/app", [namespace]),
+      expect(removeCodeRepoAll).toHaveBeenCalledExactlyOnceWith("org-a", "code-org-a", "acme/app", [
+        "code-org-a",
+        "code-fork",
+      ]),
     );
   });
 
-  it("offers no branch of a fork on the original's own page", async () => {
+  it("offers a fork's branch on the original's own page", async () => {
     window.history.replaceState(null, "", "/repositories?repo=code-org-a");
-    show([...forked, { ...forked[0], namespace: "code-old", branch: "old" }]);
-    const branches = (await screen.findByText("Branches")).parentElement;
-    expect(within(must(branches, "the branch switcher")).getByRole("button", { name: /old/ })).toBeInTheDocument();
-    expect(within(must(branches, "the branch switcher")).queryByRole("button", { name: /main/ })).toBeNull();
+    show(forked);
+    const switcher = must((await screen.findByText("Branches")).parentElement, "the branch switcher");
+    expect(within(switcher).getByRole("button", { name: /fix/ })).toBeInTheDocument();
   });
 
   it("opens the Documents panel on the refusing organization's card alone", async () => {
