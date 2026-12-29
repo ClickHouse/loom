@@ -362,15 +362,18 @@ def test_a_per_item_scope_that_serves_no_mirrored_copy_asks_about_none(
 
 
 @pytest.mark.parametrize("held", [True, False])
-async def test_an_active_mirrored_source_an_audience_cost_marks_the_tally(
+async def test_an_active_per_item_source_an_audience_cost_marks_the_tally(
     monkeypatch: pytest.MonkeyPatch, held: bool
 ) -> None:
     """A read for an audience reads no mirrored copy, and no count covers them: an active
-    mirrored source in the namespaces asked marks the tally, with no note, since nothing
-    failed. The read asks only whether one exists."""
+    mirrored or observed source in the namespaces asked marks the tally, with no note,
+    since nothing failed. The read asks only whether one exists."""
     read: list[list[str]] = []
 
-    async def holds_active_sources(org: str, namespaces: list[str], *, workers: bool) -> bool:
+    async def holds_active_sources(
+        org: str, namespaces: list[str], *, workers: bool, observed: bool
+    ) -> bool:
+        assert observed  # an observed source's copies are lost to an audience too
         read.append(namespaces)
         return held
 

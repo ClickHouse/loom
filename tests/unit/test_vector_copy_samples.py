@@ -82,7 +82,7 @@ class _Stream:
 
     @asynccontextmanager
     async def raw_stream(
-        self, sql: str, params: Any = None, *, settings: Any = None
+        self, sql: str, params: Any = None, **_: Any
     ) -> AsyncIterator[AsyncIterator[bytes]]:
         self.sent.append(sql)
 

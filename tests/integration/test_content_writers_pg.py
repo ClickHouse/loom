@@ -18,7 +18,8 @@ still running and from a write that won the row after the change read it, after 
 bucket starts above the namespace's epochs, closes the epoch of a holder that stopped
 unheard, and leaves a bucket a smaller count dropped untaken, even by a take that read the
 count before the change. A returned vector lands with its code row, in its nearest list of
-the slice's newest complete generation, and with bitmap rows that count it, which the batch
+the slice's newest complete generation and, while a training builds the next one, in its
+nearest list of that one too, and with bitmap rows that count it, which the batch
 log carries and its code row not, and which a replay codes again; a narrowing, a widening
 and a restore code the version's stored vectors again under its group's index, and a
 `hidden_visible` head codes nothing; a batch whose heads did not land leaves its landed
@@ -76,12 +77,12 @@ from server.knowledge.store.content_postings import clear_mark, marks
 from server.settings import settings
 from tests.integration._content_shards import (
     Shards,
-    own_shards,
     refresh_term_stats,
     shard_term_counts,
     term_changes,
     term_changes_unmerged,
     term_stats,
+    writer_shards,
 )
 from tests.integration._resources import (
     LEVEL_WITH_THE_VIEW_SETTING_OFF,
@@ -98,21 +99,8 @@ EPOCH_START = datetime(2000, 1, 1)
 
 @pytest.fixture
 async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
-    async with own_shards(monkeypatch) as found:
-        monkeypatch.setattr(settings, "pg_durability", "synchronous")
-        # Renewal ticks a sixth of the TTL apart, none of them during a test.
-        monkeypatch.setattr(settings, "content_writer_lease_ttl_seconds", 600)
-        monkeypatch.setattr(settings, "content_writer_secret", "it-writer-secret")
-        # A process takes writer leases only with a listener address; a test that forwards
-        # starts a listener of its own.
-        monkeypatch.setattr(cw, "_writers", cw._Writers(pod_address="127.0.0.1:1"))
-        cell = ch.get_client()
-        await cell.connect()
-        try:
-            yield found
-        finally:
-            await cw.shut_down()
-            await cell.disconnect()
+    async with writer_shards(monkeypatch) as found:
+        yield found
 
 
 async def _namespace(shards: Shards, label: str) -> content_directory.Entry:
@@ -609,6 +597,9 @@ async def test_an_idle_lease_is_released_with_its_closing_record(shards: Shards)
     entry = await _namespace(shards, "cw-idle")
     assert await cw.write(entry.org, entry.namespace, 0, [_write(entry, "first")]) == [None]
     b = _bucket(entry)
+    # The training check the batch started: no idle release while it runs.
+    if b.training is not None:
+        await b.training
     b.used_at = time.monotonic() - settings.content_writer_idle_release_seconds - 1
     await cw.renew_once()
     await asyncio.gather(*cw._writers.releasing)
@@ -1087,10 +1078,9 @@ async def test_a_code_row_joins_its_nearest_list_of_the_newest_complete_generati
 ) -> None:
     monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
     entry = await _namespace(shards, "cw-lists")
-    # Generation 1 is complete; generation 2 trains, its complete row not stored yet. The
-    # vector (3, -1, 0, 127, -128, 0, …) is nearest the centre along its fourth coordinate.
+    # Generation 1 is complete. The vector (3, -1, 0, 127, -128, 0, …) is nearest the
+    # centre along its fourth coordinate.
     await _centres(entry, 1, {0: (0, 0, 0, 100), 1: (0, 0, 0, 0, 100)}, complete=True)
-    await _centres(entry, 2, {0: (0, 0, 0, 100)}, complete=False)
     assert await cw.write(entry.org, entry.namespace, 0, [_write(entry, "first")]) == [None]
     [head] = await _heads(entry)
     assert await cw.submit_vectors(entry, [_vector(entry, URI, head.content_version)]) == [True]
@@ -1111,6 +1101,29 @@ async def test_a_code_row_joins_its_nearest_list_of_the_newest_complete_generati
         KEY: vector_lists.list_id(1, 0),
         doc_address(other): vector_lists.list_id(1, 1),
     }
+
+
+async def test_while_a_generation_trains_a_code_row_joins_both_generations(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
+    # No training check: with no mark under the bucket's nonce, generation 2 reads as a
+    # stopped training's, which a check deletes before the vectors' batch reads it.
+    monkeypatch.setattr(cw, "_check_training", lambda _b, _shard: None)
+    entry = await _namespace(shards, "cw-dual")
+    # Generation 1 is complete; generation 2 trains, its complete row not stored yet.
+    await _centres(entry, 1, {0: (0, 0, 0, 100), 1: (0, 0, 0, 0, 100)}, complete=True)
+    await _centres(entry, 2, {0: (0, 0, 0, 0, 100), 1: (0, 0, 0, 100)}, complete=False)
+    assert await cw.write(entry.org, entry.namespace, 0, [_write(entry, "first")]) == [None]
+    [head] = await _heads(entry)
+    assert await cw.submit_vectors(entry, [_vector(entry, URI, head.content_version)]) == [True]
+    codes = await _codes(entry)
+    assert sorted(c["list"] for c in codes) == [
+        vector_lists.list_id(1, 0),
+        vector_lists.list_id(2, 1),
+    ]
+    # One chunk, one group index and one `ins_time`, in both generations.
+    assert len({(c["group_index"], c["ins_time"]) for c in codes}) == 1
 
 
 def _narrow(entry: content_directory.Entry) -> Group:

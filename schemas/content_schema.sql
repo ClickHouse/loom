@@ -1056,7 +1056,8 @@ CREATE TABLE pass_marks
     `agent` LowCardinality(String) DEFAULT '-',
     `user_id` String DEFAULT '-',
     `session_id` String DEFAULT '-',
-    `ins_time` DateTime64(3) DEFAULT now64(3)
+    `ins_time` DateTime64(3) DEFAULT now64(3),
+    `nonce` UUID DEFAULT toUUID('00000000-0000-0000-0000-000000000000')
 )
 ENGINE = ReplacingMergeTree(ins_time)
 ORDER BY (org_id, ns_id, pass)
@@ -1207,7 +1208,9 @@ CREATE TABLE vector_centres
     `centre` Array(Int8),
     `scale` Float32,
     `complete` UInt8 DEFAULT 0,
-    `ins_time` DateTime64(3) DEFAULT now64(3)
+    `ins_time` DateTime64(3) DEFAULT now64(3),
+    `parent` UInt32 DEFAULT 0,
+    `rows` UInt64 DEFAULT 0
 )
 ENGINE = MergeTree
 ORDER BY (org_id, ns_id, model, generation, level, list)

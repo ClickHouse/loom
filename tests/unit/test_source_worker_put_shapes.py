@@ -16,7 +16,6 @@ from typing import Any
 import pydantic
 import pytest
 
-from server.core import ttl_cache
 from server.core.errors import LoomServerError, OverloadedError
 from server.knowledge.api.models_source_worker import (
     THREAD_ENTRIES_MAX,
@@ -106,7 +105,6 @@ def _thread(record: Any = None, document_id: str = "page-1", **fields: Any) -> d
 
 def _open(world: ops._World) -> None:
     world.fleet.add(issue_thread.ISSUE_THREAD_SHAPE_MIGRATION)
-    ttl_cache.clear_all()  # the fleet answer a process keeps
 
 
 @pytest.fixture

@@ -6,13 +6,14 @@ from __future__ import annotations
 
 import inspect
 import json
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.erasure.store.steps_lineage import version_at
 from server.knowledge.domain.discussion import discussion_kind
 from server.memory.app.decision_lineage import frozen_by
 from server.memory.domain import lineage
@@ -318,3 +319,46 @@ def test_a_pr_address_has_the_citation_shape() -> None:
         assert not lineage.is_pr_address(other), other
     # Past PR_NUMBER_MAX it is still an address, which no citation is.
     assert lineage.is_pr_address(f"pr:github.com/a/b#{2**31}")
+
+
+def test_an_edges_first_write_is_the_time_its_version_was_drawn() -> None:
+    """Fails when an edge's first write moves with a state change, which moves its
+    `changed_at` and raises its version by one, or is not the time its first writer's
+    clock read (`steps_lineage.version_at`, the version a time is drawn as, which
+    `first_written_at` inverts): the governance pass judges an edge the decision cascade's
+    backfill wrote by it (`rolling.stamp_at`), so a backfill edge from before mining was
+    turned on that the cascade released since would wait for a range no copy of its
+    decision holds."""
+    at = datetime(2026, 12, 1, 12, 0, 0, 123456, tzinfo=UTC)
+    drawn = version_at(at)
+    edge = lineage.LineageEdge(
+        org="acme",
+        key=("docs", "loom-decisions", "-", "-", "decision:a"),
+        doc_namespace="docs",
+        source_uri="https://example.com/a",
+        memory_id="00000000-0000-0000-0000-0000000000a1",
+        section="",
+        doc_revision=0,
+        origin="document",
+        item_type="other_document",
+        item_time=None,
+        quotes=(),
+        outcome_quote_sha256="",
+        check_flags=(),
+        state="kept",
+        cause="unknown",
+        kept_by="pinned",
+        pass_id="",
+        changed_at=at,
+        version=drawn,
+    )
+    released = replace(
+        edge,
+        state="live",
+        cause="",
+        kept_by="",
+        changed_at=at + timedelta(days=3),
+        version=drawn + 1,
+    )
+    assert edge.first_written_at == released.first_written_at == at
+    assert replace(edge, version=0).first_written_at is None
