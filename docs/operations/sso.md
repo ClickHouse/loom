@@ -1483,7 +1483,7 @@ identity-provider sign-in starts and 30 failed callbacks) and the limit of 100 p
 sessions an hour count per client address, an IPv6 /64 as one. Set
 `LOOM_TRUSTED_PROXIES` to your proxy's addresses so that address is the user's own, not
 the proxy's for everyone: behind an untrusted proxy, the 101st password sign-in in an
-hour across the whole deployment is refused.
+hour from each of its addresses is refused, whoever signs in.
 
 When Loom cannot reach the identity provider at the issuer's own host (its
 public name resolves to an address only browsers reach, for example), set
