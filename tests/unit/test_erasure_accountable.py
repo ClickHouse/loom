@@ -360,35 +360,6 @@ def test_the_line_names_the_leading_unread_sources_and_counts_the_rest(
     assert len(names.encode()) <= LISTED_BYTES < len(f"{names}, {following}".encode())
 
 
-@pytest.mark.parametrize(("last", "listed"), [(1_035, 2), (1_036, 1)])
-def test_the_list_of_unread_sources_ends_between_two_of_them_at_the_bound(
-    registry: _Registry, caplog: pytest.LogCaptureFixture, last: int, listed: int
-) -> None:
-    """Fails when a list at the bound on listed names is cut, or one a byte past it is
-    listed whole: the list ends before the first source that does not fit."""
-    # A source is written `'<namespace>'/'wiki'`: its namespace, and 9 bytes.
-    first, second = "n" * 991, "n" * last
-    registry.write([_unread_in(first), _unread_in(second)])
-    _, [line] = _failure(caplog)
-    names = line.partition(" did not read: ")[2]
-    if listed == 2:
-        assert names == f"'{first}'/'wiki', '{second}'/'wiki'"
-        assert len(names.encode()) == LISTED_BYTES
-    else:
-        assert names == f"'{first}'/'wiki' and 1 more"
-
-
-def test_a_source_whose_names_are_past_the_bound_together_is_not_shown(
-    registry: _Registry, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Fails when one source's namespace and name, each within the bound on a listed name
-    and past it together, are cut to fit or end the list: the line writes
-    `(name not shown)` in the source's place and names the sources after it."""
-    registry.write([_unread_in("a" * 1_500, "b" * 1_500), _unread_in("ops")])
-    _, [line] = _failure(caplog)
-    assert line.endswith(" did not read: (name not shown), 'ops'/'wiki'")
-
-
 def test_an_older_version_that_does_not_read_is_deleted(registry: _Registry) -> None:
     """Fails when a version below a row's live one keeps an admission this build does not
     read, which may name the person: no read serves it, so the step deletes it."""

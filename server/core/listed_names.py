@@ -187,20 +187,17 @@ def leading_names(written: Iterable[str]) -> tuple[str, int]:
     several such names written as one address: the leading ones, with `, ` between them,
     and how many follow them unlisted. The list as written is within the bound
     `quoted_name` holds one name to and ends between two entries, never inside one. An
-    entry past that bound alone is written `NAME_NOT_SHOWN`, and the list goes on. An
     answer lists names together or not at all (`quoted_names`); a log line, whose list
     has no other bound, names the first of them and counts the rest."""
-    bound = _LISTED_NAME_BYTES - _NAME_SEPARATOR_BYTES
     entries = list(written)
     listed: list[str] = []
-    left = bound
+    left = _LISTED_NAME_BYTES - _NAME_SEPARATOR_BYTES
     for entry in entries:
-        shown = entry if len(entry.encode()) <= bound else NAME_NOT_SHOWN
-        size = len(shown.encode()) + (_NAME_SEPARATOR_BYTES if listed else 0)
+        size = len(entry.encode()) + (_NAME_SEPARATOR_BYTES if listed else 0)
         if size > left:
             break
         left -= size
-        listed.append(shown)
+        listed.append(entry)
     return ", ".join(listed), len(entries) - len(listed)
 
 
