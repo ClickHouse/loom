@@ -4555,7 +4555,7 @@ and a registration Duplicates does not list is refused (422, `not_central` or
   grant, and a dry run after it lists no one;
 - `retiring`: per registration, the items it holds, those the survivor holds too and
   those only it holds (`only_here`, each named in `only_here_named` only where its list
-  admits you), and for a per-item copy the labelled and kept rows carrying an item only it
+  admits you and a read serves it), and for a per-item copy the labelled and kept rows carrying an item only it
   holds, which are served to nobody once it retires and listed for deletion
   (`labelled_rows`, counted among its first 2,000 copies). Then the decisions mined from
   its copies and those a person confirmed or pinned, which stay (`decisions_kept`),

@@ -3364,7 +3364,9 @@ offers, and reads the item names, labelled rows and decisions only once its hash
   read from its bound on the table key, then the survivor's copies at those addresses).
   Of those, the items only it holds are named to the caller where the item's list admits
   them (`item_check.check`) for a per-item copy, and to its namespace's admin for a
-  collection-wide one; and for a per-item copy the labelled and kept rows carrying one of
+  collection-wide one, less those a read leaves out, as inspect names none: a source
+  withheld past its deletion bound (`copy_freshness.served`) and a row the caller's label
+  condition hides (`documents.label_hidden`). They stay in the count; and for a per-item copy the labelled and kept rows carrying one of
   them are counted (`labels.rows_carrying_items`), which are served to nobody once the
   retiring copy goes and listed `label_item_gone`. Last, the decisions mined from its
   copies in its namespace (`decision_lineage.source_decisions`): a mirror's documents are

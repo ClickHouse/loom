@@ -6261,9 +6261,9 @@ class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
 # The most registrations one consolidation retires, and the most people, grants, item
 # addresses and sources one of its answers names.
 CONSOLIDATE_RETIRING_MAX: Final = 10  # not a setting: wire bounds clients validate against
-CONSOLIDATE_NAMED_MAX: Final = 200
-CONSOLIDATE_OFFERS_MAX: Final = 50
-CONSOLIDATE_OPENS_MAX: Final = 20
+CONSOLIDATE_NAMED_MAX: Final = 200  # not a setting: a wire bound, as the one above
+CONSOLIDATE_OFFERS_MAX: Final = 50  # not a setting: a wire bound, as the one above
+CONSOLIDATE_OPENS_MAX: Final = 20  # not a setting: a wire bound, as the one above
 
 
 class KnowledgeSourceConsolidateInput(BaseModel):
