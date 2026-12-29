@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
 from server.auth import authz, consent, machines, namespace_labels, reach, sharing
-from server.auth.context import current_auth
+from server.auth.context import caller_in, current_auth
 from server.auth.namespace_labels import NamespaceLabelFacts
 from server.core import governance_journal, label_scope
 from server.core.background import bounded_gather, gather_or_cancel
@@ -25,7 +25,6 @@ from server.core.principals import (
     PUBLIC,
     SERVICE_ACCOUNT,
     actor_for,
-    subject_in,
 )
 from server.identity.api.models_labels import (
     ADMINS_NAMED_MAX,
@@ -234,10 +233,7 @@ async def _preview(
             key = person.lower()
             if not key.startswith((SERVICE_ACCOUNT, AGENT)):  # a bot or an agent is no person
                 persons[key] = max(role, persons.get(key, role))
-    auth = current_auth()
-    # An operator of the deployment in another org is `platform:<subject>` there, never a
-    # member who shares its name (`principals.subject_in`).
-    me = (caller or (subject_in(auth, org) if auth is not None and auth.subject else "")).lower()
+    me = (caller or caller_in(org)).lower()
     # Only a namespace added to the label takes reach away: nobody loses it otherwise, so
     # every grant holder is judged without a read.
     adds = not set(new.default_label) <= set(old.default_label)

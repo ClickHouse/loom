@@ -135,15 +135,13 @@ async def test_the_audit_rows_a_handler_writes_name_the_operator_in_another_org(
 def test_a_self_service_op_and_a_task_poster_name_the_operator_in_another_org() -> None:
     """Fails when the caller a self-service op (`namespace.register`, `namespace.leave`,
     `collection.create`, `namespace.restore`) acts as, the poster a task op matches
-    (`task.list` posted by me, `task.get`, `task.cancel`, the poster's watch), the
-    subject a pause of an assigned source is held to, the subject a declassify role is
-    checked for, or the key of a duplicate check's remembered answers, is the member who
-    shares the operator's handle."""
-    from server.code.app import coverage_watch
+    (`task.list` posted by me, `task.get`, `task.cancel`), the caller as it is in an org
+    (`caller_in`: a task's verified poster, the poster's watch, the subject a pause of an
+    assigned source is held to and a declassify role is checked for), or the key of a
+    duplicate check's remembered answers, is the member who shares the operator's handle."""
+    from server.auth.context import caller_in
     from server.identity.app.namespace import resolve_subject
-    from server.knowledge.app import assigned_sources
-    from server.memory.app import declassify
-    from server.tasks.app import common, trust
+    from server.tasks.app import common
     from server.tracker.app import dupcheck
 
     with acting_as(OPERATOR):
@@ -151,10 +149,7 @@ def test_a_self_service_op_and_a_task_poster_name_the_operator_in_another_org() 
             resolve_subject,
             common._caller_subject,
             common._poster_cursor_subject,
-            trust._token_subject,
-            coverage_watch._caller_subject,
-            assigned_sources._registrant,
-            declassify._subject,
+            caller_in,
         ):
             assert spelled_in(ORG) == "platform:kim@example.com", spelled_in
             assert spelled_in(OPS) == "kim@example.com", spelled_in
@@ -895,7 +890,6 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
         2,
         "only whether a subject, and its spellings after an operator was answered alone",
     ),
-    "server/code/app/coverage_watch.py::_caller_subject": (1, WHETHER),
     "server/code/app/member_writes.py::is_member": (1, WHETHER),
     "server/code/app/repo_admin.py::_register": (1, WHETHER),
     "server/code/app/repos.py::_spellings": (
@@ -947,7 +941,6 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
         2,
         "a person accepting, in its own org alone (`auth.org != org` refuses)",
     ),
-    "server/identity/app/label_settings.py::_preview": (1, WHETHER),
     "server/identity/app/me_callers.py::require_authed_caller": (
         1,
         "the token's subject beside its own org (`info.org`)",
@@ -993,11 +986,6 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
     "server/identity/app/namespace_autoregister.py::row_owner": (
         2,
         "a new namespace's owner, only for a token of the org (`claims_org`)",
-    ),
-    "server/identity/app/namespace_ontology.py::register": (1, WHETHER),
-    "server/identity/app/namespace_ontology_confirm.py::handle_namespace_confirm_ontology": (
-        1,
-        WHETHER,
     ),
     "server/identity/app/registration.py::admin_grantee": (
         1,
@@ -1059,7 +1047,6 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
         1,
         "the person an explanation is about (`_Person`), no token",
     ),
-    "server/knowledge/app/assigned_sources.py::_registrant": (1, WHETHER),
     "server/knowledge/app/connected_accounts.py::_subject_in_standing": (
         1,
         "a session's standing key, in the token's own org (`auth.org`)",
@@ -1099,7 +1086,6 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
         2,
         "a live reach, which serves the token's own org alone (`org=auth.org`)",
     ),
-    "server/llm/customer.py::attribution": (1, WHETHER),
     "server/llm/identity.py::split_by": (
         1,
         "an `Attribution`'s subject, spelled in its org where it was made (`customer.attribution`)",
@@ -1114,7 +1100,6 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
         "a cache key's part, beside the token id",
     ),
     "server/memory/app/copy_rules.py::handle_copy_rule_run": (1, WHETHER),
-    "server/memory/app/declassify.py::_subject": (1, WHETHER),
     "server/memory/app/lock.py::_actor": (1, WHETHER),
     "server/memory/app/pipeline.py::_forget_actor": (1, WHETHER),
     "server/memory/app/provenance.py::writer_actor": (1, WHETHER),
@@ -1139,8 +1124,6 @@ SUBJECT_READS: dict[str, tuple[int, str]] = {
     ),
     "server/tasks/app/common.py::_caller_subject": (1, WHETHER),
     "server/tasks/app/per_item.py::identities": (1, WHETHER),
-    "server/tasks/app/trust.py::_token_subject": (1, WHETHER),
-    "server/tracker/app/dupcheck.py::_recent_scope": (1, WHETHER),
     "server/transport/_common.py::op_audit_actor": (1, "the actor of a row of no org (`-`)"),
     "server/transport/access_refusal.py::refusal": (1, REFUSAL),
     "server/transport/gates.py::authorize": (

@@ -25,7 +25,6 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
-from server.core.principals import subject_in
 from server.identity.api.models_ontology_confirm import (
     NamespaceConfirmOntologyInput,
     NamespaceConfirmOntologyOutput,
@@ -81,11 +80,10 @@ _TEXT: Final = {
 async def handle_namespace_confirm_ontology(
     input: NamespaceConfirmOntologyInput,
 ) -> NamespaceConfirmOntologyOutput:
-    from server.auth.context import current_auth
+    from server.auth.context import caller_in
 
     refuse_org_layer(input.namespace)
-    auth = current_auth()
-    actor = subject_in(auth, input.org) if auth is not None and auth.subject else ""
+    actor = caller_in(input.org)
     org, ns = input.org, input.namespace
     entry = await _accepted(input)
     with sequential_reads():

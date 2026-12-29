@@ -45,7 +45,6 @@ from server.core.diagnostics import public_diagnostics
 from server.core.errors import BackendUnavailableError, LoomServerError, ModelCallRefused
 from server.core.listed_names import quoted_name
 from server.core.polled_copy import PolledCopy
-from server.core.principals import subject_in
 from server.llm.identity import NAMES_NONE, IdentityUnread, names_agent, split_by, splits
 from server.llm.identity import Attribution as Attribution  # what a job's batch groups by
 from server.llm.identity import render as render_identity
@@ -220,13 +219,13 @@ def attribution() -> Attribution:
     org = genai.admitted_org()
     if not org:
         return Attribution()
-    from server.auth.context import current_auth
+    from server.auth.context import caller_in
 
-    auth, ident = current_auth(), genai.admitted_identity()
+    ident = genai.admitted_identity()
     return Attribution(
         org=org,
         namespace=ident.get("namespace", ""),
-        subject=subject_in(auth, org) if auth is not None and auth.subject else "",
+        subject=caller_in(org),
         user_id=ident.get("user_id", ""),
     )
 

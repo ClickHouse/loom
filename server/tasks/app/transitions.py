@@ -20,6 +20,7 @@ from datetime import timedelta
 from typing import Any, cast
 
 from server.auth import namespace_labels
+from server.auth.context import caller_in
 from server.core import leases, pg, readiness
 from server.core.datetimes import utc_now as _now
 from server.core.errors import PreconditionFailedError
@@ -94,7 +95,6 @@ from server.tasks.app.common import (
 from server.tasks.app.trust import (
     _decide_mode,
     _require_poster,
-    _token_subject,
     _triage_note,
 )
 from server.tasks.domain.cursors import BACKFILLED
@@ -1197,7 +1197,7 @@ async def handle_task_reassign(input: TaskReassignInput) -> TaskReassignOutput:
         kind=task["kind"],
         brief=_loads(task.get("brief"), {}),
         # the stored poster subject was stamped from its token when auth is on
-        verified=bool(task.get("from_subject")) and bool(_token_subject(input.org)),
+        verified=bool(task.get("from_subject")) and bool(caller_in(input.org)),
     )
     if mode == "deny":
         raise _err(403, "TASK_POSTER_DENIED", "the destination denies this poster and kind")
