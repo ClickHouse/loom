@@ -8512,6 +8512,9 @@ fn default_decision_review_output_review_rule() -> DecisionReviewOutputReviewRul
 fn default_decision_review_output_stored_people() -> Option<DecisionPeopleOut> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_decision_review_output_dry_run() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_decision_review_queue_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }

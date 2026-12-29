@@ -13388,6 +13388,11 @@ fn decision_review() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "decision.review:stored_people"
     );
+    assert_eq!(
+        encoded["dry_run"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "decision.review:dry_run"
+    );
 }
 #[test]
 fn decision_review_queue() {

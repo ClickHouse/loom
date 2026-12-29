@@ -8691,6 +8691,7 @@ type DecisionReviewInput struct {
 	Reason             *string                 `json:"reason,omitempty"`
 	Note               *string                 `json:"note,omitempty"`
 	ProposedRevisionID *string                 `json:"proposed_revision_id,omitempty"`
+	DryRun             *bool                   `json:"dry_run,omitempty"`
 	IncludePerItem     json.RawMessage         `json:"include_per_item,omitempty"`
 }
 
@@ -8718,6 +8719,7 @@ type DecisionReviewOutput struct {
 	AsAdmin            *bool                       `json:"as_admin,omitempty"`
 	ReviewRule         *string                     `json:"review_rule,omitempty"`
 	StoredPeople       Optional[DecisionPeopleOut] `json:"stored_people,omitempty"`
+	DryRun             *bool                       `json:"dry_run,omitempty"`
 }
 
 // DecisionReviewQueueInput is the request to decision.review_queue.
