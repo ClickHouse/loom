@@ -554,7 +554,7 @@ export function Documents() {
   // not measured yet, the select stands in.
   const treeHeight = useTreeHeight();
   const besideTree = treeHeight !== null;
-  useTreeFocusHandoff(besideTree);
+  useTreeFocusHandoff(besideTree, phone);
   const pendingDocSourceUri = useStore((s) => s.pendingDocSourceUri);
   const clearPendingDoc = useStore((s) => s.clearPendingDoc);
   const [rows, setRows] = useState<KnowledgeEntry[] | null>(null);

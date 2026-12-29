@@ -39,7 +39,7 @@ test("a library row's More menu shows without a hover, with a pointer or a touch
   }
 });
 
-test("Add document keeps keyboard focus across the phone breakpoint", async ({ page }) => {
+test("the phone layout keeps focus on Add and hands removed controls to the picker", async ({ page }) => {
   await page.setViewportSize({ width: 700, height: 900 });
   await installApi(page, { knowledgeRows: 4 });
   const collections = [
@@ -56,6 +56,16 @@ test("Add document keeps keyboard focus across the phone breakpoint", async ({ p
     await expect(add).toBeFocused();
     const bounds = await boxOf(add);
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
+  }
+  const picker = page.getByRole("button", { name: "Show the documents of" });
+  for (const name of ["New collection", "See who"]) {
+    const action = page.getByRole("button", { name, exact: true });
+    await action.focus();
+    await expect(action).toBeFocused();
+    await page.setViewportSize({ width: 375, height: 900 });
+    await expect(picker).toBeFocused();
+    await page.setViewportSize({ width: 700, height: 900 });
+    await expect(add).toHaveText("Add document");
   }
 });
 
