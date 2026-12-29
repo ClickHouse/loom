@@ -17,7 +17,7 @@ from pydantic import BaseModel
 
 from server.auth import authz, fail_closed, namespace_labels, reach
 from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSet, ShadowSets, _OrgState
-from server.core import label_scope
+from server.core import label_scope, request_work
 from server.core.label_scope import AdmitContext, LabelScope
 from server.knowledge.app import coverage_tally
 from server.memory.api.models_crud import MemorySetOutput
@@ -1122,3 +1122,86 @@ async def test_a_count_of_an_answer_withholds_the_sets_naming_its_cut_the_token_
     with namespace_labels.judged_for_asker(("r4",)):
         scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
         assert scope.shadows == {"c~derived": (R1,)} and scope.withhold == {}
+
+
+async def test_a_count_of_an_answer_that_cannot_read_its_cuts_incarnations_withholds_nothing(
+    world: Any, gate_checks: namespace_labels.GateChecks, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Judged for the asker, a set naming `r1` and `r2`, a namespace of the answer's cut,
+    is withheld only at `r2`'s current incarnation, read beside the request's own
+    (`_asker_entries`). When that read fails, the label state is unread: the scope serves no
+    shadow row, withholds no set and says so (`shadows_unread`), as for any label state it
+    cannot read. Fails when the failure escapes the scope, so the count beside a page fails
+    the read it runs for, or when a set is withheld on an entry no read confirmed."""
+    world.reads = {"r1"}
+
+    async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        world.facts_asked.append(list(names))
+        if "r2" in names:
+            raise namespace_labels.LabelStateUnavailable()
+        return {n: NamespaceLabelFacts() for n in names}
+
+    monkeypatch.setattr(namespace_labels, "facts", facts)
+    with namespace_labels.judged_for_asker(("r2",)):
+        scope = await namespace_labels._with_shadows(ORG, LabelScope(targets=("c",)))
+    assert scope.withhold == {} and scope.shadows_unread
+    assert scope.shadows == {} and not scope.uncounted
+    assert world.facts_asked == [["r1"], ["r2"]], "the request's entries, then the asker's"
+
+
+@pytest.mark.parametrize("verified", [True, False], ids=["verified", "a gate check unverified"])
+async def test_the_counts_of_one_search_judge_its_label_scope_for_the_asker_once(
+    world: Any, monkeypatch: pytest.MonkeyPatch, verified: bool
+) -> None:
+    """Under `judged_once`, the counts beside the legs of one search, run at once, take the
+    scope judged for the asker in turn (`judged_scope`): the first builds it, asking the
+    gate of each label namespace and reading their incarnations once, and the second takes
+    it from the memo they share; a count of another cut builds its own, and outside the
+    block each count builds its own. Where the gate could not verify `r2`, the scope is
+    noted unverified for each count that takes it, the one that took it from the memo too,
+    and none of it reaches the request. Fails when the legs of one search ask the gate or
+    read incarnations again, when one cut's scope is taken for another's, or when a count
+    takes an unverified scope as verified."""
+    asked: list[str] = []
+    gate = authz.row_reach
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool | None:
+        asked.append(name)
+        await asyncio.sleep(0.01)  # the second count asks while the first builds
+        return None if name == "r2" and not verified else await gate(org, name, role)
+
+    async def plain(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
+        return LabelScope(targets=targets)
+
+    async def no_removals(org: str) -> tuple[()]:
+        return ()
+
+    auth = SimpleNamespace()
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(namespace_labels, "_scope", plain)
+    monkeypatch.setattr(namespace_labels, "_removals", no_removals)
+    monkeypatch.setattr("server.auth.context.current_auth", lambda: auth)
+    monkeypatch.setattr(label_scope, "_loader", namespace_labels.request_scope)
+    namespace_labels.scope_memo.set(None)
+    request_work.begin()
+
+    async def count(cut: tuple[str, ...]) -> tuple[LabelScope, bool]:
+        with namespace_labels.judged_for_asker(cut):
+            return await fail_closed.noting_unverified(
+                namespace_labels.judged_scope(ORG, ["c"]), apart=True
+            )
+
+    with namespace_labels.judged_once():
+        (first, first_unverified), (second, second_unverified) = await asyncio.gather(
+            count(("r2",)), count(("r2",))
+        )
+        assert asked == ["r1", "r2"] and world.facts_asked == [["r1"], ["r2"]]
+        assert second is first and first.withhold == {"c~derived": (R12,)}
+        assert first.shadows_unread is not verified
+        assert first_unverified is second_unverified is (not verified)
+        other, _ = await count(("r4",))
+        assert other.withhold == {} and asked == ["r1", "r2", "r1", "r2"]
+    assert not fail_closed.answered_unverified()
+    asked.clear()
+    await asyncio.gather(count(("r2",)), count(("r2",)))
+    assert sorted(asked) == ["r1", "r1", "r2", "r2"], "no shared memo outside the block"

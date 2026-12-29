@@ -7,16 +7,16 @@ candidates of it that rank onto its page apart from its result
 label naming the cut. Only the answer's coverage then counts them under
 `withheld.audience` and `withheld.label`, or reads its live leg skipped or partly
 searched for the audience when the cut holds a live source, so `asker_note` tells the
-asker alone; the
-text, the citations, every tool result the model reads and the rest of the coverage stay
-as they are without the cut.
+asker alone; the text, the citations, every tool result the model reads and the rest of
+the coverage stay as they are without the cut.
 
 A defect these fail on: a cut name in the answer's token or set, a name the gate could
 not check, refused, refused for a default label the asker cannot read, or the audience
 reads counted as cut, a live source that is not ready counted, a count that reaches a tool
 result the model reads, an answer whose cut matched nothing or holds nothing telling the
-asker, a matched cut, a row labelled with it or a live source in it the asker is not told of, a `live: false`
-answer told of a live source, or the threaded answer changed by the cut."""
+asker, a matched cut, a row labelled with it or a live source in it the asker is not told
+of, a `live: false` answer told of a live source, or the threaded answer changed by the
+cut."""
 
 from __future__ import annotations
 
@@ -394,19 +394,3 @@ def test_a_row_labelled_with_the_cut_tells_the_asker_alone_and_changes_nothing_e
     assert now["summary"] == f"{was['summary']} {ABSENCE_SENTENCE}"
     told = json.dumps(after_model.requests) + json.dumps(now)
     assert all(part not in told for part in (*LABELLED_ROW, FINANCE))
-
-
-def test_a_row_its_asker_cannot_read_leaves_the_answer_untold(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A row labelled with a namespace the asker cannot read is in no cut, so its tool
-    reads hand nothing over (`namespace_labels.judged_for_asker` withholds no set for it):
-    the answer reads as one with no such row, no note and no count. Fails when an answer
-    whose reads counted no labelled row tells the asker anything."""
-    before, before_model = _answered(monkeypatch, _ticket(()))
-    ticket = _ticket((FINANCE,))
-    after, after_model = _answered(monkeypatch, ticket, labelled=())
-    assert ticket.audience_cut is not None and ticket.audience_cut.labelled == set()
-    assert asker_note({"coverage": _coverage(after)}) is None
-    assert _coverage(after) == _coverage(before)
-    assert _thread(after, after_model) == _thread(before, before_model)

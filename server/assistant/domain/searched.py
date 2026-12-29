@@ -208,16 +208,15 @@ def coverage_union(
     """The union of the present-time coverage blocks of the `UNION_OPS` receipts, in the
     summary view, with `extra_legs`, the legs the answer reports that no receipt holds (a
     live request refused for load, the live sources the request left out), each one more
-    entry of its leg, `audience_withheld`, the items of tool results withheld whole for
-    the answer's audience, counted under `audience`, and `label_withheld`, the rows its
-    tool reads left out for a label the asker reads and the audience does not, counted
-    under `label`; None with no block that reads as `Coverage`, no leg and nothing
-    withheld. `audience_legs`: the legs the answer's
-    audience kept part of the asker's reach from, each read partly searched for the
-    audience where it was searched whole (`audience_marked`) and skipped for it where no
-    block or extra leg holds it. `narrowed`: the answer was read for an
-    audience, so the summary names neither what it withheld for the audience nor a leg
-    read partly or skipped for it (`finish_coverage`).
+    entry of its leg, `audience_withheld`, the items of tool results withheld whole for the
+    answer's audience, counted under `audience`, and `label_withheld`, the rows its tool
+    reads left out for a label the asker reads and the audience does not, counted under
+    `label`; None with no block that reads as `Coverage`, no leg and nothing withheld.
+    `audience_legs`: the legs the answer's audience kept part of the asker's reach from,
+    each read partly searched for the audience where it was searched whole
+    (`audience_marked`) and skipped for it where no block or extra leg holds it.
+    `narrowed`: the answer was read for an audience, so the summary names neither what it
+    withheld for the audience nor a leg read partly or skipped for it (`finish_coverage`).
 
     A leg takes the entry that falls furthest short of a whole read (`_LEG_RANK`), with
     its reason and details, the hits summed and the longest time; its namespaces join

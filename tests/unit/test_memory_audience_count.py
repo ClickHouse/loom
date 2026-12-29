@@ -1275,3 +1275,47 @@ async def test_a_memory_labelled_with_the_answers_cut_is_counted_into_the_answer
     assert held.labelled == ({("k~derived", "w1")} if "s" in cut else set())
     assert tally.withheld == {} and not tally.audience_uncounted
     assert degradations.current() == []
+
+
+@pytest.mark.parametrize("broken", ["no_room", "fails", "slow"])
+async def test_a_count_of_the_memories_labelled_with_the_answers_cut_not_finished_marks_nothing(
+    monkeypatch: pytest.MonkeyPatch, answer_cut: coverage_tally.AnswerCut, broken: str
+) -> None:
+    """The read of the memories labelled with the answer's cut is not sent when the pool
+    has no free slot for it once their scope is judged, and one that fails or is still
+    running after the wait is stopped: the page is served, no labelled memory is counted,
+    and neither the tally nor the request's notes say anything of it. Fails when that
+    count fails the page, counts, or marks the search's own reply."""
+    stopped = asyncio.Event()
+    labelled_reads: list[str] = []
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        names = tuple(targets)
+        asker = namespace_labels._asker_cut.get() or ()
+        withhold = {"k~derived": (7,)} if names == ("k",) and "s" in asker else {}
+        return LabelScope(targets=names, shadows={"k~derived": (5,)}, withhold=withhold)
+
+    async def vector_search(q: SearchQuery) -> list[SearchHit]:
+        if q.label is not None and q.label.shadows_only:
+            labelled_reads.append(q.namespace)
+            if broken == "fails":
+                raise ConnectionError("store down")
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                stopped.set()
+                raise
+        return list(HITS[q.namespace])
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(retrieval, "vector_search", vector_search)
+    monkeypatch.setattr(audience_count, "pool_has_room", lambda slots: broken != "no_room")
+    monkeypatch.setattr(coverage_tally, "COUNT_WAIT_S", 0.01)
+    degradations.begin()
+    ctx = _ctx(top_k=2)
+    tally = await _carried(ctx, answer_cut)
+    assert [h.memory_key for h in ctx.all_hits] == ["k1", "k2", "k3"]
+    assert answer_cut.labelled == set() and tally.withheld == {}
+    assert not tally.audience_uncounted and degradations.current() == []
+    assert bool(labelled_reads) is (broken != "no_room")
+    assert stopped.is_set() is (broken == "slow")

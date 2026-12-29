@@ -202,6 +202,12 @@ class HybridSearchQuery:
     # (`_count_asker_labels`). Set in process by knowledge.search for its legs and cleared
     # for the rewrite leg, which counts nothing; no operation carries it.
     answer_cut: tuple[str, ...] = ()
+    # The rows of the page the search serves, where each leg of a fused search reads more
+    # (`search_legs.fused_rows`): the counts of the answer's cut and of the rows labelled
+    # with it rank that many candidates and count those at or ahead of the leg's row at
+    # that rank (`_paged`), not at its last. Set in process by a fused search; no
+    # operation carries it. 0 = `top_k`.
+    page_k: int = 0
 
 
 @dataclass(frozen=True)
@@ -474,13 +480,20 @@ async def _ranked_by_vector(q: HybridSearchQuery, ch: _CHClient, record: bool) -
     if q.counts_labels:
         counts.append(_count_labels(q, ch, served))
     if q.answer_cut:
-        answer = dataclasses.replace(q, audience_withheld=q.answer_cut, answer_cut=())
+        answer = dataclasses.replace(_paged(q), audience_withheld=q.answer_cut, answer_cut=())
         counts.append(_count_cut(answer, ch, served, 0, carried=True))
         run = _leg(q, "knowledge_vector")
-        labelled = functools.partial(_nearest_ranked, ch)
-        counts.append(_count_asker_labels(q, served, "semantic", run, labelled, _distances))
+        nearest = functools.partial(_nearest_ranked, ch)
+        counts.append(_count_asker_labels(q, served, "semantic", run, nearest, _distances))
     await gather_or_cancel(*counts)
     return await served
+
+
+def _paged(q: HybridSearchQuery) -> HybridSearchQuery:
+    """`q` ranking the rows of the page its search serves (`HybridSearchQuery.page_k`):
+    what a count of an assistant answer ranks and counts against, beside a leg of a fused
+    search that reads more."""
+    return dataclasses.replace(q, top_k=q.page_k, page_k=0) if q.page_k else q
 
 
 async def _nearest_ranked(
@@ -592,10 +605,11 @@ async def answer_counted[P](
     (`q.answer_cut`), ranked by `rank_in` under the request's scope and filters over those
     namespaces alone (`_cut_ranked`), and the shadow rows of `q.namespaces` whose label
     sets name a namespace of the cut (`_count_asker_labels`). Each is a count of its own
-    beside the page (`_count_carried`), whose candidates ranked at or ahead of the
-    `top_k`-th of the page's `keys` are counted. `leg` names the leg's ranking to the tally
-    (`coverage_tally.rank_withheld`), `run` the leg whose CPU its statements spend. The
-    page alone, with no count, without an answer's cut."""
+    beside the page (`_count_carried`), whose candidates ranked at or ahead of the page's
+    key, of its `keys`, at the size of the page its search serves are counted (`_paged`).
+    `leg` names the leg's ranking to the tally (`coverage_tally.rank_withheld`), `run` the
+    leg whose CPU its statements spend. The page alone, with no count, without an answer's
+    cut."""
     if not q.answer_cut:
         return await page
     served = asyncio.ensure_future(page)
@@ -616,12 +630,14 @@ async def _count_carried[P](
     keys: Callable[[P], list[float]],
 ) -> None:
     """Count into the answer alone under `reason`, beside `page`, the candidates `ranked`
-    ranks for `q` at or ahead of the page's `top_k`-th key, or every one when the page
-    holds fewer (`coverage_tally.rank_withheld` with `carried`). The count reads apart from
-    the request (`coverage_tally.apart`), is sent only when the ClickHouse pool has a free
+    ranks for `q`, as many as the page its search serves holds (`_paged`), that rank at or
+    ahead of the page's key at that size, or every one when the page holds fewer
+    (`coverage_tally.rank_withheld` with `carried`). The count reads apart from the
+    request (`coverage_tally.apart`), is sent only when the ClickHouse pool has a free
     slot for its one statement, and the page waits `coverage_tally.COUNT_WAIT_S` at most
     for it once read; one not sent, failed or stopped counts, notes and marks nothing
     (`coverage_tally.count_beside` with no provider)."""
+    q = _paged(q)
 
     async def sent() -> list[Ranked] | None:
         if not pool_has_room(1):
@@ -677,9 +693,10 @@ async def _asker_labelled(
     those sets alone (`label_scope.withheld_scope`): each such set names a namespace of
     the answer's cut (`q.answer_cut`), which the asker reads, beside entries the request
     holds. The sets are judged in label scopes of their own, which no read of the request
-    takes (`namespace_labels.judged_for_asker`). No statement when no shadow holds one;
-    under the request's query tag with a step of its own, its statements stopped when its
-    task is cancelled."""
+    takes (`namespace_labels.judged_for_asker`), and which the counts beside the other legs
+    of the search share (`namespace_labels.judged_scope`). No statement when no shadow
+    holds one; under the request's query tag with a step of its own, its statements stopped
+    when its task is cancelled."""
     plain = dataclasses.replace(q, audience_withheld=(), counts_labels=False, answer_cut=())
     with (
         namespace_labels.judged_for_asker(q.answer_cut),
@@ -687,7 +704,7 @@ async def _asker_labelled(
         stops_when_cut(),
         leg_work.search_leg(run),
     ):
-        if not (await label_scope.scope(q.org, plain.namespaces)).withhold:
+        if not (await namespace_labels.judged_scope(q.org, plain.namespaces)).withhold:
             return []
         where, params = await _common_where(plain, withheld=True)
         return await rank_in(plain, where, params)
@@ -1922,8 +1939,8 @@ async def _recent_ranked(
 ) -> list[Ranked]:
     """The `q.top_k` newest document versions under `where` after `q.after` that match as
     the order statement of `recent_page` matches (`source_candidates.recent_statement`):
-    each its address and its date, the newer ranked first, no text. None without a word, a
-    literal or a listing, before any statement."""
+    each its address and its date, the newer ranked first, no text. Empty, with no
+    statement, without a word, a literal or a listing."""
     if not q.tokens and q.docset.contains is None and not q.list_all:
         return []
     sql, bound = source_candidates.recent_statement(

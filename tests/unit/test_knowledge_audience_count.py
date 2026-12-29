@@ -17,8 +17,10 @@ org and token alone, by the vector leg and by the legs ranked by words or by dat
 literal search's included; beside it, the rows the token's label check leaves out for a
 label set naming a namespace of that cut are judged for the asker and counted into the
 answer alone under `label`, none for a cut that names no label set; a count of it that
-is not sent, fails or runs past the wait counts and marks nothing. That count runs
-apart from the request: a cut whose label set carries items leaves the op's reply, its
+is not sent, fails or runs past the wait counts and marks nothing. Each leg of a fused
+search ranks those against the page the search serves, not its wider pool; a deeper
+fetch counts none of them again, and the legs of one search judge their label scope for
+the asker once. That count runs apart from the request: a cut whose label set carries items leaves the op's reply, its
 coverage block and per-item entry, and what the request noted as they were without it,
 and one whose check could not verify counts nothing and leaves the answer verified.
 
@@ -35,7 +37,9 @@ failed count named for copies it never held, a copy of a cut namespace left out 
 by each search of one answer, a native withheld document counted, the rewrite leg
 ranking the cut, a search by words or by date that counts none of the answer's cut, a
 row labelled with the answer's cut served, uncounted or counted for an asker who does
-not read its label, or cut namespaces past the cap or in a named set or mirrored copies
+not read its label or whose token's gate check of it could not verify, a fused leg's
+count of the answer ranked against its pool, a deeper fetch that counts the answer again,
+or cut namespaces past the cap or in a named set or mirrored copies
 lost to the audience dropped without a mark."""
 
 from __future__ import annotations
@@ -1622,11 +1626,12 @@ async def test_a_document_search_by_words_or_by_date_counts_the_answers_cut_besi
 async def test_an_identifier_search_by_date_counts_the_cut_document_that_holds_it(
     monkeypatch: pytest.MonkeyPatch, item_sets: ItemSets
 ) -> None:
-    """An identifier looked up as the assistant is told to (`contains` set to it,
-    `contains_whole` and `order: "recent"`) matches the cut's documents by the same
-    literal, whole: the cut document newer than the page's last is counted into the
-    answer alone, and the reply is the one with no cut. Fails when a literal search by date
-    leaves the cut uncounted or ranks it without the literal."""
+    """The latest mention of an identifier, looked up with `contains` set to it and
+    `order: "recent"`, as the assistant is told to find a latest mention, and with
+    `contains_whole`, as it is told to search an identifier, matches the cut's documents
+    by the same literal, whole: the cut document newer than the page's last is counted
+    into the answer alone, and the reply is the one with no cut. Fails when a literal
+    search by date leaves the cut uncounted or ranks it without the literal."""
     lookup = {"query": "INC-4471", "contains": "INC-4471", "contains_whole": True, "top_k": 2}
     sent = {**lookup, "order": "recent"}
     plain = await _replied(monkeypatch, None, store=_Worded(*WORDED), **sent)
@@ -1847,3 +1852,215 @@ async def test_a_row_labelled_with_a_namespace_of_the_answers_cut_is_counted_int
     assert [hit["source_uri"] for hit in reply["results"]] == ["a", "b"]
     assert reply["coverage"]["withheld"] == {}
     assert store.shadow_scans == len(labelled), "a set no one judged withheld is not read"
+
+
+async def test_a_row_labelled_with_the_answers_cut_whose_gate_check_cannot_verify_counts_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The count judged for the asker asks the gate of `hr` again, in checks of its own
+    (`namespace_labels.judged_for_asker`), and that check cannot be verified, while the
+    request's own check of `hr` is a refusal it verified: the row labelled with `hr` is
+    counted for no one, the reply is the one with no cut, and the request's answer stays
+    verified. Fails when a check the count could not verify counts a row, or marks the
+    request's answer unverified."""
+    from server.auth import authz
+
+    _LabelWorld(monkeypatch)
+
+    async def row_reach(org: str, name: str, role: Any = None) -> bool | None:
+        if name == "hr" and namespace_labels._asker_cut.get() is not None:
+            return None
+        return name == "k"
+
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    rows = tuple(
+        _row("k", uri, d) for uri, d in zip("abcdef", (0.1, 0.3, 0.4, 0.5, 0.6, 0.7), strict=True)
+    )
+    plain = await _replied(monkeypatch, None, store=_ShadowScans(*rows), top_k=2)
+    cut = coverage_tally.AnswerCut("acme", "ans-1", ("hr",))
+    store = _ShadowScans(*rows)
+    held = await _replied(monkeypatch, cut, store=store, top_k=2)
+    assert cut.labelled == set() and cut.found == set()
+    assert held == plain and held[2] is False, "the answer stays verified"
+
+
+class _NearestScans(_Scans):
+    """`_Scans`, and a count's scan of shadow rows (`search._nearest_keys`), which binds
+    its limit as `top_k`: the rows here of the namespaces it binds, nearest first."""
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+        if "n" in params or "keys" in params:
+            return await super().query_all(sql, params, **kw)
+        found = sorted(
+            (r for r in self.rows if r["namespace"] in params["nss"]), key=lambda r: r["distance"]
+        )
+        return found[: params["top_k"]]
+
+
+@pytest.mark.parametrize("leg", ["semantic", "lexical"])
+async def test_a_fused_legs_counts_of_the_answer_rank_against_the_page_and_not_its_pool(
+    monkeypatch: pytest.MonkeyPatch, answer_cut: coverage_tally.AnswerCut, leg: str
+) -> None:
+    """Each leg of a fused search reads twenty rows for a page of two
+    (`search_legs.fused_rows`). Beside it, the counts of the answer's cut and of the rows
+    labelled with it rank against the page the search serves (`page_k`): doc/1 and doc/w1,
+    ahead of the leg's second row, count; doc/2 and doc/w2, past it, do not, though
+    against the leg's pool, short of its twenty rows, every one would. Fails when a fused
+    leg counts for the answer what it ranks past the page."""
+    _nothing_withheld(monkeypatch)
+    _labelled_for_asker(monkeypatch)
+    monkeypatch.setattr(lexical_leg.knowledge_bm25, "postings_namespaces", _no_postings)
+    if leg == "semantic":
+        store: Any = _NearestScans(
+            _row("k", "a", 0.1),
+            _row("k", "b", 0.3),
+            _row("k", "c", 0.5),
+            _row("s", "doc/1", 0.2),
+            _row("s", "doc/2", 0.4),
+            _row("k~derived", "doc/w1", 0.2),
+            _row("k~derived", "doc/w2", 0.4),
+        )
+        plain = _carrying(answer_cut)
+    else:
+        store = _Worded(
+            *WORDED,
+            _worded("k~derived", "doc/w1", "2024-03-09 12:00:00", 8.7),
+            _worded("k~derived", "doc/w2", "2024-03-07 12:00:00", 7.5),
+        )
+        plain = _keyword(answer_cut=answer_cut.names)
+    run = search.hybrid_search if leg == "semantic" else search.lexical_search
+    counted = {}
+    for page_k in (2, 0):
+        cut = coverage_tally.AnswerCut("acme", "ans-1", answer_cut.names)
+        q = dataclasses.replace(plain, top_k=20, page_k=page_k, rows_after_fusion=True)
+        with coverage_tally.carrying(cut), coverage_tally.collect() as tally:
+            await run(q, ch=store)
+        assert tally.counts() == {}
+        counted[page_k] = (cut.found, cut.labelled)
+    assert counted[2] == ({("s", "doc/1")}, {("k~derived", "doc/w1")})
+    pool = ({("s", "doc/1"), ("s", "doc/2")}, {("k~derived", "doc/w1"), ("k~derived", "doc/w2")})
+    assert counted[0] == pool, "against the leg's pool alone, every one counts"
+
+
+@pytest.mark.parametrize("mode", ["semantic", "hybrid"])
+async def test_a_fused_search_tells_its_legs_the_page_it_serves(
+    monkeypatch: pytest.MonkeyPatch, mode: Any
+) -> None:
+    """The legs of a fused search, vector and keys or vector, words and keys, read
+    `fused_rows` of a page of two and carry the page (`page_k`), which their counts of
+    the answer rank against. Fails when a fused leg's query loses the page it serves."""
+    from server.knowledge.app import search_legs
+
+    seen: list[search.HybridSearchQuery] = []
+
+    async def leg(q: search.HybridSearchQuery, **_: Any) -> list[Any]:
+        seen.append(q)
+        return []
+
+    async def stats(ch: Any, **_: Any) -> tuple[float, list[float]]:
+        return 3.0, [1.0]
+
+    for name in ("hybrid_search", "lexical_search", "keys_search", "literal_scan"):
+        monkeypatch.setattr(search, name, leg)
+    monkeypatch.setattr(search, "rewrite_search", leg)
+    monkeypatch.setattr(search_legs.knowledge_bm25, "lexical_stats", stats)
+    monkeypatch.setattr(search_legs.ch, "get_client", lambda: None)
+    q = dataclasses.replace(_keyword(), keys=("eng-12",))
+    await search_legs.collect(q, mode, fusion=DEFAULT_FUSION)
+    assert seen and {(s.top_k, s.page_k) for s in seen} == {(20, 2)}
+
+
+async def test_a_deeper_fetch_counts_none_of_the_answers_cut_again(
+    monkeypatch: pytest.MonkeyPatch, item_sets: ItemSets
+) -> None:
+    """A search that leaves stale rows out of a full page fetches again, twice as deep
+    (`pg_serving.served_search`): its leading rows are those the first fetch counted the
+    answer's cut against, so it sends no count of its own. Fails when the deeper fetch
+    reads the cut again, or counts it against its deeper page."""
+    from server.knowledge.app import pg_serving
+
+    async def deeper(org: str, fetch: Any, k: int, *, by_date: bool = False) -> Any:
+        await fetch(k)
+        return await fetch(2 * k), 0
+
+    once: list[Any] = []
+    cut = coverage_tally.AnswerCut("acme", "ans-1", ("s",))
+    await _replied(monkeypatch, cut, bound=once)
+    monkeypatch.setattr(pg_serving, "served_search", deeper)
+    twice: list[Any] = []
+    again = coverage_tally.AnswerCut("acme", "ans-1", ("s",))
+    await _replied(monkeypatch, again, bound=twice)
+
+    def reads(bound: list[Any], name: str) -> int:
+        return sum(_binds(params, name) for params in bound)
+
+    assert reads(twice, "k") > reads(once, "k"), "the search fetched twice"
+    assert reads(twice, "s") == reads(once, "s") > 0
+    assert again.found == cut.found == {("s", "doc/1")}
+
+
+class _CountsFail:
+    """`inner`'s statements, but those of a count beside the page, which bind a namespace
+    of the answer's cut or `k`'s shadow, fail, or with `slow` wait until they are
+    cancelled, which they then record."""
+
+    def __init__(self, inner: Any, *, slow: bool = False) -> None:
+        self.inner = inner
+        self.slow = slow
+        self.sent = 0
+        self.stopped = False
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+        if _binds(params, "s") or _binds(params, "k~derived"):
+            self.sent += 1
+            if not self.slow:
+                raise ConnectionError("store down")
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                self.stopped = True
+                raise
+        return await self.inner.query_all(sql, params, **kw)
+
+
+@pytest.mark.parametrize("broken", ["no_room", "fails", "slow"])
+@pytest.mark.parametrize("leg", ["semantic", "lexical", "recent"])
+async def test_a_count_of_the_answer_beside_any_leg_not_sent_or_not_finished_marks_nothing(
+    monkeypatch: pytest.MonkeyPatch, answer_cut: coverage_tally.AnswerCut, leg: str, broken: str
+) -> None:
+    """The counts beside a leg ranked by vector, by words or by date, of the answer's cut
+    and of the rows labelled with it, are not sent into a full pool, and those that fail
+    or are still running after the wait are stopped: the page is served, nothing is
+    counted into the answer, and neither the tally nor the request's notes say anything of
+    it. Fails when a count not sent or not finished fails the page, counts, or marks the
+    search's own reply."""
+    _nothing_withheld(monkeypatch)
+    _labelled_for_asker(monkeypatch)
+    monkeypatch.setattr(lexical_leg.knowledge_bm25, "postings_namespaces", _no_postings)
+    monkeypatch.setattr(search, "pool_has_room", lambda slots: broken != "no_room")
+    monkeypatch.setattr(coverage_tally, "COUNT_WAIT_S", 0.01)
+    if leg == "semantic":
+        inner: Any = _NearestScans(
+            _row("k", "a", 0.1),
+            _row("k", "b", 0.3),
+            _row("s", "doc/1", 0.2),
+            _row("k~derived", "doc/w1", 0.2),
+        )
+    else:
+        inner = _Worded(*WORDED, _worded("k~derived", "doc/w1", "2024-03-09 12:00:00", 8.7))
+    store = _CountsFail(inner, slow=broken == "slow")
+    degradations.begin()
+    with coverage_tally.carrying(answer_cut), coverage_tally.collect() as tally:
+        if leg == "semantic":
+            hits = await search.hybrid_search(_carrying(answer_cut), ch=store)
+        elif leg == "lexical":
+            hits = await search.lexical_search(_keyword(answer_cut=answer_cut.names), ch=store)
+        else:
+            q = _query(answer_cut=answer_cut.names, recent=True, tokens=["renewal"])
+            hits = (await search.recent_page(q, ch=store)).hits
+    assert [(h.namespace, h.source_uri) for h in hits] == [("k", "a"), ("k", "b")]
+    assert answer_cut.found == set() and answer_cut.labelled == set()
+    assert tally.counts() == {} and not tally.audience_uncounted
+    assert degradations.current() == []
+    assert (store.sent > 0) is (broken != "no_room")
+    assert store.stopped is (broken == "slow")

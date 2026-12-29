@@ -1451,7 +1451,7 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
     capped shadow, costs rows no read counts (`uncounted`, `_audience_withheld`). Inside a
     count of an assistant answer (`judged_for_asker`), `withhold` holds instead the sets its
     asker holds and the request's caller does not: the asker holds the request's entries and
-    those of the answer's cut (`_asker_entries`). Label
+    those of the answer's cut, which the request's gate refused (`_asker_entries`). Label
     state that cannot be read serves no shadow row, and a namespace a set names whose grant
     the gate could not verify holds no set naming it; either way the scope says so
     (`shadows_unread`), and the removal part of `scope` is kept. Where the scope checks
@@ -2005,35 +2005,93 @@ def scopes_apart() -> Iterator[None]:
     spends nor waits on what the request's reads load, and the request's reads never take
     a scope or a check it made, whose notes stayed with it. The tasks the block starts
     share its memos. A request with no principal keeps no scope."""
+    with _scopes_in({}, GateChecks()):
+        yield
+
+
+@contextmanager
+def _scopes_in(scopes: dict[_ScopeKey, LabelScope], gates: GateChecks) -> Iterator[None]:
+    """Inside the block, the request's label scopes are built in `scopes` and their gate
+    checks share `gates`, and their items load in a memo of their own
+    (`_items_memo_apart`). A request with no principal keeps no scope."""
     from server.auth import context
 
     auth = context.current_auth()
-    scopes = scope_memo.set(None if auth is None else (auth, {}))
-    gates = reach_memo.set(GateChecks())
+    memo = scope_memo.set(None if auth is None else (auth, scopes))
+    checks = reach_memo.set(gates)
     try:
         with _items_memo_apart():
             yield
     finally:
-        reach_memo.reset(gates)
-        scope_memo.reset(scopes)
+        reach_memo.reset(checks)
+        scope_memo.reset(memo)
+
+
+# The label scopes judged for an answer's asker under `judged_once`, by the answer's cut;
+# None elsewhere, where each `judged_for_asker` block builds its own.
+_judged_scopes: ContextVar[dict[frozenset[str], _Judged] | None] = ContextVar(
+    "loom_label_judged", default=None
+)
+
+
+@contextmanager
+def judged_once() -> Iterator[None]:
+    """Inside the block, the label scopes judged for an assistant answer's asker
+    (`judged_for_asker`) are built once for each cut and shared by every count the block's
+    tasks run: the counts beside the legs of one search, which run at once, ask the gate
+    and read the incarnations of a scope's label namespaces once between them
+    (`judged_scope`). No read of the request takes them."""
+    token = _judged_scopes.set({})
+    try:
+        yield
+    finally:
+        _judged_scopes.reset(token)
 
 
 @contextmanager
 def judged_for_asker(cut: Iterable[str]) -> Iterator[None]:
     """Inside the block, the request's label scopes, built in memos of their own
-    (`scopes_apart`), judge each label set also by an assistant answer's asker: `cut`, the
+    (`scopes_apart`), or under `judged_once` in those the block's other counts of the same
+    cut share, judge each label set also by an assistant answer's asker: `cut`, the
     namespaces the answer's audience cut that the whole gate admitted for its asker when
     the answer opened, count as entries the asker holds beside the request's, where the
     request's gate refused them. A set the asker holds that way and the request does not
     is one the audience withheld (`LabelScope.withhold`), in place of those the request's
     own caller holds, which its own reads count. For a count of the answer that serves no
     row: no scope built inside reaches the request's reads."""
-    token = _asker_cut.set(frozenset(cut))
+    names = frozenset(cut)
+    shared = _judged_scopes.get()
+    token = _asker_cut.set(names)
     try:
-        with scopes_apart():
-            yield
+        if shared is None:
+            with scopes_apart():
+                yield
+        else:
+            judged = shared.setdefault(names, _Judged())
+            with _scopes_in(judged.scopes, judged.gates):
+                yield
     finally:
         _asker_cut.reset(token)
+
+
+async def judged_scope(org: str, targets: Iterable[str]) -> LabelScope:
+    """Inside `judged_for_asker`, the request's scope over `targets` judged for the asker
+    (`label_scope.scope`). Under `judged_once` the counts of one cut take it in turn, so
+    the first builds it and each later one takes it from their shared memo; a count
+    cancelled while it builds leaves the next to build it. A scope whose label state went
+    unread or one of whose gate checks could not verify (`LabelScope.shadows_unread`) is
+    noted unverified for each count that takes it, the one that took it from the memo
+    too, so none of them counts (`coverage_tally.apart`)."""
+    shared = _judged_scopes.get()
+    judged = None if shared is None else shared.get(_asker_cut.get() or frozenset())
+    if judged is None:
+        scope = await label_scope.scope(org, targets)
+    else:
+        async with judged.lock:
+            scope = await label_scope.scope(org, targets)
+    if scope.shadows_unread:
+        fail_closed.note_answered_unverified()
+    return scope
 
 
 async def scope_apart(org: str, sets: Mapping[str, Collection[int]]) -> tuple[LabelScope, bool]:
@@ -2514,6 +2572,17 @@ class GateChecks:
     slots: asyncio.Semaphore = field(
         default_factory=lambda: asyncio.Semaphore(_GATE_CHECKS_AT_ONCE)
     )
+
+
+@dataclass
+class _Judged:
+    """What the label scopes judged for one answer's cut share under `judged_once`: the
+    scopes, keyed as a request's are, the gate checks of their label namespaces, and the
+    lock a count holds while it takes a scope (`judged_scope`)."""
+
+    scopes: dict[_ScopeKey, LabelScope] = field(default_factory=dict)
+    gates: GateChecks = field(default_factory=GateChecks)
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 async def _awaited(checks: list[_GateCheck]) -> list[bool | None]:

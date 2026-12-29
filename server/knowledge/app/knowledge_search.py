@@ -17,7 +17,7 @@ from collections.abc import Collection, Mapping, Sequence
 from contextlib import contextmanager, nullcontext, suppress
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
-from server.auth import fanout, reach, sharing
+from server.auth import fanout, namespace_labels, reach, sharing
 from server.auth.context import current_auth
 from server.auth.fanout import AudienceCut, Split
 from server.core import cut_deadline, ifc, leg_work, request_work, scan_slots
@@ -2474,7 +2474,8 @@ def _namespaces_search(
     chunks the audience withheld for their label too (`HybridSearchQuery.counts_labels`).
     Its vector leg and its legs ranked by words or by date count apart, into the answer
     alone, the chunks of an assistant answer's cut and the shadow chunks labelled with it
-    (`HybridSearchQuery.answer_cut`).
+    (`HybridSearchQuery.answer_cut`), against the page served, in its first fetch alone,
+    in label scopes judged once between them (`namespace_labels.judged_once`).
     `docset`: the request's document-set filter, its facet conditions among them
     (`SearchRequest.docset`); None takes its literal filter alone (`docset_of`)."""
     from server.knowledge.app import pg_serving, source_search
@@ -2492,6 +2493,17 @@ def _namespaces_search(
         coverage_tally.note_audience_uncounted()
 
     async def _ranked(namespaces: list[str], top_k: int) -> LegPools:
+        # The first fetch alone counts the answer's cut: a deeper fetch
+        # (`pg_serving.served_search`) ranks again the leading rows it was counted against.
+        answer_cut = (
+            coverage_tally.carried(
+                input.org,
+                besides={*namespaces, *audience_cut.names},
+                cap=settings.knowledge_search_max_namespaces,
+            )
+            if top_k == page_k
+            else ()
+        )
         base = scoped_query(
             input,
             namespaces,
@@ -2510,19 +2522,17 @@ def _namespaces_search(
             kind_keys=kind_keys,
             audience_withheld=audience_cut.names if coverage_tally.counting() else (),
             counts_labels=coverage_tally.counting() and reach.narrowed(),
-            answer_cut=coverage_tally.carried(
-                input.org,
-                besides={*namespaces, *audience_cut.names},
-                cap=settings.knowledge_search_max_namespaces,
-            ),
+            answer_cut=answer_cut,
         )
-        return await collect(
-            base,
-            input.search_mode,
-            fusion=fusion,
-            # The pass over a namespace's assigned sources ranks the pools again.
-            pooled_rows=checked is not None,
-        )
+        # The counts of the answer beside the legs share the label scopes they judge.
+        with namespace_labels.judged_once():
+            return await collect(
+                base,
+                input.search_mode,
+                fusion=fusion,
+                # The pass over a namespace's assigned sources ranks the pools again.
+                pooled_rows=checked is not None,
+            )
 
     async def _search(namespaces: list[str]) -> list[tuple[str, list[ChunkHit]]]:
         captured: list[LegPools] = []
