@@ -125,8 +125,9 @@ def reason_options(choice: Choice) -> dict[str, str]:
 
 
 def switch_options(choice: Choice) -> dict[str, bool | str]:
-    """The mining options that hold `choice` on a source whose switch lives there (one
-    assigned to a worker subject): the switch, and the reason it holds."""
+    """The mining options that hold `choice` on a source whose switch lives there (a worker
+    assignment, or a per-item source: a mirrored or observed one): the switch, and the
+    reason it holds."""
     return {"mine_decisions": choice.on, REASON_KEY: choice.reason}
 
 

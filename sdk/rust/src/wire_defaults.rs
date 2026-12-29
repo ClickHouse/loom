@@ -2338,6 +2338,9 @@ fn default_memory_search_hit_source_class() -> String {
 fn default_memory_search_hit_audience_label() -> String {
     serde_json::from_str("\"unknown\"").expect("schema default")
 }
+fn default_memory_search_hit_access() -> MemorySearchHitAccess {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_memory_search_hit_verified() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -4223,6 +4226,9 @@ fn default_decision_row_lineage_folded() -> Integer {
 }
 fn default_decision_row_rederiving() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_decision_row_access() -> DecisionRowAccess {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_linked_run_decisions() -> Option<Vec<DecisionRow>> {
     serde_json::from_str("null").expect("schema default")
@@ -16206,6 +16212,9 @@ fn default_knowledge_source_worker_assign_preview_output_losing_reach_truncated(
     serde_json::from_str("false").expect("schema default")
 }
 fn default_decision_switch_preview_move() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_decision_switch_preview_retire() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_source_worker_assign_preview_output_decisions() -> Option<DecisionSwitchPreview>

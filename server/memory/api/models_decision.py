@@ -294,12 +294,17 @@ class DecisionRow(DecisionTrustOut):
     # that version is the current one its texts are empty and `quote` is a remaining
     # source's; left out when false.
     rederiving: bool = False
+    # `per_item` for a decision mined from a per-item source: only the people the list of
+    # the item it governs from admits read it, and `namespace` names the collection it
+    # was mined in. Left out for a decision every reader of its namespace reads.
+    access: Literal["", "per_item"] = ""
 
     def _left_out(self) -> list[str]:
         return [
             *super()._left_out(),
             *(() if self.lineage_folded else ("lineage_folded",)),
             *(() if self.rederiving else ("rederiving",)),
+            *(() if self.access else ("access",)),
         ]
 
 

@@ -67,7 +67,7 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-ORGS_PER_DELETE = 1000  # not a setting: orgs one ClickHouse delete names
+ORGS_PER_DELETE = 1000  # not a setting: orgs one delete or count statement of a pass names
 # A round is a count that found rows, or a failed or unconfirmed step.
 ROUNDS = 3  # not a setting: rounds before a deletion stops
 OUTBOX_PAGE = 500  # not a setting: audit rows one publish call takes

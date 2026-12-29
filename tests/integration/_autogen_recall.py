@@ -6,11 +6,13 @@ target on `PYTHONPATH`, so no module comes from the server's environment. It imp
 nothing of the test tooling.
 
 It reads one request on stdin, a JSON object: `base_url`, `org`, `namespace`, `token`,
-`setting` (the client's `automatic_per_item`) and `texts`. For each text, `LoomMemory`'s
-`update_context` reads the memories that match it as a user message, and the script prints
-one JSON object: `found`, the memory keys each read served, and `sent`, each request the
-client sent with its op, its read mark, the `include_per_item` it sent ("-" for none), and
-whether its answer is marked `mirrored` and which fields it names in `ignored_args`."""
+`setting` (the client's `automatic_per_item`), `headers` (sent with every request: the
+suite's declaration of session protection, which nothing adds in this process) and
+`texts`. For each text, `LoomMemory`'s `update_context` reads the memories that match it
+as a user message, and the script prints one JSON object: `found`, the memory keys each
+read served, and `sent`, each request the client sent with its op, its read mark, the
+`include_per_item` it sent ("-" for none), and whether its answer is marked `mirrored` and
+which fields it names in `ignored_args`."""
 
 from __future__ import annotations
 
@@ -53,6 +55,7 @@ async def recall(asked: dict[str, Any]) -> dict[str, Any]:
         auto_run=False,
         automatic_per_item=asked["setting"],
     ) as agent:
+        agent.transport._client.headers.update(asked["headers"])
         agent.transport._client.event_hooks["response"].append(heard)
         memory = LoomMemory(agent, top_k=10, honour_abstain=False)
         for text in asked["texts"]:

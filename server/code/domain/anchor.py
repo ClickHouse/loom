@@ -20,7 +20,7 @@ from server.code.domain.anchor_state import definition_state, fingerprint
 from server.code.domain.extract.lang_detect import detect_by_extension
 from server.code.domain.extract.lang_go import go_dir_scope
 from server.code.domain.extract.lang_rust import module_scope_rust
-from server.code.domain.extract.name_scope import TOP_LEVEL_SCOPE
+from server.code.domain.extract.name_scope import TOP_LEVEL_SCOPE, root_python_path
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.python_names import import_forms
 
@@ -326,10 +326,14 @@ def code_shaped(word: str) -> bool:
 def names_symbol(mention: str, qualified_name: str, path: str) -> bool:
     """`mention` is the qualified name or a `::`- / `.`-separated suffix of it."""
     m, q = mention.replace("::", "."), qualified_name.replace("::", ".")
-    return any(
-        form == m or form.endswith("." + m)
-        for form in (q, *import_forms(path, qualified_name.split("::")))
-    )
+    if q == m:
+        return True
+    parts = qualified_name.split("::")
+    forms = import_forms(path, parts)
+    # A root filename ends in .py. Its extension is never an import path.
+    if not root_python_path(parts[0]):
+        forms = (q, *forms)
+    return any(form == m or form.endswith("." + m) for form in forms)
 
 
 def path_matches(path: str, ref: str) -> bool:
@@ -396,6 +400,10 @@ def local_name(qualified_name: str, path: str) -> str:
         scope = module_scope_rust(path) + "::"
         if qualified_name.startswith(scope):
             return qualified_name[len(scope) :].replace("::", ".")
+    if ext == ".py" and "/" not in path:
+        module, separator, rest = qualified_name.partition("::")
+        if separator and root_python_path(module) == path:
+            return rest.replace("::", ".")
     q = qualified_name.replace("::", ".")
     stem = path[: path.rfind(".")] if "." in file else path
     directory = path.rsplit("/", 1)[0] if "/" in path else ""

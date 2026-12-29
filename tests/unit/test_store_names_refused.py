@@ -748,6 +748,9 @@ _MIRROR_ONLY = {
     # principal, where any other namespace's namespace-wide groups admit its readers: an
     # access list is stored only in a mirror
     "server/knowledge/app/access_scope.py",
+    # a mirrored copy a content shard serves is kept only when its stored list admits the
+    # reader now
+    "server/knowledge/app/content_search.py",
     "server/knowledge/app/field_masking.py",  # a mirrored copy is masked by its mirror's namespace's field classes
     "server/knowledge/app/hold_release.py",  # a mirror's revoked deferral is judged by its namespace's registry row
     "server/knowledge/app/ingest_run.py",  # a mirror's job runs inside the private scope
@@ -762,6 +765,7 @@ _MIRROR_ONLY = {
     "server/knowledge/app/mirror_access_sets.py",
     "server/knowledge/app/mirrors.py",  # the mirror registry
     "server/knowledge/app/private_sync.py",  # a mirror's spend is filed under the mirror, booked to its source
+    "server/knowledge/app/shard_reads.py",  # the same check of a mirrored copy got by address
     "server/knowledge/app/source_access.py",  # the registry's own answers
     # a source's upload into a mirror takes no label: the mirror's copies are read through
     # their own access lists; a source's home is its namespace or its mirror, never a store

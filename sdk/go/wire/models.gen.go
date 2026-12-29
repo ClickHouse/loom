@@ -8768,6 +8768,7 @@ type DecisionRow struct {
 	RecordID             *string            `json:"record_id,omitempty"`
 	LineageFolded        *int64             `json:"lineage_folded,omitempty"`
 	Rederiving           *bool              `json:"rederiving,omitempty"`
+	Access               *string            `json:"access,omitempty"`
 }
 
 // DecisionSampleInput is a model used by Loom operations.
@@ -8817,7 +8818,8 @@ type DecisionStage struct {
 
 // DecisionSwitchPreview is a model used by Loom operations.
 type DecisionSwitchPreview struct {
-	Move *int64 `json:"move,omitempty"`
+	Move   *int64 `json:"move,omitempty"`
+	Retire *int64 `json:"retire,omitempty"`
 }
 
 // DecisionTotals is a model used by Loom operations.
@@ -21969,6 +21971,7 @@ type MemorySearchHit struct {
 	SourceResourceID     *string                  `json:"source_resource_id,omitempty"`
 	SourceClass          *string                  `json:"source_class,omitempty"`
 	AudienceLabel        *string                  `json:"audience_label,omitempty"`
+	Access               *string                  `json:"access,omitempty"`
 	Verified             *bool                    `json:"verified,omitempty"`
 	UseGuidance          Optional[UseGuidance]    `json:"use_guidance,omitempty"`
 	Event                Optional[EventFlag]      `json:"event,omitempty"`

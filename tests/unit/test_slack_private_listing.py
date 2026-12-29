@@ -12,6 +12,7 @@ import asyncio
 import json
 from collections.abc import Sequence
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -30,7 +31,7 @@ from server.knowledge.app import (
 from server.knowledge.app import sources as app
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.listing_visibility import NAME_ONLY_FIELDS
-from server.observability import degradations
+from server.observability import degradations, events
 from tests.unit.test_knowledge_source_slack import _stored, _update, _World
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
 from tests.unit.test_knowledge_source_slack import world as world
@@ -591,6 +592,9 @@ def test_loom_op_answers_each_viewer_what_list_and_inspect_answer_it(
     monkeypatch.setattr(grant_cache, "grant_map", grant_map)
     monkeypatch.setattr(authz, "grant_role_for", grant_role_for)
     monkeypatch.setattr(mcp_call, "_caller_defaults", defaults)
+    # With sign-in on, inspect marks its call on a source that takes an enrolment, whoever
+    # asks, and a marked call's event is written before the answer.
+    monkeypatch.setattr(events, "write_marked_request_event", AsyncMock())
     _added(world, MEMBERS)
     token = mint_token(
         subject="human:viewer@example.com",

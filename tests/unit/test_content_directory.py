@@ -827,6 +827,8 @@ CALLER_ROLES = {
     ("server/core/content_placement.py", "check_target_shard"): "writer",
     ("server/core/content_placement.py", "_found"): "search",
     ("server/core/schema/content_migrate.py", "apply_shard"): "writer",
+    ("server/knowledge/app/content_erasure.py", "_erase_user_on"): "writer",
+    ("server/knowledge/app/content_erasure.py", "_mark_dropping"): "writer",
     ("server/knowledge/app/content_recount.py", "recount"): "writer",
     ("server/knowledge/app/content_term_stats.py", "_turn"): "writer",
     ("server/knowledge/app/content_writer.py", "_heads"): "writer",
@@ -841,6 +843,8 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_search.py", "hedged"): "search",
     ("server/knowledge/app/content_search.py", "_read_plans"): "search",
     ("server/knowledge/app/content_search.py", "admitted"): "search",
+    ("server/knowledge/app/shard_reads.py", "_mirror_kept"): "search",
+    ("server/knowledge/store/shard_heads.py", "statement"): "search",
     ("server/knowledge/store/shard_segments.py", "_rows"): "search",
 }
 _RESOLVERS = {

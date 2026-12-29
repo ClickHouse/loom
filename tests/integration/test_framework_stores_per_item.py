@@ -872,8 +872,8 @@ async def test_a_previous_release_s_store_reads_its_own_saves_and_none_of_anothe
     `memory.bulk_get` bulk reads that send no setting, each served the caller's own kept
     and labelled rows, the kept ones under any user, and none another writer drew from the
     copy, unmarked; two more turns of reads and saves on one session protection then save
-    and read back kept rows the same way, and only the saves' answers are marked. The server
-    reads every earlier build the same way, and a request with none
+    and read back kept rows the same way, and the marked answers are the saves', each of
+    them. The server reads every earlier build the same way, and a request with none
     (`tests/unit/test_per_item_scope.py`). The sessions' and the Java chat memories'
     transcripts are conversation turns, which carry no label, and a session's pack, a recall
     read that sends no setting, serves no per-item row."""
@@ -899,7 +899,9 @@ async def test_a_previous_release_s_store_reads_its_own_saves_and_none_of_anothe
         ops = {"memory.get", "memory.list", "memory.bulk_get", "memory.search", "memory.set"}
         assert {s.op for s in requests} >= ops, requests
         assert all((s.mark, s.per_item) == (None, UNSENT) for s in requests), requests
-        assert {s.op for s in requests if s.answer.get("mirrored")} == {"memory.set"}, requests
+        # The marked requests are the saves, each of them: one left unmarked fails here.
+        saves = [s for s in requests if s.op == "memory.set"]
+        assert [s for s in requests if s.answer.get("mirrored")] == saves, requests
 
 
 # The TypeScript SDK, whose stores run from here with npm once its dependencies are installed.

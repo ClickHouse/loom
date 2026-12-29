@@ -66,8 +66,12 @@ from scripts.codegen.common import (  # noqa: E402
     stores_content_ops,
     toolset_max_chars,
 )
+from scripts.codegen.page_summary import shorten  # noqa: E402
 
 COMMAND = "python scripts/codegen/sdk_ts_gen.py"
+# The most characters of a field's description its comment carries: a longer one is cut
+# between words and ends in "…" (`shorten`).
+FIELD_COMMENT_CHARS = 160
 
 
 def _camel(name: str) -> str:
@@ -188,7 +192,7 @@ class Emitter:
             for key, sub in props.items():
                 doc = str(sub.get("description") or "").strip()
                 if doc:
-                    doc1 = doc.split("\n")[0][:160]
+                    doc1 = shorten(doc.split("\n")[0], FIELD_COMMENT_CHARS)
                     lines.append(f"{pad}/** {doc1} */")
                 opt = "" if key in required else "?"
                 fmt = sub.get("format")

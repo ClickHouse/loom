@@ -992,9 +992,10 @@ is not served again, nor one served before retrieval whose window holds a typed 
 that probation holds or that can no longer be classed. A chunk of the window is not
 classed again before retrieval: an answer stored from one is served there until a write
 to a namespace it read, or `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS`, ends it. An
-ask that shows source passages (`bodies: "source"`) neither serves a stored answer nor
-stores one, whatever the setting, and neither does an ask for an audience that narrows
-the read
+ask that shows source passages (`bodies: "source"`), sends recent turns
+(`recent_messages`) or names a run that has notes neither serves a stored answer nor
+stores one, whatever the setting, and neither does an ask for an audience that narrows the
+read
 ([reading for an audience](../../architecture/sharing.md#reading-for-an-audience)), with
 `precedents: true` in the request too: a stored answer names no audience. A stored answer
 is served only to an ask made under the setting it was stored under. An `external` turn
@@ -1041,7 +1042,25 @@ source turns behind the selected facts are the evidence of memories the caller r
 caller who reads fewer turns gets an answer written from fewer turns, never a refusal;
 when the namespace directory cannot be read, the ask reads none of the turns its reach
 decides and `degraded` names the drop. An ask that read a raw turn on any of these paths
-stores no answer, so its answer is served to no later ask.
+stores no answer, so its answer is served to no later ask. Nor does the ask keep, in the
+LLM response cache, a model response written from one of these turns, from a source
+passage (`bodies: "source"`), from the request's recent turns (`recent_messages`) or from
+the notes of the run it names (the run's working-memory blocks): a user erasure and
+`memory.redact` delete a cached response by the memory keys of the rows its prompt held,
+and a memory key names a memory row, never a raw turn, the evidence row a passage is the
+text of, a recent turn or a run's note. So a model call of the ask whose prompt holds one
+neither reads nor writes the cache: a synthesis whose window holds a turn or a fact shown
+as its source passage, that reads turns beside the window, or whose prompt holds the
+request's recent turns or the run's notes; the choice of the facts whose source turns to
+open, when a turn or a passage is among its candidates; and the consistency check
+(`LOOM_MEMORY_ASK_CONSISTENCY_CHECK`) of the answer once a synthesis of the ask read one.
+The premise check (`LOOM_MEMORY_ASK_PREMISE_CHECK`) reads no passage and no raw turn: it
+leaves out a pinned or verified fact the window shows as its source passage, since the
+pin or the attestation is on the fact's own text, and a turn that joined the window as a
+hit, since its key is made for the hit and a pin on a memory row stored under the same
+key is no pin on the turn. The other model calls of the ask, the premise check among
+them, are cached under the request's `llm_cache` and the rules of the
+[response cache](../../architecture/llm-architecture.md#response-cache).
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out). The synthesis prompt fences each passage's text
@@ -1058,6 +1077,12 @@ document, record, precedent or cached answer, and a `coverage` block
 ([past-time reads](./past-time-reads.md#search-and-ask)).
 
 `recent_messages` (up to 40 turns, never stored) lets a follow-up resolve its referents.
+The synthesis prompt fences each turn's words as a memory's text is, names its role as a
+source turn's is named, and prints its speaker's name and its time by the rule for a fence
+label ([provenance](../provenance.md)), so a turn is read as what was said, never as an
+instruction to the answer. A turn longer than `LOOM_MEMORY_ASK_RECENT_TURN_MAX_CHARS` is
+cut, and the block's bound (`LOOM_MEMORY_ASK_RECENT_BLOCK_MAX_CHARS`) counts each turn
+with its head and markers and drops the oldest turns whole.
 `max_answer_chars` bounds the answer. Synthesis needs a real LLM provider; the stock fake
 provider's answer text is not meaningful.
 

@@ -878,6 +878,15 @@ def test_a_copied_fix_record_s_lead_stays_before_the_fence() -> None:
     assert mff._fenced_on_line(said, "") == _fenced(said)
 
 
+def test_a_copied_row_s_line_break_brings_no_marker_together_on_its_line() -> None:
+    """The row's text is joined onto its line. Its line breaks are written as blanks
+    before it is fenced, so text shaped like a fence marker that a break split is read
+    by the fence and never stands whole on the line. Fails when the line is joined after
+    the fence."""
+    line = mff._fenced_on_line("see <<data x\n0123abcd>> now", "")
+    assert " see <<data x _>> now <</data " in line and "0123abcd" not in line
+
+
 def test_a_copied_row_with_no_text_prints_an_empty_fence_and_the_sentence() -> None:
     """Fails when a copied row whose stored text is empty prints with no fence while the
     block still prints the sentence on the markers."""
