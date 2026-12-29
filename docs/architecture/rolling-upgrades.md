@@ -26591,6 +26591,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       for it, and `tests/unit/test_mining_defaults.py` that a mirrored assignment's switch
       and default wait for it; the mixed-version gate does not check this rule.
 
+1060. **Top-level Python definitions keep their filenames** (no migration).
+      N writes `/receipt.py::save` for `save` in `receipt.py`. N-1 writes
+      `receipt::save`, which can also name a native function with the same
+      signature and symbol id. Neither a package named `receipt` nor a second
+      Python file at the root proves ownership. The Python compiler converter
+      checks the defining document even for a delta that contains only a caller.
+      Both builds read the same tables. During overlap either writer can replace
+      the names for a changed file. Old callers can miss the target or still
+      reach the shared key. N-1 cannot resolve N's root spelling from an import.
+      Avoid pinning ids across the repair.
+
+      After the last N-1 writer stops, let the Python parser heal its rows and
+      refresh affected compiler indexes with `loom code scip-full`. The stamp
+      moves for Python only. If a native definition shared the key, moving a Python
+      row can leave that native definition absent until a backfill reads its file.
+      Restore those definitions and refresh callers as described in the
+      [code index](../features/code-index/overview.md). Update pinned qualified
+      names and ids after the repair. The content fingerprints stay the same.
+      A stored link checked against unchanged source follows the local name
+      and reads `moved`. An edit to the body still reads `changed`.
+      On rollback, repeat the repair on N-1
+      and recheck those pins. Its shared-key ambiguity returns.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
