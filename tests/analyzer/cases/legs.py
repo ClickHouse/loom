@@ -1164,13 +1164,12 @@ async def _any_decision_record(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _judged_record_labels(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The label columns of the record each decision key is judged by
+    """The id and label columns of the record each decision key is judged by
     (`judged_record_labels`): one row a key on the sort key's (org, namespace, schema_name,
     memory_key) prefix, under no label condition."""
-    from server.memory.domain.lineage import EXTRACTOR_WRITER
     from server.memory.store import records
 
-    await records.judged_record_labels(ORG, NS, ["k1", "k2"], EXTRACTOR_WRITER, ch=ch)
+    await records.judged_record_labels(ORG, NS, ["k1", "k2"], ch=ch)
 
 
 async def _memory_webhooks(ch: RecordingCH, c: dict[str, Any]) -> None:

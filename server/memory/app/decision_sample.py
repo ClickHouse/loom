@@ -82,16 +82,16 @@ class MinedOn:
     owner: str = ""
     due: date | None = None
     # Whether a report's stored figures leave it out: the active record its key is judged
-    # by (`_preferred`), read whatever the caller reads (`records.judged_record_labels`),
-    # carries a label, or there is none. False for a per-item decision, which is counted
-    # apart.
+    # by (`records.judged_record_labels`), which the caller reads, carries a label. False
+    # for a per-item decision, which is counted apart.
     carries_label: bool = False
 
 
 async def _active(org: str, refs: Iterable[_Ref]) -> dict[_Ref, records.DecisionRecord]:
     """The active record of each `(namespace, memory_key)` of `refs` that the request
-    reads; a key with no active record the request's label condition keeps is absent. Of
-    a key's several writers' records, the extractor's, else the first by writer
+    reads in the namespace itself, none of its derived shadow's, as the draw reads its
+    candidates; a key with no active record the request's label condition keeps is absent.
+    Of a key's several writers' records, the extractor's, else the first by writer
     (`_preferred`), so the record a decision's people fields come from does not depend on
     the order the read returns them in."""
     by_namespace: dict[str, list[str]] = defaultdict(list)
@@ -99,7 +99,7 @@ async def _active(org: str, refs: Iterable[_Ref]) -> dict[_Ref, records.Decision
         by_namespace[namespace].append(key)
     out: dict[_Ref, records.DecisionRecord] = {}
     for namespace, keys in by_namespace.items():
-        for r in await records.active_decision_records(org, namespace, keys):
+        for r in await records.active_decision_records(org, namespace, keys, own_rows=True):
             ref = (namespace, r.memory_key)
             if ref not in out or _preferred(r) < _preferred(out[ref]):
                 out[ref] = r
@@ -154,23 +154,30 @@ async def mined_on_items(
     sample, a report counts no decision its caller's read hides. A per-item decision,
     which the namespace's mirror holds, is not read here (`per_item_on_items`).
 
-    Each says whether a report's stored figures leave it out (`MinedOn.carries_label`):
-    the active record its key is judged by, the extractor's, else the first by writer
-    (`_preferred`), carries a label, or there is none. That record is read whatever the
-    caller reads, by a statement that takes no label condition and reads the label
-    columns alone, as private work (`records.judged_record_labels`): an admin who does not
-    read the extractor's record may read another writer's at the key, and would otherwise
-    count the decision where one who reads it leaves it out. A record that carries no
-    label every admin reads, so each one's people fields come from it."""
+    A decision is judged by one record of its key, the same whoever reports: the
+    extractor's, else the first by writer (`records.judged_record_labels`), read whatever
+    the caller reads, its id and label columns alone, as private work. A decision is kept
+    only while the record the caller's read takes (`_active`) is that one, and says
+    whether it carries a label (`MinedOn.carries_label`), which a report's stored figures
+    leave out. An admin who reads only another writer's record at a key whose record
+    carries a label is answered as if no record of it were read: counting it through the
+    other record would tell that admin the hidden record exists and carries a label. A
+    record that carries no label every admin reads, so each one's people fields come
+    from it."""
     quotes = _located(await edges_on_items(org, [namespace], items))
     held = await _active(org, quotes)
     with private_work():
-        labelled = await records.judged_record_labels(
-            org, namespace, sorted({key for _, key in quotes}), EXTRACTOR_WRITER
+        judged = await records.judged_record_labels(
+            org, namespace, sorted({key for _, key in quotes})
         )
+    kept = {
+        ref: r
+        for ref, r in held.items()
+        if (j := judged.get(ref[1])) is not None and j.record_id == r.record_id
+    }
     return [
-        replace(d, carries_label=labelled.get(d.memory_key, True))
-        for d in _mined_on(quotes, {ref: _people_of(r) for ref, r in held.items()})
+        replace(d, carries_label=judged[d.memory_key].carries_label)
+        for d in _mined_on(quotes, {ref: _people_of(r) for ref, r in kept.items()})
     ]
 
 

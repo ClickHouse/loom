@@ -945,9 +945,13 @@ async def _require_label_state(org: str, namespace: str) -> None:
     leave out items and decisions that carry a label the caller reads, and read their gold
     as missed: a count it did not take. A report reads the namespace's own rows alone,
     never its derived shadow's: documents and memory heads by the namespace's name, and
-    decision records, which are kept only beside their writer's row in the namespace
-    itself. The condition judges those by their removals, so the shadows' label sets and
-    their items' lists decide nothing it reads. An org past `label_removals_max`, whose
+    decision records with the shadows left out of the condition
+    (`records.active_decision_records` with `own_rows`). The condition judges those rows by
+    their removals, so the shadows' label sets and their items' lists decide nothing it
+    reads. The per-item check reads its mirror's records under the mirror's condition, as
+    private work whose failure refuses the report; a record is stored in its namespace,
+    never in a shadow (`memory.app.records.RECORD_LABEL_TEXT`), so a shadow set it could
+    not read leaves out no record a build writes. An org past `label_removals_max`, whose
     every read leaves out each row carrying a removal, is answered under that condition."""
     scope, unverified = await fail_closed.noting_unverified(label_scope.scope(org, [namespace]))
     removals = scope.summary_unread and namespace_labels.removals_unread(org)
@@ -1219,16 +1223,16 @@ async def _scored(
     which a report stores, reads no per-item item and no item whose head carries a label
     (`carrying`): each is as an item with no live document, so its gold neither counts as
     found nor reads as missed, and none of its names settles a set. No per-item decision,
-    and no decision whose key's record carries a label or is missing, read whatever the
-    caller reads (`MinedOn.carries_label`), pairs with any gold there. Every admin's
-    read serves what carries no label, so the first half is the same whoever reports. The
+    and no decision whose key's judged record carries a label (`MinedOn.carries_label`),
+    pairs with any gold there. Every admin's read serves what carries no label, so the
+    first half is the same whoever reports. The
     second, which the report answers its caller with, reads every item the caller's read
     serves a head of, and so adds the per-item items whose copies the caller's list admits
     (`adding`) and the items that carry a label the caller's label condition admits, the
     per-item decisions of its mirror that quote them and that the caller is admitted to
-    (`decision_sample.per_item_on_items`), and the other decisions whose record the
-    caller's read returns (`decision_sample.mined_on_items`); it is the first
-    when it adds none. A per-item item is a set of its own and the scope of its own gold,
+    (`decision_sample.per_item_on_items`), and the decisions whose judged record carries a
+    label and is the one the caller reads (`decision_sample.mined_on_items`); it is the
+    first when it adds none. A per-item item is a set of its own and the scope of its own gold,
     so adding it changes no other item's pairs; an item that carries a label may share a
     set, so its names settle that set in the second half alone. A per-item item the
     caller's list refuses, or an item whose label the caller's condition leaves out, has

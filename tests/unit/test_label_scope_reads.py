@@ -1285,10 +1285,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.records:judged_record_labels",
         ),
         (
-            "whether the active decision record each key is judged by carries a label, its "
-            "label columns alone and no content: a decision report's stored figures leave out "
-            "each mined decision whose record carries one, judged by one record whoever "
-            "reports (`decision_sample.mined_on_items`); it serves no row"
+            "the id of the active decision record each key is judged by and whether it "
+            "carries a label, its id and label columns alone and no content: a decision "
+            "report's stored figures leave out each mined decision whose record carries one, "
+            "judged by one record whoever reports, and keep a decision for the caller only "
+            "while the caller's own read returns that record "
+            "(`decision_sample.mined_on_items`); it serves no row"
         ),
     ),
     "server.memory.store.records:any_decision_record": (

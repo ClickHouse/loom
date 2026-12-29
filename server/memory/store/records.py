@@ -23,6 +23,7 @@ from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.decision_schema import PROPOSED_TAG, SCHEMA_NAME
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_SHA
+from server.memory.domain.lineage import EXTRACTOR_WRITER
 from server.memory.domain.pr_block_select import KeyRowFacts
 from server.memory.domain.record_kinds import ASSESSED_FIELDS, ASSESSMENT, current_record_sql
 from server.memory.domain.redaction_lineage import Version
@@ -217,12 +218,12 @@ FROM loom.memory_records FINAL
 WHERE {_ACTIVE_SERVED}
   AND memory_key IN {{keys:Array(String)}}"""
 
-# The active record each key is judged by, its label columns alone and no content, read
-# whatever the request may read: one row a key on the sort key's prefix, of the writer
-# bound first when it holds one, else the first by writer, and of one writer's racing
+# The active record each key is judged by, its id and label columns alone and no content,
+# read whatever the request may read: one row a key on the sort key's prefix, the
+# extractor's when it holds one, else the first by writer, and of one writer's racing
 # records the newest (`decision_sample._preferred` orders a read's records alike).
 _JUDGED_RECORD_LABELS = f"""
-SELECT memory_key, label_set_id, reach_removed
+SELECT memory_key, toString(record_id) AS rid, label_set_id, reach_removed
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE}
   AND memory_key IN {{keys:Array(String)}}
@@ -1004,10 +1005,13 @@ async def active_decision_records(
     namespace: str,
     keys: list[str],
     *,
+    own_rows: bool = False,
     ch: _CHClient | None = None,
 ) -> list[DecisionRecord]:
     """The active decision records under `keys`, each with its stored version, the keys
-    bound a slice at a time; under Postgres the keys' heads."""
+    bound a slice at a time; under Postgres the keys' heads, which the namespace itself
+    holds. With `own_rows`, the namespace's own records alone, none of its derived
+    shadow's (`label_scope.without_shadows`), as `scoped_record_rows` reads them."""
     if pg.enabled():
         rows = await pg_records.kind_heads(org, namespace, SCHEMA_NAME, keys, tag=PROPOSED_TAG)
     else:
@@ -1017,9 +1021,10 @@ async def active_decision_records(
             "keys": keys,
             "proposed": PROPOSED_TAG,
         }
-        sql = await label_scope.filled(
-            _ACTIVE_DECISION_RECORDS, params, org=org, targets=[namespace]
-        )
+        scope = await label_scope.scope(org, [namespace])
+        if own_rows:
+            scope = label_scope.without_shadows(scope)
+        sql = label_scope.fill(_ACTIVE_DECISION_RECORDS, scope, params)
         rows = await query_all_sliced(ch or _default_client(), sql, params, "keys")
     return [
         DecisionRecord(
@@ -1037,26 +1042,32 @@ async def active_decision_records(
     ]
 
 
+class JudgedRecord(NamedTuple):
+    """The active decision record a key is judged by (`judged_record_labels`): its id, and
+    whether it carries a label (`audit_label.label_of`)."""
+
+    record_id: str
+    carries_label: bool
+
+
 async def judged_record_labels(
     org: str,
     namespace: str,
     keys: list[str],
-    first: tuple[str, str, str],
     *,
     ch: _CHClient | None = None,
-) -> dict[str, bool]:
-    """Whether the active decision record each of `keys` is judged by carries a label
-    (`audit_label.label_of`): the record `first` (agent, user_id, session_id) holds at the
-    key, else the first by writer, the newest of one writer's racing records; under
-    Postgres the key's one head, judged by its writer's memory row at the key
-    (`pg_records.head_labels`). A key with no active record is absent. The statement takes
-    no label condition, so it is the same whoever asks and reads a record the request may
-    not, and it reads the label columns alone, never a record's content; the keys are
-    bound a slice at a time, one row a key."""
+) -> dict[str, JudgedRecord]:
+    """The active decision record each of `keys` is judged by: the extractor's
+    (`EXTRACTOR_WRITER`) when it holds one at the key, else the first by writer, the
+    newest of one writer's racing records; under Postgres the key's one head, judged by its
+    writer's memory row at the key (`pg_records.head_labels`). A key with no active record
+    is absent. The statement takes no label condition, so it is the same whoever asks and
+    reads a record the request may not, and it reads the record's id and label columns
+    alone, never its content; the keys are bound a slice at a time, one row a key."""
     if pg.enabled():
         rows = await pg_records.head_labels(org, namespace, SCHEMA_NAME, keys)
     else:
-        agent, user_id, session_id = first
+        agent, user_id, session_id = EXTRACTOR_WRITER
         params: dict[str, Any] = {
             "org": org,
             "ns": namespace,
@@ -1069,7 +1080,12 @@ async def judged_record_labels(
         rows = await query_all_sliced(
             ch or _default_client(), _JUDGED_RECORD_LABELS, params, "keys"
         )
-    return {str(r["memory_key"]): audit_label.label_of(r, namespace) is not None for r in rows}
+    return {
+        str(r["memory_key"]): JudgedRecord(
+            str(r["rid"]), audit_label.label_of(r, namespace) is not None
+        )
+        for r in rows
+    }
 
 
 async def any_decision_record(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:

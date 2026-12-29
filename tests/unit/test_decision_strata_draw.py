@@ -40,7 +40,7 @@ from server.memory.app import decision_sample
 from server.memory.app.decision_sample import Review
 from server.memory.domain.lineage import EXTRACTOR_AGENT, ITEM_TYPES, origin_of
 from server.memory.store import reads
-from server.memory.store.records import DecisionRecord
+from server.memory.store.records import DecisionRecord, JudgedRecord
 
 TABLE = "loom.decision_strata"
 SINCE = datetime(2027, 1, 1, tzinfo=UTC)
@@ -842,7 +842,10 @@ async def test_the_people_a_record_states_are_read_for_each_record_the_caller_re
         "due_basis": "field",
     }
 
-    async def active_decision_records(org: str, namespace: str, keys: list[str]) -> list:
+    async def active_decision_records(
+        org: str, namespace: str, keys: list[str], *, own_rows: bool = False
+    ) -> list:
+        assert own_rows, "the namespace's own records alone"
         asked.append((namespace, keys))
         at = datetime(2027, 1, 5)
         mined = (EXTRACTOR_AGENT, "-", "-")
@@ -881,15 +884,19 @@ async def test_a_report_counts_no_mined_decision_whose_record_the_caller_cannot_
             for key in ("decision:adopt", "decision:hidden")
         ]
 
-    async def active_decision_records(org: str, namespace: str, keys: list[str]) -> list:
+    async def active_decision_records(
+        org: str, namespace: str, keys: list[str], *, own_rows: bool = False
+    ) -> list:
+        assert own_rows, "the namespace's own records alone"
         mined = (EXTRACTOR_AGENT, "-", "-")
         at = datetime(2027, 1, 5)
         return [DecisionRecord("decision:adopt", "{}", at, False, "r1", mined)]
 
-    async def judged_record_labels(
-        org: str, namespace: str, keys: list[str], writer: tuple[str, str, str]
-    ) -> dict[str, bool]:
-        return dict.fromkeys(keys, False)
+    async def judged_record_labels(org: str, namespace: str, keys: list[str]) -> dict:
+        return {
+            "decision:adopt": JudgedRecord("r1", False),
+            "decision:hidden": JudgedRecord("r2", False),
+        }
 
     monkeypatch.setattr(decision_sample, "edges_on_items", edges_on_items)
     monkeypatch.setattr(decision_sample.records, "active_decision_records", active_decision_records)
@@ -1007,7 +1014,10 @@ def task_store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["known"].append((namespace, list(targets), publish))
         return {t for t in targets if t[0] == "doc://p1" or t[0].startswith("doc://issues/")}
 
-    async def active_decision_records(org: str, namespace: str, keys: list[str]) -> list:
+    async def active_decision_records(
+        org: str, namespace: str, keys: list[str], *, own_rows: bool = False
+    ) -> list:
+        assert own_rows, "the namespace's own records alone"
         seen.setdefault("records", []).append((namespace, keys))
         at = datetime(2027, 1, 5)
         return [DecisionRecord(k, "{}", at, False, k, seen["writer"].get(k, MINED)) for k in keys]
