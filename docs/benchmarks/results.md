@@ -2945,8 +2945,9 @@ presenter cap, the default items and a deployment's default sync settings the mo
 a cadence far past the longest a source may set, so such a run is withheld; `--dry-run`
 prints the figures.
 
-**The observed arm**, over four cadences (`--observed-cadence-s`, 3,600 s by default, as
-the deployment clamps it):
+**The observed arm**, over four cadences (`--observed-cadence-s`, by default the kind's
+1,800 s; a cadence the deployment refuses, under 900 s or a sync interval, or over half
+`knowledge_source_acl_stale_seconds`, withholds both arms before anything is written):
 
 | Check                  | Bar                                                                                                                                                               |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |

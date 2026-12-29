@@ -91,6 +91,7 @@ from bench.scale_load import (
     LoopResult,
     _pct,
     _save,
+    answer_of,
     bar_verdict,
     bounded_samples,
     call_outcome,
@@ -103,6 +104,7 @@ from bench.scale_load import (
     rate_shortfall,
     refused_429,
     schedule,
+    unbuilt,
 )
 
 if TYPE_CHECKING:
@@ -704,7 +706,7 @@ def token_refused(outcome: str) -> bool:
 def not_built(entry: MixEntry, outcome: str, answer: dict[str, Any]) -> str:
     """Why the build that gave `outcome` and `answer` to the entry's probe has not built
     the entry, or ''."""
-    if why := arms.unbuilt(entry.op, outcome, answer, entry.needs):
+    if why := unbuilt(entry.op, outcome, answer, entry.needs):
         return why
     if outcome != "ok":
         return f"the probe answered {outcome}"
@@ -730,7 +732,7 @@ async def probe(run: LoadRun, consumers: Consumers, entries: Sequence[MixEntry])
             continue
         if token_refused(outcome):
             raise SetupRefused(f"the {entry.consumer} token is refused {entry.name}: {outcome}")
-        answer = arms.answer_of(held)
+        answer = answer_of(held)
         if entry.home and outcome == "ok":
             landed = answer.get("namespace_defaulted") or "its own namespace"
             if landed != entry.home:
@@ -768,7 +770,7 @@ def named_cold(held: Any) -> bool:
     """Whether a search's answer names a namespace in `vector_index_skipped` with reason
     `cold`: its graph was not read since a replica has not loaded it, and its fallback
     answered. `search.query` nests the search's answer under `knowledge`."""
-    answer = arms.answer_of(held)
+    answer = answer_of(held)
     skipped = _at(answer, "knowledge.vector_index_skipped") or []
     return any(isinstance(s, dict) and s.get("reason") == "cold" for s in skipped)
 
@@ -776,7 +778,7 @@ def named_cold(held: Any) -> bool:
 def bound_refusal(held: Any) -> bool:
     """Whether a refused answer names a token budget or a context bound as its reason or
     code."""
-    detail = arms.answer_of(held).get("detail")
+    detail = answer_of(held).get("detail")
     if not isinstance(detail, dict):
         return False
     said = {str(detail.get(k, "")).lower() for k in ("reason", "code")}
@@ -937,7 +939,7 @@ async def drive(
         ms = (time.perf_counter() - t) * 1000
         run_id, bound = "", False
         if entry.op == "assistant.ask" and held is not None:
-            run_id = str(arms.answer_of(held).get("run_id") or "") if outcome == "ok" else ""
+            run_id = str(answer_of(held).get("run_id") or "") if outcome == "ok" else ""
             bound = outcome != "ok" and bound_refusal(held)
         # An answer is parsed for its skipped namespaces only in the restart's window.
         restart = plan.restart

@@ -2037,18 +2037,24 @@ PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size fifth \
 `--arms observed,recheck` runs the load test's arms after the base schedule
 ([results](./results.md#observed-access-and-live-recheck)). Each arm's checks run before
 the base schedule and write nothing; an arm that cannot run is withheld with the reason,
-and the base schedule runs either way. `--dry-run` prints the order, the checks and each
-arm's wall time and calls nothing.
+and the base schedule runs either way. `--dry-run` prints the order, the checks, the
+deployment's figures for the source and each arm's wall time, and calls nothing, so run
+it first with the flags of the run:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size full \
     --tokens tokens.json --spend-cap-usd 400 --arms observed,recheck \
-    --upstream-cert api-notion.pem --upstream-key api-notion-key.pem
+    --observed-presenters 200 --observed-items 500 \
+    --upstream-cert api-notion.pem --upstream-key api-notion-key.pem --dry-run
 ```
 
+Its `observed:` line ends `: withheld` when the deployment would refuse the cadence or
+cannot list the workload at it. The flags above fit a deployment's default sync
+settings at the default cadence. Drop `--dry-run` to measure.
+
 **Wall time and spend.** Each arm runs the mix at the design rate until its own steps
-end, at most for its window: the observed arm for up to four cadences (four hours at the
-default `--observed-cadence-s` of 3,600 s), the recheck arm for about 17 minutes. Its
+end, at most for its window: the observed arm for up to four cadences (two hours at the
+default `--observed-cadence-s` of 1,800 s), the recheck arm for about 17 minutes. Its
 spend is that time at the base schedule's spend an hour, and `--spend-cap-usd` covers
 the whole run, arms included: an arm whose window reaches the cap is `unresolved`, and
 one that starts past it is not run. Before the first arm a setup runs once with no mix
@@ -2058,32 +2064,39 @@ embedder the first ingest takes hours and spends nothing. Everything is kept in 
 bench org, so a later run with the same workload passes `--observed-reuse` and skips it.
 A later run without it keeps the source an earlier run added: the add answers
 `SOURCE_EXISTS`, and a `knowledge.source.check` of the source sends the same probe.
+A kept source that states another cadence than `--observed-cadence-s` is set to it by
+the collection admin's `knowledge.source.update`, so every run lists at its own flag.
 `--observed-teardown` removes the source and revokes the presenters' `viewer` grants
 after the arms, and keeps the collection admin's grant, which the collection's last
 admin cannot lose.
 
-**The deployment's rate model.** The source lists four presenters at once, each at the
-kind's published rate on their own account, in the part of each cadence that listings
-start in, so the checks before the base schedule withhold both arms when the
-deployment's own model of the workload needs a longer cadence than the source's, naming
-both ([results](./results.md#observed-access-and-live-recheck)). The checks read the
+**The cadence and the deployment's rate model.** The deployment takes a source's
+`listing_cadence_s` of at least 900 s and `knowledge_source_sync_interval_seconds`, and
+at most half of `knowledge_source_acl_stale_seconds` (1,800 s at the default settings),
+and refuses any other, so the checks before the base schedule withhold both arms for a
+`--observed-cadence-s` outside those bounds, with the deployment's own refusal. The
+source lists four presenters at once, each at the kind's published rate on their own
+account, in the part of each cadence that listings start in, so the checks also
+withhold both arms when the deployment's own model of the workload needs a longer
+cadence than the source's, naming both
+([results](./results.md#observed-access-and-live-recheck)). The checks read the
 model in the bench process, and `--dry-run` prints its figures for the run's flags. At
 the presenter cap and the default items the model needs a cadence far past the longest a
 source may set. To measure, give fewer `--observed-presenters` or `--observed-items`, or
 run on a deployment whose `knowledge_source_sync_interval_seconds` and
 `knowledge_source_sync_max_pass_seconds` give listings more of each cadence.
 
-| Flag                     | Default                             | What it sets                                                  |
-| ------------------------ | ----------------------------------- | ------------------------------------------------------------- |
-| `--observed-items`       | 1,000,000                           | the source's items: the deployment's item count of the kind   |
-| `--observed-access-sets` | the presenters / 25                 | distinct presenter sets of the items                          |
-| `--observed-presenters`  | `knowledge_observed_presenters_max` | presenters, for a measurement before the cap is raised        |
-| `--observed-cadence-s`   | 3,600                               | the source's `listing_cadence_s`, which the deployment clamps |
-| `--idp-host`             | `127.0.0.1`                         | where the bench serves the identity provider                  |
-| `--idp-port`             | 7787                                | its port                                                      |
-| `--upstream-bind`        | `0.0.0.0:443`                       | where the bench upstream listens                              |
-| `--upstream-cert`        | none, required                      | the bench upstream's certificate for `api.notion.com`         |
-| `--upstream-key`         | none, required                      | its key                                                       |
+| Flag                     | Default                             | What it sets                                                |
+| ------------------------ | ----------------------------------- | ----------------------------------------------------------- |
+| `--observed-items`       | 1,000,000                           | the source's items: the deployment's item count of the kind |
+| `--observed-access-sets` | the presenters / 25                 | distinct presenter sets of the items                        |
+| `--observed-presenters`  | `knowledge_observed_presenters_max` | presenters, for a measurement before the cap is raised      |
+| `--observed-cadence-s`   | 1,800                               | the source's `listing_cadence_s`, within the bounds above   |
+| `--idp-host`             | `127.0.0.1`                         | where the bench serves the identity provider                |
+| `--idp-port`             | 7787                                | its port                                                    |
+| `--upstream-bind`        | `0.0.0.0:443`                       | where the bench upstream listens                            |
+| `--upstream-cert`        | none, required                      | the bench upstream's certificate for `api.notion.com`       |
+| `--upstream-key`         | none, required                      | its key                                                     |
 
 **Sign-in.** The arms act as signed-in people, so the bench deployment signs in through
 the fake identity provider that the bench process serves on `--idp-host` and

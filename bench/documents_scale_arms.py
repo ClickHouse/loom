@@ -27,7 +27,7 @@ import argparse
 import asyncio
 import time
 import urllib.parse
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass, field
@@ -36,7 +36,15 @@ from typing import TYPE_CHECKING, Any, Final, Protocol
 import httpx
 import jwt
 
-from bench.scale_load import ERROR_SHARE, _pct, call_outcome, is_error, open_loop_at
+from bench.scale_load import (
+    ERROR_SHARE,
+    _pct,
+    answer_of,
+    call_outcome,
+    is_error,
+    open_loop_at,
+    unbuilt,
+)
 
 if TYPE_CHECKING:
     from tests.integration._fake_idp import FakeIdP
@@ -221,35 +229,6 @@ def client(run: ArmRun, headers: Mapping[str, str] | None = None) -> httpx.Async
         timeout=REQUEST_TIMEOUT_S,
         transport=run.transport,
     )
-
-
-def answer_of(held: Any) -> dict[str, Any]:
-    """The JSON object an answer holds, or {}: `held` is the object already read, a
-    response, or None when no answer came."""
-    if isinstance(held, dict):
-        return held
-    try:
-        body = held.json() if held is not None else None
-    except ValueError:
-        return {}
-    return body if isinstance(body, dict) else {}
-
-
-def unbuilt(op: str, outcome: str, answer: Mapping[str, Any], needs: Iterable[str]) -> str:
-    """Why the build that gave `outcome` (`call_outcome`) and `answer` to a call of `op`
-    has not built what the call needs, else '': it has no such op, its 422 refuses a field
-    of `needs` as unknown, or it names one in `ignored_args`."""
-    if outcome.endswith(":UNKNOWN_OP"):
-        return f"the build has no {op}"
-    wanted = set(needs)
-    detail = answer.get("detail")
-    errors = detail.get("errors") if isinstance(detail, dict) else None
-    named = {str(part) for e in errors or [] if isinstance(e, dict) for part in e.get("loc") or []}
-    if outcome.startswith("422:") and (refused := sorted(named & wanted)):
-        return f"the build refuses {', '.join(refused)}"
-    if ignored := sorted(set(answer.get("ignored_args") or []) & wanted):
-        return f"the build ignores {', '.join(ignored)}"
-    return ""
 
 
 async def probe_built(
@@ -556,7 +535,6 @@ __all__ = [
     "Sent",
     "Shared",
     "add_idp_args",
-    "answer_of",
     "bench_people",
     "call_misses",
     "client",
@@ -566,7 +544,6 @@ __all__ = [
     "run_arm",
     "serving_idp",
     "session_for",
-    "unbuilt",
     "wall",
     "withheld_row",
 ]

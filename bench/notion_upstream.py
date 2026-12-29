@@ -139,6 +139,9 @@ class NotionUpstream:
         # Requests by (route, credential): a route of `ROUTES`, and the bearer credential or,
         # for the token endpoint, the refresh token it presented.
         self.served: Counter[tuple[str, str]] = Counter()
+        # Requests by route under any presenter's credential, which the arms poll while a
+        # pass runs: kept apart so a read never walks every credential `served` names.
+        self._presenter_served: Counter[str] = Counter()
         self._lock = threading.Lock()
         self._rendering_s = 0.0
         self._in_flight = 0
@@ -164,17 +167,14 @@ class NotionUpstream:
 
     def presenter_requests(self, route: str) -> int:
         """Requests to `route` under any presenter's credential so far."""
-        w = self.workload
         with self._lock:
-            return sum(
-                n
-                for (r, c), n in self.served.items()
-                if r == route and w.presenter_of(c) is not None
-            )
+            return self._presenter_served[route]
 
     def _seen(self, route: str, credential: str) -> None:
+        presenter = self.workload.presenter_of(credential) is not None
         with self._lock:
             self.served[(route, credential)] += 1
+            self._presenter_served[route] += presenter
 
     def _reader(self, credential: str) -> int | None | bool:
         """Whose listing a credential reads: a presenter, None for the source's own (every

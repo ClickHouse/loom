@@ -19,6 +19,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -240,7 +241,6 @@ def test_the_pass_ends_when_no_presenting_person_is_listed_before_t0() -> None:
 async def test_a_pass_past_the_cadence_is_a_miss(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(dso, "POLL_S", 0.0)
     clock = iter([1_100.0, 4_800.0])
-    monkeypatch.setattr(dso.time, "time", lambda: next(clock))
     states = iter([[{"person": "a", "state": "presenting", "listed_ms": 0}], []])
     ch = _CH(
         ("knowledge_source_presenters", lambda: next(states)),
@@ -248,7 +248,8 @@ async def test_a_pass_past_the_cadence_is_a_miss(monkeypatch: pytest.MonkeyPatch
     )
     held = _held(_w())
     held.cadence_s, held.mirror = 3_600, "mirror-of-obs"
-    obs = dso.Observed(_Run(ch=ch), held, arms.ArmResult(), time.monotonic() + 60)
+    run = _Run(ch=ch)
+    obs = dso.Observed(run, held, arms.ArmResult(), time.monotonic() + 60, now=lambda: next(clock))
     await obs.first_pass(1_000.0)
     assert obs.result.measured["pass_s"] == 3_800.0
     assert obs.result.measured["pending_by_minute"] == [1, 0]
@@ -266,12 +267,12 @@ async def test_a_pass_the_upstream_was_busy_through_is_unresolved(
 ) -> None:
     monkeypatch.setattr(dso, "POLL_S", 0.0)
     clock = iter([1_100.0])
-    monkeypatch.setattr(dso.time, "time", lambda: next(clock))
     ch = _CH(("knowledge_source_presenters", []), ("agent_events_private", [{"usd": None}]))
     held = _held(_w())
     busy = iter([0.0, 60.0])
     held.upstream.busy_s = lambda: next(busy)  # type: ignore[method-assign]
-    obs = dso.Observed(_Run(ch=ch), held, arms.ArmResult(), time.monotonic() + 60)
+    run = _Run(ch=ch)
+    obs = dso.Observed(run, held, arms.ArmResult(), time.monotonic() + 60, now=lambda: next(clock))
     await obs.first_pass(1_000.0)
     assert obs.result.measured["upstream"]["busy_share"] == 0.6
     assert obs.result.unresolved == [
@@ -965,6 +966,8 @@ async def test_the_upstream_pages_each_credentials_listing_and_reads_each_page()
         assert me["type"] == "bot" and me["bot"]["workspace_id"] == up.workspace
     assert up.count("page", w.credential(p)) == 2 and up.count("token", "x") == 1
     assert up.presenter_requests("search") == len(mine) // 100 + 2
+    # Only a presenter's credential counts: the source's own and an unknown one do not.
+    assert up.presenter_requests("page") == 2 and up.presenter_requests("token") == 1
 
 
 async def test_the_upstream_titles_each_listed_page_once_and_keeps_its_time_and_peak() -> None:
@@ -1392,7 +1395,7 @@ async def test_the_add_names_the_source_and_proves_the_deployments_route() -> No
         return httpx.Response(200, json={"namespace": "obs", "name": dso.SOURCE_NAME})
 
     run = _Run(transport=_transport(answer, seen))
-    assert await dso._add_source(run, held, _args(observed_cadence_s=1_800)) is None
+    assert await dso._add_source(run, held, _args()) is None
     assert seen[0].body == {
         "org": ds.ORG,
         "namespace": "obs",
@@ -1448,6 +1451,58 @@ async def test_an_add_of_a_source_an_earlier_run_kept_checks_that_source() -> No
 
     why = await dso._add_source(_Run(transport=_transport(refused, [])), held, _args())
     assert why == "knowledge.source.check answered 404:NOT_FOUND: no source"
+
+
+async def test_a_kept_source_that_states_another_cadence_is_set_to_the_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.app import mirrors
+    from server.knowledge.store import sources as source_store
+
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
+    monkeypatch.setattr(settings, "knowledge_source_acl_stale_seconds", 3_600)
+    stored = {dso.CADENCE_OPTION: 900}  # an earlier run's
+
+    async def latest(org: str, namespace: str, name: str, **kw: Any) -> Any:
+        return SimpleNamespace(kind_options=dict(stored))
+
+    async def live(org: str, namespace: str) -> str:
+        return "mirror-of-obs"
+
+    monkeypatch.setattr(source_store, "latest_source", latest)
+    monkeypatch.setattr(mirrors, "live_mirror", live)
+    presentable = [{"name": dso.SOURCE_NAME, "namespace": "obs", "id": "s1", "notice_version": 3}]
+
+    def answer(request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
+        if request.url.path == "/v1/knowledge.source.update":
+            stored.update(body["kind_options"])
+        return httpx.Response(200, json={"presentable": presentable})
+
+    held = _held(_w(), signed_in=True)
+    seen: list[_Sent] = []
+    assert await dso._source(_Run(transport=_transport(answer, seen)), held, 1_800) is None
+    [update] = [x for x in seen if x.path == "/v1/knowledge.source.update"]
+    assert update.body == {
+        "org": ds.ORG,
+        "namespace": "obs",
+        "name": "obs-src",
+        "kind_options": {"listing_cadence_s": 1_800},
+    }
+    assert update.headers["authorization"] == "Bearer tok-admin"
+    assert held.cadence_s == 1_800 and held.mirror == "mirror-of-obs"
+    # A source that states the run's cadence is read as it is.
+    seen.clear()
+    assert await dso._source(_Run(transport=_transport(answer, seen)), held, 1_800) is None
+    assert [x.path for x in seen] == ["/v1/knowledge.source.list"]
+
+    def refused(request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
+        if request.url.path == "/v1/knowledge.source.update":
+            detail = {"code": "VALIDATION_FAILED", "message": "set at least 2,700 s"}
+            return httpx.Response(422, json={"detail": detail})
+        return httpx.Response(200, json={"presentable": presentable})
+
+    why = await dso._source(_Run(transport=_transport(refused, [])), held, 900)
+    assert why == "knowledge.source.update answered 422:VALIDATION_FAILED: set at least 2,700 s"
 
 
 async def test_the_server_versions_count_the_live_servers_of_each_build(
@@ -1731,6 +1786,56 @@ async def test_a_reader_waiting_to_be_listed_before_t0_withholds_naming_the_coun
     assert await obs.precondition() is None
 
 
+def _reached(monkeypatch: pytest.MonkeyPatch) -> list[_Sent]:
+    """A preflight whose checks before the cadence's pass: the upstream reached, the kind's
+    client configured and a build that serves the probes; the requests it sends."""
+
+    async def reached() -> None:
+        return None
+
+    monkeypatch.setattr(dso, "upstream_probe", reached)
+    monkeypatch.setattr(settings, "connect_notion_client_id", "bench-client")
+    monkeypatch.setattr(settings, "connect_notion_client_secret", "bench-secret")
+    monkeypatch.setattr(settings, "connect_notion_read_content_only", True)
+    monkeypatch.setattr(settings, "public_base_url", "https://loom.example.com")
+    return []
+
+
+def _built(request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
+    errors = [{"loc": ["body", "name"]}]
+    return httpx.Response(422, json={"detail": {"code": "VALIDATION_FAILED", "errors": errors}})
+
+
+async def test_a_cadence_the_deployment_refuses_withholds_the_arms_before_anyone_is_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The add refuses a cadence outside the option's bounds, below a pass's interval or
+    above half the listing bound, and preflight reads the same bounds: the default, the
+    kind's own, is taken at the default settings."""
+    from server.knowledge.domain.kinds.base import LISTING_CADENCE
+
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
+    monkeypatch.setattr(settings, "knowledge_source_acl_stale_seconds", 3_600)
+    assert dso.CADENCE_S == LISTING_CADENCE.default and dso.cadence_refusal(dso.CADENCE_S) is None
+    above = dso.cadence_refusal(3_600) or ""
+    assert above.startswith("--observed-cadence-s 3,600: kind_options.listing_cadence_s: at most ")
+    assert "1,800 s, half of knowledge_source_acl_stale_seconds" in above
+    assert "900 to 86,400" in (dso.cadence_refusal(600) or "")  # the option's own bounds
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 1_200)
+    assert "set at least 1,200 s" in (dso.cadence_refusal(1_000) or "")  # a pass's interval
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
+
+    seen = _reached(monkeypatch)
+    w = dso.ObservedWorkload(200, 500, 8)
+    run = _Run(transport=_transport(_built, seen), held={dso.NAME: _held(w)})
+    args = _args(observed_presenters=w.presenters, observed_items=w.items, observed_cadence_s=3_600)
+    assert await dso._preflight(run, args) == above
+    assert all(s.body.get("dry_run") or s.path.endswith("presenter_set") for s in seen)
+    assert dso.describe(args).endswith(f"; {above}: withheld")
+    # The same workload at the default cadence passes every check.
+    assert await dso._preflight(run, _args(observed_presenters=200, observed_items=500)) is None
+
+
 async def test_a_workload_the_deployments_rate_model_cannot_list_is_withheld_in_preflight(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1741,10 +1846,10 @@ async def test_a_workload_the_deployments_rate_model_cannot_list_is_withheld_in_
 
     monkeypatch.setattr(observed_cadence, "listing_share", lambda: 0.5)
     monkeypatch.setattr(observed_cadence, "cadence_floor_s", lambda: 900)
-    monkeypatch.setattr(observed_cadence, "cadence_ceiling_s", lambda: 1_800)
+    monkeypatch.setattr(settings, "knowledge_source_acl_stale_seconds", 3_600)  # takes 1,800 s
     tiny = dso.ObservedWorkload(100, 300, 3)
     assert tiny.longest_listing() == max(len(tiny.listing(p)) for p in range(100))
-    assert dso.listing_fit(tiny, 3_600) == (
+    assert dso.listing_fit(tiny, 1_800) == (
         True,
         "the deployment lists 100 presenters of 4 requests each, at 2.86 a second on each "
         "presenter's account, at a cadence of 900 s or more; the source's is 1,800 s",
@@ -1752,27 +1857,55 @@ async def test_a_workload_the_deployments_rate_model_cannot_list_is_withheld_in_
     w = _w()
     stored = w.stored_items(dso.presenting(w))
     assert stored // 100 > w.longest_listing() // 100 + 1  # the stored items set the requests
-    fits, figures = dso.listing_fit(w, 3_600)
+    fits, figures = dso.listing_fit(w, 1_800)
     assert not fits and f"of {-(-stored // 100):,} requests each" in figures
 
-    async def reached() -> None:
-        return None
-
-    def built(request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
-        errors = [{"loc": ["body", "name"]}]
-        return httpx.Response(422, json={"detail": {"code": "VALIDATION_FAILED", "errors": errors}})
-
-    monkeypatch.setattr(dso, "upstream_probe", reached)
-    monkeypatch.setattr(settings, "connect_notion_client_id", "bench-client")
-    monkeypatch.setattr(settings, "connect_notion_client_secret", "bench-secret")
-    monkeypatch.setattr(settings, "connect_notion_read_content_only", True)
-    monkeypatch.setattr(settings, "public_base_url", "https://loom.example.com")
-    seen: list[_Sent] = []
-    run = _Run(transport=_transport(built, seen), held={dso.NAME: _held(w)})
+    seen = _reached(monkeypatch)
+    run = _Run(transport=_transport(_built, seen), held={dso.NAME: _held(w)})
     assert await dso._preflight(run, _args(observed_presenters=w.presenters)) == (
         f"{figures}: the source cannot list every presenter at its cadence"
     )
     assert all(s.body.get("dry_run") or s.path.endswith("presenter_set") for s in seen)
+
+
+async def test_a_step_that_raises_stops_the_late_presenters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    obs = dso.Observed(_Run(), _held(_w(), signed_in=True), arms.ArmResult(), time.monotonic() + 60)
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def t0() -> float:
+        return 1_000.0
+
+    async def nothing(*args: Any) -> None:
+        return None
+
+    async def late_presents(readable: dict[str, float | None]) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            stopped.set()
+            raise
+
+    async def next_pass(step: str) -> int:
+        if step == "changed-pass":
+            await started.wait()
+            raise ConnectionError("the presenter rows were not read")
+        return 1
+
+    for name, fake in {
+        "wait_t0": t0,
+        "first_pass": nothing,
+        "next_pass": next_pass,
+        "check_latest": nothing,
+        "check_access_sets": nothing,
+        "late_presents": late_presents,
+    }.items():
+        monkeypatch.setattr(obs, name, fake)
+    with pytest.raises(ConnectionError):
+        await obs.steps()
+    assert stopped.is_set() and obs.done.is_set()
 
 
 async def test_a_short_presenter_count_spends_no_mix_window() -> None:

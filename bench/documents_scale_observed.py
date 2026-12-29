@@ -29,8 +29,9 @@ a hit it could not recheck is named in `coverage.recheck_unavailable`.
 Both arms read one setup (`OBSERVED`), run once with the mix stopped: the presenters'
 accounts and grants, the source, every presenter's connection and presenter row, the
 readers' presents and the first ingest. Everything is written in the bench org and kept for
-the next run; `--observed-reuse` skips what a matching earlier run left, and
-`--observed-teardown` removes the source and the presenters' grants after the arms.
+the next run; `--observed-reuse` skips what a matching earlier run left, a kept source is
+set to the run's `--observed-cadence-s`, and `--observed-teardown` removes the source and
+the presenters' grants after the arms.
 """
 
 from __future__ import annotations
@@ -58,7 +59,7 @@ from collections.abc import (
     Sequence,
 )
 from collections.abc import Set as AbstractSet
-from contextlib import ExitStack, asynccontextmanager, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import cached_property
@@ -76,7 +77,6 @@ from bench.documents_scale_arms import (
     PeopleRefused,
     Sent,
     Shared,
-    answer_of,
     bench_people,
     call_misses,
     client,
@@ -85,7 +85,7 @@ from bench.documents_scale_arms import (
     withheld_row,
 )
 from bench.notion_upstream import HOST, MARKER, NotionUpstream, item_of
-from bench.scale_load import _pct, call_outcome, is_error, open_loop_at
+from bench.scale_load import _pct, answer_of, call_outcome, is_error, open_loop_at
 
 INTEGRATION_TOKEN: Final = "bench-integration-token"  # the source's credential: one printable word
 SAMPLED: Final = 100  # presenters who sign in and keep sessions: half read, half present late
@@ -109,7 +109,8 @@ TEAM_SIZE: Final = 50
 SHARED_SHARE: Final = 0.2  # items in every presenter's sets: spaces meant for everyone
 ZIPF_S: Final = 1.1  # the skew of the items' sets
 ITEMS: Final = 1_000_000
-CADENCE_S: Final = 3_600
+CADENCE_S: Final = 1_800  # the kind's default listing cadence (`LISTING_CADENCE.default`)
+CADENCE_OPTION: Final = "listing_cadence_s"  # the kind option that sets it
 OBSERVED_CADENCES: Final = 4  # the wait for T0, the pass, the second pass, the changed pass
 OBS_NS: Final = "obs"
 SOURCE_NAME: Final = "obs-src"
@@ -858,15 +859,33 @@ def workload_for(args: argparse.Namespace, presenters: int) -> ObservedWorkload:
     )
 
 
-def listing_fit(w: ObservedWorkload, stated_s: int) -> tuple[bool, str]:
+def cadence_refusal(cadence_s: int) -> str | None:
+    """Why the deployment refuses the source a listing cadence of `cadence_s`, read in this
+    process as its add reads it: the option's own bounds, then a pass's interval and half
+    the listing bound (`observed_cadence.bounds_check`); None when it takes it, and the
+    source then lists at that cadence."""
+    from server.core.errors import ValidationError
+    from server.knowledge.app import observed_cadence
+    from server.knowledge.domain import kinds
+
+    try:
+        kinds.parse_kind_options("notion", {CADENCE_OPTION: cadence_s}, prior={})
+        observed_cadence.bounds_check(cadence_s)
+    except ValidationError as e:
+        return f"--observed-cadence-s {cadence_s:,}: {e.message}"
+    return None
+
+
+def listing_fit(w: ObservedWorkload, cadence_s: int) -> tuple[bool, str]:
     """Whether the deployment's own rate model (`observed_cadence`), read in this process,
-    lists every presenter of `w`, the late included, at the cadence the source gets for
-    `stated_s`, with the figures as text. Each listing is taken to send what the server
-    counts on: the longest listing's pages and one more, since a listing reads the
-    search's head again once it ends (`notion_paths.list_for`), or the pages the stored
-    items take, whichever is more (`requests_each`); at the kind's published rate on each
-    presenter's account, since the add declares none. Below the smallest cadence the
-    model gives, a pass outlasts the cadence or a late presenter waits, never listed."""
+    lists every presenter of `w`, the late included, at `cadence_s`, a cadence the
+    deployment takes (`cadence_refusal`), with the figures as text. Each listing is taken
+    to send what the server counts on: the longest listing's pages and one more, since a
+    listing reads the search's head again once it ends (`notion_paths.list_for`), or the
+    pages the stored items take, whichever is more (`requests_each`); at the kind's
+    published rate on each presenter's account, since the add declares none. Below the
+    smallest cadence the model gives, a pass outlasts the cadence or a late presenter
+    waits, never listed."""
     from server.clients import notion
     from server.knowledge.app import notion_paths, observed_cadence
     from server.knowledge.domain import observed
@@ -882,21 +901,24 @@ def listing_fit(w: ObservedWorkload, stated_s: int) -> tuple[bool, str]:
         floor_s=floor,
         share=observed_cadence.listing_share(),
     )
-    cadence = max(floor, min(stated_s, observed_cadence.cadence_ceiling_s()))
-    return smallest <= cadence, (
+    return smallest <= cadence_s, (
         f"the deployment lists {w.presenters:,} presenters of {requests:,} requests each, at "
         f"{rate:.2f} a second on each presenter's account, at a cadence of {smallest:,} s "
-        f"or more; the source's is {cadence:,} s"
+        f"or more; the source's is {cadence_s:,} s"
     )
 
 
 def describe(args: argparse.Namespace) -> str:
     """The checks the source's arms share, as the dry run prints them, with the
-    deployment's rate model of the workload (`listing_fit`)."""
+    deployment's bounds of the cadence (`cadence_refusal`) and its rate model of the
+    workload (`listing_fit`)."""
     checks = (
         f"the upstream on {args.upstream_bind}, this host's route to it, the kind's client, "
-        "the build serves it, the deployment's rate model lists every presenter"
+        "the build serves it, the deployment takes the cadence and its rate model lists "
+        "every presenter"
     )
+    if why := cadence_refusal(args.observed_cadence_s):
+        return f"{checks}; {why}: withheld"
     try:
         w = workload_for(args, _presenters_wanted(args))
     except ValueError as e:
@@ -967,9 +989,11 @@ async def upstream_probe() -> str | None:
 async def _preflight(run: ArmRun, args: argparse.Namespace) -> str | None:
     """The checks the source's arms share, writing nothing: the upstream serves, this host
     reaches it, the `notion` kind's client is configured, the build serves what the arm
-    sends, the workload is the cap in force, and the deployment's rate model lists every
-    presenter of it at the source's cadence (`listing_fit`), so a workload the server
-    would never list is withheld at once, not after a day of first ingest."""
+    sends, the workload is the cap in force, the deployment takes the cadence
+    (`cadence_refusal`), so its add is never refused once people are written, and its rate
+    model lists every presenter of the workload at that cadence (`listing_fit`), so a
+    workload the server would never list is withheld at once, not after a day of first
+    ingest."""
     held = run.held.get(NAME)
     if not isinstance(held, Held):
         return "the bench upstream is not served"
@@ -1018,6 +1042,8 @@ async def _preflight(run: ArmRun, args: argparse.Namespace) -> str | None:
             except ValueError as e:
                 return f"the observed workload cannot be built: {e}"
             held.upstream.workload = held.workload
+    if why := cadence_refusal(args.observed_cadence_s):
+        return why
     fits, figures = listing_fit(held.workload, args.observed_cadence_s)
     return None if fits else f"{figures}: the source cannot list every presenter at its cadence"
 
@@ -1066,7 +1092,7 @@ async def _add_source(run: ArmRun, held: Held, args: argparse.Namespace) -> str 
         "items": [{"type": "workspace"}],
         "access": "observed",
         "credential": INTEGRATION_TOKEN,
-        "kind_options": {"listing_cadence_s": args.observed_cadence_s},
+        "kind_options": {CADENCE_OPTION: args.observed_cadence_s},
     }
     op = "knowledge.source.add"
     headers = {**await held.admin.headers(ADMIN_EMAIL), **request_headers(held, "setup", "add")}
@@ -1082,8 +1108,10 @@ async def _add_source(run: ArmRun, held: Held, args: argparse.Namespace) -> str 
     return None
 
 
-async def _source(run: ArmRun, held: Held) -> str | None:
-    """The source's id, notice version and cadence, and its collection's mirror."""
+async def _source(run: ArmRun, held: Held, cadence_s: int) -> str | None:
+    """The source's id, notice version and cadence, and its collection's mirror. A source an
+    earlier run kept lists at the cadence it was added at, so one that states another is
+    set to `cadence_s` first, by the collection admin, as its own admin would change it."""
     from server.knowledge.app import mirrors, observed_cadence
     from server.knowledge.store import sources as source_store
 
@@ -1105,11 +1133,30 @@ async def _source(run: ArmRun, held: Held) -> str | None:
         return f"{SOURCE_NAME} is not presentable on {OBS_NS}"
     held.source_id, held.notice_version = str(found[0]["id"]), int(found[0]["notice_version"])
     src = await source_store.latest_source(run.org, OBS_NS, SOURCE_NAME)
+    if src is not None and src.kind_options.get(CADENCE_OPTION) != cadence_s:
+        if why := await _set_cadence(run, held, cadence_s):
+            return why
+        src = await source_store.latest_source(run.org, OBS_NS, SOURCE_NAME)
     if src is None:
         return f"{SOURCE_NAME} is not registered on {OBS_NS}"
     held.cadence_s = observed_cadence.cadence_of(src)
     held.mirror = await mirrors.live_mirror(run.org, OBS_NS)
     return None if held.mirror else f"{OBS_NS} has no live mirror"
+
+
+async def _set_cadence(run: ArmRun, held: Held, cadence_s: int) -> str | None:
+    """The source set to list at `cadence_s` by the collection admin; why not, else None."""
+    assert held.admin is not None
+    body = {
+        "org": run.org,
+        "namespace": OBS_NS,
+        "name": SOURCE_NAME,
+        "kind_options": {CADENCE_OPTION: cadence_s},
+    }
+    headers = {**await held.admin.headers(ADMIN_EMAIL), **request_headers(held, "setup", "cadence")}
+    async with client(run, headers) as http:
+        r = await http.post("/v1/knowledge.source.update", json=body)
+    return None if r.is_success else f"knowledge.source.update answered {refusal(r)}"
 
 
 async def connect(run: ArmRun, held: Held, presenters: Sequence[int]) -> tuple[dict[int, str], int]:
@@ -1341,7 +1388,7 @@ async def _set_up(run: ArmRun, args: argparse.Namespace, held: Held) -> str | No
     held.admin = await bench_people(run, [ADMIN_EMAIL], {OBS_NS: "admin"})
     if not held.reused and (why := await _add_source(run, held, args)):
         return why
-    if why := await _source(run, held):
+    if why := await _source(run, held, args.observed_cadence_s):
         return why
     if held.reused:
         ids = await current_ids(run, held, sampled)
@@ -1418,6 +1465,7 @@ class Observed:
     done: asyncio.Event = field(default_factory=asyncio.Event)
     reads: Reads = field(default_factory=Reads)
     poll_errors: int = 0  # readable polls that raised or were refused
+    now: Callable[[], float] = time.time  # the wall clock T0 and the pass are read on
 
     @property
     def params(self) -> dict[str, Any]:
@@ -1477,7 +1525,7 @@ class Observed:
         quiet_by = time.monotonic() + min(cadence + interval, self.deadline - time.monotonic())
         while True:
             seen = up.presenter_requests("search")
-            now = time.time()
+            now = self.now()
             due = first_due_ms(await self.rows("t0"), late, cadence, int(now * 1000)) / 1000
             if due > now:
                 break
@@ -1494,7 +1542,7 @@ class Observed:
         )
         while time.monotonic() < start_by:
             if up.presenter_requests("search") > seen:
-                return time.time()
+                return self.now()
             await asyncio.sleep(ROUTE_POLL_S)
         self.no_t0(base, f"no presenter was listed within {interval + ROUTE_S:,.0f} s of being due")
         return None
@@ -1522,7 +1570,7 @@ class Observed:
 
         async def done() -> bool:
             n = pending(await self.rows("pass"), int(t0 * 1000))
-            samples.append((time.time(), n))
+            samples.append((self.now(), n))
             return n == 0
 
         await self.until(done, POLL_S)
@@ -1772,6 +1820,7 @@ class Observed:
 
     async def steps(self) -> None:
         held, result = self.held, self.result
+        late: asyncio.Task[None] | None = None
         try:
             if (t0 := await self.wait_t0()) is None:
                 return
@@ -1782,7 +1831,7 @@ class Observed:
             await self.check_latest()
             await self.check_access_sets()
             held.upstream.workload = held.workload.with_changes(held.workload.seed + 1)
-            changed_from = time.time()
+            changed_from = self.now()
             readable: dict[str, float | None] = {}
             late = asyncio.create_task(self.late_presents(readable))
             last_listed = await self.next_pass("changed-pass")
@@ -1797,6 +1846,11 @@ class Observed:
                 result.miss(m)
         finally:
             self.done.set()
+            # A step that raised leaves the late presenters polling until the window's end.
+            if late is not None and not late.done():
+                late.cancel()
+                with suppress(asyncio.CancelledError):
+                    await late
 
     async def both(self) -> None:
         await asyncio.gather(self.steps(), self.mirror_reads())
@@ -2082,7 +2136,8 @@ def add_args(parser: argparse.ArgumentParser) -> None:
         "--observed-cadence-s",
         type=int,
         default=CADENCE_S,
-        help="the source's listing cadence, which the deployment clamps to its bounds",
+        help="the source's listing cadence, set on a source an earlier run kept too: at "
+        "least 900 s and a sync interval, at most half knowledge_source_acl_stale_seconds",
     )
     parser.add_argument(
         "--observed-reuse",

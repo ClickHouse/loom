@@ -850,7 +850,7 @@ def test_the_dry_run_prints_the_order_the_checks_and_each_arms_wall_time(
     assert shared.endswith(": withheld")
     assert "the deployment lists 10,000 presenters of 442 requests each" in shared
     assert "4. arm recheck: 17 min under the mix, after the observed setup" in out
-    assert "5. arm observed: 4.0 h under the mix\n" in out
+    assert "5. arm observed: 2.0 h under the mix\n" in out
 
 
 def _arm_world(order: list[str], *, shared_why: str | None = None) -> dict[str, arms.Arm]:
