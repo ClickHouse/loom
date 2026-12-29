@@ -1317,8 +1317,8 @@ async def _take_backup_definitions(
                 await ch.execute(
                     retention_overrides.alter_statement(alter), settings={"alter_sync": 2}
                 )
-        if quorum_copies := {t: copies[t] for t in reshaped.quorum if copies[t] not in lacking}:
-            await quorum_parts.take_from(ch, quorum_copies)
+        if reshaped.quorum:
+            await quorum_parts.take_from(ch, {t: copies[t] for t in reshaped.quorum})
         return ""
     finally:
         for copy in copies.values():

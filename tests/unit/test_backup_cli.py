@@ -1856,6 +1856,17 @@ def test_a_registry_without_its_token_is_not_taken_without_the_postgres_authorit
     assert not [s for s in _shown(offline.ch.sent) if "DROP COLUMN" in s]
 
 
+def test_the_dry_run_drops_no_registry_column_without_the_postgres_authority(
+    world: _World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a ClickHouse-only plan announces the `DROP COLUMN` the restore never sends
+    there."""
+    group = bg.group_of("loom.code_repos")
+    assert backup.restore_groups([(group, _path(group, 5))], apply=False) == 0
+    out = capsys.readouterr().out
+    assert "TABLE loom.code_repos AS " in out and "DROP COLUMN" not in out
+
+
 def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
     world: _World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

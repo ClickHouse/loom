@@ -89,9 +89,9 @@ each field means is in [monitoring](./monitoring.md#health-checks).
 ### Reads fail with code 289, REPLICA_IS_NOT_IN_QUORUM
 
 - **Symptom:** on self-hosted ClickHouse replicas, every sequentially consistent read of one
-  table fails on every replica with `Replica doesn't have part '<part>' which was
-  successfully written to quorum`. An org's deletion can end `stuck`, and the workers that
-  read the table fail each pass.
+  table fails on every replica with
+  `Replica doesn't have part '<part>' which was successfully written to quorum`. An org's
+  deletion can end `stuck`, and the workers that read the table fail each pass.
 - **Cause:** a delete emptied the last part that a quorum insert wrote to a partition, and
   ClickHouse removed the part while Keeper still named it. `loom migrate` prevents this by
   setting `remove_empty_parts = 0` on the replicated tables that take sequential quorum
