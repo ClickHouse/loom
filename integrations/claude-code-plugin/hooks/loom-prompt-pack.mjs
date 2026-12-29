@@ -13,8 +13,8 @@
 // names the checkout's remotes and no prompt text). `on`: the prompt is searched in
 // whatever index the lookup matched to the checkout. `off`: no request.
 //
-// Select one bounded lookup for a qualifying indexed-code question: symbol,
-// callers or impact for a clear named target, otherwise search. Self-contained
+// Select a bounded lookup for a qualifying indexed-code question. A compact
+// traceback comparison reads two definitions in one batch. Self-contained
 // and local-only tasks skip it. In compact mode LOOM_PROMPT_FOCUS=on
 // allows recent files to break ties and a verified inline read to retire
 // its exact location pointer. LOOM_PROMPT_OVERLAP=on lets reads break
@@ -126,6 +126,7 @@ import {
   pointerBlock,
   PROMPT_TIMEOUT_MS,
   renderPack,
+  tracebackEvidence,
 } from "../lib/prompt-pack.mjs";
 import { symbolAnswerText } from "../lib/code-shunt.mjs";
 import { renderBlast } from "../lib/blast-radius.mjs";
@@ -199,9 +200,59 @@ function requestLookup(op, body, options) {
   return postBounded("code.search", body, options);
 }
 
+function tracebackText(lookup, response, repo, token) {
+  const units = response?.definitions;
+  const targets = response?.edit_targets;
+  if (
+    !Array.isArray(units) ||
+    units.length !== 2 ||
+    !Array.isArray(targets) ||
+    targets.length !== 2 ||
+    response.names_not_read?.length ||
+    response.names_not_listed
+  )
+    return "";
+  const names = [lookup.name, lookup.other];
+  const matches = [];
+  const indices = new Set();
+  for (const [i, target] of targets.entries()) {
+    const ids = target?.definition_indices;
+    if (
+      target?.name !== names[i] ||
+      target?.status !== "resolved" ||
+      target?.picked_by ||
+      target?.resolved_by ||
+      target?.ambiguous ||
+      target?.candidates?.length ||
+      target?.truncated ||
+      target?.partial ||
+      !Array.isArray(ids) ||
+      ids.length !== 1 ||
+      ![0, 1].includes(ids[0]) ||
+      indices.has(ids[0])
+    )
+      return "";
+    indices.add(ids[0]);
+    const evidence = tracebackEvidence(
+      { ...lookup, name: names[i] },
+      { ...response, definitions: [units[ids[0]]] },
+      repo,
+      token,
+    );
+    if (!evidence) return "";
+    matches.push(evidence);
+  }
+  const [first, second] = matches;
+  if (first.id === second.id || first.path === second.path || first.matches === second.matches) return "";
+  const hit = first.matches ? first : second;
+  const location = JSON.stringify({ name: hit.name, path: hit.path, line: lookup.traceback.line });
+  return "Loom numbered source. One of two definitions matches this exception at the reported line.\n" + location;
+}
+
 function renderLookup(lookup, body, response, repo, token) {
   if (!response || response.abstain || response.ambiguous) return "";
   if (lookup.op === "code.edit_context") {
+    if (lookup.traceback) return tracebackText(lookup, response, repo, token);
     if (lookup.localRead) return editPointer(lookup.name, response, token);
     if (lookup.definitions) return definitionPathPointer(lookup, response, token);
     const flow = response.flow;
@@ -365,6 +416,7 @@ async function main() {
         })
       : null;
   let text = sent ? sent.text : renderLookup(lookup, body, res, repo, token);
+  if (lookup.traceback && Date.now() >= until) text = "";
   if (body.connectivity && text && (res.partial || res.epistemic === "partial")) text = `Partial search. ${text}`;
   // Drop an oversized pointer whole. Truncating can change the path or hide uncertainty.
   if (lookup.compact) {

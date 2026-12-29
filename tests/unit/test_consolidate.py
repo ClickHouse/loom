@@ -50,6 +50,11 @@ from server.knowledge.store import sources as store
 from server.memory.app import decision_lineage, labels
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge
 from server.memory.store import decision_sources as lineage_store
+from server.observability import degradations
+from server.operations.base import Role
+
+# The gate the `world` fixture replaces: one case runs it over a faked reach.
+_READABLE_AMONG = authz.readable_among
 
 ORG = "acme"
 SURVIVOR = "col-company"
@@ -104,6 +109,8 @@ class World:
     admins_of: set[str] = field(default_factory=lambda: {SURVIVOR, TEAM})
     lines: dict[str, list[str]] = field(default_factory=lambda: {TEAM: [TEAM, SURVIVOR]})
     hidden: set[str] = field(default_factory=set)  # collections the caller may not list
+    under: list[str] = field(default_factory=lambda: [TEAM])  # those under the survivor's
+    unread: set[str] = field(default_factory=set)  # namespaces the gate refuses the caller
     withheld: set[str] = field(default_factory=set)  # stored addresses past a source's bound
     label_hidden: set[str] = field(default_factory=set)  # those the label condition hides
     homes: dict[str, str] = field(default_factory=dict)  # namespace -> its one live mirror
@@ -199,7 +206,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return w.lines.get(ns, [ns])
 
     async def below(org: str, ns: str) -> list[str]:
-        return [ns, TEAM]
+        return [ns, *w.under]
+
+    async def readable_among(org: str, nss: Any, *, unverified: str) -> list[str]:
+        return [ns for ns in nss if ns not in w.unread]
 
     async def grants_on(org: str, places: list[str]) -> list[tuple[str, str, int]]:
         w.grant_reads += 1
@@ -307,6 +317,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(labels, "repoint_items", repoint_items)
     monkeypatch.setattr(labels, "repoint_left", repoint_left)
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
+    monkeypatch.setattr(authz, "readable_among", readable_among)
     monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: True)
     monkeypatch.setattr(governance_journal, "record", record)
     monkeypatch.setattr(sources, "handle_knowledge_source_remove", remove)
@@ -429,6 +440,100 @@ def test_a_kept_registration_keeps_its_readers_and_an_offer_opens_it(world: Worl
     [offer] = out.offers
     assert offer.subject == "person:cy"
     assert [(o.namespace, o.name, o.items) for o in offer.opens] == [(TEAM, "wiki", 2)]
+
+
+def test_an_offer_opens_no_source_of_a_collection_its_caller_does_not_read(world: World) -> None:
+    """Fails when the dry run lists, under an offered grant, a source of a collection under
+    the survivor's that the gate refuses its caller, counts that source's items, or says
+    the grant opens more sources than listed on its account."""
+    world.under.append(OPS)
+    world.rows[(OPS, "notes")] = _src(OPS, "notes", tenant_key="notion:ws2")
+    world.held[f"source:notes@{OPS}"] = {"n1"}
+    world.unread.add(OPS)
+    [offer] = _call().offers
+    assert (offer.opens, offer.opens_truncated) == ([], False)
+    assert ("held_items", f"source:notes@{OPS}") not in world.reads
+    world.unread.clear()  # the same source, in a collection the caller reads
+    [offer] = _call().offers
+    assert [(o.namespace, o.name, o.items) for o in offer.opens] == [(OPS, "notes", 1)]
+
+
+def test_an_offer_opens_only_a_source_every_reader_of_its_namespace_reads(world: World) -> None:
+    """Fails when the dry run lists, under an offered grant, a source read per item or a
+    person's connected one, or counts its copies: a grant opens of them only what each
+    item's list admits, and their count is a figure a namespace's admin is not shown."""
+    drive = _src(TEAM, "drive", kind="gdrive", tenant_key="gdrive:d1", access="observed")
+    # A person's connected source is stored mirrored: its copies live in the mirror too.
+    mine = _src(
+        TEAM,
+        "mine",
+        tenant_key="notion:ws3",
+        access="mirrored",
+        credential_mode="connected",
+        owner_subject="ann",
+    )
+    world.rows[(TEAM, "drive")], world.rows[(TEAM, "mine")] = drive, mine
+    world.held[f"source-id:{drive.source_id}@{MIRROR}"] = {"d1", "d2"}
+    world.held[f"source-id:{mine.source_id}@{MIRROR}"] = {"m1"}
+    world.rows[(TEAM, "notes")] = _src(TEAM, "notes", tenant_key="notion:ws2")
+    world.held[f"source:notes@{TEAM}"] = {"n1", "n2", "n3"}
+    [offer] = _call().offers
+    assert [(o.namespace, o.name, o.items) for o in offer.opens] == [(TEAM, "notes", 3)]
+    counted = {tag for read, tag in world.reads if read == "held_items"}
+    assert counted.isdisjoint({f"source-id:{s.source_id}@{MIRROR}" for s in (drive, mine)})
+
+
+@pytest.mark.parametrize(("listable", "truncated"), [(20, False), (21, True)])
+def test_an_offer_bounds_and_counts_only_the_sources_it_may_list(
+    world: World, listable: int, truncated: bool
+) -> None:
+    """Fails when a source the offer leaves out, one of a collection its caller does not
+    read or one read per item, takes one of its 20 rows or counts toward
+    `opens_truncated`, or when a 21st source it may list does not set the flag: both
+    sources left out sort before every one listed."""
+    world.under.append(OPS)
+    world.unread.add(OPS)
+    world.rows[(OPS, "notes")] = _src(OPS, "notes", tenant_key="notion:ws2")
+    world.rows[(TEAM, "drive")] = _src(
+        TEAM, "drive", kind="gdrive", tenant_key="gdrive:d1", access="observed"
+    )
+    names = [f"s{n:02d}" for n in range(listable)]
+    for name in names:
+        world.rows[(TEAM, name)] = _src(TEAM, name, tenant_key=f"notion:{name}")
+        world.held[f"source:{name}@{TEAM}"] = {"a"}
+    [offer] = _call().offers
+    assert offer.opens_truncated is truncated
+    assert [(o.namespace, o.name, o.items) for o in offer.opens] == [
+        (TEAM, name, 1) for name in names[:20]
+    ]
+
+
+def test_an_offer_asks_viewer_on_each_namespace_and_notes_one_it_could_not_verify(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the dry run asks another role than viewer on a namespace holding a
+    source an offered grant opens, lists a source of a namespace whose grant could not be
+    verified, or answers without `identity: source_opens_unverified` in `degraded`."""
+    world.under.append(OPS)
+    world.rows[(OPS, "notes")] = _src(OPS, "notes", tenant_key="notion:ws2")
+    world.rows[(TEAM, "notes")] = _src(TEAM, "notes", tenant_key="notion:ws3")
+    world.held[f"source:notes@{TEAM}"] = {"n1"}
+    asked: list[tuple[str, Role]] = []
+
+    async def row_reach(org: str, ns: str, role: Role = Role.VIEWER) -> bool | None:
+        asked.append((ns, role))
+        return None if ns == OPS else True
+
+    monkeypatch.setattr(authz, "readable_among", _READABLE_AMONG)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    degradations.begin()
+    out = _call()
+    [offer] = out.offers
+    assert sorted(asked) == [(OPS, Role.VIEWER), (TEAM, Role.VIEWER)]
+    assert [(o.namespace, o.name, o.items) for o in offer.opens] == [(TEAM, "notes", 1)]
+    assert degradations.on_response(out.model_dump())["degraded"] == [
+        "identity: source_opens_unverified"
+    ]
 
 
 def test_a_per_item_copy_names_only_the_items_its_list_admits(world: World) -> None:

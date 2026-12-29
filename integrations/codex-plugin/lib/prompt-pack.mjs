@@ -1,7 +1,7 @@
 // Pure helpers for the loom-prompt-pack UserPromptSubmit hook (unit-tested).
 //
-// One bounded lookup per qualifying prompt: typed names use the corresponding
-// code operation; concepts use search. Render pointers, respect abstention and
+// Typed names use the corresponding code operation. A traceback comparison
+// reads two named definitions under one deadline. Render pointers, respect abstention and
 // confidence, hold each unit of a search answer to the place test on its own,
 // send one pointer for a range and the ranges inside it, and deduplicate only
 // within this response so later edits stay visible.
@@ -164,6 +164,52 @@ const IDENTIFIER = /^[A-Za-z_]\w*(?:(?:::|\.)[A-Za-z_]\w*)*$/;
 const validName = (name, token) =>
   typeof name === "string" && name.length <= 256 && IDENTIFIER.test(name) && redactSecrets(name, token) === name;
 
+const TRACE_REPLY_CHARS = 4096;
+const EXCEPTION = /^([A-Z]\w{0,63})\((["'])([^"'\\`\r\n]{1,160})\2\)$/u;
+const TRACE_FILE =
+  /^(?:which|what) (?:single |one )?(?:python |source )?file (?:matches(?: (?:that|this|the) (?:physical |reported |traceback )?line(?: number)?)?|(?:has|contains) (?:that|the) raise (?:at|on) (?:that|the) (?:reported |physical )?line)(?:,? (?:counting|including) blank lines(?: from the top of the file)?)?\?$/i;
+
+// Preserve the literal's whitespace. An unsupported comparison must never
+// fall through to a search that sends the traceback as its query.
+function tracebackLookup(prompt, token) {
+  // Preserve ordinary definitions, callers and debugging questions. Only
+  // comparisons can take the two-name route or need its refusal.
+  const compare =
+    /\b(?:(?:candidates|functions)\s*(?:are\b|:)|which\s+(?:one\s+)?of)\s*\S+\s+(?:and|or)\s+\S/iu.test(prompt) ||
+    (/\S\s+or\s+\S/iu.test(prompt) &&
+      /\b(?:either|which|whether|raised|candidates|came from|line\s+\d+)\b|#\d/iu.test(prompt));
+  if (!compare) return undefined;
+  if (!/\b(?:trace\s*back|stack\s*trace|backtrace)s?\b/i.test(prompt))
+    return /\bline\s+\d+\b/i.test(prompt) && /\b(?:raise[ds]?|throws?|threw|exception|[a-z]+Error)\b/i.test(prompt)
+      ? null
+      : undefined;
+  if (prompt.length > 768 || redactSecrets(prompt, token) !== prompt) return null;
+  const report =
+    /^(?:(?:a|the|my|our) )?(?:python )?(?:traceback|stack trace)(?: (?:says|reports|shows|points to))?:? (?:that )?([\s\S]+)\.\s+([^.]+\?)$/i.exec(
+      prompt,
+    );
+  if (!report || !TRACE_FILE.test(report[2])) return null;
+  const choices =
+    /^(.+)(?:\.\s+it (?:came from|comes from|could be(?: from)?|was) (?:either )?|(?:\.\s+| in )either )(\S+) or (\S+)$/i.exec(
+      report[1],
+    ) ?? /^(.+)\.\s+(?:the )?(?:possible )?(?:candidates|functions) are (\S+) and (\S+)$/i.exec(report[1]);
+  if (!choices) return null;
+  const first = /^line ([1-9]\d{0,8})(?: (?:raised|raises|threw|throws)|:) (.+)$/i.exec(choices[1]);
+  const last = /^(.+) (?:on|at) line ([1-9]\d{0,8})$/i.exec(choices[1]);
+  if (!first && !last) return null;
+  const literal = first ? first[2] : last[1];
+  const error = EXCEPTION.exec(literal.replace(/^`(.+)`$/, "$1").replace(/^raise +/, ""));
+  if (!error) return null;
+  const [name, other] = choices.slice(2).map((word) => word.replace(/^`(.+)`$/, "$1"));
+  if (name === other) return null;
+  for (const candidate of [name, other]) {
+    if (candidate === error[1] || candidate === error[3]) return null;
+    if (!/^[A-Za-z_]\w{0,127}$/.test(candidate) || !validName(candidate, token)) return null;
+  }
+  const traceback = { line: Number(first ? first[1] : last[2]), kind: error[1], message: error[3] };
+  return { op: "code.edit_context", compact: true, name, other, traceback };
+}
+
 // A path can name many definitions. Only treat a second sentence as
 // part of this lookup if it describes which steps to include.
 const DEFINITION_PATH =
@@ -204,9 +250,12 @@ const TEST_REQUEST =
 function compactLookup(prompt, query, token) {
   if (/```|~~~/u.test(prompt) || historyCue(prompt) || memoryRequested(query)) return null;
   // Answer instructions can reverse the requested order or limit the files.
-  const whole = oneLine(prompt);
-  const wrapper = /^<(question|task|issue|request|problem)> *([^<>]+?) *<\/\1>$/iu.exec(whole);
-  const chain = definitionPath(wrapper?.[2] ?? whole, token);
+  const whole = prompt.trim();
+  const wrapper = /^<(question|task|issue|request|problem)>([^<>]+)<\/\1>$/iu.exec(whole);
+  const question = wrapper?.[2].trim() ?? whole;
+  const traceback = tracebackLookup(question, token);
+  if (traceback !== undefined) return traceback;
+  const chain = definitionPath(oneLine(question), token);
   if (chain !== undefined) return chain;
   const flow = FLOW.exec(query);
   if (flow) {
@@ -313,6 +362,27 @@ export function lookupBody(repo, lookup, { topK = 3, token } = {}) {
     include_lessons: false,
     consumer: "claude-code-prompt-pack",
   };
+  if (lookup.traceback) {
+    if (
+      !lookup.compact ||
+      lookup.op !== "code.edit_context" ||
+      name === lookup.other ||
+      !validName(lookup.other, token)
+    )
+      return null;
+    // A single batch keeps both candidate lists together. A cut disqualifies
+    // the comparison, even if both numbered bodies survived.
+    return {
+      org: repo.org,
+      namespace: repo.namespace,
+      consumer: body.consumer,
+      include_lessons: false,
+      names: [name, lookup.other],
+      source_mode: "numbered",
+      include_related_source: false,
+      reply_chars: 2 * TRACE_REPLY_CHARS,
+    };
+  }
   if (localRead) return { ...body, source_mode: "local_read", token_budget: 600, include_related_source: false };
   if (lookup.op === "code.edit_context" && lookup.compact && validName(lookup.flowTo, token))
     return {
@@ -1079,6 +1149,110 @@ function flowNames(symbol, token) {
     }
   }
   return forms;
+}
+
+// Check a narrow subset of Python. A continued statement or a multiline
+// string can make text that looks like a raise part of another expression.
+function physicalLines(unit, name) {
+  if (typeof unit.body !== "string" || unit.body.length > TRACE_REPLY_CHARS || /'''|"""/u.test(unit.body)) return null;
+  const lines = unit.body.replaceAll("\r\n", "\n").replace(/\n$/, "").split("\n");
+  if (lines.length !== unit.end_line - unit.start_line + 1 || lines.length < 2 || lines.length > 256) return null;
+  const closing = { "(": ")", "[": "]", "{": "}" };
+  let indent = "";
+  let statement = false;
+  for (const [i, numbered] of lines.entries()) {
+    const prefix = unit.start_line + i + "\t";
+    if (!numbered.startsWith(prefix) || numbered.length > 2048 || /[\r\f\v]/u.test(numbered)) return null;
+    const line = numbered.slice(prefix.length).replace(/[ \t]+$/u, "");
+    const code = line.replace(/"[^"\\]*"|'[^'\\]*'|#.*$/gu, "");
+    if (/['"\\]/u.test(code)) return null;
+    const stack = [];
+    for (const c of code) {
+      if (closing[c]) stack.push(closing[c]);
+      if (")]}".includes(c) && stack.pop() !== c) return null;
+    }
+    if (stack.length) return null;
+    if (!i) {
+      const opening = /^([ \t]*)(?:async +)?def +(\w+)[ \t]*\(.*\)(?: *-> *[^:]+)?: *$/u.exec(code);
+      if (!opening || opening[2] !== name) return null;
+      indent = opening[1];
+    } else if (code.trim()) {
+      if (
+        !line.startsWith(indent) ||
+        !/^[ \t]/.test(line.slice(indent.length)) ||
+        /^\s*(?:async\s+)?(?:def|class)\b/.test(code)
+      )
+        return null;
+      statement = true;
+    }
+    lines[i] = line;
+  }
+  return statement ? lines : null;
+}
+
+export function tracebackEvidence({ name, traceback }, reply, repo, token) {
+  const unit = reply?.definitions?.[0];
+  const state = reply?.as_of;
+  if (
+    !unit ||
+    !Array.isArray(reply.definitions) ||
+    reply.definitions.length !== 1 ||
+    reply.ambiguous ||
+    reply.candidates?.length ||
+    reply.resolved_by ||
+    reply.abstain ||
+    reply.partial ||
+    reply.truncated ||
+    reply.coverage?.complete === false ||
+    reply.set_changed ||
+    reply.degraded ||
+    reply.stale ||
+    reply.overlay ||
+    reply.epistemic === "partial" ||
+    reply.ignored_args?.length ||
+    reply.next_cursor ||
+    reply.cut != null ||
+    !repo.asOf ||
+    repo.status?.fetch_overdue ||
+    (repo.status?.git_head && repo.status.git_head !== repo.asOf) ||
+    state?.stale ||
+    state?.memo_stale ||
+    state?.page_stale ||
+    state?.page_fallback ||
+    state?.lag_commits ||
+    state?.failing_tiers?.length ||
+    (state?.status && state.status !== "fresh") ||
+    (state?.commit && state.commit !== repo.asOf) ||
+    (unit.indexed_commit && unit.indexed_commit !== repo.asOf) ||
+    (unit.namespace && unit.namespace !== repo.namespace) ||
+    unit.kind !== "symbol" ||
+    !["treesitter", "scip"].includes(unit.tier) ||
+    typeof unit.unit_id !== "string" ||
+    !unit.unit_id ||
+    unit.elided !== false ||
+    unit.truncated ||
+    (unit.granularity && unit.granularity !== "unit") ||
+    unit.next ||
+    typeof unit.path !== "string" ||
+    unit.path.length > 256 ||
+    !unit.path.endsWith(".py") ||
+    !Number.isSafeInteger(unit.start_line) ||
+    !Number.isSafeInteger(unit.end_line) ||
+    !LOCATION.test(unit.path + ":" + unit.start_line) ||
+    redactSecrets(unit.path, token) !== unit.path
+  )
+    return null;
+  const module = unit.path.slice(0, -3).replaceAll("/", ".");
+  const [qualified] = flowNames({ path: unit.path, name: unit.symbol }, token);
+  if (!qualified?.startsWith(module + "::") || !qualified.endsWith("::" + name)) return null;
+  const lines = physicalLines(unit, name);
+  if (!lines) return null;
+  const line = lines[traceback.line - unit.start_line] ?? "";
+  const literal = /^[ \t]+raise[ \t]+(.+)$/u.exec(line);
+  const error = literal && EXCEPTION.exec(literal[1]);
+  if (!error && /\braise\b/u.test(line)) return null;
+  const matches = error?.[1] === traceback.kind && error[3] === traceback.message;
+  return { id: unit.unit_id, path: unit.path, name, matches };
 }
 
 // A single call site does not identify all definitions. Check the
