@@ -18331,11 +18331,11 @@ def test_session_timeline_is_shown_to_its_owner_and_maintainers_only(
 
     # On a cell a web process files a refused call under no name until it has served the
     # org. Which process takes a connection is the kernel's choice, so many reads at once
-    # make it likely, not certain, that each has served one. A busy process refuses a read
-    # with 503, and it is sent again.
+    # make it likely, not certain, that each has served one. A busy server refuses a read
+    # with 429 or 503, and it is sent again.
     def answered() -> httpx.Response | None:
         r = _post(control_plane_url, admin, "code.repos", {"org": org})
-        return None if r.status_code == 503 else r
+        return None if r.status_code in (429, 503) else r
 
     with ThreadPoolExecutor(20) as pool:
         for read in [
