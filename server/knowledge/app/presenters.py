@@ -27,6 +27,7 @@ from typing import Any, Final, cast
 
 from server.auth import authz, reach, scim, sharing
 from server.auth.context import current_auth
+from server.auth.reader_identity import resolve_reader
 from server.auth.sessions import is_primary_session
 from server.core import request_work
 from server.core.ch import sequential_reads, set_query_tag
@@ -114,12 +115,17 @@ async def _person_reads(org: str, person: str, namespace: str) -> bool:
 async def still_presents(src: KnowledgeSource, row: store.PresenterRow) -> bool | None:
     """Whether the presenter of `row` may still be listed for the observed `src`, read
     with no request auth from the person's own state: provisioning does not refuse them
-    (`scim.refuses_subject`, the check a sign-in makes) and their own grants give them at
-    least viewer on the source's collection (`sharing.person_role`). False: the pass sets
-    them `stopped` and their account makes no request. None when a read failed: the pass
-    skips them and leaves their row, so their last listing ages past the bound."""
+    (`scim.refuses_subject`, the check a sign-in makes, asked of their verified addresses
+    too: a deactivation names an address, and a person's name can hold none) and their own
+    grants give them at least viewer on the source's collection (`sharing.person_role`).
+    False: the pass sets them `stopped` and their account makes no request. None when a
+    read failed: the pass skips them and leaves their row, so their last listing ages past
+    the bound. A person whose addresses do not resolve is asked by name alone; opening
+    their account then refuses them, which the pass records as a failed listing."""
     try:
-        if await scim.refuses_subject(row.person, org=src.org):
+        identity = await resolve_reader(src.org, row.person)
+        emails = tuple(sorted(identity.emails)) if identity is not None else ()
+        if await scim.refuses_subject(row.person, org=src.org, also=emails):
             return False
         role = await sharing.person_role(src.org, row.person, src.namespace)
     except Exception as e:  # noqa: BLE001 — an unread standing skips the presenter, closed

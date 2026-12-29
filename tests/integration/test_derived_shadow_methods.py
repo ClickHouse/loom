@@ -45,8 +45,8 @@ import pytest
 from server.auth import namespace_labels
 from server.core import ch, instances, label_scope
 from server.core.retention_stamps import STAMP_COLUMNS
+from server.core.vectors.index import budget, methods
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index import methods
 from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
 from server.knowledge.app import chunk_writes, shadow_clusters, shadow_copy
@@ -58,6 +58,7 @@ from server.settings import settings
 from tests.integration import _in_process
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
+from tests.unit._fleet import lowest_live
 
 pytestmark = pytest.mark.asyncio
 
@@ -155,19 +156,12 @@ async def serving(monkeypatch: pytest.MonkeyPatch, mint_test_token: Any) -> Asyn
     from server.transport import http as http_transport
     from server.transport.request_scope import HTTPApplication
 
-    async def fleet_state(_ch: Any, migration: int) -> bool | None:
-        return True  # this process sends no heartbeat
-
-    async def fleet_at_cached(migration: int) -> bool:
-        return True
-
     async def gate() -> str:
         return "closed"
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
-    monkeypatch.setattr(instances, "fleet_state", fleet_state)
-    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
     monkeypatch.setattr(run_reads, "gate", gate)
     # The loader boot installs, with the memory plane's writer rules; put back after.
     monkeypatch.setattr(label_scope, "_loader", None)
@@ -291,6 +285,19 @@ async def _shadow_copy_rows(s: Served) -> list[tuple[int, int]]:
     return sorted((int(r["set_id"]), int(r["label_set_id"])) for r in rows)
 
 
+async def copy_to_set_0(org: str, shadow: str, uri: str = "") -> None:
+    """A second copy row in set 0 for each chunk of `shadow`, or of its document `uri`, as a
+    build before derived shadows leaves one."""
+    columns = (*COPY_COLUMNS, *STAMP_COLUMNS)
+    set_0 = ", ".join("0" if c == "set_id" else c for c in columns)
+    await ch.get_client().execute(
+        f"INSERT INTO loom.chunk_ivf ({', '.join(columns)}) SELECT {set_0} FROM loom.chunk_ivf"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND ({uri:String} = '' OR source_uri = {uri:String})",
+        params={"org": org, "ns": shadow, "uri": uri},
+    )
+
+
 async def mark_filled(s: Served) -> None:
     """The target's row of its shadow's copy, `ready` for the serving model, as a fill
     whose walk sent no statement writes it: its walk's start stamped with its mark, since
@@ -385,13 +392,7 @@ async def test_a_shadows_set_0_rows_are_served_before_the_restamp_and_stamped_af
     stamped = await _shadow_copy_rows(s)
     client = ch.get_client()
     scope = {"org": s.org, "ns": s.c + SHADOW}
-    columns = (*COPY_COLUMNS, *STAMP_COLUMNS)
-    set_0 = ", ".join("0" if c == "set_id" else c for c in columns)
-    await client.execute(
-        f"INSERT INTO loom.chunk_ivf ({', '.join(columns)}) SELECT {set_0} FROM loom.chunk_ivf"
-        " WHERE org = {org:String} AND namespace = {ns:String}",
-        params=scope,
-    )
+    await copy_to_set_0(s.org, s.c + SHADOW)
     await client.execute(
         "DELETE FROM loom.chunk_ivf WHERE org = {org:String} AND namespace = {ns:String}"
         " AND set_id != 0",
@@ -511,6 +512,9 @@ async def build_shadow_clusters(org: str, target: str) -> list[str]:
     embedder = get_embedder()
     outcomes: list[str] = []
 
+    async def none_in_flight() -> budget.Flights:
+        return budget.Flights()
+
     async def ready() -> bool:
         rows = await index_state.read_slots(DOCUMENT_INDEX, list(shadow_clusters.SLOTS), org=org)
         env = shadow_clusters.Pass(
@@ -519,6 +523,7 @@ async def build_shadow_clusters(org: str, target: str) -> list[str]:
             slots={(str(r["org"]), str(r["namespace"]), str(r["slot"])): r for r in rows},
             states={},
             started=time.monotonic(),
+            flights=none_in_flight,
         )
         outcomes.append(await shadow_clusters.turn(env, org, target))
         return outcomes[-1] == vi.READY

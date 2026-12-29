@@ -2928,6 +2928,15 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["f" * 32],
         ch=c,  # type: ignore[arg-type]
     ),
+    # Which presenter sets of a page of observed copies name the reader: a copy is read,
+    # and a person's own copy is left to it, on this.
+    "presenter sets naming": lambda c: presenter_store.sets_naming(
+        "acme",
+        ["team.mirror"],
+        ["set-1"],
+        ["ada"],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The shared proven-query records a user erasure purges by their writer.
     "proven query rows": lambda c: steps_proven.proven_query_rows(
         "acme",
@@ -3268,7 +3277,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme", ["ada", "ada@example.com"], c
     ),
     # The whole entry list, as the ledger step of a user erasure asks for it.
-    "erased user's entry list": _entry_list,
+    "erased user's entry list": _sequential(_entry_list),
     # The list each user step that selects by a spelling, the census and the export's
     # receipts select by.
     "erased user's spellings": _users_spellings,
@@ -4690,6 +4699,8 @@ async def test_the_mirror_candidate_stream_keeps_the_condition_cache(
         discovery_reader=None,
         check=admits_none,
         discovery_keys=lambda: ["anyone"],
+        discovery_tags=lambda: [],
+        unpresented=lambda: [],
         failed=False,
         unread=False,
     )

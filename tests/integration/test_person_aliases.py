@@ -461,23 +461,23 @@ async def test_a_user_erasure_deletes_the_users_rows_of_the_postgres_head(
     assert gone not in await _spellings(org, "lee")
 
 
-async def test_a_user_erasure_leaves_another_persons_alias_at_an_email_it_only_typed(
+async def test_a_user_erasure_leaves_another_persons_alias_at_an_email_the_users_account_stores_unverified(
     served: tuple[Any, httpx.AsyncClient],
 ) -> None:
-    """mal signed up naming kim's alias as an email no provider vouched for: the claim check
-    never counted it as mal's, so mal's erasure deletes no alias of kim's."""
+    """mal's account stores the address of kim's alias unverified: the claim check does not
+    count it as mal's, so mal's erasure deletes no alias of kim's."""
     from server.erasure.app import saga_steps
 
     ch, _ = served
     org, domain, _ = await _people(ch, "alias-erasure-typed")
-    typed = f"kim@else-{domain}"
-    await _account(ch, org, "mal", typed, password_hash="argon2-hash")
-    await _proved(org, "kim", typed)
+    stored = f"kim@else-{domain}"
+    await _account(ch, org, "mal", stored, password_hash="argon2-hash")
+    await _proved(org, "kim", stored)
     step = "pg_person_aliases.delete" if pg.enabled() else "person_aliases.delete"
     assert await dict(saga_steps.USER_STEPS)[step](org, "mal") == 0
     with own_write_reads():
         left = await alias_rows.own(org, ["kim"])
-    assert [(r.address, r.state) for r in left] == [(typed, alias_rows.VERIFIED)]
+    assert [(r.address, r.state) for r in left] == [(stored, alias_rows.VERIFIED)]
 
 
 # -- an alias that ties nobody ---------------------------------------------------------------

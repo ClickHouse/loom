@@ -189,9 +189,11 @@ USERS_SCOPE_TEXT = (
     "active users; add it to the meeting store app"
 )
 AUDIENCE_CHANGE_TEXT = (
-    "config.audience cannot change on a source: remove the source and add it again with the "
-    "other audience. The new source writes every meeting again where that audience reads "
-    "it, and the removed source's copies retire with it."
+    "config.audience cannot change on a recording source: remove the source and add it again "
+    "with the other audience. The new source writes again only the meetings within its "
+    "backfill_days that the meeting store still holds, and the removed source's copies retire "
+    "with it. Decisions a person confirmed, pinned or edited from those copies stay where they "
+    "are, so after a narrowing the namespace still reads them until a writer deletes them."
 )
 
 

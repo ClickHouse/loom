@@ -315,7 +315,7 @@ def test_restore_attaches_each_file_from_a_staging_table(
     audit = [c for c in client.commands if "audit_log" in c]
     staging = "`drill`.`_restore_0a1b2c3d_audit_log`"
     assert audit == [
-        f"CREATE TABLE {staging} AS `drill`.`audit_log`",
+        f"CREATE TABLE IF NOT EXISTS {staging} AS `drill`.`audit_log`",
         f"SYSTEM STOP MERGES {staging}",
         f"ALTER TABLE `drill`.`audit_log` ATTACH PARTITION ALL FROM {staging}",
         f"DROP TABLE IF EXISTS {staging} SYNC",
@@ -335,7 +335,11 @@ def test_restore_creates_the_database_and_tables_from_the_backup(
     assert _restore(monkeypatch, client, ["--in-dir", str(b)]) == 0
     assert client.commands[0].startswith(f"CREATE TABLE {LOCK} ")
     assert client.commands[1] == "CREATE DATABASE IF NOT EXISTS `drill`"
-    creates = [c for c in client.commands[2:] if c.startswith("CREATE TABLE IF NOT EXISTS")]
+    creates = [
+        c
+        for c in client.commands[2:]
+        if c.startswith("CREATE TABLE IF NOT EXISTS") and "_restore_" not in c
+    ]
     assert len(creates) == len(SCHEMA)
     assert creates[0].startswith("CREATE TABLE IF NOT EXISTS `drill`.`audit_log` (")
     assert all("loom." not in c for c in creates)
@@ -467,13 +471,13 @@ def test_a_replicated_tables_staging_copy_is_local() -> None:
     )
     out = staging_tables.staging_engine_ddl(ddl, "`drill`.`_restore_t`")
     assert out == (
-        "CREATE TABLE `drill`.`_restore_t` (`k` UInt32, `ver` UInt64) ENGINE = "
+        "CREATE TABLE IF NOT EXISTS `drill`.`_restore_t` (`k` UInt32, `ver` UInt64) ENGINE = "
         "ReplacingMergeTree(ver) ORDER BY k"
     )
     plain = "ReplicatedMergeTree('/p/{uuid}', '{replica}') ORDER BY k"
     assert staging_tables.staging_engine_ddl(
         f"CREATE TABLE d.t (k UInt8) ENGINE = {plain}", "s"
-    ) == ("CREATE TABLE s (k UInt8) ENGINE = MergeTree() ORDER BY k")
+    ) == ("CREATE TABLE IF NOT EXISTS s (k UInt8) ENGINE = MergeTree() ORDER BY k")
     assert staging_tables.staging_engine_ddl(ddl.replace("Replicated", ""), "s") is None
 
 
@@ -487,8 +491,8 @@ def test_the_restore_stages_a_replicated_table_locally_unless_the_database_is_re
     )
     staging = "`drill`.`_restore_0a1b2c3d_memory`"
     for db_engine, want in (
-        ("Atomic", f"CREATE TABLE {staging} (`v` String) ENGINE = MergeTree()"),
-        ("Replicated", f"CREATE TABLE {staging} AS `drill`.`memory`"),
+        ("Atomic", f"CREATE TABLE IF NOT EXISTS {staging} (`v` String) ENGINE = MergeTree()"),
+        ("Replicated", f"CREATE TABLE IF NOT EXISTS {staging} AS `drill`.`memory`"),
     ):
         client = RestoreClient(_empty())
         client.engines = {"memory": (db_engine, ddl)}

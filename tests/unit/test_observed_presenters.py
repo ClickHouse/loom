@@ -32,7 +32,8 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, reach, scim, sharing
+from server.auth import authz, reach, scim, scim_people, sharing
+from server.auth.reader_identity import ReaderIdentity
 from server.core import request_work
 from server.core.ch import sequential_reads_active
 from server.core.errors import LoomServerError
@@ -569,10 +570,14 @@ def _standing(
     *,
     refused: bool | Exception = False,
     role: Role | None | Exception = Role.VIEWER,
+    emails: frozenset[str] | None = frozenset({"ada@example.com"}),
+    decides: Any = None,
+    person: str = PERSON,
 ) -> tuple[bool | None, list[tuple[str, ...]]]:
-    """`still_presents` for PERSON's row, run as the listing pass runs it, with no request
+    """`still_presents` for `person`'s row, run as the listing pass runs it, with no request
     auth: a read of the caller's auth or of the caller's reach fails the test. Its answer,
-    and each read it made."""
+    and each read it made. `emails` are the person's verified addresses, None when they did
+    not resolve; `decides` answers for provisioning in place of `refused`."""
     asked: list[tuple[str, ...]] = []
 
     async def _refuses(subject: str, *, org: str, **_: Any) -> bool:
@@ -590,7 +595,11 @@ def _standing(
     def _caller(*_: Any, **__: Any) -> Any:
         raise AssertionError("the listing pass binds no request auth")
 
-    monkeypatch.setattr(scim, "refuses_subject", _refuses)
+    async def _resolved(org: str, subject: str) -> ReaderIdentity | None:
+        return None if emails is None else ReaderIdentity(subject, emails, frozenset())
+
+    monkeypatch.setattr(app, "resolve_reader", _resolved)
+    monkeypatch.setattr(scim, "refuses_subject", decides or _refuses)
     monkeypatch.setattr(sharing, "person_role", _role)
     monkeypatch.setattr(app, "current_auth", _caller)
     monkeypatch.setattr(authz, "row_in_scope", _caller)
@@ -599,7 +608,7 @@ def _standing(
         ORG,
         "support",
         SID,
-        PERSON,
+        person,
         connection_id="conn-1",
         consented_at=datetime(2026, 12, 1, tzinfo=UTC),
         notice_version=observed.NOTICE_VERSION,
@@ -622,6 +631,34 @@ def test_a_deactivated_presenter_no_longer_presents_and_no_role_is_read(
 ) -> None:
     found, asked = _standing(monkeypatch, refused=True)
     assert found is False and asked == [("provisioning", ORG, PERSON)]
+
+
+def test_a_presenter_named_without_an_address_stops_when_theirs_is_deactivated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the pass asks provisioning by the person's name alone: a deployment that
+    does not require provisioning reads a deactivation by address, and this name has none."""
+    monkeypatch.setattr(scim_people, "requires_provisioning", lambda: False)
+
+    async def _deactivated(email: str, org: str) -> bool:
+        return email == "ada@example.com"
+
+    monkeypatch.setattr(scim, "remembered_deactivated", _deactivated)
+    decides = scim_people.refuses_subject
+    assert _standing(monkeypatch, decides=decides, person="ada")[0] is False
+    other = frozenset({"grace@example.com"})
+    assert _standing(monkeypatch, decides=decides, person="ada", emails=other)[0] is True
+
+
+@pytest.mark.parametrize("emails", [None, frozenset()], ids=["unresolved", "none verified"])
+def test_a_presenter_with_no_address_read_is_asked_by_name(
+    monkeypatch: pytest.MonkeyPatch, emails: frozenset[str] | None
+) -> None:
+    """The name and the role decide; the account of an unresolved person is refused when the
+    pass opens it (`connected_accounts._standing`)."""
+    assert _standing(monkeypatch, emails=emails)[0] is True
+    assert _standing(monkeypatch, emails=emails, refused=True)[0] is False
+    assert _standing(monkeypatch, emails=emails, role=None)[0] is False
 
 
 def test_a_presenter_whose_grant_was_revoked_no_longer_presents(

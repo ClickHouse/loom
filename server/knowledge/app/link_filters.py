@@ -339,7 +339,8 @@ def _candidates(
     mirrors of the sources registered there that the reader's plan binds and the source
     filter keeps, None when it keeps none. The read of mirrors takes those sources'
     `source-id:` tags and, outside the Postgres authority, the stored keys that may admit
-    the reader, as a mirror's discovery statements take them."""
+    the reader or the tags of the observed sources it presents to, whose copies store no
+    key, as a mirror's discovery statements take them."""
     searched = store.CandidateFilter(
         namespaces=tuple(sorted(set(namespaces))),
         source_homes=selection.homes if selection is not None else (),
@@ -361,6 +362,7 @@ def _candidates(
         namespaces=tuple(sorted({mirror for mirror, _ in bound})),
         source_tags=tuple(sorted({tag for _, tag in bound})),
         access_keys=None if pg.enabled() else tuple(scope.plan.discovery_keys()),
+        observed_tags=tuple(scope.plan.discovery_tags()),
     )
 
 

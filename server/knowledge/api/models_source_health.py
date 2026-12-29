@@ -1,7 +1,7 @@
-"""Wire models of `knowledge.source.list_org`: every document source of an org and every
-live registration with recent legs, in the namespaces the caller's org-wide scope reads,
-as the dashboard's Health → Sources lists them (docs/features/knowledge.md, Every
-source's health)."""
+"""Wire models of `knowledge.source.list_org`: every document source of an org, every
+live registration with recent legs and every registration of an upstream another one
+also reads, in the namespaces the caller's org-wide scope reads, as the dashboard's
+Health → Sources lists them (docs/features/knowledge.md, Every source's health)."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from server.knowledge.api.models_sources import (
     DependencyHoldOut,
     FailedCountsOut,
     KnowledgeSourceDisabled,
+    KnowledgeSourceRegistration,
     ProbeOut,
 )
 from server.knowledge.domain.source_containers import CONTAINER_NAME_MAX
@@ -30,6 +31,8 @@ from server.knowledge.domain.source_containers import CONTAINER_NAME_MAX
 LIST_ORG_PAGE_MAX = 200  # not a setting: a wire bound clients validate against
 # The most kinds one call filters by.
 LIST_ORG_KINDS_MAX = 16  # not a setting: a wire bound clients validate against
+# Who reads a registration's copies: every reader of its namespace, or each copy's readers.
+CopiesRead = Literal["namespace", "mirrored", "observed"]
 
 
 class SourceListOrgInput(BaseModel):
@@ -37,12 +40,15 @@ class SourceListOrgInput(BaseModel):
 
     It lists the namespaces you read. A synced row is a document source's sync state, last
     sync, bound and upstream rate; a live row is a live registration's breaker and its
-    outcomes over the last day."""
+    outcomes over the last day; a duplicates row is a registration of an upstream another
+    registration of the org also reads, with the others."""
 
     org: str = Field(min_length=1, max_length=128)
     # synced: the document sources; live: the live registrations with a leg in the last
-    # 24 hours or a breaker change in the last 7 days.
-    rows: Literal["synced", "live"] = "synced"
+    # 24 hours or a breaker change in the last 7 days; duplicates: the registrations of an
+    # upstream tenant that another registration also reads, which
+    # knowledge.source.consolidate merges into one.
+    rows: Literal["synced", "live", "duplicates"] = "synced"
     # Rows a page holds, at most 200.
     page_size: int = Field(default=50, ge=1, le=LIST_ORG_PAGE_MAX)
     # The cursor of the answer's `next`; it reads back only for the same org, rows and
@@ -65,8 +71,10 @@ class SourceListOrgInput(BaseModel):
 
     @model_validator(mode="after")
     def _filters_synced_rows(self) -> Self:
-        if self.rows == "live" and (self.states or self.kinds):
-            raise ValueError("states and kinds filter the synced rows; rows=live takes neither")
+        if self.rows != "synced" and (self.states or self.kinds):
+            raise ValueError(
+                f"states and kinds filter the synced rows; rows={self.rows} takes neither"
+            )
         return self
 
 
@@ -146,7 +154,7 @@ class OrgSourceRow(BaseModel):
     lagging_container: str = Field(
         default="",
         max_length=CONTAINER_NAME_MAX,
-        description="The channel, project or repository past the row's bound longest, as "
+        description="The channel, project, repository or board past the row's bound longest, as "
         "knowledge.source.list's `sync.lagging_container` names it, a Linear project by its "
         "id; empty when none is, and for a source whose containers the namespace's readers "
         "are not shown.",
@@ -183,11 +191,47 @@ class OrgLiveRow(BaseModel):
     org_cap: int = 0
 
 
+class OrgDuplicateOther(KnowledgeSourceRegistration):
+    """Another registration of a duplicate's tenant, in a namespace you read."""
+
+    # Why an administrator keeps it beside the others; '' for none.
+    duplicate_reason: str = ""
+
+
+class OrgDuplicateRow(BaseModel):
+    """A registration of an upstream tenant that another active registration of the org
+    also reads, each holding its own credential and storing its own copies."""
+
+    # The namespace the source is registered in.
+    namespace: str
+    # The source's name, unique in its namespace.
+    name: str
+    # What it reads, as knowledge.source.list names it: notion or linear.
+    kind: str
+    # The upstream tenant the registrations read, `<kind>:<tenant id>`: the rows of one
+    # tenant are duplicates of one another.
+    tenant: str
+    # Who reads its copies: namespace (every reader of the namespace), or mirrored or
+    # observed (each copy's readers, in the namespace's mirror).
+    access: CopiesRead
+    # Why an administrator keeps it beside the others (knowledge.source.update's
+    # `duplicate_reason`, or a consolidation's `keep_reason`); '' for none.
+    duplicate_reason: str = ""
+    # The other registrations of its tenant in the namespaces you read, by namespace and
+    # name, each with its reason.
+    others: list[OrgDuplicateOther] = Field(default_factory=list)
+    # The other registrations of its tenant in namespaces you do not read.
+    hidden: int = Field(default=0, ge=0)
+
+
 class SourceListOrgOutput(Envelope):
     # The document sources, by namespace and name (rows=synced).
     sources: list[OrgSourceRow] = Field(default_factory=list)
     # The live registrations, by namespace and name (rows=live).
     live: list[OrgLiveRow] = Field(default_factory=list)
+    # The registrations an upstream tenant has more than one of, by namespace and name
+    # (rows=duplicates).
+    duplicates: list[OrgDuplicateRow] = Field(default_factory=list)
     # The call that reads the next page; null on the last.
     next: NextCall | None = None
     totals: OrgSourceTotals | None = Field(

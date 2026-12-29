@@ -465,6 +465,58 @@ async def source_decisions(org: str, namespace: str, source_name: str) -> Source
     return SourceTally(unfrozen=unfrozen, frozen=frozen)
 
 
+async def repoint_edges(
+    org: str, mapping: Mapping[DocRef, DocRef], *, source_name: str, pass_id: str
+) -> int:
+    """For each served edge citing a document of `mapping`, an edge of the same decision
+    at the document it maps to, a copy of the same item another source keeps: its revision
+    that document's, its source `source_name`, and `pass_id` naming the change that moved
+    it, so the decision's provenance says why it cites the new copy. A decision already
+    citing the new copy keeps its edge there, so a call again writes nothing twice. The
+    old edge stays until its document goes, whose removal then keeps the decision as one
+    with a live document elsewhere (`_live_elsewhere`). Returns the edges written."""
+    by_ns: dict[str, list[str]] = defaultdict(list)
+    for doc_ns, uri in mapping:
+        by_ns[doc_ns].append(uri)
+    cited: list[LineageEdge] = []
+    for doc_ns, uris in sorted(by_ns.items()):
+        found = await store.edges_of_documents(org, doc_ns, uris)
+        cited += [e for e in found if e.state in _SERVED_EDGES]
+    if not cited:
+        return 0
+    held = await store.edges_of_decisions(org, list({e.key for e in cited}))
+    targets: dict[str, set[str]] = defaultdict(set)
+    for e in cited:
+        new_ns, new_uri = mapping[e.address]
+        targets[new_ns].add(new_uri)
+    heads: dict[DocRef, HeadFacts] = {}
+    for doc_ns, wanted in sorted(targets.items()):
+        found_heads = await document_state.head_facts(org, doc_ns, wanted)
+        heads.update(((doc_ns, uri), f) for uri, f in found_heads.items())
+    fresh: dict[tuple[MemoryKey, DocRef], LineageEdge] = {}
+    for e in cited:
+        ref = mapping[e.address]
+        head = heads.get(ref)
+        if head is None or head.deleted or stored_at(held.get(e.key, ()), ref) is not None:
+            continue
+        fresh.setdefault(
+            (e.key, ref),
+            replace(
+                e,
+                doc_namespace=ref[0],
+                source_uri=ref[1],
+                doc_revision=head.revision,
+                source_name=source_name,
+                pass_id=pass_id,
+                doc_user_id=head.user_id,
+                changed_at=None,
+                version=0,
+            ),
+        )
+    await store.write_edges(list(fresh.values()))
+    return len(fresh)
+
+
 MARK_PAGE: Final = 10_000  # not a setting: the edges one read of a source's edges answers
 
 

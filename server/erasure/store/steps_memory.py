@@ -293,8 +293,6 @@ _EVENT_REFS_SCRUB = (
     f"args = mapApply((k, v) -> (k, if(k IN ({_ARGS_SCRUB_IN}) AND v != '', "
     f"'{ERASED}', v)), args)"
 )
-# One UPDATE: the identity column and what the row pointed at.
-EVENTS_SCRUB_MUTATION = f"UPDATE user_id = '{ERASED}', {_EVENT_REFS_SCRUB}"
 # The entries that hold a user by value, on the request side and the result side.
 _ARGS_USER = frozenset({"subject", "read_user_id"})
 ARGS_USER_KEYS: tuple[str, ...] = tuple(

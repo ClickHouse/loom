@@ -64,6 +64,9 @@ class _Plan:
     def discovery_keys(self) -> list[str]:
         return ReadPlan.discovery_keys(self)  # type: ignore[arg-type]
 
+    def discovery_tags(self) -> list[str]:
+        return []
+
     async def admits(self, sets: list[tuple[str, str, str]]) -> frozenset[tuple[str, str, str]]:
         self.asked.append(list(sets))
         if self.fail_on_admits and len(self.asked) > self.answered_first:
