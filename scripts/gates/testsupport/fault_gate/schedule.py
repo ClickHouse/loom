@@ -46,10 +46,10 @@ LEAKAGE_CLICKHOUSE_ALONE = (
     "test_finding_confirm_hidden_record_answers_as_missing",
 )
 # The preload's minutes for 100,000 memories and 20,000 chunks on a runner's four CPUs, under
-# ClickHouse alone, where it took 21, and under the Postgres authority, where the calls are
-# smaller and it took 27.
-PRELOAD_MIN = 25
-PRELOAD_PG_MIN = 35
+# ClickHouse alone, where it took 20 to 27, and under the Postgres authority, where the calls are
+# smaller and it took 27, and 32 beside the content shards.
+PRELOAD_MIN = 35
+PRELOAD_PG_MIN = 40
 
 
 class Preload(NamedTuple):
@@ -67,8 +67,8 @@ PRELOAD = Preload(calls=4, entries=500)
 PRELOAD_PG = Preload(calls=2, entries=100)
 PRELOAD_HOSTED = Preload(calls=8, entries=50)
 # An oracle of the replicated profiles: on a runner it reads back the preload's 5,000
-# documents, one a call, in half of its 11 minutes, or 16 under the Postgres authority.
-ORACLE_MIN = 19
+# documents, one a call, in half of its time, which was 11 to 19 minutes.
+ORACLE_MIN = 25
 # A worker pass deadline the org stop wait can wait out within F4.
 MAX_DEADLINE_S = 900.0
 # The lease TTL's floor (catalog: supervisor_lease_ttl_s ge=24); two terms are 48 s.
@@ -472,10 +472,10 @@ def _f5(victim: int, *, after: str) -> Phase:
     process group (under the Postgres authority, during a delivery pass, which a burst gives
     rows to deliver). The phase ends once a running server holds the lease, since F6 stops its
     holder. Its budget holds the wait for the pass, two boots and the lease's term; on a
-    runner, beside the writers, a boot takes about 80 s under the Postgres authority."""
+    runner, beside the writers, a boot takes about 80 s, and the phase took 6 minutes."""
     return Phase(
         "F5",
-        9 if after else 4,
+        9,
         (
             Step("bulk_burst", 0),
             Step("kill_web_worker", 5, opens="F5.web", args={"worker": victim}),
