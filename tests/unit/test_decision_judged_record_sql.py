@@ -4,10 +4,11 @@ active record when it holds one at the key, else the first by writer, and of one
 racing records the newest; a superseded record is never the one. The record `_active` takes
 from a reader's own read (`decision_sample._preferred`) is the same one for a reader who
 reads every record, and another one or none, which `mined_on_items` then drops, for a
-reader who does not read the judged record. Each key's rows are shaped so that the pick
-changes when the order loses the key it pins, in the statement or in `_preferred`; the
-last key, the record id, only in `_preferred`, as the statement reads a tie in sort-key
-order whether it orders by the id or not."""
+reader who does not read the judged record. The rows pin the extractor-first, writer
+(through `user_id`) and version keys of both orders, and `_preferred`'s record id: the
+pick changes when an order loses one of them. The statement's `identity_agent`,
+`session_id` and record-id terms have no row here; its text pins them
+(`test_decision_strata_report.py`)."""
 
 from __future__ import annotations
 
