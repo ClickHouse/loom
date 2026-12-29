@@ -349,8 +349,9 @@ async def _list_of(
     account may not share), from a read of them now (`_permissions`). `unread` for a file
     removed or in the trash. A file whose read gives no list reads as one with none
     (`unread`, or a connected source's owner alone) until a later read of its list, and
-    `listless` gathers it: one such file stops no other, and one whose read keeps failing
-    does not stop the feed."""
+    `listless` gathers it: one such file stops no other, and one whose read keeps answering
+    a 5xx or a list the store refuses does not stop the feed (a read with no answer does, at
+    any age)."""
     if change.file is None:
         return access_list.UNREAD
     if "permissions" in change.file:

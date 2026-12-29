@@ -3,12 +3,13 @@
 the plan reads feed rows only under the Postgres authority and fails closed when it cannot;
 the drain moves its row only past pages the writer acknowledged; Drive's change list as a
 feed, with inline permissions, a per-file list the store refuses failing closed for its file
-alone and noted, and a per-file read a later try may pass leaving the page for the next turn
-while the feed is drained within half its bound, and past that failing closed for its file
-alone; every mirror turn takes a cursor before its list reads, a cycle's listing row carries
-the cursor of the turn that started it, a wrap and a held-back listing included, and the
-drain gets half of what is left; and the table's place in namespace erasure, org deletion
-and the Postgres census."""
+alone and noted, a per-file read with no answer leaving the page for the next turn at any
+age, and a 5xx leaving it while the feed is drained within half its bound, and past that
+asked once more after the pace and failing closed for its file alone on a second 5xx; every
+mirror turn takes a cursor before its list reads, a cycle's listing row carries the cursor
+of the turn that started it, a wrap and a held-back listing included, and the drain gets
+half of what is left; and the table's place in namespace erasure, org deletion and the
+Postgres census."""
 
 from __future__ import annotations
 
@@ -755,12 +756,16 @@ async def test_past_half_the_bound_a_5xx_is_asked_once_more_after_the_pace(
 ) -> None:
     anyone = [{"type": "anyone", "role": "reader"}]
     read = AsyncMock(side_effect=[UNAVAILABLE, anyone])
-    monkeypatch.setattr(gdrive, "file_permissions", read)
-    slept: list[float] = []
+    events: list[str] = []
+
+    async def file_permissions(token: Any, file_id: str) -> Any:
+        events.append("read")
+        return await read(token, file_id)
 
     async def sleep(s: float) -> None:
-        slept.append(s)
+        events.append(f"sleep {s}")
 
+    monkeypatch.setattr(gdrive, "file_permissions", file_permissions)
     monkeypatch.setattr(app.asyncio, "sleep", sleep)
     seen: list[Any] = []
 
@@ -773,7 +778,8 @@ async def test_past_half_the_bound_a_5xx_is_asked_once_more_after_the_pace(
     found = await app._list_of(_drive(), "tok", _change(), reads, listless, may_wait=False)
     # The second answer is the file's list: one blip does not darken it for a cycle.
     assert found == BOBS and seen == [anyone] and listless == set()
-    assert read.await_count == 2 and slept == [0.25, 0.25]
+    # The pace comes between the two asks, and once more after the file as for any read.
+    assert events == ["read", "sleep 0.25", "read", "sleep 0.25"]
 
 
 async def test_a_removed_file_reads_unread_with_no_read(monkeypatch: pytest.MonkeyPatch) -> None:
