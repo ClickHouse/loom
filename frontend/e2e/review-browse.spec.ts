@@ -454,6 +454,7 @@ for (const scenario of [
   "key reused",
   "unnamed writer",
   "empty key",
+  "blank owner",
   "Graph",
   "restored writer",
   "restored original",
@@ -471,8 +472,8 @@ for (const scenario of [
       memory_id: "copy",
       memory_key: "dispatch-note",
       agent: "desk",
-      user_id: "staff",
-      session_id: "a",
+      user_id: scenario === "blank owner" ? "" : "staff",
+      session_id: scenario === "blank owner" ? "" : "a",
       status: "duplicate",
       value: "See the dispatch guide.",
       canonical_key: key,
@@ -525,7 +526,10 @@ for (const scenario of [
       if (body.memory_key === key) opened.push(String(body.agent));
       if (restoredAfterOpen && body.agent === "rebound")
         return r.fulfill({ json: memoryDetail(key, { ...original, agent: body.agent, value: other }) });
-      if (body.memory_key === copy.memory_key) return r.fulfill({ json: memoryDetail(copy.memory_key, copy) });
+      if (body.memory_key === copy.memory_key) {
+        const row = scenario === "blank owner" ? { ...copy, user_id: "-", session_id: "-" } : copy;
+        return r.fulfill({ json: memoryDetail(copy.memory_key, row) });
+      }
       const exact =
         body.namespace === NAMESPACE &&
         body.memory_key === key &&
@@ -609,6 +613,15 @@ for (const scenario of [
     else await expect(drawer.getByText(original.value, { exact: true })).toBeVisible();
     if (replaced) expect(historyKeys).not.toContain(key);
     if (scenario === "two writers") await expect.poll(() => historyKeys).toContain(key);
+    if (scenario === "empty key") {
+      await drawer.getByRole("button", { name: "More actions", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Runs that read this" }).click();
+      await expect(page).toHaveURL(/\/runs\?/);
+      await page.goBack();
+      await expect(page).toHaveURL(/\/admin\/review_queue\?/);
+      await expect(drawer.getByText(original.value, { exact: true })).toBeVisible({ timeout: 3500 });
+      expect(opened).toEqual([original.agent, original.agent]);
+    }
     if (graph) await expect(page).toHaveURL(/\/graph\?/);
     await expect(drawer.getByText(other, { exact: true })).toHaveCount(0);
   });

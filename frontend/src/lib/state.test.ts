@@ -546,6 +546,67 @@ describe("the object a page shows is in its URL", () => {
     expect(useStore.getState().inspectedOwner).toBeNull();
   });
 
+  it("keeps explicit blank owners separate from omitted owners on a review link", () => {
+    setLocation("/memories");
+    const link = { agent: "", memoryId: "copy", exact: true };
+    useStore.getState().inspect("guide", { ...link, userId: "", sessionId: "" });
+    expect(useStore.getState().inspectedOwner).toEqual({ user_id: "-", session_id: "-" });
+    useStore.getState().inspect("guide", link);
+    expect(useStore.getState().inspectedOwner).toBeNull();
+  });
+
+  it.each(["Back", "reload"])("keeps a blank key and the original of an exact copy on %s", async (how) => {
+    setLocation("/memories?namespace=team");
+    const listedOriginal = { memoryId: "original", memoryKey: "guide", agent: "" };
+    useStore.getState().inspect("", {
+      agent: "desk",
+      userId: "staff",
+      sessionId: "shift",
+      memoryId: "copy",
+      exact: true,
+      listedOriginal,
+    });
+    if (how === "Back") {
+      useStore.getState().navigate("graph");
+      await step("back", "memories");
+    } else {
+      useStore.setState({ inspectedMemoryKey: null, inspectedAgent: "", inspectedScope: null, inspectedOwner: null });
+      useStore.getState().bootView("memories");
+    }
+    expect(new URLSearchParams(location.search).get("memory")).toBe("");
+    expect(useStore.getState()).toMatchObject({
+      inspectedMemoryKey: "",
+      inspectedAgent: "desk",
+      inspectedOwner: { user_id: "staff", session_id: "shift" },
+      inspectedScope: { memoryId: "copy", exact: true, listedOriginal },
+    });
+    useStore.getState().inspect(null);
+    expect(new URLSearchParams(location.search).has("memory")).toBe(false);
+    expect(useStore.getState().inspectedScope).toBeNull();
+  });
+
+  it("drops the blank key, its ID and versions when the namespace changes", () => {
+    setLocation("/memories?namespace=team");
+    useStore.getState().inspect("", { agent: "bot", memoryId: "ref", exact: true, versions: ["1", "2"] });
+    useStore.getState().setIdentity({ ...identity, namespace: "elsewhere" });
+    expect(useStore.getState()).toMatchObject({
+      inspectedMemoryKey: null,
+      inspectedAgent: "",
+      inspectedScope: null,
+      inspectedCompare: null,
+    });
+    expect(new URLSearchParams(location.search).has("memory")).toBe(false);
+    useStore.getState().bootView("memories");
+    expect(useStore.getState().inspectedScope).toBeNull();
+  });
+
+  it("keeps a bare blank key without an ID out of an exact inspection", () => {
+    setLocation("/memories?memory=");
+    useStore.getState().bootView("memories");
+    expect(useStore.getState().inspectedScope).toBeNull();
+    expect(useStore.getState().inspectedOwner).toBeNull();
+  });
+
   it("a deep link opens what it names on boot: the memory, the document, the thread", () => {
     setLocation("/memories?memory=api%2Frate-limit");
     useStore.getState().bootView("memories");
