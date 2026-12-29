@@ -879,7 +879,7 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await K.mark_docs_superseded(ORG, NS, {"doc://a": 5}, when=_DT, ch=ch)
     await K.retire_versions(ORG, NS, [("doc://a", 5)], embedding_models=["m"], when=_DT, ch=ch)
-    # An embedding rebuild's publication: every retirement written again under its label.
+    # An embedding rebuild's snapshot and publication: every retirement again under its label.
     await K.carry_retirements("m2", ch=ch)
     await K.delete_versions(ORG, NS, [("doc://a", 5)], ch=ch)
     await D.get_many_by_uris(ORG, NS, ["doc://a"], include_superseded=f, ch=ch)

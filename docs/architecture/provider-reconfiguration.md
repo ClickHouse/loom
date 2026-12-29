@@ -64,7 +64,9 @@ build's rebuild writes no retirement under its target's label
 publishes the coded copy of document vectors empty, where this one reads every
 namespace's vectors. A transition saved during that rollout waits for its end. An
 acknowledgement recorded before such a replica started stands, so that replica can run
-the steps left, over the retirements the rebuild's snapshot step wrote.
+the steps left: over the retirements the rebuild's snapshot step wrote once this build
+ran that step, and with none carried where that replica runs the snapshot step and the
+publication itself.
 
 On [Loom Lite](loom-lite.md#process-model) chDB holds the data directory exclusively.
 Only the current process can write to its engine. The transition and the health
@@ -407,11 +409,13 @@ all carry the target's label, and a read matches a retirement by the label of
 the rows it reads, so a version retired before the rebuild reads as retired
 after it. The rebuild's snapshot step writes the same rows first: no version is
 retired from the drain to publication, so a replica of a build before migration
-520 that starts after every process acknowledged, and runs the steps left,
+520 that starts after this build ran the snapshot step, and runs the steps left,
 publishes chunk rows whose retirements are under their label. The table replaces
 on its key: a resumed publication sends the insert again and leaves one row a
-version and label. A publication that fails after the insert leaves retirement
-rows under a label no chunk row carries, which no read matches. Migration
+version and label. A rebuild that fails or is discarded after its snapshot step
+leaves the retirement rows under the target's label. No read matches them while
+no chunk row carries that label; where chunk rows already carry it, a version
+another label retired reads as retired from the snapshot step on. Migration
 `520_chunk_retirements_under_chunk_labels.sql` writes, under each label the
 chunk rows hold, the retirements whose rows are under a label no chunk row
 holds. A label that a chunk row of any org holds is left out whole, and the

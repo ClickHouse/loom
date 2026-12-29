@@ -3393,7 +3393,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ),
     ),
     "retired version purge candidates": _retired_purge_candidates,
-    # An embedding rebuild's publication: the retirements it writes again under its label.
+    # An embedding rebuild's snapshot and publication: the retirements written under its label.
     "retirements carried to a label": lambda c: chunk_store.carry_retirements("m2", ch=c),  # type: ignore[arg-type]
     "old tombstone purge page": _tombstone_purge_page,
     "document purge hold check": _purge_hold_check,

@@ -1699,17 +1699,21 @@ rebuild writes each retirement again under that label before it publishes
   of this release takes no part in a model change while an older one serves: it neither
   drains for it nor runs its steps, so a change saved during the rollout waits, its
   model work held, until the last older replica stops. Start no replica of the previous
-  release while a change is pending: it can run the steps this release leaves, and
-  publishes the retirements carried only where this release began the rebuild. Where the
-  previous release does begin a rebuild after the migration ran, between `loom migrate`
-  and the first replica of this release, after a rollback of every replica or by taking
-  a pending change over before this release began its rebuild, keep every retirement
-  row before the change is saved
+  release while a change is pending: it can run the steps this release leaves. A rebuild
+  carries the retirements when this release takes its snapshot or publishes it, and
+  carries none when the previous release does both. Where a replica of the previous
+  release did start while a change is pending, stop it before the rebuild publishes:
+  this release goes on from the step the rebuild reached and carries when it publishes.
+  Where the previous release takes the snapshot and publishes with no replica of this
+  release serving, between `loom migrate` and the first replica of this release or after
+  a rollback of every replica, keep every retirement row before the change is saved
   (`loom settings set knowledge_retired_version_purge_seconds 0`), run the `INSERT` of
   the migration file again once the change has committed, with the database
-  `LOOM_CH_DATABASE` sets in place of `loom`, and then set the purge window back. The
-  table replaces on its key, so the statement adds the rows that are missing and may
-  run more than once.
+  `LOOM_CH_DATABASE` sets in place of `loom`, and then set the purge window back. Where
+  it published a change it took over, that setting is refused until the change commits:
+  set it and run the `INSERT` as soon as it has. A retirement row the purge deleted
+  first is not written again. The table replaces on its key, so the statement adds the
+  rows that are missing and may run more than once.
 
 ## Run reads
 
