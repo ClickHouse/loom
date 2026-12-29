@@ -16,7 +16,7 @@ import logging
 import re
 import threading
 from collections.abc import AsyncIterator, Iterator
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -814,13 +814,27 @@ async def test_a_pass_backs_up_each_shard_loom_backs_up_under_its_lease(look: _L
     assert look.failures == []
 
 
-async def test_a_shard_a_restore_runs_on_or_replaced_is_left_alone(look: _Look) -> None:
+async def test_a_shard_a_restore_runs_on_is_left_alone(look: _Look) -> None:
     look.restores = content_restores.Restores(skipped=frozenset({3}))
     assert await app.run() == app.Result(shards=1, started=1)
     assert look.leases == ["content-backup:1"]
     look.restores = content_restores.Restores(skipped=frozenset({1, 3}))
     assert await app.run() == app.Result()
     assert look.idle == 1
+
+
+async def test_a_shard_a_restore_replaced_is_left_alone(
+    look: _Look, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = _registry({1: "ours", 2: "cloud", 3: "ours"}, {"ours": "", "cloud": "svc-1"})
+    found.shards[3] = replace(found.shards[3], state=content_directory.REPLACED)
+
+    async def registry() -> content_directory._Registry:
+        return found
+
+    monkeypatch.setattr(content_directory, "registry", registry)
+    assert await app.run() == app.Result(shards=1, started=1)
+    assert look.leases == ["content-backup:1"]
 
 
 async def test_a_shard_restored_since_its_newest_backup_takes_one_at_once(look: _Look) -> None:
@@ -1029,6 +1043,21 @@ async def test_every_warehouse_holding_a_window_passes(checked: list[str]) -> No
     await app.check_at_boot()
 
 
+async def test_a_warehouse_whose_shards_a_restore_replaced_is_not_checked(
+    checked: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = _registry({7: "cloud-a", 8: "cloud-b"}, {"cloud-b": "svc-b", "cloud-a": "svc-a"})
+    found.shards[7] = replace(found.shards[7], state=content_directory.REPLACED)
+
+    async def registry() -> content_directory._Registry:
+        return found
+
+    monkeypatch.setattr(content_directory, "registry", registry)
+    # Its service can be gone: its configuration is not read.
+    assert await app.findings() == []
+    assert checked == ["svc-b"]
+
+
 async def test_a_warehouse_loom_backs_up_with_no_destination_refuses_the_boot(
     checked: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1145,7 +1174,7 @@ async def test_the_doctor_fails_on_a_shard_with_no_recent_complete_backup(
     monkeypatch.setattr(content_directory, "registry", registry)
     monkeypatch.setattr(store, "listed", listed)
     monkeypatch.setattr(app.datetimes, "utc_now", lambda: NOW)
-    # Shard 4, which a restore runs on or replaced, is no finding.
+    # Shard 4, which a restore runs on, is no finding.
     assert await app.findings() == [
         ("FAIL", "content shards 3, 6: no complete backup started in the last 48 h"),
     ]

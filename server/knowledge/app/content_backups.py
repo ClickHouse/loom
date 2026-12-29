@@ -95,20 +95,19 @@ def _window() -> timedelta:
 
 async def _registered() -> tuple[list[Shard], list[Warehouse]]:
     """The shards of the warehouses no ClickHouse Cloud service backs up by id, and the
-    registered warehouses by name."""
+    registered warehouses by name, leaving out the shards a restore replaced and a
+    warehouse that holds only such shards."""
     registry = await content_directory.registry()
-    warehouses = [registry.warehouses[name] for name in sorted(registry.warehouses)]
-    ours = [
-        s
-        for _, s in sorted(registry.shards.items())
-        if not registry.warehouses[s.warehouse].cloud_service
-    ]
+    shards = [s for _, s in sorted(registry.shards.items())]
+    serving = [s for s in shards if s.state != content_directory.REPLACED]
+    replaced = {s.warehouse for s in shards} - {s.warehouse for s in serving}
+    warehouses = [registry.warehouses[n] for n in sorted(registry.warehouses) if n not in replaced]
+    ours = [s for s in serving if not registry.warehouses[s.warehouse].cloud_service]
     return ours, warehouses
 
 
 async def _not_restoring(ours: list[Shard]) -> tuple[list[Shard], content_restores.Restores]:
-    """Of `ours`, the shards no restore runs on or restores into and none replaced, and the
-    restores read."""
+    """Of `ours`, the shards no restore runs on or restores into, and the restores read."""
     if not ours:
         return [], content_restores.Restores()
     found = await content_restores.restores()
@@ -140,7 +139,7 @@ async def run() -> Result:
 
 
 async def back_up(
-    shard: Shard, dest: backups.Destination, result: Result, restored: datetime | None = None
+    shard: Shard, dest: backups.Destination, result: Result, restored: datetime | None
 ) -> None:
     """One look at `shard`: start the backup its schedule calls for unless
     `content_backup_concurrency` others run on its service, delete the ones no restore in

@@ -9,6 +9,7 @@ tests/integration/test_content_restore_pg.py restores on ClickHouse and Postgres
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import uuid
 from collections.abc import AsyncIterator, Iterable
 from datetime import UTC, datetime, timedelta
@@ -186,6 +187,9 @@ def replayed(monkeypatch: pytest.MonkeyPatch) -> _Replay:
     monkeypatch.setattr(shard_writes, "head_rows_of", head_rows_of)
     monkeypatch.setattr(saga_steps, "folded_spellings", folded_spellings)
     monkeypatch.setattr(settings, "content_restore_page_rows", 2)
+    # The first two batches' payloads fill a page.
+    first, second = (len(log.payload) for log in seen.logs[0][:2])
+    monkeypatch.setattr(settings, "content_restore_page_bytes", first + second)
     return seen
 
 
@@ -193,7 +197,7 @@ async def test_a_replay_reads_and_inserts_a_page_at_a_time_in_log_order(
     replayed: _Replay,
 ) -> None:
     out = await restore._replay(object(), _run(), _entry(), [0, 1])  # type: ignore[arg-type]
-    # Two buckets share two rows a page; each page starts after the last row read.
+    # Two buckets share two rows a read; each read starts after the last row read.
     assert {p[2] for p in replayed.pages} == {1}
     assert (0, cb.head_version(1, 2), 1) in replayed.pages
     tables = [t for t, _ in replayed.inserted]
@@ -205,6 +209,23 @@ async def test_a_replay_reads_and_inserts_a_page_at_a_time_in_log_order(
     assert entries == ["old", "new"]
     assert (out.batches, out.unknown) == (4, 1)
     assert out.epochs == {0: 3, 1: 1}
+
+
+async def test_a_replay_page_holds_batches_up_to_their_logged_payload(
+    replayed: _Replay, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # One byte: each batch goes in on its own, in log order.
+    monkeypatch.setattr(settings, "content_restore_page_bytes", 1)
+    await restore._replay(object(), _run(), _entry(), [0, 1])  # type: ignore[arg-type]
+    tables = [t for t, _ in replayed.inserted]
+    assert tables == ["sync_entries", "segments", "sync_entries", "heads", "heads"]
+    # Every payload fits: one page, which inserts each entry's newest logged row alone.
+    replayed.inserted.clear()
+    monkeypatch.setattr(settings, "content_restore_page_bytes", 1 << 30)
+    await restore._replay(object(), _run(), _entry(), [0, 1])  # type: ignore[arg-type]
+    assert [t for t, _ in replayed.inserted] == ["segments", "heads", "sync_entries", "heads"]
+    entries = [r["value"] for t, rows in replayed.inserted if t == "sync_entries" for r in rows]
+    assert entries == ["new"]
 
 
 async def test_a_batch_of_unknown_outcome_is_read_against_erasures_from_a_margin_before(
@@ -363,10 +384,15 @@ async def test_a_resumed_run_restores_into_the_shard_it_registered(
     assert await restore._target_of(run, LOST, "new", "shard_5") == ("new", "shard_5")
     with pytest.raises(ShardRefused, match="registered shard 9 in new.shard_5"):
         await restore._target_of(run, LOST, "other", "")
-    # A first attempt takes what it is given, by default the lost shard's.
+    # A first attempt takes what it is given, on Cloud the lost shard's database only:
+    # the restored service holds every database of the old one under its own name.
     assert await restore._target_of(None, LOST, "new", "") == ("new", "shard_5")
+    assert await restore._target_of(None, LOST, "new", "shard_5") == ("new", "shard_5")
+    with pytest.raises(ShardRefused, match="own database shard_5: run it again without"):
+        await restore._target_of(None, LOST, "new", "shard_6")
     warehouses["registry"] = _registry([LOST])
     assert await restore._target_of(None, LOST, "", "") == ("old", "shard_5_r5")
+    assert await restore._target_of(None, LOST, "", "copy") == ("old", "copy")
 
 
 async def test_a_cloud_restore_drops_only_the_other_shards_it_brought(
@@ -405,6 +431,38 @@ async def test_a_cloud_restore_drops_only_the_other_shards_it_brought(
     assert warehouses["dropped"] == [("new", "shard_6")]
     # The namespaces it restores are fenced there, as on the lost shard.
     assert [[e.state for e in f] for f in fenced] == [["restoring"]]
+
+
+async def test_a_replaced_shard_is_not_restored_again(
+    warehouses: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    replaced = dataclasses.replace(LOST, state=content_directory.REPLACED)
+    warehouses["registry"] = _registry([replaced], old="svc-old", new="svc-new")
+
+    async def open_run(_shard: int, _org: str) -> store.Run | None:
+        return None
+
+    monkeypatch.setattr(store, "open_run", open_run)
+    with pytest.raises(ShardRefused, match="shard 5 was replaced by a restore already"):
+        await restore.restore_shard(5, "new")
+
+
+async def test_a_namespace_whose_row_is_gone_is_left_out_of_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kept, gone = _entry(), dataclasses.replace(_entry(), namespace="gone")
+
+    @contextlib.asynccontextmanager
+    async def writing() -> AsyncIterator[object]:
+        yield object()
+
+    async def start_restore(_w: Any, e: Entry) -> Entry | None:
+        # Its org was deleted after the run read the shard's namespaces.
+        return None if e.namespace == "gone" else e
+
+    monkeypatch.setattr(content_directory, "writing", writing)
+    monkeypatch.setattr(content_directory, "start_restore", start_restore)
+    assert await restore._start([kept, gone], _run()) == [kept]
 
 
 # -- one org ------------------------------------------------------------------------------
@@ -488,7 +546,8 @@ async def test_the_runs_mark_the_shards_backups_skip_and_when_each_was_restored(
 
     monkeypatch.setattr(pg, "fetch", fetch)
     found = await store.restores()
-    assert found.skipped == {1, 7, 4, 2}
+    # Shard 2 is `replaced` in the registry, which leaves it out of every pass.
+    assert found.skipped == {1, 7, 4}
     assert found.ended == {8: AT, 3: AT + SECOND}
 
 

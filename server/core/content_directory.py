@@ -66,6 +66,9 @@ STATES = ("active", "moving", "restoring", "dropping")
 # copied back.
 LEFT_OUT_STATES = frozenset({"restoring", "dropping"})
 SHARD_KINDS = ("pooled", "dedicated")
+# A shard a whole shard's restore replaced: no namespace is placed on it, and no pass, backup
+# or check reaches it again (`serving_shards`).
+REPLACED = "replaced"
 
 # The low bits of an id hold the cell's sequence; the cell's number sits above them.
 ID_BITS = 48
@@ -594,13 +597,18 @@ _ENTRY_COLUMNS = (
 )
 
 
-async def _row_for_update(conn: Any, org: str, namespace: str) -> Mapping[str, Any]:
+async def _locked_row(conn: Any, org: str, namespace: str) -> Mapping[str, Any] | None:
     row: Mapping[str, Any] | None = await conn.fetchrow(
         f"SELECT {_ENTRY_COLUMNS} FROM loom.content_namespaces "
         "WHERE org = $1 AND namespace = $2 FOR UPDATE",
         org,
         namespace,
     )
+    return row
+
+
+async def _row_for_update(conn: Any, org: str, namespace: str) -> Mapping[str, Any]:
+    row = await _locked_row(conn, org, namespace)
     if row is None:
         raise NamespaceNotPlaced("a content namespace has no directory row")
     return row
@@ -742,12 +750,15 @@ async def named_ns_ids(conn: Any, ns_ids: Collection[int]) -> set[int]:
     return {int(r["ns_id"]) for r in rows}
 
 
-async def start_restore(w: Writing, entry: Entry) -> Entry:
+async def start_restore(w: Writing, entry: Entry) -> Entry | None:
     """A namespace a restore takes out of reads and writes: `restoring`, from `active` or
     from the `restoring` an earlier attempt left, its state read under the row's lock.
     ShardRefused when it is in another state (a move or a drop runs on it) or no longer at
-    `entry`'s ids and generation. The row as written."""
-    row = await _row_for_update(w.conn, entry.org, entry.namespace)
+    `entry`'s ids and generation. The row as written, or None when the row is gone (its
+    org was deleted since the restore read it): the restore leaves it out."""
+    row = await _locked_row(w.conn, entry.org, entry.namespace)
+    if row is None:
+        return None
     state = str(row["state"])
     if state not in ("active", "restoring"):
         raise ShardRefused(f"namespace {entry.org}/{entry.namespace} is {state}: retry after it")
@@ -770,8 +781,13 @@ async def end_restore(
     """A restored namespace serves again: `active` at `generation`, the one its shards'
     `placement` rows now hold, and after a whole shard's restore its writer buckets on the
     `lost` shard held by shard `into`, the one the restore registered. ShardRefused when
-    the row is no longer `restoring` at `entry`'s ids and generation."""
-    row = await _row_for_update(w.conn, entry.org, entry.namespace)
+    the row is gone or no longer `restoring` at `entry`'s ids and generation."""
+    row = await _locked_row(w.conn, entry.org, entry.namespace)
+    if row is None:
+        raise ShardRefused(
+            f"namespace {entry.org}/{entry.namespace} was deleted while it was restored: "
+            "run the restore again"
+        )
     if (str(row["state"]), int(row["ns_id"]), int(row["generation"])) != (
         "restoring",
         entry.ns_id,
@@ -799,7 +815,8 @@ async def end_restore(
 
 async def set_shard_state(w: Writing, shard_id: int, state: str) -> None:
     """Set shard `shard_id` `closed`, so it takes no new namespace (a shard a restore
-    replaced, or registered and has not finished), or `active` again."""
+    restores, or registered and has not finished), `active` again, or `replaced` once a
+    restore moved its namespaces to the shard it registered (`REPLACED`)."""
     await w.conn.execute(
         "UPDATE loom.content_shards SET state = $2 WHERE shard = $1", shard_id, state
     )
@@ -1244,6 +1261,12 @@ async def registry() -> _Registry:
     )
     _registry.put("", read, generation=started)
     return read
+
+
+async def serving_shards() -> list[int]:
+    """Every registered shard a pass walks, in order: all but those a whole shard's restore
+    replaced, whose rows nothing reads again."""
+    return sorted(s.shard for s in (await registry()).shards.values() if s.state != REPLACED)
 
 
 async def _registered[T](find: Callable[[_Registry], T | None], missing: str) -> T:

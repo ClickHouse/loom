@@ -34,7 +34,9 @@ namespace it brought back is `active` again, so a run started again picks up the
    at, on the new shard after a whole shard's restore, and its leases go back.
 
 The shards a run restores or restores into are not backed up while it runs, and no backup
-of them that started before it ended is restored (`content_restores.restores`).
+of them that started before it ended is restored (`content_restores.restores`). A whole
+shard's run ends by setting the lost shard `replaced`, which no pass, backup or check
+reaches again (`content_directory.serving_shards`).
 """
 
 from __future__ import annotations
@@ -188,12 +190,13 @@ def _check_states(entries: Sequence[Entry]) -> None:
 
 async def _start(entries: Sequence[Entry], run: Run) -> list[Entry]:
     """The namespaces a run still restores: before it is fenced, `entries` set `restoring`,
-    each checked under its row's lock (`content_directory.start_restore`); after, those
-    still `restoring`."""
+    each checked under its row's lock (`content_directory.start_restore`), less those whose
+    row is gone; after, those still `restoring`."""
     if run.past("fenced"):
         return [e for e in entries if e.state == "restoring"]
     async with content_directory.writing() as w:
-        return [await content_directory.start_restore(w, e) for e in entries]
+        started = [await content_directory.start_restore(w, e) for e in entries]
+    return [e for e in started if e is not None]
 
 
 async def _fence(c: ch.ContentShardClient, entries: Sequence[Entry]) -> None:
@@ -362,28 +365,32 @@ async def _in_log_order(
 async def _replay(
     c: ch.ContentShardClient, run: Run, entry: Entry, buckets: Sequence[int]
 ) -> _Replayed:
-    """Replay `buckets`' batch logs since an hour before the backup started, a page at a
-    time (`content_restore_page_rows`), and write over each bucket's batches of unknown
-    outcome what a later user erasure would have, in the epoch its next holder starts
-    above. Only the head rows of those batches are kept past their page."""
+    """Replay `buckets`' batch logs since an hour before the backup started, and write
+    over each bucket's batches of unknown outcome what a later user erasure would have, in
+    the epoch its next holder starts above. The buckets share `content_restore_page_rows`
+    log rows a read, and the batches go in a page at a time, once their logged payloads
+    reach `content_restore_page_bytes`. Only the head rows of the batches of unknown
+    outcome are kept past their page."""
     cell = ch.get_client()
     since = run.backup_started_at - LOG_MARGIN
-    limit = settings.content_restore_page_rows
-    each = max(1, limit // max(1, len(buckets)))
+    each = max(1, settings.content_restore_page_rows // max(1, len(buckets)))
+    cap = settings.content_restore_page_bytes
     streams = {b: _logged(cell, entry, b, since, each) for b in buckets}
     out = _Replayed()
     tops = dict.fromkeys(buckets, 0)
     unknown: dict[int, list[content_replay.Batch]] = defaultdict(list)
     page: list[content_replay.Batch] = []
+    filled = 0
     async for bucket, batch in _in_log_order(streams):
         tops[bucket] = max(tops[bucket], content_replay.top_epoch([batch]))
         if not batch.recorded:
             heads = {"heads": batch.rows.get("heads", [])}
             unknown[bucket].append(dataclasses.replace(batch, rows=heads))
         page.append(batch)
-        if len(page) >= limit:
+        filled += batch.size
+        if filled >= cap:
             await _insert_page(c, entry, page, out)
-            page = []
+            page, filled = [], 0
     await _insert_page(c, entry, page, out)
     for bucket in buckets:
         held = await shard_writes.epochs(c, entry.org_id, entry.ns_id, bucket)
@@ -562,12 +569,14 @@ async def restore_shard(
     """Restore shard `shard_id` whole into database `database` of registered warehouse
     `warehouse`, from backup `backup`, and point its namespaces there. On a Cloud warehouse
     `warehouse` is the new service the operator restored the service backup `backup`
-    into, and `database` defaults to the lost shard's; otherwise the run restores the
+    into, and `database` can only be the lost shard's; otherwise the run restores the
     newest complete backup by default into `<database>_r<shard>` of `warehouse`, the lost
     shard's own by default. A run started again restores into the shard it registered."""
     ch.set_query_tag("content_restore")
     lost = await content_directory.get_shard(shard_id)
     run = await store.open_run(shard_id, "")
+    if run is None and lost.state == content_directory.REPLACED:
+        raise ShardRefused(f"shard {shard_id} was replaced by a restore already")
     warehouse, database = await _target_of(run, lost, warehouse, database)
     if run is None or not run.target:
         await _check_target(lost, warehouse, database)
@@ -599,6 +608,7 @@ async def restore_shard(
         await leases.close()
     async with content_directory.writing() as w:
         await content_directory.set_shard_state(w, run.target, "active")
+        await content_directory.set_shard_state(w, shard_id, content_directory.REPLACED)
     await store.finish(run, "done")
     report.target = run.target
     return report
@@ -609,8 +619,10 @@ async def _target_of(
 ) -> tuple[str, str]:
     """The warehouse and database a whole shard's run restores into: those of the shard an
     earlier attempt registered, which a `warehouse` or `database` naming another refuses;
-    else those given, by default the lost shard's warehouse, and its database on Cloud or
-    `<database>_r<shard>` elsewhere."""
+    else those given, by default the lost shard's warehouse and `<database>_r<shard>`. On
+    Cloud the restored service holds every database under its old name, so the database is
+    the lost shard's and another is refused: the run drops the lost warehouse's other
+    shards' databases there."""
     if run is not None and run.target:
         target = await content_directory.get_shard(run.target)
         if warehouse not in ("", target.warehouse) or database not in ("", target.database):
@@ -620,15 +632,21 @@ async def _target_of(
             )
         return target.warehouse, target.database
     old = await content_directory.get_warehouse(lost.warehouse)
-    default = lost.database if old.cloud_service else f"{lost.database}_r{lost.shard}"
-    return warehouse or lost.warehouse, database or default
+    if not old.cloud_service:
+        return warehouse or lost.warehouse, database or f"{lost.database}_r{lost.shard}"
+    if database not in ("", lost.database):
+        raise ShardRefused(
+            f"the restored service holds shard {lost.shard} in its own database "
+            f"{lost.database}: run it again without --database"
+        )
+    return warehouse or lost.warehouse, lost.database
 
 
 async def _check_target(lost: Shard, warehouse: str, database: str) -> None:
     """Refuse a whole shard's target before the run takes anything out of service. On
     ClickHouse Cloud, the operator's new service: a warehouse other than the lost one's,
-    holding no registered shard, whose restore has brought `database`. Elsewhere a
-    registered warehouse that does not hold `database` yet."""
+    holding no registered shard, whose restore has brought `database`, the lost shard's
+    (`_target_of`). Elsewhere a registered warehouse that does not hold `database` yet."""
     old = await content_directory.get_warehouse(lost.warehouse)
     admin = await content_directory.warehouse_client(warehouse)
     held = await store.databases(admin)

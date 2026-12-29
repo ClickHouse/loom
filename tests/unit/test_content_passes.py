@@ -21,7 +21,6 @@ from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -761,15 +760,15 @@ async def test_a_shard_whose_run_fails_is_named_and_the_others_compacted(
 ) -> None:
     seen: list[int] = []
 
-    async def registry() -> Any:
-        return SimpleNamespace(shards={5: None, 6: None, 8: None})
+    async def serving_shards() -> list[int]:
+        return [5, 6, 8]
 
     async def compact_shard(shard_id: int, result: cc.Result) -> None:
         seen.append(shard_id)
         if shard_id == 6:
             raise RuntimeError("unreachable")
 
-    monkeypatch.setattr(content_directory, "registry", registry)
+    monkeypatch.setattr(content_directory, "serving_shards", serving_shards)
     monkeypatch.setattr(cc, "compact_shard", compact_shard)
     result = await cc.run()
     assert seen == [5, 6, 8] and result.shards == 2 and result.failed == [6]

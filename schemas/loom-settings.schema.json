@@ -3596,12 +3596,18 @@
           "type": "integer",
           "description": "Vector candidates a search rescores by their int8 vectors at a time, after the union of the shards' candidates."
         },
+        "content_restore_page_bytes": {
+          "default": 67108864,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Logged payload bytes of the batches a content shard's restore holds before it inserts what the shard lacks of them. Beside these it holds the log rows read (content_restore_page_rows), one batch a writer bucket waiting for its turn and the heads of the batches whose outcome no record names; a parsed batch takes several times its payload. Read at each namespace; the default is an estimate."
+        },
         "content_restore_page_rows": {
-          "default": 1000,
+          "default": 100,
           "maximum": 100000,
           "minimum": 1,
           "type": "integer",
-          "description": "Batch log rows a content shard's restore holds at once while it replays a namespace (docs/architecture/content-shards.md#restore): each writer bucket reads its share a page at a time, and the replay inserts what this many batches lack before it reads on. Read at each namespace; the default is an estimate."
+          "description": "Batch log rows a content shard's restore reads at once while it replays a namespace (docs/architecture/content-shards.md#restore), shared by its writer buckets: each bucket holds its share until the batches in them are decided. One row is one batch, whose size no setting bounds. Read at each namespace; the default is an estimate."
         },
         "content_retrain_growth": {
           "default": 2.0,

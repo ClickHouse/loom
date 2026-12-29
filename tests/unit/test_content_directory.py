@@ -400,6 +400,19 @@ SHARDS = (
 )
 
 
+async def test_a_pass_walks_every_shard_but_one_a_restore_replaced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    states = {1: "active", 2: content_directory.REPLACED, 3: "closed"}
+    shards = {n: Shard(n, "pooled", "", "w1", f"db{n}", s, 1 << 30) for n, s in states.items()}
+
+    async def registry() -> content_directory._Registry:
+        return content_directory._Registry(0, 0.0, shards, {})
+
+    monkeypatch.setattr(content_directory, "registry", registry)
+    assert await content_directory.serving_shards() == [1, 3]
+
+
 async def test_place_takes_the_orgs_dedicated_shard_first() -> None:
     conn = _Conn(SHARDS)
     assert (await content_directory._pick(conn, "acme", None)).shard == 3

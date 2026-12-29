@@ -467,13 +467,13 @@ async def recount_now(c: ch.ContentShardClient, org_id: int, ns_id: int, run: st
 
 
 async def recount(shards: Sequence[int] | None = None) -> Result:
-    """One pass over `shards`, every registered content shard by default."""
+    """One pass over `shards`, every content shard no restore replaced by default."""
     result = Result()
     refused = await org_registry.work_refused()
     if refused is None:
         return result
     if shards is None:
-        shards = sorted((await content_directory.registry()).shards)
+        shards = await content_directory.serving_shards()
     marked: list[_Marked] = []
     for shard in shards:
         pass_context.check_stop()

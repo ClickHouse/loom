@@ -7,7 +7,7 @@ places elsewhere, and a run stopped midway comes back the same when started agai
 org's namespaces come back in place while another org's rows on the shard stay as they
 were; a batch whose outcome no record names is replayed, and a user erasure that may have
 missed it ends its versions again; a namespace a drop took after the run read it is
-refused."""
+refused, and one whose row was deleted since is left out."""
 
 from __future__ import annotations
 
@@ -290,8 +290,13 @@ async def test_a_whole_shard_comes_back_as_a_new_shard_with_every_acknowledged_w
                 [lost, report.target],
             )
         }
-        assert states == {lost: "closed", report.target: "active"}
+        assert states == {lost: content_directory.REPLACED, report.target: "active"}
         assert await _run_row(lost, "") == {"step": "done", "target": report.target}
+        # No pass reaches the lost shard again, nor another restore of it.
+        served_shards = await content_directory.serving_shards()
+        assert report.target in served_shards and lost not in served_shards
+        with pytest.raises(ShardRefused, match="replaced by a restore already"):
+            await content_restore.restore_shard(lost)
         # The term statistics are the new shard's, written whole before it served.
         page = await term_stats_store.namespace_page(
             new, entry.org_id, entry.ns_id, 0, content_term_stats.PAGE
@@ -478,9 +483,10 @@ async def test_a_run_stopped_midway_comes_back_the_same_when_started_again(
         assert await cw.submit(entry, [_write(entry, uri, text)]) == [None]
     tables = ("heads", "segments", "chunk_terms", "postings", "term_df")
     served = await _rows(await _client(entry), entry, tables)
-    # One logged batch a page; the run stops after its first page went in, and again at
-    # its recount once started again.
+    # One logged batch a read and a page; the run stops after its first page went in, and
+    # again at its recount once started again.
     monkeypatch.setattr(settings, "content_restore_page_rows", 1)
+    monkeypatch.setattr(settings, "content_restore_page_bytes", 1)
     insert_page = content_restore._insert_page
     recount_now = content_recount.recount_now
     stops = ["page", "recount"]
@@ -525,3 +531,21 @@ async def test_a_namespace_a_drop_took_after_the_run_read_it_is_refused(shards: 
         async with content_directory.writing() as w:
             await content_directory.start_restore(w, entry)
     assert await _state(entry) == "dropping"
+
+
+async def test_a_namespace_deleted_after_the_run_read_it_is_left_out(shards: Shards) -> None:
+    entry = await directory_cases.place(unique_org("cr-gone"), "docs", shards.pooled[0])
+    async with content_directory.writing() as w:
+        restoring = await content_directory.start_restore(w, entry)
+    assert restoring is not None and restoring.state == "restoring"
+    # Its org is deleted, and its directory row with it.
+    await pg.execute(
+        "DELETE FROM loom.content_namespaces WHERE org = $1 AND namespace = $2",
+        entry.org,
+        entry.namespace,
+    )
+    async with content_directory.writing() as w:
+        assert await content_directory.start_restore(w, entry) is None
+    with pytest.raises(ShardRefused, match="was deleted while it was restored: run the"):
+        async with content_directory.writing() as w:
+            await content_directory.end_restore(w, restoring, entry.generation + 2)

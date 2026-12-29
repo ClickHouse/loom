@@ -4120,11 +4120,17 @@ class KnowledgeSettings(BaseModel):
     # whose due backup waits or starts more than two hours after it fell due is reported.
     # Read at each look; the default is an estimate.
     content_backup_concurrency: Annotated[int, LIVE] = Field(default=2, ge=1, le=64)
-    # Batch log rows a content shard's restore holds at once while it replays a namespace
-    # (docs/architecture/content-shards.md#restore): each writer bucket reads its share a
-    # page at a time, and the replay inserts what this many batches lack before it reads
-    # on. Read at each namespace; the default is an estimate.
-    content_restore_page_rows: Annotated[int, LIVE] = Field(default=1000, ge=1, le=100_000)
+    # Batch log rows a content shard's restore reads at once while it replays a namespace
+    # (docs/architecture/content-shards.md#restore), shared by its writer buckets: each
+    # bucket holds its share until the batches in them are decided. One row is one batch,
+    # whose size no setting bounds. Read at each namespace; the default is an estimate.
+    content_restore_page_rows: Annotated[int, LIVE] = Field(default=100, ge=1, le=100_000)
+    # Logged payload bytes of the batches a content shard's restore holds before it inserts
+    # what the shard lacks of them. Beside these it holds the log rows read
+    # (content_restore_page_rows), one batch a writer bucket waiting for its turn and the
+    # heads of the batches whose outcome no record names; a parsed batch takes several
+    # times its payload. Read at each namespace; the default is an estimate.
+    content_restore_page_bytes: Annotated[int, LIVE] = Field(default=64 * 1024 * 1024, ge=1)
     # The ClickHouse Cloud API, which the backup configuration of each content warehouse's
     # Cloud service is read from.
     content_cloud_api_url: str = "https://api.clickhouse.cloud"

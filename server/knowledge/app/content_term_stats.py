@@ -189,15 +189,15 @@ async def refresh_namespace(
 
 
 async def refresh(shards: Sequence[int] | None = None) -> Result:
-    """One pass over `shards`, every registered content shard by default: rounds of turns,
-    each taking an even share of the time the pass has left. A shard whose turn failed sits
-    out the rest of the pass."""
+    """One pass over `shards`, every content shard no restore replaced by default: rounds
+    of turns, each taking an even share of the time the pass has left. A shard whose turn
+    failed sits out the rest of the pass."""
     result = Result()
     refused = await org_registry.work_refused()
     if refused is None:
         return result
     if shards is None:
-        shards = sorted((await content_directory.registry()).shards)
+        shards = await content_directory.serving_shards()
     pace = _Pace()
     turns = list(shards)
     failed = False

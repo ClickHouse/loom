@@ -133,10 +133,10 @@ def within() -> Iterator[None]:
 
 
 async def run(shards: Sequence[int] | None = None) -> Result:
-    """One pass over `shards`, every registered content shard by default."""
+    """One pass over `shards`, every content shard no restore replaced by default."""
     result = Result()
     if shards is None:
-        shards = sorted((await content_directory.registry()).shards)
+        shards = await content_directory.serving_shards()
     for shard_id in shards:
         pass_context.check_stop()
         try:

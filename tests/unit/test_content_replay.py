@@ -102,6 +102,7 @@ def test_a_closing_rows_withdrawn_heads_are_inserted() -> None:
     closing = _log(1, 1, replay.CLOSING, prev_landed=False, rows={"heads": withdrawn})
     found = replay.batches([_log(1, 1), closing])
     assert len(found) == 1 and found[0].rows["heads"][0]["state"] == cb.WITHDRAWN
+    assert found[0].size == len(closing.payload)
 
 
 def test_a_dead_writers_last_batch_is_replayed_with_its_outcome_unknown() -> None:
@@ -181,9 +182,12 @@ def test_a_logged_batch_comes_back_as_inserted() -> None:
         "segments": [_segment(DOC_A, hv)],
         "sync_entries": [{"org_id": 7, "ns_id": 9, "source_id": group, "entry": "x"}],
     }
-    found = replay.batches([_log(1, 1, rows=rows), _log(1, 1, replay.CLOSING)])
+    logged = _log(1, 1, rows=rows)
+    found = replay.batches([logged, _log(1, 1, replay.CLOSING)])
     assert found[0].rows["segments"][0]["doc_key"] == DOC_A
     assert found[0].rows["sync_entries"][0]["source_id"] == group
+    # A replay's page is measured by the logged payload.
+    assert found[0].size == len(logged.payload) > 0
 
 
 # -- what a restored table lacks ----------------------------------------------------------

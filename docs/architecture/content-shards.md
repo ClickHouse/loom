@@ -2150,8 +2150,9 @@ A whole shard restores into a new shard:
 
 1. The target is checked before anything leaves service (step 2). The shard is closed to
    new namespaces, then every namespace on it is set `restoring`, its state read under its
-   row's lock, so one a move or a drop took meanwhile is refused: reads leave it out and
-   name it in `coverage`, and a write answers 503 `namespace_restoring`. The run takes
+   row's lock, so one a move or a drop took meanwhile is refused and one whose row is gone
+   (its org deleted) is left out: reads leave it out and name it in `coverage`, and a
+   write answers 503 `namespace_restoring`. The run takes
    every writer lease of those namespaces at once,
    each handed over by its live holder or taken after the full wait
    ([leases](content-writers.md#leases)), then reads each bucket count again and takes the
@@ -2169,10 +2170,12 @@ A whole shard restores into a new shard:
    restores anew. On ClickHouse Cloud the operator restores the service backup into a new
    service, which `--warehouse` names (`--writer`, `--search` and `--cloud-service`
    register it): a warehouse other than the lost one's, holding no registered shard, whose
-   restore has brought the database. `--backup` names the service backup, whose start the
-   Cloud API gives, and the run drops the databases of the lost warehouse's other shards
-   the service brought along, but any a shard of the new warehouse is registered in. The
-   content migrations bring the database to this build's schema. Of this cell's
+   restore has brought the database. The service keeps every database's old name, so a
+   `--database` other than the lost shard's is refused. `--backup` names the service
+   backup, whose start the Cloud API gives, and the run drops the databases of the lost
+   warehouse's other shards the service brought along, but any a shard of the new
+   warehouse is registered in. The content migrations bring the database to this build's
+   schema. Of this cell's
    namespaces the backup holds, those the directory no longer places on the shard (an
    erased namespace's old id, a deleted org's, one moved away) have their rows deleted,
    and their `placement` rows stay `dropped` with their names cleared; an id no directory
@@ -2182,6 +2185,8 @@ A whole shard restores into a new shard:
    the `active` row the backup brought leave it alone until it serves. Another cell's rows
    stay as they are.
 3. Each namespace comes back on its own, smallest first, as below.
+4. The new shard takes new namespaces, and the lost one is `replaced`: no pass, backup or
+   check reaches it again, nor a run of `loom content restore` on it.
 
 One org of a shard restores in place while the shard's other orgs keep serving. Its
 namespaces are set `restoring` and fenced, and the run waits out the directory caches'
@@ -2197,14 +2202,17 @@ Each namespace, under its writer leases:
 
 - Each of its buckets' batch log rows since an hour before the backup started, a margin for
   the writers' clocks, are read in head order, a page at a time: the namespace's buckets
-  share `content_restore_page_rows` rows, and the replay inserts what that many batches
-  lack before it reads on, keeping only the versions it codes again and the heads of the
-  batches whose outcome no record names. The buckets' batches go in one order, by when each
-  was logged, a bucket's own in head order. A batch row is replayed when the bucket's next
-  row records that it reached its head insert, or when no row records its outcome: its
-  callers got no answer (`outcome_unknown`). One a record says did not land is skipped, so
-  a write answered with an error never appears, and so is one above its epoch's lowest
-  closing row. A closing row's `withdrawn` heads are inserted.
+  share `content_restore_page_rows` rows a read, and once the batches decided reach
+  `content_restore_page_bytes` of logged payload the replay inserts what they lack before it
+  reads on, keeping only the versions it codes again and the heads of the batches whose
+  outcome no record names. A batch has no size bound, so a page passes that by at most one
+  batch, and each bucket also holds the rows it read and one batch waiting for its turn. The
+  buckets' batches go in one order, by when each was logged, a bucket's own in head order. A
+  batch row is replayed when the bucket's next row records that it reached its head insert,
+  or when no row records its outcome: its callers got no answer (`outcome_unknown`). One a
+  record says did not land is skipped, so a write answered with an error never appears, and
+  so is one above its epoch's lowest closing row. A closing row's `withdrawn` heads are
+  inserted.
 - A backup copies the tables one at a time while writes go on, so a batch can be in some
   restored tables and not in others. The replay inserts only what a table lacks: on a
   MergeTree table (`segments`, `vectors`, `chunk_terms`, `postings`, `dataset_rows`) a row

@@ -151,12 +151,14 @@ class LogRow(Protocol):
 class Batch:
     """A logged batch a replay inserts: its head version, its rows by table as the batch
     inserted them (`term_df` left out), whether a record says it landed (False: its
-    outcome is unknown), and when its log row was written."""
+    outcome is unknown), when its log row was written, and the length of that row's
+    payload, which a replay's page is measured by."""
 
     head_version: int
     rows: Mapping[str, Sequence[Mapping[str, Any]]]
     recorded: bool = True
     written_at: datetime | None = None
+    size: int = 0
 
 
 def _order(row: LogRow) -> tuple[int, bool]:
@@ -178,7 +180,7 @@ def _record(row: LogRow, nxt: LogRow, nxt_past: bool) -> bool | None:
 
 def _batch(row: LogRow, recorded: bool) -> Batch:
     rows = {t: r for t, r in cb.rows_of(row.payload).items() if t not in NOT_REPLAYED}
-    return Batch(row.head_version, rows, recorded, row.written_at)
+    return Batch(row.head_version, rows, recorded, row.written_at, len(row.payload))
 
 
 class Reader:
@@ -206,7 +208,10 @@ class Reader:
                 self._lowest.setdefault(epoch, row.head_version)
                 withdrawn = cb.rows_of(row.payload).get("heads", [])
                 if withdrawn:
-                    out.append(Batch(row.head_version, {"heads": withdrawn}, True, row.written_at))
+                    heads = {"heads": withdrawn}
+                    out.append(
+                        Batch(row.head_version, heads, True, row.written_at, len(row.payload))
+                    )
             elif not past:
                 self._held = row
         return out

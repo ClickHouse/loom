@@ -119,8 +119,8 @@ async def set_target(conn: Any, run: Run, target: int) -> Run:
 class Restores:
     """What the restores of the cell's shards mean for their backups."""
 
-    # Shards an unfinished run restores or restores into, and those a whole shard's
-    # finished run replaced: none is backed up, and none is overdue.
+    # Shards an unfinished run restores or restores into: none is backed up, and none is
+    # overdue. A shard a whole shard's run replaced is `replaced` in the registry.
     skipped: frozenset[int] = frozenset()
     # When each shard's newest finished run ended, as the shard it restored in place or the
     # one it restored into: a backup of the shard that started before then lacks rows the
@@ -130,7 +130,7 @@ class Restores:
 
 async def restores() -> Restores:
     """Every run's mark on the backups (`Restores`)."""
-    rows = await pg.fetch("SELECT org, shard, target, step, ended_at FROM loom.content_restores")
+    rows = await pg.fetch("SELECT shard, target, step, ended_at FROM loom.content_restores")
     skipped: set[int] = set()
     ended: dict[int, datetime] = {}
     for r in rows:
@@ -138,8 +138,6 @@ async def restores() -> Restores:
         if r["step"] != "done":
             skipped |= {shard, target} - {0}
             continue
-        if not r["org"]:
-            skipped.add(shard)
         into = target or shard
         if into not in ended or r["ended_at"] > ended[into]:
             ended[into] = r["ended_at"]

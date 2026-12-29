@@ -18,4 +18,10 @@ CREATE TABLE IF NOT EXISTS loom.content_restores (
     PRIMARY KEY (org, run_id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS content_restores_open
-    ON loom.content_restores (shard, org) WHERE step <> 'done';
+    ON loom.content_restores (org, shard) WHERE step <> 'done';
+
+-- A content shard a whole-shard restore replaced is `replaced`: no namespace is placed on
+-- it, and no pass, backup or check reaches it again.
+ALTER TABLE loom.content_shards DROP CONSTRAINT IF EXISTS content_shards_state_check;
+ALTER TABLE loom.content_shards ADD CONSTRAINT content_shards_state_check
+    CHECK (state IN ('active', 'closed', 'replaced'));

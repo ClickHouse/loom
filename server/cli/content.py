@@ -55,8 +55,9 @@ def _add_content_parser(sub: Any) -> None:
     restore.add_argument(
         "--database",
         default="",
-        help="whole shard: the restored database's name; on ClickHouse Cloud the lost "
-        "shard's by default, otherwise <database>_r<shard>",
+        help="whole shard: the restored database's name, <database>_r<shard> by default; "
+        "on ClickHouse Cloud the restored service keeps the lost shard's, and no other is "
+        "taken",
     )
     restore.add_argument(
         "--writer",
