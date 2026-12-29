@@ -37,7 +37,7 @@ MEMORY_COPY_MIGRATION: Final = 469
 # centroids, so no set of `ivf` on memory's scope `derived` is accepted, no build
 # clusters a shadow and no search reads a shadow's clusters while one is live
 # (`instances.fleet_at`). tests/unit/test_memory_shadow_clusters.py ties it to the file.
-MEMORY_SHADOW_MIGRATION: Final = 515
+MEMORY_SHADOW_MIGRATION: Final = 516
 
 COPY_TABLE: Final = "loom.memory_ivf"
 CHUNK_COPY_TABLE: Final = "loom.memory_chunk_ivf"

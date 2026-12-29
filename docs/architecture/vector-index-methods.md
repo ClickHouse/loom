@@ -343,7 +343,7 @@ refuses, in this order, and writes nothing on a refusal:
 | 422    | `method_unavailable`                    | the class does not serve the method, or the set asks `hnsw` for an agent's conversations scope                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | 409    | `not_eligible`                          | the row would name `hnsw` or `ivf` and the namespace cannot take it now: for both, the namespace is an access mirror or a code store, or the memory budget cannot be read; for `hnsw` also, a ClickHouse replica runs a release Loom does not or its release cannot be read                                                                                                                                                                                                                                                                                                                                                                                                        |
 | 422    | `budget_exceeded`, `org_share_exceeded` | the change queues a graph or router whose loaded bytes pass the memory budget, or the org's share of it; one of no bytes passes a budget of `0` alone, where the sentence says indexes are switched off                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need, or for a write that queues a graph, below its index's migration (for code, conversations, entities, tracker and other, the one that creates their tables), for documents `ivf` on the scope `derived`, below the one from which every erasure drops a shadow's clusters (513), for memory `ivf` on the scope `derived`, below that one and the one from which every writer copies a shadow's memories and every erasure deletes their clusters (515), or for any write of a memory scope, below the one from which each scope builds apart, which is at or above the one that creates memory's coded copies (a write only) |
+| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need, or for a write that queues a graph, below its index's migration (for code, conversations, entities, tracker and other, the one that creates their tables), for documents `ivf` on the scope `derived`, below the one from which every erasure drops a shadow's clusters (513), for memory `ivf` on the scope `derived`, below that one and the one from which every writer copies a shadow's memories and every erasure deletes their clusters (516), or for any write of a memory scope, below the one from which each scope builds apart, which is at or above the one that creates memory's coded copies (a write only) |
 
 A budget sentence names the setting and the change's own need, never another org's
 graphs. A dry run (`dry_run: true`) takes the same refusals and writes nothing; it
@@ -641,7 +641,7 @@ serves that scan (`method_not_served`). A set of a scan queues no build
 (`methods.Switch.builds`): the scan serves at once. A set of `ivf` queues the build of
 the target's `build/documents/derived` or `build/memory/derived` row, and waits for every
 live process to run migration 513 (`vector_copy.SHADOW_CLUSTERS_MIGRATION`), and on
-memory 515 too (`vector_copy.MEMORY_SHADOW_MIGRATION`). With no graph the scope has no
+memory 516 too (`vector_copy.MEMORY_SHADOW_MIGRATION`). With no graph the scope has no
 fallback either: a set that names one is refused with `fallback_not_offered`, and its
 status carries none.
 
@@ -887,7 +887,7 @@ decides what it ranks.
 Otherwise the statement's scan serves (`filtered`): beside a namespace scanned, a shadow
 on a scan or building, a reader whose label sets of the shadow the loader could not
 read whole or who holds more than 1,024 of them, a reader of its own rows of a set it
-reads on those alone (`LabelScope.own_only`), or a process below migration 515. A copy
+reads on those alone (`LabelScope.own_only`), or a process below migration 516. A copy
 row carries no label column, so the copy cannot read such a reader's sets alone, and a
 read of every set would rank the nearest rows of sets the reader may not read. On a
 scope its scan serves, such a request names that reason as one a graph would not serve
@@ -902,7 +902,7 @@ writes neither, so a turn the erasure outlived does not write them into the dele
 The fill and the hourly look write their cursor after each stamp of a batch they copy,
 so a pass that ends early usually goes on from the last batch it copied.
 Nothing of it runs, and no set of `ivf` on the scope is accepted, while a process below
-migration 515 is live ([rolling upgrades](rolling-upgrades.md), rule 1049).
+migration 516 is live ([rolling upgrades](rolling-upgrades.md), rule 1051).
 
 ## The upgrade
 

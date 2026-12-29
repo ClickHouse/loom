@@ -26305,9 +26305,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_search_use_guidance.py` and `tests/unit/test_pin_keeps_source.py`
       check N's side; the mixed-version gate does not check this rule.
 
-1049. **A derived shadow's memory scope takes `ivf`, its memories copied by label set and
-      clustered within their label sets, once every live process runs migration 515**
-      (migration 515, a gate with no statement; no setting, no wire field added or
+1051. **A derived shadow's memory scope takes `ivf`, its memories copied by label set and
+      clustered within their label sets, once every live process runs migration 516**
+      (migration 516, a gate with no statement; no setting, no wire field added or
       removed). N takes a set of the memory scope `derived` and writes the target's
       `method/memory/derived` row; while it says `ivf`, every fact write of N copies a
       shadow's memories into `loom.memory_ivf`, each row in its memory's label set
@@ -26323,9 +26323,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       the centroids under the target, means of vectors it erased. N-1 scans a readable
       shadow's memories in the fact statement, so it serves the rows N serves, by a
       scan. So a set of `ivf` on the memory scope `derived` waits for every live process
-      to run 515 (`vector_copy.MEMORY_SHADOW_MIGRATION`), answering `rollout_incomplete`
+      to run 516 (`vector_copy.MEMORY_SHADOW_MIGRATION`), answering `rollout_incomplete`
       until then; N's index worker fills, trains, moves, serves and retires no shadow's
-      memory clusters while a process below 515 is live (`shadow_clusters.run_once` of
+      memory clusters while a process below 516 is live (`shadow_clusters.run_once` of
       the memory plane), and N's search reads no shadow's memory clusters then, reading
       the fact statement's scan (`filtered`). A rollback to N-1 after a shadow's
       memories were clustered needs a step first, before any N-1 process starts: set the
