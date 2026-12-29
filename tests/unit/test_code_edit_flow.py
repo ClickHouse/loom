@@ -914,6 +914,7 @@ async def test_flow_reads_a_parser_caller_beside_its_new_target(
     retained = flow._Read.retained
 
     async def meet(role: str) -> None:
+        assert ch.statement_settings("SELECT 1").get("readonly") == 2
         try:
             await together.wait()
             if role == failure:

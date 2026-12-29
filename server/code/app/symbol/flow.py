@@ -408,7 +408,8 @@ class _Read:
                 intermediate=kind == "calls",
             )
             if caller and fetched is not None and ch.pool_has_room(2):
-                _, fetched[caller] = await gather_pair_or_cancel(load, self.retained(caller))
+                with ch.stops_when_cut():
+                    _, fetched[caller] = await gather_pair_or_cancel(load, self.retained(caller))
             else:
                 await load
         if not self.aliases:
