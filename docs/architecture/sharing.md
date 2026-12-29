@@ -255,7 +255,11 @@ row; one that fails counts as off, is not kept, and is noted as a failed read of
 access check running (`request_work.note_unreadable`, which `fail_closed` reads), as a
 grant that cannot be read is, so a refusal it causes is the server's rather than a
 verified one. The gate reads each principal's grant map in a task of its own and carries
-such a note back to the check (`fail_closed.gather_noted`). A label removal rule decides
+such a note back to the check (`fail_closed.gather_noted`). `readers.holding`,
+`readers.people_holding` and `grants.collections_without_reader` read the stored row past
+the cache instead (`public_grants.enabled`) and raise 503 when it cannot be read, as they
+do for a grant that cannot be read: an unread switch taken as off would leave out holders
+and readers the stored grant may still serve. A label removal rule decides
 nothing on it: the org facts it reads refuse with `LabelStateUnavailable`
 (`namespace_labels._grant_primitives`), so a read whose label scope holds removal entries,
 a write whose label is derived from its evidence, a declassify by lapsed entries, a label
@@ -277,8 +281,10 @@ The listings and journal records that read grants as stored (`grants.list`, a re
 `audience_grants`, a label setting's preview, a move's journal record) still show a public
 grant while the switch is off: they say what is stored, which the switch serves again, and
 an admin's edit of a repository's list keeps the `public` it holds rather than dropping it.
-`org.public_grants` counts those grants through `grant_cache.held_map` and
-`repo_audience.public_namespaces`, which read past the switch and decide no access.
+`org.public_grants` counts those grants as stored, past the switch and deciding no access:
+the collections whose stored live grants name `public` (`grant_cache.stored_map`) and the
+repositories whose stored audience grants name it (`repo_audience.stored_rows`), a
+restricted repository's too, though it serves none.
 
 The switch is off by default because a public grant is the one grant that reaches people
 outside the org: an org decides once, as an org, that its content may leave it before any

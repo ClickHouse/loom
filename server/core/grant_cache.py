@@ -249,7 +249,7 @@ async def grant_map(org: str, subject: str) -> GrantMap:
     principal holds none while the org's public grants are off (`public_grants.serves`):
     its stored grants stay as they are and open nothing. The switch is read only when the
     public principal holds a live grant, so an org that holds none never reads it."""
-    held = await held_map(org, subject)
+    held = await stored_map(org, subject)
     if is_public(subject) and any(held.ranks.values()):
         from server.core import public_grants  # it reads its switch through this module
 
@@ -262,7 +262,7 @@ async def grant_map(org: str, subject: str) -> GrantMap:
 _PUBLIC_OFF = GrantMap(ranks={}, spellings=frozenset({PUBLIC}), held=(PUBLIC,))
 
 
-async def held_map(org: str, subject: str) -> GrantMap:
+async def stored_map(org: str, subject: str) -> GrantMap:
     """The grants `subject` holds on `org` as stored, whatever the org's public-grant
     switch says: `grant_map` but for the public principal while its org's public grants
     are off. Counts what the switch withholds; never decides access."""

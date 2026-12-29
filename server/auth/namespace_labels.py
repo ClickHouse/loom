@@ -2605,8 +2605,8 @@ async def _read_primitives(org: str, names: Iterable[str]) -> Primitives:
     wanted.update(n for w in wanted & state.working for n in state.default_labels.get(w, ()))
     code = frozenset(n for n in wanted if directory().code_entry(org, n) is not None)
     return Primitives(
-        everyone_direct=_granted(everyone, tree.parent),
-        public_direct=_granted(public, tree.parent),
+        everyone_direct=live_collections(everyone, tree.parent),
+        public_direct=live_collections(public, tree.parent),
         parent=MappingProxyType(tree.parent),
         code=code,
         org_readable=frozenset(
@@ -2618,8 +2618,10 @@ async def _read_primitives(org: str, names: Iterable[str]) -> Primitives:
     )
 
 
-def _granted(grants: grant_cache.GrantMap, collections: Mapping[str, str]) -> frozenset[str]:
-    """The collections of the tree `grants` holds a live grant on."""
+def live_collections(
+    grants: grant_cache.GrantMap, collections: Mapping[str, str]
+) -> frozenset[str]:
+    """The collections of the tree (`collections`, by name) `grants` holds a live grant on."""
     return frozenset(ns for ns, rank in grants.ranks.items() if rank and ns in collections)
 
 

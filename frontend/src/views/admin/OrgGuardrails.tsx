@@ -17,7 +17,13 @@ import {
   type OrgPublicGrants,
   type PolicyScope,
 } from "../../api/guardrails";
-import { PUBLIC_SWITCH_LABEL, PUBLIC_SWITCH_ON_REASON, publicHeldWords } from "../../lib/publicGrantWords";
+import {
+  PUBLIC_COUNTS_UNREAD,
+  PUBLIC_NONE_HELD,
+  PUBLIC_SWITCH_LABEL,
+  PUBLIC_SWITCH_ON_REASON,
+  publicHeldWords,
+} from "../../lib/publicGrantWords";
 import { orgWideAdmin } from "../../lib/publicGrantGate";
 import { useIdentity, useStore } from "../../lib/state";
 import { hasPlatformAdminClaim } from "../../lib/role";
@@ -299,19 +305,23 @@ function PublicGrantsPanel() {
     [reload],
   );
 
+  // The counts in words: null when either could not be read, and no count clause when none holds one.
+  const held = state && publicHeldWords(state.collections, state.repositories);
+  const noneHeld = state?.collections === 0 && state.repositories === 0;
+  const counted = held && !noneHeld ? held : null;
+
   const flip = async (enabled: boolean) => {
-    const held = state && publicHeldWords(state.collections, state.repositories);
     const ok = await confirmAction(
       enabled
         ? {
             title: `Turn public grants on for ${identity.org}?`,
-            message: `Collections and repositories granted readable outside the org can then be read by anyone a reply goes to, people outside the org included.${held ? ` ${held} hold such a grant now.` : ""}`,
+            message: `Collections and repositories granted readable outside the org can then be read by anyone a reply goes to, people outside the org included.${counted ? ` ${counted} hold such a grant now.` : ""}`,
             confirmLabel: "Turn on",
             danger: true,
           }
         : {
             title: `Turn public grants off for ${identity.org}?`,
-            message: `${held ? `${held} with a public grant stop` : "Every collection and repository with a public grant stops"} serving outside the org. The grants stay, and serve again when public grants are turned back on.`,
+            message: `${counted ? `${counted} with a public grant stop` : "Every collection and repository with a public grant stops"} serving outside the org. The grants stay, and serve again when public grants are turned back on.`,
             confirmLabel: "Turn off",
             danger: true,
           },
@@ -329,7 +339,6 @@ function PublicGrantsPanel() {
     }
   };
 
-  const held = state && publicHeldWords(state.collections, state.repositories);
   const offOnly = !!state && !state.enabled && !mayTurnOn;
   return (
     <Panel>
@@ -372,11 +381,13 @@ function PublicGrantsPanel() {
             <Badge text={state.enabled ? "On" : "Off"} state={state.enabled ? "warning" : "neutral"} size="sm" />
           </div>
           {offOnly && <p className="text-xs text-text-muted">{PUBLIC_SWITCH_ON_REASON}</p>}
-          {held && (
-            <p className="text-xs text-text-muted">
-              {held} hold a public grant{state.enabled ? "." : ", which serves nothing while this is off."}
-            </p>
-          )}
+          <p className="text-xs text-text-muted">
+            {held === null
+              ? PUBLIC_COUNTS_UNREAD
+              : noneHeld
+                ? PUBLIC_NONE_HELD
+                : `${held} hold a public grant${state.enabled ? "." : ", which serves nothing while this is off."}`}
+          </p>
           {state.updated_by && (
             <p className="text-xs text-text-muted">
               Last changed by {state.updated_by} {state.updated_at && <ListTime time={state.updated_at} quiet />}

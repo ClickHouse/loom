@@ -156,13 +156,13 @@ async def test_a_setting_is_written_whole_and_read_back(switches: _Switches) -> 
             "admin",
             row["updated_at"],
         )
-    stored = await repo.get(ORG)
+    stored = await public_grants.row(ORG)
     assert stored is not None
     assert {k: stored[k] for k in ("enabled", "reason", "updated_by", "updated_at")} == {
         k: row[k] for k in ("enabled", "reason", "updated_by", "updated_at")
     }
-    # the op reads a setting just made on any replica, sequentially
-    assert switches.reads == [(True, False), (False, False)]
+    # the op reads a setting just made on any replica, sequentially, as a decision
+    assert switches.reads == [(True, True), (True, True)]
 
 
 async def test_a_change_is_served_at_once_here_and_announced_to_every_process(
@@ -301,6 +301,117 @@ async def test_a_collection_only_the_public_reads_counts_as_unread_while_off(
     assert asked == [False, True]
 
 
+async def test_who_holds_a_place_is_not_counted_on_an_unread_switch(
+    switches: _Switches, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when who holds a place takes a switch that cannot be read as off: a
+    publication request would leave out holders a stored public grant may still serve. A
+    failed read raises, as a failed grant read does."""
+
+    async def lineage_grants(org: str, names: list[str], **_: Any) -> list[tuple[str, str, int]]:
+        return [("col-docs", "public", 1), ("col-docs", "human:ana", 1)]
+
+    monkeypatch.setattr(grants_repo, "lineage_grants", lineage_grants)
+    await _set(True)
+    switches.down = True
+    with pytest.raises(BackendUnavailableError) as e:
+        await readers.holding(ORG, "col-docs", "viewer", ["human:ana", "human:bo"])
+    assert e.value.to_detail()["retryable"] is True
+
+
+async def test_no_collection_is_counted_unread_on_an_unread_switch(
+    switches: _Switches, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the collections no one reads are counted with a switch that cannot be
+    read taken as off: a user erasure's status would name a collection the public may still
+    read as read by no one."""
+
+    async def reader_counts(org: str, names: list[str], *, public: bool) -> dict[str, int]:
+        return {"col-docs": int(public)}
+
+    monkeypatch.setattr(grants_repo, "reader_counts", reader_counts)
+    switches.down = True
+    with pytest.raises(BackendUnavailableError):
+        await app_grants.collections_without_reader(ORG, {"col-docs": ["col-docs"]})
+
+
+async def test_an_unread_switch_is_logged_once_per_org_until_it_is_read(
+    switches: _Switches, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when one org's unread switch keeps another org's failure out of the log, or a
+    failure is logged again before a read of that org succeeds."""
+    switches.down = True
+    with caplog.at_level("WARNING", logger=public_grants.__name__):
+        for org in (ORG, "beta", ORG, "beta"):
+            assert await public_grants.serves(org) is False
+        switches.down = False
+        assert await public_grants.serves(ORG) is False
+        switches.down = True
+        grant_cache.clear()
+        assert await public_grants.serves(ORG) is False
+    logged = [r.getMessage() for r in caplog.records if r.name == public_grants.__name__]
+    assert [m.split(" unread")[0] for m in logged] == [
+        "public-grant switch of acme",
+        "public-grant switch of beta",
+        "public-grant switch of acme",
+    ]
+
+
+def test_turning_it_on_is_journalled_as_widening_and_off_as_a_restriction_replay_makes_again() -> (
+    None
+):
+    """Fails when the switch turned on is not a widening record, so a restore could not
+    report it, or turned off is not a restrictive record the reconcile writes again over a
+    row restored from before it: a restore would serve public grants an admin had turned
+    off."""
+    from datetime import UTC, datetime, timedelta
+
+    from server.core.governance_fields import classify, record_key
+    from server.core.governance_replay import plan, version_at
+
+    at = datetime(2026, 3, 1, 10, 0, tzinfo=UTC)
+    before = at - timedelta(hours=1)
+
+    def row(enabled: int, when: datetime) -> dict[str, Any]:
+        return {
+            "org": ORG,
+            "enabled": enabled,
+            "reason": "",
+            "updated_by": "ops@acme.example",
+            "updated_at": when.replace(tzinfo=None),
+            "version": int(when.timestamp() * 1e9),
+        }
+
+    first = classify(public_grants.TABLE, None, row(1, before))
+    turned_on = classify(public_grants.TABLE, row(0, before), row(1, at))
+    for found in (first, turned_on):
+        assert set(found.widening) == {"enabled"} and not found.restrictive
+    assert not classify(public_grants.TABLE, None, row(0, at)).restrictive
+    turned_off = classify(public_grants.TABLE, row(1, before), row(0, at))
+    assert set(turned_off.restrictive) == {"enabled"} and not turned_off.widening
+    types = {
+        "org": "String",
+        "enabled": "UInt8",
+        "reason": "String",
+        "updated_by": "String",
+        "updated_at": "DateTime64(3, 'UTC')",
+        "version": "UInt64",
+    }
+    entry = {"key": record_key(public_grants.TABLE, row(0, at)), "fields": turned_off.restrictive}
+    restored = row(1, before)
+    planned = plan(public_grants.TABLE, entry, restored, at=at, types=types)
+    assert (planned.outcome, planned.detail) == ("apply", "")
+    assert planned.row is not None
+    assert planned.row == {
+        **restored,
+        "enabled": 0,
+        "version": version_at(restored["version"], at, "UInt64"),
+    }
+    # a turn on made after the record is a later change the replay leaves as it is
+    later = plan(public_grants.TABLE, entry, row(1, at + timedelta(seconds=1)), at=at, types=types)
+    assert later.outcome == "held"
+
+
 @pytest.mark.sharing_loads
 async def test_a_label_rule_decides_no_removal_on_an_unread_switch(
     switches: _Switches, monkeypatch: pytest.MonkeyPatch
@@ -415,7 +526,7 @@ async def test_a_stored_public_grant_serves_nothing_while_off_and_again_once_on(
     assert await sharing.audience_collections(ORG, [PUBLIC]) == set()
     off = await grant_cache.grant_map(ORG, PUBLIC)
     assert (off.ranks, off.held) == ({}, (PUBLIC,))
-    assert (await grant_cache.held_map(ORG, PUBLIC)).ranks == {"col-docs": 1}
+    assert (await grant_cache.stored_map(ORG, PUBLIC)).ranks == {"col-docs": 1}
     await _set(True)
     assert await sharing.audience_collections(ORG, [PUBLIC]) == {"col-docs"}
     await _set(False)
@@ -429,7 +540,7 @@ async def test_a_repository_granted_to_public_serves_no_one_while_off(
 ) -> None:
     """Fails when a repository whose audience grants name `public` is served to an audience
     while the org's public grants are off, when the other grants asked with it stop
-    serving, or when it is not counted as what the switch withholds."""
+    serving, or when the switch's answer does not count it."""
     asked: list[frozenset[str]] = []
 
     async def granted(org: str, wanted: frozenset[str]) -> frozenset[str]:
@@ -445,19 +556,13 @@ async def test_a_repository_granted_to_public_serves_no_one_while_off(
     monkeypatch.setattr(repo_audience, "stored_rows", stored_rows)
     assert await repo_audience.granted_namespaces(ORG, [PUBLIC]) == frozenset()
     assert await repo_audience.granted_namespaces(ORG, ["group:eng", PUBLIC]) == {"repo-eng"}
-    assert await repo_audience.public_namespaces(ORG) == {"repo-public"}
+    assert (await _read()).repositories == 1
     await _set(True)
     assert await repo_audience.granted_namespaces(ORG, ["group:eng", PUBLIC]) == {
         "repo-eng",
         "repo-public",
     }
-    # the switch's answer counts the repositories granted to `public` too
-    assert asked == [
-        frozenset({"group:eng"}),
-        frozenset({PUBLIC}),
-        frozenset({PUBLIC}),
-        frozenset({"group:eng", PUBLIC}),
-    ]
+    assert asked == [frozenset({"group:eng"}), frozenset({"group:eng", PUBLIC})]
 
 
 async def test_an_org_whose_repositories_grant_no_public_never_reads_the_switch(
@@ -484,29 +589,57 @@ async def test_the_read_counts_the_collections_and_repositories_granted_to_publi
     switches: _Switches, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the count takes a revoked grant, a grant on a collection no longer in the
-    tree, or a repository not granted to `public`, or follows the switch: it says what the
-    switch withholds while off."""
+    tree, or a repository whose stored grants do not name `public`, or leaves out a stored
+    row that names it because nothing serves it (no indexed entry here, an operator entry
+    that narrows it), or follows the switch: both count stored grants, as the upgrade
+    guide's statements list them."""
     _tree(monkeypatch, {"col-docs": "", "col-faq": "col-docs", "col-team": ""})
     _public_holds(monkeypatch, {"col-docs": 1, "col-faq": 1, "col-team": 0, "col-gone": 1})
 
-    async def public_namespaces(org: str) -> frozenset[str]:
-        return frozenset({"repo-site"})
+    async def stored_rows(org: str) -> dict[str, Stored]:
+        return {
+            "repo-site": Stored((PUBLIC,), "op", 0, ""),
+            "repo-eng": Stored(("group:eng",), "op", 0, ""),
+            "repo-vault": Stored(("group:eng", PUBLIC), "config", 3, "d" * 64),
+        }
 
-    monkeypatch.setattr(repo_audience, "public_namespaces", public_namespaces)
+    monkeypatch.setattr(repo_audience, "stored_rows", stored_rows)
     read = await _read()
-    assert (read.enabled, read.collections, read.repositories) == (False, 2, 1)
-    assert ((await _set(True)).collections, (await _set(False)).repositories) == (2, 1)
+    assert (read.enabled, read.collections, read.repositories) == (False, 2, 2)
+    assert ((await _set(True)).collections, (await _set(False)).repositories) == (2, 2)
 
 
+@pytest.mark.parametrize(
+    ("unread", "counts"),
+    [("tree", (None, 0)), ("grants", (None, 0)), ("repositories", (0, None))],
+)
 async def test_a_count_that_cannot_be_read_is_left_out(
-    switches: _Switches, monkeypatch: pytest.MonkeyPatch
+    unread: str,
+    counts: tuple[int | None, int | None],
+    switches: _Switches,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def unread(org: str) -> frozenset[str]:
-        raise BackendUnavailableError("the repositories' audience grants could not be read")
+    """Fails when a count that could not be read fails the answer or reads as a number:
+    the collections when the tree or the public's grants cannot be read, the repositories
+    when their stored audience grants cannot be."""
 
-    monkeypatch.setattr(repo_audience, "public_namespaces", unread)
+    async def down(*_: Any) -> Any:
+        raise BackendUnavailableError(f"the {unread} could not be read")
+
+    async def no_rows(org: str) -> dict[str, Stored]:
+        return {}
+
+    _tree(monkeypatch, {"col-docs": ""})
+    _public_holds(monkeypatch, {})
+    monkeypatch.setattr(repo_audience, "stored_rows", no_rows)
+    target, name = {
+        "tree": (sharing, "load_tree"),
+        "grants": (grant_cache, "_read"),
+        "repositories": (repo_audience, "stored_rows"),
+    }[unread]
+    monkeypatch.setattr(target, name, down)
     read = await _read()
-    assert (read.enabled, read.collections, read.repositories) == (False, 0, None)
+    assert (read.enabled, read.collections, read.repositories) == (False, *counts)
 
 
 def test_only_an_org_admin_of_the_org_reads_or_sets_it() -> None:

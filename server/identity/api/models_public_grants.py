@@ -40,9 +40,10 @@ class OrgPublicGrantsOutput(AudienceEcho):
     updated_by: str = ""
     # When the setting last changed (UTC), None when it was never set.
     updated_at: datetime | None = None
-    # How many of the org's collections hold a live grant to `public`, null when they could
-    # not be counted. Anyone a reply goes to reads them while the switch is on.
+    # How many of the org's collections hold a stored live grant to `public`, whether or not
+    # the switch serves it; null when they could not be counted.
     collections: int | None = None
-    # How many of the org's repositories name `public` in their audience grants, null when
-    # they could not be counted. They are served to anyone a reply goes to while it is on.
+    # How many of the org's repositories name `public` in their stored audience grants,
+    # whether or not the switch serves them, a restricted repository's too; null when they
+    # could not be counted.
     repositories: int | None = None

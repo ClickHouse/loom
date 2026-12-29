@@ -7,8 +7,9 @@
  * admin grant on the trunk adds a group, and none is public. Adding `public` is a dry run on
  * the list stored now, which counts what opens and names each place whose rows stay withheld
  * from readers outside the org, then its confirm with the dry run's hash, offered by
- * `publicGrantAllowed`, and to a caller who reads the org's public grants switch, only while
- * it is not off, which also notes a stored `public` as serving nothing. A save or a confirm
+ * `publicGrantAllowed`. To a caller who reads the org's public grants switch it is disabled
+ * while the switch is off, which also notes a stored `public` as serving nothing, and not
+ * offered while the switch is read or when its read failed. A save or a confirm
  * that another change had moved the list under names what it put back or took away. A list
  * the deployment's repository configuration sets is read-only.
  * A server a release behind refuses the call, and the card says it was not applied. After
@@ -42,6 +43,7 @@ import {
   PUBLIC_OFF_TYPED,
   PUBLIC_RESTRICTED_REASON,
   PUBLIC_SUBJECT,
+  PUBLIC_SWITCH_UNREAD,
   PUBLIC_TYPED,
 } from "../lib/publicGrantWords";
 import { orgWideAdmin, PUBLIC_REPO_REASON, publicGrantAllowed } from "../lib/publicGrantGate";
@@ -166,7 +168,8 @@ export function RepoAudienceGrants({
   const addReason = restricted && !(orgWideAdmin(whoami) && directAdmin) ? RESTRICTED_GROUP_REASON : null;
   // Read by an org or platform admin, the role the read takes; the server refuses a public
   // grant while the switch is off whoever asks.
-  const publicOff = usePublicGrantsSwitch(trunk.org, hasOrgAdminClaim(whoami)) === "off";
+  const publicSwitch = usePublicGrantsSwitch(trunk.org, hasOrgAdminClaim(whoami));
+  const publicOff = publicSwitch === "off";
   const publicReason = restricted
     ? PUBLIC_RESTRICTED_REASON
     : !publicGrantAllowed(whoami, admin)
@@ -174,6 +177,9 @@ export function RepoAudienceGrants({
       : publicOff
         ? PUBLIC_OFF_TYPED
         : null;
+  // To a caller the switch decides for, Public waits for its read and is not offered when the
+  // read failed, as a collection's Share does.
+  const publicUnsettled = publicReason === null && publicSwitch !== "on";
   // An open confirm holds the list it previewed: nothing else changes it meanwhile.
   const locked = busy || saving || preview !== null;
 
@@ -275,7 +281,8 @@ export function RepoAudienceGrants({
   const group = adding.trim();
   const add = () => {
     if (!group || addReason) return;
-    if (group.toLowerCase() === PUBLIC_SUBJECT) setError(publicOff ? PUBLIC_OFF_TYPED : PUBLIC_TYPED);
+    if (group.toLowerCase() === PUBLIC_SUBJECT)
+      setError(publicOff ? PUBLIC_OFF_TYPED : publicSwitch === "unread" ? PUBLIC_SWITCH_UNREAD : PUBLIC_TYPED);
     else void save([...grants, group]);
   };
   return (
@@ -325,7 +332,7 @@ export function RepoAudienceGrants({
               Add group
             </Button>
           </Unavailable>
-          {!grants.includes(PUBLIC_SUBJECT) && (
+          {!grants.includes(PUBLIC_SUBJECT) && !publicUnsettled && (
             <Unavailable reason={publicReason}>
               <Button
                 type="secondary"

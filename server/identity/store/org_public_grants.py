@@ -2,7 +2,8 @@
 
 One row per change, ReplacingMergeTree(version) keyed on org, so the newest setting wins;
 no row means off. The table is ClickHouse's under either authority: every process keeps
-the switch as a grant-cache value (`server.core.public_grants`), read by key at a change.
+the switch as a grant-cache value, and reads the row by its key
+(`server.core.public_grants.row`).
 """
 
 from __future__ import annotations
@@ -23,15 +24,3 @@ async def insert_row(row: dict[str, Any], *, ch: _CHClient | None = None) -> Non
         await client.insert(TABLE, [row], settings={"async_insert": 0, "wait_for_async_insert": 1})
 
     await governance_journal.governed_write(TABLE, [row], write)
-
-
-async def get(org: str, *, ch: _CHClient | None = None) -> dict[str, Any] | None:
-    """The org's current setting; None when it was never set."""
-    ch = ch or _default_client()
-    row: dict[str, Any] | None = await ch.query_one(
-        "SELECT enabled, reason, updated_by, updated_at "
-        "FROM loom.org_public_grants FINAL "
-        "WHERE org = {org:String} LIMIT 1",
-        params={"org": org},
-    )
-    return row

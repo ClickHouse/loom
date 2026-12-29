@@ -53,18 +53,14 @@ async def handle_org_set_public_grants(input: OrgSetPublicGrantsInput) -> OrgPub
 
 
 async def handle_org_public_grants(input: OrgPublicGrantsInput) -> OrgPublicGrantsOutput:
-    """The org's current setting, off when it was never set, with the collections and
-    repositories its public grants open while it is on."""
-    from server.core.ch import own_write_reads
-
+    """The org's current setting, off when it was never set, with how many of its
+    collections and repositories hold a grant to `public`, which serve while it is on."""
     one_org(input.org)
-    with own_write_reads():  # an admin reads right after setting it, on any replica
-        row = await repo.get(input.org)
-    return await _output(input.org, row)
+    return await _output(input.org, await public_grants.row(input.org))
 
 
 async def _output(org: str, row: dict[str, Any] | None) -> OrgPublicGrantsOutput:
-    collections, repositories = await _held(org)
+    collections, repositories = await _counts(org)
     if row is None:
         return OrgPublicGrantsOutput(
             org=org, enabled=False, collections=collections, repositories=repositories
@@ -80,11 +76,13 @@ async def _output(org: str, row: dict[str, Any] | None) -> OrgPublicGrantsOutput
     )
 
 
-async def _held(org: str) -> tuple[int | None, int | None]:
-    """How many of the org's collections hold a live grant to `public`, and how many of its
-    repositories name `public` in their audience grants, as each process keeps them, the
-    switch aside; None for a count that could not be read, which never fails the answer."""
+async def _counts(org: str) -> tuple[int | None, int | None]:
+    """How many of the org's collections hold a stored live grant to `public`, and how many
+    of its repositories' stored audience grants name `public`, the switch aside: each a
+    count of stored grants, whether or not they would serve. None for a count that could
+    not be read, which never fails the answer."""
     from server.auth import sharing
+    from server.auth.namespace_labels import live_collections
     from server.code.app import repo_audience
     from server.core import grant_cache
     from server.core.principals import PUBLIC
@@ -93,12 +91,12 @@ async def _held(org: str) -> tuple[int | None, int | None]:
     repositories: int | None = None
     try:
         tree = await sharing.tree(org)
-        held = await grant_cache.held_map(org, PUBLIC)
-        collections = sum(1 for ns, rank in held.ranks.items() if rank and ns in tree.parent)
+        collections = len(live_collections(await grant_cache.stored_map(org, PUBLIC), tree.parent))
     except Exception as e:  # noqa: BLE001 — a count left out never fails the switch's answer
         log.warning("public grants of %s not counted: %s", log_value(org), type(e).__name__)
     try:
-        repositories = len(await repo_audience.public_namespaces(org))
+        stored = await repo_audience.stored_rows(org)
+        repositories = sum(1 for row in stored.values() if PUBLIC in row.grants)
     except Exception as e:  # noqa: BLE001 — a count left out never fails the switch's answer
         log.warning("public repositories of %s not counted: %s", log_value(org), type(e).__name__)
     return collections, repositories

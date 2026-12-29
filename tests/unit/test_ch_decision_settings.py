@@ -4330,9 +4330,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # replaces, and whether a configuration change is audited already.
     "repository audience grants": lambda c: code_repo_audience.load_org("acme"),
     "repository audience rows": lambda c: code_repo_audience.read_many("acme", ["code-app"]),
-    # Whether the org's grants to `public` serve: every public grant's reach and a grant to
-    # it read it.
-    "public grants switch": lambda c: public_grants._enabled("acme"),
+    # Whether the org's grants to `public` serve: every public grant's reach, a grant to it
+    # and the switch's own answer read it.
+    "public grants switch": lambda c: public_grants.row("acme"),
     "repository audience change audited": lambda c: code_repo_audience.change_audited(
         "acme", "code-app", "code.repo.audience_grants", "c" * 64
     ),

@@ -42,21 +42,7 @@ async function open(page: Page, switchOn = true): Promise<{ created: Body[]; rev
   let isPublic = false;
   const created: Body[] = [];
   const revoked: Body[] = [];
-  await installApi(page, { knowledgeRows: 4, collections: COLLECTIONS });
-  if (!switchOn)
-    await page.route("**/v1/org.public_grants", (route) =>
-      route.fulfill({
-        json: {
-          org: "dev",
-          enabled: false,
-          reason: "",
-          updated_by: "",
-          updated_at: null,
-          collections: 0,
-          repositories: 0,
-        },
-      }),
-    );
+  await installApi(page, { knowledgeRows: 4, collections: COLLECTIONS, publicGrantsOff: !switchOn });
   await page.route("**/v1/grants.list", (route) =>
     route.fulfill({
       json: { rows: [grant("e2e@example.com", "admin"), grant("group:eng"), ...(isPublic ? [grant("public")] : [])] },

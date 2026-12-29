@@ -18,7 +18,7 @@ import * as guardrails from "../api/guardrails";
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import { invalidateShared } from "../lib/sharedReads";
-import { PUBLIC_OFF_ROW, PUBLIC_OFF_TYPED, PUBLIC_TYPED } from "../lib/publicGrantWords";
+import { PUBLIC_OFF_ROW, PUBLIC_OFF_TYPED, PUBLIC_SWITCH_UNREAD, PUBLIC_TYPED } from "../lib/publicGrantWords";
 import { PUBLIC_REPO_REASON } from "../lib/publicGrantGate";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
@@ -122,6 +122,8 @@ function signIn(role: TestRole | "org_admin_maintainer" | "admin_claim_maintaine
 }
 
 const publicButton = () => screen.getByRole("button", { name: "Grant readable outside the org…" });
+/** Public once the org's public grants switch is read, for a caller it decides for. */
+const publicShown = () => screen.findByRole("button", { name: "Grant readable outside the org…" });
 
 /** The org's public grants as `org.public_grants` answers them. */
 function switchReads(enabled: boolean) {
@@ -368,7 +370,7 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
           }),
         );
       render(view({ audience_grants: ["group:eng"] })());
-      await user.click(publicButton());
+      await user.click(await publicShown());
       expect(set).toHaveBeenLastCalledWith(ORG, ROLE_NAMESPACE, ["group:eng", "public"], { dryRun: true });
       const step = await screen.findByRole("region", { name: "Make this readable outside the org?" });
       expect(within(step).getByRole("heading", { name: "Make this readable outside the org?" })).toBeInTheDocument();
@@ -402,7 +404,7 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
       }),
     );
     render(view({ audience_grants: ["group:eng"] })());
-    await userEvent.click(publicButton());
+    await userEvent.click(await publicShown());
     const step = await screen.findByRole("region", { name: "Make this readable outside the org?" });
     expect(
       within(step).getByText(
@@ -435,7 +437,7 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
         answer({ audience_grants: [...moved, "public"], previous_audience_grants: moved, audience_applied: COUNTS }),
       );
     render(view({ audience_grants: [] })());
-    await user.click(publicButton());
+    await user.click(await publicShown());
     const step = await screen.findByRole("region", { name: "Make this readable outside the org?" });
     await user.click(within(step).getByRole("button", { name: "Confirm" }));
     expect(await within(step).findByText("Access changed since the dry run. Run it again.")).toBeInTheDocument();
@@ -465,7 +467,7 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
       .mockResolvedValueOnce(answer({ audience_grants: [], audience_preview: { ...COUNTS, preview_sha256: "d" } }))
       .mockResolvedValueOnce(answer({ audience_grants: ["public"], audience_applied: COUNTS }));
     render(view({ audience_grants: ["group:eng"] })());
-    await user.click(publicButton());
+    await user.click(await publicShown());
     const step = await screen.findByRole("region", { name: "Make this readable outside the org?" });
     expect(set.mock.calls.map(([, , next]) => next)).toEqual([["group:eng", "public"], ["public"]]);
     expect(screen.queryByText("group:eng")).toBeNull();
@@ -486,7 +488,7 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
         answer({ audience_grants: ["group:x", "public"], previous_audience_grants: ["group:c", "public"] }),
       );
     render(view({ audience_grants: ["group:x"] })());
-    await user.click(publicButton());
+    await user.click(await publicShown());
     const step = await screen.findByRole("region", { name: "Make this readable outside the org?" });
     await user.click(within(step).getByRole("button", { name: "Confirm" }));
     expect(await screen.findByRole("status")).toHaveTextContent(
@@ -504,7 +506,7 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
       answer({ audience_grants: ["group:eng", "public"], audience_preview: { ...COUNTS, preview_sha256: "x" } }),
     );
     render(view({ audience_grants: ["group:eng"] })());
-    await user.click(publicButton());
+    await user.click(await publicShown());
     expect(await screen.findByText("Public: readable outside the org")).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent(PUBLIC_ALREADY_LINE);
     expect(set).toHaveBeenCalledTimes(1);
@@ -523,7 +525,7 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
         answer({ audience_grants: ["group:b"], audience_preview: { ...COUNTS, preview_sha256: "y" } }),
       );
     render(view({ audience_grants: [] })());
-    await user.click(publicButton());
+    await user.click(await publicShown());
     expect(await screen.findByRole("alert")).toHaveTextContent("Access changed since the dry run. Run it again.");
     expect(set).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole("region", { name: "Make this readable outside the org?" })).toBeNull();
@@ -550,7 +552,7 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
         answer({ audience_grants: ["group:b"], audience_preview: { ...COUNTS, preview_sha256: "y" } }),
       );
     render(view({ audience_grants: [] })());
-    await user.click(publicButton());
+    await user.click(await publicShown());
     const step = await screen.findByRole("region", { name: "Make this readable outside the org?" });
     await user.click(within(step).getByRole("button", { name: "Confirm" }));
     await user.click(await within(step).findByRole("button", { name: "Dry run" }));
@@ -562,7 +564,7 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
     expect(set).toHaveBeenCalledTimes(4);
     expect(screen.getByText("group:b")).toBeInTheDocument();
     expect(reread).toHaveBeenCalledTimes(2);
-    expect(publicButton()).toBeEnabled();
+    expect(await publicShown()).toBeEnabled();
   });
 
   it("words the applied counts by number", () => {
@@ -605,7 +607,7 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
       }),
     );
     render(view({ audience_grants: [] })());
-    await user.click(publicButton());
+    await user.click(await publicShown());
     expect(await screen.findByRole("alert")).toHaveTextContent(NOT_APPLIED);
     expect(screen.queryByRole("region", { name: "Make this readable outside the org?" })).toBeNull();
   });
@@ -622,7 +624,7 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
       }),
     );
     render(view({ audience_grants: [] })());
-    await user.click(publicButton());
+    await user.click(await publicShown());
     expect(await screen.findByRole("alert")).toHaveTextContent("a restricted repository is never served to public");
     expect(screen.queryByRole("region", { name: "Make this readable outside the org?" })).toBeNull();
   });
@@ -670,6 +672,29 @@ describe("RepoAudienceGrants: while the org's public grants are off", () => {
       .mock.results.at(-1)
       ?.value.catch(() => {});
     expect(screen.queryByText(PUBLIC_OFF_ROW)).toBeNull();
+  });
+});
+
+describe("RepoAudienceGrants: while the org's public grants switch is read, or its read failed", () => {
+  it("offers no Public while the switch is read", async () => {
+    vi.mocked(guardrails.getOrgPublicGrants).mockReturnValue(new Promise(() => {}));
+    signIn("org_admin_maintainer");
+    render(view({ audience_grants: ["group:eng"] })());
+    await waitFor(() => expect(guardrails.getOrgPublicGrants).toHaveBeenCalled());
+    expect(screen.queryByRole("button", { name: "Grant readable outside the org…" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Add group" })).toBeInTheDocument();
+  });
+
+  it("offers no Public when the read failed, and says so for public typed as a group", async () => {
+    vi.mocked(guardrails.getOrgPublicGrants).mockRejectedValue(new Error("unavailable"));
+    signIn("org_admin_maintainer");
+    const user = userEvent.setup();
+    render(view({ audience_grants: ["group:eng"] })());
+    await waitFor(() => expect(guardrails.getOrgPublicGrants).toHaveBeenCalled());
+    await user.type(screen.getByRole("textbox", { name: "Group" }), "public{Enter}");
+    expect(await screen.findByRole("alert")).toHaveTextContent(PUBLIC_SWITCH_UNREAD);
+    expect(screen.queryByRole("button", { name: "Grant readable outside the org…" })).toBeNull();
+    expect(set).not.toHaveBeenCalled();
   });
 });
 

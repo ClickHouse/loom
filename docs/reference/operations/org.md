@@ -522,7 +522,7 @@ List the org's live platform grants.
 
 ## `org.public_grants`
 
-The org's current setting, off when it was never set, with the collections and repositories its public grants open while it is on.
+The org's current setting, off when it was never set, with how many of its collections and repositories hold a grant to `public`, which serve while it is on.
 
 `POST /v1/org.public_grants` · MCP `loom_org_public_grants` · role `org_admin` · idempotent · not listed under the MCP `all` toolset · experimental
 
@@ -540,8 +540,8 @@ The org's current setting, off when it was never set, with the collections and r
 | `reason` | `str` | The note given with the last change; "" when none. |
 | `updated_by` | `str` | Who made the last change; "" when it was never set. |
 | `updated_at` | `datetime \| None` | When the setting last changed (UTC), None when it was never set. |
-| `collections` | `int \| None` | How many of the org's collections hold a live grant to `public`, null when they could not be counted. |
-| `repositories` | `int \| None` | How many of the org's repositories name `public` in their audience grants, null when they could not be counted. |
+| `collections` | `int \| None` | How many of the org's collections hold a stored live grant to `public`, whether or not the switch serves it; null when they could not be counted. |
+| `repositories` | `int \| None` | How many of the org's repositories name `public` in their stored audience grants, whether or not the switch serves them, a restricted repository's too; null when they could not be counted. |
 
 ## `org.register_ontology`
 
@@ -743,8 +743,8 @@ Turn the org's public grants on or off.
 | `reason` | `str` | The note given with the last change; "" when none. |
 | `updated_by` | `str` | Who made the last change; "" when it was never set. |
 | `updated_at` | `datetime \| None` | When the setting last changed (UTC), None when it was never set. |
-| `collections` | `int \| None` | How many of the org's collections hold a live grant to `public`, null when they could not be counted. |
-| `repositories` | `int \| None` | How many of the org's repositories name `public` in their audience grants, null when they could not be counted. |
+| `collections` | `int \| None` | How many of the org's collections hold a stored live grant to `public`, whether or not the switch serves it; null when they could not be counted. |
+| `repositories` | `int \| None` | How many of the org's repositories name `public` in their stored audience grants, whether or not the switch serves them, a restricted repository's too; null when they could not be counted. |
 
 ## `org.set_retention`
 

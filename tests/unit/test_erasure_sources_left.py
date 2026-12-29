@@ -91,7 +91,7 @@ class _Reads:
         async def public_on(org: str) -> bool:
             return True
 
-        monkeypatch.setattr(grants_app.public_grants, "serves", public_on)
+        monkeypatch.setattr(grants_app.public_grants, "enabled", public_on)
 
     def _read(self, name: str) -> None:
         self.calls.append(name)

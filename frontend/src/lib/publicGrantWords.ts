@@ -35,6 +35,10 @@ export const PUBLIC_SWITCH_ON_REASON =
   "Only an org admin signed in with their own account, or a platform admin, can turn public grants on.";
 /** The org switch on the Guardrails page (`org.set_public_grants`). */
 export const PUBLIC_SWITCH_LABEL = "Public grants";
+/** Under the switch when the org holds no grant to `public`. */
+export const PUBLIC_NONE_HELD = "No collection or repository holds a public grant.";
+/** Under the switch when the collections or repositories holding one could not be counted. */
+export const PUBLIC_COUNTS_UNREAD = "How many collections and repositories hold a public grant could not be read.";
 
 /** "3 collections and 1 repository": how many hold a public grant, by kind; null when either
  *  count was not read. */

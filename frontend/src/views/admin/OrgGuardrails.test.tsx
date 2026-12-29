@@ -226,6 +226,42 @@ describe("OrgGuardrails", () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Public grants off for acme", "ok"));
   });
 
+  it.each([
+    [{ collections: 0, repositories: 0 }, "No collection or repository holds a public grant."],
+    [
+      { collections: null, repositories: 1 },
+      "How many collections and repositories hold a public grant could not be read.",
+    ],
+  ])("says %o in words, and confirms with no count", async (counts, line) => {
+    useStore.setState({ whoami: ORG_ADMIN });
+    vi.mocked(api.getOrgPublicGrants).mockResolvedValue({ ...PUBLIC, ...counts });
+    vi.mocked(api.setOrgPublicGrants).mockResolvedValue({ ...PUBLIC, ...counts, enabled: true });
+    render(<OrgGuardrails />);
+    await userEvent.click(await screen.findByRole("switch", { name: "Public grants" }));
+    expect(screen.getByText(line)).toBeInTheDocument();
+    expect(confirmAction).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        message:
+          "Collections and repositories granted readable outside the org can then be read by anyone a reply goes to, people outside the org included.",
+      }),
+    );
+    await userEvent.click(await screen.findByRole("switch", { name: "Public grants", checked: true }));
+    expect(confirmAction).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        message:
+          "Every collection and repository with a public grant stops serving outside the org. The grants stay, and serve again when public grants are turned back on.",
+      }),
+    );
+  });
+
+  it("says a failed read of the public grant setting failed, with Retry", async () => {
+    vi.mocked(api.getOrgPublicGrants).mockRejectedValueOnce(new Error("boom"));
+    render(<OrgGuardrails />);
+    await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("switch", { name: "Public grants" })).toBeInTheDocument();
+    expect(api.getOrgPublicGrants).toHaveBeenCalledTimes(2);
+  });
+
   it("leaves public grants as they are when the confirmation is declined", async () => {
     useStore.setState({ whoami: ORG_ADMIN });
     vi.mocked(confirmAction).mockResolvedValueOnce(false);

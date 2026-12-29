@@ -27087,20 +27087,28 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       not check this rule.
 
 1073. **An org's public grants switch** (`523_org_public_grants.sql`, the table
-      `loom.org_public_grants`). N serves a grant to `public` only while the org's
-      switch is on, and an org with no row is off, so after the upgrade every org's
-      public grants open nothing on N until an org admin turns them on
-      (`org.set_public_grants`). Meanwhile N refuses a new one sent through an op with
-      403 `public_grants_off`, and stores a `public` a repository's operator entry
-      names, which opens nothing. N-1 neither reads nor writes the table and serves
-      every public grant, so while both builds run a public grant stays served on N-1
-      whatever the switch says; the switch takes effect fleet-wide once no N-1 process
-      is live, and N asks for no fleet mark, since N-1 serving a grant it always
-      served widens nothing. A grant N-1 makes while the switch is off is stored and
-      opens nothing on N. A rollback leaves the table in place; N-1 ignores it and N
-      reads it again on the next upgrade. The switch is one row per org, written whole
-      by its builder (`tests/unit/test_org_public_grants.py`); the mixed-version gate
-      turns the switch on before it checks rule 867, and does not check this rule.
+      `loom.org_public_grants`, backed up with the governance group at backup layout
+      2, the path tag `-g2`; `backup_groups.MOVES`). N serves a grant to `public` only
+      while the org's switch is on, and an org with no row is off, so after the
+      upgrade every org's public grants open nothing on N until an org admin turns
+      them on (`org.set_public_grants`). Meanwhile N refuses a new one sent through an
+      op with 403 `public_grants_off`, and stores a `public` a repository's operator
+      entry names, which opens nothing. N-1 neither reads nor writes the table and
+      serves every public grant, so while both builds run a public grant stays served
+      on N-1 whatever the switch says; the switch takes effect fleet-wide once no N-1
+      process is live, and N asks for no fleet mark, since N-1 serving a grant it
+      always served widens nothing. A grant N-1 makes while the switch is off is
+      stored and opens nothing on N. A rollback leaves the table in place; N-1 ignores
+      it and N reads it again on the next upgrade. N's `loom backup run` backs the
+      table up with the governance group as well as the content group and tags its
+      paths `-g2`; N-1's, at layout 1, backs it up with content alone and tags `-g1`,
+      so N's restore takes it from a governance path tagged `-g2`, else from the
+      content path, and until every `loom backup run` is N's its recovery point stays
+      the content group's 24 hours. N-1's `loom backup restore` refuses a path tagged
+      `-g2` as a layout newer than its own: restore such a set with N, also after a
+      rollback. The switch is one row per org, written whole by its builder
+      (`tests/unit/test_org_public_grants.py`); the mixed-version gate turns the
+      switch on before it checks rule 867, and does not check this rule.
 
 ## What checks them
 

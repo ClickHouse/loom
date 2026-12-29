@@ -24,7 +24,6 @@ from server.code.domain.index import repos
 from server.code.domain.index.repos import RepoConfig
 from server.code.store.index import code_repo_audience as store
 from server.core import governance_journal, grant_cache, leases, public_grants
-from server.core.errors import AuthInsufficientError
 from server.core.governance_fields import UNREAD
 from server.core.logging_config import request_id_var
 from server.observability import audit
@@ -220,13 +219,6 @@ def test_an_entry_naming_public_is_stored_while_the_org_s_public_grants_are_off(
         digest=entry_digest("acme", "app", configured),
     )
     assert [r["subject"]["to"] for r in world.audits] == [list(configured)]
-    # the switch reads off: `require_on`, which both ops that grant `public` call, refuses
-    with pytest.raises(AuthInsufficientError) as refused:
-        asyncio.run(public_grants.require_on("acme"))
-    assert (refused.value.status_code, refused.value.to_detail()["reason"]) == (
-        403,
-        "public_grants_off",
-    )
 
 
 def test_a_crash_between_the_audit_and_the_write_audits_once(

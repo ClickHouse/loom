@@ -122,13 +122,6 @@ async def _names_public(org: str) -> bool:
     return any(PUBLIC in row.grants for row in (await stored_rows(org)).values())
 
 
-async def public_namespaces(org: str) -> frozenset[str]:
-    """The repository namespaces of `org` that `granted_namespaces` serves to `public`
-    while the org's public grants are on, whether or not they are: what the switch
-    withholds while off. Counts them; never decides access."""
-    return await _granted(org, frozenset({PUBLIC}))
-
-
 async def _granted(org: str, wanted: frozenset[str]) -> frozenset[str]:
     """`granted_namespaces` of `wanted` as stored, whatever the public-grant switch says."""
     rows = await stored_rows(org)
@@ -353,7 +346,6 @@ __all__ = [
     "granted_namespaces",
     "parse",
     "preview_hash",
-    "public_namespaces",
     "require_confirmed",
     "served_grants",
     "stored_rows",

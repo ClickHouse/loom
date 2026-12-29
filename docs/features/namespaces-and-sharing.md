@@ -570,16 +570,18 @@ in a repository's audience grants, stays stored and opens nothing: no caller rea
 it and a read for the audience `public` serves none of it. Turning them on serves those
 grants again, and turning them off withholds them again on every replica within
 `LOOM_ACL_WATERMARK_POLL_SECONDS`. A switch that cannot be read counts as off for the
-grants a caller reads through, and a grant asked while it cannot be read is refused
-with 503. In an org where the public holds a live grant, a read whose label scope holds
-removal entries, a write whose label is derived from its evidence, a declassify by lapsed
-entries, a label listing and a dry run of a grant or a label setting answer 503 too: no
-removal entry is decided on a guess.
+grants a caller reads through, and a grant asked or a count of who reads a place while
+it cannot be read is refused with 503. In an org where the public holds a live grant on a
+collection, or a repository's stored audience grants name `public`, a read whose label
+scope holds removal entries, a write whose label is derived from its evidence, a declassify
+by lapsed entries, a label listing and a dry run of a grant or a label setting answer 503
+too: no removal entry is decided on a guess.
 
 `org.public_grants` answers the switch (`enabled`, with `reason`, `updated_by` and
-`updated_at`) and how many collections and repositories hold a grant to `public`
-(`collections`, `repositories`, null when not counted), whether the switch serves them or
-not. An org admin reads and turns off the switch; turning it on takes an org admin on a
+`updated_at`) and counts the grants to `public` as stored, whether the switch serves them
+or not: `collections`, the collections that hold a live grant to `public`, and
+`repositories`, the repositories whose stored audience grants name it, a restricted
+repository's too though it serves none; either is null when it could not be counted. An org admin reads and turns off the switch; turning it on takes an org admin on a
 token their principal uses themselves, or a platform admin, as a public grant does.
 
 ```bash
@@ -644,9 +646,11 @@ On the dashboard, a collection's **Share** in [Documents](dashboard.md#documents
 **Grant readable outside the org…** while the org's public grants are on, to whoever reads
 that switch, an org admin or a platform admin. It is offered to an admin of the collection
 who is also an org admin, and to a platform admin; an org admin who is not the collection's
-admin sees it disabled, with the reason. While the switch is off, or cannot be read, the
-control is not shown, and `public` typed in the add field says that public grants are off
-for the org and that an org admin turns them on in Guardrails. While the dialog
+admin sees it disabled, with the reason. While the switch is off the control is not shown,
+and `public` typed in the add field says that public grants are off for the org and that
+an org admin turns them on in Guardrails. While the switch is read, or when its read
+failed, the control is not shown either, and `public` typed after a failed read says the
+switch could not be read. While the dialog
 has read only part of a long grants list, it is disabled for everyone, saying so, since a
 grant to the public among the unread ones would be granted again. It runs the dry run and
 shows its counts: the items with no removal entry and the rows that become readable outside

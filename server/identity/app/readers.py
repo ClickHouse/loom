@@ -86,10 +86,12 @@ async def holding(org: str, namespace: str, role: str, people: Iterable[str]) ->
 
 async def _reach(org: str, namespace: str) -> dict[str, int]:
     """Each subject's rank on `namespace` from the live grants on it and the collections
-    above (`sharing.reach_map`), less the public's while the org's public grants are off."""
+    above (`sharing.reach_map`), less the public's while the org's public grants are off.
+    The switch is read as stored, and only when the public holds a rank there; a failed
+    read raises (`public_grants.enabled`), as a failed grant read does."""
     lineage = (await sharing.tree(org)).lineage(namespace)
     ranks = sharing.reach_map(namespace, await grants_repo.lineage_grants(org, lineage))
-    if any(is_public(s) for s in ranks) and not await public_grants.serves(org):
+    if any(is_public(s) for s in ranks) and not await public_grants.enabled(org):
         return {s: rank for s, rank in ranks.items() if not is_public(s)}
     return ranks
 

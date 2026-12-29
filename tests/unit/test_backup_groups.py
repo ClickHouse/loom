@@ -147,9 +147,10 @@ def test_a_table_joins_a_group_when_it_lands_and_never_moves() -> None:
     # Each move at the layout it took, as FIRST_* pins the lists. A build of a layout writes
     # that layout's paths with its own lists, so a move declared at a layout an older build
     # writes would have the restore name the table in a path of `to` that lacks it.
-    assert {m.table: m.layout for m in bg.MOVES} == {"loom.namespace_label_settings": 1}, (
-        "a new move takes layout LAYOUT + 1, a layout no build wrote, and is pinned here"
-    )
+    assert {m.table: m.layout for m in bg.MOVES} == {
+        "loom.namespace_label_settings": 1,
+        "loom.org_public_grants": 2,
+    }, "a new move takes layout LAYOUT + 1, a layout no build wrote, and is pinned here"
     assert sorted({m.layout for m in bg.MOVES}) == list(range(1, bg.LAYOUT + 1))
     layouts = range(bg.LAYOUT + 1)
     for move in bg.MOVES:

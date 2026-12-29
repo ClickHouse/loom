@@ -1541,9 +1541,10 @@ async def collections_without_reader(org: str, lineages: dict[str, list[str]]) -
     """The collections of `lineages` (each with its ancestors) on which no person, group,
     agent or everyone holds a live, active grant: a service account's alone opens a
     collection to no reader, and a grant to the public none while the org's public grants
-    are off (`public_grants.serves`). One store call for every name."""
+    are off. One store call for every name. A failed read raises, of the grants or of the
+    switch (`public_grants.enabled`): an unread switch is never taken as off here."""
     names = sorted({name for lineage in lineages.values() for name in lineage})
-    counts = await grants_repo.reader_counts(org, names, public=await public_grants.serves(org))
+    counts = await grants_repo.reader_counts(org, names, public=await public_grants.enabled(org))
     return {
         collection
         for collection, lineage in lineages.items()
