@@ -721,6 +721,9 @@ written after the answer as its asker. Its value holds:
 - `registration` and `source_id`, the live source it ran on, `as_of`, when it ran, and
   `run`, 12 hex of the answer's run, which never holds the run's id.
 
+Under the ClickHouse authority a read serves the value without the `example` of a
+statement that holds no literal and without an `as_of` that is null.
+
 An answer is offered ad hoc SQL only beside the approved operations it may run: its system
 block lists those operations, and a call names a live source as their addresses do. A set
 whose live sources have no operation the answer may run offers no `live.query`, so an

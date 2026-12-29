@@ -41,6 +41,7 @@ from server.live.domain.proven import (
     EXAMPLE_KEYS_READ,
     EXAMPLES_MAX,
     CitedStatement,
+    ProvenValue,
     key_shape,
     record_key,
     run_tag,
@@ -547,6 +548,7 @@ def test_the_record_of_a_statement_with_no_literal_is_offered_as_clickhouse_serv
     assert (write.value["params"], write.value["example"]) == ([], {})
     served = _as_clickhouse_serves(write.value)
     assert "example" not in served and served["params"] == []
+    assert ProvenValue.model_validate(served) == ProvenValue.model_validate(write.value)
     record = _record(write.memory_key, served)
 
     async def keys(*_: Any, **__: Any) -> list[str]:
