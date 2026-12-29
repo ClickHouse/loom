@@ -26,7 +26,7 @@ from datetime import UTC, date, datetime
 from typing import Any, Final, Literal, cast, get_args
 
 from server.core.datetimes import as_aware_utc, end_of_second
-from server.memory.domain.decision_schema import PEOPLE_FAMILY, PROPOSED_TAG
+from server.memory.domain.decision_schema import PEOPLE_FAMILY, PROPOSED_TAG, WINDOW_TAG
 from server.memory.domain.decision_schema import SCHEMA_FIELDS as DECISION_FIELDS
 from server.memory.domain.memory_types import KIND_TYPES
 from server.memory.domain.temporal_sql import record_holds_sql
@@ -58,8 +58,16 @@ PRIVATE_TO: Final = "private-to:"
 # never takes again.
 CLEAN_UP: Final = "clean-up:"
 CLEAN_UP_TAKEN: Final = f"{CLEAN_UP}taken"
-# The decision people tags (`decision:owner:`, `decision:maker:`) are reserved too.
-RESERVED: Final = (*STATUS_FAMILY, *SET_ASIDE_FAMILY, *PEOPLE_FAMILY, PRIVATE_TO, CLEAN_UP)
+# The decision people tags (`decision:owner:`, `decision:maker:`) and the window tag of a
+# decision mined from a rolling copy (`window-expires:`) are reserved too.
+RESERVED: Final = (
+    *STATUS_FAMILY,
+    *SET_ASIDE_FAMILY,
+    *PEOPLE_FAMILY,
+    PRIVATE_TO,
+    CLEAN_UP,
+    WINDOW_TAG,
+)
 
 # The migration that adds `operator_edges.declared_at`. A build that runs it carries reserved
 # tags through every write, so nothing writes one until every live replica runs it.
@@ -303,6 +311,11 @@ def holds_reserved(tags: Iterable[str]) -> bool:
 
 # The reserved prefixes the running write owns (`state_writer`).
 _OWNED: ContextVar[frozenset[str]] = ContextVar("kind_state_owned", default=frozenset())
+
+
+def owned() -> frozenset[str]:
+    """The reserved prefixes the running write owns (`state_writer`)."""
+    return _OWNED.get()
 
 
 @contextmanager

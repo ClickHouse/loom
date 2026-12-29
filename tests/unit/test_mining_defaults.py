@@ -305,10 +305,8 @@ def test_options_the_source_cannot_take_are_refused_before_any_probe(
     [
         ({"credential_mode": "connected", "credential": ""}, mining.NOT_SHOWN_TO_ALL),
         ({"credential_mode": "crawl", "credential": ""}, mining.NOT_SHOWN_TO_ALL),
-        # A Drive source with no terms attestation is rolling.
-        ({}, mining.ROLLING_NOT_MINED),
     ],
-    ids=["connected", "crawl", "rolling"],
+    ids=["connected", "crawl"],
 )
 @pytest.mark.parametrize(
     "sent", [{"mining": {"daily_budget_usd": 5}}, {"mine_decisions": True}], ids=["options", "on"]
@@ -334,7 +332,7 @@ def test_a_rolling_source_takes_no_default_and_no_reason(
     monkeypatch.setattr(settings, SETTING, "document")
     out = asyncio.run(app.handle_knowledge_source_add(_add()))
     assert fake.rows[(ORG, NS, "design-decks")].mine_decisions is False
-    assert _mining(out) == [] and out.mining_origin == "" and written == []
+    assert _mining(out) == [] and out.mining_origin == "document" and written == []
 
 
 def _assigned_controls(monkeypatch: pytest.MonkeyPatch, registry: Any) -> dict[str, Any]:

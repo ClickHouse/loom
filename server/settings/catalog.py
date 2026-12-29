@@ -3986,6 +3986,33 @@ class KnowledgeSettings(BaseModel):
     # forwarded write and handover request; a request without it is refused. Required with
     # content_writer_port.
     content_writer_secret: str = ""
+    # Code rows a namespace's slice of a shard holds under a model before it is trained into
+    # IVF lists; at or below it the slice keeps one list
+    # (docs/architecture/content-shards.md#training). Its rule: the largest count whose
+    # exhaustive scan answers within the vector leg's scoped p99 with recall@10 of at least
+    # 0.995. The default is an estimate of it.
+    content_exhaustive_rows: Annotated[int, LIVE] = Field(default=1_100_000, ge=0)
+    # Code rows a slice's IVF list holds at its training: a training gives the slice its rows
+    # over this many lists, fewer when its sample cannot hold them.
+    content_list_rows: Annotated[int, LIVE] = Field(default=355, ge=1)
+    # Fewest sample vectors a trained list keeps: a training merges a smaller list into its
+    # nearest, so no centre is one chunk's vector.
+    content_list_min_rows: Annotated[int, LIVE] = Field(default=32, ge=1)
+    # How many times its rows at training a trained slice holds before it is trained again,
+    # which bounds the rows a search scans to that many times the trained size.
+    content_retrain_growth: Annotated[float, LIVE] = Field(default=2.0, gt=1)
+    # Seconds between a slice's training checks, each started by a batch of its namespace's
+    # lowest writer bucket on the shard, or at the end of this window for a batch inside it:
+    # a check counts the slice's code rows.
+    content_training_check_seconds: Annotated[float, LIVE] = Field(default=600.0, gt=0)
+    # Most vectors a training's sample holds, as int8 values in memory: 1 GiB at 1,024
+    # dimensions. A training gives a slice at most one list per 76 of them. A server's
+    # processes run one sample and k-means at a time, which hold the sample and about half
+    # as much again: keep that within the memory a pod spares beside its web processes.
+    content_training_sample_rows: Annotated[int, LIVE] = Field(default=1_048_576, ge=1)
+    # Code rows a training's re-list, a centre recompute and a coverage check read at a time,
+    # with their int8 vectors.
+    content_relist_page_rows: Annotated[int, LIVE] = Field(default=10_000, ge=1)
 
     # ---- outbound screen (answers bound for an audience wider than the asker) ----
     # Screen assistant answers bound for an audience wider than the asker, with the email,
