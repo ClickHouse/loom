@@ -204,7 +204,9 @@ const TEST_REQUEST =
 function compactLookup(prompt, query, token) {
   if (/```|~~~/u.test(prompt) || historyCue(prompt) || memoryRequested(query)) return null;
   // Answer instructions can reverse the requested order or limit the files.
-  const chain = definitionPath(oneLine(requestBody(prompt)), token);
+  const whole = oneLine(prompt);
+  const wrapper = /^<(question|task|issue|request|problem)> *([^<>]+?) *<\/\1>$/iu.exec(whole);
+  const chain = definitionPath(wrapper?.[2] ?? whole, token);
   if (chain !== undefined) return chain;
   const flow = FLOW.exec(query);
   if (flow) {

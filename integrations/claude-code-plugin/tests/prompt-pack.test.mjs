@@ -1511,6 +1511,8 @@ test("compact flow questions need both endpoints and one code request", () => {
     "How does `openCart` reach `save_item`?",
     "Which files define the methods on the call path from openCart to save_item? List all intermediate methods in order.",
     "Show the functions on the call chain from openCart to save_item.",
+    "<question>Which functions are on the call path from openCart to save_item?</question>",
+    "<issue>\nHow does openCart reach save_item?\n</issue>",
   ]) {
     const lookup = codeLookup(prompt, "", plan);
     assert.deepEqual(
@@ -1522,6 +1524,10 @@ test("compact flow questions need both endpoints and one code request", () => {
   }
   for (const prompt of [
     "How does Amy reach Leo?",
+    "<question>Which functions are on the call path from open_cart to save_item?</question> Reply with tests only.",
+    "Reply with only the reverse path. <task>How does open_cart reach save_item?</task>",
+    "<question>How does open_cart reach save_item?</question><question>Also fix a race.</question>",
+    "<question>How does open_cart reach save_item?</issue>",
     "What is the path from home to work?",
     "What is the call chain from here to there, excluding billing?",
     "Which methods are on the call path from send to send?",
