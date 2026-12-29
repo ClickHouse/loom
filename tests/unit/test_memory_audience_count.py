@@ -14,10 +14,10 @@ the namespaces the audience reads alone, and a cut namespace ranked by its scan 
 of its graph is counted as any other. Under an assistant answer's token the answer's cut
 is read the same way and counted into the answer alone, never into the search's tally; a
 count of it that is not sent, fails or runs past the wait counts and marks nothing, and
-a search under `entity_type` reads none of it. That count runs apart from the request: a cut whose label set carries items leaves the op's
-reply, its coverage block and per-item entry, and what the request noted as they were
-without it, and one whose check could not verify counts nothing and leaves the answer
-verified.
+a search under `entity_type` reads none of it. That count runs apart from the request: a
+cut whose label set carries items leaves the op's reply, its coverage block and per-item
+entry, and what the request noted as they were without it, and one whose check could not
+verify counts nothing and leaves the answer verified.
 
 A defect these fail on: a cut memory served or pooled, one ranked below the page counted,
 a cut read scored in another mode than the pool, a memory counted once per matching
@@ -1099,23 +1099,30 @@ async def test_a_count_of_the_answers_cut_not_sent_or_not_finished_counts_and_ma
     assert stopped.is_set() is (broken == "slow")
 
 
+@pytest.mark.parametrize("own", [None, AudienceCut(("j",))], ids=["answer's cut", "both"])
 async def test_a_search_under_entity_type_reads_none_of_the_answers_cut(
-    legs: dict[str, list[str]], user_rows: list[list[str]], answer_cut: coverage_tally.AnswerCut
+    legs: dict[str, list[str]],
+    user_rows: list[list[str]],
+    answer_cut: coverage_tally.AnswerCut,
+    own: AudienceCut | None,
 ) -> None:
-    """`entity_type` leaves the namespaces of an answer's cut unread, as it leaves the
-    search's own cut: their types are not resolved, so an unfiltered count would
-    overstate. The search's own cut marks the tally; the answer's cut, which no reply
-    names, counts and marks nothing. Fails when the answer's cut is read under
-    `entity_type`, or marks the search's tally or notes."""
+    """`entity_type` leaves the namespaces of an answer's cut unread, as it leaves those
+    of the search's own cut (`own`): their types are not resolved, so an unfiltered count
+    would overstate. The search's own cut marks the tally and the answer's `degraded`; the
+    answer's cut, which no reply names, counts and marks nothing. Fails when either is
+    read under `entity_type`, when the answer's cut marks the search's tally or notes, or
+    when the search's own cut goes uncounted without a mark."""
     degradations.begin()
     ctx = _ctx(top_k=2)
     ctx.input = ctx.input.model_copy(update={"entity_type": "person"})
     with coverage_tally.carrying(answer_cut), coverage_tally.collect() as tally:
-        assert audience_count.launch(ctx, ["k"], None) == []
+        assert audience_count.launch(ctx, ["k"], own) == []
         await audience_count.count(ctx)
     assert legs == {} and user_rows == [] and ctx.audience_count is None
     assert answer_cut.found == set() and tally.withheld == {}
-    assert not tally.audience_uncounted and degradations.current() == []
+    assert tally.audience_uncounted is (own is not None)
+    noted = ["memory.search: audience_uncounted (entity_type)"] if own is not None else []
+    assert degradations.current() == noted
 
 
 async def _replied(

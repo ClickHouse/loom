@@ -193,10 +193,10 @@ namespace of the answer's candidates, named or from the default set, that the as
 and the audience does not is never served to the answer: its tool calls count, in reads
 apart from their results, the candidates of it that rank onto their pages, and only the
 answer's coverage counts them, under `withheld.audience`. That count is the one read
-outside the answer's set: it serves nothing, runs only inside this answer's tool calls,
-and no gate check of a cut name runs again during the answer, so access lost while it
-runs (a grant revoked, a default label added) is still counted until it ends
-([what the audience cut](answer-sets.md#what-the-audience-cut)).
+outside the answer's set: it serves nothing and runs only inside this answer's tool
+calls. The asker's access to such a namespace is not checked again, so access lost
+during the answer (a grant revoked, a default label added) is still counted until it
+ends ([what the audience cut](answer-sets.md#what-the-audience-cut)).
 
 ### Support
 

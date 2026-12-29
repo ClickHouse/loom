@@ -38,10 +38,11 @@ QUESTION = "What changed in the quarterly renewal plan this week?"
 # One grant cache TTL (`grant_cache_ttl_seconds`) and the reads after it: every replica
 # reads a new label setting by then.
 _ADOPTED_S = float(os.environ.get("LOOM_GRANT_CACHE_TTL_SECONDS", "10")) + 50.0
-# How many times one answer is asked for its count of what the audience cut. A count of
-# the answer's cut is sent only into a ClickHouse pool with room, and read only when it
-# ends within `coverage_tally.COUNT_WAIT_S` of its page; one that does not counts nothing
-# and says nothing, so a loaded store can leave an ask short of the count, never past it.
+# How many times the question is asked for an answer's count of what the audience cut. A
+# count of the answer's cut is sent only into a ClickHouse pool with room, and read only
+# when it ends within `coverage_tally.COUNT_WAIT_S` of its page; one that does not, or
+# that fails, counts nothing and says nothing, so a loaded store can leave an answer short
+# of the count, never past it.
 _ASKS = 3
 
 
@@ -105,10 +106,10 @@ def _withheld(answer: httpx.Response) -> int | None:
 
 def _counted(
     ask: Callable[[], httpx.Response], expected: int, checked: Callable[[httpx.Response], None]
-) -> httpx.Response:
-    """The first of `_ASKS` answers to `ask` whose coverage counts `expected` withheld for
-    the audience. Every answer is `checked` and counts no more than `expected`, so only a
-    count its wait or a full pool cut short is asked again."""
+) -> None:
+    """Ask up to `_ASKS` times until an answer's coverage counts `expected` withheld for
+    the audience. Every answer is `checked` and counts no more than `expected`; one short
+    of it is asked again."""
     counts: list[int | None] = []
     for _ in range(_ASKS):
         answer = ask()
@@ -116,7 +117,7 @@ def _counted(
         counts.append(_withheld(answer))
         assert (counts[-1] or 0) <= expected, answer.json().get("coverage")
         if counts[-1] == expected:
-            return answer
+            return
     pytest.fail(f"no answer counted {expected} withheld for the audience: {counts}")
 
 
@@ -125,10 +126,10 @@ def test_an_answer_for_a_group_or_a_person_reads_what_its_audience_reads(
 ) -> None:
     """ana asks from K, naming S, which only she reads, and P, which everyone reads, for
     the group `g` and for `bob` by address; both read K and P. S's one document and one
-    memory match the question, so the answer counts both withheld for the audience
-    without naming or quoting them, and never more, whichever of its asks
-    (`_ASKS`) counts them; the same ask naming P alone counts nothing. Another org holds a
-    document of its own with a marker and the same words."""
+    memory match the question, so an answer counts both withheld for the audience
+    without naming or quoting them, and no answer counts more (`_counted`); the same ask
+    naming P alone counts nothing. Another org holds a document of its own with a marker
+    and the same words."""
     world = audience_world(control_plane_url, mint_test_token, ch_client)
     other_org, marker = unique_org("sink-other"), f"zqsink{uuid.uuid4().hex[:10]}"
     holder = _session(mint_test_token, other_org, "ana", "writer")

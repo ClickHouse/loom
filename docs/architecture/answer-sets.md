@@ -162,8 +162,8 @@ bounded three ways: it returns counts only, and serves no row, title or name; it
 only for a request made with this answer's token, in the process running the answer,
 inside the tool call the answer holds the cut around (`coverage_tally.carried`); and it
 reads only the names the whole gate admitted for the asker when the answer opened. Its
-cost: no gate check of a cut name runs again during the answer, so access lost while it
-runs (a grant revoked, a default label added) is still counted until it ends. The
+cost: the asker's access to a cut name is not checked again, so access lost during the
+answer (a grant revoked, a default label added) is still counted until it ends. The
 alternatives cost more. A token that carried the cut would let every tool call read it
 and serve its rows to the model. A check before each count would add a gate read to
 every search of the answer for a number the asker could read a moment earlier.

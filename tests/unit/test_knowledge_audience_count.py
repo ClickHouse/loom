@@ -15,10 +15,9 @@ covers, mark the tally. Under an assistant answer's token the answer's cut is ra
 same way beside the page and counted into the answer alone, by a request of the answer's
 org and token alone; a count of it that is not sent, fails or runs past the wait counts
 and marks nothing, and a search with no vector leg reads none of it. That count runs
-apart from the request: a cut whose label set carries
-items leaves the op's reply, its coverage block and per-item entry, and what the request
-noted as they were without it, and one whose check could not verify counts nothing and
-leaves the answer verified.
+apart from the request: a cut whose label set carries items leaves the op's reply, its
+coverage block and per-item entry, and what the request noted as they were without it,
+and one whose check could not verify counts nothing and leaves the answer verified.
 
 A defect these fail on: a row of a cut namespace served, a cut namespace bound in an
 unranked read or a postings ranking, a postings ranking that takes a key set for them, a
@@ -1483,6 +1482,20 @@ async def test_a_count_of_the_answers_cut_leaves_the_knowledge_search_reply_as_i
     assert withheld == frozenset() and CUT_SHADOW not in admitted and loaded == 0
     assert not mirrored
     assert item_sets.loaded_before and set(item_sets.loaded_before) == {0}
+
+
+async def test_a_count_apart_keeps_its_degradation_notes_to_itself() -> None:
+    """A note the count takes, its label scope unread for one, stays inside it: the
+    request's `degraded` names nothing of a read its reply does not carry. Fails when the
+    count notes into the request's degradations."""
+    degradations.begin()
+
+    async def read() -> int:
+        degradations.partial("knowledge", "mirror_unread")
+        return 1
+
+    assert await coverage_tally.apart(read()) == 1
+    assert degradations.current() == []
 
 
 def _binds(params: Any, name: str) -> bool:
