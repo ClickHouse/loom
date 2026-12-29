@@ -2426,7 +2426,9 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   probing the fine lists under each query's best coarse lists as the server does, with the
   active parts of the slice's partition beside them. The truth is the exact int8 top 10 of
   each query, ranked on the search service in one scan of the slice's vectors a batch of
-  at most 32 queries, the queries sent as a table in the request's body. The load runs
+  at most 32 queries, the queries sent as a table in the request's body. Each row of a
+  block holds a copy of the batch's vectors, so the scan reads blocks small enough to keep
+  the copies of its 16 threads within 1 GiB: 512 rows at 1,024 dimensions. The load runs
   with `content_exhaustive_rows` at 0, so a small slice has lists to measure. The records
   go to the run's `.npz`, which the `growth` command fits with the rig's, pools the
   generator only if the rig's check passed, and compares the generator's slope against
@@ -2445,10 +2447,12 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung H1 \
   the hedges that landed on the replica already running their statement. The passes whose
   statements are timed raise every class's budget and send no hedge, so no statement is
   cut, duplicated or cancelled; a failed statement is left out of the times, and the gate
-  fails on it and on a timed answer that lost a part. The burst runs as the server does:
-  each class's p99 is judged beside the share of its answers left partial, and the hedges
-  are read from it. The leg's searches run on a search client of their own with no slot
-  gate, so the one process stands in for a fleet's.
+  fails on it and on a timed answer that lost a part. The burst runs as the server does,
+  starting with no answer or stage times as a process just started, so the timed passes
+  set none of its hedges or cut-offs: each class's p99 is judged beside the share of its
+  answers left partial, and the hedges are read from it. The leg's searches run on a
+  search client of their own with no slot gate, so the one process stands in for a
+  fleet's.
 - The results and the points are saved after the load, each checkpoint and each leg, so a
   run that fails keeps what it measured. On the way out, whether the run ended or failed,
   it logs its spend and stops its services, then deletes them one at a time in the

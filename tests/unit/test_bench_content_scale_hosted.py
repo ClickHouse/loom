@@ -2,21 +2,24 @@
 drop, its corpus and its filtered draws need; the corpus loaded in flight, a batch's
 namespaces at once and the next batch embedded while the writes run, drained at each
 checkpoint and the namespace-wide rows counted apart; each slice a leg reads trained on
-its rows, and the whole corpus's point; each namespace's documents and groups as the deal
-gives them; the real corpus's held-out queries and batches; the filtered draws over one
-ranking and one probe order a layout; each statement's round as the query log names its
-tables, and its failure; the hedges; the latency figures the gate lines read with the
-timed passes unhedged and uncut, their partial answers and failed statements counted, on a
-search client with no slot gate; the GET rate at the I/O pool's width; the burst's partial
-answers; and the services stopped then deleted last named first, each gone before the
-next, a refused delete tried again, on the way out whether the run ended or failed, or
-kept and dropped later. Fakes stand in for the services: no server and no spend."""
+its rows once the checks the load left have ended, no other slice with it, and the whole
+corpus's point; each namespace's documents and groups as the deal gives them; the real
+corpus's held-out queries and batches; the filtered draws over one ranking and one probe
+order a layout; each statement's round as the query log names its tables, and its
+failure; the hedges; the latency figures the gate lines read with the timed passes
+unhedged and uncut, their partial answers and failed statements counted, on a search
+client with no slot gate; the GET rate at the I/O pool's width; the burst's partial
+answers, from no answer times; and the services stopped then deleted last named first,
+each gone before the next, a refused delete tried again, on the way out whether the run
+ended or failed, or kept and dropped later. Fakes stand in for the services: no server
+and no spend."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import json
+import time
 from collections import Counter
 from collections.abc import AsyncIterator
 from dataclasses import asdict
@@ -388,7 +391,9 @@ def test_a_slice_is_due_at_its_rows_once_it_grew_by_a_row(trained) -> None:
 
 async def test_each_slice_is_trained_on_its_rows_by_the_writer_that_holds_it(monkeypatch) -> None:
     run = _run()
-    buckets = {ns: SimpleNamespace(training_checked=5.0) for ns in hosted.FILTERED.values()}
+    buckets = {
+        ns: SimpleNamespace(training_checked=5.0, training=None) for ns in hosted.FILTERED.values()
+    }
     log: list[tuple[Any, ...]] = []
 
     async def clients(run_: Any) -> Any:
@@ -427,6 +432,63 @@ async def test_each_slice_is_trained_on_its_rows_by_the_writer_that_holds_it(mon
     with pytest.raises(RuntimeError, match="the writer of ns7 let its bucket go"):
         await hosted.trained_at_rows(run, [hosted.FIXED, hosted.PROPORTIONAL])
     assert settings.content_retrain_growth == before
+
+
+async def test_the_checks_the_load_left_end_before_a_slice_is_trained_at_its_rows(
+    monkeypatch,
+) -> None:
+    run = _run()
+    other = load.NAMESPACES[1]
+    ran: list[tuple[Any, ...]] = []
+
+    def bucket(ns: str) -> cw.Bucket:
+        entry: Any = SimpleNamespace(**vars(run.entries[ns]), shard_of_bucket=lambda b: 1)
+        lease: Any = SimpleNamespace(name=ns, nonce=None, lost=False)
+        return cw.Bucket(entry, 0, lease)
+
+    buckets = {ns: bucket(ns) for ns in (hosted.FIXED, other)}
+
+    async def clients(run_: Any) -> Any:
+        return "search", "writer"
+
+    async def training(t: Any) -> None:
+        ran.append((t.entry.namespace, settings.content_retrain_growth))
+
+    async def settled(client, org_id, ns_id, model, wait_s):
+        await asyncio.gather(*(b.training for b in buckets.values() if b.training))
+        ran.append(("settled", ns_id, settings.content_retrain_growth))
+
+    monkeypatch.setattr(hosted, "_clients", clients)
+    monkeypatch.setattr(cw, "held_bucket", lambda org, namespace, b: buckets.get(namespace))
+    monkeypatch.setattr(vector_training, "lowest_bucket", lambda entry, shard: 0)
+    monkeypatch.setattr(vector_training, "run", training)
+    monkeypatch.setattr(slices, "settled", settled)
+    monkeypatch.setattr(settings, "content_training_check_seconds", 0.2)
+    growth = settings.content_retrain_growth
+    # The load's last batches left both slices' checks waiting for their time.
+    for b in buckets.values():
+        b.training_checked = time.monotonic()
+        cw._check_training(b, "writer")
+
+    await hosted.trained_at_rows(run, [hosted.FIXED])
+
+    # Both run at the catalog's growth, then the named slice's own check at its rows: no
+    # other slice is trained at its rows.
+    assert sorted(ran[:2]) == sorted([(hosted.FIXED, growth), (other, growth)])
+    assert ran[2:] == [(hosted.FIXED, hosted.AT_ITS_ROWS), ("settled", 0, hosted.AT_ITS_ROWS)]
+    assert settings.content_retrain_growth == growth
+
+    # A check that does not end within the wait ends the run before any training.
+    stuck = asyncio.ensure_future(asyncio.Event().wait())
+    buckets[other].training = stuck
+    run.args.training_wait = 0.05
+    ran.clear()
+    try:
+        with pytest.raises(RuntimeError, match="1 training checks did not end"):
+            await hosted.trained_at_rows(run, [hosted.FIXED])
+        assert ran == [] and not stuck.done()
+    finally:
+        stuck.cancel()
 
 
 @pytest.mark.parametrize(("final", "points"), [(80, [5, 50, 80]), (51, [5, 50])])
@@ -675,6 +737,7 @@ async def test_the_latency_leg_times_uncut_unhedged_passes_and_reads_hedges_from
     hedging = content_search._percentile
     budget = content_search.budget_s(content_search.ORG)
     passes: list[tuple[str, tuple[str, ...], load.Cache, int, bool, bool]] = []
+    monkeypatch.setattr(content_search, "_times", {})
 
     def state() -> tuple[bool, bool]:
         return (
@@ -684,6 +747,7 @@ async def test_the_latency_leg_times_uncut_unhedged_passes_and_reads_hedges_from
 
     async def timed(run_, cls, texts, cache):
         passes.append((cls, tuple(texts), cache, settings.content_candidate_threads, *state()))
+        content_search.answer_times(1, cls)  # the times a search leaves
         start = 0
         out = []
         for i, _ in enumerate(texts):
@@ -694,7 +758,7 @@ async def test_the_latency_leg_times_uncut_unhedged_passes_and_reads_hedges_from
             start += 100_000
         return out
 
-    seen: dict[str, tuple[bool, bool]] = {}
+    seen: dict[str, Any] = {}
 
     async def cold_gets(run_, texts):
         seen["cold_gets"] = state()
@@ -702,6 +766,7 @@ async def test_the_latency_leg_times_uncut_unhedged_passes_and_reads_hedges_from
 
     async def burst(run_, texts):
         seen["burst"] = state()
+        seen["burst_times"] = dict(content_search._times)
         hedge = [_statement("a", "candidates", 0), _statement("a", "candidates", 1)]
         section = {
             "p99_ms": {c: 100.0 for c in gates.CLASSES},
@@ -734,7 +799,13 @@ async def test_the_latency_leg_times_uncut_unhedged_passes_and_reads_hedges_from
     # Every timed pass, the cold starts too, runs unhedged and uncut; the burst as the
     # server does.
     assert not any(p[4] or p[5] for p in passes)
-    assert seen == {"ungated": (True, True), "cold_gets": (False, False), "burst": (True, True)}
+    # The burst starts with no answer times, so the timed passes set none of its hedges.
+    assert seen == {
+        "ungated": (True, True),
+        "cold_gets": (False, False),
+        "burst": (True, True),
+        "burst_times": {},
+    }
     texts = tuple(q.text for q in run.source.queries)
     lexical = [p for p in passes if p[1] != texts]
     assert {len(t.split()) for p in lexical for t in p[1]} == {1, 3}

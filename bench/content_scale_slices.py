@@ -47,10 +47,14 @@ from server.settings import settings
 from server.settings.catalog import parse_probe_table
 
 REACH = 0.99  # the records stop where the mean recall over the queries reaches it
-# A truth statement's batch of queries. Each row of a block is scored against every query of
-# the batch, so the statement's memory grows with its queries times a block's rows; the rows
-# it keeps, a query's depth each, bound its ranking's state.
+# A truth statement's batch of queries, and what bounds its memory. A row is scored by an
+# arrayMap over the batch, which copies every query's vector into each row of a block, and
+# on the compact parts `vectors` keeps a block runs to `max_block_size` rows (65,536 by
+# default) whatever its bytes. So the statement sends a block size (`block_rows`) that holds
+# those copies on its `TRUTH_THREADS` streams within `TRUTH_BYTES`; the rows it keeps, a
+# query's depth each, bound its ranking's state.
 TRUTH_QUERIES = 32
+TRUTH_BYTES = 1 << 30
 KEPT_ROWS = 1_600_000
 DEPTH_SLACK = 4  # a reader of share f is ranked 4 x 10 / f rows deep
 TRUTH_THREADS = 16
@@ -101,6 +105,13 @@ class Lists:
 def depth_for(share: float) -> int:
     """The rows ranked for a reader of `share` to find its top 10 among them."""
     return max(rig.TOP, math.ceil(DEPTH_SLACK * rig.TOP / share))
+
+
+def block_rows(queries: int, dims: int) -> int:
+    """The rows of a truth statement's block whose copies of `queries` float32 vectors of
+    `dims` values, one in each row, stay within `TRUTH_BYTES` over its `TRUTH_THREADS`
+    streams: 512 for 32 queries of 1,024."""
+    return max(1, TRUTH_BYTES // (queries * dims * 4 * TRUTH_THREADS))
 
 
 def _slice(org_id: int, ns_id: int, model: str) -> dict[str, Any]:
@@ -168,9 +179,9 @@ async def top_rows(
     depth: int,
 ) -> list[Ranked]:
     """Each query's best `depth` rows of the slice, best first, in batches of at most
-    `TRUTH_QUERIES` queries whose kept rows stay within `KEPT_ROWS`, each statement bounded
-    by `SCAN_S`. RuntimeError when a ranked row has no code row in the lists' generation:
-    the slice's training has not settled."""
+    `TRUTH_QUERIES` queries whose kept rows stay within `KEPT_ROWS`, in blocks of
+    `block_rows`, each statement bounded by `SCAN_S`. RuntimeError when a ranked row has no
+    code row in the lists' generation: the slice's training has not settled."""
     org_id, ns_id, model = entry.org_id, entry.ns_id, entry.models[0]
     first, last = store.generation_range(lists.generation.generation)
     batch = max(1, min(TRUTH_QUERIES, KEPT_ROWS // depth))
@@ -178,11 +189,16 @@ async def top_rows(
     out: list[Ranked] = []
     for start in range(0, len(queries), batch):
         part = queries[start : start + batch]
+        run = {
+            **store.TRUTH_READ,
+            "max_threads": TRUTH_THREADS,
+            "max_block_size": block_rows(len(part), part.shape[1]),
+        }
         with ch.statement_timeout(SCAN_S):
             rows = await client.query_all(
                 _TOP_ROWS,
                 params,
-                settings={**store.TRUTH_READ, "max_threads": TRUTH_THREADS},
+                settings=run,
                 external_data=query_table(part),
             )
         found: list[list[tuple[float, int, int]]] = [[] for _ in part]

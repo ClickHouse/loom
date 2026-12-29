@@ -41,10 +41,11 @@ The legs (`--leg`, every one by default):
   passes whose statements are timed run with every class's budget raised and send no hedge
   (`uncut`, `unhedged`), so no statement is cut, duplicated or cancelled; a statement that
   failed is left out of the times and counted, and so is a search whose answer lost a part.
-  The burst runs as the server does: its p99 is judged beside the answers its deadline cut
-  or a failure left partial, and the hedges are read from it. The leg's searches run on a
-  search client of their own with no slot gate (`ungated`), so this process stands in for
-  the fleet's. A search's reader reads every group of the fixed layout.
+  The burst runs as the server does, from no answer or stage times: its p99 is judged
+  beside the answers its deadline cut or a failure left partial, and the hedges are read
+  from it. The leg's searches run on a search client of their own with no slot gate
+  (`ungated`), so this process stands in for the fleet's. A search's reader reads every
+  group of the fixed layout.
 
 The results are saved after the load, each checkpoint and each leg, so a run that fails
 keeps what it measured. On the way out, whether the run ended or failed, it logs its spend,
@@ -448,8 +449,7 @@ async def _on_stack(
     marks = (args.checkpoints or CHECKPOINTS["H1"]) if growth else ()
     exhaustive = overridden("content_exhaustive_rows", 0) if growth else contextlib.nullcontext()
     with exhaustive, overridden("content_writer_idle_release_seconds", HOLD_S):
-        at_mark = functools.partial(checkpoint, run) if growth else None
-        results["loaded"] = await load_corpus(run, marks, at_mark)
+        results["loaded"] = await load_corpus(run, marks, functools.partial(checkpoint, run))
         # Every slice a later leg reads, trained on its rows while the load's writers hold
         # their buckets; then the whole corpus's point, unless the last checkpoint already
         # measured every row.
@@ -469,7 +469,7 @@ async def _on_stack(
 
 
 async def load_corpus(
-    run: Run, marks: Sequence[int], at_mark: Callable[[int], Awaitable[None]] | None
+    run: Run, marks: Sequence[int], at_mark: Callable[[int], Awaitable[None]]
 ) -> dict[str, Any]:
     """The source's documents written, each into its namespace in its layout's group:
     `--in-flight` batches at once (`load.bounded`), each batch's namespaces at once, the
@@ -477,7 +477,7 @@ async def load_corpus(
     namespace's rows past each of `marks`, the writes in flight drain and `at_mark` runs
     with the mark, the load waiting. A mark the load never reaches is left out, and said
     so."""
-    pending = sorted(marks) if at_mark is not None else []
+    pending = sorted(marks)
     done, started = load.Loaded(), time.monotonic()
     shown = started
     batches = run.source.batches()
@@ -519,7 +519,7 @@ async def load_corpus(
 
     while not ended:
         await load.bounded(writes(), run.args.in_flight)
-        while pending and at_mark is not None and run.rows[FIXED] >= pending[0]:
+        while pending and run.rows[FIXED] >= pending[0]:
             await at_mark(pending.pop(0))
     if pending:
         print(f"checkpoints not reached: {pending}", file=sys.stderr)
@@ -548,16 +548,24 @@ async def trained_at_rows(run: Run, namespaces: Sequence[str]) -> None:
     """The slices of `namespaces` trained on the rows they hold, as the rig trains its
     lists at each size, so where the writer last trained a slice, between 1 and
     `content_retrain_growth` times its rows ago, leaves no mark on a figure. The load's
-    writes have drained, and each namespace's writer, which holds its bucket through the
-    load (`HOLD_S`), starts a training check of its slice at once, as a batch starts one,
-    with `content_retrain_growth` at `AT_ITS_ROWS`; then each slice's training settles.
-    RuntimeError for a writer that let its bucket go."""
+    writes have drained, so no batch starts a check, and the checks its batches started in
+    every namespace, waiting for their time or running, end first at the catalog's growth,
+    so no other slice is trained at its rows. Then each named namespace's writer, which
+    holds its bucket through the load (`HOLD_S`), starts a training check of its slice at
+    once, as a batch starts one, with `content_retrain_growth` at `AT_ITS_ROWS`, and each
+    slice's training settles. RuntimeError for a writer that let its bucket go, or for
+    checks still running after `--training-wait`."""
     _, writer = await _clients(run)
+    held = [_trainer_bucket(run, ns) for ns in run.entries]
+    pending = {b.training for b in held if b is not None and b.training is not None}
+    if pending:
+        wait_s = run.args.training_wait
+        _, left = await asyncio.wait(pending, timeout=wait_s)
+        if left:
+            raise RuntimeError(f"{len(left)} training checks did not end in {wait_s:.0f} s")
     with overridden("content_retrain_growth", AT_ITS_ROWS):
         for ns in namespaces:
-            entry = run.entries[ns]
-            bucket = vector_training.lowest_bucket(entry, run.shard)
-            b = cw.held_bucket(entry.org, entry.namespace, bucket)
+            b = _trainer_bucket(run, ns)
             if b is None:
                 raise RuntimeError(f"the writer of {ns} let its bucket go before its training")
             b.training_checked = float("-inf")
@@ -567,6 +575,14 @@ async def trained_at_rows(run: Run, namespaces: Sequence[str]) -> None:
             await slices.settled(
                 writer, entry.org_id, entry.ns_id, entry.models[0], run.args.training_wait
             )
+
+
+def _trainer_bucket(run: Run, ns: str) -> cw.Bucket | None:
+    """The bucket whose writer trains `ns`'s slice, None when this process does not hold
+    it."""
+    entry = run.entries[ns]
+    bucket = vector_training.lowest_bucket(entry, run.shard)
+    return cw.held_bucket(entry.org, entry.namespace, bucket)
 
 
 async def checkpoint(run: Run, n: int) -> None:
@@ -871,8 +887,6 @@ async def latency(run: Run) -> dict[str, Any]:
     texts = [q.text for q in run.source.queries[: run.args.latency_queries]]
     async with ungated(run):
         with load.generator_embeds(run.source.queries):
-            # The burst runs last: each cold start forgets this process's answer and stage
-            # times, so the uncut passes' times set none of its hedges or cut-offs.
             with unhedged(), uncut():
                 out, found = await statement_times(run, texts)
                 out["gets_a_second"], partial = await cold_gets(run, texts)
@@ -880,6 +894,9 @@ async def latency(run: Run) -> dict[str, Any]:
                 cold_start = {
                     cls: await timed(run, cls, texts, load.Cache.COLD) for cls in gates.CLASSES
                 }
+            # The burst starts with no answer or stage times, as a process just started,
+            # so the uncut passes' times set none of its hedges or cut-offs.
+            content_search.reset()
             out["burst"], during = await burst(run, texts)
     out["cold_start"] = {"p99_ms": {c: _q([t.ms for t in f], 0.99) for c, f in cold_start.items()}}
     found += [t for f in cold_start.values() for t in f]

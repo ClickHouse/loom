@@ -1,10 +1,11 @@
 """bench/content_scale_slices.py: the truth ranked in batches capped by their queries and
-their kept rows, each statement bounded for a full scan, the queries sent as a table that
-reads back as their float32 values, read around the cache, and refused when a query ranks
-short; a reader's top 10 taken from the ranking by its
-groups; the slice's fine and coarse lists read; each query's probe order under its best
-coarse lists; the records the rig's over the slice's own lists; and the wait for a slice's
-training to settle. Fakes stand in for the shard: no server."""
+their kept rows, in blocks that hold the queries' copies within the memory bound, each
+statement bounded for a full scan, the queries sent as a table that reads back as their
+float32 values, read around the cache, and refused when a query ranks short; a reader's
+top 10 taken from the ranking by its groups; the slice's fine and coarse lists read; each
+query's probe order under its best coarse lists; the records the rig's over the slice's
+own lists; and the wait for a slice's training to settle. Fakes stand in for the shard: no
+server."""
 
 from __future__ import annotations
 
@@ -133,7 +134,7 @@ async def test_top_rows_ranks_queries_in_batches_within_the_kept_rows_and_the_qu
     assert [len(_read_back(t)) for t in shard.tables] == [2, 2, 1]
     # Each statement scans the slice whole, past the read class's bound.
     assert shard.bounds == [slices.SCAN_S] * 3
-    for sql, params, run in shard.calls:
+    for (sql, params, run), size in zip(shard.calls, [2, 2, 1], strict=True):
         assert sql == slices._TOP_ROWS
         assert params == {
             "org_id": 7,
@@ -143,7 +144,11 @@ async def test_top_rows_ranks_queries_in_batches_within_the_kept_rows_and_the_qu
             "first": first,
             "last": last,
         }
-        assert run == {**store.TRUTH_READ, "max_threads": slices.TRUTH_THREADS}
+        assert run == {
+            **store.TRUTH_READ,
+            "max_threads": slices.TRUTH_THREADS,
+            "max_block_size": slices.block_rows(size, 2),
+        }
     assert [r.scores.tolist() for r in found] == [[q, q - 1] for q in range(5)]
     assert all(r.lists.tolist() == [first, first + 1] for r in found)
     assert all(r.groups.tolist() == [0, 1] for r in found)
@@ -169,6 +174,15 @@ async def test_a_truth_batch_holds_a_few_dozen_queries_at_any_depth(depth) -> No
     assert sum(sizes) == 100
     assert max(sizes) <= slices.TRUTH_QUERIES <= 40
     assert max(sizes) * depth <= slices.KEPT_ROWS
+
+
+@pytest.mark.parametrize(("queries", "dims"), [(32, 1024), (32, 3072), (1, 1024), (32, 10**9)])
+def test_a_truth_block_holds_its_queries_copies_within_the_memory_bound(queries, dims) -> None:
+    rows = slices.block_rows(queries, dims)
+    copies = queries * dims * 4 * slices.TRUTH_THREADS
+    assert rows == 1 or rows * copies <= slices.TRUTH_BYTES < (rows + 1) * copies
+    # Far below the 65,536 rows a compact part's block holds by default.
+    assert slices.block_rows(slices.TRUTH_QUERIES, 1024) == 512
 
 
 def test_the_queries_table_reads_back_as_their_float32_values() -> None:
