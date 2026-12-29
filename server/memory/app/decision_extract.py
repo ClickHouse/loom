@@ -4315,7 +4315,8 @@ async def _audit(op_name: str, inp: Any) -> None:
     `audit` with no `audit_subject` (decision.record, memory.delete_version), written here
     since an in-process call has no transport: the op's name, the writer actor
     (`process:cli:decisions`) and the input as `audit.input_subject` shapes it, its text
-    as lengths. Best effort, as there."""
+    as lengths; the row keeps no document citation, as the transport's
+    (`audit_label.stored_subject`). Best effort, as there."""
     from server.memory.app.provenance import writer_actor
     from server.observability import audit
 

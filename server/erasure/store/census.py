@@ -2171,10 +2171,14 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "the audit trail, including of the deletion itself; `subject` names keys, ids, "
         "principals, document addresses and vocabulary values, and a row built from an op's "
         "input holds other text as its length alone (`audit.input_subject`). The read of a "
-        "per-item decision names the mirror and address of the item it was read through "
-        "(`audit_label.item_entry`), kept with the row as its other identifiers are: "
-        "`row_hash` covers the stored subject, and the row is listed only to a reader that "
-        "item's current list admits."
+        "per-item decision names the item it was read through by its mirror and a hash of "
+        "its address keyed by the root secret, never the address, which can hold an "
+        "upstream title's words (`audit_label.item_entry`), kept with the row as its other "
+        "identifiers are: `row_hash` covers the stored subject, and the row is listed only "
+        "to a reader the decision is served to. A row keeps no `source_resource_id` that "
+        "cites a document (`audit_label.stored_subject`), and a write's row whose label "
+        "carries per-item items no document reference of its `derived_from` "
+        "(`labels.audited_refs`): a citation can name a per-item item by its address."
     ),
     # -- counters and aggregates: ids or counts, no text -----------------------
     "loom.memory_usage_totals": "SummingMergeTree of the usage ledger; counts by memory_id.",

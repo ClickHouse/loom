@@ -297,7 +297,7 @@ def dispute_item_line(
         body = flat if len(flat) <= body_chars else flat[: body_chars - 1].rstrip() + "…"
     if nonce is not None and item.copied:
         body = prompt_fence.fence_data("body", body, nonce)
-        body = body if body_chars is None else body.replace("\n", " ")
+        body = body if body_chars is None else prompt_fence.one_line(body)
     label = f"{label_part(item.memory_key)}{writer([item.actor])}"
     return f"- [{label}] {item.lead} {body}{DISPUTE_READ if read else ''}"
 
