@@ -76,10 +76,17 @@ function trackedEvidence(root, deadline, answer, reply) {
     if (blob === null || /[\0\uFFFD]/u.test(blob)) return false;
     const source = blob.replaceAll("\r\n", "\n").split("\n");
     if (source.at(-1) === "") source.pop();
+    if (unit.start_line > source.length) return false;
+    // An older definition can now be text inside a string.
+    // Accept plain lines, comments and simple one-line docstrings above it.
+    for (let i = 0; i < unit.start_line - 1; i++) {
+      const line = source[i].trim();
+      if (line.startsWith("#") || /^(?:"""[^"\\]*"""|'{3}[^'\\]*'{3})$/u.test(line)) continue;
+      if (/["'\\\r\f\v]/u.test(line)) return false;
+    }
     // A stale, shorter definition can match a prefix and hide a second
     // raise. Require the body to reach a dedent or the end of the file.
     const start = source[unit.start_line - 1];
-    if (start === undefined) return false;
     const indent = /^[ \t]*/.exec(start)[0];
     const next = source.slice(unit.end_line).find((line) => !/^[ \t]*(?:#|$)/.test(line));
     if (next && !indent.startsWith(/^[ \t]*/.exec(next)[0])) return false;

@@ -83,7 +83,8 @@ It sends symbol names and lookup options to the server. The question,
 exception message and line number stay local. It checks the indexed
 revision against HEAD and declines tracked edits. Untracked files are
 outside the search. For a traceback it checks both numbered excerpts
-against tracked files of at most 1 MiB each.
+against tracked files of at most 1 MiB each. It declines uncertain
+definition boundaries and complex quoting above a definition.
 
 Read the JSON object on stdout. Exit 0 (`found`) gives a commit, kind and
 ordered `locations` with roles, paths, names and line numbers. A

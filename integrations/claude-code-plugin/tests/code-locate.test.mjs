@@ -278,3 +278,19 @@ test("locate leaves a missing dispatcher with the host", async (t) => {
   replies[callers] = { detail: { code: "UNKNOWN_OP" } };
   await run(dispatch, "unavailable");
 });
+
+test("locate declines a numbered match inside a multiline string at HEAD", async (t) => {
+  const draft = '"""\ndef run_queue(width):\n    size = width\n    raise ValueError("bad width")\n"""\n';
+  const { replies, run } = await fixture(t, { ...files, [worker]: draft });
+  const stale = {
+    ...numbered("run_queue", worker, 2),
+    end_line: 4,
+    body: '2\tdef run_queue(width):\n3\t    size = width\n4\t    raise ValueError("bad width")\n',
+  };
+  const definitions = [numbered("store_copy", sink, 1), stale];
+  replies[edit] = {
+    definitions,
+    edit_targets: definitions.map(({ unit_id }, i) => ({ name: unit_id, status: "resolved", definition_indices: [i] })),
+  };
+  await run(traceback, "unresolved");
+});
