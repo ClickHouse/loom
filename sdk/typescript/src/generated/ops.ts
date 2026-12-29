@@ -14767,6 +14767,7 @@ export interface KnowledgeSourceAccessRule {
   reader_count?: number | null;
   acknowledgement?: "ok" | "ack_due" | "declaration_due" | "withheld" | null;
   acknowledgement_due_at?: string | null;
+  acknowledgement_needed?: boolean | null;
   upstream_rights?: "per_item" | "none" | null;
   upstream_rights_at?: string | null;
   upstream_rights_by?: string | null;

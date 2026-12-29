@@ -27251,34 +27251,43 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1076. **A source's collection-wide acknowledgement follows what its upstream keeps per
       item** (`526_knowledge_source_card_acl_columns.sql`; wire change:
-      `table_contract.acl_columns` on `knowledge.source.worker.commit`, and the `applied`
-      of `knowledge.source.update` (rule 1074) names an attestation's stamp). N asks the
-      acknowledgement of rule 1044 of a shared github source only once a person attested
-      its private repositories (`github.attested`), of a worker source that runs a mapped
-      spec (`mcp_mapped`, `http_mapped`) whatever it declared, and of a table source whose
-      profile reads none of its table's access columns (`acl_columns: ignore`), which the
-      worker reports in the `table_contract` of each commit, the first sent before any
-      upload, and N keeps in the source card's `acl_columns` column
-      (`exposure.card_needs_ack`). N-1 takes that first commit as any progress commit. N-1
-      keeps that column through its card writes (`rmt_carry`, rule 2) and none of its
-      decisions reads it, so its assignment of such a source, or a person's declaration of
-      `none` on it, can clear the due stamp N stored (`_unneeded_cleared`,
-      `collection_wide_ack.acknowledge`), and N stamps the source again at its next commit
-      that N serves. N's source card names that declaration beside Renew for a due source
-      that declares `none`, the way out once its card no longer needs the acknowledgement,
-      and a person who follows it while N-1 serves may clear the stamp on N-1 as above.
-      N-1's commit model ignores `table_contract.acl_columns` and does not
-      name it in `ignored_args`, which lists top-level keys only, and N-1 stores the
-      contract of a turn's last commit alone, as N does without that key. An N-1 worker
-      reports nothing, and N reads an empty `acl_columns` as nothing reported
-      (`table_reported`): the card keeps what an N worker last recorded, and a source
-      whose card records nothing is decided by its declaration. A commit whose report
-      stamps the source (`collection_wide_ack.table_reported`) and an update that attests
-      private repositories (`sources._acknowledged_update`, through `register`) read the
-      mark of rule 1044 (`keeping`, `instances.fleet_state_cached`): before it the source
-      is due with no deadline (a table source's row unchanged and only its card saying so,
-      from which a stamp pass after the mark stores the grace deadline, until its next
-      such commit withholds it), and from it the source is withheld at once with no grace
+      `table_contract.acl_columns` on `knowledge.source.worker.commit`,
+      `access_rule.acknowledgement_needed` on the source list, inspect and assignment
+      preview answers, and the `applied` of `knowledge.source.update` (rule 1074) names an
+      attestation's stamp). N asks the acknowledgement of rule 1044 of a shared github
+      source only once a person attested its private repositories (`github.attested`), of
+      a worker source that runs a mapped spec (`mcp_mapped`, `http_mapped`) whatever it
+      declared, and of a table source whose profile reads none of its table's access
+      columns (`acl_columns: ignore`), which the worker reports in the `table_contract` of
+      each commit, the first sent before any upload, and N keeps in the source card's
+      `acl_columns` column (`exposure.card_needs_ack`). N-1 takes that first commit as any
+      progress commit. N-1 keeps that column through its card writes (`rmt_carry`, rule 2)
+      and none of its decisions reads it, so its assignment of such a source from any
+      caller, or a person's declaration of `none` on it, can clear the due stamp N stored
+      (`_unneeded_cleared`, `collection_wide_ack.acknowledge`), and N stamps the source
+      again at its next commit that N serves. On N only a person's call over HTTP clears a
+      due stamp the card no longer needs: the same assignment sent again by a bot, a
+      service account or an agent over MCP is applied and keeps the stamp
+      (`_unneeded_cleared`), which N-1 would clear. N's access rule states in
+      `acknowledgement_needed`, which N-1 leaves out, whether the source needs the
+      acknowledgement as it stands, its card counted, and N's source card names the
+      declaration of `none` again, in place of Renew in its banner, only for a due source
+      that declares `none` whose rule says false, where Renew's refusal reads as nothing
+      to acknowledge. A rule N-1 answers names no declaration, so the card never offers
+      one that N-1 would take for a source whose card still needs the acknowledgement, and
+      a person who follows it while N-1 serves clears on N-1 a stamp N clears too. N-1's
+      commit model ignores `table_contract.acl_columns` and does not name it in
+      `ignored_args`, which lists top-level keys only, and N-1 stores the contract of a
+      turn's last commit alone, as N does without that key. An N-1 worker reports nothing,
+      and N reads an empty `acl_columns` as nothing reported (`table_reported`): the card
+      keeps what an N worker last recorded, and a source whose card records nothing is
+      decided by its declaration. A commit whose report stamps the source
+      (`collection_wide_ack.table_reported`) and an update that attests private
+      repositories (`sources._acknowledged_update`, through `register`) read the mark of
+      rule 1044 (`keeping`, `instances.fleet_state_cached`): before it the source is due
+      with no deadline (a table source's row unchanged and only its card saying so, from
+      which a stamp pass after the mark stores the grace deadline, until its next such
+      commit withholds it), and from it the source is withheld at once with no grace
       period, and a person's update without the dry run's hash is refused 422
       `acknowledgement_required`. Before an N worker's first report, N takes no
       acknowledgement of a table source that declares `none` (an update's dry run 422
@@ -27328,9 +27337,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       Renew, and a github source of public repositories takes the acknowledgement again,
       one with no deadline getting the grace of N-1's next stamp pass; N reads the column
       again on the next upgrade. `tests/unit/test_collection_wide_ack.py` checks what
-      needs the acknowledgement, the mark and an unread fleet for both stamps, and the
-      mapped-spec grace, `tests/unit/test_source_worker_ops.py` the commit's report and
-      the stored contract without it, `tests/unit/test_card_columns.py` and
+      needs the acknowledgement, the mark and an unread fleet for both stamps, the
+      mapped-spec grace, and that only a person's assignment clears a stamp the card no
+      longer needs, `tests/unit/test_source_worker_ops.py` the commit's report and the
+      stored contract without it, `tests/unit/test_card_columns.py` and
       `tests/unit/test_catalog_store.py` the column through card writes and the dump,
       `tests/unit/test_mcp_person_fields.py` and `tests/unit/test_cli_knowledge_source.py`
       the declaration and the CLI, `tests/unit/test_collection_wide_ack_stamp.py` the
@@ -27339,7 +27349,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `frontend/src/flows/EditSourceItemsDialog.test.tsx` the dashboard's follow-up,
       `frontend/src/flows/AssignedSourceEdit.test.tsx` and
       `frontend/src/flows/sourceDetail/Acknowledgement.test.tsx` a mapped spec's forms and
-      Renew and the card's declaration of `none` beside Renew, and `source_worker/tests/test_table_reader.py` and
+      Renew, the card's declaration of `none` for a source whose rule says it needs no
+      acknowledgement and Renew's words there, and the undeclared source's update command,
+      and `source_worker/tests/test_table_reader.py` and
       `source_worker/tests/test_table_contract.py` the worker's report in every commit and
       before the first upload; the mixed-version gate does not check this rule.
 

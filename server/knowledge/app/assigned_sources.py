@@ -1160,10 +1160,11 @@ async def _acknowledged(
     assignment and before it (`collection_wide_ack.CardSays`, `_card_after`): its mail
     fields, and whether it records a table profile that ignores the access columns, which
     an assignment never changes. A source that needs neither an acknowledgement nor a
-    declaration (its declaration, its mail or its access changed) drops the
-    acknowledgement and the due stamp it holds. A source that runs a mapped spec stores no
-    declaration, and `applied` names the one sent as ignored (`mapped_spec`). A changed
-    field makes the plan write the row."""
+    declaration (its declaration, its card or its access changed) drops the
+    acknowledgement it holds, and the due stamp only on a person's call
+    (`_unneeded_cleared`). A source that runs a mapped spec stores no declaration, and
+    `applied` names the one sent as ignored (`mapped_spec`). A changed field makes the
+    plan write the row."""
     carried = _carried(plan)
     row = collection_wide_ack.declared(carried, input.upstream_rights)
     ignored = (
@@ -1181,7 +1182,7 @@ async def _acknowledged(
     _require_declarer(carried, row)
     sent = input.collection_wide_ack
     asks = _asks(plan, carried, row, sent=sent, card=card, held_card=held_card)
-    row = _unneeded_cleared(row, by_card=card.needs)
+    row = _unneeded_cleared(row, by_card=card.needs, person=document_rules.person_over_http())
     registered = (
         await collection_wide_ack.register(
             row,
@@ -1247,12 +1248,19 @@ def _asks(
     return exposure.needs_ack(row, {}, by_card=card.needs) and not needed
 
 
-def _unneeded_cleared(row: KnowledgeSource, *, by_card: bool) -> KnowledgeSource:
+def _unneeded_cleared(
+    row: KnowledgeSource, *, by_card: bool, person: bool = False
+) -> KnowledgeSource:
     """`row` less the acknowledgement and due stamp it holds when it needs neither an
-    acknowledgement nor a declaration, its card saying it needs one (`by_card`) or not."""
+    acknowledgement nor a declaration, its card saying it needs one (`by_card`) or not.
+    Only a call a `person` makes over HTTP (`document_rules.person_over_http`) drops the
+    due stamp of a source still read collection-wide: a stamp withholds the source until a
+    person acts, so a bot's, a service account's or an agent's re-send of its assignment
+    leaves it as it stands. A source no longer read collection-wide drops it on any call."""
     if exposure.needs_ack(row, {}, by_card=by_card) or exposure.needs_declaration(row):
         return row
-    return exposure.with_ack(row, ack={}, due="")
+    kept = not person and row.access == NAMESPACE_ACCESS
+    return exposure.with_ack(row, ack={}, due=None if kept else "")
 
 
 async def _as_stored(
@@ -1265,12 +1273,12 @@ async def _as_stored(
 ) -> KnowledgeSource:
     """`row`, `carried` with the declaration sent made, as the assignment stores it for a
     call that sends no hash, which a preview's `access_rule` states: cleared of what it no
-    longer needs (`_unneeded_cleared`), and, where the assignment asks for the
-    acknowledgement rule (`_asks`, a mailbox added to a mail source's card, which says
-    `card` after the call and `held_card` before) and the source needs an acknowledgement
-    or a declaration, stored due as the rule stores it for any call but a person's with the
-    hash (`collection_wide_ack.stored_due`)."""
-    cleared = _unneeded_cleared(row, by_card=card.needs)
+    longer needs as the caller's assignment clears it (`_unneeded_cleared`), and, where
+    the assignment asks for the acknowledgement rule (`_asks`, a mailbox added to a mail
+    source's card, which says `card` after the call and `held_card` before) and the source
+    needs an acknowledgement or a declaration, stored due as the rule stores it for any
+    call but a person's with the hash (`collection_wide_ack.stored_due`)."""
+    cleared = _unneeded_cleared(row, by_card=card.needs, person=document_rules.person_over_http())
     if not _asks(plan, carried, row, sent=None, card=card, held_card=held_card):
         return cleared
     needs = exposure.needs_ack(cleared, {}, by_card=card.needs)

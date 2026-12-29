@@ -2262,8 +2262,8 @@ source](../features/knowledge.md#the-grace-period-of-a-due-source)). The first
 one's deadline, now plus `knowledge_collection_wide_ack_grace_days` (14 by default; 0
 withholds them at that pass), and the deadline stays put across restarts and replicas.
 Once the upgrade is done, `loom worklist --namespace <ns> --kind acknowledgement_due` and
-`--kind declaration_due` list them, each with its deadline. Within the period an admin
-acknowledges one with **Renew** on its card,
+`--kind declaration_due` list them, each with its deadline. Within the period a person
+with the admin role acknowledges one with **Renew** on its card,
 or `loom knowledge source update --namespace <ns> --name <source> --dry-run`, then
 `--collection-wide-ack` with the printed hash, and declares a worker source's upstream
 with `--upstream-rights` on the same command: alone where the declaration leaves the
@@ -2285,17 +2285,17 @@ what its profile does with the table's access columns ([acknowledging a collecti
 source](../features/knowledge.md#acknowledging-a-collection-wide-source)). Servers and
 workers upgrade in either order. A table source read collection-wide that declares
 `upstream_rights: none` while its profile sets `acl_columns: ignore` takes no
-acknowledgement until its worker reports that, so it is withheld from the first commit
-of an upgraded worker to an upgraded server until an admin acknowledges it with
-**Renew** on its card; `loom worklist --namespace <ns> --kind acknowledgement_due` lists
-it. To keep such a source serving, declare it `per_item` before its worker is upgraded,
-which stores the acknowledgement with the declaration: an admin runs
+acknowledgement until its worker reports that, so it is withheld from the first commit of
+an upgraded worker to an upgraded server until an admin acknowledges it with **Renew** on
+its card; `loom worklist --namespace <ns> --kind acknowledgement_due` lists it. To keep
+such a source serving, declare it `per_item` before its worker is upgraded, which stores
+the acknowledgement with the declaration: a person with the admin role runs
 `loom knowledge source update --namespace <ns> --name <source> --upstream-rights per_item --dry-run`,
-then the same command without `--dry-run` and with `--collection-wide-ack` and the
-printed hash. A person who assigned the source can instead use its **Edit assignment**,
-whose review asks for the acknowledgement and whose save stores it; an assignment by a
-bot or a service account stores none, so one that declares `per_item` leaves the source
-withheld until a person acknowledges it.
+then the same command without `--dry-run` and with `--collection-wide-ack` and the printed
+hash; a service account's token is refused 403 `person_only`. A person who assigned the
+source can instead use its **Edit assignment**, whose review asks for the acknowledgement
+and whose save stores it; an assignment by a bot or a service account stores none, so one
+that declares `per_item` leaves the source withheld until a person acknowledges it.
 
 ## Bots bound to team audiences
 

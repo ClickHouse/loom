@@ -1353,7 +1353,9 @@ async def test_an_assignment_resending_its_declaration_keeps_the_sources_state(
         plan, declined, card=cwa.CardSays(_HELP), held_card=cwa.CardSays(_HELP)
     )
     assert after.row.collection_wide_ack["reader_count"] == 3
-    # A source a bot stored due, holding no acknowledgement, is cleared of its stamp too.
+    # A source a bot stored due, holding no acknowledgement, is cleared of its stamp too,
+    # by the person who declares `none`.
+    _gate(monkeypatch, person=True, keeping=True)
     due = _assigned(upstream_rights={"value": "per_item"}, ack_due_at="2026-02-01T00:00:00")
     plan = assigned_sources._Plan("wiki", due, created=False, changed=False, held=due)
     after, registered = await assigned_sources._acknowledged(
@@ -1361,6 +1363,77 @@ async def test_an_assignment_resending_its_declaration_keeps_the_sources_state(
     )
     assert (registered.applied, after.changed, after.row.ack_due_at) == ([], True, "")
     assert after.row.upstream_rights["value"] == "none"
+
+
+async def test_only_a_persons_assignment_ends_a_withhold_its_card_no_longer_needs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an unchanged re-send of the assignment of a source withheld for ignored
+    access columns, whose worker reports reading them again, ends the withhold for a
+    caller who is no person over HTTP: a bot reading as a person, a service account, or a
+    person's token over MCP. The source stays withheld, nothing is written and nothing is
+    refused, as the preview states; the same re-send by a person over HTTP drops the
+    stamp."""
+    from types import SimpleNamespace
+
+    from server.auth.context import current_auth_var
+    from server.auth.jwt import AuthInfo
+    from server.knowledge.app import assigned_sources
+    from server.observability import invocation
+    from server.operations.base import Role
+
+    async def kept() -> bool:
+        return True
+
+    monkeypatch.setattr(cwa, "keeping", kept)
+    rights = {"value": "none", "at": "2026-01-01T00:00:00+00:00"}
+    withheld = _assigned(upstream_rights=rights, ack_due_at=_PAST)
+    assert cwa.withheld(withheld)
+    plan = assigned_sources._Plan("wiki", withheld, created=False, changed=False, held=withheld)
+    resent: Any = SimpleNamespace(upstream_rights="none", collection_wide_ack=None)
+    # The card records the honoured access columns before and after the call.
+    card = cwa.CardSays()
+
+    def token(subject: str = "ana@example.com", **claims: Any) -> AuthInfo:
+        base: dict[str, Any] = {
+            "subject": subject,
+            "org": "acme",
+            "namespaces": ("docs",),
+            "roles": (Role.ADMIN,),
+            "is_service_account": False,
+        }
+        return AuthInfo(**{**base, **claims})
+
+    def over(transport: str) -> Any:
+        op = "knowledge.source.worker_assign"
+        if transport == "mcp":
+            return invocation.mcp_call({}, {}, op, toolset="core")
+        return invocation.http_call({}, op)
+
+    callers = {
+        "bot": (token(act="sa:acme:helper", delegation_id="consent-1"), "http"),
+        "service account": (token("sa:acme:sync", is_service_account=True), "http"),
+        "person over MCP": (token(), "mcp"),
+        "person over HTTP": (token(), "http"),
+    }
+    for who, (auth, transport) in callers.items():
+        bound = current_auth_var.set(auth)
+        try:
+            with over(transport):
+                after, registered = await assigned_sources._acknowledged(
+                    plan, resent, card=card, held_card=card
+                )
+                carried = assigned_sources._carried(plan)
+                shown = await assigned_sources._as_stored(
+                    plan, carried, carried, card=card, held_card=card
+                )
+        finally:
+            current_auth_var.reset(bound)
+        person = who == "person over HTTP"
+        assert registered.applied == [], who
+        assert (after.changed, cwa.withheld(after.row)) == (person, not person), who
+        assert after.row.ack_due_at == ("" if person else _PAST), who
+        assert cwa.withheld(shown) is not person, who
 
 
 async def test_an_assignment_adding_mail_to_a_held_source_asks_for_the_acknowledgement(

@@ -466,6 +466,11 @@ export interface AccessRule {
   /** Of a source whose acknowledgement is not `ok`: the deadline it is withheld from; null
    *  while it has none yet. */
   acknowledgement_due_at?: string | null;
+  /** Of a source with an acknowledgement state: whether it needs one as it stands (its
+   *  declaration, a mapped spec, the mail or ignored access columns its card names); false
+   *  while it lacks a declaration, and while it holds only a stamp nothing needs now, which
+   *  a person's declaration of `none` ends. Null or absent from an older server. */
+  acknowledgement_needed?: boolean | null;
   /** Of a collection-wide worker source: its declaration of its upstream's rights, and
    *  when it was made; null while it has none. */
   upstream_rights?: "per_item" | "none" | null;

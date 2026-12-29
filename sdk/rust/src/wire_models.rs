@@ -76559,6 +76559,8 @@ pub struct KnowledgeSourceAccessRule {
     pub acknowledgement: Option<KnowledgeSourceAccessRuleAcknowledgement>,
     #[serde(default = "default_knowledge_source_access_rule_acknowledgement_due_at")]
     pub acknowledgement_due_at: Option<String>,
+    #[serde(default = "default_knowledge_source_access_rule_acknowledgement_needed")]
+    pub acknowledgement_needed: Option<bool>,
     #[serde(default = "default_knowledge_source_access_rule_upstream_rights")]
     pub upstream_rights: Option<KnowledgeSourceAccessRuleUpstreamRights>,
     #[serde(default = "default_knowledge_source_access_rule_upstream_rights_at")]

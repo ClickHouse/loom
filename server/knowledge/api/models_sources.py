@@ -2733,6 +2733,12 @@ class KnowledgeSourceAccessRule(BaseModel):
     # from, or was; None while it has none yet, which the next retirement pass stamps once
     # every live process keeps acknowledgements, and for any other source.
     acknowledgement_due_at: datetime | None = None
+    # Of a source with an `acknowledgement`: whether it needs one as it stands, by its kind
+    # and options, its declaration, a mapped spec or what its card says (mail, ignored
+    # access columns); false while it lacks a declaration, and while it holds only a due
+    # stamp nothing needs now, which no acknowledgement ends and a person's declaration of
+    # `none` does. None for any other source, and from a build that does not state it.
+    acknowledgement_needed: bool | None = None
     # Of a `collection_wide` source assigned to a worker: whether its upstream restricts
     # items per reader, as a person declared it, and when (UTC); None while it declares
     # neither, and for any other source.

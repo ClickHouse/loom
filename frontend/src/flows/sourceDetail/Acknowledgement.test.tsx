@@ -4,9 +4,10 @@ import { cleanup, fireEvent, render, screen, waitFor } from "../../test/rtl";
 import { updateKnowledgeSource } from "../../api/knowledgeSources";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { MetaList } from "../../components/ui";
+import { ApiError } from "../../lib/errors";
 import { listTimeTitle } from "../../lib/format";
 import type { AccessRule } from "../../lib/knowledgeSources";
-import { Acknowledgement, DECLARATION_DUE } from "./Acknowledgement";
+import { Acknowledgement, declarationDueWords } from "./Acknowledgement";
 
 vi.mock("../../api/knowledgeSources", () => ({ updateKnowledgeSource: vi.fn() }));
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
@@ -39,6 +40,9 @@ function card(rule: AccessRule, admin: boolean, onRenewed = vi.fn(), declares = 
 }
 
 const DUE = "2026-12-20T08:00:00Z";
+// The update command the card names for the source it shows.
+const UPDATE = "loom knowledge source update --namespace docs --name handbook --upstream-rights";
+const DECLARE = `${UPDATE} <none|per_item>`;
 
 afterEach(() => {
   cleanup();
@@ -69,6 +73,8 @@ describe("Acknowledgement", () => {
     expect(screen.queryByRole("button", { name: "Renew" })).toBeNull();
   });
 
+  // Fails when a missing declaration names only Edit assignment, which only the source's
+  // assigner can save, and not the update command a person with the admin role runs.
   it("says a widened acknowledgement is due, and a missing declaration with no Renew", () => {
     card({ ...WIDE, acknowledgement: "ack_due" }, true);
     expect(
@@ -76,7 +82,11 @@ describe("Acknowledgement", () => {
     ).toBeInTheDocument();
     cleanup();
     card({ ...WIDE, acknowledged_at: null, acknowledgement: "declaration_due" }, true);
-    expect(screen.getByText(DECLARATION_DUE)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        `Upstream rights not declared: its assigner declares them in Edit assignment, or a person with the admin role runs \`${DECLARE}\``,
+      ),
+    ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Renew" })).toBeNull();
   });
 
@@ -98,9 +108,10 @@ describe("Acknowledgement", () => {
     card({ ...due, acknowledgement: "declaration_due" }, false, vi.fn(), true);
     expect(
       screen.getByText(
-        `Declaration due by ${listTimeTitle(DUE)}: from then it serves nothing until its upstream rights are declared in Edit assignment.`,
+        `Declaration due by ${listTimeTitle(DUE)}: from then it serves nothing until its assigner declares its upstream rights in Edit assignment, or a person with the admin role runs \`${DECLARE}\`.`,
       ),
     ).toBeInTheDocument();
+    expect(screen.getByText(declarationDueWords(DECLARE, ` by ${listTimeTitle(DUE)}`))).toBeInTheDocument();
     cleanup();
     // A due source with no deadline yet serves on: a reader is told nothing.
     card({ ...due, acknowledgement_due_at: null }, false);
@@ -119,7 +130,11 @@ describe("Acknowledgement", () => {
     expect(screen.getByRole("button", { name: "Renew" })).toBeInTheDocument();
     cleanup();
     card({ ...withheld, upstream_rights: null }, true, vi.fn(), true);
-    expect(screen.getByText(/until its upstream rights are declared in Edit assignment/)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /until its assigner declares its upstream rights in Edit assignment, or a person with the admin/,
+      ),
+    ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Renew" })).toBeNull();
   });
 
@@ -134,31 +149,72 @@ describe("Acknowledgement", () => {
     };
     card(withheld, true, vi.fn(), false);
     expect(screen.getByText(/until an admin renews its acknowledgement/)).toBeInTheDocument();
-    expect(screen.queryByText(DECLARATION_DUE)).toBeNull();
+    expect(screen.queryByText(/Upstream rights not declared/)).toBeNull();
     expect(screen.getByRole("button", { name: "Renew" })).toBeInTheDocument();
   });
 
-  // Fails when a withheld source that declares `none`, whose card may no longer need the
-  // acknowledgement its stamp waits for, names Renew alone as the way out, which then finds
-  // nothing to acknowledge, or when one declaring `per_item` is told to declare `none`.
-  it("names the declaration of none again beside Renew for a source that declares it", () => {
+  // Fails when a withheld source that declares `none`, whose card no longer needs the
+  // acknowledgement its stamp waits for, names Renew as the way out, which then finds
+  // nothing to acknowledge; or when the declaration of `none` is named for a source whose
+  // card still needs one, or whose rule does not say (an older server would take the
+  // declaration whatever the card says), or for one declaring `per_item`.
+  it("names the declaration of none again only for a source that needs no acknowledgement", () => {
     const withheld: AccessRule = {
       ...WIDE,
       acknowledged_at: null,
       acknowledgement: "withheld",
       acknowledgement_due_at: DUE,
       upstream_rights: "none",
+      acknowledgement_needed: false,
     };
     card(withheld, false, vi.fn(), true);
     expect(
       screen.getByText(
-        `Withheld since ${listTimeTitle(DUE)}: it serves nothing and syncs nothing new until an admin renews its acknowledgement or, where Renew finds nothing to acknowledge, declares its upstream rights again with \`loom knowledge source update --namespace docs --name handbook --upstream-rights none\`.`,
+        `Withheld since ${listTimeTitle(DUE)}: it serves nothing and syncs nothing new until a person with the admin role declares its upstream rights again with \`${UPDATE} none\`.`,
+      ),
+    ).toBeInTheDocument();
+    for (const rule of [
+      { ...withheld, acknowledgement_needed: true },
+      { ...withheld, acknowledgement_needed: undefined },
+      { ...withheld, upstream_rights: "per_item" as const },
+    ]) {
+      cleanup();
+      card(rule, true, vi.fn(), true);
+      expect(screen.getByText(/until an admin renews its acknowledgement\.$/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Renew" })).toBeInTheDocument();
+    }
+  });
+
+  // Fails when Renew of a stamp nothing needs answers the update's generic refusal of a dry
+  // run that previews nothing, rather than saying there is nothing to acknowledge and what
+  // ends the stamp; or when that refusal is reworded for a source whose rule does not say.
+  it("says Renew finds nothing to acknowledge for a source that needs none", async () => {
+    const refusal = new ApiError({
+      status: 422,
+      code: "BAD_CONFIG",
+      message: "dry_run previews a reads_as mapping",
+      detail: { reason: "nothing_to_preview" },
+    });
+    vi.mocked(updateKnowledgeSource).mockRejectedValue(refusal);
+    const withheld: AccessRule = {
+      ...WIDE,
+      acknowledged_at: null,
+      acknowledgement: "withheld",
+      acknowledgement_due_at: DUE,
+      upstream_rights: "none",
+      acknowledgement_needed: false,
+    };
+    card(withheld, true, vi.fn(), true);
+    fireEvent.click(screen.getByRole("button", { name: "Renew" }));
+    expect(
+      await screen.findByText(
+        `Nothing to acknowledge: the source needs no acknowledgement now. A person with the admin role ends its deadline by declaring its upstream rights again with \`${UPDATE} none\`.`,
       ),
     ).toBeInTheDocument();
     cleanup();
-    card({ ...withheld, upstream_rights: "per_item" }, true, vi.fn(), true);
-    expect(screen.getByText(/until an admin renews its acknowledgement\.$/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Renew" })).toBeInTheDocument();
+    card({ ...withheld, acknowledgement_needed: undefined }, true, vi.fn(), true);
+    fireEvent.click(screen.getByRole("button", { name: "Renew" }));
+    expect(await screen.findByRole("alert")).not.toHaveTextContent(/Nothing to acknowledge/);
   });
 
   // Fails when a worker source's declaration is not shown with who made it and when, or

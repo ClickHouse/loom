@@ -1511,8 +1511,9 @@ def _access_rule(
     takes a recheck age (`domain.takes_recheck`) answers it, and any other None. A
     collection-wide source answers its acknowledgement state (`collection_wide_ack.state`),
     a source assigned to a worker's counting what its card says (`by_card`: it names mail or
-    ignored access columns), the deadline it is withheld from while due, and the
-    declaration of a source assigned to a worker that runs no mapped spec."""
+    ignored access columns), whether it needs the acknowledgement as it stands (counted the
+    same way), the deadline it is withheld from while due, and the declaration of a source
+    assigned to a worker that runs no mapped spec."""
     rule = domain.access_rule(
         src,
         auth_on=settings.auth_actually_required(),
@@ -1562,6 +1563,7 @@ def _access_rule(
         acknowledgement_due_at=(
             exposure.due_at(src.ack_due_at) if state and state != "ok" else None
         ),
+        acknowledgement_needed=collection_wide_ack.needs(src, by_card=by_card) if state else None,
         upstream_rights=declared.get("value"),
         upstream_rights_at=parse_iso_aware(declared.get("at")),
     )
