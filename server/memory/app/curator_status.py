@@ -507,8 +507,11 @@ async def count_sections(
     The sections are read one after the other, and no fact a section lists is returned."""
     out: dict[str, tuple[int, str]] = {}
     if "proposals" in sections:
-        queue = await _proposals(org, ns)
-        out["proposals"] = (queue.pending, queue.unavailable)
+        # The pass stores the pending count alone and reads no decision: the decisions'
+        # bound marks the op's section `too_large` while that count stays exact, and the
+        # pass publishes only when it is above 0.
+        queue = await store.proposal_queue(org, ns)
+        out["proposals"] = (queue["pending"], "")
     for name, read in (("flagged", _flagged), ("stale", _stale), ("pin", _pin)):
         if name in sections:
             found = await read(org, ns, limit)
@@ -525,24 +528,29 @@ async def count_sections(
 
 async def _proposals(org: str, ns: str) -> CuratorProposals:
     """The queue in counts, with what was accepted and rejected over 7 and 30 days.
-    The decisions against the model's opinion are the handler's to add: a scheduled
-    pass, which stores these counts, reads neither the stored opinions nor a decision
-    row for them."""
+    Decisions under more labels than one count judges are not counted: the section is
+    `too_large`, its decision counts 0, and the queue's own counts are served. The
+    decisions against the model's opinion are the handler's to add; a scheduled pass
+    stores the pending count alone (`count_sections`)."""
     queue, filed, decided = await asyncio.gather(
         store.proposal_queue(org, ns),
         store.proposals_filed(org, ns),
         store.proposal_decisions(org, ns),
     )
+    counted = decided or dict.fromkeys(
+        ("accepted_7d", "rejected_7d", "accepted_30d", "rejected_30d"), 0
+    )
     return CuratorProposals(
         pending=queue["pending"],
         oldest_days=queue["oldest_days"],
         filed_7d=filed,
-        decided_7d=decided["accepted_7d"] + decided["rejected_7d"],
+        decided_7d=counted["accepted_7d"] + counted["rejected_7d"],
         over_scan_cap=queue["pending"] > settings.memory_proposals_scan_cap,
-        accepted_7d=decided["accepted_7d"],
-        rejected_7d=decided["rejected_7d"],
-        accepted_30d=decided["accepted_30d"],
-        rejected_30d=decided["rejected_30d"],
+        unavailable="" if decided is not None else codes.TOO_LARGE,
+        accepted_7d=counted["accepted_7d"],
+        rejected_7d=counted["rejected_7d"],
+        accepted_30d=counted["accepted_30d"],
+        rejected_30d=counted["rejected_30d"],
     )
 
 

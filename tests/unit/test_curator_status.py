@@ -5147,15 +5147,18 @@ async def test_the_lookback_is_read_once_a_call(monkeypatch: pytest.MonkeyPatch)
 
 async def test_the_scheduled_pass_counts_no_override(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the counts a scheduled pass stores read the stored opinions or a
-    decision row: the pass stores how many proposals wait, and nothing of an opinion."""
+    decision row: the pass stores how many proposals wait, and nothing of an opinion.
+    The decision counts are not read either, so their bound, which marks the op's
+    section `too_large`, leaves the pending count the pass publishes on in place."""
     _store(monkeypatch, queue=(4, 2), passes=[_opined(DAY, (1, "fits"))])
 
     async def unread(*_: Any, **__: Any) -> Any:
-        raise AssertionError("the scheduled pass read the stored opinions")
+        raise AssertionError("the scheduled pass read the stored opinions or the decisions")
 
     monkeypatch.setattr(run, "pass_rows", unread)
     monkeypatch.setattr(run, "request_rows", unread)
     monkeypatch.setattr(store, "decisions_by_people", unread)
+    monkeypatch.setattr(store, "proposal_decisions", unread)
     assert await curator_status.count_sections(ORG, NS, ["proposals"], 20) == {"proposals": (4, "")}
 
 
@@ -5242,7 +5245,7 @@ async def test_the_new_counts_follow_the_scope_rule_of_decided_7d(
     real = store.proposal_decisions
     _store(monkeypatch)
 
-    async def over_the_table(org: str, ns: str) -> dict[str, int]:
+    async def over_the_table(org: str, ns: str) -> dict[str, int] | None:
         return await real(org, ns, ch=ch)
 
     monkeypatch.setattr(store, "proposal_decisions", over_the_table)
@@ -5356,6 +5359,69 @@ async def test_a_decision_counts_only_for_a_reader_served_its_audit_row(
         accepted,
         rejected,
     )
+
+
+def _at_once(inserts: list[str]) -> str:
+    """The single-row inserts of `_decision` as one insert of every row."""
+    head = inserts[0].split(" VALUES ", 1)[0]
+    return f"{head} VALUES " + ", ".join(i.split(" VALUES ", 1)[1] for i in inserts)
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("hidden", [0, 1], ids=["at the bound", "past the bound"])
+async def test_decisions_under_more_labels_than_the_bound_are_not_counted(
+    monkeypatch: pytest.MonkeyPatch, hidden: int
+) -> None:
+    """Over the statement and the handler: fails when the decisions under more labels
+    than `DECISION_LABELS_BOUND` are counted over the labels a cut kept, which leaves out
+    the decisions under the rest, here those of the label the caller is served, which
+    sorts after the labels it is not, and gives a count low with no word of it; or when
+    the decisions at the bound are not all counted, the unlabelled ones and the served
+    label's. Past the bound the section says `too_large`, its decision counts are 0 and
+    the queue's counts are served."""
+    _scoped(monkeypatch, _READS_SET)
+    # The labels the caller is not served: label sets of the shadow its scope does not
+    # read, besides the unlabelled group and the label it is served. Their ids begin
+    # with a 1, so each sorts before the served label, whose set is 7.
+    unread = store.DECISION_LABELS_BOUND - 2 + hidden
+    ch = LocalCH(
+        ddl("audit_log"),
+        _decision("memory.proposal_accept", 1, n=1),
+        _decision("memory.proposal_reject", 2, n=2, labels=[_LABEL]),
+        _at_once(
+            [
+                _decision(
+                    "memory.proposal_accept",
+                    3,
+                    n=10 + i,
+                    labels=[{**_LABEL, "label_set_id": 10_000 + i}],
+                )
+                for i in range(unread)
+            ]
+        ),
+    )
+    groups = await ch.query_all(
+        f"SELECT DISTINCT {audit_label.LABELS_SQL} AS l FROM loom.audit_log ORDER BY l"
+    )
+    assert len(groups) == store.DECISION_LABELS_BOUND + hidden
+    # The statement's order puts the unlabelled group first and the served label last.
+    assert groups[0]["l"] == "" and json.loads(groups[-1]["l"]) == [_LABEL]
+    real = store.proposal_decisions
+    _store(monkeypatch, queue=(4, 2), filed=3)
+
+    async def over_the_table(org: str, ns: str) -> dict[str, int] | None:
+        return await real(org, ns, ch=ch)
+
+    monkeypatch.setattr(store, "proposal_decisions", over_the_table)
+    out = await _status(sections=["proposals"])
+    assert out.proposals is not None
+    p = out.proposals
+    decided = (p.decided_7d, p.accepted_7d, p.rejected_7d, p.accepted_30d, p.rejected_30d)
+    if hidden:
+        assert (p.unavailable, decided) == ("too_large", (0, 0, 0, 0, 0))
+    else:
+        assert (p.unavailable, decided) == ("", (2, 1, 1, 1, 1))
+    assert (p.pending, p.oldest_days, p.filed_7d) == (4, 2, 3)
 
 
 @needs_clickhouse

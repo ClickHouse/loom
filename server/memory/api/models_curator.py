@@ -78,7 +78,10 @@ class CuratorProposals(BaseModel):
     # Pending proposals whose stored opinion is not served: what the `opinions` section
     # lists under `withheld` when it is asked for without `memory_ids` and `limit`.
     opinion_withheld: int = 0
-    # Why the section could not be computed, or "".
+    # `too_large` when the decisions of the last 30 days carry more labels than one count
+    # reads, served to the caller or not: `decided_7d` and the four counts that follow are
+    # then 0, not computed, and the queue's counts and `overridden_30d` are served. ""
+    # when the section was computed.
     unavailable: str = ""
     # Proposals accepted, and rejected, in the last 7 days: one for each decision the
     # audit log holds, whoever made it, except a rejection that was undone (reopened),

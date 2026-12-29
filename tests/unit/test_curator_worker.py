@@ -668,8 +668,8 @@ async def test_the_pass_row_holds_no_content(monkeypatch: pytest.MonkeyPatch) ->
     async def too_large(org: str, ns: str, limit: int) -> curator_status._Section:
         return curator_status._Section(unavailable=codes.TOO_LARGE)
 
-    async def proposals(org: str, ns: str) -> Any:
-        return curator_status.CuratorProposals(pending=2**32, oldest_days=9999)
+    async def proposal_queue(org: str, ns: str) -> dict[str, int]:
+        return {"pending": 2**32, "oldest_days": 9999}
 
     async def pinned(org: str, ns: str, limit: int, *, primer: bool, unpin: bool) -> Any:
         over = curator_status.CuratorPrimer(
@@ -696,7 +696,7 @@ async def test_the_pass_row_holds_no_content(monkeypatch: pytest.MonkeyPatch) ->
         )
         return curator_status._Section(reported, reports=reports)
 
-    monkeypatch.setattr(curator_status, "_proposals", proposals)
+    monkeypatch.setattr(curator_status.store, "proposal_queue", proposal_queue)
     monkeypatch.setattr(curator_status, "_flagged", flagged)
     monkeypatch.setattr(curator_status, "_pin", section)
     monkeypatch.setattr(curator_status, "_stale", too_large)

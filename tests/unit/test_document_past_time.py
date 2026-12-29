@@ -350,22 +350,33 @@ _LABEL = {
 }
 _REMOVED = {"namespace": NS, "input_namespaces": [], "label_set_id": 0, "reach_removed": [_REMOVAL]}
 # Readers of the namespace: one whose scope reads the shadow's label set, one that reads no
-# shadow set, one that does not hold the removal, and the scope the loader answers when the
-# label state cannot be read: no shadow set, and the removals unread.
+# shadow set, one that does not hold the removal, the scope the loader answers when the
+# label state cannot be read: no shadow set, and the removals unread; and a request with no
+# caller (None), which reads the plain filter.
 _READS_SET = LabelScope(targets=(NS,), shadows={_SHADOW: (_READ_SET,)})
 _NO_SHADOW = LabelScope(targets=(NS,))
 _HIDES_REMOVAL = LabelScope(targets=(NS,), unheld={NS: (_REMOVAL,)})
 _UNREAD = LabelScope(targets=(NS,), shadows_unread=True, summary_unread=True)
-_READERS = ["admits the label", "no shadow set", "removal unheld", "label state unread"]
+_READERS = [
+    "admits the label",
+    "no shadow set",
+    "removal unheld",
+    "label state unread",
+    "no caller",
+]
 
 
-def _scoped(monkeypatch: pytest.MonkeyPatch, scope: LabelScope) -> None:
-    """Every read takes `scope` as the request's label scope."""
+def _scoped(monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None) -> None:
+    """Every read takes `scope` as the request's label scope; None installs no loader,
+    the plain filter a request with no caller reads."""
+
+    held = scope
 
     async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return scope
+        assert held is not None
+        return held
 
-    monkeypatch.setattr(label_scope, "_loader", load)
+    monkeypatch.setattr(label_scope, "_loader", None if scope is None else load)
 
 
 def _restored(uri: str, deleted_at: datetime, labels: Any = None) -> str:
@@ -396,11 +407,12 @@ def _restored(uri: str, deleted_at: datetime, labels: Any = None) -> str:
         (_NO_SHADOW, {"a.md", "c.md"}),
         (_HIDES_REMOVAL, {"a.md"}),
         (_UNREAD, {"a.md"}),
+        (None, {"a.md", "c.md"}),
     ],
     ids=_READERS,
 )
 async def test_a_restore_counts_below_precision_only_for_a_reader_served_its_record(
-    monkeypatch: pytest.MonkeyPatch, scope: LabelScope, in_second: set[str]
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None, in_second: set[str]
 ) -> None:
     """The statement on the real `loom.audit_log`: fails when the restore of a document
     stored with a label counts in `in_second`, the restores a search's `below_precision`
@@ -427,11 +439,11 @@ async def test_a_restore_counts_below_precision_only_for_a_reader_served_its_rec
 @needs_clickhouse
 @pytest.mark.parametrize(
     ("scope", "retired"),
-    [(_READS_SET, 4), (_NO_SHADOW, 3), (_HIDES_REMOVAL, 1), (_UNREAD, 1)],
+    [(_READS_SET, 4), (_NO_SHADOW, 3), (_HIDES_REMOVAL, 1), (_UNREAD, 1), (None, 3)],
     ids=_READERS,
 )
 async def test_a_retirement_counts_below_precision_only_for_a_reader_served_its_document(
-    monkeypatch: pytest.MonkeyPatch, scope: LabelScope, retired: int
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None, retired: int
 ) -> None:
     """The statement on the real `loom.chunks` and `loom.chunk_supersessions`: fails when
     an ingestion retired in the second asked counts in `below_precision` for a reader the
@@ -470,7 +482,7 @@ async def test_a_retirement_counts_below_precision_only_for_a_reader_served_its_
     assert await count() == retired
     assert await count(besides=["a.md"]) == retired - 1
     assert await count(source_uri="b.md") == int(scope is _READS_SET)
-    assert await count(source_uri="c.md") == int(scope in (_READS_SET, _NO_SHADOW))
+    assert await count(source_uri="c.md") == int(scope in (_READS_SET, _NO_SHADOW, None))
     assert await count(source_uri="a.md") == 1
 
 

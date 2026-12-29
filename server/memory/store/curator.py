@@ -64,7 +64,8 @@ _FILED_SQL = """
 # unless it is a rejection whose next decision row on the same proposal is a reopen
 # (the rejection's Undo): that proposal waits again, and the rejection counts as none.
 # The decisions are counted by the labels their rows carry (`audit_label.LABELS_SQL`),
-# '' first for those that carry none, so each label is judged once.
+# so each label is judged once. The statement reads one group more than
+# `DECISION_LABELS_BOUND`, which tells whether the bound was passed.
 _DECISIONS_SQL = (
     """
     SELECT labels,
@@ -93,8 +94,11 @@ _DECISIONS_SQL = (
     LIMIT {lim:UInt32}
 """
 )
-# The labels one count of the decisions judges; the decisions under the labels past
-# them count as none.
+# The labels one count of the decisions judges. With more, no decision is counted: a
+# count over the labels a cut kept would leave out the decisions under the rest, a
+# label the caller is served among them, and read low. Whether the bound is passed is
+# the number of labels the namespace's decisions carry, served or not, the same for
+# every caller: it names no label and moves with no label scope.
 # not a setting: bounds one read of the audit log; the docs state it
 DECISION_LABELS_BOUND = 1000
 
@@ -296,17 +300,19 @@ async def proposals_filed(org: str, namespace: str, *, ch: _CHClient | None = No
 
 async def proposal_decisions(
     org: str, namespace: str, *, ch: _CHClient | None = None
-) -> dict[str, int]:
+) -> dict[str, int] | None:
     """The proposal decisions the audit log holds for the namespace that stand: those
     accepted and those rejected in the last 7 days (`accepted_7d`, `rejected_7d`) and in
     the last 30 (`accepted_30d`, `rejected_30d`). A rejection a reopen undid is in none.
     A decision counts only when the request is served its audit row, as `audit.list`
     serves it (`audit_label.served_labels`): one on a proposal stored with a label counts
-    for a reader whose label scope admits the label. Past `DECISION_LABELS_BOUND` labels,
-    the decisions under the rest count as none."""
+    for a reader whose label scope admits the label. None when the decisions carry more
+    than `DECISION_LABELS_BOUND` labels: they are not counted, and no label is judged."""
     groups = await (ch or _default_client()).query_all(
-        _DECISIONS_SQL, params={"org": org, "ns": namespace, "lim": DECISION_LABELS_BOUND}
+        _DECISIONS_SQL, params={"org": org, "ns": namespace, "lim": DECISION_LABELS_BOUND + 1}
     )
+    if len(groups) > DECISION_LABELS_BOUND:
+        return None
     shown = await audit_label.served_labels(org, (str(g["labels"]) for g in groups))
     counted = [g for g in groups if str(g["labels"]) in shown]
     return {
