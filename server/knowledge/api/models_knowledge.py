@@ -1974,9 +1974,10 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     # stored, the index after the last `#`, and the calculation as `[knowledge.query#1]`;
     # empty when it abstained. An index can be a range, and `[guide#3#0]` cites chunk 0 of
     # `guide#3`. No citation is kept of an address that cannot stand in one: one that holds
-    # a blank, `,`, `;`, `[` or `]`, or a character a reader does not see (a control or
-    # format character, a variation selector, a letter that renders blank). `cited_chunks`
-    # names each chunk by its address as stored.
+    # a blank, `,`, `;`, `[` or `]` or a character whose compatibility form is one (a
+    # full-width comma), or a character a reader does not see (such as a control or format
+    # character, a joiner among them, a variation selector or a letter that renders
+    # blank). `cited_chunks` names each chunk by its address as stored.
     answer: str
     # How many windows were read (one LLM map call each).
     windows: int
@@ -1995,9 +1996,11 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     # stored, its revision and its locator, so a caller can open the passage the answer
     # came from.
     cited_chunks: list[_CitedChunk] = Field(default_factory=list)
-    # Citations the model wrote naming a chunk the passes did not read, an address that two
-    # of the documents read print alike, an address that cannot stand in a citation, or a
-    # calculation not run; removed from `answer`.
+    # Citations removed from `answer`: of a chunk the passes did not read, an address two of
+    # the documents read print alike, an address that holds a blank, `,`, `;`, `[`, `]` or a
+    # character a reader does not see, or a calculation not run. Each as the model wrote
+    # it, which is text and no address to open; of a list that keeps some of its items,
+    # the items removed.
     unsupported_citations: list[str] = Field(default_factory=list)
     # True when the documents needed more than `max_windows` windows and only the first were read.
     truncated: bool = False

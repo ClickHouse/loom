@@ -29,6 +29,7 @@ from server.knowledge.api.models_query import (
 )
 from server.knowledge.domain import answer_plan as ap
 from server.memory.domain import corpus_synthesis as cs
+from server.memory.domain.prompt_fence import BLOCK_END_NOTE
 
 ORDERS = {"alias": "o", "source_uri": "repo://orders.csv", "dataset_id": "ds_orders"}
 
@@ -135,7 +136,7 @@ def test_the_plan_prompt_prints_the_datasets_and_a_refused_reply_as_data() -> No
         f"It was refused:\n<<data refusal {again}>>\nno column 'amt'\n<</data {again}>>\n"
         "Propose a corrected plan.\n\nJSON:"
     )
-    assert ap.PLAN_SYSTEM.endswith(f" {ap.PLAN_DATA_NOTE}")
+    assert ap.PLAN_SYSTEM.endswith(f" {ap.PLAN_DATA_NOTE} {BLOCK_END_NOTE}")
 
 
 def test_the_prompt_lists_a_wide_schema_only_to_its_bound_each_name_whole() -> None:

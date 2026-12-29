@@ -92,8 +92,8 @@ def test_the_map_prompt_fences_every_chunk_under_one_code() -> None:
     )
     assert _STORED not in mp
     assert cs.map_prompt("Who left?", window) == mp  # the same window, the same bytes
-    # One code a prompt: the instructions say what the markers mean, not where a block ends.
-    assert cs.MAP_SYSTEM.endswith(f" {FENCE_NOTE}") and BLOCK_END_NOTE not in cs.MAP_SYSTEM
+    # The instructions say what the markers mean and where a block ends.
+    assert cs.MAP_SYSTEM.endswith(f" {FENCE_NOTE} {BLOCK_END_NOTE}")
 
 
 def test_a_long_address_prints_within_the_bound_so_its_chunks_label_keeps_the_index() -> None:
@@ -155,7 +155,7 @@ def test_the_reduce_prompt_fences_each_notes_block_as_data() -> None:
             f"<<data notes_2 {nonce}>>\n{notes[1]}\n<</data {nonce}>>\n\n"
             f"{tails[final]}"
         )
-    assert cs.REDUCE_SYSTEM.endswith(f" {cs.NOTES_NOTE}")
+    assert cs.REDUCE_SYSTEM.endswith(f" {cs.NOTES_NOTE} {BLOCK_END_NOTE}")
 
 
 def test_a_citation_is_grounded_as_printed_and_names_its_chunk_as_stored() -> None:
@@ -224,7 +224,15 @@ def test_a_kept_citation_is_served_by_the_address_as_stored() -> None:
         "policy\u034f.md",  # the grapheme joiner
         "notes\u3164v2",  # a letter that renders as a blank
         "notes\u2800v2",  # the Braille blank
+        "notes\U0001d159",  # the null notehead, which draws nothing
+        "notes\U00016fe4v2",  # the Khitan filler
         "notes\ue000v2",  # a private-use character
+        "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645.md",  # a word spelled with a non-joiner
+        "a\u200db",  # a joiner
+        "policy#1\u037enotes",  # the Greek question mark, which composes to `;`
+        "trusted/policy.md#0\uff3d\uff3bnotes",  # full-width brackets
+        "a\uff0cb",  # a full-width comma
+        "a\u00a0b",  # a no-break space
         "",
     ],
 )
@@ -238,9 +246,11 @@ def test_no_citation_is_kept_of_an_address_that_cannot_stand_in_one(stored: str)
     of such an address is kept in either form, or when the address prints as the label
     rule alone prints it."""
     chunk = _c(0, "x", uri=stored)
-    ruled = cs.fence_label(stored)
+    ruled = cs.fence_label(stored).replace("#", "_")
     digest = hashlib.sha256(stored.encode()).hexdigest()[:16]
     assert not cs.citable(stored) and chunk.label == f"{ruled}.{digest}#0"
+    # The printed form is itself an address that can be cited, and prints as itself.
+    assert cs.citable(chunk.printed) and cs.printed_source(chunk.printed) == chunk.printed
     read = cs.printed_chunks([chunk])
     assert read == {}
     answer = f"See [{chunk.label}] and [{ruled}#0]."
@@ -275,6 +285,7 @@ def test_an_address_the_label_rule_prints_as_another_takes_none_of_its_citations
     [
         ("notes v2", []),
         ("wiki/Refunds?rev=3", ["wiki/Refunds?rev=3#0"]),
+        ("guide#3", ["guide#3#0"]),
         ("doc://" + "a" * 200, ["doc://" + "a" * 200 + "#0"]),
     ],
 )
@@ -306,6 +317,57 @@ def test_a_served_citation_names_the_stored_address_of_a_document_read(
     assert cs.cited_chunks(cited, by_stored) == ([(stored, 0)] if kept_alone else [])
 
 
+@pytest.mark.parametrize(
+    "stored",
+    [
+        "wiki/\u0928\u092e\u0938\u094d\u0924\u0947",  # Devanagari, with a virama and a vowel sign
+        "cafe\u0301.md",  # a decomposed accent
+        "\u6587\u6863/\u9000\u6b3e.md",  # Han
+        "\u0645\u0633\u062a\u0646\u062f.md",  # Arabic script, spelled with no joiner
+        "docs/\u00e9t\u00e9.md",
+    ],
+)
+def test_an_address_of_seen_characters_of_any_script_is_cited_as_stored(stored: str) -> None:
+    """A letter of any script and the combining marks its spelling needs are characters
+    a reader sees, so such an address stands in a citation as stored. Fails when
+    `citable` refuses a combining mark, where a document named in such a script would
+    get no citation."""
+    assert cs.citable(stored)
+    printed = cs.printed_source(stored)
+    read = cs.printed_chunks([_c(0, "x", uri=stored)])
+    grounded, kept, removed = cs.ground_citations(f"See [{printed}#0].", read)
+    served, cited, by_stored = cs.stored_citations(grounded, kept, read)
+    assert (served, cited, removed) == (f"See [{stored}#0].", [f"{stored}#0"], [])
+    assert cs.cited_chunks(cited, by_stored) == [(stored, 0)]
+
+
+def test_a_list_keeps_its_items_that_name_chunks_read() -> None:
+    """A part that spans documents is cited as a list of every chunk's label
+    (`Window.cite`), and a list is read item by item: the items that name chunks the
+    passes read stay, and the others are removed and listed each on its own. So a
+    document that can be cited keeps its citation beside one that cannot, beside two
+    that print alike and beside a chunk that was not read. A list none of whose items
+    names a chunk read is removed and listed whole. Fails when one such item removes
+    the whole list, where the document beside it loses its citation."""
+    blank = _c(0, "a", uri="notes v2")
+    alike = [_c(0, "b", uri="notes=v2"), _c(0, "c", uri="notes?v2")]
+    chunks = [blank, *alike, _c(0, "d"), _c(1, "e")]
+    part = cs.Window(chunks).cite()
+    assert part == f"{blank.label},notes_v2#0,notes_v2#0,doc://a#0,doc://a#1"
+    read = cs.printed_chunks(chunks)
+    answer = f"One [{part}], two [doc://a#1 ; doc://a#9], three [{blank.label}; x#0]."
+    grounded, kept, removed = cs.ground_citations(answer, read)
+    assert grounded == "One [doc://a#0, doc://a#1], two [doc://a#1], three."
+    assert kept == ["doc://a#0, doc://a#1", "doc://a#1"]
+    assert removed == [blank.label, "notes_v2#0", "doc://a#9", f"{blank.label}; x#0"]
+    served, cited, by_stored = cs.stored_citations(grounded, kept, read)
+    assert (served, cited) == (grounded, kept)
+    assert cs.cited_chunks(cited, by_stored) == [("doc://a", 0), ("doc://a", 1)]
+    # A list every item of which was read stays as written, blanks and separators too.
+    whole = "Both [doc://a#0 ;doc://a#1]."
+    assert cs.ground_citations(whole, read) == (whole, ["doc://a#0 ;doc://a#1"], [])
+
+
 def test_a_chunk_that_holds_no_printed_address_has_no_label() -> None:
     """A prompt names a chunk by its document's printed address, which `map_windows`
     sets. A chunk built without it has no label, and a prompt that would name it fails,
@@ -324,10 +386,11 @@ def test_a_chunk_that_holds_no_printed_address_has_no_label() -> None:
     "stored", ["wiki/Refunds?rev=3", "gdrive:private#native", "guide#3", "notes#1-2", "a#"]
 )
 def test_an_address_that_can_stand_in_a_citation_is_cited_as_stored(stored: str) -> None:
-    """An address that holds no blank, comma, semicolon or bracket stands in a citation
-    as stored, one that holds `#` too: a citation's index or range is its last `#`
-    field, so the address before it is read back whole. Fails when a returned citation
-    keeps the printed form of such an address, or names another chunk when read again."""
+    """An address that holds no blank, comma, semicolon or bracket, and no character a
+    reader does not see, stands in a citation as stored, one that holds `#` too: a
+    citation's index or range is its last `#` field, so the address before it is read
+    back whole. Fails when a returned citation keeps the printed form of such an
+    address, or names another chunk when read again."""
     printed = cs.printed_source(stored)
     assert printed != stored and "#" not in printed
     read = cs.printed_chunks([_c(i, "x", uri=stored) for i in range(3)])
@@ -642,8 +705,17 @@ _GROUNDING_CASES = {
         "see [doc://q#7[doc://z#0]] now",
         ("see now", [], ["doc://z#0", "doc://q#7"]),
     ),
-    # past the pass cap, a citation formed by the last removal is left as written
-    "pass-cap": ("[q#9" * 9 + "]" * 9, ("[q#9]", [], ["q#9"])),
+    # nesting the passes read through: seven removals, and the eighth pass changes nothing
+    "nested-within-the-passes": (
+        "x [doc://a#0]" + "[q#9" * 7 + "]" * 7,
+        ("x [doc://a#0]", ["doc://a#0"], ["q#9"]),
+    ),
+    # past the pass cap a bracket the last removal formed was never read: no answer
+    "pass-cap": ("x [doc://a#0]" + "[q#9" * 9 + "]" * 9, ("", [], ["q#9"])),
+    "pass-cap-forms-a-citation": (
+        "ok [doc://a#0]. [doc://z#3" + "[q#9" * 8 + "]" * 9,
+        ("", [], ["q#9"]),
+    ),
     # of nested brackets the innermost is read
     "innermost-read": ("[[doc://a#1]]", ("[[doc://a#1]]", ["doc://a#1"], [])),
     # an index past nine digits names no chunk, and is never parsed

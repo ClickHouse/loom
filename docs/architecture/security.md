@@ -4645,9 +4645,10 @@ Everything an agent stores is untrusted input to later prompts. Two mechanisms b
   `knowledge.synthesize` ([knowledge](../features/knowledge.md#reading-a-document)) each
   chunk a pass reads is wrapped the same way, under its document's address and its
   index, and `data` blocks hold the notes it folds, the dataset and column names it
-  plans a calculation from, and a refused plan with its reason. The assistant's system
-  block wraps each namespace guide under a code of its own, beside the catalogue's block
-  under another, and says where a block ends.
+  plans a calculation from, and a refused plan with its reason; the instructions of each
+  say where a block ends. The assistant's system block wraps each namespace guide under
+  a code of its own, beside the catalogue's block under another, and says where a block
+  ends.
 - **Capped priors.** `LOOM_MEMORY_PRIOR_CAP` (0.08) caps `memory.search`'s metadata
   priors (confidence, soft tags, categories), so a writer's self-declared confidence only
   breaks ties. A request's `prior_cap` overrides it.

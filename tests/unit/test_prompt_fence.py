@@ -158,9 +158,10 @@ def test_the_fence_note_says_what_the_markers_mean():
 
 def test_the_block_end_note_says_where_a_block_ends():
     """The sentence a prompt that holds blocks under more than one code adds after the
-    fence note, pinned. Fails when it stops saying that a block ends only at the closing
+    fence note, and the prompts of `knowledge.synthesize` after their note on the
+    markers, pinned. Fails when it stops saying that a block ends only at the closing
     marker that repeats the code of its opening one: there a block's text can hold the
-    closing marker of another block."""
+    closing marker of another block, or text of a marker's shape with no code."""
     assert pf.BLOCK_END_NOTE == (
         "A block ends only at the closing marker that repeats the code of its opening marker."
     )
