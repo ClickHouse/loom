@@ -651,12 +651,16 @@ async def test_reviews_below_the_gate_raise_their_origin_and_write_only_the_repo
     assert len(world.inserted) == 1, "a get writes nothing"
 
 
-async def test_a_mirrored_precision_item_reads_its_review_from_the_task_namespace(
-    world: World,
+@pytest.mark.parametrize("stored_in", ["namespace", "mirror"])
+async def test_a_mirrored_precision_item_reads_its_review_where_its_decision_is_stored(
+    world: World, stored_in: str
 ) -> None:
-    """Fails when a precision item first said in a per-item copy reads its review anywhere
-    but in the task's namespace, counts in the stored figures, or is left out of the
-    answer of a caller whose list admits its copy."""
+    """A precision item first said in a per-item copy reads its review at its memory id in
+    each namespace that may store its decision: the task's, which holds one moved there
+    from the mirror, and the item's mirror, which holds one mined there. Fails when the
+    review that stands in either is missed in the answer of a caller whose list admits
+    the copy, or counts in the stored figures or in the answer of a caller the list
+    refuses."""
     world.mirror = "policies-mirror"
     mirrored = _precision(
         0,
@@ -668,7 +672,8 @@ async def test_a_mirrored_precision_item_reads_its_review_from_the_task_namespac
     )
     world.add(mirrored)
     world.copies = {(world.mirror, "doc://m0#src")}
-    world.reviews[(NS, mirrored["memory_id"])] = Review("correct")
+    stored = NS if stored_in == "namespace" else world.mirror
+    world.reviews[(stored, mirrored["memory_id"])] = Review("correct")
 
     out = await app.handle_decision_sample(_input("report"))
     assert out.figures["meeting"].decision_precision.n == 1
@@ -680,6 +685,14 @@ async def test_a_mirrored_precision_item_reads_its_review_from_the_task_namespac
     assert got.origins["meeting"].precision_reviewed == 1
     assert got.figures["meeting"].decision_precision.n == 0
     assert got.by_source == {} and got.per_item_counted == 0
+
+    # A caller the item's list refuses: its answer is the stored figures. The progress
+    # counts the drawn item and its review for every admin, as the draw's sample holds it.
+    world.copies = set()
+    refused = await app.handle_decision_sample(_input("report"))
+    assert refused.figures["meeting"].decision_precision.n == 0
+    assert refused.by_source == {} and refused.per_item_counted == 0
+    assert refused.origins["meeting"].precision_reviewed == 1
 
 
 def _review_row(

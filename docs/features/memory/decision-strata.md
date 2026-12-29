@@ -264,12 +264,15 @@ every figure with its counts (`hits` of `n`), its value, its Wilson 95% interval
 
 Precision comes from the precision sample alone: the mined decisions of a labelled
 document are not a random sample of mined decisions. A review stands on the decision, not
-on the document it was first said in, so decision precision counts every decision
-`precision_reviewed` counts, one whose document is gone included. A people figure counts
-each kept decision whose mined version stated the field, and counts it as a miss when a
-standing correction (`decision.review`) changed that field on the way to the decision's
-current content. A field a correction set that the mined version did not state counts
-nothing. Recall counts the documents with settled gold, live and not drifted; the
+on the document it was first said in, so the stored decision precision counts every
+decision of the namespace's own items that `precision_reviewed` counts, one whose
+document is gone included. The review of a per-item item's decision, read where the
+decision is stored, in the namespace or in the item's mirror, counts only in a report's
+answer to a caller its item's list admits ([per-item items](#per-item-items)). A people
+figure counts each kept decision whose mined version stated the field, and counts it as a
+miss when a standing correction (`decision.review`) changed that field on the way to the
+decision's current content. A field a correction set that the mined version did not state
+counts nothing. Recall counts the documents with settled gold, live and not drifted; the
 lineage figures count only the sets whose every document, counted or not, has it. A
 document whose pinned revision holds a passage reads leave out
 ([hidden text](../knowledge.md#hidden-text)) counts in no figure either, even once a
