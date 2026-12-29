@@ -139,12 +139,15 @@ def strictest_of(own: str, *others: str) -> str:
 
 def stricter_class(declared: str, held: str) -> str:
     """The stricter of the class a write declares and the class the live document holds
-    (`strictest_of`). A document that holds no class Loom knows is read as copied text
-    (`fenced_class`) and stays as it is stored under a write that declares no copied
-    class, which says nothing of where that text came from."""
-    if declared not in UNTRUSTED_CLASSES and fenced_class(held) != held:
-        return held
-    return strictest_of(declared, held)
+    (`strictest_of`). A class Loom does not know is read as copied text (`fenced_class`)
+    and names none: beside a copied class the other side names, that class is stored,
+    so the text stays fenced and is `imported` only where a writer said so; beside any
+    other class it stays as it is stored, a write that declares no copied class saying
+    nothing of where that text came from."""
+    unknown = next((c for c in (held, declared) if fenced_class(c) != c), None)
+    if unknown is None:
+        return strictest_of(declared, held)
+    return copied_of(*(c for c in (declared, held) if c in UNTRUSTED_CLASSES)) or unknown
 
 
 def kept_text_class(own: str, held: str) -> str:

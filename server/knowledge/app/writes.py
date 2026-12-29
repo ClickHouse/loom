@@ -2488,7 +2488,9 @@ async def _labelled(
     names a namespace addresses the body to the target's derived shadow (`_apart`, which
     refuses `replaces`), and the label's columns go on the body (`_label_columns`), with
     the documents judged here (`_replaced`): the write stores no weaker class than one of
-    them holds for the same text (`_stored_class`)."""
+    them holds for the same text (`_stored_class`). They are read before the address's
+    claim, so a write under the other name between that read and the claim is not among
+    them and its class sets no floor."""
     stamp = authorship(input)
     if person := await write_labels.person_user(ctx, label, stamp["user_id"]):
         stamp["user_id"] = person

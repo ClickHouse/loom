@@ -529,9 +529,10 @@ async def _stored_apart(
         ("external", None, TEXT, "external"),
         ("imported", "external", TEXT, "imported"),
         ("external", "imported", TEXT, "imported"),
-        # A document that stores no class is read as copied text and stays as stored.
+        # A document that stores no class is read as copied text and stays as stored,
+        # or takes the copied class the write declares.
         ("", None, TEXT, ""),
-        ("", "external", TEXT, "imported"),
+        ("", "external", TEXT, "external"),
         # Neither class is copied, or the text is the write's own: the write's class.
         ("derived", None, TEXT, "asserted"),
         ("imported", None, "second text", "asserted"),
@@ -556,6 +557,39 @@ def test_a_write_stored_apart_from_a_document_that_holds_its_text_stores_no_weak
     out = asyncio.run(_stored_apart(monkeypatch, pair, text, declared))
     stored = store.documents[URI]
     assert (out.outcome, stored.namespace, stored.content) == ("published", SHADOW, text)
+    assert stored.source_class == stored_class
+    chunks = _chunks_of(store, stored.version)
+    assert chunks and {c["source_class"] for c in chunks} == {stored_class}
+
+
+@pytest.mark.parametrize(
+    ("held", "other_class", "stored_class"),
+    [
+        # A document that stores no class, under either name, names no copied class.
+        ("", "asserted", ""),
+        ("", "derived", ""),
+        ("", "", ""),
+        ("asserted", "", ""),
+        ("", "external", "external"),
+        ("external", "", "external"),
+        ("asserted", "imported", "imported"),
+    ],
+)
+def test_a_document_that_stores_no_class_makes_no_kept_text_imported(
+    monkeypatch: pytest.MonkeyPatch, held: str, other_class: str, stored_class: str
+) -> None:
+    """A write under `n` that keeps the text of its live document and replaces a live
+    document of the same text under the shadow name. Fails when a document that stores
+    no class makes the row or a chunk row `imported`, a class neither document holds and
+    the write does not declare; or when the row stores a weaker class than a copied one
+    either document holds."""
+    store = _aged(monkeypatch)
+    head = _reclassed(store, held)
+    other = head.model_copy(update={"namespace": SHADOW, "source_class": other_class})
+    pair = Pair(served=head, hidden=(), live=(head, other))
+    asyncio.run(_stored_apart(monkeypatch, pair, TEXT, None, PLAIN))
+    stored = store.documents[URI]
+    assert (stored.namespace, stored.content) == ("n", TEXT)
     assert stored.source_class == stored_class
     chunks = _chunks_of(store, stored.version)
     assert chunks and {c["source_class"] for c in chunks} == {stored_class}

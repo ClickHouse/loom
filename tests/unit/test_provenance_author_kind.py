@@ -286,9 +286,10 @@ def _loader(source_class: str) -> dict[str, str]:
         ("imported", "asserted", "imported"),
         ("external", "imported", "imported"),
         ("external", "asserted", "external"),
-        # A head that stores no class is read as copied text, and a write that copies
-        # nothing leaves it as it is.
-        ("", "external", "imported"),
+        # A head that stores no class is read as copied text: a write that copies
+        # nothing leaves it as it is, and one that declares a copied class stores that.
+        ("", "external", "external"),
+        ("", "imported", "imported"),
         ("", "asserted", ""),
     ],
 )
@@ -379,9 +380,10 @@ def _filed(held: str) -> DocumentRow:
         ("external", "imported", "imported", "imported"),
         ("derived", "external", "external", "external"),
         ("asserted", "imported", "imported", "imported"),
-        # A head that stores no class is read as copied text.
+        # A head that stores no class is read as copied text, under the class the write
+        # declares when that is a copied one.
         ("", "asserted", "", ""),
-        ("", "external", "imported", "imported"),
+        ("", "external", "external", "external"),
         # Neither class is copied: the uploader's own, and its list decides.
         ("derived", "asserted", "asserted", "derived"),
         ("asserted", "derived", "derived", "derived"),
@@ -741,11 +743,12 @@ def test_a_held_write_s_class_publishes_as_its_writer_sent_it(
 @pytest.mark.parametrize(
     ("held", "content", "stored"),
     [
-        # The text the document holds: the document's own value when it stores no class
-        # either, else `imported`, the class a row that stores none is read by.
+        # The text the document holds: the draft's own value, which a read names copied,
+        # or the copied class the document names.
         ("", "text", ""),
-        ("asserted", "text", "imported"),
-        ("external", "text", "imported"),
+        ("asserted", "text", ""),
+        ("external", "text", "external"),
+        ("imported", "text", "imported"),
         # Other text: the draft's own value, which a read names copied.
         ("asserted", "other", ""),
         ("", "other", ""),

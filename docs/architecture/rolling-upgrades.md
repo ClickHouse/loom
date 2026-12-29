@@ -26805,7 +26805,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       class, as on N-1, and one that changes the text stores the stricter of the stamp's
       class and the document's, where N-1 stores the stamp's. Over a document that holds
       no class, N leaves it without one unless the stamp's class is a copied one, which N
-      stores as `imported`, where N-1 keeps none over the same text. A source worker's
+      stores, where N-1 keeps none over the same text. A source worker's
       `put` of the text its copy holds at another revision writes the copy's row alone on
       both builds; on N a copy whose row does not store `imported` is written whole, so
       the row and its chunks store `imported` and the put answers `stored`, where N-1

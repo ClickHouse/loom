@@ -888,9 +888,10 @@ class Entry:
     # label that quotes none. `definition_dispute`: the strictest copied class of the
     # dispute's definitions; None when each was written in Loom. `CHANNEL_PENDING_NOTICE`
     # and `CHANNEL_PROPOSED`: `imported`, the class of every copy the sync stores of the
-    # channel. `STALE_SECTION`: the copied class of the document whose headings the label
-    # spells; None for a document written in Loom and for an entry of the whole document.
-    # None under every other kind.
+    # channel. `STALE_SECTION`: the class the headings the label spells are read by: the
+    # document's copied class for a label the section index of its live text spelled, and
+    # `imported` for any other label; None for such a label of a document written in Loom
+    # and for an entry of the whole document. None under every other kind.
     source_class: str | None = None
     # On a stale section, to a writer of the namespace: the document's open drafts, each
     # with the marks publishing it clears; None to another reader and on other kinds.
