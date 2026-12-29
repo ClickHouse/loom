@@ -9702,6 +9702,17 @@
       "string"
      ]
     },
+    "repository_sets[].contract.terms.outside_bodies": {
+     "enum": [
+      "allow",
+      "deny"
+     ],
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
     "repository_sets[].contract.terms.storage": {
      "required": true,
      "type": [
@@ -11922,6 +11933,17 @@
     "sources[].contract.terms.note": {
      "required": false,
      "type": [
+      "string"
+     ]
+    },
+    "sources[].contract.terms.outside_bodies": {
+     "enum": [
+      "allow",
+      "deny"
+     ],
+     "required": false,
+     "type": [
+      "null",
       "string"
      ]
     },

@@ -281,6 +281,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.identity.workers.credential_upkeep",
         None,
         3600,
+        first_pass_due="first_pass_due",
     ),
     # Reads its LIVE switch and interval at each pass; the round runs past the pass.
     _Worker(

@@ -427,8 +427,14 @@ class _Read:
                 result[name] = self.nodes[owner]["qualified_name"]
         return result
 
-    async def current_compiler_paths(self, rows: list[Row]) -> None:
-        paths = {row["path"] for row in rows if row["tier"] == "scip"} - self.checked
+    async def current_compiler_paths(
+        self, rows: list[Row], *, bases: set[str] | None = None
+    ) -> None:
+        paths = {row["path"] for row in rows if row["tier"] == "scip"}
+        if bases:
+            # The compiler edge also depends on a base with only a parser span.
+            paths.update(self.nodes[sid]["path"] for sid in bases)
+        paths -= self.checked
         if paths:
             self.stale.update(await self.repo.scip_stale_paths(self.org, self.ns, sorted(paths)))
             self.checked.update(paths)
@@ -503,24 +509,36 @@ class _Read:
             return "source_unverified"
         return "" if witnessed else "invocation_unverified"
 
+    def span(self, sid: str) -> tuple[str, int, int]:
+        node = self.nodes[sid]
+        return node["path"], node["start_line"], node["end_line"]
+
     async def siblings(self, ids: list[str]) -> list[Row]:
         """One family per exact base declaration. Never traverse overrides as calls."""
         bases = set(ids)
-        rows = await self.edges(bases, 1, "overrides")
-        await self.current_compiler_paths(rows)
-        families: dict[str, set[str]] = defaultdict(set)
-        for row in rows:
-            base = row["to_symbol_id"]
+        rows = [
+            row
+            for row in await self.edges(bases, 1, "overrides")
+            if row["tier"] == "scip"
+            and row["confidence"] == 1
+            and row["to_symbol_id"] in bases
+            and row["from_symbol_id"] != row["to_symbol_id"]
+        ]
+        await self.current_compiler_paths(rows, bases={r["to_symbol_id"] for r in rows})
+        families: dict[str, dict[tuple[str, int, int], str]] = defaultdict(dict)
+        for row in sorted(rows, key=lambda r: r["from_symbol_id"]):
+            sid, base = row["from_symbol_id"], row["to_symbol_id"]
             if (
-                base in bases
-                and row["tier"] == "scip"
-                and self.owns(row)
+                self.owns(row)
+                and self.nodes[base]["path"] not in self.stale
                 and self.nodes[base]["qualified_name"] == row["to_qualified_name"]
+                and self.span(sid) != self.span(base)
             ):
-                families[base].add(row["from_symbol_id"])
+                families[base].setdefault(self.span(sid), sid)
+        spine = {self.span(sid) for sid in ids}
         siblings: list[Row] = []
         for base, members in sorted(families.items()):
-            for sid in sorted(members - set(ids)):
+            for sid in sorted(members[span] for span in members.keys() - spine):
                 if len(siblings) >= MAX_SITES:
                     self.stop = "sibling_limit"
                     return siblings
@@ -528,7 +546,7 @@ class _Read:
                     dict(
                         self.outline(sid),
                         overrides=base,
-                        outline_only=len(members) >= 3 or self.stop == "edge_limit",
+                        outline_only=len(members) >= 3,
                     )
                 )
         return siblings
@@ -545,7 +563,7 @@ class _Read:
             signature=symbol_signature(row),
         )
 
-    async def result(self, walk: Walk) -> Row:
+    async def result(self, walk: Walk, *, preview_siblings: bool) -> Row:
         ids = [walk.start, *(hop["callee"] for hop in walk.chain)]
         if not walk.chain and walk.start != walk.end:
             ids.append(walk.end)
@@ -570,9 +588,8 @@ class _Read:
             if self.stop:
                 flow["status"] = "limit"
         # The preview shares the source cap. It cannot change a completed walk.
-        await self.sources(
-            [*ids, *(r["id"] for r in flow.get("siblings", []) if not r["outline_only"])]
-        )
+        siblings = flow.get("siblings", []) if preview_siblings else []
+        await self.sources([*ids, *(r["id"] for r in siblings if not r["outline_only"])])
         scoped = ids if walk.chain else list(walk.paths[0])
         boundaries = [
             dict(b, owner=sid)
@@ -609,7 +626,10 @@ class _Read:
         ):
             side = walk.side()
             walk.advance(side, await self.layer(walk, side))
-        return await self.result(walk)
+        return await self.result(
+            walk,
+            preview_siblings=input.include_related_source and input.source_mode != "local_read",
+        )
 
 
 def _show(entry: Row, facts: Facts, focus: int, radius: int) -> Row:
@@ -631,6 +651,8 @@ def _pack(answer: CodeSymbolOutput, read: _Read, budget: int, related: bool) -> 
             continue
         facts = read.facts.get(entry["id"])
         entry["omitted_lines"] = [[entry["start_line"], entry["end_line"]]]
+        if "overrides" in entry and (not related or flow.get("source_mode") == "local_read"):
+            continue
         if not facts or not facts.lines:
             entry["source_unavailable"] = True
     for block in ("siblings", "frontier", "boundaries"):
