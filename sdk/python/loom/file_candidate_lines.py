@@ -7,6 +7,7 @@ from math import log1p
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple
 
+from loom import file_linked_preview
 from loom import file_passage_terms as terms
 from loom import file_passages as passages
 from loom.file_catalog import FileCatalog
@@ -123,6 +124,40 @@ def _lines(match: passages.Match, lines: list[str], weights: dict[str, float]) -
     return tuple(sorted(chosen))
 
 
+def _compare(
+    query: str,
+    sources: SourceCatalog,
+    preview: dict[str, str],
+    matches: list[passages.Match],
+    *,
+    compound: bool,
+) -> list[passages.Match]:
+    if all(_TEST_PATH.search(p) for p in preview):
+        return [] if compound else _test_candidates(matches, preview, sources.catalog)
+    lead = matches[0]
+    if compound:
+        # Neither two questions nor a second lexical match establish a second file.
+        if len(preview) == 1 and lead.path in preview:
+            return []
+        if file_linked_preview.suggest(query, sources, preview):
+            return []
+    selected = _candidates(matches, preview)
+    if len(selected) < 2 or lead.path in preview or lead.local or not lead.literals:
+        return selected
+
+    # A quoted diagnostic can outrank the operation that raised it.
+    # Reserve one slot for a clear code match supported by the full text.
+    code = terms.ranked(sources._passage_docs, (query,), _digest, code_only=True)
+    if len(code) < 2 or code[0].score <= code[1].score or not code[0].local:
+        return selected
+    path = code[0].path
+    if any(m.path == path for m in selected):
+        return selected
+    if any(m.path == path and m.score * 2 >= lead.score for m in matches):
+        return [code[0], *selected[:2]]
+    return selected
+
+
 def suggest(
     query: str,
     sources: SourceCatalog,
@@ -131,10 +166,11 @@ def suggest(
     openings: dict[str, dict[str, Any]],
 ) -> tuple[tuple[str, tuple[int, ...]], ...]:
     context, _, question = query.rpartition(". ")
+    compound = len(list(passages._ASK.finditer(query))) > 1
     if (
         not query.endswith("?")
         or query.count("?") != 1
-        or len(list(passages._ASK.finditer(query))) > 1
+        or (compound and not file_linked_preview._questions(query))
         or any(c in query for c in ("/", "\\", "\x60"))
         or passages._limited(query)
         or passages._DIFFERENT_REQUEST.search(question)
@@ -153,11 +189,7 @@ def suggest(
     matches = terms.ranked(docs, (query,), _digest)
     if not matches:
         return ()
-    selected = (
-        _test_candidates(matches, preview, sources.catalog)
-        if all(_TEST_PATH.search(p) for p in preview)
-        else _candidates(matches, preview)
-    )
+    selected = _compare(query, sources, preview, matches, compound=compound)
     paths = tuple(m.path for m in selected)
     if len(paths) < 2 or not _locations(query, paths):
         return ()

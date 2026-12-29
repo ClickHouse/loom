@@ -10,7 +10,9 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from loom.code import CodeClient
+from loom.file_candidate_lines import _compare
 from loom.file_catalog import from_files
+from loom.file_passages import Match
 from loom.file_selection import FileSelection, LinkedPair
 from loom.file_sources import SourceCatalog
 
@@ -520,3 +522,68 @@ async def test_ineligible_files_never_fill_or_block_the_last_slot(extra: dict[st
         expected_commit=_HEAD,
     )
     assert [p for p, _ in candidates] == [_ORIGIN, _TARGET]
+
+
+_ACTIONS = (
+    "A parcel charge changes when I enter a weight. How is the amount rounded, "
+    "and where is the weight added to the charge?"
+)
+
+
+async def test_compare_two_actions_without_a_verified_pair() -> None:
+    files = _FILES | {
+        _ORIGIN: _FILES[_ORIGIN].replace("tariff(charge)", "charge"),
+    }
+    choice = await _choice(_ACTIONS, paths=(_TARGET,))
+    local = _catalog(linked=False, text=files)
+    assert not choice.linked_pair(_ACTIONS, sources=local, expected_commit=_HEAD)
+    comparison = choice.candidate_lines(_ACTIONS, sources=local, texts=files, expected_commit=_HEAD)
+    assert set(dict(comparison)) == {_ORIGIN, _TARGET}
+    assert not choice.shortlist
+
+
+async def test_a_sole_hit_that_already_leads_the_report_keeps_its_place() -> None:
+    choice = await _choice(_ACTIONS, paths=(_ORIGIN,))
+    local = _catalog(linked=False)
+    assert not choice.candidate_lines(_ACTIONS, sources=local, texts=_FILES, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _ACTIONS[:-1] + " without any helper?",
+        _ACTIONS.replace("where", "which files describe where"),
+        _ACTIONS.replace("I enter", "I only inspect src/submit.py to enter"),
+        _ACTIONS[:-1] + ", and which part checks the price?",
+    ],
+)
+async def test_comparison_still_skips_restricted_or_unrelated_questions(query: str) -> None:
+    choice = await _choice(query, paths=(_TARGET,))
+    assert not choice.candidate_lines(
+        query, sources=_catalog(linked=False), texts=_FILES, expected_commit=_HEAD
+    )
+
+
+async def test_a_literal_only_leader_leaves_room_for_code() -> None:
+    files = {
+        **_FILES,
+        "src/events.py": 'def record():\n    return "Parcel weight handling charge"\n',
+    }
+    # Earlier search hits plus a quoted diagnostic use all three slots.
+    preview = {_TARGET: "", "src/spare.py": ""}
+    ranked = [
+        Match("src/events.py", 1, 0, literals=4),
+        Match(_ORIGIN, 0.94, 3),
+        Match(_TARGET, 0.9, 2),
+        Match("src/spare.py", 0.8, 1),
+    ]
+    local = _catalog(text=files)
+    comparison = _compare(_TEST_QUERY, local, preview, ranked, compound=False)
+    assert comparison[0].path == _ORIGIN
+    assert comparison[0].local > 0
+    assert len(comparison) == 3
+    assert len({m.path for m in comparison}) == 3
+    ranked[0] = Match("src/events.py", 1, 1, literals=3)
+    assert _ORIGIN not in {
+        m.path for m in _compare(_TEST_QUERY, local, preview, ranked, compound=False)
+    }
