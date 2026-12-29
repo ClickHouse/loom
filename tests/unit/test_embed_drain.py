@@ -10,11 +10,13 @@ each chunk is sent once and lands under every model in one call, and its namespa
 are settled before the next namespace's call; each call's tokens are metered as it returns;
 an input refused as too long is that chunk's alone; a dropped vector takes its count back; a
 chunk queued under a model or an id its cached row does not name is decided on a fresh read,
-and one of an id a namespace erasure retired is deleted unsent; a model this process cannot
-embed with, a writer's batch still landing, an org whose model calls are held and an org
-past its daily budget or whose spend cannot be read hold no other chunk back; an embedder
-that fails leaves every unsent row queued.
-tests/integration/test_embed_drain_pg.py runs the statements on a shard and Postgres."""
+and one of an id a namespace erasure retired is deleted unsent; the settled rows metered are
+the org's backlog, the writer's rows under the serving model or, while this process cannot
+embed that model, under the model a switch moves to; a model this process cannot embed with,
+a writer's batch still landing, an org whose model calls are held and an org past its daily
+budget or whose spend cannot be read hold no other chunk back; an embedder that fails leaves
+every unsent row queued. tests/integration/test_embed_drain_pg.py runs the statements on a
+shard and Postgres."""
 
 from __future__ import annotations
 
@@ -380,6 +382,16 @@ class _World:
             key = (org_id, at, ns_id, doc_key, content_version, chunk, model)
             self.queue[(org_id, 0, *key[2:])] = self.queue.pop(key)
 
+    async def count_beside(
+        self,
+        _client: Any,
+        org_id: int,
+        ns_id: int,
+        rows: Sequence[tuple[int, bytes, int, int, str]],
+        model: str,
+    ) -> int:
+        return len({r[:4] for r in rows if (org_id, r[0], ns_id, *r[1:4], model) in self.queue})
+
     def parked(self) -> list[QueueRow]:
         return [r for r in self.queue if r[1] == 0]
 
@@ -452,8 +464,14 @@ def failures(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch, base: _Base) -> Iterator[_World]:
     w = _World()
-    for name in ("next_org", "segments", "settle", "park", "meter", "spent"):
+    for name in ("next_org", "segments", "settle", "park", "meter", "spent", "count_beside"):
         monkeypatch.setattr(store, name, getattr(w, name))
+    # The served model is `_Base`'s, so the settings refuse CANNOT alone, as `embedder`
+    # does.
+    monkeypatch.setattr(settings, "embedding_provider", "")
+    monkeypatch.setattr(settings, "embedding_model", "m")
+    monkeypatch.setattr(settings, "embedding_dim", 8)
+    monkeypatch.setattr(settings, "content_embedding_provider", "")
     monkeypatch.setattr(source_keys, "read_org_keys", w.read_org_keys)
     monkeypatch.setattr(content_directory, "resolve", w.resolve)
     monkeypatch.setattr(content_directory, "forget", w.forget)
@@ -950,6 +968,23 @@ async def test_a_model_this_process_cannot_embed_with_holds_no_other_chunk_back(
     await embed_drain.drain([1])
     assert world.reads[-1]["skip_models"] == {CANNOT} and world.reads[-1]["found"] == 0
     assert len(world.submitted) == 1
+
+
+async def test_a_switch_from_a_model_this_process_cannot_embed_meters_the_writes_it_lands(
+    world: _World, base: _Base
+) -> None:
+    """The serving model's rows wait for the switch's flip. The writer's rows under the new
+    model, each beside one under the serving model, are the org's backlog, so the settled
+    rows metered are theirs; a backfill row under the new model alone is not."""
+    world.place(ACME, "team", 11, CANNOT, NEW)
+    world.write("acme", "team", "doc://old", ["served before the switch"], models=[NEW])
+    world.write("acme", "team", "doc://new", ["written during it", "and after"])
+    result = await embed_drain.drain([1])
+    assert result.landed == 3
+    assert [v.model for _, vs in world.submitted for v in vs] == [NEW] * 3
+    assert sorted(k[6] for k in world.queue) == [CANNOT, CANNOT]
+    settled = [r["value"] for r in world.metering if r["metric"] == store.SETTLED_METRIC]
+    assert settled == [2]
 
 
 async def test_a_queued_model_the_namespace_no_longer_embeds_with_is_deleted_unsent(

@@ -12,7 +12,7 @@ import asyncio
 import contextlib
 import json
 import math
-from collections.abc import AsyncIterator, Collection, Iterable
+from collections.abc import AsyncIterator, Collection, Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -44,6 +44,8 @@ REV1 = "2026-01-01T00:00:00.000Z"
 NOW = datetime(2026, 3, 4, 10, 0, tzinfo=UTC)
 PASS_S = 300
 MODEL = "prefix:4:m"
+# A model of another served embedder, which the settings `backlogs` sets refuse.
+CANNOT = "prefix:4:other"
 EMBEDDING = bp.Pause(bp.EMBEDDING, math.inf, 6.0)
 EXTRACTION = bp.Pause(bp.EXTRACTION, 3.5, 1.0)
 
@@ -84,6 +86,26 @@ def test_a_backlog_counts_the_minutes_since_its_oldest_row_an_hour_back_at_most(
     assert found == pytest.approx(1_377_000 / 100 / 3600)
 
 
+def test_a_namespace_serving_a_model_this_process_cannot_embed_is_judged_by_its_writes() -> None:
+    """Its rows under that model wait for the switch's flip, which no pause brings sooner:
+    its backlog is the rows the writer queued under the model it switches to, each beside
+    one under the serving model, and none without a switch to a model this process
+    embeds."""
+
+    def refusal(model: str) -> str | None:
+        return "another served model" if model.endswith(":other") else None
+
+    assert bp.judged((MODEL,), (), refusal) == (MODEL, "")
+    assert bp.judged((MODEL, CANNOT), (), refusal) == (MODEL, "")
+    assert bp.judged((CANNOT, MODEL), (), refusal) == (MODEL, CANNOT)
+    # Waiting for its switch, deleting the new model's old space, or switching to another
+    # model this process cannot embed.
+    assert bp.judged((CANNOT,), (), refusal) is None
+    assert bp.judged((CANNOT, MODEL), (MODEL,), refusal) is None
+    assert bp.judged((CANNOT, "prefix:2:other"), (), refusal) is None
+    assert bp.judged((), (), refusal) is None
+
+
 def test_a_pause_records_an_unbounded_backlog_as_none() -> None:
     assert EMBEDDING.stored("2026-01-02T00:00:00+00:00") == {
         "reason": "embedding_backlog",
@@ -103,10 +125,14 @@ class _Backlogs:
         self.shards: dict[str, tuple[int | None, list[int]]] = {}
         self.counts: dict[tuple[int, int], embed_queue.Backlog] = {}
         self.spend: dict[tuple[int, int], int] = {}
+        # The models and retired models of the namespace on each org's shard, by (org,
+        # shard): serving MODEL alone where none is named.
+        self.models: dict[tuple[str, int], tuple[tuple[str, ...], tuple[str, ...]]] = {}
         # The orgs whose shards were looked up, and the org id and first minute of each
-        # queue read.
+        # queue read, and the backlog rows it asked for.
         self.reads: list[str] = []
         self.queues: list[tuple[int, datetime]] = []
+        self.judged: list[dict[int, tuple[str, str]]] = []
         # The orgs each extraction read named, the orgs whose shard reads fail and the org
         # ids whose spend reads do.
         self.lane_orgs: list[list[str]] = []
@@ -132,19 +158,23 @@ class _Backlogs:
         org_id, shards = self._shards(org)
         return org_id, {shard: [shard] for shard in shards}
 
-    async def org_serving(self, org: str) -> tuple[int | None, dict[int, list[tuple[int, str]]]]:
+    async def org_models(
+        self, org: str
+    ) -> tuple[int | None, dict[int, list[content_directory.NamespaceModels]]]:
         self.reads.append(org)
         org_id, shards = self._shards(org)
-        return org_id, {shard: [(shard, MODEL)] for shard in shards}
+        return org_id, {
+            shard: [(shard, *self.models.get((org, shard), ((MODEL,), ())))] for shard in shards
+        }
 
     async def writer_client(self, shard: int) -> int:
         return shard
 
     async def backlog(
-        self, client: int, org_id: int, served: Collection[tuple[int, str]], since: datetime
+        self, client: int, org_id: int, judged: Mapping[int, tuple[str, str]], since: datetime
     ) -> embed_queue.Backlog:
-        assert list(served) == [(client, MODEL)]
         self.queues.append((org_id, since))
+        self.judged.append(dict(judged))
         return self.counts.get((client, org_id), embed_queue.Backlog(0, 0))
 
     async def spent(self, client: int, org_id: int, ns_ids: Collection[int], day: datetime) -> int:
@@ -158,7 +188,7 @@ def backlogs(monkeypatch: pytest.MonkeyPatch) -> _Backlogs:
     b = _Backlogs()
     monkeypatch.setattr(pg_jobs, "oldest_open", b.oldest_open)
     monkeypatch.setattr(content_directory, "org_places", b.org_places)
-    monkeypatch.setattr(content_directory, "org_serving", b.org_serving)
+    monkeypatch.setattr(content_directory, "org_models", b.org_models)
     monkeypatch.setattr(content_directory, "writer_client", b.writer_client)
     monkeypatch.setattr(embed_queue, "backlog", b.backlog)
     monkeypatch.setattr(embed_queue, "spent", b.spent)
@@ -168,6 +198,11 @@ def backlogs(monkeypatch: pytest.MonkeyPatch) -> _Backlogs:
     monkeypatch.setattr(settings, "content_extract_backlog_pause_hours", 1.0)
     monkeypatch.setattr(settings, "content_embed_drain_pass_seconds", PASS_S)
     monkeypatch.setattr(content_sync, "utc_now", lambda: NOW)
+    # The served model is MODEL's, so the settings refuse CANNOT.
+    monkeypatch.setattr(settings, "embedding_provider", "")
+    monkeypatch.setattr(settings, "embedding_model", "m")
+    monkeypatch.setattr(settings, "embedding_dim", 8)
+    monkeypatch.setattr(settings, "content_embedding_provider", "")
     return b
 
 
@@ -208,8 +243,10 @@ async def test_an_org_whose_embedding_backlog_passes_its_bound_pauses_unless_its
     assert list(found) == ["acme"]
     assert (found["acme"].reason, found["acme"].bound) == (bp.EMBEDDING, 6.0)
     assert found["acme"].hours == pytest.approx(7.5)
-    # globex's queue is not read; each read sums the minutes from an hour back.
+    # globex's queue is not read; each read sums the minutes from an hour back, of the rows
+    # under each namespace's serving model.
     assert backlogs.queues == [(7, _at(-60)), (7, _at(-60)), (9, _at(-60))]
+    assert backlogs.judged == [{1: (MODEL, "")}, {2: (MODEL, "")}, {2: (MODEL, "")}]
     # Unbounded: the drain settles none of an org's rows with its budget left.
     embed_controls.clear_controls("globex")
     assert math.isinf((await content_sync.pauses({"globex"}))["globex"].hours)
@@ -236,6 +273,23 @@ async def test_an_embedding_backlog_counts_the_rows_settled_since_its_oldest_que
     backlogs.counts[1, 7] = embed_queue.Backlog(1_416_000, 84_000, _at(-10))
     found = await content_sync.pauses({"acme"})
     assert found["acme"].hours == pytest.approx(2_216_000 / 100 / 3600)
+
+
+async def test_a_switch_from_a_model_this_process_cannot_embed_is_judged_by_the_writes(
+    backlogs: _Backlogs,
+) -> None:
+    """The rows under the serving model wait for the switch's flip: the read asks for the
+    rows the writer queued under the new model, and the shard of a namespace waiting for its
+    switch is not read."""
+    backlogs.shards = {"acme": (7, [1, 2])}
+    backlogs.models["acme", 1] = ((CANNOT, MODEL), ())
+    backlogs.models["acme", 2] = ((CANNOT,), ())
+    backlogs.counts[1, 7] = embed_queue.Backlog(100, 1_000, _at(-120))
+    assert await content_sync.pauses({"acme"}) == {}
+    assert backlogs.judged == [{1: (MODEL, CANNOT)}]
+    # Its writes settled none of: unbounded, as for any backlog.
+    backlogs.counts[1, 7] = embed_queue.Backlog(100, 0, _at(-120))
+    assert math.isinf((await content_sync.pauses({"acme"}))["acme"].hours)
 
 
 async def test_an_unread_backlog_pauses_its_org_alone(backlogs: _Backlogs) -> None:

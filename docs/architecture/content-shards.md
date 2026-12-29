@@ -1927,13 +1927,15 @@ A batch takes up to `content_embed_drain_batch_chunks` (1,000) of the picked chu
    namespace's call. The delete goes first, so a count is never taken back for a row a
    failed delete left queued.
 
-Each delete of settled queue rows, in step 1 or step 4, meters the rows it deleted under
-the namespace's serving model as `embed_queue_settled`, per namespace, in the minute it ran:
-the org's share of the drain, which [backpressure](#backpressure) reads from a given minute.
-A namespace has at most a row for each minute the drain settled any such row in, and a row
-leaves a day after its minute (`016_settled_metering_ttl.sql`). Rows under another model,
-such as a switch's backfill, are not metered, nor are the rows of a retired id, which no
-drain work settled.
+Each delete of settled queue rows, in step 1 or step 4, meters the rows it deleted that were
+the org's backlog ([backpressure](#backpressure)) as `embed_queue_settled`, per namespace,
+in the minute it ran: the org's share of the drain, which backpressure reads from a given
+minute. Those are the rows under the namespace's serving model or, while the process cannot
+embed that model, the rows under the model it switches to that have a row under the serving
+model at their time, which the drain counts before the delete. A namespace has at most a row
+for each minute the drain settled any such row in, and a row leaves a day after its minute
+(`016_settled_metering_ttl.sql`). Other rows, such as a switch's backfill, are not metered,
+nor are the rows of a retired id, which no drain work settled.
 
 An embedder that fails ends the pass once what it already sent has landed: the rest stays
 queued, the queue grows while it is down and drains once it answers. A call held for its
@@ -2075,15 +2077,19 @@ a bound (`server/knowledge/app/content_sync.py`):
   by the minute). The writer queues every chunk it writes under the serving model; a
   switch's backfill, queued under the new model alone at its versions' own times, is not
   counted: new writes drain ahead of it and its chunks have serving vectors, so a pause for
-  it would stop the org's sync and protect nothing. On each shard the rate counts the
-  minutes that began since its oldest such row there was queued, over the last hour at most:
-  the drain takes an org's newest rows first, so the org has had rows waiting there since
-  then, and rows settled before then belong to a backlog that had drained. A shard read over
-  less than a drain pass (`content_embed_drain_pass_seconds`) is left out, as its rows may
-  wait for the drain's next turn there. Rows the drain settles none of make the backlog
-  unbounded, so with the embedder down the org's turns wait until it answers. An org whose
-  daily token budget is spent is not paused for it: its chunks wait for the next day and
-  stay lexical;
+  it would stop the org's sync and protect nothing. Nor are rows under a serving model the
+  process cannot embed, which wait for the switch's flip to delete them, as no pause brings
+  it sooner: a namespace switching away from such a model counts the rows the writer queued
+  under the new model, those with a row under the serving model at their time, and a
+  namespace waiting for its switch counts none (`content_backpressure.judged`). On each
+  shard the rate counts the minutes that began since its oldest such row there was queued,
+  over the last hour at most: the drain takes an org's newest rows first, so the org has had
+  rows waiting there since then, and rows settled before then belong to a backlog that had
+  drained. A shard read over less than a drain pass (`content_embed_drain_pass_seconds`) is
+  left out, as its rows may wait for the drain's next turn there. Rows the drain settles
+  none of make the backlog unbounded, so with the embedder down the org's turns wait until
+  it answers. An org whose daily token budget is spent is not paused for it: its chunks wait
+  for the next day and stay lexical;
 - its oldest open job of the ingest and transcribe lanes has waited
   `content_extract_backlog_pause_hours` (1).
 

@@ -1,12 +1,14 @@
 """The sync of sources in content namespaces on a Postgres database and content shards of
 the test's own (LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/content-shards.md#backpressure):
 which namespaces are content namespaces; the backlog read sums the rows the drain settled
-from the minute after its oldest queued row, and counts only the rows under each
-namespace's serving model, not a switch's backfill or a parked row; with the embedder down,
-an org's queued chunks are an unbounded backlog that pauses its turns once the drain had a
-pass to reach them, and stay queued, then drain once it answers, and the rows settled
-before a new backlog count for none of it; an org's turn slots, held by a killed holder,
-free when their leases lapse, while another org's turns go on."""
+from the minute after its oldest queued row, and counts only the rows under each namespace's
+serving model, not a switch's backfill or a parked row, or, while this process cannot embed
+that model, the rows the writer queued under the model a switch moves to, which the drain
+meters as it settles them; with the embedder down, an org's queued chunks are an unbounded
+backlog that pauses its turns once the drain had a pass to reach them, and stay queued, then
+drain once it answers, and the rows settled before a new backlog count for none of it; an
+org's turn slots, held by a killed holder, free when their leases lapse, while another org's
+turns go on."""
 
 from __future__ import annotations
 
@@ -127,7 +129,7 @@ async def test_an_org_whose_embedder_is_down_pauses_and_keeps_every_queued_chunk
     # another namespace of the org's, metered around them.
     now = to_naive_utc(utc_now())
     client = await content_directory.writer_client(shard)
-    served = [(entry.ns_id, model)]
+    served = {entry.ns_id: (model, "")}
     backlog = await store.backlog(client, entry.org_id, served, bp.read_from(now))
     assert (backlog.queued, backlog.settled) == (len(TEXTS), 0) and backlog.oldest is not None
     assert backlog.oldest.tzinfo is None and abs((now - backlog.oldest).total_seconds()) < 300
@@ -144,7 +146,7 @@ async def test_an_org_whose_embedder_is_down_pauses_and_keeps_every_queued_chunk
             for at, n in minutes.items()
         ],
     )
-    both = [*served, (other, model)]
+    both = {**served, other: (model, "")}
     since = first - timedelta(minutes=2)
     assert (await store.backlog(client, entry.org_id, both, since)).settled == 11
     since = first + timedelta(minutes=1)
@@ -187,9 +189,9 @@ async def test_the_backlog_counts_the_rows_under_each_namespaces_serving_model_a
     entry = await directory_cases.place(unique_org("sync-serving"), "docs", shards.pooled[0])
     [model] = entry.models
     shard = entry.shard_of_bucket(0)
-    org_id, places = await content_directory.org_serving(entry.org)
-    assert (org_id, places) == (entry.org_id, {shard: [(entry.ns_id, model)]})
-    assert await content_directory.org_serving(unique_org("sync-serving")) == (None, {})
+    org_id, places = await content_directory.org_models(entry.org)
+    assert (org_id, places) == (entry.org_id, {shard: [(entry.ns_id, (model,), ())]})
+    assert await content_directory.org_models(unique_org("sync-serving")) == (None, {})
     client = await content_directory.writer_client(shard)
     now = to_naive_utc(utc_now()).replace(microsecond=0)
     written, backfilled = now - timedelta(minutes=5), now - timedelta(minutes=50)
@@ -222,12 +224,72 @@ async def test_the_backlog_counts_the_rows_under_each_namespaces_serving_model_a
         content_metering.row(*names, store.SETTLED_METRIC, n, hour=at) for at, n in settled.items()
     ]
     await client.insert("metering", metered)
-    found = await store.backlog(client, entry.org_id, places[shard], bp.read_from(now))
+    served = {entry.ns_id: (model, "")}
+    found = await store.backlog(client, entry.org_id, served, bp.read_from(now))
     assert (found.queued, found.oldest, found.settled) == (1, written, 7)
     # Read with the backfill's model as the one served, it is its namespace's backlog.
-    served = [(entry.ns_id, "prefix:2:next")]
+    served = {entry.ns_id: ("prefix:2:next", "")}
     found = await store.backlog(client, entry.org_id, served, bp.read_from(now))
     assert (found.queued, found.oldest, found.settled) == (1, backfilled, 1007)
+
+
+async def test_a_switch_from_a_model_this_process_cannot_embed_is_judged_by_the_writes(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The namespace serves a prefix of another served model and switches to the configured
+    one. The writer queues each chunk under both; the drain lands the new model's vectors
+    and leaves the serving model's rows for the flip. The backlog is the rows queued under
+    the new model beside one under the serving model, not a backfill row under the new model
+    alone, and the drain meters the ones it settles, so the org is not paused for rows no
+    pause drains sooner."""
+    entry = await directory_cases.place(unique_org("sync-cannot"), "docs", shards.pooled[0])
+    [model] = entry.models
+    cannot = "prefix:8:another-model"
+    assert settings.content_model_refusal(cannot) is not None
+    await shards.fetch(
+        "UPDATE loom.content_namespaces SET models = $3 WHERE org = $1 AND namespace = $2",
+        entry.org,
+        entry.namespace,
+        [cannot, model],
+    )
+    content_directory.forget(entry.org)
+    shard = entry.shard_of_bucket(0)
+    _, places = await content_directory.org_models(entry.org)
+    assert places == {shard: [(entry.ns_id, (cannot, model), ())]}
+    await _write(entry, "doc://handbook")
+    client = await content_directory.writer_client(shard)
+    backfilled = to_naive_utc(utc_now()).replace(microsecond=0) - timedelta(minutes=50)
+    backfill = {
+        "org_id": entry.org_id,
+        "ns_id": entry.ns_id,
+        "doc_key": doc_address("doc://backfilled"),
+        "content_version": 1,
+        "chunk": 0,
+        "model": model,
+        "org": entry.org,
+        "namespace": entry.namespace,
+        "ins_time": backfilled,
+    }
+    await client.insert("embed_queue", [backfill])
+    judged = {entry.ns_id: (model, cannot)}
+    now = to_naive_utc(utc_now())
+    found = await store.backlog(client, entry.org_id, judged, bp.read_from(now))
+    assert found.queued == len(TEXTS) and found.oldest is not None and found.oldest > backfilled
+
+    for _ in range(2):
+        await embed_drain.drain([shard])
+    rows = await client.query_all(
+        "SELECT model, count() AS n FROM embed_queue WHERE org_id = {org_id:UInt64} "
+        "GROUP BY model ORDER BY model",
+        {"org_id": entry.org_id},
+    )
+    assert {r["model"]: int(r["n"]) for r in rows} == {cannot: len(TEXTS), model: 1}
+    assert sum((await _settled(entry)).values()) == len(TEXTS)
+    found = await store.backlog(client, entry.org_id, judged, bp.read_from(now))
+    assert (found.queued, found.oldest) == (0, None)
+    later = utc_now() + timedelta(seconds=2 * settings.content_embed_drain_pass_seconds)
+    monkeypatch.setattr(content_sync, "utc_now", lambda: later)
+    assert await content_sync.pauses({entry.org}) == {}
 
 
 async def test_a_killed_holders_turn_slots_free_when_their_leases_lapse(

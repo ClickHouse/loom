@@ -32,9 +32,9 @@ opens. Each batch picks up to `content_embed_drain_batch_chunks` and:
    chunk's alone, which stays lexical under that model (`_refuse`);
 3. returns each namespace's vectors in one `content_writer.submit_vectors` call, so a
    chunk's vectors under both models of a switch land in one insert, then deletes that
-   namespace's settled queue rows, meters how many of them were under its serving model
-   (the org's share of the drain, which a sync turn's backpressure reads, `content_sync`)
-   and takes back the count of each vector the writer dropped.
+   namespace's settled queue rows, meters how many of them were its org's backlog (the org's
+   share of the drain, which a sync turn's backpressure reads, `content_sync`) and takes
+   back the count of each vector the writer dropped.
 
 An embedder that fails ends the pass once what it already sent has landed: the rest stays
 queued, the queue grows while it is down and drains once it answers. A writer that fails
@@ -67,6 +67,7 @@ from server.embedding.prefix import PrefixEmbedder
 from server.knowledge.app import content_writer
 from server.knowledge.app.model_switch import queued_models, serving_model
 from server.knowledge.domain import content_seal, segments
+from server.knowledge.domain.content_backpressure import judged
 from server.knowledge.domain.content_batch import Embedded
 from server.knowledge.domain.content_seal import DocumentKey
 from server.knowledge.domain.content_vectors import int8_of
@@ -900,21 +901,37 @@ async def _settle(
     uncount: Sequence[tuple[Queued, str]],
 ) -> None:
     """Delete `rows`, each a chunk and one of its models, from the namespace's queue, then
-    meter how many of the queue rows that settled were under its serving model, in the
-    current minute, and take one off the namespace's count of chunks without a vector under
-    the model of each of `uncount`. The delete goes first: a count taken off for rows a
-    failed delete left queued would be taken off again when they are."""
+    meter how many of the queue rows that settled were its org's backlog (`_backlog_rows`),
+    in the current minute, and take one off the namespace's count of chunks without a vector
+    under the model of each of `uncount`. The delete goes first: a count taken off for rows
+    a failed delete left queued would be taken off again when they are."""
     deleted = _queue_rows(rows)
+    backlog = await _backlog_rows(batch, entry, deleted)
     await store.settle(batch.client, entry.org_id, entry.ns_id, deleted)
     names = (entry.org_id, entry.ns_id, entry.org, entry.namespace)
     metered = [content_metering.count_row(*names, unembedded_metric(m), -1) for _, m in uncount]
-    # Only rows under the serving model are the backlog's (`store.backlog`), not a switch's
-    # backfill under its new model.
-    served = sum(1 for *_, model in deleted if entry.models and model == entry.models[0])
-    if served:
+    if backlog:
         minute = content_metering.this_minute()
-        metered.append(content_metering.row(*names, store.SETTLED_METRIC, served, hour=minute))
+        metered.append(content_metering.row(*names, store.SETTLED_METRIC, backlog, hour=minute))
     await store.meter(batch.client, metered)
+
+
+async def _backlog_rows(
+    batch: _Batch, entry: Entry, rows: Sequence[tuple[int, bytes, int, int, str]]
+) -> int:
+    """How many of the namespace's queue rows `rows` are its org's backlog, which a sync
+    turn's backpressure reads (`content_backpressure.judged`): those under its serving
+    model, or, while this process cannot embed that model, those under the model it switches
+    to that have a row under the serving model at their queued time, read before `rows` are
+    deleted. A switch's backfill under its new model alone is none of them."""
+    found = judged(entry.models, entry.retired, settings.content_model_refusal)
+    if found is None:
+        return 0
+    model, beside = found
+    mine = [r for r in rows if r[-1] == model]
+    if beside and mine:
+        return await store.count_beside(batch.client, entry.org_id, entry.ns_id, mine, beside)
+    return len(mine)
 
 
 def _queue_rows(rows: Iterable[tuple[Queued, str]]) -> list[tuple[int, bytes, int, int, str]]:

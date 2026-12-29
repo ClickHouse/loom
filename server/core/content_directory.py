@@ -846,23 +846,28 @@ async def org_places(org: str) -> tuple[int | None, dict[int, list[int]]]:
     return (None if org_id is None else int(org_id)), places
 
 
+# A content namespace's id, its models (the serving one first) and the models it retires.
+NamespaceModels = tuple[int, tuple[str, ...], tuple[str, ...]]
+
 # Each shard of the org's namespaces that name a model, as `_ORG_PLACES` finds them, with
-# the namespace's id and the model it serves.
-_ORG_SERVING = (
-    "SELECT DISTINCT o.org_id, (e->>'shard')::bigint AS shard, n.ns_id, n.models[1] AS model "
+# the namespace's id, its models and the models it retires.
+_ORG_MODELS = (
+    "SELECT DISTINCT o.org_id, (e->>'shard')::bigint AS shard, n.ns_id, n.models, n.retired "
     "FROM loom.content_orgs AS o JOIN loom.content_namespaces AS n ON n.org = o.org "
     "CROSS JOIN LATERAL jsonb_array_elements(n.shard || n.target) AS e "
     "WHERE o.org = $1 AND cardinality(n.models) > 0"
 )
 
 
-async def org_serving(org: str) -> tuple[int | None, dict[int, list[tuple[int, str]]]]:
+async def org_models(org: str) -> tuple[int | None, dict[int, list[NamespaceModels]]]:
     """`org`'s id, None when none of its content namespaces names a model, and each shard
-    that holds those namespaces with each one's id and serving model, read from Postgres."""
-    rows = await pg.fetch(_ORG_SERVING, org)
-    places: dict[int, list[tuple[int, str]]] = {}
+    that holds those namespaces with each one's id, models and retired models, read from
+    Postgres."""
+    rows = await pg.fetch(_ORG_MODELS, org)
+    places: dict[int, list[NamespaceModels]] = {}
     for r in sorted(rows, key=lambda r: (r["shard"], r["ns_id"])):
-        places.setdefault(int(r["shard"]), []).append((int(r["ns_id"]), str(r["model"])))
+        found = (int(r["ns_id"]), tuple(r["models"]), tuple(r["retired"]))
+        places.setdefault(int(r["shard"]), []).append(found)
     return (int(rows[0]["org_id"]) if rows else None), places
 
 
