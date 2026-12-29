@@ -226,6 +226,18 @@ def test_a_store_process_is_held_to_its_containers_memory_limit(census, pid):
     assert isinstance(owner.first, fixture.Refused) and str(owner.first) == "store process RSS"
 
 
+def test_a_store_and_a_loom_process_past_their_limits_leave_distinct_failure_sites(census):
+    original, owned, _ = census
+    lines = []
+    for pid in (200, 300):
+        owner = fixture.Owner(original.spec, owned, original.note)
+        owned.measure = lambda p, past=pid: 6 * fixture.GIB // 1024 if p == past else 1
+        owned.round = 0
+        owner.sample()
+        lines.append(owner.failure_summary()["records"][0]["site"]["line"])
+    assert None not in lines and lines[0] != lines[1]
+
+
 def test_rss_disappearance_does_not_reset_the_census_deadline(rss_census):
     owner, owned, clock, gone, failures = rss_census
 
