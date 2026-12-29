@@ -27420,40 +27420,29 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_ask_premise_check.py` check N's side, and the mixed-version gate
       does not check this rule.
 
-1081. **A conflict row and a proposed revision's memory name the class their text is read
-      by, and an MCP reply fences the type and tag names of a `memory.inspect` view and
-      the type names of a `memory.health` report** (no migration, no setting; one
-      optional output field, `source_class`, on `_ConflictRow` and
-      `_ConflictCandidateMemory` in `server/memory/api/models_conflicts.py`;
-      `list_conflicted` and `revision_rows` in `server/memory/store/conflicts.py`;
-      `UNCLASSED_PEOPLE_UNDER` and `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` in
+1081. **A `conflicts.list` row names the class its text is read by, and keeps `memory_id`
+      under `fields`** (no migration, no setting; one optional output field,
+      `source_class`, on `_ConflictRow` in `server/memory/api/models_conflicts.py`;
+      `list_conflicted` in `server/memory/store/conflicts.py`; `UNCLASSED_PEOPLE_UNDER` in
       `server/memory/domain/prompt_fence.py`). N names `source_class` on a
       `conflicts.list` row whose memory stores `imported` or `external`, `imported` for
       one that stores no class or one it does not know, and on a decision's row served
-      with its record's people the stricter copied class of the row and that record, so
-      an MCP reply fences the row's `value`, `memory_type` and people as on any row that
+      with its record's people the stricter copied class of the row and that record, so an
+      MCP reply fences the row's `value`, `memory_type` and people as on any row that
       names a copied class; N-1 names no class on the row and fences its people alone. N
       keeps `memory_id` and that class on every row under `fields`, and fences a person
       with no basis on a row under `rows` that holds `memory_id`, as on one that holds
-      `memory_key`, which a lean reply leaves out when it is empty; N-1 keeps
-      `memory_key` and `sensitivity` alone and tells the row by its key. N-1 refuses a
-      `fields` list that names `source_class` (422 `unknown_field`); a caller never needs
-      to name it, since N keeps it under every projection. N names the class the same way
-      on each memory of a `conflicts.propose_revision` answer, which MCP does not serve;
-      N-1 names none. N fences each `by_type[].name` and `top_tags[].name` of a
-      `memory.inspect` view and each `by_type[].memory_type` and
-      `top_recalled[].memory_type` of a `memory.health` report, whatever the name; N-1
-      serves them as written. Both builds read the same stored columns, N the class with
-      the rows its two reads already select, and nothing is stored: the class is named
-      and the fence applied when the reply is written. The field is optional and left out
-      for a row written in Loom. So during the upgrade the same call, and the same tool
-      result an assistant's model reads, names the class and holds those markers or not
-      by the build that serves it. A rollback needs no step.
-      `tests/unit/test_conflicts_list.py`, `tests/unit/test_high_rows_sql.py`,
-      `tests/unit/test_conflict_rows_locate_then_fetch.py`,
-      `tests/unit/test_memory_inspect.py`, `tests/unit/test_memory_health.py` and
-      `tests/unit/test_untrusted_fence.py` check N's side; the mixed-version gate does
-      not check this rule.
+      `memory_key`, which a lean reply leaves out when it is empty; N-1 keeps `memory_key`
+      and `sensitivity` alone and tells the row by its key. N-1 refuses a `fields` list
+      that names `source_class` (422 `unknown_field`); a caller never needs to name it,
+      since N keeps it under every projection. Both builds read the same stored columns, N
+      the class with the rows its listing already locates, and nothing is stored: the
+      class is named and the fence applied when the reply is written. The field is
+      optional and left out for a row written in Loom. So during the upgrade the same call
+      names the class or not, and the same MCP reply holds those markers or not, by the
+      build that serves it. A rollback needs no step. `tests/unit/test_conflicts_list.py`,
+      `tests/unit/test_high_rows_sql.py` and `tests/unit/test_untrusted_fence.py` check
+      N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -4,8 +4,7 @@ Selecting `value` under FINAL with a filter outside the sort key
 (`status = 'conflicted'`) would make ClickHouse read every value in the
 namespace to keep the few conflicted rows. The listing locates the page on
 the key columns under FINAL and fetches the values by (memory_id, version)
-pairs without FINAL, the bulk-fetch shape. The locate statement returns the class each
-row stores, by which the listing names a copied row.
+pairs without FINAL, the bulk-fetch shape. The wire shape does not change.
 """
 
 from __future__ import annotations
@@ -80,39 +79,6 @@ async def test_the_locate_statement_reads_no_value_and_the_fetch_reads_no_final(
     assert [r["memory_key"] for r in rows] == ["k1", "k2"]
     assert rows[0]["value"] == '"one"' and rows[1]["value"] == '"two"'
     assert rows[0]["conflict_with"] == ["b"] and rows[1]["pinned"] is True
-
-
-@pytest.mark.asyncio
-async def test_the_locate_statement_returns_the_class_each_row_stores() -> None:
-    """The class comes with the columns the locate statement already reads: the listing
-    runs the same two statements. Fails when it selects no `source_class`, or returns a
-    located row without the class it stores."""
-    located = [
-        {
-            "memory_id": mid,
-            "memory_key": key,
-            "memory_type": "fact",
-            "version": version,
-            "pinned": False,
-            "created_at": _T,
-            "conflict_with": [],
-            "sensitivity": "",
-            "source_class": stored,
-        }
-        for mid, key, version, stored in (("a", "k1", 30, "imported"), ("b", "k2", 20, ""))
-    ]
-    values = [
-        {"memory_id": "a", "version": 30, "value": '"one"'},
-        {"memory_id": "b", "version": 20, "value": '"two"'},
-    ]
-    ch = _CH(located, values)
-    rows = await conflicts_repo.list_conflicted("o", "n", ch=ch, scope=WHOLE_NAMESPACE)
-    assert len(ch.calls) == 2
-    locate_sql, fetch_sql = (sql for sql, _ in ch.calls)
-    select = locate_sql[locate_sql.index("SELECT") : locate_sql.index("FROM")]
-    assert "source_class" in select.replace(",", " ").split()
-    assert "source_class" not in fetch_sql
-    assert [(r["memory_key"], r["source_class"]) for r in rows] == [("k1", "imported"), ("k2", "")]
 
 
 @pytest.mark.asyncio

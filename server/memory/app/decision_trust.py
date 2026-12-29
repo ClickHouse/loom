@@ -548,14 +548,13 @@ def _name_people_class(model: BaseModel, record_class: str) -> None:
     Loom, with the row's text beside them. A record that stores no class is read by its
     row's, which the model names already, and a model that names no class is left as it
     is: the fence reads a pack guidance entry's people on any class
-    (`prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_UNDER`). A conflict row names the copied
-    class of its memory and takes its record's here; the people of a record that stores
-    no class stay under the class the row names, none for a row written in Loom, so the
-    fence reads a conflict row's people beside any basis and with none
-    (`prompt_fence.UNCLASSED_PEOPLE_UNDER`). A model that names the class its row stores,
-    '' for a row that stores none (`DecisionTrustOptional.names_stored_class`), has the
-    record's class joined to the one that row is read by (`fenced_class`), by which the
-    fence reads the row with no record too (`prompt_fence.STORED_CLASS_UNDER`)."""
+    (`prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_UNDER`). A conflict row names its memory's
+    copied class and takes its record's here, and the fence reads its people beside any
+    basis and with none (`prompt_fence.UNCLASSED_PEOPLE_UNDER` says why). A model that
+    names the class its row stores, '' for a row that stores none
+    (`DecisionTrustOptional.names_stored_class`), has the record's class joined to the
+    one that row is read by (`fenced_class`), by which the fence reads the row with no
+    record too (`prompt_fence.STORED_CLASS_UNDER`)."""
     named = getattr(model, "source_class", None)
     if not record_class or not isinstance(named, str):
         return

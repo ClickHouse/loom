@@ -409,8 +409,7 @@ async def revision_rows(
     scope: ReadFilters,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The target first, then its visible peers, newest first, each with the class it
-    stores (`source_class`)."""
+    """The target first, then its visible peers, newest first."""
     if pg.enabled():
         heads = await pg_memory.revision_heads(
             org, namespace, memory_id, peer_id=peer_id, scope=scope
@@ -429,10 +428,10 @@ async def revision_rows(
     return await ch.query_all(
         f"""
         SELECT toString(memory_id) AS mid, memory_key, value,
-               pinned, created_at, status, requires_review, conflict_with, source_class
+               pinned, created_at, status, requires_review, conflict_with
         FROM (
             SELECT memory_id, memory_key, value, pinned, created_at, status,
-                   requires_review, conflict_with, source_class
+                   requires_review, conflict_with
             FROM loom.memory FINAL
             WHERE org = {{org:String}}
               AND {names}

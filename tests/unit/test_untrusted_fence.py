@@ -5132,105 +5132,31 @@ def test_only_a_listing_s_row_holds_the_fields_its_stored_class_is_read_by() -> 
             assert row.model_fields[mark].is_required(), (key, mark)
 
 
-def test_a_row_that_serves_a_decision_s_people_under_rows_always_names_its_memory_id() -> None:
-    """Fails when an op's answer holds, under a key of `UNCLASSED_PEOPLE_UNDER`, a typed
-    record that serves a decision's people and can leave out every field the table tells
-    such a row by: a lean answer drops an empty `memory_key`, so a row told by its key
-    alone would serve a person with no basis as written. Each such record requires its
-    `memory_id`, which is never empty; or when the table names other fields."""
+def test_a_typed_row_that_serves_a_decision_s_people_is_told_under_an_empty_key() -> None:
+    """Each typed record an op's answer holds under a key of `UNCLASSED_PEOPLE_UNDER` that
+    serves a decision's people, as a row stored under an empty key with an owner and no
+    basis: a lean answer leaves the key out, and the owner is fenced all the same. Fails
+    when such a record keeps none of the fields the table tells its row by, so a person
+    with no basis would be served as written."""
     from server.memory.api.models_conflicts import _ConflictRow
-    from server.memory.api.models_decision import QueueRow
     from server.operations import content
 
-    assert prompt_fence.UNCLASSED_PEOPLE_UNDER == {"rows": {"memory_key", "memory_id"}}
     people = set(prompt_fence.PEOPLE_BASIS_FIELDS)
-    rows = {
-        record
-        for record in _records_held_under("rows")
-        if people & {name for name, _ in content.record_fields(record)}
-    }
-    assert rows == {_ConflictRow, QueueRow}
-    for row in rows:
-        assert row.model_fields["memory_id"].is_required(), row.__name__
-        assert row.model_fields["memory_id"].annotation is str, row.__name__
-
-
-def test_every_record_under_memories_names_the_class_its_value_is_read_by() -> None:
-    """Fails when an op's answer holds, under `memories`, a typed record that serves a
-    memory's value and names no class, so the fence would read a copied memory's text as
-    written in Loom: a proposed revision's memories and a snapshot's rows each declare
-    `source_class`."""
-    from server.operations import content
-
-    held = {
-        record.__name__: {name for name, _ in content.record_fields(record)}
-        for record in _records_held_under("memories")
-    }
-    assert sorted(held) == ["_ConflictCandidateMemory", "_SnapshotMemoryRow"]
-    for name, fields in held.items():
-        assert {"value", "source_class"} <= fields, name
-
-
-# The one record that holds each field the fence wraps whatever the class under a key
-# whose records name a memory type or a tag with no class of the rows: a count of a
-# `memory.inspect` view, and a `memory.health` report's count by type and its most
-# recalled row.
-_TYPE_AND_TAG_NAMES_HELD_BY: Final[dict[str, dict[str, str]]] = {
-    "by_type": {"name": "InspectCount", "memory_type": "MemoryHealthTypeRow"},
-    "top_tags": {"name": "InspectCount"},
-    "top_recalled": {"memory_type": "MemoryHealthTopRow"},
-}
-
-
-@pytest.mark.parametrize("key", sorted(_TYPE_AND_TAG_NAMES_HELD_BY))
-def test_one_record_holds_each_type_or_tag_name_fenced_on_any_class_under_its_key(
-    key: str,
-) -> None:
-    """Fails when an op's answer holds, under `by_type`, `top_tags` or `top_recalled`, a
-    field the fence wraps there whatever the class in a typed record other than the one
-    `_TYPE_AND_TAG_NAMES_HELD_BY` names, so a name Loom writes there would be fenced with
-    no one choosing it; or when the table and the census name different fields. The
-    counts mix rows of every class and a most recalled row names none, so the name is
-    fenced whatever the class."""
-    from server.operations import content
-
-    held = {
-        field: {
-            record.__name__
+    for key in prompt_fence.UNCLASSED_PEOPLE_UNDER:
+        rows = {
+            record
             for record in _records_held_under(key)
-            if field in {name for name, _ in content.record_fields(record)}
+            if people & {name for name, _ in content.record_fields(record)}
         }
-        for field in prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_UNDER[key]
-    }
-    assert held == {field: {name} for field, name in _TYPE_AND_TAG_NAMES_HELD_BY[key].items()}
-
-
-def test_a_health_report_s_type_names_are_fenced_whatever_the_class() -> None:
-    """`memory.health` counts its live rows by memory type and names the type of each most
-    recalled row, with no class of the rows. A type is text a row's writer chose, so each
-    is fenced whatever the name; a row's key and the counts are served as written."""
-    by_type = {"memory_type": _SAID, "live": 2, "recalled": 1}
-    top = {"memory_key": "deploy/order", "memory_type": _SAID, "recall_count": 2}
-    answer = {"live": 2, "by_type": [by_type], "top_recalled": [top]}
-    fenced, count = fence_untrusted(answer, NONCE)
-    read = {"memory_type": _fenced("memory_type", _SAID)}
-    assert fenced == answer | {"by_type": [by_type | read], "top_recalled": [top | read]}
-    assert count == 2
-
-
-def test_an_inspect_count_s_name_is_fenced_under_the_type_and_tag_counts_alone() -> None:
-    """A view of `memory.inspect` counts its rows by type, status, class, tag and category
-    with one record (`InspectCount`). A type and a tag are text a row's writer chose, so
-    their names are fenced on a view of any class, whatever the name; a status and a class
-    are Loom's words and a category is one the namespace registered, served as written."""
-    counted = [{"name": _SAID, "rows": 2}]
-    keys = ("by_type", "by_status", "by_source_class", "top_tags", "categories")
-    view = dict.fromkeys(keys, counted)
-    read = [{"name": _fenced("name", _SAID), "rows": 2}]
-    for answer in ({"own": view}, {"own": view | {"source_class": "asserted"}}):
-        fenced, count = fence_untrusted(answer, NONCE)
-        assert fenced["own"] == answer["own"] | {"by_type": read, "top_tags": read}
-        assert count == 2
+        assert _ConflictRow in rows
+        for record in rows:
+            row = record.model_construct(memory_id="m1", memory_key="", owner=_MINED_MAKER)
+            served = row.model_dump(mode="json", warnings=False)
+            (held,) = lean_results.lean({key: [served]})[key]
+            assert "memory_key" not in held, record.__name__
+            fenced, count = fence_untrusted({key: [held]}, NONCE)
+            read = held | {"owner": _fenced("owner", _MINED_MAKER)}
+            assert (fenced[key], count) == ([read], 1), record.__name__
 
 
 _TRUST_API = "server.memory.api.models_trust"
@@ -5824,33 +5750,6 @@ def test_a_live_query_table_fences_a_row_s_people_as_its_objects_form_does(
     as_objects, as_table = _live_forms(names, rows)
     read = [
         item | {name: _fenced(name, item[name]) for name in fenced} for item in as_objects["rows"]
-    ]
-    assert fence_untrusted(as_objects, NONCE)[0]["rows"] == read
-    assert _table_items(fence_untrusted(as_table, NONCE)[0]) == read
-    assert prompt_fence.may_fence_rows(names, rows)
-
-
-@pytest.mark.parametrize("shared", [False, True], ids=["a_class_per_row", "one_class_in_constants"])
-def test_a_live_query_table_of_rows_that_name_a_class_fences_their_text_as_objects_do(
-    shared: bool,
-) -> None:
-    """Rows that hold a memory key, a value, a type and a class, as a conflict row serves
-    them, written by a `live.query` call as objects and as a table: a row that names a
-    copied class, or one Loom does not know, has its value and type fenced in both forms,
-    in a row's cell and where every row shares the class, and a row of Loom's own class
-    neither. Fails when the two forms differ."""
-    names = ["memory_key", "value", "memory_type", "source_class"]
-    classes = ["imported"] * 2 if shared else ["imported", "asserted", "external", "mirrored"]
-    rows = [
-        [f"deploy/{i}", f"{_SAID} {i}", f"runbook-{i}", named] for i, named in enumerate(classes)
-    ]
-    as_objects, as_table = _live_forms(names, rows)
-    assert ("source_class" in (as_table["constants"] or {})) is shared
-    read = [
-        item
-        if item["source_class"] == "asserted"
-        else item | {name: _fenced(name, item[name]) for name in ("value", "memory_type")}
-        for item in as_objects["rows"]
     ]
     assert fence_untrusted(as_objects, NONCE)[0]["rows"] == read
     assert _table_items(fence_untrusted(as_table, NONCE)[0]) == read

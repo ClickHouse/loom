@@ -398,19 +398,6 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "entities": frozenset({"value"}),
     "top_entities": frozenset({"entity"}),
     "entity_record": frozenset({"names", "attributes"}),
-    # the memory type and the tag a view of `memory.inspect` counts its rows by
-    # (`InspectCount.name` under `by_type` and `top_tags`), and the memory type
-    # `memory.health` counts its live rows by and names on each most recalled row
-    # (`MemoryHealthTypeRow.memory_type` under `by_type`, `MemoryHealthTopRow.memory_type`
-    # under `top_recalled`): text a row's writer chose, counted over rows of every class
-    # or named with no class of its row, so it is fenced whatever it is, as a copied
-    # hit's `memory_type` is. An inspect count's name under `by_status` and
-    # `by_source_class` is Loom's word and under `categories` one the namespace
-    # registered, each left as it is (no other answer holds those fields under the three
-    # keys: `tests/unit/test_untrusted_fence.py`)
-    "by_type": frozenset({"name", "memory_type"}),
-    "top_tags": frozenset({"name"}),
-    "top_recalled": frozenset({"memory_type"}),
 }
 # The fields fenced on a record of any class held under a key that is itself held under
 # another, by (that key, the record's key), for keys too generic to fence on their own
@@ -746,16 +733,17 @@ STORED_PEOPLE_UNDER: Final = frozenset({"stored_people"})
 # class of the decision's record, each with the fields either of which tells such a row
 # from the other records the key holds: a conflict row (`conflicts.list`) served with its
 # record's people names the copied class of its memory and of that record, where the
-# record stores one, and a record that stores no class is read by its row's, so its
-# people can sit under a row written in Loom, which names no class. The row names its
-# memory under every projection, by its key and by its id (`memory_key`, `memory_id`): a
-# lean answer leaves an empty key out, and the id is never empty. A review queue's row
-# shares the key and both fields. A person there is fenced beside any basis, and on a row
-# that holds one of those fields with none too (a record that stores no basis, or one
-# Loom does not know, which the row leaves out), since a copied decision's cannot be told
-# from a written one's. An `owner` column of another row held there (a dataset's sample
-# row, a query's result row) is fenced by the same rule when its row holds a basis or one
-# of those fields, and is not when the row names neither a basis nor a memory. A
+# record stores one (`decision_trust.class_with_people`), and a record that stores no
+# class is read by its row's, so its people can sit under a row written in Loom, which
+# names no class. The row names its memory under every projection, by its key and by its
+# id (`memory_key`, `memory_id`): `memory.set` and `memory.bulk_set` take an empty key,
+# which a lean answer leaves out, and the id is never empty. A review queue's row shares
+# the key and both fields. A person there is fenced beside any basis, and on a row that
+# holds one of those fields with none too (a record that stores no basis, or one Loom
+# does not know, which the row leaves out), since a copied decision's cannot be told from
+# a written one's. An `owner` column of another row held there (a dataset's sample row, a
+# query's result row) is fenced by the same rule when its row holds a basis or one of
+# those fields, and is not when the row names neither a basis nor a memory. A
 # `live.query` call writes its rows there as objects or as a table, and the two forms are
 # fenced alike (`_row_labels`).
 UNCLASSED_PEOPLE_UNDER: Final[Mapping[str, frozenset[str]]] = {
@@ -862,19 +850,19 @@ def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
     read of that memory names, `imported` for one that names none (`STORED_CLASS_UNDER`).
     A decision's people field whose basis is no writer's, or that names no basis on
     a decision's record, is fenced whatever the class (`WRITER_BASES`), and so is one
-    beside any basis under a key whose rows' class does not tell their decision's
-    record's, and one with no basis on such a row (`UNCLASSED_PEOPLE_UNDER`). The `label`
-    of an untrusted worklist entry whose kind quotes text there is fenced
-    (`QUOTED_LABEL_KINDS`). A list of records under a field of `RECORD_LIST_FIELDS` is
-    fenced record by record. A table of items is fenced as the items its rows stand for,
-    each row as the same item written as an object under the key that serves it
-    (`_fenced_table`). The fields of `UNTRUSTED_ANY_CLASS_FIELDS`, on a record under a
-    key of `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` its fields there, and on a record under a
-    pair of keys of `UNTRUSTED_ANY_CLASS_FIELDS_HELD_UNDER` its fields there, are fenced
-    on a mapping of any class, but not below a field of `UNTRUSTED_KEYED_FIELDS` of a
-    trusted one, whose writer chose its keys (a memory's JSON value naming a
-    `decision`). Pure: a part that fences nothing is the same object, and only the
-    containers above a fenced field are copied."""
+    beside any basis under a key of `UNCLASSED_PEOPLE_UNDER`, and one with no basis on a
+    row the table tells there by its memory. The `label` of an untrusted
+    worklist entry whose kind quotes text there is fenced (`QUOTED_LABEL_KINDS`). A list
+    of records under a field of `RECORD_LIST_FIELDS` is fenced record by record. A table
+    of items is fenced as the items its rows stand for, each row as the same item
+    written as an object under the key that serves it (`_fenced_table`). The fields of
+    `UNTRUSTED_ANY_CLASS_FIELDS`, on a record under a key of
+    `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` its fields there, and on a record under a pair of
+    keys of `UNTRUSTED_ANY_CLASS_FIELDS_HELD_UNDER` its fields there, are fenced on a
+    mapping of any class, but not below a field of `UNTRUSTED_KEYED_FIELDS` of a trusted
+    one, whose writer chose its keys (a memory's JSON value naming a `decision`). Pure: a
+    part that fences nothing is the same object, and only the containers above a fenced
+    field are copied."""
     return _fence(value, nonce, False, "")
 
 
@@ -1018,13 +1006,12 @@ def _sourced(
 ) -> bool:
     """Whether `key` of `record`, held under `under` in a record of `schema`
     (`_schema_of`), holds a decision's people field a source may have given
-    (`WRITER_BASES`): one on a row whose class does not tell its decision's record's
-    (`_names_memory`), or beside any basis under such a row's key
-    (`UNCLASSED_PEOPLE_UNDER`), one whose basis beside it is no writer's, one with no
-    basis on a decision's record (`DECISION_MARK`, of the decision schema or of none
-    named), under `STORED_PEOPLE_UNDER` or on the answer itself where `scoped` names it,
-    or either value of a decision record's conflict over one (`CONFLICT_VALUE_FIELDS`).
-    None under `PEOPLE_ECHO_UNDER`."""
+    (`WRITER_BASES`): one on a row that names its memory (`_names_memory`), or beside any
+    basis under such a row's key (`UNCLASSED_PEOPLE_UNDER`), one whose basis beside it is
+    no writer's, one with no basis on a decision's record (`DECISION_MARK`, of the
+    decision schema or of none named), under `STORED_PEOPLE_UNDER` or on the answer itself
+    where `scoped` names it, or either value of a decision record's conflict over one
+    (`CONFLICT_VALUE_FIELDS`). None under `PEOPLE_ECHO_UNDER`."""
     if under in PEOPLE_ECHO_UNDER:
         return False
     if key in CONFLICT_VALUE_FIELDS:

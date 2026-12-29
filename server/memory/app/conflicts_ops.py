@@ -327,9 +327,8 @@ async def handle_conflicts_list(
     ]
     with sequential_reads() if input.fresh else nullcontext():
         await _attach_claim_order(input, served, out_rows)
-    # The review queue answers within its budget: a decision's trust read gets 40 ms. It
-    # joins the copied class of a decision's record to the one the row names and never
-    # replaces a stricter one (`decision_trust.class_with_people`).
+    # The review queue answers within its budget: a decision's trust read gets 40 ms, and
+    # joins its record's class to the row's (`prompt_fence.UNCLASSED_PEOPLE_UNDER`).
     await apply_page_trust(
         input.org,
         [(o, {**r, "namespace": input.namespace}) for o, r in zip(out_rows, served, strict=True)],
@@ -370,7 +369,6 @@ async def handle_conflicts_propose_revision(
                 value=value,
                 pinned=bool(r.get("pinned") or False),
                 created_at=r["created_at"],
-                source_class=copied_of(str(r.get("source_class") or "")),
             )
         )
 

@@ -690,9 +690,8 @@ A token whose read scope is narrowed to one user or session gets in a row's
 A row names the class its text is read by (`source_class`) when its memory was
 copied from outside Loom: `imported` or `external`, and `imported` for a memory
 that stores no class or one Loom does not know. A decision's row served with the
-people of a record a copy wrote names the stricter copied class of the two. A row
-written in Loom names none. Each memory of a `conflicts.propose_revision` answer
-names its class the same way. Under `fields` every row keeps `memory_id`,
+people of a record a copy wrote names the stricter copied class of the two. A
+row written in Loom names none. Under `fields` every row keeps `memory_id`,
 `memory_key`, `sensitivity` and that class, so over MCP a copied row's `value`
 and `memory_type` are fenced as data
 ([copied text reaching a model](../provenance.md#copied-text-reaching-a-model)).

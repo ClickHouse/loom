@@ -18,11 +18,9 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_conflicts import ConflictsListInput, ConflictsListOutput
 from server.memory.app import conflicts_ops
 from server.memory.store import conflicts as conflicts_repo
-from tests.unit.test_decision_trust import (  # noqa: F401 — the fixtures
-    _classed_record,
-    records,
-)
-from tests.unit.test_decision_trust import reads as trust_reads  # noqa: F401 — the fixture
+from tests.unit.test_decision_trust import _classed_record
+from tests.unit.test_decision_trust import reads as reads  # the fixture
+from tests.unit.test_decision_trust import records as records  # the fixture
 
 
 def _located(version: int, value: str | None, sensitivity: str = "") -> dict[str, Any]:
@@ -329,7 +327,7 @@ WRITER = {"agent": "a", "user_id": "-", "session_id": "-"}
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("trust_reads")
+@pytest.mark.usefixtures("reads")
 @pytest.mark.parametrize(
     ("stored", "record_class", "named"),
     [
@@ -352,7 +350,7 @@ WRITER = {"agent": "a", "user_id": "-", "session_id": "-"}
 )
 async def test_a_decision_row_names_the_stricter_of_its_class_and_its_record_s(
     monkeypatch: pytest.MonkeyPatch,
-    records: SimpleNamespace,  # noqa: F811
+    records: SimpleNamespace,
     stored: str,
     record_class: str | None,
     named: str,
@@ -372,10 +370,10 @@ async def test_a_decision_row_names_the_stricter_of_its_class_and_its_record_s(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("trust_reads")
+@pytest.mark.usefixtures("reads")
 async def test_a_row_keeps_its_class_when_the_people_read_fails(
     monkeypatch: pytest.MonkeyPatch,
-    records: SimpleNamespace,  # noqa: F811
+    records: SimpleNamespace,
 ) -> None:
     """The class a row names comes from the row the listing read, not from the trust
     read. Fails when a copied decision whose record was not read names no class."""
