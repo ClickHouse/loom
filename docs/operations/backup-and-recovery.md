@@ -50,17 +50,17 @@ namespaces' label settings (`loom.namespace_label_settings`) were a content tabl
 native backups began and joined the governance group at backup layout 1, so a restore loses
 at most an hour of their changes; a restore of a backup taken before then still finds them
 in the content backup ([layouts](#backup-layouts)). The org's public grants switch
-(`loom.org_public_grants`) joined the governance group at backup layout 2, in the change
-that created it, so a restore loses at most an hour of its changes, a turn off included.
-The KeeperMap
-tables (leases, heartbeats, latches) and the migration runner's `_` tables hold
-coordination state that a restored deployment writes again, and are not backed up. Nor are a rebuild's copies of a
-table, the twin `loom.<table>_rebuild` and the rollback copy `loom.<table>_pre_rebuild`: a
-restore brings back only the tables the migrations create, and the rollback copy is the
-rebuild tool's to keep, roll back (`--rollback`) or drop (`--drop-pre-rebuild`). A change
-only the rollback copy holds is in no backup. A group's recovery point is the most data a
-restore of its newest backup loses; each group is backed up at half of it or more often,
-so one failed 30-minute backup stays inside the hour.
+(`loom.org_public_grants`) joined the governance group at backup layout 2, in the
+change that created it, so a restore loses at most an hour of its changes, a turn off
+included. The KeeperMap tables (leases, heartbeats, latches) and the migration
+runner's `_` tables hold coordination state that a restored deployment writes again,
+and are not backed up. Nor are a rebuild's copies of a table, the twin
+`loom.<table>_rebuild` and the rollback copy `loom.<table>_pre_rebuild`: a restore
+brings back only the tables the migrations create, and the rollback copy is the
+rebuild tool's to keep, roll back (`--rollback`) or drop (`--drop-pre-rebuild`). A
+change only the rollback copy holds is in no backup. A group's recovery point is the
+most data a restore of its newest backup loses; each group is backed up at half of it
+or more often, so one failed 30-minute backup stays inside the hour.
 
 `backup_destination` (`LOOM_BACKUP_DESTINATION`) names where backups go:
 `s3:<collection>` for a named collection on a bucket, or `disk:<disk>` for a backup disk of

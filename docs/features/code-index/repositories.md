@@ -1497,18 +1497,17 @@ its line says why. Turning it on there answers 422 `inherit_not_allowed`.
 
 ### Audience grants
 
-A read that names an audience
-([reading for an audience](../../architecture/sharing.md#reading-for-an-audience))
-serves only what both the caller and that audience read. Every audience of the org reads
-the org-readable repositories. Any other repository is served under an audience only when
-its `audience_grants` names it: `group:<id>` for that group and for each of its members,
-and `public` for every audience, since what anyone may read, a group, the whole org and
-each person may read too. `everyone`
-is not a grant, and `public` is never served from a restricted repository. `public` serves
-only while the org's public grants are on
-([public grants](../namespaces-and-sharing.md#public-grants)): while they are off, a
-stored `public` stays in the list and serves no one, `code.repo.set_access` refuses to add
-it, and a `public` an operator entry names is stored and serves no one either.
+A read that names an audience serves only what both the caller and that audience read
+([reading for an audience](../../architecture/sharing.md#reading-for-an-audience)).
+Every audience of the org reads the org-readable repositories. Any other repository is
+served under an audience only when its `audience_grants` names it: `group:<id>` for
+that group and for each of its members, and `public` for every audience, since what
+anyone may read, a group, the whole org and each person may read too. `everyone` is
+not a grant, and `public` is never served from a restricted repository. `public`
+serves only while the org's public grants are on: while they are off, a stored
+`public` stays in the list and serves no one, `code.repo.set_access` refuses to add
+it, and a `public` an operator entry names is stored and serves no one either
+([public grants](../namespaces-and-sharing.md#public-grants)).
 
 The grants are set on the trunk, and a branch that takes its trunk's readers reads its
 trunk's. A branch that keeps its own readers has grants of its own, and is listed in

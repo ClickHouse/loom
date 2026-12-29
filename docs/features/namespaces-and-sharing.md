@@ -569,13 +569,18 @@ operator entry names is stored; and every public grant the org holds, on a colle
 in a repository's audience grants, stays stored and opens nothing: no caller reads through
 it and a read for the audience `public` serves none of it. Turning them on serves those
 grants again, and turning them off withholds them again on every replica within
-`LOOM_ACL_WATERMARK_POLL_SECONDS`. A switch that cannot be read counts as off for the
-grants a caller reads through, and a grant asked or a count of who reads a place while
-it cannot be read is refused with 503. In an org where the public holds a live grant on a
-collection, or a repository's stored audience grants name `public`, a read whose label
-scope holds removal entries, a write whose label is derived from its evidence, a declassify
-by lapsed entries, a label listing and a dry run of a grant or a label setting answer 503
-too: no removal entry is decided on a guess.
+`LOOM_ACL_WATERMARK_POLL_SECONDS`. Either way the removal entries that depend on what the
+public reads are decided again: turning them off lapses the `public` entries of the places
+those grants name, and turning them on lapses the `everyone` and `org_readable` entries of
+a place the public then reaches, so some rows written from other places are hidden from
+readers who do not hold those places until the switch is turned back
+([lapsed removals](../architecture/labels.md#lapsed-removals)). A switch that cannot be
+read counts as off for the grants a caller reads through, and a grant asked or a count of
+who reads a place while it cannot be read is refused with 503. In an org where the public
+holds a live grant on a collection, or a repository's stored audience grants name
+`public`, a read whose label scope holds removal entries, a write whose label is derived
+from its evidence, a declassify by lapsed entries, a label listing and a dry run of a
+grant or a label setting answer 503 too: no removal entry is decided on a guess.
 
 `org.public_grants` answers the switch (`enabled`, with `reason`, `updated_by` and
 `updated_at`) and counts the grants to `public` as stored, whether the switch serves them
@@ -651,17 +656,17 @@ admin sees it disabled, with the reason. While the switch is off the control is 
 and `public` typed in the add field says that public grants are off for the org and that
 an org admin turns them on in Guardrails. While the switch is read, or when its read
 failed, the control is not shown either, and `public` typed after a failed read says the
-switch could not be read. While the dialog
-has read only part of a long grants list, it is disabled for everyone, saying so, since a
-grant to the public among the unread ones would be granted again. It runs the dry run and
-shows its counts: the items with no removal entry and the rows that become readable outside
-the org, the other items you read, whose removal entries can withhold them, the sources
-that write into it, and the places whose rows stay withheld, each place's rows split by
-whether they were written from places shared with everyone in the org or from code
-everyone in the org reads. **Confirm** sends the dry run's hash. A confirm refused with
-`preview_changed` reads "Access changed since the dry run. Run it again.", one refused with
-`preview_required` "The dry run expired. Run it again.", and **Dry run** takes it again.
-The dialog reads the members again after each dry run and confirm, answered or refused: a
+switch could not be read. While the dialog has read only part of a long grants list, it
+is disabled for everyone, saying so, since a grant to the public among the unread ones
+would be granted again. It runs the dry run and shows its counts: the items with no
+removal entry and the rows that become readable outside the org, the other items you
+read, whose removal entries can withhold them, the sources that write into it, and the
+places whose rows stay withheld, each place's rows split by whether they were written
+from places shared with everyone in the org or from code everyone in the org reads.
+**Confirm** sends the dry run's hash. A confirm refused with `preview_changed` reads
+"Access changed since the dry run. Run it again.", one refused with `preview_required`
+"The dry run expired. Run it again.", and **Dry run** takes it again. The dialog reads
+the members again after each dry run and confirm, answered or refused: a
 dry run answers its counts even when another admin granted the collection to the public
 before it, and that grant then shows in the list in place of the control. A server a
 release behind refuses the dry run and grants nothing, and the dialog says the grant was not

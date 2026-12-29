@@ -22,6 +22,7 @@ import {
   PUBLIC_NONE_HELD,
   PUBLIC_SWITCH_LABEL,
   PUBLIC_SWITCH_ON_REASON,
+  PUBLIC_SWITCH_REMOVALS,
   publicHeldWords,
 } from "../../lib/publicGrantWords";
 import { orgWideAdmin } from "../../lib/publicGrantGate";
@@ -282,8 +283,9 @@ function ModelCallsPanel() {
 }
 
 /** The org's switch for its grants to `public`, off by default. Turning it on confirms that what
- *  those grants name can be read by anyone a reply goes to; turning it off says how many
- *  collections and repositories stop serving. Either way the grants stay stored. */
+ *  those grants name can be read by anyone a reply goes to; turning it off that they stop
+ *  serving. Both say how many collections and repositories hold one, and that labels resting on
+ *  what the public reads may apply again. Either way the grants stay stored. */
 function PublicGrantsPanel() {
   const identity = useIdentity();
   // Turning the switch on takes the org-wide view (`authz.org_wide_admin`): an org admin on
@@ -315,13 +317,13 @@ function PublicGrantsPanel() {
       enabled
         ? {
             title: `Turn public grants on for ${identity.org}?`,
-            message: `Collections and repositories granted readable outside the org can then be read by anyone a reply goes to, people outside the org included.${counted ? ` ${counted} hold such a grant now.` : ""}`,
+            message: `Collections and repositories granted readable outside the org can then be read by anyone a reply goes to, people outside the org included.${counted ? ` ${counted} hold such a grant now.` : ""} ${PUBLIC_SWITCH_REMOVALS}`,
             confirmLabel: "Turn on",
             danger: true,
           }
         : {
             title: `Turn public grants off for ${identity.org}?`,
-            message: `${counted ? `${counted} with a public grant stop` : "Every collection and repository with a public grant stops"} serving outside the org. The grants stay, and serve again when public grants are turned back on.`,
+            message: `Grants readable outside the org stop serving.${counted ? ` ${counted} hold such a grant now.` : ""} The grants stay, and serve again when public grants are turned back on. ${PUBLIC_SWITCH_REMOVALS}`,
             confirmLabel: "Turn off",
             danger: true,
           },

@@ -522,7 +522,7 @@ List the org's live platform grants.
 
 ## `org.public_grants`
 
-The org's current setting, off when it was never set, with how many of its collections hold a stored live grant to `public` and how many of its repositories' stored audience grants name it, whether…
+The org's current setting, off when it was never set, and how many of its collections and repositories hold a stored grant to `public`.
 
 `POST /v1/org.public_grants` · MCP `loom_org_public_grants` · role `org_admin` · idempotent · not listed under the MCP `all` toolset · experimental
 

@@ -35,6 +35,11 @@ export const PUBLIC_SWITCH_ON_REASON =
   "Only an org admin signed in with their own account, or a platform admin, can turn public grants on.";
 /** The org switch on the Guardrails page (`org.set_public_grants`). */
 export const PUBLIC_SWITCH_LABEL = "Public grants";
+/** In both of the switch's confirmations: turning it either way decides again the removal entries
+ *  that rest on what the public reads (a `public` entry lapses once its place is no longer granted
+ *  to the public, an `everyone` or `org_readable` one once the public reaches the target). */
+export const PUBLIC_SWITCH_REMOVALS =
+  "Labels whose removal depends on what the public reads may apply again, hiding some rows written from other places from readers who do not hold those places until this is turned back.";
 /** Under the switch when the org holds no grant to `public`. */
 export const PUBLIC_NONE_HELD = "No collection or repository holds a public grant.";
 /** Under the switch when the collections or repositories holding one could not be counted. */

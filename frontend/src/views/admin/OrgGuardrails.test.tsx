@@ -199,7 +199,7 @@ describe("OrgGuardrails", () => {
       expect.objectContaining({
         title: "Turn public grants on for acme?",
         message:
-          "Collections and repositories granted readable outside the org can then be read by anyone a reply goes to, people outside the org included. 3 collections and 1 repository hold such a grant now.",
+          "Collections and repositories granted readable outside the org can then be read by anyone a reply goes to, people outside the org included. 3 collections and 1 repository hold such a grant now. Labels whose removal depends on what the public reads may apply again, hiding some rows written from other places from readers who do not hold those places until this is turned back.",
         confirmLabel: "Turn on",
         danger: true,
       }),
@@ -209,7 +209,7 @@ describe("OrgGuardrails", () => {
     expect(await screen.findByRole("switch", { name: "Public grants" })).toBeChecked();
   });
 
-  it("turns public grants off saying how many collections and repositories stop serving", async () => {
+  it("turns public grants off saying how many collections and repositories hold one", async () => {
     vi.mocked(api.getOrgPublicGrants).mockResolvedValue({ ...PUBLIC, enabled: true });
     vi.mocked(api.setOrgPublicGrants).mockResolvedValue(PUBLIC);
     render(<OrgGuardrails />);
@@ -218,7 +218,7 @@ describe("OrgGuardrails", () => {
       expect.objectContaining({
         title: "Turn public grants off for acme?",
         message:
-          "3 collections and 1 repository with a public grant stop serving outside the org. The grants stay, and serve again when public grants are turned back on.",
+          "Grants readable outside the org stop serving. 3 collections and 1 repository hold such a grant now. The grants stay, and serve again when public grants are turned back on. Labels whose removal depends on what the public reads may apply again, hiding some rows written from other places from readers who do not hold those places until this is turned back.",
         confirmLabel: "Turn off",
       }),
     );
@@ -242,14 +242,14 @@ describe("OrgGuardrails", () => {
     expect(confirmAction).toHaveBeenLastCalledWith(
       expect.objectContaining({
         message:
-          "Collections and repositories granted readable outside the org can then be read by anyone a reply goes to, people outside the org included.",
+          "Collections and repositories granted readable outside the org can then be read by anyone a reply goes to, people outside the org included. Labels whose removal depends on what the public reads may apply again, hiding some rows written from other places from readers who do not hold those places until this is turned back.",
       }),
     );
     await userEvent.click(await screen.findByRole("switch", { name: "Public grants", checked: true }));
     expect(confirmAction).toHaveBeenLastCalledWith(
       expect.objectContaining({
         message:
-          "Every collection and repository with a public grant stops serving outside the org. The grants stay, and serve again when public grants are turned back on.",
+          "Grants readable outside the org stop serving. The grants stay, and serve again when public grants are turned back on. Labels whose removal depends on what the public reads may apply again, hiding some rows written from other places from readers who do not hold those places until this is turned back.",
       }),
     );
   });

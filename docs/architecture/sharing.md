@@ -255,18 +255,20 @@ row; one that fails counts as off, is not kept, and is noted as a failed read of
 access check running (`request_work.note_unreadable`, which `fail_closed` reads), as a
 grant that cannot be read is, so a refusal it causes is the server's rather than a
 verified one. The gate reads each principal's grant map in a task of its own and carries
-such a note back to the check (`fail_closed.gather_noted`). `readers.holding`,
-`readers.people_holding` and `grants.collections_without_reader` read the stored row past
-the cache instead (`public_grants.enabled`) and raise 503 when it cannot be read, as they
-do for a grant that cannot be read: an unread switch taken as off would leave out holders
-and readers the stored grant may still serve. A label removal rule decides
-nothing on it: the org facts it reads refuse with `LabelStateUnavailable`
-(`namespace_labels._grant_primitives`), so a read whose label scope holds removal entries,
-a write whose label is derived from its evidence, a declassify by lapsed entries, a label
-listing and a dry run answer 503. Taken as off, the switch would lapse every removal entry
-under `public` while the stored grants may still serve, and keep an `everyone` or
-`org_readable` entry on a place those grants reach, which is not the narrower answer for a
-read the gate admitted while the switch read as on.
+such a note back to the check (`fail_closed.gather_noted`), and a bound request's read of
+what its audience reads, one task its checks share, carries it back to each check that
+awaits it (`reach.audience_namespaces`). `readers.holding`, `readers.people_holding` and
+`grants.collections_without_reader` read the stored row past the cache instead
+(`public_grants.enabled`) and raise 503 when it cannot be read, as they do for a grant
+that cannot be read: an unread switch taken as off would leave out holders and readers the
+stored grant may still serve. A label removal rule decides nothing on it: the org facts it
+reads refuse with `LabelStateUnavailable` (`namespace_labels._grant_primitives`), so a
+read whose label scope holds removal entries, a write whose label is derived from its
+evidence, a declassify by lapsed entries, a label listing and a dry run answer 503. Taken
+as off, the switch would lapse every removal entry under `public` while the stored grants
+may still serve, and keep an `everyone` or `org_readable` entry on a place those grants
+reach, which is not the narrower answer for a read the gate admitted while the switch read
+as on.
 
 The switch stays a ClickHouse table under the Postgres authority, as the repositories'
 audience grants do. `grant_map` reads it only once the public principal holds a live grant
